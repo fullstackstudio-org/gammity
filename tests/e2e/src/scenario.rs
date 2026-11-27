@@ -114,25 +114,27 @@ pub async fn srt_caller_to_udp(fx: &str, t: &Transform) {
     verify(&cap, fx, t, &format!("srt(caller)->udp {fx} {t:?}"));
 }
 
-/// A looping file source over two wraps: the counters restart at each wrap, which must be
-/// signalled on the PCR packet (discontinuity indicator), and the stream must keep flowing.
-pub async fn file_loop_is_signalled(fx: &str) {
-    let t = Transform::none();
+/// A looping file source over two wraps (2.5 passes): every PCR PID of the selected program
+/// is flagged with the discontinuity indicator at each wrap, but the continuity counters keep
+/// counting (also on the flagged packets) and the stream keeps flowing.
+pub async fn file_loop_is_continuous(fx: &str, t: &Transform) {
     let mut g = Gammity::start(json!([stream(
         "s1",
         file_input(fx),
         vec![http_output()],
-        &t
+        t
     )]));
-    let want = want_bytes(fx, &t) * 5 / 3; // 2.5 passes
+    let want = want_bytes(fx, t) * 5 / 3;
     let cap = play(&mut g, "s1", want).await;
-    let mut a = analyze(&cap.data);
+    let a = analyze(&cap.data);
     assert!(
         a.discontinuity_at.len() >= 2,
         "file loop: expected a discontinuity indicator per wrap, saw {}",
         a.discontinuity_at.len()
     );
-    // A CC jump is the source's own and must sit right at a flagged packet.
-    a.excuse_loops(100);
-    a.assert_clean(&format!("file loop {fx}"));
+    assert_eq!(
+        a.cc_jumps_flagged, 0,
+        "file loop {fx}: counters jumped at the wrap"
+    );
+    a.assert_clean(&format!("file loop {fx} {t:?}"));
 }

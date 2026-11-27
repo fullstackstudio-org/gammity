@@ -24,7 +24,6 @@ struct Seen {
     packets: u64,
     last_cc: HashMap<u16, u8>,
     cc_errors: Vec<(Instant, u16)>,
-    discontinuities: Vec<Instant>,
 }
 
 impl Seen {
@@ -38,9 +37,6 @@ impl Seen {
             return;
         }
         let afc = (p[3] >> 4) & 0x3;
-        if afc & 0x2 != 0 && p[4] > 0 && p[5] & 0x80 != 0 {
-            self.discontinuities.push(now);
-        }
         if afc & 0x1 == 0 {
             return; // no payload: the counter does not advance
         }
@@ -53,25 +49,15 @@ impl Seen {
         }
     }
 
-    /// CC errors that are not explained by the file looping (every pass after the first has
-    /// a discontinuity indicator; its CC jump is the source's own and stays visible).
-    fn unexplained_cc_errors(&self) -> Vec<(Instant, u16)> {
-        let window = Duration::from_millis(500);
-        self.cc_errors
-            .iter()
-            .filter(|(t, _)| {
-                !self.discontinuities.iter().any(|d| {
-                    let gap = if d > t { *d - *t } else { *t - *d };
-                    gap <= window
-                })
-            })
-            .copied()
-            .collect()
+    /// Every CC error: a looping file wraps seamlessly (the source rewrites the counters), so
+    /// no error is excused.
+    fn cc_errors(&self) -> Vec<(Instant, u16)> {
+        self.cc_errors.clone()
     }
 }
 
 #[test]
-fn the_cc_checker_flags_jumps_without_a_discontinuity() {
+fn the_cc_checker_flags_every_jump() {
     let packet = |pid: u16, cc: u8, disc: bool| {
         let mut p = [0xFFu8; TS];
         p[0] = 0x47;
@@ -90,17 +76,18 @@ fn the_cc_checker_flags_jumps_without_a_discontinuity() {
         seen.packet(&packet(0x100, cc, disc), t);
     }
     assert_eq!(
-        seen.unexplained_cc_errors().len(),
+        seen.cc_errors().len(),
         1,
         "a jump is an error, a duplicate not"
     );
-    let mut looped = Seen::default();
+    let mut flagged = Seen::default();
     for (cc, disc) in [(0, false), (1, false), (9, true)] {
-        looped.packet(&packet(0x100, cc, disc), t);
+        flagged.packet(&packet(0x100, cc, disc), t);
     }
-    assert!(
-        looped.unexplained_cc_errors().is_empty(),
-        "a signalled loop is excused"
+    assert_eq!(
+        flagged.cc_errors().len(),
+        1,
+        "a flagged jump is not excused"
     );
 }
 
@@ -133,7 +120,7 @@ impl Receiver {
     }
 
     fn unexplained(&self) -> Vec<(Instant, u16)> {
-        self.seen.lock().unwrap().unexplained_cc_errors()
+        self.seen.lock().unwrap().cc_errors()
     }
 
     async fn wait_for(&self, packets: u64) -> bool {

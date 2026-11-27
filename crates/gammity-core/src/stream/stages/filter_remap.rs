@@ -141,6 +141,27 @@ pub fn build_output(
     if !usable_out_pid(pmt_pid) {
         pmt_pid = input.pmt_pid;
     }
+    // The PMT PID is only known at runtime, so a remap target can land on it. The elementary
+    // streams (and the PCR) keep the PID they were asked for; the PMT moves to a free one.
+    let mut wanted = crate::analyzer::psi::PidSet::default();
+    for s in pmt.streams.iter().filter(|s| spec.passes(s.pid)) {
+        wanted.insert(spec.mapped(s.pid));
+    }
+    if pmt.pcr_pid != PID_NULL {
+        wanted.insert(spec.mapped(pmt.pcr_pid));
+    }
+    if wanted.contains(pmt_pid) {
+        let moved = (0x1000..PID_NULL).find(|p| !wanted.contains(*p) && *p != pmt_pid);
+        if let Some(free) = moved {
+            tracing::warn!(
+                program = pmt.program_number,
+                from = pmt_pid,
+                to = free,
+                "a PID remap target equals the output PMT PID; the PMT moved to a free PID"
+            );
+            pmt_pid = free;
+        }
+    }
     used.insert(pmt_pid);
 
     let mut streams = Vec::with_capacity(pmt.streams.len());
@@ -344,6 +365,28 @@ mod tests {
         assert_eq!(psi.pmt.pcr_pid, 0x200);
         let pids: Vec<u16> = psi.pmt.streams.iter().map(|s| s.pid).collect();
         assert_eq!(pids, vec![0x200, 0x101]);
+    }
+
+    #[test]
+    fn remap_onto_the_pmt_pid_moves_the_pmt_instead_of_dropping_the_pcr() {
+        // The input PMT sits on 0x1000; the video (the PCR PID) is remapped onto it.
+        let spec = ProcessingSpec {
+            pid_map: vec![PidMapping {
+                from: 0x100,
+                to: 0x1000,
+            }],
+            ..ProcessingSpec::default()
+        };
+        let (t, psi, pcr) = build_output(&spec, &input());
+        assert_eq!(t.get(0x100), PidAction::Forward(0x1000));
+        assert_eq!(pcr, Some(0x1000), "the program keeps its PCR");
+        assert_eq!(psi.pmt.pcr_pid, 0x1000);
+        assert_eq!(psi.pmt.streams.len(), 3, "no stream is lost");
+        assert_ne!(psi.pmt_pid, 0x1000, "the PMT moved");
+        assert_eq!(psi.pmt_pid, 0x1001, "to the next free PID from 0x1000");
+        assert_eq!(psi.pat.pmt_pid(5), Some(psi.pmt_pid));
+        let out: Vec<u16> = psi.pmt.streams.iter().map(|s| s.pid).collect();
+        assert!(!out.contains(&psi.pmt_pid));
     }
 
     #[test]

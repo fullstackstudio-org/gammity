@@ -9,6 +9,7 @@ use std::time::Duration;
 use common::{collect, fixture, pcr_span, registry, subscribe};
 use gammity_config::model::FileInput;
 use gammity_input::FileFactory;
+use gammity_ts::packet::TsPacket;
 
 fn fixture_path() -> String {
     format!(
@@ -47,10 +48,15 @@ async fn plays_in_real_time_byte_identical() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn loop_restarts_and_marks_the_discontinuity() {
-    let want = fixture();
-    let factory = FileFactory::new(&file_input(true)).unwrap();
+/// Plays `name` through two passes and checks the wrap: same data, a discontinuity flag on the
+/// first PCR packet of every PCR PID, and counters that keep counting on every PID.
+async fn check_loop(name: &str) {
+    let path = format!("{}/../../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+    let want = std::fs::read(&path).unwrap();
+    let input: FileInput =
+        serde_json::from_value(serde_json::json!({ "id": "f", "path": path, "loop": true }))
+            .unwrap();
+    let factory = FileFactory::new(&input).unwrap();
     let stats = factory.stats();
     let registry = registry();
     let mut sub = subscribe(&registry, factory);
@@ -62,18 +68,77 @@ async fn loop_restarts_and_marks_the_discontinuity() {
     assert!(got[..want.len()] == want[..], "first pass differs");
     assert!(stats.loops.get() >= 1);
 
-    // The second pass is the same data, except that the discontinuity indicator is set on the
-    // first PCR packet.
-    let second = &got[want.len()..];
-    let diffs: Vec<usize> = (0..want.len()).filter(|&i| second[i] != want[i]).collect();
-    assert_eq!(diffs.len(), 1, "unexpected differences at {diffs:?}");
-    let i = diffs[0];
-    assert_eq!(i % 188, 5, "the flags byte of the adaptation field changes");
-    assert_eq!(
-        second[i] ^ want[i],
-        0x80,
-        "only the discontinuity bit differs"
-    );
+    let packets = |d: &[u8]| -> Vec<[u8; 188]> { d.as_chunks::<188>().0.to_vec() };
+    let first = packets(&got[..want.len()]);
+    let second = packets(&got[want.len()..]);
+
+    // Same data apart from the continuity counter and the discontinuity flag.
+    for (i, (a, b)) in first.iter().zip(&second).enumerate() {
+        let (mut a, mut b) = (*a, *b);
+        a[3] &= 0xF0;
+        b[3] &= 0xF0;
+        if TsPacket::new(&a).pcr().is_some() {
+            a[5] &= 0x7F;
+            b[5] &= 0x7F;
+        }
+        assert!(a == b, "packet {i} differs beyond CC/discontinuity");
+    }
+
+    // Every PCR PID has exactly its first PCR packet flagged in the second pass.
+    let mut pcr_pids = std::collections::BTreeSet::new();
+    for raw in &first {
+        let p = TsPacket::new(raw);
+        if p.pcr().is_some() {
+            pcr_pids.insert(p.pid());
+        }
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for raw in &second {
+        let p = TsPacket::new(raw);
+        if p.pcr().is_some() {
+            assert_eq!(
+                p.discontinuity(),
+                seen.insert(p.pid()),
+                "pid {:#x}: only its first PCR packet is flagged",
+                p.pid()
+            );
+        } else {
+            assert!(!p.discontinuity());
+        }
+    }
+    assert_eq!(seen, pcr_pids);
+
+    // Continuity over both passes, per PID: payload packets count on, others repeat.
+    let mut last: std::collections::HashMap<u16, u8> = std::collections::HashMap::new();
+    for (i, raw) in first.iter().chain(&second).enumerate() {
+        let p = TsPacket::new(raw);
+        if p.pid() == 0x1FFF {
+            continue;
+        }
+        if let Some(prev) = last.insert(p.pid(), p.cc()) {
+            let want_cc = if p.has_payload() {
+                (prev + 1) & 0xF
+            } else {
+                prev
+            };
+            assert!(
+                p.cc() == want_cc || p.cc() == prev,
+                "packet {i} pid {:#x}: cc {} after {prev}",
+                p.pid(),
+                p.cc()
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn loop_restarts_and_marks_the_discontinuity() {
+    check_loop("h264_aac_spts.ts").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn loop_of_an_mpts_flags_every_pcr_pid_and_keeps_counters_continuous() {
+    check_loop("mpts_3programs.ts").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

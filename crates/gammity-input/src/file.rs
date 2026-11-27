@@ -13,11 +13,16 @@
 //!
 //! # Looping and the discontinuity signal
 //!
-//! At the end of the file the source starts over (`loop: true`). The new pass has a different
-//! PCR/CC timeline, so the loop is signalled in two ways that the stream can use:
+//! At the end of the file the source starts over (`loop: true`). The PCR timeline jumps back at
+//! the wrap, but the stream stays continuous at the transport level:
 //!
-//! - in band: the first PCR packet of every pass after the first has the
-//!   `discontinuity_indicator` set in its adaptation field;
+//! - PCR: the first PCR-carrying packet of EVERY PCR PID (not only the pacing PID, so also the
+//!   other programs of an MPTS) in every pass after the first has the `discontinuity_indicator`
+//!   set in its adaptation field;
+//! - continuity counters: after the first pass every PID continues counting where it left off
+//!   (a per-PID offset is added to the original counters, in place on the slab; the first pass
+//!   is untouched and passes through zero-copy). Packets without payload do not advance the
+//!   counter, as the standard requires, so a looped file shows no CC error at the wrap;
 //! - out of band: [`FileStats::loops`] counts the completed passes.
 //!
 //! Without `loop` the source plays the file once, sets the status to `Stopped` and then idles
@@ -35,7 +40,9 @@ use gammity_core::{
     Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus, TsChunk,
 };
 use gammity_ts::aligner::TsAligner;
-use gammity_ts::packet::{TS_PACKET_SIZE, TsPacket, set_discontinuity};
+use gammity_ts::packet::{
+    AdaptationFieldControl, PID_NULL, TS_PACKET_SIZE, TsPacket, set_cc, set_discontinuity,
+};
 use gammity_ts::pcr::{PCR_HZ, Pcr};
 use tokio::fs::File;
 use tokio::io::AsyncReadExt;
@@ -117,7 +124,7 @@ impl SourceFactory for FileFactory {
             sched_end: Instant::now(),
             last_pcr: None,
             pcr_pid: None,
-            mark_discontinuity: false,
+            looping: LoopFixer::new(),
         }))
     }
 }
@@ -130,8 +137,89 @@ struct FileSource {
     sched_end: Instant,
     last_pcr: Option<Pcr>,
     pcr_pid: Option<u16>,
-    /// Set the discontinuity indicator on the next PCR packet (first pass after a loop).
-    mark_discontinuity: bool,
+    /// Per-pass rewriting of continuity counters and PCR discontinuity flags.
+    looping: LoopFixer,
+}
+
+/// Number of distinct PIDs (13 bits).
+const PID_COUNT: usize = 0x2000;
+/// Marker for "no value yet" in the per-PID tables (valid counters are 0..=15).
+const UNSET: u8 = 0xFF;
+
+/// Makes the passes after the first one continue the first: it flags the first PCR packet of
+/// every PCR PID with a discontinuity and shifts the continuity counters of every PID so they
+/// count on across the wrap. Fixed-size tables, so there is no per-packet allocation.
+struct LoopFixer {
+    /// True from the second pass on.
+    rewrite: bool,
+    /// Counter the next payload packet of each PID must carry ([`UNSET`] = PID not seen yet).
+    next: Box<[u8; PID_COUNT]>,
+    /// Counter offset of each PID in this pass ([`UNSET`] = not decided yet).
+    offset: Box<[u8; PID_COUNT]>,
+    /// PIDs whose PCR discontinuity was already flagged in this pass.
+    flagged: Box<[bool; PID_COUNT]>,
+}
+
+impl LoopFixer {
+    fn new() -> Self {
+        Self {
+            rewrite: false,
+            next: Box::new([UNSET; PID_COUNT]),
+            offset: Box::new([UNSET; PID_COUNT]),
+            flagged: Box::new([false; PID_COUNT]),
+        }
+    }
+
+    /// Called at the start of every pass after the first one.
+    fn next_pass(&mut self) {
+        self.rewrite = true;
+        self.offset.fill(UNSET);
+        self.flagged.fill(false);
+    }
+
+    /// Processes one aligned packet in place (just before it is published).
+    fn process(&mut self, packet: &mut [u8]) {
+        let Some(view) = TsPacket::from_slice(packet) else {
+            return;
+        };
+        let pid = usize::from(view.pid());
+        if pid == usize::from(PID_NULL) {
+            return;
+        }
+        let (cc, has_payload, has_pcr, afc) = (
+            view.cc(),
+            view.has_payload(),
+            view.pcr().is_some(),
+            view.afc(),
+        );
+        if self.rewrite && has_pcr && !self.flagged[pid] {
+            self.flagged[pid] = true;
+            // Err/false cannot happen for a packet that carries a PCR.
+            let _ = set_discontinuity(packet, true);
+        }
+        if afc == AdaptationFieldControl::Reserved {
+            return;
+        }
+        let mut out = cc;
+        if self.rewrite {
+            if self.offset[pid] == UNSET {
+                // A payload packet must carry `next`; one without payload repeats the counter
+                // of the last payload packet.
+                let expected = match self.next[pid] {
+                    UNSET => cc,
+                    n if has_payload => n,
+                    n => (n + 15) & 0x0F,
+                };
+                self.offset[pid] = expected.wrapping_sub(cc) & 0x0F;
+            }
+            let offset = self.offset[pid];
+            if offset != 0 {
+                out = (cc + offset) & 0x0F;
+                let _ = set_cc(packet, out);
+            }
+        }
+        self.next[pid] = (out + 1) & 0x0F;
+    }
 }
 
 #[async_trait]
@@ -152,7 +240,7 @@ impl Source for FileSource {
                 return Ok(());
             }
             self.stats.loops.inc();
-            self.mark_discontinuity = true;
+            self.looping.next_pass();
         }
     }
 }
@@ -195,13 +283,6 @@ impl FileSource {
             if let Some((index, pid, pcr)) = find_pcr(&pending, scanned, self.pcr_pid) {
                 self.pcr_pid = Some(pid);
                 let n = index + 1;
-                if std::mem::take(&mut self.mark_discontinuity) {
-                    let at = index * TS_PACKET_SIZE;
-                    if let Some(p) = pending.get_mut(at..at + TS_PACKET_SIZE) {
-                        // Err/false cannot happen for a packet that carries a PCR.
-                        let _ = set_discontinuity(p, true);
-                    }
-                }
                 if !self.emit_segment(&mut pending, n, pcr, ctx).await {
                     return Ok(false);
                 }
@@ -279,7 +360,7 @@ impl FileSource {
 
     /// Publishes `n` packets spread evenly over `span` starting at `start`. False on cancel.
     async fn emit(
-        &self,
+        &mut self,
         pending: &mut BytesMut,
         n: usize,
         start: Instant,
@@ -302,7 +383,11 @@ impl FileSource {
                     }
                 }
             }
-            let data = pending.split_to(count * TS_PACKET_SIZE).freeze();
+            let mut data = pending.split_to(count * TS_PACKET_SIZE);
+            for packet in data.as_chunks_mut::<TS_PACKET_SIZE>().0 {
+                self.looping.process(packet);
+            }
+            let data = data.freeze();
             ctx.publish(TsChunk::new_unchecked(data, std::time::Instant::now()));
         }
         !ctx.cancel.is_cancelled()
@@ -317,6 +402,115 @@ mod tests {
     fn tick_conversion() {
         assert_eq!(ticks_to_duration(27_000_000), Duration::from_secs(1));
         assert_eq!(ticks_to_duration(27_000), Duration::from_millis(1));
+    }
+
+    /// A packet with payload only (`pcr: false`) or with an adaptation field carrying a PCR.
+    fn pkt(pid: u16, cc: u8, payload: bool, pcr: bool) -> [u8; TS_PACKET_SIZE] {
+        let mut p = [0xFFu8; TS_PACKET_SIZE];
+        p[0] = 0x47;
+        p[1] = (pid >> 8) as u8;
+        p[2] = pid as u8;
+        let afc = match (pcr, payload) {
+            (false, true) => 0x10,
+            (false, false) => 0x20,
+            (true, true) => 0x30,
+            (true, false) => 0x20,
+        };
+        p[3] = afc | cc;
+        if pcr {
+            p[4] = 7;
+            p[5] = 0x10;
+            p[6..12].copy_from_slice(&[0, 0, 0, 0, 0x7E, 0]);
+        } else if !payload {
+            p[4] = 183;
+            p[5] = 0;
+        }
+        p
+    }
+
+    fn run(fix: &mut LoopFixer, mut p: [u8; TS_PACKET_SIZE]) -> [u8; TS_PACKET_SIZE] {
+        fix.process(&mut p);
+        p
+    }
+
+    #[test]
+    fn wrap_flags_the_first_pcr_of_every_pcr_pid() {
+        let mut fix = LoopFixer::new();
+        // First pass: untouched.
+        for pid in [0x100, 0x200] {
+            let p = run(&mut fix, pkt(pid, 0, true, true));
+            assert!(
+                !TsPacket::new(&p).discontinuity(),
+                "first pass is not flagged"
+            );
+        }
+        fix.next_pass();
+        for pid in [0x100, 0x200] {
+            let first = run(&mut fix, pkt(pid, 0, true, true));
+            assert!(
+                TsPacket::new(&first).discontinuity(),
+                "pid {pid:#x} flagged"
+            );
+            let second = run(&mut fix, pkt(pid, 1, true, true));
+            assert!(
+                !TsPacket::new(&second).discontinuity(),
+                "only the first PCR"
+            );
+        }
+        // Non-PCR packets never get the flag.
+        let plain = run(&mut fix, pkt(0x101, 0, true, false));
+        assert!(!TsPacket::new(&plain).discontinuity());
+        // A further wrap flags again.
+        fix.next_pass();
+        let again = run(&mut fix, pkt(0x200, 0, true, true));
+        assert!(TsPacket::new(&again).discontinuity());
+    }
+
+    #[test]
+    fn counters_continue_across_the_wrap() {
+        let mut fix = LoopFixer::new();
+        // Pass 1 of the file: video 0..=4 (the last one without payload), audio 0..=2.
+        for cc in 0..4 {
+            run(&mut fix, pkt(0x100, cc, true, false));
+        }
+        run(&mut fix, pkt(0x100, 3, false, false));
+        for cc in 0..=2 {
+            run(&mut fix, pkt(0x101, cc, true, false));
+        }
+        fix.next_pass();
+        // Pass 2 restarts at 0 and must continue after 3 resp. 2.
+        let mut v = Vec::new();
+        for cc in 0..3 {
+            v.push(TsPacket::new(&run(&mut fix, pkt(0x100, cc, true, false))).cc());
+        }
+        assert_eq!(v, [4, 5, 6]);
+        let a = run(&mut fix, pkt(0x101, 0, true, false));
+        assert_eq!(TsPacket::new(&a).cc(), 3);
+        // Third pass: video ended at 6 -> next is 7; the PID that starts with a payload-less
+        // packet repeats the counter of the previous payload packet.
+        fix.next_pass();
+        let first = run(&mut fix, pkt(0x100, 0, false, false));
+        assert_eq!(
+            TsPacket::new(&first).cc(),
+            6,
+            "payload-less repeats the last counter"
+        );
+        let next = run(&mut fix, pkt(0x100, 1, true, false));
+        assert_eq!(TsPacket::new(&next).cc(), 7);
+    }
+
+    #[test]
+    fn null_packets_and_untouched_first_pass() {
+        let mut fix = LoopFixer::new();
+        let original = pkt(0x100, 9, true, false);
+        assert_eq!(
+            run(&mut fix, original),
+            original,
+            "first pass is not rewritten"
+        );
+        fix.next_pass();
+        let null = pkt(0x1FFF, 5, true, false);
+        assert_eq!(run(&mut fix, null), null, "null packets are left alone");
     }
 
     #[test]

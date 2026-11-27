@@ -23,6 +23,8 @@ pub struct Analysis {
     pub cc_errors: BTreeMap<u16, usize>,
     /// Packet index and PID of every continuity error.
     pub cc_error_at: Vec<(usize, u16)>,
+    /// Counter jumps on packets that carry the discontinuity indicator (not in `cc_errors`).
+    pub cc_jumps_flagged: usize,
     /// Packet index of every packet with the discontinuity indicator.
     pub discontinuity_at: Vec<usize>,
     /// Section CRC/structure errors seen on the PAT and PMT PIDs.
@@ -91,19 +93,6 @@ impl Analysis {
             .collect()
     }
 
-    /// Excuses continuity errors that sit within `window` packets of a packet with the
-    /// discontinuity indicator: a looping file source restarts every PID's counter at the
-    /// wrap and signals it only on its first PCR packet.
-    pub fn excuse_loops(&mut self, window: usize) {
-        let flags = self.discontinuity_at.clone();
-        self.cc_error_at
-            .retain(|(i, _)| !flags.iter().any(|f| i.abs_diff(*f) <= window));
-        self.cc_errors.clear();
-        for (_, pid) in &self.cc_error_at {
-            *self.cc_errors.entry(*pid).or_default() += 1;
-        }
-    }
-
     /// Fails the test if the capture is structurally unclean. `what` names the scenario.
     pub fn assert_clean(&self, what: &str) {
         assert_eq!(self.trailing_bytes, 0, "{what}: capture is not 188-aligned");
@@ -159,12 +148,17 @@ pub fn analyze(data: &[u8]) -> Analysis {
         if pid != PID_NULL && p.has_payload() {
             let cc = p.cc();
             if let Some(prev) = last_cc.insert(pid, cc)
-                && !p.discontinuity()
                 && cc != (prev + 1) & 0x0F
                 && cc != prev
             {
-                *a.cc_errors.entry(pid).or_default() += 1;
-                a.cc_error_at.push((index, pid));
+                if p.discontinuity() {
+                    // Legal on the wire, but a source that has no reason to break the
+                    // counters (a looping file) must not do it.
+                    a.cc_jumps_flagged += 1;
+                } else {
+                    *a.cc_errors.entry(pid).or_default() += 1;
+                    a.cc_error_at.push((index, pid));
+                }
             }
         }
 

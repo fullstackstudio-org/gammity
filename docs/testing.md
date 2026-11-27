@@ -96,11 +96,13 @@ CBR-pacing van fase 6.
 `tests/harness.rs` test het harnas zelf: de analyse moet verloren pakketten, kapotte sync-bytes en
 onverklaarde PID's ook echt zien, anders zegt een geslaagd scenario niets.
 
-### Bekende eigenaardigheid: file-input met `loop`
+### File-input met `loop`
 
-Bij het omlopen van het bestand begint elke PID weer bij zijn oorspronkelijke continuity counter, maar alleen
-het eerste PCR-pakket van de pacing-PCR-PID krijgt een `discontinuity_indicator`. De file-scenario's
-nemen daarom minder dan één doorgang (80 %) op; `file_loop_is_signalled_on_the_pcr` test het omlopen apart.
+Bij het omlopen van het bestand krijgt het eerste PCR-pakket van elke PCR-PID een `discontinuity_indicator`
+(ook de andere programma's van een MPTS) en tellen de continuity counters van elke PID gewoon door: de
+bron herschrijft ze na de eerste doorgang. De meeste file-scenario's nemen voor de zekerheid minder dan
+één doorgang (80 %) op; `file_loop_is_signalled_on_the_pcr_and_continuous` en
+`file_loop_of_program_102_is_continuous` lopen 2,5 keer rond en eisen 0 CC-fouten.
 
 ## Fixtures
 
