@@ -7,6 +7,12 @@
 //! the last output value. The switch also inserts one adaptation-field-only packet with
 //! `discontinuity_indicator = 1` on the output PCR PID (it carries no payload, so it does not
 //! advance the counter) to tell receivers the time base may jump.
+//!
+//! A restart of the stream task (hot reload, crash) is handled the same way: the counters of
+//! the previous pipeline are carried over through [`crate::StreamCarry`] and the new pipeline
+//! starts as if the input had switched. Outputs stay subscribed to the stream bus across the
+//! restart, so without this every receiver would see a CC error on every PID (the new
+//! carousel starts at 0) and an unflagged gap in the time base.
 
 use std::fmt;
 
@@ -15,7 +21,7 @@ use gammity_ts::packet::{TS_PACKET_SIZE, discontinuity_packet};
 use crate::analyzer::psi::PidSet;
 use crate::batch::TsBatch;
 use crate::stream::stages::plan;
-use crate::stream::{PacketStage, StageCtx};
+use crate::stream::{CarryState, PacketStage, StageCtx};
 
 const UNKNOWN: u8 = 0xFF;
 
@@ -115,6 +121,20 @@ impl PacketStage for CcFix {
     fn on_input_switch(&mut self, _ctx: &mut StageCtx) {
         self.resync.fill();
         self.pending_discontinuity = true;
+    }
+
+    fn resume(&mut self, carry: &CarryState, ctx: &mut StageCtx) {
+        if let Some(last) = &carry.cc_last_out {
+            self.last_out.copy_from_slice(&last[..]);
+            self.on_input_switch(ctx);
+        }
+    }
+
+    fn suspend(&mut self, carry: &mut CarryState) {
+        match &mut carry.cc_last_out {
+            Some(saved) => saved.copy_from_slice(&self.last_out[..]),
+            None => carry.cc_last_out = Some(self.last_out.clone()),
+        }
     }
 }
 

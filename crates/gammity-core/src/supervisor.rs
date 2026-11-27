@@ -8,7 +8,9 @@
 //!   (with backoff) when it fails or panics.
 //!
 //! The stream bus lives in the slot, not in the stream task, so outputs keep their
-//! subscription while the stream task restarts. Readers (API, stats hub) use a cheap
+//! subscription while the stream task restarts. Next to it the slot keeps a [`StreamCarry`]:
+//! the continuity counters of the last pipeline, so what the outputs receive stays continuous
+//! across a restart (the new pipeline resyncs and flags a discontinuity on the PCR PID). Readers (API, stats hub) use a cheap
 //! [`SupervisorView`] backed by an `ArcSwap` snapshot that is replaced on every apply.
 
 use std::collections::HashMap;
@@ -30,7 +32,7 @@ use crate::restart::{
 };
 use crate::stats::{BusStats, OutputStats, StreamStats};
 use crate::stream::task::{StreamTaskCtx, run_stream};
-use crate::stream::{StreamId, StreamMeta, StreamSpec};
+use crate::stream::{StreamCarry, StreamId, StreamMeta, StreamSpec};
 
 /// What to do with one stream; produced by the config diff (task 1.8).
 #[derive(Debug, Clone)]
@@ -131,6 +133,8 @@ struct StreamSlot {
     bus: StreamBusTx,
     stats: Arc<StreamStats>,
     psi: Arc<PsiSnapshot>,
+    /// Carried over from one run of the stream task to the next (lives as long as `bus`).
+    carry: StreamCarry,
     cancel: CancellationToken,
     runner: Option<TaskHandle>,
     outputs: HashMap<OutputId, OutputSlot>,
@@ -239,6 +243,7 @@ impl Supervisor {
             bus,
             stats: Arc::new(StreamStats::default()),
             psi: Arc::new(PsiSnapshot::new()),
+            carry: StreamCarry::new(),
             cancel,
             runner: None,
             outputs: HashMap::new(),
@@ -323,6 +328,7 @@ impl Supervisor {
             bus: slot.bus.clone(),
             stats: Arc::clone(&slot.stats),
             psi: Arc::clone(&slot.psi),
+            carry: slot.carry.clone(),
             restart: self.config.restart,
             stop_timeout: self.config.stop_timeout,
             cancel: cancel.clone(),
@@ -428,6 +434,7 @@ struct StreamRunner {
     bus: StreamBusTx,
     stats: Arc<StreamStats>,
     psi: Arc<PsiSnapshot>,
+    carry: StreamCarry,
     restart: RestartPolicy,
     stop_timeout: Duration,
     cancel: CancellationToken,
@@ -446,6 +453,7 @@ impl StreamRunner {
                 out: self.bus.clone(),
                 stats: Arc::clone(&self.stats),
                 psi: Arc::clone(&self.psi),
+                carry: self.carry.clone(),
                 cancel: self.cancel.child_token(),
             };
             let started = Instant::now();

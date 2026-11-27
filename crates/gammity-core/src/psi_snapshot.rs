@@ -15,6 +15,7 @@ use arc_swap::ArcSwap;
 use bytes::Bytes;
 use gammity_ts::packet::TS_PACKET_SIZE;
 
+use crate::analyzer::psi::PidSet;
 use crate::chunk::TsChunk;
 
 /// Maximum packets per chunk handed out by [`PsiSnapshot::chunks`] (same as the stream bus).
@@ -161,6 +162,10 @@ pub(crate) struct PsiTracker {
     /// PMT PIDs of the programs in the current PAT, in PAT order, with their collector and
     /// the last complete PMT.
     pmts: Vec<PmtSlot>,
+    /// The PIDs of `pmts`: one bit test per published packet decides "not PSI".
+    pmt_pids: PidSet,
+    /// `(pid, index into pmts)` sorted by PID, for the packets that are on a PMT PID.
+    index: Vec<(u16, usize)>,
 }
 
 #[derive(Debug)]
@@ -177,6 +182,8 @@ impl PsiTracker {
             pat_collector: Collector::default(),
             pat: None,
             pmts: Vec::new(),
+            pmt_pids: PidSet::default(),
+            index: Vec::new(),
         }
     }
 
@@ -189,7 +196,10 @@ impl PsiTracker {
                 if let Some(done) = self.pat_collector.push(packet) {
                     dirty |= self.on_pat(done);
                 }
-            } else if let Some(slot) = self.pmts.iter_mut().find(|s| s.pid == pid)
+            } else if self.pmt_pids.contains(pid)
+                && let Ok(i) = self.index.binary_search_by_key(&pid, |&(p, _)| p)
+                && let Some(&(_, idx)) = self.index.get(i)
+                && let Some(slot) = self.pmts.get_mut(idx)
                 && let Some(done) = slot.collector.push(packet)
                 && done.section.first() == Some(&0x02)
                 && slot.complete.as_ref().map(|c| &c.section) != Some(&done.section)
@@ -228,6 +238,13 @@ impl PsiTracker {
                 )
             })
             .collect();
+        self.pmt_pids.clear();
+        self.index.clear();
+        for (i, slot) in self.pmts.iter().enumerate() {
+            self.pmt_pids.insert(slot.pid);
+            self.index.push((slot.pid, i));
+        }
+        self.index.sort_unstable_by_key(|&(pid, _)| pid);
         self.pat = Some(done);
         true
     }
@@ -251,10 +268,13 @@ fn parse_pmt_pids(section: &[u8]) -> Vec<u16> {
         return Vec::new();
     };
     let mut pids: Vec<u16> = Vec::new();
+    let mut seen = PidSet::default();
     for entry in body.as_chunks::<4>().0 {
         let program = (u16::from(entry[0]) << 8) | u16::from(entry[1]);
         let pid = (u16::from(entry[2] & 0x1F) << 8) | u16::from(entry[3]);
-        if program != 0 && !pids.contains(&pid) {
+        // PID 0 is the PAT itself; it is handled before the PMT lookup.
+        if program != 0 && pid != 0 && !seen.contains(pid) {
+            seen.insert(pid);
             pids.push(pid);
         }
     }
@@ -379,5 +399,30 @@ mod tests {
         bad[7] = 0xFF;
         t.observe(&chunk_of(&[bad]));
         assert!(snap.packets().is_empty());
+    }
+
+    #[test]
+    fn large_mpts_pmts_are_found_through_the_pid_index() {
+        let snap = Arc::new(PsiSnapshot::new());
+        let mut t = PsiTracker::new(Arc::clone(&snap));
+        // A one-packet PAT with 40 programs, PMT PIDs in descending order.
+        let programs: Vec<(u16, u16)> = (1..=40).map(|n| (n, 0x1000 - n)).collect();
+        t.observe(&chunk_of(&[section_packet(0, 0, &pat(&programs))]));
+        assert_eq!(t.index.len(), 40);
+        // Elementary-stream packets are rejected by the bitset alone.
+        assert!(!t.pmt_pids.contains(0x100));
+        let mut cc = 0;
+        for &(n, pid) in programs.iter().rev() {
+            t.observe(&chunk_of(&[section_packet(pid, cc, &pmt(n, 1))]));
+            cc = (cc + 1) & 0x0F;
+        }
+        assert_eq!(snap.packets().len(), 41 * TS_PACKET_SIZE);
+        // PMTs are published in PAT order regardless of arrival order.
+        let packets = snap.packets();
+        let first_pmt = packets
+            .get(TS_PACKET_SIZE..2 * TS_PACKET_SIZE)
+            .expect("pmt");
+        let pid = (u16::from(first_pmt[1] & 0x1F) << 8) | u16::from(first_pmt[2]);
+        assert_eq!(pid, 0x1000 - 1);
     }
 }

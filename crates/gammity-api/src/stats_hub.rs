@@ -634,6 +634,41 @@ mod tests {
     }
 
     #[test]
+    fn a_stalled_stream_reports_no_signal() {
+        // A stalled input: the PSI carousel keeps the output analyzer fed, but the output
+        // analyzer counts elementary-stream data only, so neither side is on air.
+        let rt = StreamRuntime {
+            id: StreamId::new("s"),
+            status: CoreStatus::Running,
+            inputs: Vec::new(),
+            output_analyzer: gammity_core::AnalyzerHandle::new(),
+            output_problems: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let bus = gammity_core::StreamBusTx::new(16);
+        let info = StreamInfo {
+            id: StreamId::new("s"),
+            meta: gammity_core::StreamMeta::default(),
+            stats: Arc::default(),
+            bus_stats: Arc::clone(bus.stats()),
+            bus,
+            psi: Arc::default(),
+            outputs: Vec::new(),
+        };
+        let (s, issue) = stream_state(
+            true,
+            Some(&rt),
+            Some(&info),
+            false,
+            false,
+            true,
+            GRACE + Duration::from_secs(1),
+        );
+        assert_eq!(s, StreamState::Error);
+        assert_eq!(issue.as_deref(), Some("geen signaal op de actieve input"));
+    }
+
+    #[test]
     fn history_constants_are_sane() {
         assert_eq!(HISTORY, 60);
         assert_eq!(TICK, Duration::from_secs(1));

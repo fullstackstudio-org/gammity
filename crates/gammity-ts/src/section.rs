@@ -52,11 +52,13 @@ impl Default for SectionAssembler {
 }
 
 impl SectionAssembler {
-    /// Creates an empty assembler. Allocates one 4 KiB buffer up front.
+    /// Creates an empty assembler. Does not allocate: the 4 KiB section buffer is reserved
+    /// once, when the first section starts, so idle assemblers (programs that never send a
+    /// PMT) cost nothing.
     #[must_use]
     pub fn new() -> Self {
         Self {
-            buf: Vec::with_capacity(SHORT_HEADER_LEN + MAX_SECTION_LENGTH),
+            buf: Vec::new(),
             active: false,
             last_cc: None,
             discontinuities: 0,
@@ -140,6 +142,11 @@ impl SectionAssembler {
         while let Some(&first) = cur.first() {
             if first == 0xFF {
                 break; // stuffing
+            }
+            if self.buf.capacity() == 0 {
+                // One allocation for the life of the assembler; the buffer never grows past it.
+                self.buf
+                    .reserve_exact(SHORT_HEADER_LEN + MAX_SECTION_LENGTH);
             }
             self.buf.clear();
             self.active = true;
@@ -398,6 +405,22 @@ mod tests {
         p.extend_from_slice(payload);
         p.resize(TS_PACKET_SIZE, 0xFF);
         p
+    }
+
+    #[test]
+    fn assembler_allocates_only_when_a_section_starts() {
+        let asm = SectionAssembler::new();
+        assert_eq!(asm.buf.capacity(), 0);
+        // A packet without PUSI on an idle assembler starts nothing.
+        let (out, asm) = assemble(&raw_packet(0x100, 0, false, &[1, 2, 3]));
+        assert!(out.is_empty());
+        assert_eq!(asm.buf.capacity(), 0);
+        let s = long_section(0x42, &[1, 2, 3]);
+        let mut payload = vec![0];
+        payload.extend_from_slice(&s);
+        let (out, asm) = assemble(&raw_packet(0x100, 0, true, &payload));
+        assert_eq!(out, vec![s]);
+        assert!(asm.buf.capacity() >= SHORT_HEADER_LEN + MAX_SECTION_LENGTH);
     }
 
     #[test]

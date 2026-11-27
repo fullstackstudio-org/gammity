@@ -9,7 +9,7 @@ pub mod stages;
 pub(crate) mod task;
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -126,6 +126,44 @@ impl StageCtx {
     }
 }
 
+/// State that one run of a stream's pipeline leaves for the next run of the same stream.
+///
+/// The supervisor keeps one per stream slot, next to the stream bus: outputs stay subscribed
+/// to that bus while the stream task restarts (hot reload, crash), so what they receive must
+/// continue where the previous pipeline stopped. Stages write into it when the pipeline stops
+/// ([`PacketStage::suspend`]) and read it when a new pipeline starts ([`PacketStage::resume`]).
+/// The lock is taken only at those two moments, never on the packet path.
+#[derive(Debug, Clone, Default)]
+pub struct StreamCarry(Arc<Mutex<CarryState>>);
+
+impl StreamCarry {
+    /// Creates an empty carry (a stream that never ran).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Runs `f` on the carried state.
+    pub(crate) fn with<R>(&self, f: impl FnOnce(&mut CarryState) -> R) -> R {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        f(&mut state)
+    }
+}
+
+/// The carried state itself; see [`StreamCarry`].
+#[derive(Default)]
+pub struct CarryState {
+    /// Last continuity counter per output PID (`0xFF` = none), from [`stages::CcFix`].
+    pub(crate) cc_last_out: Option<Box<[u8; 0x2000]>>,
+}
+
+impl fmt::Debug for CarryState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CarryState")
+            .field("cc_last_out", &self.cc_last_out.is_some())
+            .finish()
+    }
+}
+
 /// Copies packets of an input chunk into the stream's batch. This is the one copy per
 /// forwarded packet on the datapath; only what the selector copies reaches the stages.
 pub trait Selector: Send {
@@ -151,6 +189,14 @@ pub trait PacketStage: Send {
     fn next_wakeup(&self) -> Option<Instant> {
         None
     }
+
+    /// Called once before the first packet when the pipeline starts on a stream that ran
+    /// before (restart, hot reload), with what the previous pipeline left in `carry`.
+    fn resume(&mut self, _carry: &CarryState, _ctx: &mut StageCtx) {}
+
+    /// Called when the pipeline stops (also when the stream task panics or is aborted);
+    /// saves what the next pipeline of the same stream needs.
+    fn suspend(&mut self, _carry: &mut CarryState) {}
 }
 
 /// Selector that forwards every packet.
