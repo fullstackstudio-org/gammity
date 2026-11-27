@@ -5,6 +5,7 @@
 //! [`TsBatch`], then a chain of in-place [`PacketStage`]s) and publishes the result on its
 //! stream bus in chunks of at most 7 packets.
 
+pub mod stages;
 pub(crate) mod task;
 
 use std::fmt;
@@ -100,13 +101,29 @@ pub struct StreamSpec {
     pub settings: StreamSettings,
 }
 
-/// Context handed to selectors and stages on every call.
+/// Context handed to selectors and stages on every call. The stream task keeps one context
+/// for the life of the pipeline, so it also carries state the selector shares with the stages.
 #[derive(Debug, Clone)]
 pub struct StageCtx {
     /// Current time (tokio clock, so tests with paused time are deterministic).
     pub now: Instant,
     /// Index of the active input slot.
     pub input: usize,
+    /// The selected program and its PID plan, published by the selector
+    /// ([`stages::ProgramSelector`]) and read by the later stages. Replaced (never mutated)
+    /// when the PSI changes.
+    pub program: Option<Arc<stages::ProgramPlan>>,
+}
+
+impl StageCtx {
+    /// Creates a context without a program plan.
+    pub fn new(now: Instant, input: usize) -> Self {
+        Self {
+            now,
+            input,
+            program: None,
+        }
+    }
 }
 
 /// Copies packets of an input chunk into the stream's batch. This is the one copy per
@@ -158,6 +175,14 @@ impl fmt::Debug for Pipeline {
 }
 
 impl Pipeline {
+    /// Tells the selector and every stage, in order, that the active input changed.
+    pub fn input_switch(&mut self, ctx: &mut StageCtx) {
+        self.selector.on_input_switch(ctx);
+        for stage in &mut self.stages {
+            stage.on_input_switch(ctx);
+        }
+    }
+
     /// Forwards everything unchanged.
     pub fn passthrough() -> Self {
         Self {

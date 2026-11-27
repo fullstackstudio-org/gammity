@@ -36,7 +36,8 @@ pub(crate) struct StreamCore {
     out: StreamBusTx,
     stats: Arc<StreamStats>,
     settings: StreamSettings,
-    active_input: usize,
+    /// Context shared by the selector and the stages; lives as long as the pipeline.
+    ctx: StageCtx,
     /// When the oldest committed-but-unpublished packet was committed.
     pending_since: Option<Instant>,
     /// Arrival time of the input chunk the oldest pending packet came from.
@@ -71,7 +72,7 @@ impl StreamCore {
                 budget: settings.budget.max(1),
                 ..settings
             },
-            active_input: 0,
+            ctx: StageCtx::new(Instant::now(), 0),
             pending_since: None,
             pending_recv: None,
         }
@@ -81,15 +82,11 @@ impl StreamCore {
     pub(crate) fn ingest(&mut self, chunk: &TsChunk, now: Instant) {
         self.stats.input_chunks.inc();
         self.stats.input_packets.add(chunk.packet_count() as u64);
-        let mut ctx = StageCtx {
-            now,
-            input: self.active_input,
-        };
-        self.pipeline
-            .selector
-            .select(chunk, &mut self.batch, &mut ctx);
+        let ctx = &mut self.ctx;
+        ctx.now = now;
+        self.pipeline.selector.select(chunk, &mut self.batch, ctx);
         for stage in &mut self.pipeline.stages {
-            stage.process(&mut self.batch, &mut ctx);
+            stage.process(&mut self.batch, ctx);
         }
         self.batch.commit();
         if self.batch.committed_len() > 0 && self.pending_recv.is_none() {

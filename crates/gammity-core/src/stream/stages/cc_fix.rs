@@ -1,0 +1,204 @@
+//! `cc_fix`: continuity counters per output PID.
+//!
+//! Every output PID has an offset: `out_cc = (in_cc + offset) & 0xF`. In steady state the
+//! offset is 0, so errors of the source stay visible (transparent) and duplicates stay
+//! duplicates. On an input switch every PID is marked for resync: the first packet with
+//! payload of each PID after the switch gets an offset that makes the counter continue from
+//! the last output value. The switch also inserts one adaptation-field-only packet with
+//! `discontinuity_indicator = 1` on the output PCR PID (it carries no payload, so it does not
+//! advance the counter) to tell receivers the time base may jump.
+
+use std::fmt;
+
+use gammity_ts::packet::{TS_PACKET_SIZE, discontinuity_packet};
+
+use crate::analyzer::psi::PidSet;
+use crate::batch::TsBatch;
+use crate::stream::stages::plan;
+use crate::stream::{PacketStage, StageCtx};
+
+const UNKNOWN: u8 = 0xFF;
+
+/// The `cc_fix` stage. See the module docs.
+pub struct CcFix {
+    /// Last counter written on a packet with payload, per output PID (`UNKNOWN` = none yet).
+    last_out: Box<[u8; 0x2000]>,
+    offset: Box<[u8; 0x2000]>,
+    resync: PidSet,
+    pending_discontinuity: bool,
+}
+
+impl fmt::Debug for CcFix {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CcFix")
+            .field("pending_discontinuity", &self.pending_discontinuity)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for CcFix {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CcFix {
+    /// Creates the stage.
+    pub fn new() -> Self {
+        Self {
+            last_out: Box::new([UNKNOWN; 0x2000]),
+            offset: Box::new([0; 0x2000]),
+            resync: PidSet::default(),
+            pending_discontinuity: false,
+        }
+    }
+
+    /// The last output counter of `pid`, if any packet with payload was sent on it.
+    pub fn last_cc(&self, pid: u16) -> Option<u8> {
+        self.last_out
+            .get(usize::from(pid & 0x1FFF))
+            .copied()
+            .filter(|&c| c != UNKNOWN)
+    }
+
+    fn fix(&mut self, p: &mut [u8; TS_PACKET_SIZE]) {
+        let pid = (u16::from(p[1] & 0x1F) << 8) | u16::from(p[2]);
+        let idx = usize::from(pid);
+        let has_payload = p[3] & 0x10 != 0;
+        let in_cc = p[3] & 0x0F;
+        let last = self.last_out[idx];
+        if self.resync.contains(pid) {
+            if !has_payload {
+                // Before the first payload packet of the new input: repeat the last counter.
+                if last != UNKNOWN {
+                    p[3] = (p[3] & 0xF0) | last;
+                }
+                return;
+            }
+            self.offset[idx] = if last == UNKNOWN {
+                0
+            } else {
+                (last + 1).wrapping_sub(in_cc) & 0x0F
+            };
+            self.resync.remove(pid);
+        }
+        let out = (in_cc + self.offset[idx]) & 0x0F;
+        p[3] = (p[3] & 0xF0) | out;
+        if has_payload {
+            self.last_out[idx] = out;
+        }
+    }
+}
+
+impl PacketStage for CcFix {
+    fn process(&mut self, batch: &mut TsBatch, ctx: &mut StageCtx) {
+        if self.pending_discontinuity
+            && let Some(pcr) = plan(ctx).and_then(|p| p.pcr_pid)
+        {
+            let cc = self.last_cc(pcr).unwrap_or(0);
+            if let Ok(pkt) = discontinuity_packet(pcr, cc) {
+                // The packet already carries its final counter; do not run it through `fix`.
+                if batch.insert_packets(0, &pkt).is_ok() {
+                    self.pending_discontinuity = false;
+                    for p in batch.iter_mut().skip(1) {
+                        self.fix(p);
+                    }
+                    return;
+                }
+            }
+        }
+        for p in batch.iter_mut() {
+            self.fix(p);
+        }
+    }
+
+    fn on_input_switch(&mut self, _ctx: &mut StageCtx) {
+        self.resync.fill();
+        self.pending_discontinuity = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stream::stages::{PidTable, ProgramPlan, PsiMode};
+    use gammity_ts::TsPacket;
+    use gammity_ts::packet::SYNC_BYTE;
+    use std::sync::Arc;
+    use tokio::time::Instant;
+
+    fn pkt(pid: u16, cc: u8) -> [u8; TS_PACKET_SIZE] {
+        let mut p = [0xFFu8; TS_PACKET_SIZE];
+        p[0] = SYNC_BYTE;
+        p[1] = (pid >> 8) as u8;
+        p[2] = pid as u8;
+        p[3] = 0x10 | cc;
+        p
+    }
+
+    fn ctx() -> StageCtx {
+        let mut c = StageCtx::new(Instant::now(), 0);
+        c.program = Some(Arc::new(ProgramPlan {
+            generation: 1,
+            mode: PsiMode::Passthrough,
+            table: PidTable::identity(),
+            input: None,
+            output: None,
+            pcr_pid: Some(0x100),
+        }));
+        c
+    }
+
+    fn run(stage: &mut CcFix, ctx: &mut StageCtx, pkts: &[(u16, u8)]) -> Vec<(u16, u8, bool)> {
+        let mut b = TsBatch::new();
+        for &(pid, cc) in pkts {
+            b.extend_from_packets(&pkt(pid, cc)).expect("aligned");
+        }
+        stage.process(&mut b, ctx);
+        b.iter()
+            .map(|p| {
+                let t = TsPacket::new(p);
+                (t.pid(), t.cc(), t.discontinuity())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn transparent_until_switch_then_continuous() {
+        let mut s = CcFix::new();
+        let mut c = ctx();
+        // Steady state: unchanged, source errors stay visible.
+        assert_eq!(
+            run(
+                &mut s,
+                &mut c,
+                &[(0x100, 3), (0x100, 4), (0x101, 9), (0x101, 11)]
+            ),
+            vec![
+                (0x100, 3, false),
+                (0x100, 4, false),
+                (0x101, 9, false),
+                (0x101, 11, false)
+            ]
+        );
+        s.on_input_switch(&mut c);
+        // New input starts at other counters; output continues, PCR PID gets a discontinuity
+        // packet first that repeats the last counter.
+        assert_eq!(
+            run(
+                &mut s,
+                &mut c,
+                &[(0x100, 14), (0x101, 0), (0x100, 15), (0x101, 1)]
+            ),
+            vec![
+                (0x100, 4, true),
+                (0x100, 5, false),
+                (0x101, 12, false),
+                (0x100, 6, false),
+                (0x101, 13, false)
+            ]
+        );
+        // Afterwards the offset sticks.
+        assert_eq!(run(&mut s, &mut c, &[(0x100, 0)]), vec![(0x100, 7, false)]);
+    }
+}
