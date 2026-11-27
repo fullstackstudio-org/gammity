@@ -81,6 +81,6 @@ scenarios! {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn file_loop_is_signalled_on_the_pcr() {
-    file_loop_is_signalled(H264).await;
+async fn file_loop_is_signalled_on_the_pcr_and_continuous() {
+    file_loop_is_continuous(H264, &Transform::none()).await;
 }

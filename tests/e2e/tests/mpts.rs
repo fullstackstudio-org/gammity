@@ -57,3 +57,10 @@ async fn http_to_udp_program_102_with_remapped_video() {
 async fn srt_listener_to_udp_program_103() {
     srt_listener_to_udp(MPTS, &Transform::program(103)).await;
 }
+
+/// The looped MPTS file wraps with the PCR of the selected (non-first) program flagged and
+/// without CC errors on any of its PIDs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn file_loop_of_program_102_is_continuous() {
+    file_loop_is_continuous(MPTS, &Transform::program(102)).await;
+}
