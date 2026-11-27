@@ -1,14 +1,17 @@
 //! HTTP API (REST, WebSocket) and embedded web UI for gammity.
 
+pub mod play;
 mod ui;
 
-use std::{io, time::Duration};
+use std::{io, net::SocketAddr, time::Duration};
 
 use axum::{
     Json, Router,
-    http::{HeaderMap, Method, StatusCode, Uri},
+    extract::{ConnectInfo, Request, State},
+    http::StatusCode,
     response::{IntoResponse, Response},
     routing::get,
+    serve::ListenerExt,
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -17,13 +20,26 @@ use tokio_util::sync::CancellationToken;
 /// Maximum time the server waits for open connections after shutdown was requested.
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(800);
 
-/// Builds the complete HTTP router: API routes first, then the embedded SPA.
+pub use play::{AllowAll, PlayAccess, PlayDenied, PlayRequest, PlayState};
+
+/// Builds the complete HTTP router without play routes: API routes first, then the embedded
+/// SPA.
 pub fn router() -> Router {
+    router_with_play(None)
+}
+
+/// Builds the complete HTTP router. With a [`PlayState`] the registered HTTP-TS outputs
+/// (`/play/{id}` by default, or their configured path) are served as well; they take
+/// precedence over the SPA but not over `/api`.
+pub fn router_with_play(play: Option<PlayState>) -> Router {
     let api = Router::new()
         .route("/health", get(health))
         .fallback(api_not_found);
 
-    Router::new().nest("/api/v1", api).fallback(fallback)
+    Router::new()
+        .nest("/api/v1", api)
+        .fallback(fallback)
+        .with_state(play)
 }
 
 async fn health() -> Json<Value> {
@@ -34,23 +50,44 @@ async fn api_not_found() -> (StatusCode, Json<Value>) {
     (StatusCode::NOT_FOUND, Json(json!({ "error": "not_found" })))
 }
 
-/// Unknown `/api` paths are a JSON 404 (never the SPA); everything else is the SPA.
-async fn fallback(method: Method, uri: Uri, headers: HeaderMap) -> Response {
-    let path = uri.path();
+/// Unknown `/api` paths are a JSON 404 (never the SPA); play paths go to the play router;
+/// everything else is the SPA.
+async fn fallback(State(play): State<Option<PlayState>>, request: Request) -> Response {
+    let (parts, _body) = request.into_parts();
+    let path = parts.uri.path();
     if path == "/api" || path.starts_with("/api/") {
         return api_not_found().await.into_response();
     }
-    ui::serve(&method, path, &headers)
+    if let Some(play) = &play {
+        let peer = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|c| c.0);
+        if let Some(response) = play::serve(play, &parts.method, &parts.uri, &parts.headers, peer) {
+            return response;
+        }
+    }
+    ui::serve(&parts.method, path, &parts.headers)
 }
 
 /// Serves HTTP on `listener` until `cancel` fires, then shuts down gracefully
 /// (open connections get a short grace period).
 pub async fn serve(listener: TcpListener, cancel: CancellationToken) -> io::Result<()> {
-    let app = router();
+    serve_router(listener, cancel, router()).await
+}
+
+/// Like [`serve`], with a router from [`router_with_play`].
+pub async fn serve_router(
+    listener: TcpListener,
+    cancel: CancellationToken,
+    app: Router,
+) -> io::Result<()> {
     let shutdown = cancel.clone();
-    let server = axum::serve(listener, app).with_graceful_shutdown(async move {
-        shutdown.cancelled().await;
-    });
+    let service = app.into_make_service_with_connect_info::<SocketAddr>();
+    let server =
+        axum::serve(listener.tap_io(tune_connection), service).with_graceful_shutdown(async move {
+            shutdown.cancelled().await;
+        });
     tokio::select! {
         res = server => res,
         () = async {
@@ -62,3 +99,23 @@ pub async fn serve(listener: TcpListener, cancel: CancellationToken) -> io::Resu
         }
     }
 }
+
+/// Tunes every accepted connection for long-lived media streams.
+///
+/// `TCP_NODELAY` keeps small chunks from waiting for more data. `TCP_USER_TIMEOUT` makes the
+/// kernel reset a connection whose data stays unacknowledged (also when the peer advertises a
+/// zero window), so a client that stopped reading and was dropped by the session logic does
+/// not keep its socket and queue for the TCP retransmission timeout of many minutes.
+fn tune_connection(stream: &mut tokio::net::TcpStream) {
+    if let Err(e) = stream.set_nodelay(true) {
+        tracing::debug!("cannot set TCP_NODELAY: {e}");
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if let Err(e) = socket2::SockRef::from(&*stream).set_tcp_user_timeout(Some(TCP_USER_TIMEOUT)) {
+        tracing::debug!("cannot set TCP_USER_TIMEOUT: {e}");
+    }
+}
+
+/// How long sent data may stay unacknowledged before the kernel drops the connection.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const TCP_USER_TIMEOUT: Duration = Duration::from_secs(10);

@@ -1,0 +1,717 @@
+//! HTTP-TS output: MPEG-TS over HTTP for players such as VLC, ffmpeg and set-top boxes.
+//!
+//! This output does not listen itself. While it runs it registers a [`PlayEndpoint`] (a URL
+//! path bound to this stream and output) in the shared [`PlayRegistry`]; the play router in
+//! `gammity-api` looks the path up and calls [`PlayEndpoint::open_client`] for every request.
+//!
+//! Per client there is a session in the core `SessionRegistry` and a small pump task that
+//! subscribes to the stream bus and feeds a bounded queue read by the HTTP response body. The
+//! pump never waits for the client: when the queue is full the chunk is dropped, so one
+//! stalled client cannot hold up the bus or any other client (datapath rule 5). A client that
+//! keeps falling behind is closed with the reason `slow_consumer`.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, RwLock};
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use gammity_config::model::HttpTsOutput;
+use gammity_core::session::{REASON_CLIENT_CLOSED, REASON_SLOW_CONSUMER, REASON_STREAM_STOPPED};
+use gammity_core::stats::OutputStats;
+use gammity_core::{
+    NewSession, Output, OutputCtx, OutputError, OutputFactory, OutputId, OutputStatus, PsiSnapshot,
+    RecvError, Session, SessionError, SessionRegistry, StreamBusTx, StreamId,
+};
+use gammity_ts::packet::TS_PACKET_SIZE;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use crate::OutputBuildError;
+
+/// Default per-client queue, in KiB (`client_buffer_kb`).
+pub const DEFAULT_CLIENT_BUFFER_KB: u32 = 1024;
+/// Default URL path template; `{id}` is the stream id.
+pub const DEFAULT_PATH: &str = "/play/{id}";
+/// When a client counts as too slow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SlowPolicy {
+    /// A client that falls behind this many separate times within `window` is closed.
+    pub episodes: usize,
+    /// See `episodes`.
+    pub window: Duration,
+    /// A client whose queue stays full for this long without draining is closed.
+    pub stall: Duration,
+}
+
+impl Default for SlowPolicy {
+    /// Datapath rule 5: 3 lags within 10 s; plus a 5 s stall limit.
+    fn default() -> Self {
+        Self {
+            episodes: 3,
+            window: Duration::from_secs(10),
+            stall: Duration::from_secs(5),
+        }
+    }
+}
+/// Bytes per chunk used to size the queue (7 packets).
+const CHUNK_BYTES: usize = 7 * TS_PACKET_SIZE;
+
+/// Decides when a client is too slow: 3 lag episodes within 10 s, or a queue that stays full
+/// for 5 s. An episode is a run of dropped chunks (or one bus `Lagged`), so a long stall is
+/// one episode and the stall limit catches it.
+#[derive(Debug, Default)]
+pub(crate) struct LagTracker {
+    policy: SlowPolicy,
+    episodes: VecDeque<Instant>,
+    full_since: Option<Instant>,
+}
+
+impl LagTracker {
+    pub(crate) fn new(policy: SlowPolicy) -> Self {
+        Self {
+            policy,
+            ..Self::default()
+        }
+    }
+
+    /// The queue accepted a chunk: the client is keeping up again.
+    pub(crate) fn on_delivered(&mut self) {
+        self.full_since = None;
+    }
+
+    /// The queue was full and a chunk was dropped. Returns true when the client is too slow.
+    pub(crate) fn on_full(&mut self, now: Instant) -> bool {
+        let since = match self.full_since {
+            Some(t) => t,
+            None => {
+                self.full_since = Some(now);
+                if self.record_episode(now) {
+                    return true;
+                }
+                now
+            }
+        };
+        now.saturating_duration_since(since) >= self.policy.stall
+    }
+
+    /// The pump itself missed chunks on the bus. Returns true when the client is too slow.
+    pub(crate) fn on_bus_lag(&mut self, now: Instant) -> bool {
+        self.record_episode(now)
+    }
+
+    fn record_episode(&mut self, now: Instant) -> bool {
+        self.episodes.push_back(now);
+        while self
+            .episodes
+            .front()
+            .is_some_and(|t| now.saturating_duration_since(*t) > self.policy.window)
+        {
+            self.episodes.pop_front();
+        }
+        self.episodes.len() >= self.policy.episodes
+    }
+}
+
+/// A URL path served by one running HTTP-TS output.
+#[derive(Debug)]
+pub struct PlayEndpoint {
+    path: String,
+    stream: StreamId,
+    output: OutputId,
+    max_clients: Option<usize>,
+    queue_chunks: usize,
+    slow: SlowPolicy,
+    cancel: CancellationToken,
+    stats: Arc<OutputStats>,
+}
+
+/// What the router knows about a connecting client.
+#[derive(Debug, Clone, Default)]
+pub struct ClientRequest {
+    /// Client address, after proxy handling.
+    pub remote: Option<std::net::SocketAddr>,
+    /// `User-Agent` header.
+    pub user_agent: Option<String>,
+}
+
+impl PlayEndpoint {
+    /// The URL path (no query).
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The stream this endpoint serves.
+    pub fn stream(&self) -> &StreamId {
+        &self.stream
+    }
+
+    /// The output that owns this endpoint.
+    pub fn output(&self) -> &OutputId {
+        &self.output
+    }
+
+    /// Client limit, if any.
+    pub fn max_clients(&self) -> Option<usize> {
+        self.max_clients
+    }
+
+    /// Opens a session for a new client and starts feeding it from `bus`, beginning with the
+    /// stream's current PAT/PMT. Fails with [`SessionError::Full`] when `max_clients` is
+    /// reached (answer 503).
+    ///
+    /// Must be called inside a tokio runtime.
+    pub fn open_client(
+        &self,
+        sessions: &SessionRegistry,
+        bus: &StreamBusTx,
+        psi: &PsiSnapshot,
+        request: ClientRequest,
+    ) -> Result<ClientStream, SessionError> {
+        let guard = sessions.open(
+            NewSession {
+                stream: self.stream.clone(),
+                output: self.output.clone(),
+                remote: request.remote,
+                user_agent: request.user_agent,
+                parent_cancel: self.cancel.clone(),
+            },
+            self.max_clients,
+        )?;
+        let session = Arc::clone(guard.session());
+        // Subscribe before reading the snapshot: anything published after the snapshot is
+        // then in the subscription (a repeated PSI packet is harmless, a missing one is not).
+        let rx = bus.subscribe();
+        let (tx, queue) = mpsc::channel(self.queue_chunks);
+        let initial: Vec<Bytes> = psi.chunks().into_iter().map(|c| c.into_data()).collect();
+        let pump = Pump {
+            rx,
+            tx,
+            session: Arc::clone(&session),
+            stats: Arc::clone(&self.stats),
+            initial,
+            slow: self.slow,
+        };
+        tokio::spawn(async move {
+            pump.run().await;
+            drop(guard);
+        });
+        Ok(ClientStream {
+            queue,
+            session,
+            stats: Arc::clone(&self.stats),
+        })
+    }
+}
+
+/// Feeds one client's queue from the stream bus.
+struct Pump {
+    rx: gammity_core::StreamBusRx,
+    tx: mpsc::Sender<Bytes>,
+    session: Arc<Session>,
+    stats: Arc<OutputStats>,
+    initial: Vec<Bytes>,
+    slow: SlowPolicy,
+}
+
+impl Pump {
+    async fn run(mut self) {
+        for chunk in std::mem::take(&mut self.initial) {
+            if self.tx.try_send(chunk).is_err() {
+                break;
+            }
+        }
+        let mut lag = LagTracker::new(self.slow);
+        let cancel = self.session.cancel_token().clone();
+        loop {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return,
+                () = self.tx.closed() => {
+                    self.session.close(REASON_CLIENT_CLOSED);
+                    return;
+                }
+                received = self.rx.recv() => match received {
+                    Ok(chunk) => match self.tx.try_send(chunk.into_data()) {
+                        Ok(()) => lag.on_delivered(),
+                        Err(mpsc::error::TrySendError::Full(_)) => {
+                            self.session.dropped_chunks.inc();
+                            self.stats.dropped_chunks.inc();
+                            if lag.on_full(Instant::now()) {
+                                self.slow();
+                                return;
+                            }
+                        }
+                        Err(mpsc::error::TrySendError::Closed(_)) => {
+                            self.session.close(REASON_CLIENT_CLOSED);
+                            return;
+                        }
+                    },
+                    Err(RecvError::Lagged(n)) => {
+                        self.session.dropped_chunks.add(n);
+                        self.stats.dropped_chunks.add(n);
+                        if lag.on_bus_lag(Instant::now()) {
+                            self.slow();
+                            return;
+                        }
+                    }
+                    Err(RecvError::Closed) => {
+                        self.session.close(REASON_STREAM_STOPPED);
+                        return;
+                    }
+                },
+            }
+        }
+    }
+
+    fn slow(&self) {
+        self.session.lag_events.inc();
+        self.stats.lag_events.inc();
+        self.session.close(REASON_SLOW_CONSUMER);
+    }
+}
+
+/// The data of one client, as read by the HTTP response body.
+#[derive(Debug)]
+pub struct ClientStream {
+    queue: mpsc::Receiver<Bytes>,
+    session: Arc<Session>,
+    stats: Arc<OutputStats>,
+}
+
+impl ClientStream {
+    /// The client's session.
+    pub fn session(&self) -> &Arc<Session> {
+        &self.session
+    }
+
+    /// Takes the next piece of the response. `Ready(None)` means the session ended; look at
+    /// [`ClientStream::abort_reason`] to see whether the connection should be dropped
+    /// abruptly instead of finished cleanly. Counts the bytes as delivered when handed out.
+    pub fn poll_next_chunk(&mut self, cx: &mut Context<'_>) -> Poll<Option<Bytes>> {
+        if self.session.is_closed() {
+            // Stop at once, also when data is still queued.
+            return Poll::Ready(None);
+        }
+        match self.queue.poll_recv(cx) {
+            Poll::Ready(Some(bytes)) => {
+                self.session.bytes_sent.add(bytes.len() as u64);
+                self.session.chunks_sent.inc();
+                self.stats.bytes.add(bytes.len() as u64);
+                self.stats.chunks.inc();
+                Poll::Ready(Some(bytes))
+            }
+            other => other,
+        }
+    }
+
+    /// Set when the session ended for a reason the client should notice as an error (slow
+    /// consumer, closed by an administrator); `None` for a normal end (stream stopped, the
+    /// client left).
+    pub fn abort_reason(&self) -> Option<&str> {
+        match self.session.close_reason() {
+            Some(REASON_STREAM_STOPPED | REASON_CLIENT_CLOSED) | None => None,
+            Some(other) => Some(other),
+        }
+    }
+}
+
+/// Error when registering a path.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PlayRegistryError {
+    /// Another running output already serves the path.
+    #[error("path `{0}` is already served by another output")]
+    PathInUse(String),
+}
+
+/// The paths served by running HTTP-TS outputs, plus the session registry of their clients.
+/// Cheap to clone; clones share state.
+#[derive(Debug, Clone, Default)]
+pub struct PlayRegistry {
+    endpoints: Arc<RwLock<HashMap<String, Arc<PlayEndpoint>>>>,
+    sessions: SessionRegistry,
+}
+
+impl PlayRegistry {
+    /// A registry that records client sessions in `sessions`.
+    pub fn new(sessions: SessionRegistry) -> Self {
+        Self {
+            endpoints: Arc::default(),
+            sessions,
+        }
+    }
+
+    /// The registry of client sessions.
+    pub fn sessions(&self) -> &SessionRegistry {
+        &self.sessions
+    }
+
+    /// The endpoint served on `path`, if an output is running for it.
+    pub fn lookup(&self, path: &str) -> Option<Arc<PlayEndpoint>> {
+        self.endpoints
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(path)
+            .cloned()
+    }
+
+    /// Paths of all registered endpoints, sorted.
+    pub fn paths(&self) -> Vec<String> {
+        let mut v: Vec<String> = self
+            .endpoints
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn register(&self, endpoint: Arc<PlayEndpoint>) -> Result<PlayRegistration, PlayRegistryError> {
+        let mut map = self
+            .endpoints
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing) = map.get(&endpoint.path)
+            && !existing.cancel.is_cancelled()
+        {
+            return Err(PlayRegistryError::PathInUse(endpoint.path.clone()));
+        }
+        map.insert(endpoint.path.clone(), Arc::clone(&endpoint));
+        Ok(PlayRegistration {
+            registry: self.clone(),
+            endpoint,
+        })
+    }
+}
+
+/// Keeps an endpoint registered; dropping it unregisters the path.
+#[derive(Debug)]
+struct PlayRegistration {
+    registry: PlayRegistry,
+    endpoint: Arc<PlayEndpoint>,
+}
+
+impl Drop for PlayRegistration {
+    fn drop(&mut self) {
+        let mut map = self
+            .registry
+            .endpoints
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Only remove our own entry: a restarted output may already have taken the path.
+        if map
+            .get(&self.endpoint.path)
+            .is_some_and(|e| Arc::ptr_eq(e, &self.endpoint))
+        {
+            map.remove(&self.endpoint.path);
+        }
+    }
+}
+
+/// Creates [`Output`]s for an HTTP-TS output configuration.
+#[derive(Debug, Clone)]
+pub struct HttpTsFactory {
+    stream: StreamId,
+    output: OutputId,
+    path: String,
+    max_clients: Option<usize>,
+    queue_chunks: usize,
+    registry: PlayRegistry,
+}
+
+impl HttpTsFactory {
+    /// Validates the output configuration of stream `stream_id` and builds the factory.
+    pub fn new(
+        stream_id: &str,
+        cfg: &HttpTsOutput,
+        registry: PlayRegistry,
+    ) -> Result<Self, OutputBuildError> {
+        let path = cfg
+            .path
+            .as_deref()
+            .unwrap_or(DEFAULT_PATH)
+            .replace("{id}", stream_id);
+        if !path.starts_with('/') || path.contains(['?', '#']) || path.contains("//") {
+            return Err(OutputBuildError::Invalid(format!(
+                "invalid HTTP path `{path}`: it must start with `/` and contain no `?`, `#` or `//`"
+            )));
+        }
+        if path == "/" || path.starts_with("/api/") || path == "/api" {
+            return Err(OutputBuildError::Invalid(format!(
+                "HTTP path `{path}` is reserved"
+            )));
+        }
+        let kb = cfg.client_buffer_kb.unwrap_or(DEFAULT_CLIENT_BUFFER_KB) as usize;
+        Ok(Self {
+            stream: StreamId::new(stream_id),
+            output: OutputId::new(&cfg.id),
+            path,
+            max_clients: cfg.max_clients.map(|n| n as usize),
+            queue_chunks: (kb * 1024 / CHUNK_BYTES).clamp(16, 1 << 16),
+            registry,
+        })
+    }
+
+    /// The URL path this output serves.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+}
+
+impl OutputFactory for HttpTsFactory {
+    fn create(&self) -> Result<Box<dyn Output>, OutputError> {
+        Ok(Box::new(HttpTsTask {
+            factory: self.clone(),
+        }))
+    }
+}
+
+#[derive(Debug)]
+struct HttpTsTask {
+    factory: HttpTsFactory,
+}
+
+#[async_trait]
+impl Output for HttpTsTask {
+    async fn run(self: Box<Self>, ctx: OutputCtx) -> Result<(), OutputError> {
+        let f = &self.factory;
+        let OutputCtx {
+            bus,
+            status,
+            cancel,
+            stats,
+            ..
+        } = ctx;
+        // Clients subscribe on their own; this receiver would only sit on the ring.
+        drop(bus);
+        let endpoint = Arc::new(PlayEndpoint {
+            path: f.path.clone(),
+            stream: f.stream.clone(),
+            output: f.output.clone(),
+            max_clients: f.max_clients,
+            queue_chunks: f.queue_chunks,
+            slow: SlowPolicy::default(),
+            cancel: cancel.clone(),
+            stats,
+        });
+        let _registration = f
+            .registry
+            .register(endpoint)
+            .map_err(|e| OutputError::Other(e.to_string()))?;
+        status.send_replace(OutputStatus::Running);
+        cancel.cancelled().await;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gammity_core::mock;
+
+    fn at(base: Instant, ms: u64) -> Instant {
+        base + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn three_episodes_within_ten_seconds_is_slow() {
+        let t0 = Instant::now();
+        let mut lag = LagTracker::default();
+        assert!(!lag.on_full(at(t0, 0)));
+        lag.on_delivered();
+        assert!(!lag.on_full(at(t0, 1000)));
+        lag.on_delivered();
+        assert!(lag.on_full(at(t0, 2000)));
+    }
+
+    #[test]
+    fn episodes_outside_the_window_do_not_add_up() {
+        let t0 = Instant::now();
+        let mut lag = LagTracker::default();
+        assert!(!lag.on_full(at(t0, 0)));
+        lag.on_delivered();
+        assert!(!lag.on_full(at(t0, 6000)));
+        lag.on_delivered();
+        // The first episode is 12 s old by now.
+        assert!(!lag.on_full(at(t0, 12_000)));
+    }
+
+    #[test]
+    fn a_continuous_stall_is_one_episode_but_ends_after_the_stall_limit() {
+        let t0 = Instant::now();
+        let mut lag = LagTracker::default();
+        assert!(!lag.on_full(at(t0, 0)));
+        assert!(!lag.on_full(at(t0, 2000)));
+        assert!(!lag.on_full(at(t0, 4900)));
+        assert!(lag.on_full(at(t0, 5000)));
+    }
+
+    #[test]
+    fn bus_lag_counts_as_an_episode() {
+        let t0 = Instant::now();
+        let mut lag = LagTracker::default();
+        assert!(!lag.on_bus_lag(at(t0, 0)));
+        assert!(!lag.on_bus_lag(at(t0, 100)));
+        assert!(lag.on_bus_lag(at(t0, 200)));
+    }
+
+    #[allow(clippy::needless_pass_by_value)]
+    fn cfg(v: serde_json::Value) -> HttpTsOutput {
+        let mut base = serde_json::json!({ "id": "h" });
+        for (k, val) in v.as_object().into_iter().flatten() {
+            base[k] = val.clone();
+        }
+        serde_json::from_value(base).unwrap()
+    }
+
+    #[test]
+    fn path_defaults_and_validation() {
+        let reg = PlayRegistry::default();
+        let f = HttpTsFactory::new("tv1", &cfg(serde_json::json!({})), reg.clone()).unwrap();
+        assert_eq!(f.path(), "/play/tv1");
+        let f = HttpTsFactory::new(
+            "tv1",
+            &cfg(serde_json::json!({"path": "/live/{id}.ts"})),
+            reg.clone(),
+        )
+        .unwrap();
+        assert_eq!(f.path(), "/live/tv1.ts");
+        for bad in ["live", "/a?b", "/", "/api/x", "/a//b"] {
+            assert!(
+                HttpTsFactory::new("tv1", &cfg(serde_json::json!({"path": bad})), reg.clone())
+                    .is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn path_conflict_and_unregister_on_drop() {
+        let reg = PlayRegistry::default();
+        let mk = |out: &str| {
+            Arc::new(PlayEndpoint {
+                path: "/play/a".into(),
+                stream: StreamId::new("a"),
+                output: OutputId::new(out),
+                max_clients: None,
+                queue_chunks: 16,
+                slow: SlowPolicy::default(),
+                cancel: CancellationToken::new(),
+                stats: Arc::default(),
+            })
+        };
+        let first = reg.register(mk("o1")).unwrap();
+        assert_eq!(reg.paths(), vec!["/play/a".to_owned()]);
+        assert!(matches!(
+            reg.register(mk("o2")),
+            Err(PlayRegistryError::PathInUse(_))
+        ));
+        drop(first);
+        assert!(reg.lookup("/play/a").is_none());
+        // A path whose owner is stopping may be taken over.
+        let old = mk("o1");
+        old.cancel.cancel();
+        let _old = reg.register(Arc::clone(&old)).unwrap();
+        let _new = reg.register(mk("o2")).unwrap();
+        assert_eq!(reg.lookup("/play/a").unwrap().output().as_str(), "o2");
+        drop(_old);
+        assert!(
+            reg.lookup("/play/a").is_some(),
+            "old guard must not remove the new entry"
+        );
+    }
+
+    #[tokio::test]
+    async fn client_gets_psi_first_then_live_chunks_and_session_goes_away() {
+        let reg = PlayRegistry::default();
+        let bus = StreamBusTx::new(64);
+        let psi = PsiSnapshot::new();
+        let endpoint = PlayEndpoint {
+            path: "/play/a".into(),
+            stream: StreamId::new("a"),
+            output: OutputId::new("o"),
+            max_clients: Some(1),
+            queue_chunks: 16,
+            slow: SlowPolicy::default(),
+            cancel: CancellationToken::new(),
+            stats: Arc::default(),
+        };
+        let mut client = endpoint
+            .open_client(reg.sessions(), &bus, &psi, ClientRequest::default())
+            .unwrap();
+        assert_eq!(reg.sessions().len(), 1);
+        assert!(matches!(
+            endpoint.open_client(reg.sessions(), &bus, &psi, ClientRequest::default()),
+            Err(SessionError::Full(1))
+        ));
+
+        bus.send(mock::chunk(0x100, 0, 7));
+        let first = std::future::poll_fn(|cx| client.poll_next_chunk(cx))
+            .await
+            .unwrap();
+        assert_eq!(first.len(), 7 * TS_PACKET_SIZE);
+        assert_eq!(client.session().bytes_sent.get(), first.len() as u64);
+
+        drop(client);
+        assert!(mock::wait_until(Duration::from_secs(2), || reg.sessions().is_empty()).await);
+    }
+
+    #[tokio::test]
+    async fn a_client_that_never_reads_is_closed_as_slow_consumer_and_others_continue() {
+        let reg = PlayRegistry::default();
+        let bus = StreamBusTx::new(64);
+        let psi = PsiSnapshot::new();
+        let endpoint = PlayEndpoint {
+            path: "/play/a".into(),
+            stream: StreamId::new("a"),
+            output: OutputId::new("o"),
+            max_clients: None,
+            queue_chunks: 16,
+            slow: SlowPolicy {
+                episodes: 3,
+                window: Duration::from_secs(10),
+                stall: Duration::from_millis(100),
+            },
+            cancel: CancellationToken::new(),
+            stats: Arc::default(),
+        };
+        let stalled = endpoint
+            .open_client(reg.sessions(), &bus, &psi, ClientRequest::default())
+            .unwrap();
+        let mut healthy = endpoint
+            .open_client(reg.sessions(), &bus, &psi, ClientRequest::default())
+            .unwrap();
+        let stalled_session = Arc::clone(stalled.session());
+        assert_eq!(reg.sessions().len(), 2);
+
+        // The stalled client never reads: its queue of 16 chunks fills, then chunks are
+        // dropped and after the (shortened) stall limit it is closed. The healthy client
+        // reads everything throughout.
+        let mut received = 0u64;
+        let mut sent = 0u64;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !stalled_session.is_closed() && Instant::now() < deadline {
+            bus.send(mock::chunk(0x100, sent * 7, 7));
+            sent += 1;
+            while let Poll::Ready(Some(_)) =
+                std::future::poll_fn(|cx| Poll::Ready(healthy.poll_next_chunk(cx))).await
+            {
+                received += 1;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(stalled_session.close_reason(), Some(REASON_SLOW_CONSUMER));
+        assert!(stalled_session.dropped_chunks.get() > 0);
+        // Wait for the session to leave the registry; the healthy client is still there.
+        assert!(mock::wait_until(Duration::from_secs(2), || reg.sessions().len() == 1).await);
+        assert!(!healthy.session().is_closed());
+        assert!(
+            received >= sent - 1,
+            "healthy client lost chunks: {received}/{sent}"
+        );
+        assert_eq!(stalled.abort_reason(), Some(REASON_SLOW_CONSUMER));
+    }
+}

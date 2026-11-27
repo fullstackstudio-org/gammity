@@ -7,5 +7,29 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[features]
+# Exposes the `testing` module (fixture feeder, ffprobe helpers) to tests in other crates.
+test-util = ["gammity-core/test-util"]
+
+[dependencies]
+async-trait.workspace = true
+bytes.workspace = true
+gammity-config.workspace = true
+gammity-core.workspace = true
+gammity-ts.workspace = true
+getrandom.workspace = true
+libc.workspace = true
+socket2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "time", "io-util", "rt", "macros", "sync"] }
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+gammity-output = { workspace = true, features = ["test-util"] }
+gammity-core = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["net", "time", "fs", "io-util", "rt", "rt-multi-thread", "macros", "sync", "process"] }
+
 [lints]
 workspace = true

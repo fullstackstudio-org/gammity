@@ -16,6 +16,8 @@
 //! - [`stats`]: atomic counters readable by the API.
 //! - [`stream::stages`]: the processor (program select, PID filter/remap, PSI carousel, CC fix).
 //! - [`analyzer`]: TS analysis per input and per stream.
+//! - [`session`]: registry of client sessions (HTTP-TS viewers and the like).
+//! - [`psi_snapshot`]: the latest PAT/PMT of a stream, for clients that join late.
 #![forbid(unsafe_code)]
 
 pub mod analyzer;
@@ -23,8 +25,10 @@ pub mod batch;
 pub mod bus;
 pub mod chunk;
 pub mod output;
+pub mod psi_snapshot;
 pub mod registry;
 pub mod restart;
+pub mod session;
 pub mod source;
 pub mod stats;
 pub mod stream;
@@ -42,8 +46,12 @@ pub use chunk::{ChunkError, TsChunk};
 pub use output::{
     Output, OutputCtx, OutputError, OutputEvent, OutputFactory, OutputId, OutputSpec, OutputStatus,
 };
+pub use psi_snapshot::PsiSnapshot;
 pub use registry::{RegistryConfig, RegistryError, SourceRegistry, SourceSubscription};
 pub use restart::{Backoff, RestartPolicy};
+pub use session::{
+    NewSession, Session, SessionError, SessionGuard, SessionId, SessionRegistry, SessionSnapshot,
+};
 pub use source::{Demand, Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus};
 pub use stream::stages::{PidMapping, ProcessingSpec, ProcessorFactory, PsiMode, PsiVersionStore};
 pub use stream::{

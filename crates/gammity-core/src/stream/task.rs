@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 use crate::batch::TsBatch;
 use crate::bus::{RecvError, SourceBusRx, StreamBusTx, TryRecvError};
 use crate::chunk::TsChunk;
+use crate::psi_snapshot::{PsiSnapshot, PsiTracker};
 use crate::registry::{RegistryError, SourceRegistry, SourceSubscription};
 use crate::stats::StreamStats;
 use crate::stream::{InputSlotSpec, Pipeline, StageCtx, StreamSettings};
@@ -42,6 +43,8 @@ pub(crate) struct StreamCore {
     pending_since: Option<Instant>,
     /// Arrival time of the input chunk the oldest pending packet came from.
     pending_recv: Option<std::time::Instant>,
+    /// Keeps the shared PAT/PMT snapshot of the stream current.
+    psi: PsiTracker,
 }
 
 /// Result of draining the ready input chunks within one wake-up.
@@ -75,7 +78,14 @@ impl StreamCore {
             ctx: StageCtx::new(Instant::now(), 0),
             pending_since: None,
             pending_recv: None,
+            psi: PsiTracker::new(Arc::new(PsiSnapshot::new())),
         }
+    }
+
+    /// Publishes the stream's PAT/PMT into a snapshot shared with readers.
+    pub(crate) fn with_psi_snapshot(mut self, snapshot: Arc<PsiSnapshot>) -> Self {
+        self.psi = PsiTracker::new(snapshot);
+        self
     }
 
     /// Runs one input chunk through the pipeline and publishes every full output chunk.
@@ -143,6 +153,7 @@ impl StreamCore {
             let chunk = TsChunk::new_unchecked(data, recv);
             self.stats.output_chunks.inc();
             self.stats.output_packets.add(chunk.packet_count() as u64);
+            self.psi.observe(&chunk);
             self.out.send(chunk);
         }
     }
@@ -189,6 +200,7 @@ pub(crate) struct StreamTaskCtx {
     pub registry: SourceRegistry,
     pub out: StreamBusTx,
     pub stats: Arc<StreamStats>,
+    pub psi: Arc<PsiSnapshot>,
     pub cancel: CancellationToken,
 }
 
@@ -202,6 +214,7 @@ pub(crate) async fn run_stream(ctx: StreamTaskCtx) -> Result<(), StreamError> {
         registry,
         out,
         stats,
+        psi,
         cancel,
     } = ctx;
     let mut slots: Vec<InputSlot> = inputs
@@ -220,7 +233,8 @@ pub(crate) async fn run_stream(ctx: StreamTaskCtx) -> Result<(), StreamError> {
         .insert(registry.subscribe(&slot.spec.source, slot.spec.demand.clone())?);
 
     let budget = settings.budget.max(1);
-    let mut core = StreamCore::new(pipeline, out, Arc::clone(&stats), settings);
+    let mut core =
+        StreamCore::new(pipeline, out, Arc::clone(&stats), settings).with_psi_snapshot(psi);
     let flush_timer = tokio::time::sleep_until(Instant::now());
     tokio::pin!(flush_timer);
     let mut armed: Option<Instant> = None;

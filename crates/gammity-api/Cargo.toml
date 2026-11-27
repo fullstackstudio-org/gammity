@@ -13,13 +13,20 @@ workspace = true
 
 [dependencies]
 axum.workspace = true
+futures-core.workspace = true
+gammity-core.workspace = true
+gammity-output.workspace = true
 rust-embed.workspace = true
-tokio.workspace = true
+socket2.workspace = true
+tokio = { workspace = true, features = ["net", "time"] }
 tokio-util.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+gammity-config.workspace = true
+gammity-core = { workspace = true, features = ["test-util"] }
+gammity-output = { workspace = true, features = ["test-util"] }
 http-body-util.workspace = true
 tower.workspace = true
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "io-util", "net", "time"] }

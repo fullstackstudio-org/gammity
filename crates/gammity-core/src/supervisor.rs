@@ -23,6 +23,7 @@ use tokio_util::task::TaskTracker;
 
 use crate::bus::StreamBusTx;
 use crate::output::{OutputCtx, OutputId, OutputSpec, OutputStatus};
+use crate::psi_snapshot::PsiSnapshot;
 use crate::registry::SourceRegistry;
 use crate::restart::{
     Backoff, Exit, RestartPolicy, STOP_TIMEOUT, TaskHandle, classify, sleep_or_cancel,
@@ -92,6 +93,8 @@ pub struct StreamInfo {
     pub bus: StreamBusTx,
     /// Stream bus counters.
     pub bus_stats: Arc<BusStats>,
+    /// The latest PAT/PMT packets of the stream (for clients that join late).
+    pub psi: Arc<PsiSnapshot>,
     /// Outputs managed by the supervisor.
     pub outputs: Vec<OutputInfo>,
 }
@@ -127,6 +130,7 @@ struct StreamSlot {
     spec: StreamSpec,
     bus: StreamBusTx,
     stats: Arc<StreamStats>,
+    psi: Arc<PsiSnapshot>,
     cancel: CancellationToken,
     runner: Option<TaskHandle>,
     outputs: HashMap<OutputId, OutputSlot>,
@@ -230,6 +234,7 @@ impl Supervisor {
         let mut slot = StreamSlot {
             bus,
             stats: Arc::new(StreamStats::default()),
+            psi: Arc::new(PsiSnapshot::new()),
             cancel,
             runner: None,
             outputs: HashMap::new(),
@@ -313,6 +318,7 @@ impl Supervisor {
             tracker: self.tracker.clone(),
             bus: slot.bus.clone(),
             stats: Arc::clone(&slot.stats),
+            psi: Arc::clone(&slot.psi),
             restart: self.config.restart,
             stop_timeout: self.config.stop_timeout,
             cancel: cancel.clone(),
@@ -377,6 +383,7 @@ impl Supervisor {
                     stats: Arc::clone(&slot.stats),
                     bus: slot.bus.clone(),
                     bus_stats: Arc::clone(slot.bus.stats()),
+                    psi: Arc::clone(&slot.psi),
                     outputs,
                 };
                 (id.clone(), info)
@@ -416,6 +423,7 @@ struct StreamRunner {
     tracker: TaskTracker,
     bus: StreamBusTx,
     stats: Arc<StreamStats>,
+    psi: Arc<PsiSnapshot>,
     restart: RestartPolicy,
     stop_timeout: Duration,
     cancel: CancellationToken,
@@ -433,6 +441,7 @@ impl StreamRunner {
                 registry: self.registry.clone(),
                 out: self.bus.clone(),
                 stats: Arc::clone(&self.stats),
+                psi: Arc::clone(&self.psi),
                 cancel: self.cancel.child_token(),
             };
             let started = Instant::now();

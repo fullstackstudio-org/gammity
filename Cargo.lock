@@ -479,9 +479,14 @@ name = "gammity-api"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "futures-core",
+ "gammity-config",
+ "gammity-core",
+ "gammity-output",
  "http-body-util",
  "rust-embed",
  "serde_json",
+ "socket2",
  "tokio",
  "tokio-util",
  "tower",
@@ -540,6 +545,22 @@ dependencies = [
 [[package]]
 name = "gammity-output"
 version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "gammity-config",
+ "gammity-core",
+ "gammity-output",
+ "gammity-ts",
+ "getrandom 0.4.3",
+ "libc",
+ "serde_json",
+ "socket2",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
 
 [[package]]
 name = "gammity-segment"

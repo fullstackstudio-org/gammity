@@ -14,12 +14,14 @@ authors = ["FullStack Studio and gammity contributors"]
 gammity-api = { path = "crates/gammity-api", version = "0.1.0" }
 gammity-config = { path = "crates/gammity-config", version = "0.1.0" }
 gammity-core = { path = "crates/gammity-core", version = "0.1.0" }
+gammity-output = { path = "crates/gammity-output", version = "0.1.0" }
 
 gammity-ts = { path = "crates/gammity-ts", version = "0.1.0" }
 
 # External crates
 anyhow = "1.0.105"
 argon2 = { version = "0.6.0", features = ["alloc", "getrandom"] }
+futures-core = "0.3.34"
 getrandom = "0.4.3"
 arc-swap = "1.9.5"
 async-trait = "0.1.92"
