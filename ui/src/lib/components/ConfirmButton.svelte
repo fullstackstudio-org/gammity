@@ -1,24 +1,27 @@
 <script lang="ts">
-  // A button that asks for confirmation in place: the first click turns it into "Zeker? Ja / Nee",
+  // A button that asks for confirmation in place: the first click turns it into "Are you sure? Yes / No",
   // which reverts by itself after a few seconds.
+  import type { Snippet } from 'svelte';
+
   let {
     label,
-    shortLabel,
-    confirmText = 'Zeker?',
+    confirmText = 'Are you sure?',
     busy = false,
     disabled = false,
     danger = false,
+    small = false,
     title,
+    icon,
     onconfirm,
   }: {
     label: string;
-    /** Shown instead of `label` below the xl breakpoint (narrow tables). */
-    shortLabel?: string;
     confirmText?: string;
     busy?: boolean;
     disabled?: boolean;
     danger?: boolean;
+    small?: boolean;
     title?: string;
+    icon?: Snippet;
     onconfirm: () => void;
   } = $props();
 
@@ -43,27 +46,22 @@
 </script>
 
 {#if asking}
-  <span class="inline-flex items-center gap-1" role="group" aria-label={confirmText}>
-    <span class="text-xs text-muted">{confirmText}</span>
-    <button type="button" class="btn danger" onclick={(e) => answer(e, true)}>Ja</button>
-    <button type="button" class="btn" onclick={(e) => answer(e, false)}>Nee</button>
+  <span class="inline-flex items-center gap-1.5" role="group" aria-label={confirmText}>
+    <span class="t-small">{confirmText}</span>
+    <button type="button" class="btn danger" class:small onclick={(e) => answer(e, true)}>Yes</button>
+    <button type="button" class="btn" class:small onclick={(e) => answer(e, false)}>No</button>
   </span>
 {:else}
   <button
     type="button"
     class="btn"
     class:danger
+    class:small
     {title}
-    aria-label={label}
     disabled={disabled || busy}
     onclick={ask}
   >
-    {#if busy}
-      …
-    {:else if shortLabel}
-      <span class="xl:hidden">{shortLabel}</span><span class="hidden xl:inline">{label}</span>
-    {:else}
-      {label}
-    {/if}
+    {#if icon}{@render icon()}{/if}
+    {busy ? 'Working' : label}
   </button>
 {/if}

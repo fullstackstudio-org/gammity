@@ -5,6 +5,7 @@
   import { api, errorText } from '../lib/api';
   import { byteRate, bytes, dateTime, duration, int, percent } from '../lib/format';
   import { live } from '../lib/live.svelte';
+  import PageHeader from '../lib/components/PageHeader.svelte';
   import Sparkline from '../lib/components/Sparkline.svelte';
 
   let info = $state<SystemInfo | null>(null);
@@ -39,118 +40,207 @@
   const measurable = $derived(sys?.cpu_percent != null || sys?.rss_bytes != null);
 
   function load(v: number | null | undefined): string {
-    return v == null ? '–' : v.toFixed(2).replace('.', ',');
+    return v == null ? '-' : v.toFixed(2);
   }
 </script>
 
-<section class="flex flex-col gap-4">
-  <h1 class="text-lg font-semibold tracking-tight">Systeem</h1>
+<PageHeader title="System" />
 
+<div class="pg" class:stale={live.stale}>
   {#if failure}
-    <div class="rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-sm text-warn">
-      Systeemgegevens konden niet worden opgehaald: {failure}
-    </div>
+    <div class="panel note bad">Could not load system details: {failure}</div>
   {/if}
   {#if sys && !measurable}
-    <div class="rounded-md border border-border bg-surface px-3 py-2 text-sm text-muted">
-      CPU en geheugen worden alleen op Linux gemeten; op dit platform ontbreken die cijfers.
-    </div>
+    <div class="panel note">CPU and memory are only measured on Linux. This platform shows no figures for them.</div>
   {/if}
 
-  <div class="grid grid-cols-2 gap-3 md:grid-cols-4" class:opacity-60={live.stale}>
-    <div class="card col-span-2 flex items-center justify-between gap-3 px-4 py-3">
+  <div class="tiles">
+    <div class="tile wide">
       <div>
-        <div class="text-xs text-muted uppercase">CPU (gammity)</div>
-        <div class="num text-2xl font-semibold">{percent(sys?.cpu_percent)}</div>
-        <div class="num text-xs text-muted">hele machine: {percent(sys?.host_cpu_percent)}{info ? ` · ${info.cpu_cores} kernen` : ''}</div>
+        <div class="t-label">CPU, gammity process</div>
+        <div class="big num">{percent(sys?.cpu_percent)}</div>
+        <div class="t-small num">Whole machine {percent(sys?.host_cpu_percent)}{info ? `, ${info.cpu_cores} cores` : ''}</div>
       </div>
-      <Sparkline values={live.cpuHistory} width={170} height={48} max={100} label="CPU-gebruik van de laatste minuut" />
+      <Sparkline values={live.cpuHistory} width={190} height={52} max={100} label="CPU use in the last minute" />
     </div>
-    <div class="card px-4 py-3">
-      <div class="text-xs text-muted uppercase">Geheugen (gammity)</div>
-      <div class="num text-2xl font-semibold">{sys?.rss_bytes != null ? bytes(sys.rss_bytes) : '–'}</div>
-      <div class="num text-xs text-muted">{sys?.threads != null ? `${sys.threads} threads` : ''}</div>
+    <div class="tile">
+      <div class="t-label">Memory, gammity process</div>
+      <div class="big num">{sys?.rss_bytes != null ? bytes(sys.rss_bytes) : '-'}</div>
+      <div class="t-small num">{sys?.threads != null ? `${sys.threads} threads` : ''}</div>
     </div>
-    <div class="card px-4 py-3">
-      <div class="text-xs text-muted uppercase">Belasting (1 / 5 / 15 min)</div>
-      <div class="num text-2xl font-semibold">{load(sys?.load_1)}</div>
-      <div class="num text-xs text-muted">{load(sys?.load_5)} · {load(sys?.load_15)}</div>
+    <div class="tile">
+      <div class="t-label">Load, 1 / 5 / 15 minutes</div>
+      <div class="big num">{load(sys?.load_1)}</div>
+      <div class="t-small num">{load(sys?.load_5)} and {load(sys?.load_15)}</div>
     </div>
   </div>
 
-  <div class="grid gap-3 lg:grid-cols-2">
-    <div class="card px-4 py-3">
-      <div class="mb-2 text-sm font-semibold">Machine</div>
-      <dl class="grid grid-cols-[10rem_1fr] gap-x-4 gap-y-1.5 text-[13px]">
-        <dt class="text-muted">Geheugen in gebruik</dt>
+  <div class="two">
+    <div class="panel">
+      <div class="panel-head">Machine</div>
+      <dl>
+        <dt>Memory in use</dt>
         <dd class="num">
           {#if memUsed != null && sys?.mem_total_bytes}
-            {bytes(memUsed)} van {bytes(sys.mem_total_bytes)}
-            <span class="relative mt-1 block h-1.5 max-w-xs overflow-hidden rounded bg-surface-2" aria-hidden="true">
-              <span
-                class="absolute inset-y-0 left-0 rounded bg-accent"
-                style:width="{Math.min(100, (memUsed / sys.mem_total_bytes) * 100)}%"
-              ></span>
-            </span>
-          {:else}–{/if}
+            {bytes(memUsed)} of {bytes(sys.mem_total_bytes)}
+            <span class="meter" aria-hidden="true"><span style:width="{Math.min(100, (memUsed / sys.mem_total_bytes) * 100)}%"></span></span>
+          {:else}-{/if}
         </dd>
-        <dt class="text-muted">Besturingssysteem</dt>
-        <dd>{info ? `${info.os} (${info.arch})` : '–'}</dd>
-        <dt class="text-muted">Hostnaam</dt>
-        <dd class="font-mono text-xs">{info?.hostname ?? '–'}</dd>
-        <dt class="text-muted">ffmpeg</dt>
+        <dt>Operating system</dt>
+        <dd>{info ? `${info.os} (${info.arch})` : '-'}</dd>
+        <dt>Host name</dt>
+        <dd class="mono">{info?.hostname ?? '-'}</dd>
+        <dt>ffmpeg</dt>
         <dd>
           {#if info}
             {#if info.ffmpeg}
-              <span class="font-semibold text-ok">aanwezig</span>
-              <span class="font-mono text-xs text-muted">{info.ffmpeg_path}</span>
+              <strong class="ok">Found</strong> <span class="mono muted">{info.ffmpeg_path}</span>
             {:else}
-              <span class="text-warn">niet gevonden</span>
-              <span class="text-muted">(nodig voor previews, fase 3)</span>
+              <strong class="warn">Not found</strong>
+              <span class="muted">Install ffmpeg to get previews (phase 3).</span>
             {/if}
-          {:else}–{/if}
+          {:else}-{/if}
         </dd>
       </dl>
     </div>
 
-    <div class="card px-4 py-3">
-      <div class="mb-2 text-sm font-semibold">gammity</div>
-      <dl class="grid grid-cols-[10rem_1fr] gap-x-4 gap-y-1.5 text-[13px]">
-        <dt class="text-muted">Versie</dt>
-        <dd>{info?.version ?? live.serverVersion ?? '–'}</dd>
-        <dt class="text-muted">Looptijd</dt>
-        <dd class="num">{sys ? duration(sys.uptime_s) : '–'}</dd>
-        <dt class="text-muted">Gestart op</dt>
-        <dd class="num">{info ? dateTime(info.started_at_ms) : '–'}</dd>
-        <dt class="text-muted">Streams</dt>
-        <dd class="num">
-          {sys ? `${sys.streams_onair} on air, ${sys.streams_error} fout, ${sys.streams_total} in totaal` : '–'}
-        </dd>
-        <dt class="text-muted">Sessies</dt>
-        <dd class="num">{sys ? int(sys.sessions) : '–'}</dd>
+    <div class="panel">
+      <div class="panel-head">gammity</div>
+      <dl>
+        <dt>Version</dt>
+        <dd>{info?.version ?? (live.serverVersion || '-')}</dd>
+        <dt>Uptime</dt>
+        <dd class="num">{sys ? duration(sys.uptime_s) : '-'}</dd>
+        <dt>Started at</dt>
+        <dd class="num">{info ? dateTime(info.started_at_ms) : '-'}</dd>
+        <dt>Streams</dt>
+        <dd class="num">{sys ? `${sys.streams_onair} online, ${sys.streams_error} with errors, ${sys.streams_total} in total` : '-'}</dd>
+        <dt>Sessions</dt>
+        <dd class="num">{sys ? int(sys.sessions) : '-'}</dd>
       </dl>
     </div>
   </div>
 
-  <div class="card overflow-x-auto" class:opacity-60={live.stale}>
-    <div class="border-b border-border px-4 py-2 text-sm font-semibold">Netwerk</div>
+  <div class="panel scroll">
+    <div class="panel-head">Network</div>
     <table class="tbl">
       <thead>
-        <tr><th>Interface</th><th class="r">Ontvangen</th><th class="r">Verzonden</th><th class="r">Totaal ontvangen</th><th class="r">Totaal verzonden</th></tr>
+        <tr><th>Interface</th><th class="r">Receiving</th><th class="r">Sending</th><th class="r">Total received</th><th class="r">Total sent</th></tr>
       </thead>
       <tbody>
         {#each sys?.net ?? [] as n (n.name)}
           <tr>
-            <td class="font-mono text-xs">{n.name}</td>
+            <td class="mono">{n.name}</td>
             <td class="r num">{byteRate(n.rx_bps)}</td>
             <td class="r num">{byteRate(n.tx_bps)}</td>
-            <td class="r num text-muted">{bytes(n.rx_bytes)}</td>
-            <td class="r num text-muted">{bytes(n.tx_bytes)}</td>
+            <td class="r num muted">{bytes(n.rx_bytes)}</td>
+            <td class="r num muted">{bytes(n.tx_bytes)}</td>
           </tr>
         {:else}
-          <tr><td colspan="5" class="px-4 py-6 text-center text-muted">Geen netwerkgegevens beschikbaar.</td></tr>
+          <tr><td colspan="5" class="empty">No network figures available on this platform.</td></tr>
         {/each}
       </tbody>
     </table>
   </div>
-</section>
+</div>
+
+<style>
+  .note {
+    padding: 11px 16px;
+    font-size: 14px;
+    color: var(--muted);
+  }
+  .note.bad {
+    color: var(--alarm);
+  }
+  .tiles {
+    display: grid;
+    grid-template-columns: 2fr 1fr 1fr;
+    gap: 14px;
+  }
+  .tile {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 18px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+  }
+  .tile:not(.wide) {
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: flex-start;
+    gap: 2px;
+  }
+  .big {
+    font-size: 34px;
+    font-weight: 600;
+    line-height: 1.15;
+  }
+  .two {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+  }
+  dl {
+    display: grid;
+    grid-template-columns: 11rem 1fr;
+    gap: 9px 16px;
+    margin: 0;
+    padding: 14px 16px;
+    font-size: 14px;
+  }
+  dt {
+    color: var(--muted);
+  }
+  dd {
+    margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .meter {
+    display: block;
+    max-width: 260px;
+    height: 6px;
+    margin-top: 5px;
+    border-radius: 3px;
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    overflow: hidden;
+  }
+  .meter span {
+    display: block;
+    height: 100%;
+    background: var(--cobalt);
+  }
+  .ok {
+    color: var(--onair);
+  }
+  .warn {
+    color: var(--caution);
+  }
+  .muted {
+    color: var(--muted);
+  }
+  .scroll {
+    overflow-x: auto;
+  }
+  .empty {
+    padding: 28px 16px !important;
+    text-align: center;
+    color: var(--muted);
+  }
+  @media (max-width: 1000px) {
+    .tiles {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .tile.wide {
+      grid-column: 1 / -1;
+    }
+    .two {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

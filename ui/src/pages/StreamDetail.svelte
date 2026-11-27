@@ -1,27 +1,36 @@
 <script lang="ts">
-  // One stream in detail: inputs, outputs, sessions, the per-PID table and the PAT/PMT tree.
-  // The headline numbers come from the live WebSocket; the detail is polled once a second.
-  import type { AnalyzerInfo, OutputInfo, PidKind, PsiTree, StreamStatus } from '../lib/api-types';
+  // One stream in detail. The headline numbers come from the live WebSocket; the detail
+  // (inputs, outputs, analysis, sessions) is polled once a second.
+  import type { AnalyzerInfo, PidKind, PsiTree, StreamStatus } from '../lib/api-types';
   import { api, ApiFailure, errorText } from '../lib/api';
-  import { bitrate, byteRate, bytes, dateTime, duration, hex, int } from '../lib/format';
+  import { bitrate, bytes, capital, dateTime, duration, hex, int } from '../lib/format';
   import { live } from '../lib/live.svelte';
+  import { streamHref, streamTabs, type StreamTab } from '../lib/router.svelte';
+  import { kindLabel } from '../lib/streamcfg';
   import { toasts } from '../lib/toast.svelte';
+  import Chart, { type ChartSeries } from '../lib/components/Chart.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
-  import Sparkline from '../lib/components/Sparkline.svelte';
-  import StatusBadge from '../lib/components/StatusBadge.svelte';
+  import Icon from '../lib/components/Icon.svelte';
+  import LogView from '../lib/components/LogView.svelte';
+  import PageHeader from '../lib/components/PageHeader.svelte';
+  import PreviewFrame from '../lib/components/PreviewFrame.svelte';
+  import SignalChain from '../lib/components/SignalChain.svelte';
+  import StatusMark from '../lib/components/StatusMark.svelte';
+  import Tabs from '../lib/components/Tabs.svelte';
 
-  let { id }: { id: string } = $props();
+  let { id, tab }: { id: string; tab: StreamTab } = $props();
 
   let detail = $state<StreamStatus | null>(null);
   let failure = $state<string | null>(null);
   let missing = $state(false);
   let restarting = $state(false);
-  /** Which analyzer is shown: "out" or an input id. */
-  let tab = $state('out');
+  /** Which analyzer the Analysis tab shows: "out" or an input id. */
+  let source = $state('out');
   /** Output bit rates derived from the byte counters of two polls. */
   let outputRates = $state<Record<string, number>>({});
 
   const row = $derived(live.rows[id] ?? detail?.summary ?? null);
+  const cfg = $derived(live.streamConfig[id]);
 
   $effect(() => {
     const streamId = id;
@@ -66,350 +75,697 @@
     restarting = true;
     try {
       await api.post(`/streams/${encodeURIComponent(id)}/restart`);
-      toasts.show('ok', `Stream ${id} wordt herstart.`);
+      toasts.show('ok', 'Stream restarted.');
     } catch (e) {
-      toasts.show('bad', `Herstarten mislukt: ${errorText(e)}`);
+      toasts.show('bad', `Stream not restarted: ${errorText(e)}`);
     } finally {
       restarting = false;
     }
   }
 
+  async function closeSession(sessionId: number) {
+    try {
+      await api.delete(`/sessions/${sessionId}`);
+      toasts.show('ok', `Session ${sessionId} closed.`);
+    } catch (e) {
+      toasts.show('bad', `Session not closed: ${errorText(e)}`);
+    }
+  }
+
+  // The 60 second bit rate chart, from the per-second samples the socket keeps.
+  const sparkValues = $derived(live.spark[id] ?? []);
+  const chartTimes = $derived(sparkValues.map((_, i) => live.now - (sparkValues.length - 1 - i) * 1000));
+  const rateSeries = $derived<ChartSeries[]>([
+    {
+      key: 'rate',
+      label: 'Bit rate',
+      color: row?.status === 'error' ? 'var(--alarm)' : 'var(--cobalt)',
+      values: sparkValues,
+      area: true,
+      format: (v) => bitrate(v * 1000),
+    },
+  ]);
+
   const analyzer = $derived.by((): AnalyzerInfo | null => {
     if (!detail) return null;
-    if (tab === 'out') return detail.output_analyzer;
-    return detail.inputs.find((i) => i.id === tab)?.analyzer ?? detail.output_analyzer;
+    if (source === 'out') return detail.output_analyzer;
+    return detail.inputs.find((i) => i.id === source)?.analyzer ?? detail.output_analyzer;
   });
   const pidTotal = $derived(analyzer ? Math.max(analyzer.bitrate_bps, 1) : 1);
+  const codecOf = $derived.by(() => {
+    const map = new Map<number, { codec: string; language: string | null }>();
+    for (const p of analyzer?.psi?.programs ?? []) {
+      for (const es of p.streams) map.set(es.pid, { codec: es.codec, language: es.language ?? null });
+    }
+    return map;
+  });
 
   const kindColor: Record<PidKind, string> = {
-    video: 'var(--info)',
-    audio: 'var(--ok)',
-    subtitle: 'var(--warn)',
-    teletext: 'var(--warn)',
+    video: 'var(--cobalt)',
+    audio: 'var(--onair)',
+    subtitle: 'var(--caution)',
+    teletext: 'var(--caution)',
     data: 'var(--muted)',
-    psi: 'var(--accent)',
-    null: 'var(--border)',
+    psi: 'var(--series2)',
+    null: 'var(--line)',
     unknown: 'var(--muted)',
   };
+  const kindName: Record<PidKind, string> = {
+    video: 'Video',
+    audio: 'Audio',
+    subtitle: 'Subtitles',
+    teletext: 'Teletext',
+    data: 'Data',
+    psi: 'PSI',
+    null: 'Null packets',
+    unknown: 'Unknown',
+  };
 
-  const outputColor: Record<OutputInfo['state'], string> = {
-    running: 'var(--ok)',
-    failed: 'var(--bad)',
-    starting: 'var(--info)',
-    idle: 'var(--muted)',
-    stopped: 'var(--muted)',
-    disabled: 'var(--muted)',
-  };
-  const outputText: Record<OutputInfo['state'], string> = {
-    running: 'Actief',
-    failed: 'Fout',
-    starting: 'Starten',
-    idle: 'Wacht',
-    stopped: 'Gestopt',
-    disabled: 'Uitgeschakeld',
-  };
+  const outputText = {
+    running: 'Online',
+    failed: 'Error',
+    starting: 'Waiting',
+    idle: 'Idle, no viewers',
+    stopped: 'Stopped',
+    disabled: 'Off',
+  } as const;
+
+  const priority = $derived.by(() => {
+    if (!detail || !row?.active_input) return null;
+    const activeId = row.active_input.id;
+    const index = detail.inputs.findIndex((i) => i.id === activeId);
+    return index < 0 ? null : { index, total: detail.inputs.length };
+  });
+
+  const configText = $derived(cfg ? JSON.stringify(cfg, null, 2) : '');
 </script>
 
 {#snippet psiTree(psi: PsiTree)}
-  <ul class="font-mono text-xs leading-6">
+  <ul class="psi mono">
     <li>
-      <span class="font-semibold">PAT</span>
-      <span class="text-muted">transport stream {psi.transport_stream_id} · versie {psi.version}</span>
-      {#if psi.network_pid != null}<span class="text-muted"> · NIT-PID {hex(psi.network_pid)}</span>{/if}
-      <ul class="ml-4 border-l border-border pl-3">
+      <strong>PAT</strong>
+      <span class="muted">transport stream {psi.transport_stream_id}, version {psi.version}{psi.network_pid != null ? `, NIT PID ${hex(psi.network_pid)}` : ''}</span>
+      <ul>
         {#each psi.programs as p (p.program_number)}
           <li>
-            <span class="font-semibold">Programma {p.program_number}</span>
-            <span class="text-muted">
-              ({hex(p.program_number)}) → PMT {hex(p.pmt_pid)}
-              {#if p.pmt_seen}· versie {p.version} · PCR {hex(p.pcr_pid ?? 0)}{:else}· PMT nog niet ontvangen{/if}
+            <strong>Program {p.program_number}</strong>
+            <span class="muted">
+              PMT {hex(p.pmt_pid)}{#if p.pmt_seen}, version {p.version}, PCR {hex(p.pcr_pid ?? 0)}{:else}, PMT not received yet{/if}
             </span>
-            <ul class="ml-4 border-l border-border pl-3">
+            <ul>
               {#each p.streams as es (es.pid)}
                 <li>
-                  <span class="mr-1 inline-block size-2 rounded-full" style:background={kindColor[es.kind]}></span>
+                  <span class="dot" style:background={kindColor[es.kind]}></span>
                   {hex(es.pid)}
-                  <span class="font-sans">{es.codec}</span>
-                  <span class="text-muted">
-                    type 0x{es.stream_type.toString(16).toUpperCase().padStart(2, '0')}{es.language ? ` · ${es.language}` : ''}
-                  </span>
+                  <span class="sans">{es.codec}</span>
+                  <span class="muted">type 0x{es.stream_type.toString(16).toUpperCase().padStart(2, '0')}{es.language ? `, ${es.language}` : ''}</span>
                 </li>
               {/each}
             </ul>
           </li>
         {:else}
-          <li class="text-muted">geen programma's in de PAT</li>
+          <li class="muted">No programs in the PAT</li>
         {/each}
       </ul>
     </li>
   </ul>
 {/snippet}
 
-<section class="flex flex-col gap-4">
-  <div>
-    <a href="#/streams" class="text-[13px] text-muted hover:text-fg hover:underline">← Alle streams</a>
-  </div>
+{#snippet crumb()}
+  <a href="#/streams" class="back"><Icon name="back" size={14} /> All streams</a>
+{/snippet}
 
+{#snippet lead()}
+  {#if row}
+    <h1 class="title display">{row.name}</h1>
+    <div class="idline">
+      <span class="mono">{row.id}</span>
+      {#each row.tags as t (t)}<span class="tag">{t}</span>{/each}
+      {#if row.description}<span class="t-small">{row.description}</span>{/if}
+    </div>
+  {:else}
+    <h1 class="title display">{id}</h1>
+  {/if}
+{/snippet}
+
+{#snippet tabsRow()}
+  <Tabs
+    items={streamTabs.map((t) => ({
+      ...t,
+      count: t.key === 'sessions' ? (row?.sessions ?? 0) : undefined,
+    }))}
+    current={tab}
+    href={(k) => streamHref(id, k)}
+    label="Stream sections"
+  />
+{/snippet}
+
+<PageHeader {crumb} lead={missing ? undefined : lead} title={missing ? id : undefined} tabs={missing ? undefined : tabsRow} />
+
+<div class="pg" class:stale={live.stale}>
   {#if missing}
-    <div class="card px-4 py-10 text-center">
-      <p class="font-medium">De stream <span class="font-mono">{id}</span> bestaat niet (meer).</p>
-      <p class="mt-1 text-muted">Hij is misschien uit de configuratie verwijderd.</p>
+    <div class="panel gone">
+      <strong>The stream <span class="mono">{id}</span> does not exist.</strong>
+      <span class="muted">It may have been removed from the config. Go back to the stream list to pick another one.</span>
     </div>
   {:else if !row && !detail}
-    <div class="card px-4 py-10 text-center text-muted">{failure ?? 'Laden…'}</div>
+    <div class="panel gone muted">{failure ?? 'Loading stream.'}</div>
   {:else if row}
-    <div class="flex flex-wrap items-start justify-between gap-3">
-      <div class="min-w-0">
-        <div class="flex flex-wrap items-center gap-3">
-          <h1 class="truncate text-lg font-semibold tracking-tight">{row.name}</h1>
-          <StatusBadge status={row.status} />
-        </div>
-        <div class="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted">
-          <span class="font-mono">{row.id}</span>
-          {#each row.tags as tag (tag)}<span class="rounded bg-surface-2 px-1.5">{tag}</span>{/each}
-          {#if row.description}<span>{row.description}</span>{/if}
-        </div>
-        {#if row.issue}<p class="mt-1 text-sm text-bad">{row.issue}</p>{/if}
-      </div>
-      <ConfirmButton
-        label="Herstart stream"
-        confirmText="Stream herstarten?"
-        busy={restarting}
-        disabled={!row.enabled}
-        onconfirm={restart}
-      />
-    </div>
-
     {#if failure}
-      <div class="rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-sm text-warn">
-        Details konden niet worden opgehaald: {failure}
-      </div>
+      <div class="panel warnbox">Could not load the details: {failure}. Check that gammity is still running.</div>
     {/if}
 
-    <div class="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-6" class:opacity-60={live.stale}>
-      <div class="card col-span-2 flex items-center justify-between gap-3 px-4 py-3">
-        <div>
-          <div class="text-xs text-muted uppercase">Bitrate uit</div>
-          <div class="num text-2xl font-semibold">{row.status === 'off' ? '–' : bitrate(row.bitrate_bps)}</div>
-          <div class="num text-xs text-muted">in: {bitrate(row.input_bitrate_bps)}</div>
+    {#if tab === 'overview'}
+      <div class="hero">
+        <div class="preview">
+          <PreviewFrame {row} large />
+          <p class="t-small pnote">Live preview comes in phase 3.</p>
         </div>
-        <Sparkline values={live.spark[id] ?? []} width={170} height={48} color="var(--accent)" />
-      </div>
-      <div class="card px-4 py-3">
-        <div class="text-xs text-muted uppercase">CC-fouten</div>
-        <div class="num text-2xl font-semibold" class:text-bad={row.cc_errors_1m > 0}>{int(row.cc_errors_1m)}</div>
-        <div class="num text-xs text-muted">laatste minuut · {int(row.cc_errors)} totaal</div>
-      </div>
-      <div class="card px-4 py-3">
-        <div class="text-xs text-muted uppercase">Sessies</div>
-        <div class="num text-2xl font-semibold">{int(row.sessions)}</div>
-        <div class="num text-xs text-muted">{row.outputs_running}/{row.outputs_total} uitgangen actief</div>
-      </div>
-      <div class="card px-4 py-3">
-        <div class="text-xs text-muted uppercase">Actieve input</div>
-        <div class="truncate text-lg font-semibold">{row.active_input?.id ?? '–'}</div>
-        <div class="text-xs text-muted">{row.active_input?.kind ?? 'geen'} · {row.inputs_up}/{row.inputs_total} met signaal</div>
-      </div>
-      <div class="card px-4 py-3">
-        <div class="text-xs text-muted uppercase">Herstarts</div>
-        <div class="num text-2xl font-semibold" class:text-warn={row.restarts > 0}>{int(row.restarts)}</div>
-        <div class="text-xs text-muted">{row.scrambled ? 'scrambled' : 'niet scrambled'}</div>
-      </div>
-    </div>
 
-    {#if detail}
-      {#if detail.warnings.length > 0}
-        <div class="rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-sm">
-          <strong class="text-warn">Let op:</strong>
-          <ul class="mt-1 list-disc pl-5">
-            {#each detail.warnings as w (w)}<li class="break-words">{w}</li>{/each}
-          </ul>
+        <div class="panel health">
+          <div class="h-top">
+            <div class="h-status">
+              <span class="st"><StatusMark status={row.status} size={13} /></span>
+              {#if row.status === 'onair' && row.online_since_ms}
+                <span class="t-small num">for {duration((live.now - row.online_since_ms) / 1000)}</span>
+              {/if}
+            </div>
+            <ConfirmButton
+              label="Restart stream"
+              confirmText="Restart this stream?"
+              busy={restarting}
+              disabled={!row.enabled}
+              title={row.enabled ? 'Restart the stream task and its inputs' : 'The stream is off'}
+              onconfirm={restart}
+            >
+              {#snippet icon()}<Icon name="restart" size={15} />{/snippet}
+            </ConfirmButton>
+          </div>
+          {#if row.issue}<p class="issue">{capital(row.issue)}. Check the source or switch to a backup input.</p>{/if}
+
+          <div class="h-chart">
+            <div class="t-label">Bit rate, last 60 seconds</div>
+            <div class="big num">{row.status === 'off' ? '-' : bitrate(row.bitrate_bps)}</div>
+            <Chart
+              times={chartTimes}
+              series={rateSeries}
+              domain={[live.now - 60_000, live.now]}
+              height={112}
+              axisFormat={(v) => `${int(v / 1000)}`}
+              empty="Collecting bit rate samples."
+              label="Bit rate of the last 60 seconds"
+            />
+          </div>
+
+          <dl class="facts">
+            <div>
+              <dt>CC errors</dt>
+              <dd class="num" class:bad={row.cc_errors_1m > 0}>{int(row.cc_errors_1m)} <span class="t-small">in the last minute, {int(row.cc_errors)} in total</span></dd>
+            </div>
+            <div>
+              <dt>Active input</dt>
+              <dd>
+                {#if row.active_input}
+                  {row.active_input.id} <span class="t-small">{row.active_input.kind}{priority ? `, priority ${priority.index + 1} of ${priority.total}` : ''}</span>
+                {:else}
+                  <span class="bad">None</span>
+                {/if}
+              </dd>
+            </div>
+            <div>
+              <dt>Viewers</dt>
+              <dd class="num">{int(row.sessions)} <span class="t-small">{row.outputs_running} of {row.outputs_total} outputs running</span></dd>
+            </div>
+            <div>
+              <dt>Restarts</dt>
+              <dd class="num" class:warn={row.restarts > 0}>{int(row.restarts)} <span class="t-small">{row.scrambled ? 'scrambled' : 'not scrambled'}</span></dd>
+            </div>
+          </dl>
         </div>
+      </div>
+
+      {#if detail}
+        {#if detail.warnings.length > 0}
+          <div class="panel warnbox">
+            <strong>Check the config:</strong>
+            <ul>
+              {#each detail.warnings as w (w)}<li>{w}</li>{/each}
+            </ul>
+          </div>
+        {/if}
+        <div class="panel chainbox">
+          <div class="panel-head">Signal chain</div>
+          <div class="chainpad">
+            <SignalChain {row} {detail} {cfg} {outputRates} spark={sparkValues} />
+          </div>
+        </div>
+      {:else if !failure}
+        <div class="panel gone muted">Loading the signal chain.</div>
       {/if}
-
-      <div class="card overflow-x-auto" class:opacity-60={live.stale}>
-        <div class="border-b border-border px-4 py-2 text-sm font-semibold">Inputs</div>
+    {:else if tab === 'logs'}
+      <LogView stream={id} height="calc(100vh - 330px)" />
+    {:else if tab === 'config'}
+      <div class="panel">
+        <div class="panel-head">
+          <span>Stream config, read-only</span>
+          <button type="button" class="btn small copy" onclick={() => void navigator.clipboard?.writeText(configText)}>
+            <Icon name="copy" size={14} /> Copy
+          </button>
+        </div>
+        {#if cfg}
+          <pre class="json">{configText}</pre>
+        {:else}
+          <div class="gone muted">The config of this stream is not loaded yet.</div>
+        {/if}
+      </div>
+      <p class="t-small">Editing the config comes in phase 3. Until then, edit the config file and reload it on the Config page.</p>
+    {:else if !detail}
+      <div class="panel gone muted">{failure ? 'Details are not available.' : 'Loading details.'}</div>
+    {:else if tab === 'inputs'}
+      <div class="panel scroll">
         <table class="tbl">
           <thead>
             <tr>
-              <th>Input</th><th>Type</th><th>Adres</th><th>Signaal</th><th class="r">Bitrate</th>
-              <th class="r">CC-fouten</th><th class="r">Pakketten</th>
+              <th>Input</th><th>Type</th><th>Address</th><th>Signal</th><th class="r">Bit rate</th>
+              <th class="r">CC errors</th><th class="r">Packets</th>
             </tr>
           </thead>
           <tbody>
-            {#each detail.inputs as input (input.id)}
-              <tr class:opacity-50={!input.enabled}>
+            {#each detail.inputs as input, i (input.id)}
+              <tr class:dim={!input.enabled}>
                 <td>
-                  <span class="font-mono">{input.id}</span>
-                  {#if input.active}
-                    <span class="ml-1 rounded bg-accent/15 px-1.5 py-0.5 text-xs font-semibold text-accent">actief</span>
-                  {/if}
+                  <strong>{input.id}</strong>
+                  <span class="t-small">Priority {i + 1}</span>
+                  {#if input.active}<span class="badge">Active</span>{/if}
                 </td>
-                <td class="font-mono text-xs uppercase">{input.kind}</td>
-                <td class="max-w-[16rem] truncate font-mono text-xs" title={input.target ?? ''}>{input.target ?? '–'}</td>
+                <td><span class="tag kind">{input.kind}</span></td>
+                <td class="addr mono" title={input.target ?? ''}>{input.target ?? '-'}</td>
                 <td>
                   {#if !input.enabled}
-                    <span class="text-muted">uitgeschakeld</span>
+                    <span class="muted">Off</span>
                   {:else if input.error}
-                    <span class="text-bad" title={input.error}>fout: {input.error}</span>
+                    <span class="bad" title={input.error}>Error: {input.error}</span>
                   {:else if input.signal}
-                    <span class="font-semibold text-ok">signaal</span>
+                    <span class="ok">Signal</span>
                   {:else}
-                    <span class="text-bad">geen signaal</span>
+                    <span class="bad">No signal</span>
                   {/if}
                 </td>
-                <td class="r num">{input.analyzer ? bitrate(input.analyzer.bitrate_bps) : '–'}</td>
-                <td class="r num" class:text-bad={(input.analyzer?.cc_errors ?? 0) > 0}>{int(input.analyzer?.cc_errors ?? 0)}</td>
-                <td class="r num text-muted">{int(input.analyzer?.packets ?? 0)}</td>
+                <td class="r num">{input.analyzer ? bitrate(input.analyzer.bitrate_bps) : '-'}</td>
+                <td class="r num" class:bad={(input.analyzer?.cc_errors ?? 0) > 0}>{int(input.analyzer?.cc_errors ?? 0)}</td>
+                <td class="r num muted">{int(input.analyzer?.packets ?? 0)}</td>
               </tr>
+            {:else}
+              <tr><td colspan="7" class="empty">This stream has no inputs. Add one in the config file.</td></tr>
             {/each}
           </tbody>
         </table>
       </div>
-
-      <div class="card overflow-x-auto" class:opacity-60={live.stale}>
-        <div class="border-b border-border px-4 py-2 text-sm font-semibold">Uitgangen</div>
+    {:else if tab === 'outputs'}
+      <div class="panel scroll">
         <table class="tbl">
           <thead>
             <tr>
-              <th>Uitgang</th><th>Type</th><th>Adres</th><th>Status</th><th class="r">Bitrate</th>
-              <th class="r">Verzonden</th><th class="r">Gemist</th><th class="r">Sessies</th>
+              <th>Output</th><th>Type</th><th>Address</th><th>Status</th><th class="r">Bit rate</th>
+              <th class="r">Sent</th><th class="r">Missed</th><th class="r">Viewers</th>
             </tr>
           </thead>
           <tbody>
             {#each detail.outputs as o (o.id)}
-              <tr class:opacity-50={o.state === 'disabled'}>
-                <td class="font-mono">{o.id}</td>
-                <td class="font-mono text-xs uppercase">{o.kind}</td>
-                <td class="font-mono text-xs">{o.target ?? '–'}</td>
+              <tr class:dim={o.state === 'disabled'}>
+                <td><strong>{o.id}</strong></td>
+                <td><span class="tag kind">{kindLabel(o.kind)}</span></td>
+                <td class="addr mono">{o.target ?? '-'}</td>
                 <td>
-                  <span class="font-semibold" style:color={outputColor[o.state]}>{outputText[o.state]}</span>
-                  {#if o.reason}<div class="max-w-[22rem] truncate text-xs text-bad" title={o.reason}>{o.reason}</div>{/if}
+                  <span class:ok={o.state === 'running'} class:bad={o.state === 'failed'} class:muted={o.state !== 'running' && o.state !== 'failed'}>{outputText[o.state]}</span>
+                  {#if o.reason}<div class="bad small" title={o.reason}>{o.reason}</div>{/if}
                 </td>
-                <td class="r num">{o.state === 'running' && outputRates[o.id] !== undefined ? bitrate(outputRates[o.id]) : '–'}</td>
-                <td class="r num text-muted">{bytes(o.bytes)}</td>
-                <td class="r num" class:text-bad={o.dropped_chunks > 0}>{int(o.dropped_chunks)}</td>
+                <td class="r num">{o.state === 'running' && outputRates[o.id] !== undefined ? bitrate(outputRates[o.id]) : '-'}</td>
+                <td class="r num muted">{bytes(o.bytes)}</td>
+                <td class="r num" class:bad={o.dropped_chunks > 0}>{int(o.dropped_chunks)}</td>
                 <td class="r num">{int(o.sessions)}</td>
               </tr>
             {:else}
-              <tr><td colspan="8" class="px-4 py-6 text-center text-muted">Deze stream heeft geen uitgangen.</td></tr>
+              <tr><td colspan="8" class="empty">This stream has no outputs. Add one in the config file.</td></tr>
             {/each}
           </tbody>
         </table>
       </div>
-
-      {#if detail.sessions.length > 0}
-        <div class="card overflow-x-auto">
-          <div class="border-b border-border px-4 py-2 text-sm font-semibold">Sessies</div>
-          <table class="tbl">
-            <thead>
-              <tr><th>Client</th><th>Uitgang</th><th>Programma</th><th class="r">Duur</th><th class="r">Verzonden</th><th class="r">Gemist</th></tr>
-            </thead>
-            <tbody>
-              {#each detail.sessions as s (s.id)}
-                <tr>
-                  <td class="font-mono text-xs">{s.remote ?? '–'}</td>
-                  <td class="font-mono text-xs">{s.output}</td>
-                  <td class="max-w-[20rem] truncate text-xs text-muted" title={s.user_agent ?? ''}>{s.user_agent ?? '–'}</td>
-                  <td class="r num">{duration(s.age_s)}</td>
-                  <td class="r num">{bytes(s.bytes_sent)}</td>
-                  <td class="r num" class:text-bad={s.dropped_chunks > 0}>{int(s.dropped_chunks)}</td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
-      {/if}
-
-      <div class="card" class:opacity-60={live.stale}>
-        <div class="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2">
-          <span class="mr-2 text-sm font-semibold">Analyse</span>
-          <div role="tablist" class="flex flex-wrap gap-1">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'out'}
-              class="btn"
-              class:primary={tab === 'out'}
-              onclick={() => (tab = 'out')}>Uitgaande stream</button
-            >
+      <p class="t-small num">
+        {int(detail.counters.input_packets)} packets in, {int(detail.counters.output_packets)} out,
+        {int(detail.counters.input_lagged_chunks)} chunks missed, {int(detail.counters.starts)} starts, {int(detail.counters.panics)} panics.
+      </p>
+    {:else if tab === 'analysis'}
+      <div class="panel">
+        <div class="panel-head">
+          <span>Analysis of</span>
+          <div class="seg" role="group" aria-label="Analyzer source">
+            <button type="button" aria-pressed={source === 'out'} onclick={() => (source = 'out')}>Outgoing stream</button>
             {#each detail.inputs.filter((i) => i.analyzer) as input (input.id)}
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === input.id}
-                class="btn"
-                class:primary={tab === input.id}
-                onclick={() => (tab = input.id)}>Input {input.id}</button
-              >
+              <button type="button" aria-pressed={source === input.id} onclick={() => (source = input.id)}>Input {input.id}</button>
             {/each}
           </div>
         </div>
-
         {#if analyzer}
-          <div class="num flex flex-wrap gap-x-6 gap-y-1 border-b border-border px-4 py-2 text-[13px] text-muted">
-            <span>Bitrate <strong class="text-fg">{bitrate(analyzer.bitrate_bps)}</strong></span>
-            <span>Pakketten <strong class="text-fg">{int(analyzer.packets)}</strong></span>
-            <span>CC-fouten <strong class:text-bad={analyzer.cc_errors > 0} class="text-fg">{int(analyzer.cc_errors)}</strong></span>
-            <span>Sync-fouten <strong class:text-bad={analyzer.sync_errors > 0} class="text-fg">{int(analyzer.sync_errors)}</strong></span>
-            <span>TEI <strong class:text-bad={analyzer.tei_errors > 0} class="text-fg">{int(analyzer.tei_errors)}</strong></span>
+          <div class="nums num">
+            <span>Bit rate <strong>{bitrate(analyzer.bitrate_bps)}</strong></span>
+            <span>Packets <strong>{int(analyzer.packets)}</strong></span>
+            <span>CC errors <strong class:bad={analyzer.cc_errors > 0}>{int(analyzer.cc_errors)}</strong></span>
+            <span>Sync errors <strong class:bad={analyzer.sync_errors > 0}>{int(analyzer.sync_errors)}</strong></span>
+            <span>TEI <strong class:bad={analyzer.tei_errors > 0}>{int(analyzer.tei_errors)}</strong></span>
             <span>
-              {#if analyzer.onair}<strong class="text-ok">on air</strong>{:else}<strong class="text-bad">niet on air</strong>{/if}
-              {#if analyzer.scrambled}<strong class="ml-2 text-warn">scrambled</strong>{/if}
+              {#if analyzer.onair}<strong class="ok">Online</strong>{:else}<strong class="bad">No signal</strong>{/if}
+              {#if analyzer.scrambled}<strong class="warn">Scrambled</strong>{/if}
             </span>
           </div>
-
-          <div class="grid gap-0 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-            <div class="overflow-x-auto xl:border-r xl:border-border">
+          <div class="split">
+            <div class="scroll tracks">
               <table class="tbl">
                 <thead>
-                  <tr><th>PID</th><th>Inhoud</th><th class="r">Bitrate</th><th class="w-32"></th><th class="r">CC-fouten</th><th>Scr.</th></tr>
+                  <tr><th>PID</th><th>Type</th><th>Codec</th><th>Language</th><th class="r">Bit rate</th><th class="bar"></th><th class="r">CC errors</th><th>Scrambled</th></tr>
                 </thead>
                 <tbody>
                   {#each analyzer.pids as p (p.pid)}
+                    {@const es = codecOf.get(p.pid)}
                     <tr>
-                      <td class="font-mono text-xs whitespace-nowrap">{hex(p.pid)} <span class="text-muted">({p.pid})</span></td>
-                      <td>
-                        <span class="mr-1.5 inline-block size-2 rounded-full" style:background={kindColor[p.kind]} aria-hidden="true"></span>{p.label}
-                      </td>
+                      <td class="mono nowrap">{hex(p.pid)} <span class="muted">({p.pid})</span></td>
+                      <td><span class="dot" style:background={kindColor[p.kind]}></span>{kindName[p.kind]}<div class="t-small">{p.label}</div></td>
+                      <td>{es?.codec ?? '-'}</td>
+                      <td>{es?.language ?? '-'}</td>
                       <td class="r num">{p.pid === 0x1fff ? '' : bitrate(p.bitrate_bps)}</td>
-                      <td>
-                        <span class="block h-1.5 overflow-hidden rounded bg-surface-2" aria-hidden="true">
-                          <span
-                            class="block h-full rounded"
-                            style:width="{Math.min(100, (p.bitrate_bps / pidTotal) * 100)}%"
-                            style:background={kindColor[p.kind]}
-                          ></span>
-                        </span>
+                      <td class="bar">
+                        <span class="track"><span style:width="{Math.min(100, (p.bitrate_bps / pidTotal) * 100)}%" style:background={kindColor[p.kind]}></span></span>
                       </td>
-                      <td class="r num" class:text-bad={p.cc_errors > 0} class:font-bold={p.cc_errors > 0} class:text-muted={p.cc_errors === 0}>{int(p.cc_errors)}</td>
-                      <td>{#if p.scrambled}<span class="text-xs font-semibold text-warn">ja</span>{:else}<span class="text-muted">–</span>{/if}</td>
+                      <td class="r num" class:bad={p.cc_errors > 0} class:muted={p.cc_errors === 0}>{int(p.cc_errors)}</td>
+                      <td>{#if p.scrambled}<span class="warn">Yes</span>{:else}<span class="muted">No</span>{/if}</td>
                     </tr>
                   {:else}
-                    <tr><td colspan="6" class="px-4 py-6 text-center text-muted">Nog geen pakketten ontvangen.</td></tr>
+                    <tr><td colspan="8" class="empty">No packets received yet.</td></tr>
                   {/each}
                 </tbody>
               </table>
             </div>
-            <div class="overflow-x-auto px-4 py-3">
-              <div class="mb-2 text-xs font-semibold text-muted uppercase">PSI-structuur</div>
+            <div class="psibox">
+              <div class="t-label">PAT and PMT</div>
               {#if analyzer.psi}
                 {@render psiTree(analyzer.psi)}
               {:else}
-                <p class="text-muted">Nog geen PAT ontvangen.</p>
+                <p class="muted">No PAT received yet.</p>
               {/if}
             </div>
           </div>
         {/if}
       </div>
-
-      <p class="text-xs text-muted">
-        Streamteller: {int(detail.counters.input_packets)} pakketten in · {int(detail.counters.output_packets)} uit ·
-        {int(detail.counters.input_lagged_chunks)} chunks gemist · {int(detail.counters.starts)} starts · {int(detail.counters.panics)} panics
-        {#if detail.sessions.length > 0}· oudste sessie {dateTime(Math.min(...detail.sessions.map((s) => s.started_at_ms)))}{/if}
-      </p>
-    {:else if !failure}
-      <div class="card px-4 py-8 text-center text-muted">Details laden…</div>
+    {:else if tab === 'sessions'}
+      <div class="panel scroll">
+        <table class="tbl">
+          <thead>
+            <tr><th>Client</th><th>Output</th><th>Player</th><th class="r">Duration</th><th class="r">Sent</th><th class="r">Missed</th><th class="r">Action</th></tr>
+          </thead>
+          <tbody>
+            {#each detail.sessions as s (s.id)}
+              <tr>
+                <td class="mono">{s.remote ?? '-'}</td>
+                <td class="mono">{s.output}</td>
+                <td class="ua muted" title={s.user_agent ?? ''}>{s.user_agent ?? '-'}</td>
+                <td class="r num" title={dateTime(s.started_at_ms)}>{duration(s.age_s)}</td>
+                <td class="r num">{bytes(s.bytes_sent)}</td>
+                <td class="r num" class:bad={s.dropped_chunks > 0}>{int(s.dropped_chunks)}</td>
+                <td class="r"><ConfirmButton label="Close session" confirmText="Close session?" danger small onconfirm={() => closeSession(s.id)} /></td>
+              </tr>
+            {:else}
+              <tr><td colspan="7" class="empty">No one is watching this stream right now.</td></tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
     {/if}
   {/if}
-</section>
+</div>
+
+<style>
+  .back {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--muted);
+    text-decoration: none;
+  }
+  .back:hover {
+    color: var(--cobalt);
+    text-decoration: underline;
+  }
+  .title {
+    font-size: 36px;
+    font-weight: 700;
+    line-height: 1.1;
+    letter-spacing: 0.005em;
+  }
+  .idline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px 8px;
+    margin-top: 4px;
+    color: var(--muted);
+  }
+  .gone {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 36px 20px;
+    text-align: center;
+    align-items: center;
+  }
+  .muted {
+    color: var(--muted);
+  }
+  .bad {
+    color: var(--alarm);
+    font-weight: 600;
+  }
+  .ok {
+    color: var(--onair);
+    font-weight: 600;
+  }
+  .warn {
+    color: var(--caution);
+    font-weight: 600;
+  }
+  .warnbox {
+    padding: 11px 16px;
+    border-color: color-mix(in srgb, var(--caution) 45%, var(--line));
+    background: color-mix(in srgb, var(--caution) 8%, var(--surface));
+  }
+  .warnbox ul {
+    margin: 4px 0 0 18px;
+    padding: 0;
+  }
+  .hero {
+    display: grid;
+    grid-template-columns: minmax(300px, 480px) minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+  }
+  .pnote {
+    margin: 6px 0 0;
+  }
+  .health {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px 18px 16px;
+  }
+  .h-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .h-status {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+  }
+  .st {
+    font-size: 20px;
+    font-weight: 600;
+  }
+  .issue {
+    margin: 0;
+    color: var(--alarm);
+    font-weight: 500;
+  }
+  .h-chart .big {
+    font-size: 30px;
+    font-weight: 600;
+    line-height: 1.2;
+    margin-bottom: 4px;
+  }
+  .facts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 24px;
+    margin: 0;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+  }
+  .facts dt {
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .facts dd {
+    margin: 1px 0 0;
+    font-size: 17px;
+    font-weight: 600;
+  }
+  .facts dd .t-small {
+    font-weight: 400;
+  }
+  .chainpad {
+    padding: 16px 18px 18px;
+  }
+  .scroll {
+    overflow-x: auto;
+  }
+  .dim {
+    opacity: 0.55;
+  }
+  .badge {
+    margin-left: 6px;
+    padding: 0 7px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--cobalt) 14%, var(--surface));
+    color: var(--cobalt);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 18px;
+  }
+  .addr {
+    max-width: 22rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .small {
+    font-size: 12.5px;
+    max-width: 24rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ua {
+    max-width: 22rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
+  }
+  .empty {
+    padding: 32px 16px !important;
+    text-align: center;
+    color: var(--muted);
+  }
+  .nums {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 26px;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--line);
+    color: var(--muted);
+    font-size: 13.5px;
+  }
+  .nums strong {
+    color: var(--ink);
+    margin-left: 4px;
+  }
+  .nums strong.bad {
+    color: var(--alarm);
+  }
+  .nums strong.ok {
+    color: var(--onair);
+  }
+  .nums strong.warn {
+    color: var(--caution);
+  }
+  .split {
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  }
+  .tracks {
+    border-right: 1px solid var(--line);
+  }
+  .psibox {
+    padding: 12px 16px;
+    overflow-x: auto;
+  }
+  .nowrap {
+    white-space: nowrap;
+  }
+  .dot {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    margin-right: 7px;
+    border-radius: 50%;
+  }
+  .bar {
+    width: 110px;
+  }
+  .track {
+    display: block;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    overflow: hidden;
+  }
+  .track span {
+    display: block;
+    height: 100%;
+  }
+  .psi,
+  .psi ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    line-height: 1.9;
+  }
+  .psi ul {
+    margin-left: 14px;
+    padding-left: 12px;
+    border-left: 1px solid var(--line);
+  }
+  .sans {
+    font-family: var(--font-sans);
+    font-size: 13.5px;
+  }
+  .json {
+    margin: 0;
+    max-height: 64vh;
+    overflow: auto;
+    padding: 14px 16px;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.55;
+  }
+  .copy {
+    margin-left: auto;
+  }
+  @media (max-width: 1100px) {
+    .hero {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .preview {
+      max-width: 480px;
+    }
+    .split {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .tracks {
+      border-right: 0;
+      border-bottom: 1px solid var(--line);
+    }
+  }
+</style>

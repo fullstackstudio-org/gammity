@@ -23,20 +23,39 @@ Fout: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "messa
 | `POST /streams/{id}/restart` | stream herstarten (schrijft niets) |
 | `GET /sessions`, `DELETE /sessions/{id}` | sessies tonen en sluiten |
 | `GET /system` | versie, uptime, CPU, geheugen, threads, load, netwerk, ffmpeg aanwezig |
+| `GET /history?minutes=60` | geschiedenis per minuut van het laatste uur (1 tot 60 minuten), zie hieronder |
 | `GET /logs?stream=&level=&limit=` | uit de ringbuffer (`logging.ring_size`) |
 
 CPU, geheugen, threads, load en netwerk komen uit `/proc` en ontbreken buiten Linux.
 
 ## WebSocket `/api/v1/ws`
 
-Client naar server: `{"type":"subscribe","topics":["streams","system","logs"]}`, `unsubscribe`, `ping`.
+Client naar server: `{"type":"subscribe","topics":["streams","system","logs","history"]}`, `unsubscribe`, `ping`.
 Server naar client: `hello`, `streams.snapshot`, `streams.update` (1 Hz, volledige rijen van gewijzigde streams plus
-`removed`), `system.stats` (1 Hz), `log` (gebundeld, max 10 Hz, met `dropped`), `config.changed`, `config.invalid`,
-`error`, `pong`.
+`removed`), `system.stats` (1 Hz), `log` (gebundeld, max 10 Hz, met `dropped`), `history.tick` (1 per minuut, alleen met
+topic `history`), `config.changed`, `config.invalid`, `error`, `pong`.
 
 Per verbinding is er een begrensde wachtrij. Cijfers zijn "laatste wint": als de wachtrij vol is vervalt een
 `streams.update` en volgt later een volledige `streams.snapshot`. Logregels die niet passen worden geteld in
 `dropped`. Een client die de wachtrij 10 s vol houdt (of waarvan de socket 15 s niets accepteert) wordt verbroken.
+
+## Geschiedenis
+
+De `StatsHub` bewaart per minuut een bucket, maximaal 60 (een uur, alleen in het geheugen). Een bucket sluit na 60
+ticks van 1 s en bevat:
+
+- `fleet`: `onair` (waarde van de laatste seconde), `errors` (piek van de minuut), `clients`, `in_bps` en `out_bps`
+  (gemiddelden). `in_bps` is de som van de bitrates van de actieve inputs. `out_bps` telt bij UDP- en SRT-uitgangen de
+  bytes die van de stream-bus zijn genomen (niet exact wat op de lijn gaat: SRT-retransmissies en protocol-overhead
+  ontbreken) en bij HTTP-uitgangen de bytes die per kijker-sessie zijn afgeleverd. HLS-, DASH- en preview-uitgangen
+  tellen niet mee.
+- `streams`: alleen streams met continuity-fouten of signaalverlies in die minuut (`cc_errors`,
+  `no_signal_seconds`, `avg_bitrate_bps`). Schone streams staan er niet in, zodat het geheugen (en de JSON) bij 500
+  kanalen klein blijft. De UI leidt het aantal schone kanalen af uit het totaal.
+
+`GET /history` geeft de gesloten buckets, oudste eerst, met `interval_s`. De lopende minuut zit er nog niet in. Een
+client haalt eerst `/history` op en voegt daarna de `history.tick`-berichten toe (op `ts_ms` ontdubbelen). Na een
+herstart van gammity begint de geschiedenis leeg.
 
 ## Typen voor de UI
 

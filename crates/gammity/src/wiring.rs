@@ -157,7 +157,7 @@ pub fn build_stream(
             reason: if reasons.is_empty() {
                 "geen ingeschakelde input".to_owned()
             } else {
-                format!("geen bruikbare input ({})", reasons.join("; "))
+                format!("no usable input ({})", reasons.join("; "))
             },
         }
     };

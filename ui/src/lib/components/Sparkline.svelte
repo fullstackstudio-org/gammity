@@ -5,7 +5,7 @@
     values,
     width = 110,
     height = 26,
-    color = 'var(--accent)',
+    color = 'var(--cobalt)',
     max = 0,
     label = 'Bitrate van de laatste minuut',
   }: {
@@ -39,9 +39,9 @@
 </script>
 
 <svg {width} {height} viewBox="0 0 {width} {height}" role="img" aria-label={label} class="block shrink-0">
-  <line x1={pad} y1={height - pad} x2={width - pad} y2={height - pad} stroke="var(--border)" stroke-width="1" />
+  <line x1={pad} y1={height - pad} x2={width - pad} y2={height - pad} stroke="var(--line)" stroke-width="1" />
   {#if geometry}
-    <polygon points={geometry.area} fill={color} opacity="0.14" />
+    <polygon points={geometry.area} fill={color} opacity="0.12" />
     <polyline
       points={geometry.line}
       fill="none"

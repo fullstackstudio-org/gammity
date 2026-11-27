@@ -1,0 +1,40 @@
+<script lang="ts">
+  // Line icons (24px grid, 1.75 stroke). Decorative: the label is always next to them or on the
+  // button that holds them.
+  let { name, size = 20 }: { name: string; size?: number } = $props();
+
+  const paths: Record<string, string> = {
+    overview: 'M4 4h7v7H4zM13 4h7v4h-7zM13 11h7v9h-7zM4 14h7v6H4z',
+    streams: 'M3 6h18v12H3zM10 9.5v5l4.5-2.5z',
+    sessions: 'M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3 19c0-3 2.7-5 6-5s6 2 6 5M16.5 6a3 3 0 0 1 0 5.6M18 14.4c2 .6 3 2.2 3 4.6',
+    epg: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4',
+    system: 'M7 7h10v10H7zM9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4',
+    logs: 'M5 4h14v16H5zM8 9h8M8 13h8M8 17h5',
+    config: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4v6M9 14v6',
+    sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4L6 18M18 6l1.4-1.4',
+    moon: 'M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z',
+    left: 'M15 6l-6 6 6 6',
+    right: 'M9 6l6 6-6 6',
+    grid: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
+    list: 'M4 6h16M4 12h16M4 18h16',
+    restart: 'M20 12a8 8 0 1 1-2.4-5.7M20 4v5h-5',
+    search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4',
+    back: 'M19 12H5M11 6l-6 6 6 6',
+    copy: 'M9 9h11v11H9zM5 15V4h11',
+  };
+</script>
+
+<svg
+  width={size}
+  height={size}
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="1.75"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  aria-hidden="true"
+  class="block shrink-0"
+>
+  <path d={paths[name] ?? ''} />
+</svg>

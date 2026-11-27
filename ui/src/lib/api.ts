@@ -21,7 +21,7 @@ async function request<T>(method: string, path: string): Promise<T> {
   try {
     response = await fetch(`/api/v1${path}`, { method, headers: { Accept: 'application/json' } });
   } catch {
-    throw new ApiFailure(0, { code: 'network', message: 'De server is niet bereikbaar.' });
+    throw new ApiFailure(0, { code: 'network', message: 'Cannot reach the server. Check that gammity is running.' });
   }
   let body: unknown = null;
   try {
@@ -34,7 +34,7 @@ async function request<T>(method: string, path: string): Promise<T> {
   if (envelope?.error) throw new ApiFailure(response.status, envelope.error);
   throw new ApiFailure(response.status, {
     code: 'http',
-    message: `Onverwacht antwoord van de server (HTTP ${response.status}).`,
+    message: `Unexpected response from the server (HTTP ${response.status}).`,
   });
 }
 

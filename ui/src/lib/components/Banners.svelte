@@ -6,40 +6,88 @@
 </script>
 
 {#if live.conn !== 'open'}
-  <div
-    class="flex flex-wrap items-center gap-x-3 border-b border-bad/40 bg-bad/10 px-4 py-2 text-sm"
-    role="alert"
-  >
-    <strong class="text-bad">Geen verbinding met de server.</strong>
-    <span class="text-muted">
-      De getoonde gegevens zijn niet actueel.
+  <div class="banner alarm" role="alert">
+    <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><rect x="0.75" y="0.75" width="8.5" height="8.5" fill="currentColor" /></svg>
+    <strong>No connection to the server.</strong>
+    <span>
+      The numbers on screen are out of date.
       {#if live.conn === 'connecting'}
-        Verbinden…
+        Connecting.
       {:else}
-        Opnieuw proberen over {live.retryInSec} s.
+        Retrying in {live.retryInSec} s.
       {/if}
     </span>
   </div>
 {:else if live.stale}
-  <div class="border-b border-warn/40 bg-warn/10 px-4 py-2 text-sm" role="status">
-    <strong class="text-warn">De server stuurt geen gegevens meer.</strong>
-    <span class="text-muted">De getoonde gegevens zijn mogelijk niet actueel.</span>
+  <div class="banner caution" role="status">
+    <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><circle cx="5" cy="5" r="3.6" fill="none" stroke="currentColor" stroke-width="1.8" /></svg>
+    <strong>The server stopped sending data.</strong>
+    <span>The numbers on screen may be out of date.</span>
   </div>
 {/if}
 
 {#if live.config && !live.config.valid}
-  <div class="border-b border-bad/40 bg-bad/10 px-4 py-2 text-sm" role="alert">
-    <strong class="text-bad">Het configuratiebestand is ongeldig.</strong>
-    <span class="text-muted">
-      De vorige configuratie ({shortRevision(live.config.revision)}) blijft actief tot het bestand is hersteld.
-    </span>
-    <ul class="mt-1 list-disc pl-5">
+  <div class="banner alarm block" role="alert">
+    <div class="line">
+      <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><rect x="0.75" y="0.75" width="8.5" height="8.5" fill="currentColor" /></svg>
+      <strong>The config file is invalid.</strong>
+      <span>
+        The previous config ({shortRevision(live.config.revision)}) stays active. Fix the file to apply your changes.
+      </span>
+    </div>
+    <ul>
       {#each live.config.problems as problem, i (i)}
-        <li class="break-words">
-          {#if problem.path}<code class="font-mono text-xs">{problem.path}</code>: {/if}{problem.message}
-          {#if problem.line && !problem.message.includes('regel')}<span class="text-muted"> (regel {problem.line}{problem.column ? `, kolom ${problem.column}` : ''})</span>{/if}
+        <li>
+          {#if problem.path}<code class="mono">{problem.path}</code>: {/if}{problem.message}
+          {#if problem.line && !problem.message.includes('line')}<span class="where"> (line {problem.line}{problem.column ? `, column ${problem.column}` : ''})</span>{/if}
         </li>
       {/each}
     </ul>
   </div>
 {/if}
+
+<style>
+  .banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+    padding: 9px 28px;
+    border-bottom: 1px solid;
+    font-size: 14px;
+  }
+  .banner.alarm {
+    color: var(--alarm);
+    border-color: color-mix(in srgb, var(--alarm) 35%, var(--line));
+    background: color-mix(in srgb, var(--alarm) 9%, var(--surface));
+  }
+  .banner.caution {
+    color: var(--caution);
+    border-color: color-mix(in srgb, var(--caution) 35%, var(--line));
+    background: color-mix(in srgb, var(--caution) 9%, var(--surface));
+  }
+  .banner span,
+  .banner li {
+    color: var(--ink);
+  }
+  .banner.block {
+    display: block;
+  }
+  .line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+  }
+  ul {
+    margin: 6px 0 0 20px;
+    padding: 0;
+    list-style: disc;
+  }
+  li {
+    overflow-wrap: anywhere;
+  }
+  .where {
+    color: var(--muted);
+  }
+</style>

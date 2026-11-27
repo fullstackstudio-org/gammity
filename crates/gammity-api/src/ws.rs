@@ -86,6 +86,7 @@ struct Topics {
     streams: bool,
     system: bool,
     logs: bool,
+    history: bool,
 }
 
 /// State of one connection.
@@ -174,6 +175,8 @@ impl Conn<'_> {
                     let stats = self.api.hub().system_stats();
                     self.send(&ServerMessage::SystemStats(stats));
                 }
+                // No backlog: the client fetches `GET /history` and appends the ticks.
+                "history" => self.topics.history = true,
                 "logs" => {
                     self.topics.logs = true;
                     let lines = self.api.logs().tail(&LogFilter::default(), LOG_BACKLOG);
@@ -197,6 +200,7 @@ impl Conn<'_> {
             match topic.as_str() {
                 "streams" => self.topics.streams = false,
                 "system" => self.topics.system = false,
+                "history" => self.topics.history = false,
                 "logs" => {
                     self.topics.logs = false;
                     self.pending_logs.clear();
@@ -229,6 +233,12 @@ impl Conn<'_> {
                 // A delta was lost: the next frame carries a full snapshot instead.
                 self.streams_resync = true;
             }
+        }
+        if self.topics.history
+            && let Some(history) = &frame.history
+        {
+            // One message a minute; losing one leaves a gap the next `GET /history` fills.
+            self.send_text(history.clone());
         }
         if self.topics.system {
             // Latest wins: a dropped sample is replaced by the next one.

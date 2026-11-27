@@ -118,6 +118,7 @@ pub fn router_with_api(
                 .route("/sessions", get(list_sessions))
                 .route("/sessions/{id}", delete(close_session))
                 .route("/system", get(system))
+                .route("/history", get(history))
                 .route("/logs", get(logs))
                 .route("/ws", get(ws_upgrade))
                 .layer(middleware::from_fn_with_state(api.clone(), guard))
@@ -481,6 +482,16 @@ async fn close_session(State(api): State<ApiState>, Path(id): Path<String>) -> R
 
 async fn system(State(api): State<ApiState>) -> Response {
     ok(&api, &api.hub().system_info())
+}
+
+#[derive(Debug, Deserialize)]
+struct HistoryQuery {
+    minutes: Option<usize>,
+}
+
+async fn history(State(api): State<ApiState>, Query(query): Query<HistoryQuery>) -> Response {
+    let minutes = query.minutes.unwrap_or(60).clamp(1, 60);
+    ok(&api, &api.hub().history(minutes))
 }
 
 #[derive(Debug, Deserialize)]

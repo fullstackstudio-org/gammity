@@ -101,7 +101,7 @@
       "description": "Messages from the client to the server.",
       "oneOf": [
         {
-          "description": "Start receiving topics: `streams`, `system`, `logs`.",
+          "description": "Start receiving topics: `streams`, `system`, `logs`, `history`.",
           "properties": {
             "topics": {
               "description": "The topics.",
@@ -404,6 +404,136 @@
         "server_time_ms",
         "role",
         "config"
+      ],
+      "type": "object"
+    },
+    "HistoryBucket": {
+      "description": "One minute of history (`history.tick` and the buckets of `GET /history`).",
+      "properties": {
+        "fleet": {
+          "$ref": "#/$defs/HistoryFleet",
+          "description": "Fleet totals."
+        },
+        "seconds": {
+          "description": "Seconds that went into this bucket (60 for a full minute).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "streams": {
+          "additionalProperties": {
+            "$ref": "#/$defs/HistoryStream"
+          },
+          "description": "Streams with continuity errors or signal loss in this minute, by id. Clean streams are\nleft out.",
+          "type": "object"
+        },
+        "ts_ms": {
+          "description": "Start of the minute, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ts_ms",
+        "seconds",
+        "fleet",
+        "streams"
+      ],
+      "type": "object"
+    },
+    "HistoryFleet": {
+      "description": "Fleet totals of one minute.",
+      "properties": {
+        "clients": {
+          "description": "Average number of client sessions.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "errors": {
+          "description": "Highest number of streams in error during the minute.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "in_bps": {
+          "description": "Average inbound bit rate: the sum of the active inputs, bits per second.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "onair": {
+          "description": "Streams on air at the end of the minute.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "out_bps": {
+          "description": "Average outbound bit rate, bits per second. UDP and SRT outputs count the bytes taken\nfrom the stream bus, HTTP outputs the bytes delivered to each client session; HLS, DASH\nand preview outputs are not counted.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "onair",
+        "errors",
+        "clients",
+        "in_bps",
+        "out_bps"
+      ],
+      "type": "object"
+    },
+    "HistoryResponse": {
+      "description": "`GET /history`.",
+      "properties": {
+        "buckets": {
+          "description": "Closed minutes, oldest first.",
+          "items": {
+            "$ref": "#/$defs/HistoryBucket"
+          },
+          "type": "array"
+        },
+        "interval_s": {
+          "description": "Seconds per bucket.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "interval_s",
+        "buckets"
+      ],
+      "type": "object"
+    },
+    "HistoryStream": {
+      "description": "What one stream did during one minute. Only streams with a problem have a row.",
+      "properties": {
+        "avg_bitrate_bps": {
+          "description": "Average outgoing bit rate over the minute, bits per second.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cc_errors": {
+          "description": "Continuity errors in this minute.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "no_signal_seconds": {
+          "description": "Seconds the stream was in the `error` state.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "cc_errors",
+        "no_signal_seconds",
+        "avg_bitrate_bps"
       ],
       "type": "object"
     },
@@ -1079,6 +1209,20 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/HistoryBucket",
+          "description": "A minute of history was closed, once per minute (topic `history`).",
+          "properties": {
+            "type": {
+              "const": "history.tick",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Answer to `ping`.",
           "properties": {
             "type": {
@@ -1293,6 +1437,15 @@
           "description": "Display name (the id when the config has no name).",
           "type": "string"
         },
+        "online_since_ms": {
+          "description": "Unix milliseconds since when the stream has been on air without a break, only while it\nis on air. It stays constant while on air, so it does not make rows change every tick.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "outputs_running": {
           "description": "Number of outputs that run.",
           "format": "uint32",
@@ -1343,6 +1496,13 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "video_codec": {
+          "description": "Codec of the first video stream in the outgoing PMT (`H.264`, ...), when known.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1589,6 +1749,12 @@
             "null"
           ]
         },
+        "in_bps": {
+          "description": "Fleet inbound bit rate now: the sum of the active inputs, bits per second.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "load_1": {
           "description": "Load average over 1 minute.",
           "format": "float",
@@ -1637,6 +1803,12 @@
             "$ref": "#/$defs/NetRate"
           },
           "type": "array"
+        },
+        "out_bps": {
+          "description": "Fleet outbound bit rate now, bits per second (same counting as `HistoryFleet::out_bps`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         },
         "rss_bytes": {
           "description": "Resident memory of the process.",
@@ -1693,7 +1865,9 @@
         "streams_total",
         "streams_onair",
         "streams_error",
-        "sessions"
+        "sessions",
+        "in_bps",
+        "out_bps"
       ],
       "type": "object"
     },
@@ -1731,6 +1905,9 @@
     "error": {
       "$ref": "#/$defs/ApiError"
     },
+    "history": {
+      "$ref": "#/$defs/HistoryResponse"
+    },
     "log_line": {
       "$ref": "#/$defs/LogLine"
     },
@@ -1763,6 +1940,7 @@
     "config_status",
     "reload",
     "error",
+    "history",
     "server_message",
     "client_message"
   ],

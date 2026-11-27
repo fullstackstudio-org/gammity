@@ -21,10 +21,13 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 use crate::convert;
+use crate::dto::PidKind;
 use crate::dto::{
-    InputInfo, InputRef, OutputInfo, OutputState, ServerMessage, SessionInfo, StreamCounters,
-    StreamRow, StreamState, StreamStatus, StreamsSnapshot, StreamsUpdate, SystemInfo, SystemStats,
+    HistoryResponse, InputInfo, InputRef, OutputInfo, OutputState, ServerMessage, SessionInfo,
+    StreamCounters, StreamRow, StreamState, StreamStatus, StreamsSnapshot, StreamsUpdate,
+    SystemInfo, SystemStats,
 };
+use crate::history::{BUCKET_SECONDS, FleetSecond, History, StreamSecond};
 use crate::sys;
 
 /// Interval between two collections.
@@ -45,6 +48,8 @@ pub struct HubFrame {
     pub streams: Utf8Bytes,
     /// `system.stats` message.
     pub system: Utf8Bytes,
+    /// `history.tick` message, only in the frame that closed a minute.
+    pub history: Option<Utf8Bytes>,
 }
 
 #[derive(Debug, Default)]
@@ -57,6 +62,13 @@ struct HubState {
     cc_history: HashMap<String, VecDeque<u64>>,
     first_seen: HashMap<String, Instant>,
     system: Option<SystemStats>,
+    minutes: History,
+    /// Bytes taken from the bus per (stream, output) at the previous tick.
+    prev_output_bytes: HashMap<(String, String), u64>,
+    /// Wall-clock start (Unix ms) of the current on-air period per stream.
+    onair_since: HashMap<String, u64>,
+    /// Bytes delivered per client session at the previous tick.
+    prev_session_bytes: HashMap<u64, u64>,
 }
 
 #[derive(Debug)]
@@ -184,6 +196,15 @@ impl StatsHub {
         self.read().rows.get(id).cloned()
     }
 
+    /// The closed minutes of the last `minutes` minutes (at most an hour), oldest first.
+    #[must_use]
+    pub fn history(&self, minutes: usize) -> HistoryResponse {
+        HistoryResponse {
+            interval_s: BUCKET_SECONDS,
+            buckets: self.read().minutes.last(minutes),
+        }
+    }
+
     /// The system numbers as of the last tick.
     #[must_use]
     pub fn system_stats(&self) -> SystemStats {
@@ -239,17 +260,32 @@ impl StatsHub {
             .unwrap_or_else(PoisonError::into_inner);
         let state = &mut *guard;
         let order: Vec<String> = config.streams.iter().map(|s| s.id.clone()).collect();
+        let now_wall = now_ms();
         let mut new_rows: Vec<StreamRow> = Vec::with_capacity(order.len());
+        let mut cc_deltas: Vec<u64> = Vec::with_capacity(order.len());
+        let mut out_bytes_delta: u64 = 0;
         for stream in &config.streams {
             let first_seen = *state.first_seen.entry(stream.id.clone()).or_insert(now);
             let sessions = session_counts.get(stream.id.as_str()).copied().unwrap_or(0);
-            let (row, cc_total) = build_row(
+            let (mut row, cc_total) = build_row(
                 stream,
                 &runtime,
                 sessions,
                 now.saturating_duration_since(first_seen),
             );
+            if row.status == StreamState::Onair {
+                row.online_since_ms = Some(
+                    *state
+                        .onair_since
+                        .entry(stream.id.clone())
+                        .or_insert(now_wall),
+                );
+            } else {
+                state.onair_since.remove(&stream.id);
+            }
+            out_bytes_delta += output_bytes_delta(stream, &runtime, &mut state.prev_output_bytes);
             let cc = state.cc_history.entry(stream.id.clone()).or_default();
+            cc_deltas.push(cc.back().map_or(0, |prev| cc_total.saturating_sub(*prev)));
             cc.push_back(cc_total);
             while cc.len() > HISTORY + 1 {
                 cc.pop_front();
@@ -281,6 +317,8 @@ impl StatsHub {
             .cloned()
             .collect();
         for id in &removed {
+            state.prev_output_bytes.retain(|(s, _), _| s != id);
+            state.onair_since.remove(id);
             state.rows.remove(id);
             state.history.remove(id);
             state.cc_history.remove(id);
@@ -292,6 +330,20 @@ impl StatsHub {
         }
         state.order.clone_from(&order);
 
+        // HTTP outputs are counted per client session: the bytes each live session received
+        // since the previous tick (a session that ended loses its last partial second, which
+        // is negligible).
+        let mut live_sessions: HashMap<u64, u64> = HashMap::with_capacity(sessions.len());
+        for s in &sessions {
+            let id = s.id.get();
+            let prev = state.prev_session_bytes.get(&id).copied().unwrap_or(0);
+            out_bytes_delta += s.bytes_sent.saturating_sub(prev);
+            live_sessions.insert(id, s.bytes_sent);
+        }
+        state.prev_session_bytes = live_sessions;
+
+        let in_bps: u64 = state.rows.values().map(|r| r.input_bitrate_bps).sum();
+        let out_bps = out_bytes_delta.saturating_mul(8);
         let system = SystemStats {
             cpu_percent: rates.cpu_percent,
             host_cpu_percent: rates.host_cpu_percent,
@@ -320,10 +372,27 @@ impl StatsHub {
                     .count(),
             ),
             sessions: count(sessions.len()),
+            in_bps,
+            out_bps,
         };
         state.seq += 1;
         let seq = state.seq;
         state.system = Some(system.clone());
+
+        let fleet = FleetSecond {
+            onair: system.streams_onair,
+            errors: system.streams_error,
+            clients: system.sessions,
+            in_bps,
+            out_bps,
+        };
+        let closed = {
+            let seconds = stream_seconds(&state.rows, &order, &cc_deltas);
+            let now = now_ms();
+            // `seconds` borrows `state.rows`; the history is a different field.
+            let history = &mut state.minutes;
+            history.record(now, fleet, &seconds)
+        };
         drop(guard);
 
         let update = ServerMessage::StreamsUpdate(StreamsUpdate {
@@ -336,6 +405,7 @@ impl StatsHub {
             seq,
             streams: to_text(&update),
             system: to_text(&ServerMessage::SystemStats(system)),
+            history: closed.map(|b| to_text(&ServerMessage::HistoryTick((*b).clone()))),
         });
         // No receivers is the normal case without open dashboards.
         let _ = self.inner.tx.send(Arc::clone(&frame));
@@ -471,6 +541,54 @@ fn default_play_path(output: &serde_json::Value, stream: &str) -> Option<String>
     (output.get("type")?.as_str()? == "http_ts").then(|| format!("/play/{stream}"))
 }
 
+/// Per-second view of the streams for the history ring; `deltas` is in `order`.
+fn stream_seconds<'a>(
+    rows: &'a HashMap<String, StreamRow>,
+    order: &'a [String],
+    deltas: &[u64],
+) -> Vec<StreamSecond<'a>> {
+    order
+        .iter()
+        .zip(deltas)
+        .filter_map(|(id, delta)| {
+            let row = rows.get(id)?;
+            Some(StreamSecond {
+                id: row.id.as_str(),
+                cc_delta: *delta,
+                error: row.status == StreamState::Error,
+                bitrate_bps: row.bitrate_bps,
+            })
+        })
+        .collect()
+}
+
+/// New bytes taken from the bus since the previous tick by the UDP and SRT outputs of a
+/// stream. HTTP outputs are counted per session instead; other outputs are not counted.
+fn output_bytes_delta(
+    cfg: &StreamConfig,
+    runtime: &RuntimeRegistry,
+    prev: &mut HashMap<(String, String), u64>,
+) -> u64 {
+    let Some(info) = runtime.supervised(&StreamId::new(&cfg.id)) else {
+        return 0;
+    };
+    let mut delta = 0;
+    for output in &cfg.outputs {
+        if !output.enabled() || !matches!(output.kind(), "udp" | "srt") {
+            continue;
+        }
+        let Some(running) = info.outputs.iter().find(|o| o.id.as_str() == output.id()) else {
+            continue;
+        };
+        let total = running.stats.snapshot().bytes;
+        let last = prev
+            .insert((cfg.id.clone(), output.id().to_owned()), total)
+            .unwrap_or(total);
+        delta += total.saturating_sub(last);
+    }
+    delta
+}
+
 fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
@@ -503,6 +621,8 @@ fn empty_system() -> SystemStats {
         streams_onair: 0,
         streams_error: 0,
         sessions: 0,
+        in_bps: 0,
+        out_bps: 0,
     }
 }
 
@@ -578,6 +698,18 @@ fn build_row(
             .is_some_and(|s| s.scrambled),
         sessions,
         restarts: info.as_ref().map_or(0, |i| i.stats.restarts.get()),
+        video_codec: out_snap
+            .as_ref()
+            .and_then(|s| s.psi.as_deref())
+            .and_then(convert::psi_tree)
+            .and_then(|tree| {
+                tree.programs
+                    .into_iter()
+                    .flat_map(|p| p.streams)
+                    .find(|es| es.kind == PidKind::Video)
+                    .map(|es| es.codec)
+            }),
+        online_since_ms: None,
         spark: None,
     };
     (row, cc_total)
@@ -609,13 +741,13 @@ fn stream_state(
         return (StreamState::Starting, None);
     }
     let issue = if let Some(p) = rt.output_problems.first() {
-        format!("uitvoer {} niet gestart: {}", p.id, p.reason)
+        format!("output {} did not start: {}", p.id, p.reason)
     } else if !has_active_input {
-        "geen bruikbare input".to_owned()
+        "no usable input".to_owned()
     } else if !in_onair {
-        "geen signaal op de actieve input".to_owned()
+        "no signal on the active input".to_owned()
     } else {
-        "geen geldige uitvoer (PAT/PMT ontbreekt)".to_owned()
+        "no valid output (PAT/PMT missing)".to_owned()
     };
     (StreamState::Error, Some(issue))
 }
@@ -665,7 +797,7 @@ mod tests {
             GRACE + Duration::from_secs(1),
         );
         assert_eq!(s, StreamState::Error);
-        assert_eq!(issue.as_deref(), Some("geen signaal op de actieve input"));
+        assert_eq!(issue.as_deref(), Some("no signal on the active input"));
     }
 
     #[test]

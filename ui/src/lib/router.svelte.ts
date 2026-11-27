@@ -1,18 +1,32 @@
-// Tiny hash router: the route is the part after "#/". `#/streams/<id>` is the detail of a stream.
+// Tiny hash router: the route is the part after "#/". `#/streams/<id>` is the page of a stream,
+// `#/streams/<id>/<tab>` one of its tabs.
 
 export interface Route {
   path: string;
   label: string;
-  description: string;
+  icon: string;
 }
 
 export const routes: Route[] = [
-  { path: '/streams', label: 'Streams', description: 'Overzicht en beheer van alle streams.' },
-  { path: '/sessies', label: 'Sessies', description: 'Actieve kijkers en verbindingen.' },
-  { path: '/epg', label: 'EPG', description: 'Programmagids per stream.' },
-  { path: '/systeem', label: 'Systeem', description: 'Belasting, geheugen en netwerk van de server.' },
-  { path: '/logs', label: 'Logs', description: 'Live logregels van de server.' },
-  { path: '/config', label: 'Config', description: 'Configuratie van gammity.' },
+  { path: '/overview', label: 'Overview', icon: 'overview' },
+  { path: '/streams', label: 'Streams', icon: 'streams' },
+  { path: '/sessions', label: 'Sessions', icon: 'sessions' },
+  { path: '/epg', label: 'EPG', icon: 'epg' },
+  { path: '/system', label: 'System', icon: 'system' },
+  { path: '/logs', label: 'Logs', icon: 'logs' },
+  { path: '/config', label: 'Config', icon: 'config' },
+];
+
+export type StreamTab = 'overview' | 'inputs' | 'outputs' | 'analysis' | 'sessions' | 'logs' | 'config';
+
+export const streamTabs: { key: StreamTab; label: string }[] = [
+  { key: 'overview', label: 'Overview' },
+  { key: 'inputs', label: 'Inputs' },
+  { key: 'outputs', label: 'Outputs' },
+  { key: 'analysis', label: 'Analysis' },
+  { key: 'sessions', label: 'Sessions' },
+  { key: 'logs', label: 'Logs' },
+  { key: 'config', label: 'Config' },
 ];
 
 const fallback = routes[0];
@@ -20,28 +34,37 @@ const STREAM_PREFIX = '/streams/';
 
 interface Location {
   path: string;
-  /** Stream id on the detail route. */
+  /** Stream id on the stream page. */
   streamId: string | null;
+  tab: StreamTab;
 }
 
 function current(): Location {
   const raw = window.location.hash.replace(/^#/, '');
   const path = raw.startsWith('/') ? raw.split('?')[0] : '';
   if (path.startsWith(STREAM_PREFIX) && path.length > STREAM_PREFIX.length) {
-    return { path: '/streams', streamId: decodeURIComponent(path.slice(STREAM_PREFIX.length)) };
+    const [id, tab] = path.slice(STREAM_PREFIX.length).split('/');
+    const known = streamTabs.find((t) => t.key === tab);
+    return { path: '/streams', streamId: decodeURIComponent(id), tab: known ? known.key : 'overview' };
   }
-  return { path: routes.some((r) => r.path === path) ? path : fallback.path, streamId: null };
+  return {
+    path: routes.some((r) => r.path === path) ? path : fallback.path,
+    streamId: null,
+    tab: 'overview',
+  };
 }
 
 class RouterState {
   path = $state(current().path);
   streamId = $state<string | null>(current().streamId);
+  tab = $state<StreamTab>(current().tab);
 
   constructor() {
     window.addEventListener('hashchange', () => {
       const here = current();
       this.path = here.path;
       this.streamId = here.streamId;
+      this.tab = here.tab;
     });
   }
 
@@ -52,6 +75,7 @@ class RouterState {
 
 export const router = new RouterState();
 
-export function streamHref(id: string): string {
-  return `#${STREAM_PREFIX}${encodeURIComponent(id)}`;
+export function streamHref(id: string, tab?: StreamTab): string {
+  const suffix = tab && tab !== 'overview' ? `/${tab}` : '';
+  return `#${STREAM_PREFIX}${encodeURIComponent(id)}${suffix}`;
 }

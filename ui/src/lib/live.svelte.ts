@@ -3,18 +3,25 @@
 
 import type {
   ConfigStatus,
+  ConfigView,
+  HistoryBucket,
+  HistoryResponse,
   LogLine,
   ServerMessage,
   StreamRow,
   SystemStats,
 } from './api-types';
+import { api } from './api';
 import { shortRevision } from './format';
+import { streamsOf, type CfgStream } from './streamcfg';
 import { toasts } from './toast.svelte';
 
 export type Connection = 'connecting' | 'open' | 'closed';
 
 /** Samples of bitrate history kept per stream (one per second). */
 const SPARK_LEN = 60;
+/** Minutes of history kept. */
+const HISTORY_KEEP = 60;
 /** Log lines kept in the browser. */
 export const LOG_KEEP = 2000;
 /** The socket counts as stale when nothing arrived for this long (the server sends every second). */
@@ -38,6 +45,13 @@ class LiveState {
   cpuHistory = $state.raw<number[]>([]);
   logs = $state.raw<LogLine[]>([]);
   logDropped = $state(0);
+  /** Closed minutes of the last hour, oldest first. */
+  history = $state.raw<HistoryBucket[]>([]);
+  historyLoaded = $state(false);
+  /** Per-stream settings of the running config. */
+  streamConfig = $state.raw<Record<string, CfgStream>>({});
+  /** The running config as the server sent it (secrets redacted). */
+  configRaw = $state.raw<unknown>(null);
   /** True once the first snapshot arrived. */
   loaded = $state(false);
 
@@ -69,6 +83,28 @@ class LiveState {
     this.connect();
   }
 
+  /** Loads the closed minutes; called on every (re)connect. */
+  async loadHistory() {
+    try {
+      const data = await api.get<HistoryResponse>(`/history?minutes=${HISTORY_KEEP}`);
+      this.history = data.buckets;
+      this.historyLoaded = true;
+    } catch {
+      // Without history the charts show their empty state; the next tick or reconnect retries.
+    }
+  }
+
+  /** Loads the running config for the per-stream settings. */
+  async loadConfig() {
+    try {
+      const view = await api.get<ConfigView>('/config');
+      this.configRaw = view.config;
+      this.streamConfig = streamsOf(view.config);
+    } catch {
+      // The stream table works without the extra columns.
+    }
+  }
+
   private connect() {
     this.conn = 'connecting';
     const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
@@ -78,14 +114,16 @@ class LiveState {
       this.attempt = 0;
       this.conn = 'open';
       this.lastMessageAt = Date.now();
-      ws.send(JSON.stringify({ type: 'subscribe', topics: ['streams', 'system', 'logs'] }));
+      ws.send(JSON.stringify({ type: 'subscribe', topics: ['streams', 'system', 'logs', 'history'] }));
+      void this.loadHistory();
+      void this.loadConfig();
     };
     ws.onmessage = (event) => {
       this.lastMessageAt = Date.now();
       try {
         this.handle(JSON.parse(event.data as string) as ServerMessage);
       } catch (e) {
-        console.error('ongeldig bericht van de server', e);
+        console.error('invalid message from the server', e);
       }
     };
     ws.onclose = () => {
@@ -143,6 +181,13 @@ class LiveState {
         this.system = m;
         this.cpuHistory = [...this.cpuHistory.slice(-(SPARK_LEN - 1)), m.cpu_percent ?? 0];
         break;
+      case 'history.tick': {
+        const last = this.history[this.history.length - 1];
+        if (!last || m.ts_ms > last.ts_ms) {
+          this.history = [...this.history, m].slice(-HISTORY_KEEP);
+        }
+        break;
+      }
       case 'log':
         this.logDropped += m.dropped;
         if (m.backlog) {
@@ -153,10 +198,11 @@ class LiveState {
         break;
       case 'config.changed': {
         this.config = { valid: true, revision: m.revision, problems: [], rejected_revision: null };
+        void this.loadConfig();
         if (m.revision !== this.lastRevision) {
           this.lastRevision = m.revision;
           const streams = m.streams.length > 0 ? `: ${m.streams.join(', ')}` : '';
-          toasts.show('ok', `Configuratie herladen (${shortRevision(m.revision)})${streams}`);
+          toasts.show('ok', `Config reloaded (${shortRevision(m.revision)})${streams}`);
         }
         break;
       }
@@ -167,10 +213,10 @@ class LiveState {
           rejected_revision: m.revision ?? null,
           problems: m.problems,
         };
-        toasts.show('bad', 'Configuratiebestand ongeldig; de vorige configuratie blijft actief.', 9000);
+        toasts.show('bad', 'The config file is invalid. The previous config stays active.', 9000);
         break;
       case 'error':
-        console.warn('serverfout', m.code, m.message);
+        console.warn('server error', m.code, m.message);
         break;
       case 'pong':
         break;

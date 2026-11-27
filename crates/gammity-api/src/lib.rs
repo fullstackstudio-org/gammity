@@ -9,6 +9,7 @@
 
 mod convert;
 pub mod dto;
+pub mod history;
 pub mod logs;
 pub mod play;
 mod router;

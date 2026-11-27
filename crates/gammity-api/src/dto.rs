@@ -75,6 +75,13 @@ pub struct StreamRow {
     pub sessions: u32,
     /// Times the stream task restarted after a failure.
     pub restarts: u64,
+    /// Codec of the first video stream in the outgoing PMT (`H.264`, ...), when known.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub video_codec: Option<String>,
+    /// Unix milliseconds since when the stream has been on air without a break, only while it
+    /// is on air. It stays constant while on air, so it does not make rows change every tick.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub online_since_ms: Option<u64>,
     /// Bitrate history in kbit/s, one sample per second (oldest first). Only in snapshots.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub spark: Option<Vec<u32>>,
@@ -381,6 +388,10 @@ pub struct SystemStats {
     pub streams_error: u32,
     /// Client sessions.
     pub sessions: u32,
+    /// Fleet inbound bit rate now: the sum of the active inputs, bits per second.
+    pub in_bps: u64,
+    /// Fleet outbound bit rate now, bits per second (same counting as `HistoryFleet::out_bps`).
+    pub out_bps: u64,
 }
 
 /// `GET /system`.
@@ -637,16 +648,70 @@ pub enum ServerMessage {
     /// A protocol error.
     #[serde(rename = "error")]
     Error(WsError),
+    /// A minute of history was closed, once per minute (topic `history`).
+    #[serde(rename = "history.tick")]
+    HistoryTick(HistoryBucket),
     /// Answer to `ping`.
     #[serde(rename = "pong")]
     Pong,
+}
+
+/// Fleet totals of one minute.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HistoryFleet {
+    /// Streams on air at the end of the minute.
+    pub onair: u32,
+    /// Highest number of streams in error during the minute.
+    pub errors: u32,
+    /// Average number of client sessions.
+    pub clients: u32,
+    /// Average inbound bit rate: the sum of the active inputs, bits per second.
+    pub in_bps: u64,
+    /// Average outbound bit rate, bits per second. UDP and SRT outputs count the bytes taken
+    /// from the stream bus, HTTP outputs the bytes delivered to each client session; HLS, DASH
+    /// and preview outputs are not counted.
+    pub out_bps: u64,
+}
+
+/// What one stream did during one minute. Only streams with a problem have a row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HistoryStream {
+    /// Continuity errors in this minute.
+    pub cc_errors: u32,
+    /// Seconds the stream was in the `error` state.
+    pub no_signal_seconds: u32,
+    /// Average outgoing bit rate over the minute, bits per second.
+    pub avg_bitrate_bps: u64,
+}
+
+/// One minute of history (`history.tick` and the buckets of `GET /history`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HistoryBucket {
+    /// Start of the minute, Unix milliseconds.
+    pub ts_ms: u64,
+    /// Seconds that went into this bucket (60 for a full minute).
+    pub seconds: u32,
+    /// Fleet totals.
+    pub fleet: HistoryFleet,
+    /// Streams with continuity errors or signal loss in this minute, by id. Clean streams are
+    /// left out.
+    pub streams: std::collections::BTreeMap<String, HistoryStream>,
+}
+
+/// `GET /history`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HistoryResponse {
+    /// Seconds per bucket.
+    pub interval_s: u32,
+    /// Closed minutes, oldest first.
+    pub buckets: Vec<HistoryBucket>,
 }
 
 /// Messages from the client to the server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type")]
 pub enum ClientMessage {
-    /// Start receiving topics: `streams`, `system`, `logs`.
+    /// Start receiving topics: `streams`, `system`, `logs`, `history`.
     #[serde(rename = "subscribe")]
     Subscribe {
         /// The topics.
@@ -676,6 +741,7 @@ struct ApiTypes {
     config_status: ConfigStatus,
     reload: ReloadResponse,
     error: ApiError,
+    history: HistoryResponse,
     server_message: ServerMessage,
     client_message: ClientMessage,
 }

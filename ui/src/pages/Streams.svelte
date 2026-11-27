@@ -1,26 +1,35 @@
 <script lang="ts">
-  // The stream table: the heart of the dashboard. Everything updates once a second from the
-  // WebSocket; the table can be searched, filtered on state and sorted.
+  // The stream list: rich rows (stream, source, processing, outputs, on/off) or the Raster view
+  // of multiviewer tiles. Everything updates once a second from the WebSocket.
   import type { StreamRow, StreamState } from '../lib/api-types';
   import { api, errorText } from '../lib/api';
-  import { bitrate, int } from '../lib/format';
+  import { bitrate, capital, duration, int } from '../lib/format';
   import { live } from '../lib/live.svelte';
+  import { prefs, type StreamFilter } from '../lib/prefs.svelte';
   import { streamHref } from '../lib/router.svelte';
+  import { kindLabel, processingLines, targetOf } from '../lib/streamcfg';
   import { toasts } from '../lib/toast.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
+  import Icon from '../lib/components/Icon.svelte';
+  import PageHeader from '../lib/components/PageHeader.svelte';
   import Sparkline from '../lib/components/Sparkline.svelte';
-  import StatusBadge from '../lib/components/StatusBadge.svelte';
+  import StatusMark from '../lib/components/StatusMark.svelte';
+  import StreamTile from '../lib/components/StreamTile.svelte';
+  import Switch from '../lib/components/Switch.svelte';
 
-  type SortKey = 'config' | 'status' | 'name' | 'bitrate' | 'cc' | 'sessions';
-  type Filter = 'all' | StreamState;
+  type SortKey = 'config' | 'name' | 'bitrate' | 'sessions';
+
+  const SWITCH_REASON = 'Turning streams on and off comes with config editing (phase 3)';
 
   let search = $state('');
-  let filter = $state<Filter>('all');
   let sortKey = $state<SortKey>('config');
   let sortDir = $state<1 | -1>(1);
-  let busy = $state<Record<string, boolean>>({});
+  let errorsFirst = $state(true);
+  let selected = $state<Record<string, boolean>>({});
+  let restarting = $state(false);
 
   const rank: Record<StreamState, number> = { error: 0, starting: 1, onair: 2, off: 3 };
+  const filter = $derived(prefs.streamFilter);
 
   const counts = $derived.by(() => {
     const c = { all: 0, onair: 0, error: 0, starting: 0, off: 0 };
@@ -30,17 +39,14 @@
     }
     return c;
   });
-  const totals = $derived.by(() => {
-    let bps = 0;
-    let sessions = 0;
-    let cc = 0;
-    for (const s of live.streams) {
-      bps += s.bitrate_bps;
-      sessions += s.sessions;
-      cc += s.cc_errors_1m;
-    }
-    return { bps, sessions, cc };
-  });
+
+  const chips: { key: StreamFilter; label: string }[] = [
+    { key: 'onair', label: 'Online' },
+    { key: 'starting', label: 'Waiting' },
+    { key: 'error', label: 'Error' },
+    { key: 'off', label: 'Off' },
+    { key: 'all', label: 'All' },
+  ];
 
   function matches(s: StreamRow, q: string): boolean {
     if (!q) return true;
@@ -55,14 +61,10 @@
 
   function compare(a: StreamRow, b: StreamRow): number {
     switch (sortKey) {
-      case 'status':
-        return rank[a.status] - rank[b.status] || a.name.localeCompare(b.name, 'nl');
       case 'name':
         return a.name.localeCompare(b.name, 'nl', { numeric: true });
       case 'bitrate':
         return a.bitrate_bps - b.bitrate_bps;
-      case 'cc':
-        return a.cc_errors_1m - b.cc_errors_1m || a.cc_errors - b.cc_errors;
       case 'sessions':
         return a.sessions - b.sessions;
       default:
@@ -71,9 +73,14 @@
   }
 
   const visible = $derived.by(() => {
-    const rows = live.streams.filter((s) => (filter === 'all' || s.status === filter) && matches(s, search));
-    if (sortKey === 'config') return rows;
-    return rows.slice().sort((a, b) => compare(a, b) * sortDir);
+    const q = search.trim();
+    let rows = live.streams.filter((s) => (filter === 'all' || s.status === filter) && matches(s, q));
+    if (sortKey !== 'config') rows = rows.slice().sort((a, b) => compare(a, b) * sortDir);
+    if (errorsFirst && filter === 'all') {
+      // Stable: broken streams first, then the rest in the chosen order.
+      rows = rows.slice().sort((a, b) => Math.min(rank[a.status], 2) - Math.min(rank[b.status], 2));
+    }
+    return rows;
   });
 
   function sortBy(key: SortKey) {
@@ -81,8 +88,7 @@
       sortDir = sortDir === 1 ? -1 : 1;
     } else {
       sortKey = key;
-      // Numbers are most useful biggest first, text A to Z.
-      sortDir = key === 'bitrate' || key === 'cc' || key === 'sessions' ? -1 : 1;
+      sortDir = key === 'name' ? 1 : -1;
     }
   }
 
@@ -91,15 +97,45 @@
     return sortDir === 1 ? 'ascending' : 'descending';
   }
 
-  async function restart(id: string) {
-    busy[id] = true;
-    try {
-      await api.post(`/streams/${encodeURIComponent(id)}/restart`);
-      toasts.show('ok', `Stream ${id} wordt herstart.`);
-    } catch (e) {
-      toasts.show('bad', `Herstarten van ${id} mislukt: ${errorText(e)}`);
-    } finally {
-      busy[id] = false;
+  const selectedIds = $derived(live.order.filter((id) => selected[id] && live.rows[id]));
+  const allVisibleSelected = $derived(visible.length > 0 && visible.every((s) => selected[s.id]));
+
+  function toggleAll() {
+    const next = !allVisibleSelected;
+    const copy = { ...selected };
+    for (const s of visible) copy[s.id] = next;
+    selected = copy;
+  }
+
+  async function restartSelected() {
+    const ids = selectedIds.filter((id) => live.rows[id]?.enabled);
+    if (ids.length === 0) {
+      toasts.show('warn', 'The selected streams are off and cannot be restarted. Turn them on first.');
+      return;
+    }
+    restarting = true;
+    let done = 0;
+    let failed = 0;
+    let lastError = '';
+    const queue = ids.slice();
+    async function worker() {
+      for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
+        try {
+          await api.post(`/streams/${encodeURIComponent(id)}/restart`);
+          done += 1;
+        } catch (e) {
+          failed += 1;
+          lastError = errorText(e);
+        }
+      }
+    }
+    await Promise.all([worker(), worker(), worker(), worker()]);
+    restarting = false;
+    if (failed === 0) {
+      toasts.show('ok', done === 1 ? 'Stream restarted.' : `${done} streams restarted.`);
+      selected = {};
+    } else {
+      toasts.show('bad', `${failed} of ${ids.length} streams not restarted: ${lastError}`, 9000);
     }
   }
 
@@ -107,178 +143,425 @@
     window.location.hash = streamHref(id);
   }
 
-  const edgeColor: Record<StreamState, string> = {
-    onair: 'var(--ok)',
-    error: 'var(--bad)',
-    off: 'var(--border)',
-    starting: 'var(--info)',
-  };
+  /** Where in the priority list the active input sits (0 is the primary input). */
+  function priorityOf(row: StreamRow): { index: number; total: number } | null {
+    const cfg = live.streamConfig[row.id];
+    if (!cfg || !row.active_input) return null;
+    const activeId = row.active_input.id;
+    const index = cfg.inputs.findIndex((i) => i.id === activeId);
+    return index < 0 ? null : { index, total: cfg.inputs.length };
+  }
 
-  const filters: { key: Filter; label: string; color: string }[] = [
-    { key: 'all', label: 'Alle', color: 'var(--text)' },
-    { key: 'onair', label: 'On air', color: 'var(--ok)' },
-    { key: 'error', label: 'Fout', color: 'var(--bad)' },
-    { key: 'starting', label: 'Starten', color: 'var(--info)' },
-    { key: 'off', label: 'Uit', color: 'var(--muted)' },
-  ];
+  function sourceTarget(row: StreamRow): string {
+    const cfg = live.streamConfig[row.id];
+    const input = cfg?.inputs.find((i) => i.id === row.active_input?.id);
+    return input ? targetOf(input) : (row.active_input?.id ?? '');
+  }
+
+  function outputTags(id: string): { shown: string[]; more: number } {
+    const kinds = [...new Set((live.streamConfig[id]?.outputs ?? []).map((o) => kindLabel(o.type)))];
+    return { shown: kinds.slice(0, 3), more: Math.max(0, kinds.length - 3) };
+  }
+
+  const emptyText = $derived(
+    !live.loaded
+      ? 'Loading streams.'
+      : live.streams.length === 0
+        ? 'No streams yet. Add a stream to the config file.'
+        : 'No streams match this filter.',
+  );
 </script>
 
-{#snippet th(key: SortKey, label: string, right = false)}
-  <th class:r={right} aria-sort={ariaSort(key)}>
-    <button type="button" class="inline-flex items-center gap-1 uppercase hover:text-fg" onclick={() => sortBy(key)}>
-      {label}
-      <span class="text-[10px]" aria-hidden="true">{sortKey === key ? (sortDir === 1 ? '▲' : '▼') : ''}</span>
-    </button>
-  </th>
-{/snippet}
+<PageHeader title="Streams" />
 
-<section class="flex flex-col gap-4">
-  <div class="flex flex-wrap items-end justify-between gap-3">
-    <h1 class="text-lg font-semibold tracking-tight">Streams</h1>
-    <div class="flex flex-wrap items-center gap-x-6 gap-y-1 text-[13px] text-muted">
-      <span>Totaal <strong class="num text-fg">{bitrate(totals.bps)}</strong></span>
-      <span>Sessies <strong class="num text-fg">{int(totals.sessions)}</strong></span>
-      <span>
-        CC-fouten (1 min)
-        <strong class="num" class:text-bad={totals.cc > 0} class:text-fg={totals.cc === 0}>{int(totals.cc)}</strong>
-      </span>
-    </div>
-  </div>
-
-  <div class="flex flex-wrap items-center gap-2">
-    <div class="flex flex-wrap gap-1.5" role="group" aria-label="Filter op status">
-      {#each filters as f (f.key)}
-        <button
-          type="button"
-          class="num inline-flex items-center gap-2 rounded-md border px-2.5 py-1 text-[13px] hover:bg-surface-2"
-          class:border-accent={filter === f.key}
-          class:bg-surface-2={filter === f.key}
-          class:border-border={filter !== f.key}
-          aria-pressed={filter === f.key}
-          onclick={() => (filter = f.key)}
-        >
-          <span class="font-semibold" style:color={f.color}>{counts[f.key]}</span>
-          {f.label}
+<div class="pg" class:stale={live.stale}>
+  <div class="bar">
+    <div class="chips" role="group" aria-label="Filter by status">
+      {#each chips as c (c.key)}
+        <button type="button" class="chip" aria-pressed={filter === c.key} onclick={() => (prefs.streamFilter = c.key)}>
+          {c.label}
+          <span class="n num">{counts[c.key]}</span>
         </button>
       {/each}
     </div>
-    <label class="ml-auto flex items-center">
-      <span class="sr-only">Zoeken</span>
-      <input
-        type="search"
-        bind:value={search}
-        placeholder="Zoek op naam, id, tag of input…"
-        class="w-72 max-w-full rounded-md border border-border bg-surface px-3 py-1.5 text-[13px] placeholder:text-muted"
-      />
+    <label class="search">
+      <span class="sr-only">Search streams</span>
+      <Icon name="search" size={16} />
+      <input type="search" class="field" bind:value={search} placeholder="Search by name, id, tag or input" />
     </label>
+    <label class="check">
+      <input type="checkbox" bind:checked={errorsFirst} />
+      Errors first
+    </label>
+    <div class="seg" role="group" aria-label="View">
+      <button type="button" aria-pressed={prefs.streamView === 'lijst'} onclick={() => prefs.setView('lijst')}>
+        <Icon name="list" size={16} /> List
+      </button>
+      <button type="button" aria-pressed={prefs.streamView === 'raster'} onclick={() => prefs.setView('raster')}>
+        <Icon name="grid" size={16} /> Grid
+      </button>
+    </div>
   </div>
 
-  <div class="card overflow-x-auto" class:opacity-60={live.stale} class:grayscale={live.stale}>
-    <table class="tbl">
-      <thead>
-        <tr>
-          <th class="w-1 !p-0" aria-hidden="true"></th>
-          {@render th('status', 'Status')}
-          {@render th('name', 'Stream')}
-          <th class="hidden xl:table-cell">Actieve input</th>
-          {@render th('bitrate', 'Bitrate')}
-          {@render th('cc', 'CC-fouten', true)}
-          <th title="Scrambled">Scr.</th>
-          {@render th('sessions', 'Sessies', true)}
-          <th class="r">Actie</th>
-        </tr>
-      </thead>
-      <tbody>
+  {#if selectedIds.length > 0}
+    <div class="bulk" role="region" aria-label="Actions for the selection">
+      <strong class="num">{selectedIds.length} {selectedIds.length === 1 ? 'stream' : 'streams'} selected</strong>
+      <ConfirmButton
+        label="Restart selected"
+        confirmText="Restart {selectedIds.length} {selectedIds.length === 1 ? 'stream' : 'streams'}?"
+        busy={restarting}
+        small
+        onconfirm={restartSelected}
+      />
+      <button type="button" class="btn small" onclick={() => (selected = {})}>Clear selection</button>
+    </div>
+  {/if}
+
+  {#if prefs.streamView === 'raster'}
+    {#if visible.length > 0}
+      <div class="raster">
         {#each visible as s (s.id)}
-          <tr class="click" onclick={() => open(s.id)}>
-            <td class="edge"><span style:background={edgeColor[s.status]}></span></td>
-            <td><StatusBadge status={s.status} /></td>
-            <td class="max-w-[14rem] xl:max-w-[22rem]">
-              <a
-                href={streamHref(s.id)}
-                class="block truncate font-medium hover:underline"
-                onclick={(e) => e.stopPropagation()}>{s.name}</a
-              >
-              <div class="flex items-center gap-2 text-xs text-muted">
-                <span class="font-mono">{s.id}</span>
-                {#each s.tags as tag (tag)}
-                  <span class="rounded bg-surface-2 px-1.5">{tag}</span>
-                {/each}
-              </div>
-              {#if s.active_input}
-                <div class="truncate text-xs text-muted xl:hidden">
-                  <span class="font-mono uppercase">{s.active_input.kind}</span>
-                  {s.active_input.id}
-                </div>
-              {/if}
-              {#if s.issue}
-                <div class="truncate text-xs text-bad" title={s.issue}>{s.issue}</div>
-              {/if}
-            </td>
-            <td class="hidden xl:table-cell">
-              {#if s.active_input}
-                <span class="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-xs uppercase">{s.active_input.kind}</span>
-                <span class="font-mono text-xs">{s.active_input.id}</span>
-                {#if s.inputs_total > 1}
-                  <span class="num text-xs text-muted" title="Inputs met signaal / totaal">{s.inputs_up}/{s.inputs_total}</span>
-                {/if}
-              {:else}
-                <span class="text-muted">–</span>
-              {/if}
-            </td>
-            <td>
-              <div class="flex items-center gap-2">
-                <span class="num w-[5rem] text-right font-medium">{s.status === 'off' ? '–' : bitrate(s.bitrate_bps)}</span>
-                <Sparkline
-                  values={live.spark[s.id] ?? []}
-                  width={80}
-                  color={s.status === 'error' ? 'var(--bad)' : s.status === 'off' ? 'var(--muted)' : 'var(--accent)'}
-                />
-              </div>
-            </td>
-            <td class="r num">
-              <span
-                class:font-bold={s.cc_errors_1m > 0}
-                class:text-bad={s.cc_errors_1m > 0}
-                class:text-muted={s.cc_errors_1m === 0}
-                title="Laatste minuut">{int(s.cc_errors_1m)}</span
-              >
-              <span class="text-xs text-muted" title="Totaal sinds het begin"> / {int(s.cc_errors)}</span>
-            </td>
-            <td>
-              {#if s.scrambled}
-                <span class="rounded bg-warn/15 px-1.5 py-0.5 text-xs font-semibold text-warn">SCR</span>
-              {:else}
-                <span class="text-muted">–</span>
-              {/if}
-            </td>
-            <td class="r num" class:text-muted={s.sessions === 0}>{int(s.sessions)}</td>
-            <td class="r">
-              <ConfirmButton
-                label="Herstart"
-                shortLabel="↻"
-                confirmText="Herstarten?"
-                busy={busy[s.id] ?? false}
-                disabled={!s.enabled}
-                title={s.enabled ? 'Stream herstarten' : 'De stream staat uit'}
-                onconfirm={() => restart(s.id)}
-              />
-            </td>
-          </tr>
-        {:else}
-          <tr>
-            <td colspan="9" class="px-4 py-10 text-center text-muted">
-              {#if !live.loaded}
-                Streams laden…
-              {:else if live.streams.length === 0}
-                Er zijn nog geen streams ingesteld.
-              {:else}
-                Geen streams voor dit filter.
-              {/if}
-            </td>
-          </tr>
+          <StreamTile row={s} />
         {/each}
-      </tbody>
-    </table>
-  </div>
-</section>
+      </div>
+    {:else}
+      <div class="panel empty">{emptyText}</div>
+    {/if}
+  {:else}
+    <div class="panel list">
+      <table class="tbl">
+        <thead>
+          <tr>
+            <th class="chk">
+              <input
+                type="checkbox"
+                aria-label="Select all listed streams"
+                checked={allVisibleSelected}
+                onchange={toggleAll}
+              />
+            </th>
+            <th aria-sort={ariaSort('name')}>
+              <button type="button" onclick={() => sortBy('name')}>
+                Stream <span class="dir" aria-hidden="true">{sortKey === 'name' ? (sortDir === 1 ? '▲' : '▼') : ''}</span>
+              </button>
+            </th>
+            <th aria-sort={ariaSort('bitrate')}>
+              <button type="button" onclick={() => sortBy('bitrate')}>
+                Source <span class="dir" aria-hidden="true">{sortKey === 'bitrate' ? (sortDir === 1 ? '▲' : '▼') : ''}</span>
+              </button>
+            </th>
+            <th class="wide">Processing</th>
+            <th aria-sort={ariaSort('sessions')}>
+              <button type="button" onclick={() => sortBy('sessions')}>
+                Outputs <span class="dir" aria-hidden="true">{sortKey === 'sessions' ? (sortDir === 1 ? '▲' : '▼') : ''}</span>
+              </button>
+            </th>
+            <th class="r sw">On/off</th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each visible as s (s.id)}
+            {@const prio = priorityOf(s)}
+            {@const cfg = live.streamConfig[s.id]}
+            {@const outs = outputTags(s.id)}
+            <tr class="row" class:err={s.status === 'error'} class:off={s.status === 'off'} onclick={() => open(s.id)}>
+              <td class="chk" onclick={(e) => e.stopPropagation()}>
+                <input type="checkbox" aria-label="Select {s.name}" bind:checked={selected[s.id]} />
+              </td>
+              <td class="c-stream">
+                <a href={streamHref(s.id)} class="name" onclick={(e) => e.stopPropagation()}>{s.name}</a>
+                <div class="meta">
+                  <span class="mono">{s.id}</span>
+                  {#each s.tags as tag (tag)}<span class="tag">{tag}</span>{/each}
+                </div>
+                <div class="state">
+                  <StatusMark status={s.status} />
+                  {#if s.status === 'onair' && s.online_since_ms}
+                    <span class="t-small num">since {duration((live.now - s.online_since_ms) / 1000)}</span>
+                  {:else if cfg?.on_demand}
+                    <span class="t-small">On demand</span>
+                  {/if}
+                </div>
+                {#if s.issue}<div class="issue" title={s.issue}>{capital(s.issue)}</div>{/if}
+              </td>
+              <td class="c-src">
+                {#if s.active_input}
+                  <div class="src-line">
+                    <span class="tag kind">{s.active_input.kind}</span>
+                    <span class="target mono" title={sourceTarget(s)}>{sourceTarget(s)}</span>
+                  </div>
+                  <div class="src-sub">
+                    <span class="t-small">Input {s.active_input.id}</span>
+                    {#if prio && prio.total > 1}
+                      {#if prio.index > 0}
+                        <span class="backup">Backup active, priority {prio.index + 1} of {prio.total}</span>
+                      {:else}
+                        <span class="t-small">{prio.total - 1} {prio.total - 1 === 1 ? 'backup' : 'backups'}</span>
+                      {/if}
+                    {/if}
+                  </div>
+                  <div class="rate">
+                    <span class="num">{s.status === 'off' ? '-' : bitrate(s.input_bitrate_bps)}</span>
+                    {#if s.cc_errors_1m > 0}
+                      <span class="cc num" title="Continuity errors in the last minute">{int(s.cc_errors_1m)} CC errors</span>
+                    {/if}
+                    <Sparkline
+                      values={live.spark[s.id] ?? []}
+                      width={72}
+                      height={20}
+                      color={s.status === 'error' ? 'var(--alarm)' : 'var(--cobalt)'}
+                    />
+                  </div>
+                {:else}
+                  <div class="t-small">No active input</div>
+                  <div class="t-small num">{s.inputs_up} of {s.inputs_total} inputs with signal</div>
+                {/if}
+              </td>
+              <td class="c-proc wide">
+                {#each processingLines(cfg) as line (line)}
+                  <div>{line}</div>
+                {/each}
+                {#if s.scrambled}<div class="scr">Scrambled</div>{/if}
+              </td>
+              <td class="c-out">
+                <div class="tags">
+                  {#each outs.shown as k (k)}<span class="tag kind">{k}</span>{/each}
+                  {#if outs.more > 0}<span class="t-small">+{outs.more}</span>{/if}
+                  {#if outs.shown.length === 0}<span class="t-small">No outputs</span>{/if}
+                </div>
+                {#if s.outputs_total > 0}
+                  <div class="out-state">
+                    <svg width="9" height="9" viewBox="0 0 10 10" aria-hidden="true">
+                      {#if s.outputs_running === s.outputs_total}
+                        <circle cx="5" cy="5" r="4.5" fill="var(--onair)" />
+                      {:else if s.outputs_running > 0}
+                        <circle cx="5" cy="5" r="3.6" fill="none" stroke="var(--caution)" stroke-width="1.8" />
+                      {:else}
+                        <rect x="0.75" y="0.75" width="8.5" height="8.5" fill={s.status === 'off' ? 'var(--idle)' : 'var(--alarm)'} />
+                      {/if}
+                    </svg>
+                    <span class="num">{s.outputs_running} of {s.outputs_total} running</span>
+                  </div>
+                {/if}
+                <div class="viewers num" class:zero={s.sessions === 0}>
+                  {int(s.sessions)} {s.sessions === 1 ? 'viewer' : 'viewers'}
+                </div>
+              </td>
+              <td class="r sw">
+                <Switch checked={s.enabled} label="Turn {s.name} on or off" disabledReason={SWITCH_REASON} />
+              </td>
+            </tr>
+          {:else}
+            <tr><td colspan="6" class="emptycell">{emptyText}</td></tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+  {/if}
+</div>
+
+<style>
+  .bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 12px;
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .search {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
+    color: var(--muted);
+  }
+  .search input {
+    width: 280px;
+    max-width: 100%;
+  }
+  .check {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13.5px;
+    cursor: pointer;
+  }
+  .seg button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .bulk {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 14px;
+    border: 1px solid color-mix(in srgb, var(--cobalt) 40%, var(--line));
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--cobalt) 7%, var(--surface));
+    font-size: 14px;
+  }
+  .raster {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(236px, 1fr));
+    gap: 12px;
+  }
+  .empty,
+  .emptycell {
+    padding: 40px 16px;
+    text-align: center;
+    color: var(--muted);
+  }
+  .list {
+    overflow-x: auto;
+  }
+  .list .tbl td {
+    padding: 10px 12px;
+    vertical-align: top;
+  }
+  .list .tbl th.chk,
+  .list .tbl td.chk {
+    width: 40px;
+    padding-right: 0;
+  }
+  .row {
+    cursor: pointer;
+  }
+  .row.err td:first-child {
+    box-shadow: inset 3px 0 0 var(--alarm);
+  }
+  .row.off .c-stream .name,
+  .row.off .c-src,
+  .row.off .c-proc,
+  .row.off .c-out {
+    opacity: 0.6;
+  }
+  .dir {
+    font-size: 9px;
+    width: 8px;
+  }
+  .name {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--ink);
+    text-decoration: none;
+  }
+  .name:hover {
+    color: var(--cobalt);
+    text-decoration: underline;
+  }
+  .meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+    margin-top: 2px;
+    color: var(--muted);
+  }
+  .state {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 5px;
+    font-size: 13.5px;
+  }
+  .issue {
+    margin-top: 3px;
+    max-width: 22rem;
+    color: var(--alarm);
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .c-stream {
+    min-width: 200px;
+  }
+  .c-src {
+    min-width: 230px;
+    max-width: 340px;
+  }
+  .src-line {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+  .target {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .src-sub {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 10px;
+    margin-top: 3px;
+  }
+  .backup {
+    color: var(--caution);
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .rate {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 5px;
+    font-size: 13.5px;
+  }
+  .cc {
+    color: var(--alarm);
+    font-weight: 600;
+    font-size: 13px;
+  }
+  .c-proc {
+    min-width: 150px;
+    font-size: 13.5px;
+    color: var(--muted);
+    line-height: 1.5;
+  }
+  .scr {
+    color: var(--caution);
+    font-weight: 600;
+  }
+  .c-out {
+    min-width: 150px;
+  }
+  .tags {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+  }
+  .out-state {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin-top: 5px;
+    font-size: 13.5px;
+  }
+  .viewers {
+    margin-top: 2px;
+    font-size: 13.5px;
+    color: var(--muted);
+  }
+  .viewers:not(.zero) {
+    color: var(--ink);
+    font-weight: 500;
+  }
+  .sw {
+    width: 80px;
+  }
+  .list :global(.sw) {
+    text-align: right;
+  }
+  @media (max-width: 1100px) {
+    .wide {
+      display: none;
+    }
+  }
+</style>

@@ -102,7 +102,7 @@ impl Listeners {
                 continue;
             }
             if l.tls.is_some() {
-                let reason = "TLS wordt nog niet ondersteund; listener niet gestart".to_owned();
+                let reason = "TLS is not supported yet; listener not started".to_owned();
                 tracing::error!(bind = %l.bind, "{reason}");
                 failed.push((l.bind, reason));
                 continue;

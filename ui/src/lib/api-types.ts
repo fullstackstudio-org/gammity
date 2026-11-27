@@ -137,6 +137,53 @@ export interface Hello {
   version: string;
 }
 
+/** One minute of history (`history.tick` and the buckets of `GET /history`). */
+export interface HistoryBucket {
+  /** Fleet totals. */
+  fleet: HistoryFleet;
+  /** Seconds that went into this bucket (60 for a full minute). */
+  seconds: number;
+  /** Streams with continuity errors or signal loss in this minute, by id. Clean streams are
+   * left out. */
+  streams: Record<string, HistoryStream>;
+  /** Start of the minute, Unix milliseconds. */
+  ts_ms: number;
+}
+
+/** Fleet totals of one minute. */
+export interface HistoryFleet {
+  /** Average number of client sessions. */
+  clients: number;
+  /** Highest number of streams in error during the minute. */
+  errors: number;
+  /** Average inbound bit rate: the sum of the active inputs, bits per second. */
+  in_bps: number;
+  /** Streams on air at the end of the minute. */
+  onair: number;
+  /** Average outbound bit rate, bits per second. UDP and SRT outputs count the bytes taken
+   * from the stream bus, HTTP outputs the bytes delivered to each client session; HLS, DASH
+   * and preview outputs are not counted. */
+  out_bps: number;
+}
+
+/** `GET /history`. */
+export interface HistoryResponse {
+  /** Closed minutes, oldest first. */
+  buckets: HistoryBucket[];
+  /** Seconds per bucket. */
+  interval_s: number;
+}
+
+/** What one stream did during one minute. Only streams with a problem have a row. */
+export interface HistoryStream {
+  /** Average outgoing bit rate over the minute, bits per second. */
+  avg_bitrate_bps: number;
+  /** Continuity errors in this minute. */
+  cc_errors: number;
+  /** Seconds the stream was in the `error` state. */
+  no_signal_seconds: number;
+}
+
 /** One input of a stream, in the stream detail. */
 export interface InputInfo {
   /** The stream task uses this input. */
@@ -312,6 +359,8 @@ export type ServerMessage = (Hello & {
   type: "config.invalid";
 }) | (WsError & {
   type: "error";
+}) | (HistoryBucket & {
+  type: "history.tick";
 }) | {
   type: "pong";
 };
@@ -382,6 +431,9 @@ export interface StreamRow {
   issue?: string | null;
   /** Display name (the id when the config has no name). */
   name: string;
+  /** Unix milliseconds since when the stream has been on air without a break, only while it
+   * is on air. It stays constant while on air, so it does not make rows change every tick. */
+  online_since_ms?: number | null;
   /** Number of outputs that run. */
   outputs_running: number;
   /** Number of configured outputs. */
@@ -398,6 +450,8 @@ export interface StreamRow {
   status: StreamState;
   /** Tags from the config. */
   tags: string[];
+  /** Codec of the first video stream in the outgoing PMT (`H.264`, ...), when known. */
+  video_codec?: string | null;
 }
 
 /** Overall state of a stream, as shown in the dashboard. */
@@ -469,6 +523,8 @@ export interface SystemStats {
   cpu_percent?: number | null;
   /** CPU use of the whole host in percent. */
   host_cpu_percent?: number | null;
+  /** Fleet inbound bit rate now: the sum of the active inputs, bits per second. */
+  in_bps: number;
   /** Load average over 1 minute. */
   load_1?: number | null;
   /** Load average over 15 minutes. */
@@ -481,6 +537,8 @@ export interface SystemStats {
   mem_total_bytes?: number | null;
   /** Network interfaces (without loopback). */
   net: NetRate[];
+  /** Fleet outbound bit rate now, bits per second (same counting as `HistoryFleet::out_bps`). */
+  out_bps: number;
   /** Resident memory of the process. */
   rss_bytes?: number | null;
   /** Client sessions. */

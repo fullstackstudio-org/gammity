@@ -1,70 +1,104 @@
 @import 'tailwindcss';
 
-/* Semantic colour tokens. Light is the base; dark follows the OS unless the user chose a theme. */
+/*
+  gammity design system (plan: .claude/plans/dashboard-design.md).
+  Light is the default theme; dark follows the OS until the viewer picks one with the toggle.
+  Status is never colour alone: every status has a shape and a word (see StatusMark.svelte).
+*/
 :root {
-  --bg: #f4f6f8;
+  --paper: #f3f5f8;
   --surface: #ffffff;
-  --surface-2: #eef1f4;
-  --border: #d5dbe2;
-  --text: #17202a;
-  --muted: #5b6776;
-  --accent: #0f766e;
-  --accent-text: #ffffff;
-  --ok: #15803d;
-  --warn: #b45309;
-  --bad: #b91c1c;
-  --info: #1d4ed8;
+  --surface-2: #f6f8fb;
+  --ink: #172030;
+  --muted: #5e687a;
+  --line: #dce1e8;
+  --cobalt: #1d3fcb;
+  --on-cobalt: #ffffff;
+  --onair: #12804a;
+  --alarm: #c4321f;
+  --caution: #a86a08;
+  --idle: #8a93a3;
+  --series2: #0d7f86;
+  --frame: #131a25;
+  --frame-ink: #d5deec;
+  --frame-muted: #8c9ab0;
+  --rail: #1a2e9e;
+  --rail-ink: #dfe5ff;
+  --rail-ink-strong: #ffffff;
+  --rail-active: rgb(255 255 255 / 0.17);
+  --rail-hover: rgb(255 255 255 / 0.09);
+  --shadow-pop: 0 6px 24px rgb(23 32 48 / 0.16), 0 1px 3px rgb(23 32 48 / 0.12);
   color-scheme: light;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
-    --bg: #0e1319;
-    --surface: #151c24;
-    --surface-2: #1c2530;
-    --border: #2a3644;
-    --text: #e3e8ee;
-    --muted: #8d9aab;
-    --accent: #2dd4bf;
-    --accent-text: #06201c;
-    --ok: #4ade80;
-    --warn: #fbbf24;
-    --bad: #f87171;
-    --info: #60a5fa;
+    --paper: #0e131a;
+    --surface: #161c25;
+    --surface-2: #1a212c;
+    --ink: #e6eaf0;
+    --muted: #8e99ab;
+    --line: #263041;
+    --cobalt: #7088ff;
+    --on-cobalt: #0b1020;
+    --onair: #3dcb82;
+    --alarm: #ff6b57;
+    --caution: #f0b23e;
+    --idle: #5d6778;
+    --series2: #3cc3c9;
+    --frame: #0a0f16;
+    --frame-ink: #d5deec;
+    --frame-muted: #7f8da3;
+    --rail: #121a3d;
+    --rail-ink: #aab6e6;
+    --rail-ink-strong: #ffffff;
+    --rail-active: rgb(255 255 255 / 0.12);
+    --rail-hover: rgb(255 255 255 / 0.06);
+    --shadow-pop: 0 6px 24px rgb(0 0 0 / 0.5), 0 1px 3px rgb(0 0 0 / 0.4);
     color-scheme: dark;
   }
 }
 
 :root[data-theme='dark'] {
-  --bg: #0e1319;
-  --surface: #151c24;
-  --surface-2: #1c2530;
-  --border: #2a3644;
-  --text: #e3e8ee;
-  --muted: #8d9aab;
-  --accent: #2dd4bf;
-  --accent-text: #06201c;
-  --ok: #4ade80;
-  --warn: #fbbf24;
-  --bad: #f87171;
-  --info: #60a5fa;
+  --paper: #0e131a;
+  --surface: #161c25;
+  --surface-2: #1a212c;
+  --ink: #e6eaf0;
+  --muted: #8e99ab;
+  --line: #263041;
+  --cobalt: #7088ff;
+  --on-cobalt: #0b1020;
+  --onair: #3dcb82;
+  --alarm: #ff6b57;
+  --caution: #f0b23e;
+  --idle: #5d6778;
+  --series2: #3cc3c9;
+  --frame: #0a0f16;
+  --frame-ink: #d5deec;
+  --frame-muted: #7f8da3;
+  --rail: #121a3d;
+  --rail-ink: #aab6e6;
+  --rail-ink-strong: #ffffff;
+  --rail-active: rgb(255 255 255 / 0.12);
+  --rail-hover: rgb(255 255 255 / 0.06);
+  --shadow-pop: 0 6px 24px rgb(0 0 0 / 0.5), 0 1px 3px rgb(0 0 0 / 0.4);
   color-scheme: dark;
 }
 
 @theme inline {
-  --color-bg: var(--bg);
+  --color-paper: var(--paper);
   --color-surface: var(--surface);
   --color-surface-2: var(--surface-2);
-  --color-border: var(--border);
-  --color-fg: var(--text);
+  --color-ink: var(--ink);
   --color-muted: var(--muted);
-  --color-accent: var(--accent);
-  --color-accent-fg: var(--accent-text);
-  --color-ok: var(--ok);
-  --color-warn: var(--warn);
-  --color-bad: var(--bad);
-  --color-info: var(--info);
-  --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --color-line: var(--line);
+  --color-cobalt: var(--cobalt);
+  --color-onair: var(--onair);
+  --color-alarm: var(--alarm);
+  --color-caution: var(--caution);
+  --color-idle: var(--idle);
+  --font-sans: 'Barlow', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-display: 'Barlow Condensed', 'Barlow', ui-sans-serif, system-ui, sans-serif;
   --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 }
 
@@ -75,17 +109,29 @@ body {
 
 body {
   margin: 0;
-  background: var(--bg);
-  color: var(--text);
+  background: var(--paper);
+  color: var(--ink);
   font-family: var(--font-sans);
   font-size: 14px;
-  line-height: 1.45;
+  line-height: 1.4;
   -webkit-font-smoothing: antialiased;
+  font-feature-settings: 'tnum' 1;
+}
+
+h1,
+h2,
+h3 {
+  margin: 0;
+}
+
+a {
+  color: inherit;
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--cobalt);
   outline-offset: 2px;
+  border-radius: 4px;
 }
 
 /* Numbers line up in columns. */
@@ -93,98 +139,313 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* Dense data tables (the NOC look): small caps headers, tight rows, subtle row separation. */
+.display {
+  font-family: var(--font-display);
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+
+/* Typographic roles. */
+.t-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.t-small {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* Page body below the header. */
+.pg {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px 28px 0;
+}
+.pg.stale {
+  opacity: 0.8;
+}
+
+/* Panels: the only rounded surfaces. */
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.panel-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* Buttons. */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 30px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: 6px;
+  padding: 3px 12px;
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.12s;
+}
+.btn:hover:not(:disabled) {
+  background: var(--surface-2);
+  border-color: color-mix(in srgb, var(--line) 60%, var(--muted));
+}
+.btn:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.btn.primary {
+  background: var(--cobalt);
+  border-color: var(--cobalt);
+  color: var(--on-cobalt);
+}
+.btn.primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--cobalt) 88%, black);
+  border-color: color-mix(in srgb, var(--cobalt) 88%, black);
+}
+.btn.danger {
+  border-color: color-mix(in srgb, var(--alarm) 55%, var(--line));
+  color: var(--alarm);
+}
+.btn.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--alarm) 9%, var(--surface));
+}
+.btn.small {
+  min-height: 26px;
+  padding: 1px 9px;
+  font-size: 13px;
+}
+
+/* Text inputs and selects. */
+.field {
+  min-height: 32px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: 6px;
+  padding: 3px 10px;
+  font: inherit;
+  font-size: 14px;
+}
+.field::placeholder {
+  color: var(--muted);
+}
+.field:hover {
+  border-color: color-mix(in srgb, var(--line) 55%, var(--muted));
+}
+
+/* Filter chips with counts. */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 30px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: 6px;
+  padding: 2px 11px;
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.chip:hover {
+  background: var(--surface-2);
+}
+.chip[aria-pressed='true'] {
+  border-color: var(--cobalt);
+  background: color-mix(in srgb, var(--cobalt) 10%, var(--surface));
+  color: var(--cobalt);
+}
+.chip .n {
+  font-weight: 600;
+}
+
+/* Segmented control (view switch). */
+.seg {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.seg button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  padding: 4px 12px;
+  min-height: 30px;
+  cursor: pointer;
+}
+.seg button + button {
+  border-left: 1px solid var(--line);
+}
+.seg button[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--cobalt) 10%, var(--surface));
+  color: var(--cobalt);
+}
+.seg button:hover:not([aria-pressed='true']) {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+/* Small tags (stream tags, input types). */
+.tag {
+  display: inline-block;
+  border-radius: 4px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  padding: 0 6px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.tag.kind {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink);
+}
+
+/* Data tables. */
 .tbl {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: 14px;
 }
 .tbl th {
   position: sticky;
   top: 0;
   z-index: 1;
-  background: var(--surface-2);
+  background: var(--surface);
   color: var(--muted);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
+  font-size: 13px;
+  font-weight: 500;
   text-align: left;
-  text-transform: uppercase;
   white-space: nowrap;
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--border);
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.tbl th button {
+  all: unset;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.tbl th button:hover {
+  color: var(--ink);
+}
+.tbl th button:focus-visible {
+  outline: 2px solid var(--cobalt);
+  outline-offset: 2px;
 }
 .tbl th.r,
 .tbl td.r {
   text-align: right;
 }
 .tbl td {
-  padding: 5px 8px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--line);
   vertical-align: middle;
 }
 .tbl tbody tr:last-child td {
   border-bottom: 0;
 }
-.tbl tbody tr.click {
-  cursor: pointer;
-}
-.tbl tbody tr.click:hover td {
-  background: color-mix(in srgb, var(--accent) 7%, transparent);
+.tbl tbody tr:hover td {
+  background: color-mix(in srgb, var(--cobalt) 4%, var(--surface));
 }
 
-/* A coloured bar on the left edge of a row shows the state at a glance. */
-.tbl td.edge {
-  padding-left: 0;
-  width: 4px;
-  padding-right: 0;
-}
-.tbl td.edge span {
-  display: block;
-  width: 4px;
-  height: 30px;
-  border-radius: 0 2px 2px 0;
-}
-
-.btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text);
-  border-radius: 5px;
-  padding: 3px 9px;
-  font-size: 12px;
-  line-height: 1.4;
-  cursor: pointer;
-}
-.btn:hover:not(:disabled) {
+/* Switch (on/off). */
+.switch {
+  position: relative;
+  display: inline-block;
+  width: 36px;
+  height: 20px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
   background: var(--surface-2);
+  padding: 0;
+  cursor: pointer;
+  flex-shrink: 0;
 }
-.btn:disabled {
-  cursor: default;
-  opacity: 0.5;
+.switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--idle);
+  transition: transform 0.15s;
 }
-.btn.danger {
-  border-color: color-mix(in srgb, var(--bad) 55%, var(--border));
-  color: var(--bad);
+.switch[aria-checked='true'] {
+  background: var(--cobalt);
+  border-color: var(--cobalt);
 }
-.btn.primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-text);
+.switch[aria-checked='true']::after {
+  background: var(--on-cobalt);
+  transform: translateX(16px);
+}
+.switch:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
 }
 
-.card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+/* Visually hidden, still read by screen readers. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* An errored tile or row pulses its edge once. */
+@keyframes edge-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--alarm) 55%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 8px transparent;
+  }
+}
+.pulse-once {
+  animation: edge-pulse 0.9s ease-out 1;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  *::before,
+  *::after {
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
 }

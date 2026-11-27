@@ -755,6 +755,45 @@ async fn websocket_flow_snapshot_updates_and_config_events() {
     .await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn history_endpoint_returns_closed_minutes_and_a_tick_follows_over_the_websocket() {
+    let text = config_text(&[stream_json("a", "Eerste", "h264_aac_spts.ts", "")]);
+    let h = Harness::start("history", &text).await;
+
+    // Nothing has closed yet.
+    let (status, body) = h.get("/api/v1/history").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["interval_s"], 60);
+    assert!(body["data"]["buckets"].as_array().unwrap().is_empty());
+
+    let mut client = connect(h.addr).await;
+    send(
+        &mut client,
+        &json!({ "type": "subscribe", "topics": ["history"] }),
+    )
+    .await;
+    // Give the server a moment to register the subscription, then close a minute by hand
+    // (the hub closes a bucket every 60 samples; no need to wait a real minute).
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    for _ in 0..60 {
+        h.api.hub().collect_now();
+    }
+    let ServerMessage::HistoryTick(bucket) =
+        next_until(&mut client, |m| matches!(m, ServerMessage::HistoryTick(_))).await
+    else {
+        unreachable!();
+    };
+    assert_eq!(bucket.seconds, 60);
+    assert!(bucket.ts_ms > 0);
+
+    let (status, body) = h.get("/api/v1/history?minutes=1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let buckets = body["data"]["buckets"].as_array().unwrap();
+    assert_eq!(buckets.len(), 1);
+    // A clean stream has no row.
+    assert!(buckets[0]["streams"].as_object().unwrap().is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn websocket_checks_the_origin() {
     let text = config_text(&[stream_json("a", "A", "h264_aac_spts.ts", "")]);
