@@ -5,6 +5,7 @@
   import { live } from '../live.svelte';
   import { theme } from '../theme.svelte';
   import Icon from './Icon.svelte';
+  import Brand from './Brand.svelte';
 
   let menuOpen = $state(false);
 
@@ -25,12 +26,8 @@
 
 <div class="top">
   <a href="#/overview" class="brand" aria-label="gammity, go to the overview">
-    <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true">
-      <rect x="2" y="9" width="4" height="11" rx="1" fill="var(--accent)" />
-      <rect x="9" y="3" width="4" height="17" rx="1" fill="var(--accent)" />
-      <rect x="16" y="12" width="4" height="8" rx="1" fill="var(--accent)" />
-    </svg>
-    <span class="word display">gammity</span>
+    <Brand part="mark" height={26} />
+    <Brand part="word" height={24} />
   </a>
 
   <nav class="pages" class:open={menuOpen} aria-label="Main menu">
@@ -96,16 +93,9 @@
   .brand {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 9px;
     color: var(--ink);
     text-decoration: none;
-  }
-  .word {
-    font-size: 23px;
-    font-weight: 700;
-    letter-spacing: 0.005em;
-    line-height: 1;
-    padding-bottom: 2px;
   }
   .pages {
     display: flex;

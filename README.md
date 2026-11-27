@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/gammity-lockup-dark.svg">
+    <img src="docs/brand/gammity-lockup.svg" alt="gammity" height="56">
+  </picture>
+</p>
+
 # gammity
 
 An open-source MPEG-TS restreamer written in Rust: a single static binary with an embedded
