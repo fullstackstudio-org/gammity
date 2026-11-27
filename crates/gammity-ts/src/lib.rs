@@ -8,8 +8,12 @@
 //! - [`crc`]: the CRC-32/MPEG-2 used by PSI/SI sections.
 //! - [`pcr`]: the program clock reference value type.
 //! - [`section`]: reassembly of PSI sections from packets and packetization of sections.
-//! - [`psi`]: table models (PAT, PMT) with byte-exact parse and serialize.
+//! - [`psi`]: table models (PAT, PMT, CAT, SDT, NIT, EIT, TDT, TOT) with byte-exact parse
+//!   and serialize.
 //! - [`descriptor`]: raw descriptors plus typed views of the common ones.
+//! - [`text`]: DVB text strings (ISO 6937, ISO 8859-x, UTF-8).
+//! - [`pes`]: PES header parsing.
+//! - [`keyframe`]: packet-by-packet keyframe detection for H.264, HEVC and MPEG-2 video.
 //!
 //! Everything here is synchronous, allocation-aware and never panics on untrusted input:
 //! parsers return `Result`/`Option` instead.
@@ -18,17 +22,28 @@
 pub mod aligner;
 pub mod crc;
 pub mod descriptor;
+pub mod keyframe;
 pub mod packet;
 pub mod pcr;
+pub mod pes;
 pub mod psi;
 pub mod section;
+pub mod text;
 
 pub use aligner::{Aligned, TsAligner};
 pub use crc::crc32_mpeg2;
 pub use descriptor::{Descriptor, KnownDescriptor};
+pub use keyframe::{FrameInfo, KeyframeScanner, VideoCodec};
 pub use packet::{AdaptationField, AdaptationFieldControl, PacketError, TsPacket};
 pub use pcr::Pcr;
+pub use pes::{PesError, PesHeader};
 pub use psi::PsiError;
+pub use psi::cat::Cat;
+pub use psi::eit::{Eit, EitEvent, EitService};
+pub use psi::nit::{Nit, NitTransportStream};
 pub use psi::pat::{Pat, PatEntry};
 pub use psi::pmt::{Codec, Pmt, PmtStream, StreamKind};
+pub use psi::sdt::{Sdt, SdtService};
+pub use psi::tdt_tot::{BcdDuration, Tdt, Tot, UtcTime};
 pub use section::{SectionAssembler, SectionPacketizer};
+pub use text::{Charset, DvbString};

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic DVB SI for tests/fixtures/si_tables.ts (see ../README.md). PID 0x10, default charset. -->
+<tsduck>
+  <NIT version="1" current="true" network_id="0x3001" actual="true">
+    <network_name_descriptor network_name="gammity test net"/>
+    <transport_stream transport_stream_id="0x0042" original_network_id="0x2210">
+      <service_list_descriptor>
+        <service service_id="0x0102" service_type="0x01"/>
+        <service service_id="0x0103" service_type="0x19"/>
+      </service_list_descriptor>
+      <private_data_specifier_descriptor private_data_specifier="eacem"/>
+      <eacem_logical_channel_number_descriptor>
+        <service service_id="0x0102" logical_channel_number="21" visible_service="true"/>
+        <service service_id="0x0103" logical_channel_number="1000" visible_service="false"/>
+      </eacem_logical_channel_number_descriptor>
+    </transport_stream>
+    <transport_stream transport_stream_id="0x0043" original_network_id="0x2210">
+      <private_data_specifier_descriptor private_data_specifier="nordig"/>
+      <nordig_logical_channel_descriptor_v1>
+        <service service_id="0x0201" logical_channel_number="1234" visible_service="true"/>
+      </nordig_logical_channel_descriptor_v1>
+    </transport_stream>
+  </NIT>
+  <NIT version="4" current="true" network_id="0x3002" actual="false">
+    <network_name_descriptor network_name="Other network"/>
+  </NIT>
+</tsduck>

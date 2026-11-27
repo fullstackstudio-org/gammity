@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic DVB SI for tests/fixtures/si_tables.ts (see ../README.md). PID 0x11, default charset. -->
+<tsduck>
+  <SDT version="2" current="true" transport_stream_id="0x0042" original_network_id="0x2210" actual="true">
+    <service service_id="0x0102" EIT_schedule="true" EIT_present_following="true" running_status="running" CA_mode="false">
+      <service_descriptor service_type="0x01" service_provider_name="gammity" service_name="Test Één"/>
+    </service>
+    <service service_id="0x0103" EIT_schedule="false" EIT_present_following="true" running_status="pausing" CA_mode="true">
+      <service_descriptor service_type="0x19" service_provider_name="gammity" service_name="Łódź HD"/>
+      <CA_descriptor CA_system_id="0x0B00" CA_PID="0x0500"/>
+    </service>
+  </SDT>
+  <SDT version="7" current="true" transport_stream_id="0x0043" original_network_id="0x2210" actual="false">
+    <service service_id="0x0201" EIT_schedule="false" EIT_present_following="false" running_status="not-running" CA_mode="false">
+      <service_descriptor service_type="0x02" service_provider_name="Radio" service_name="Café FM"/>
+    </service>
+  </SDT>
+</tsduck>
