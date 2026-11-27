@@ -233,8 +233,17 @@ async fn caller_reconnects_after_listener_restart() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn caller_reports_wrong_passphrase() {
-    let port = free_udp_port();
-    let mut server = SrtServer::bind(port, &peer_opts(Some(PASS))).await.unwrap();
+    // Bind first and retry on a fresh port: under a parallel test load the port picked by
+    // `free_udp_port` can be taken by another socket before we bind it.
+    let mut bound = None;
+    for _ in 0..20 {
+        let port = free_udp_port();
+        if let Ok(server) = SrtServer::bind(port, &peer_opts(Some(PASS))).await {
+            bound = Some((port, server));
+            break;
+        }
+    }
+    let (port, mut server) = bound.expect("no free UDP port for the SRT listener");
     let reg = registry();
     let factory = SrtFactory::new(&caller(port, Some(WRONG))).unwrap();
     let stats = factory.stats();
