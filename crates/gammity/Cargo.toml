@@ -35,3 +35,4 @@ tokio-tungstenite.workspace = true
 futures-util.workspace = true
 http-body-util.workspace = true
 tower.workspace = true
+gammity-core = { workspace = true, features = ["test-util"] }

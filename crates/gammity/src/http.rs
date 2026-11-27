@@ -79,8 +79,9 @@ impl Listeners {
 
     /// Brings the listeners in line with `configured`. Returns the listeners that could not
     /// be started (with the reason); the others run. `users` is the number of configured
-    /// users: without any, the api and ui roles only serve loopback peers (the router
-    /// enforces that), and binding them to a non-loopback address is warned about.
+    /// users. Until login exists the api and ui roles only serve loopback peers whatever
+    /// `users` is (the router enforces that, see [`gammity_api::loopback_only`]), and binding
+    /// them to a non-loopback address is always warned about.
     pub async fn apply(
         &mut self,
         configured: &[Listener],
@@ -110,12 +111,8 @@ impl Listeners {
                 Ok(socket) => {
                     let r = roles(&l);
                     tracing::info!(bind = %l.bind, api = r.api, ui = r.ui, play = r.play, "listening");
-                    if users == 0 && (r.api || r.ui) && !l.bind.ip().to_canonical().is_loopback() {
-                        tracing::warn!(
-                            bind = %l.bind,
-                            "no users are configured: the api/ui roles of this listener only \
-                             accept connections from localhost until users are added"
-                        );
+                    if (r.api || r.ui) && !l.bind.ip().to_canonical().is_loopback() {
+                        warn_non_loopback(l.bind, users);
                     }
                     let router =
                         gammity_api::router_with_api(r, Some(self.play.clone()), self.api.clone());
@@ -152,6 +149,24 @@ impl Listeners {
         for r in all {
             stop_one(r).await;
         }
+    }
+}
+
+/// Warns that an api/ui listener on a non-loopback address refuses non-loopback peers while
+/// the API is loopback-only ([`gammity_api::loopback_only`]).
+fn warn_non_loopback(bind: SocketAddr, users: usize) {
+    if !gammity_api::AUTH_IMPLEMENTED {
+        tracing::warn!(
+            %bind,
+            "login is not implemented yet: the api/ui roles of this listener refuse every \
+             connection that does not come from localhost (also when users are configured)"
+        );
+    } else if gammity_api::loopback_only(users) {
+        tracing::warn!(
+            %bind,
+            "no users are configured: the api/ui roles of this listener only accept \
+             connections from localhost until users are added"
+        );
     }
 }
 

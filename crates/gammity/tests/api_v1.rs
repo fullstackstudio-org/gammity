@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_util::sync::{CancellationToken, PollSender};
 use tower::ServiceExt;
 
@@ -133,17 +134,30 @@ impl Harness {
 
     /// One request through the router, as if from `peer`.
     async fn call(&self, method: Method, uri: &str, peer: &str) -> (StatusCode, Value) {
-        let mut request = Request::builder()
-            .method(method)
-            .uri(uri)
-            .body(Body::empty())
-            .unwrap();
-        let peer: SocketAddr = if peer.contains(':') {
-            format!("[{peer}]:50000").parse().unwrap()
-        } else {
-            format!("{peer}:50000").parse().unwrap()
-        };
-        request.extensions_mut().insert(ConnectInfo(peer));
+        self.call_with(method, uri, Some(peer), &[]).await
+    }
+
+    /// One request with extra headers; without `peer` the request has no `ConnectInfo`.
+    async fn call_with(
+        &self,
+        method: Method,
+        uri: &str,
+        peer: Option<&str>,
+        headers: &[(&str, &str)],
+    ) -> (StatusCode, Value) {
+        let mut builder = Request::builder().method(method).uri(uri);
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        let mut request = builder.body(Body::empty()).unwrap();
+        if let Some(peer) = peer {
+            let peer: SocketAddr = if peer.contains(':') {
+                format!("[{peer}]:50000").parse().unwrap()
+            } else {
+                format!("{peer}:50000").parse().unwrap()
+            };
+            request.extensions_mut().insert(ConnectInfo(peer));
+        }
         let response = self.app.clone().oneshot(request).await.unwrap();
         let status = response.status();
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
@@ -213,7 +227,7 @@ async fn rest_endpoints_describe_streams_config_and_system() {
     assert_eq!(body["ok"], true);
     assert_eq!(
         body["revision"].as_str().unwrap(),
-        h.store.revision().as_str()
+        h.store.revision().short()
     );
 
     // The streams come on air; the disabled one is off; the broken one is an error.
@@ -418,6 +432,126 @@ async fn without_users_only_loopback_may_use_the_api() {
     assert_eq!(status, StatusCode::OK);
     let (status, _) = h.call(Method::GET, "/api/v1/streams", "::1").await;
     assert_eq!(status, StatusCode::OK);
+    // A request without a known peer is denied, not let through.
+    let (status, body) = h.call_with(Method::GET, "/api/v1/streams", None, &[]).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"]["code"], "forbidden");
+    // Only the exact health path skips the guard.
+    let (status, _) = h
+        .call(Method::GET, "/api/v1/streams/health", "192.0.2.10")
+        .await;
+    assert_ne!(status, StatusCode::OK);
+}
+
+/// Configured users cannot log in yet (task 3.4), so they must not open the API to the
+/// network.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_users_but_without_login_only_loopback_may_use_the_api() {
+    let text = r#"{ "version": 1,
+        "users": [{ "name": "admin", "role": "admin",
+          "password_hash": "$argon2id$v=19$m=19456,t=2,p=1$d0ZwXkR2fwK3m8bHB6UJxg$DxdZ98jucdLps3iiwYEbI8dfqu3rYpg/94DrKVP2D5M" }],
+        "streams": [] }"#;
+    let h = Harness::start("guard-users", text).await;
+    assert!(!h.store.config().users.is_empty());
+    for uri in ["/api/v1/streams", "/api/v1/config", "/api/v1/logs", "/"] {
+        let (status, body) = h.call(Method::GET, uri, "192.0.2.10").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {body}");
+        assert_eq!(body["error"]["code"], "forbidden", "{uri}");
+    }
+    let (status, _) = h
+        .call(Method::POST, "/api/v1/config/reload", "192.0.2.10")
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = h.call(Method::GET, "/api/v1/streams", "127.0.0.1").await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+/// DNS rebinding: a page on `evil.example` that resolves to 127.0.0.1 reaches the API from a
+/// loopback peer, but with its own name in `Host`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn foreign_host_is_refused_against_dns_rebinding() {
+    let text = config_text(&[stream_json("a", "A", "h264_aac_spts.ts", "")]);
+    let h = Harness::start("host", &text).await;
+    for host in ["evil.example", "evil.example:8000", "10.0.0.5:8000"] {
+        for uri in ["/api/v1/config", "/api/v1/streams", "/"] {
+            let (status, body) = h
+                .call_with(Method::GET, uri, Some("127.0.0.1"), &[("host", host)])
+                .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{host} {uri}: {body}");
+            assert_eq!(body["error"]["code"], "forbidden_host", "{host} {uri}");
+        }
+    }
+    for host in [
+        "localhost:8000",
+        "localhost",
+        "LOCALHOST.:8000",
+        "127.0.0.1:8000",
+        "127.1.2.3",
+        "[::1]:8000",
+    ] {
+        let (status, body) = h
+            .call_with(
+                Method::GET,
+                "/api/v1/config",
+                Some("127.0.0.1"),
+                &[("host", host)],
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{host}: {body}");
+    }
+    // Play routes serve players and are not subject to the Host check.
+    let (status, _) = h
+        .call_with(
+            Method::HEAD,
+            "/play/a",
+            Some("127.0.0.1"),
+            &[("host", "evil.example")],
+        )
+        .await;
+    assert_ne!(status, StatusCode::FORBIDDEN);
+
+    // The WebSocket upgrade over a real connection: refused with a foreign Host...
+    let mut request = format!("ws://{}/api/v1/ws", h.addr)
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("host", "evil.example".parse().unwrap());
+    let err = tokio_tungstenite::connect_async(request).await.unwrap_err();
+    match err {
+        tokio_tungstenite::tungstenite::Error::Http(response) => {
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        }
+        other => panic!("expected an HTTP 403, got {other:?}"),
+    }
+    // ...and accepted with a loopback name and port.
+    let mut request = format!("ws://{}/api/v1/ws", h.addr)
+        .into_client_request()
+        .unwrap();
+    request.headers_mut().insert(
+        "host",
+        format!("localhost:{}", h.addr.port()).parse().unwrap(),
+    );
+    let (mut client, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    assert!(matches!(
+        next_message(&mut client).await,
+        ServerMessage::Hello(_)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn api_envelopes_carry_the_short_revision() {
+    let text = config_text(&[stream_json("a", "A", "h264_aac_spts.ts", "")]);
+    let h = Harness::start("revision", &text).await;
+    let full = h.store.revision();
+    assert_eq!(full.as_str().len(), 64);
+    let (status, body) = h.get("/api/v1/config").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["revision"], full.short());
+    assert_eq!(body["revision"].as_str().unwrap().len(), 16);
+    assert_eq!(body["data"]["status"]["revision"], full.short());
+    // If-Match keeps working with the short form the API hands out.
+    assert!(full.matches(body["revision"].as_str().unwrap()));
 }
 
 // ---- WebSocket -------------------------------------------------------------------------
@@ -478,7 +612,7 @@ async fn websocket_flow_snapshot_updates_and_config_events() {
     };
     assert_eq!(hello.version, env!("CARGO_PKG_VERSION"));
     assert!(hello.config.valid);
-    assert_eq!(hello.revision, h.store.revision().as_str());
+    assert_eq!(hello.revision, h.store.revision().short());
 
     // Subscribe: a snapshot of all streams, the log backlog and system numbers follow.
     h.api.logs().push(

@@ -1,6 +1,5 @@
 //! HTTP(S) MPEG-TS source: one long-running GET, reconnecting with backoff.
 
-use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Once};
 use std::time::Duration;
@@ -24,6 +23,8 @@ const MAX_BACKOFF: Duration = Duration::from_secs(30);
 const MIN_BACKOFF: Duration = Duration::from_millis(100);
 /// Seconds without a byte before the connection counts as stalled, when `timeout_s` is unset.
 const DEFAULT_STALL_S: u32 = 5;
+/// Redirects followed per request (Security Considerations: at most 5).
+const MAX_REDIRECTS: usize = 5;
 
 /// Counters of an HTTP source; they survive restarts of the source.
 #[derive(Debug, Default)]
@@ -79,10 +80,12 @@ impl HttpFactory {
 }
 
 /// Key: the URL, plus a hash of whatever else changes the request. The headers may hold
-/// credentials, so only a hash of the raw (unresolved) values goes into the key.
+/// credentials, so only a keyed hash ([`crate::secret_hasher`]) of the raw (unresolved)
+/// values goes into the key. The URL itself may hold credentials too (`user:pass@`,
+/// `?token=`): [`SourceKey::new`] keeps them out of the display form used by logs.
 fn key_of(url: &Url, input: &HttpInput) -> SourceKey {
     let mut key = url.to_string();
-    let mut hasher = DefaultHasher::new();
+    let mut hasher = crate::secret_hasher();
     let mut custom = false;
     for (name, value) in &input.headers {
         name.to_ascii_lowercase().hash(&mut hasher);
@@ -146,6 +149,7 @@ impl SourceFactory for HttpFactory {
                 self.input.timeout_s.unwrap_or(DEFAULT_STALL_S).max(1),
             )))
             .danger_accept_invalid_certs(!self.input.tls_verify)
+            .redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS))
             .build()
             .map_err(|e| SourceError::Other(format!("cannot build HTTP client: {e}")))?;
         Ok(Box::new(HttpSource {

@@ -23,6 +23,8 @@ struct Server {
     requests: Mutex<Vec<String>>,
     /// Number of `/ts` requests handled.
     ts_requests: AtomicUsize,
+    /// Number of `/loop` requests (a redirect to itself).
+    loop_requests: AtomicUsize,
 }
 
 async fn read_head(stream: &mut TcpStream) -> String {
@@ -46,6 +48,12 @@ async fn handle(mut stream: TcpStream, server: Arc<Server>, data: Arc<Vec<u8>>) 
         .to_owned();
     server.requests.lock().unwrap().push(head);
     match path.as_str() {
+        "/loop" => {
+            server.loop_requests.fetch_add(1, Ordering::SeqCst);
+            let _ = stream
+                .write_all(b"HTTP/1.1 302 Found\r\nLocation: /loop\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+        }
         "/start" => {
             let _ = stream
                 .write_all(b"HTTP/1.1 302 Found\r\nLocation: /ts\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
@@ -158,4 +166,27 @@ async fn bad_status_is_retried_not_fatal() {
     );
     assert_eq!(stats.connections.get(), 0);
     assert!(server.requests.lock().unwrap().len() >= 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn follows_at_most_five_redirects() {
+    let data = Arc::new(fixture());
+    let (port, server) = start_server(data).await;
+    let mut input = http_input(port, "/loop");
+    input.headers.clear();
+    // One attempt only within the test window.
+    input.reconnect_delay_s = 60;
+    let factory = HttpFactory::new(&input).unwrap();
+    let stats = factory.stats();
+    let registry = registry();
+    let _sub = subscribe(&registry, factory);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while stats.disconnects.get() == 0 && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(stats.disconnects.get(), 1, "the attempt must fail");
+    assert_eq!(stats.connections.get(), 0);
+    // The original request plus five redirects.
+    assert_eq!(server.loop_requests.load(Ordering::SeqCst), 6);
 }

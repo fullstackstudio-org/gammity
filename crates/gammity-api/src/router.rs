@@ -3,9 +3,17 @@
 //! REST responses use the envelope of the plan: `{ "ok": true, "data": ..., "revision": ... }`
 //! and `{ "ok": false, "error": { "code", "message", "details" } }`.
 //!
-//! Until users exist (phase 3) the API and the UI are only served to loopback peers when the
-//! config has no users (Security Considerations); mutating requests and the WebSocket upgrade
-//! also check that `Origin`, when present, is the page's own host or a loopback name.
+//! Until login exists (task 3.4, see [`AUTH_IMPLEMENTED`]) the API and the UI are only served
+//! to loopback peers, whether or not the config has users: a configured user cannot log in
+//! yet, so it must not open the API to the network. In that loopback-only mode every API and
+//! UI request (any method, including the WebSocket upgrade) must also carry a loopback `Host`
+//! (or the listener's own address), which stops DNS rebinding. Mutating requests and the
+//! WebSocket upgrade additionally check that `Origin`, when present, is the page's own host or
+//! a loopback name. Play routes are not subject to any of this: they serve media to players.
+//!
+//! The `revision` in API responses is the short form (first 16 hex characters, see
+//! [`gammity_config::Revision::short`]); `If-Match` accepts the short and the full form
+//! ([`gammity_config::Revision::matches`]).
 
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
@@ -131,7 +139,7 @@ fn ok<T: Serialize>(api: &ApiState, data: &T) -> Response {
     Json(json!({
         "ok": true,
         "data": data,
-        "revision": api.config().revision().as_str(),
+        "revision": api.config().revision().short(),
     }))
     .into_response()
 }
@@ -160,16 +168,96 @@ fn peer_of(request: &Request) -> Option<IpAddr> {
         .map(|c| c.0.ip().to_canonical())
 }
 
-/// Without configured users only loopback peers may use the API and the UI.
+/// Whether login (task 3.4: sessions, tokens, roles) is implemented.
+///
+/// Until it is, configured users cannot authenticate, so their presence must not open the
+/// API and the UI to non-loopback peers: the api/ui roles stay loopback-only (with the `Host`
+/// check against DNS rebinding) regardless of `users`. Task 3.4 flips this together with the
+/// authentication middleware.
+pub const AUTH_IMPLEMENTED: bool = false;
+
+/// Whether the api/ui roles only serve loopback peers: always until login exists, and after
+/// that as long as the config has no users (Security Considerations).
+#[must_use]
+pub fn loopback_only(users: usize) -> bool {
+    !AUTH_IMPLEMENTED || users == 0
+}
+
+/// The address the listener is bound to, attached to every request by
+/// [`crate::serve_router`]; a `Host` naming it is accepted in loopback-only mode.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ListenerAddr(pub(crate) SocketAddr);
+
+/// In loopback-only mode only loopback peers may use the API and the UI. A request without a
+/// known peer (no `ConnectInfo`) is denied as well.
 fn loopback_only_violation(api: &ApiState, peer: Option<IpAddr>) -> Option<Response> {
-    let peer = peer?;
-    if peer.is_loopback() || !api.config().config().users.is_empty() {
+    let users = api.config().config().users.len();
+    if !loopback_only(users) || peer.is_some_and(|p| p.is_loopback()) {
+        return None;
+    }
+    let message = if users == 0 {
+        "er zijn nog geen gebruikers ingesteld: de API is alleen bereikbaar via localhost"
+    } else {
+        "inloggen wordt nog niet ondersteund: de API is alleen bereikbaar via localhost"
+    };
+    Some(fail(StatusCode::FORBIDDEN, "forbidden", message, &[]))
+}
+
+/// The host name of a `Host` value or URL authority: without port and IPv6 brackets,
+/// lowercase, without a trailing dot.
+fn host_name(authority: &str) -> String {
+    let name = match authority.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    };
+    name.trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// Whether a host name is `localhost` or a loopback IP (127.0.0.0/8, `::1`, IPv4-mapped).
+fn is_loopback_name(name: &str) -> bool {
+    name == "localhost"
+        || name
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.to_canonical().is_loopback())
+}
+
+/// Whether the `Host` of a request is acceptable in loopback-only mode: a loopback name or
+/// IP, or the listener's own (specific) bind address. A browser always sends `Host` (or the
+/// HTTP/2 authority), so a request without one cannot come from a DNS-rebound page and is
+/// allowed; a `Host` that is not valid text is not.
+fn host_allowed(request: &Request) -> bool {
+    let authority = match request.headers().get(header::HOST) {
+        Some(value) => match value.to_str() {
+            Ok(text) => text.to_owned(),
+            Err(_) => return false,
+        },
+        None => match request.uri().authority() {
+            Some(authority) => authority.as_str().to_owned(),
+            None => return true,
+        },
+    };
+    let name = host_name(&authority);
+    if is_loopback_name(&name) {
+        return true;
+    }
+    request
+        .extensions()
+        .get::<ListenerAddr>()
+        .is_some_and(|ListenerAddr(addr)| {
+            let ip = addr.ip().to_canonical();
+            !ip.is_unspecified() && name.parse::<IpAddr>().is_ok_and(|n| n.to_canonical() == ip)
+        })
+}
+
+/// The `Host` check of loopback-only mode, as a ready response when it fails.
+fn host_violation(api: &ApiState, request: &Request) -> Option<Response> {
+    if !loopback_only(api.config().config().users.len()) || host_allowed(request) {
         return None;
     }
     Some(fail(
         StatusCode::FORBIDDEN,
-        "forbidden",
-        "er zijn nog geen gebruikers ingesteld: de API is alleen bereikbaar via localhost",
+        "forbidden_host",
+        "het Host-adres is niet toegestaan: gebruik localhost of 127.0.0.1",
         &[],
     ))
 }
@@ -192,26 +280,29 @@ fn origin_allowed(headers: &HeaderMap) -> bool {
     if host.as_deref() == Some(authority.as_str()) {
         return true;
     }
-    let name = match authority.strip_prefix('[') {
-        Some(rest) => rest.split(']').next().unwrap_or(""),
-        None => authority.split(':').next().unwrap_or(""),
-    };
-    name == "localhost" || name.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    is_loopback_name(&host_name(&authority))
 }
+
+/// Paths of the guarded API router; it is nested under `/api/v1`, which axum strips.
+const HEALTH_PATH: &str = "/health";
+const WS_PATH: &str = "/ws";
 
 async fn guard(State(api): State<ApiState>, request: Request, next: Next) -> Response {
     let path = request.uri().path();
-    if path.ends_with("/health") {
+    if path == HEALTH_PATH {
         return next.run(request).await;
     }
     if let Some(denied) = loopback_only_violation(&api, peer_of(&request)) {
+        return denied;
+    }
+    if let Some(denied) = host_violation(&api, &request) {
         return denied;
     }
     let safe = matches!(
         *request.method(),
         Method::GET | Method::HEAD | Method::OPTIONS
     );
-    let is_ws = path.ends_with("/ws");
+    let is_ws = path == WS_PATH;
     if (!safe || is_ws) && !origin_allowed(request.headers()) {
         return fail(
             StatusCode::FORBIDDEN,
@@ -255,7 +346,7 @@ async fn get_schema(State(api): State<ApiState>) -> Response {
 async fn reload_config(State(api): State<ApiState>) -> Response {
     let store = api.config().clone();
     let outcome = tokio::task::spawn_blocking(move || store.reload()).await;
-    let revision = api.config().revision().as_str().to_owned();
+    let revision = api.config().revision().short().to_owned();
     match outcome {
         Ok(ReloadOutcome::Changed { diff, .. }) => ok(
             &api,
@@ -430,6 +521,11 @@ async fn ws_upgrade(State(api): State<ApiState>, upgrade: WebSocketUpgrade) -> R
 /// everything else is the SPA.
 async fn fallback(State(state): State<AppState>, request: Request) -> Response {
     let peer = peer_of(&request);
+    // Only applied to the UI below, never to play paths.
+    let host_denied = state
+        .api
+        .as_ref()
+        .and_then(|api| host_violation(api, &request));
     let (parts, _body) = request.into_parts();
     let path = parts.uri.path();
     if path == "/api" || path.starts_with("/api/") {
@@ -452,6 +548,9 @@ async fn fallback(State(state): State<AppState>, request: Request) -> Response {
     {
         return denied;
     }
+    if let Some(denied) = host_denied {
+        return denied;
+    }
     ui::serve(&parts.method, path, &parts.headers)
 }
 
@@ -468,6 +567,59 @@ mod tests {
         }
         h.insert(header::HOST, HeaderValue::from_str(host).unwrap());
         h
+    }
+
+    fn request(host: Option<&str>, listener: Option<&str>) -> Request {
+        let mut builder = Request::builder().uri("/config");
+        if let Some(host) = host {
+            builder = builder.header(header::HOST, host);
+        }
+        let mut request = builder.body(axum::body::Body::empty()).unwrap();
+        if let Some(addr) = listener {
+            request
+                .extensions_mut()
+                .insert(ListenerAddr(addr.parse().unwrap()));
+        }
+        request
+    }
+
+    #[test]
+    fn host_rules() {
+        assert!(host_allowed(&request(Some("localhost:8000"), None)));
+        assert!(host_allowed(&request(Some("127.0.0.2"), None)));
+        assert!(host_allowed(&request(Some("[::1]:8000"), None)));
+        assert!(host_allowed(&request(Some("[::ffff:127.0.0.1]:80"), None)));
+        assert!(!host_allowed(&request(Some("evil.example"), None)));
+        assert!(!host_allowed(&request(
+            Some("localhost.evil.example"),
+            None
+        )));
+        assert!(!host_allowed(&request(
+            Some("127.0.0.1.evil.example"),
+            None
+        )));
+        // The listener's own specific address is accepted; a wildcard bind is not a name.
+        assert!(host_allowed(&request(
+            Some("10.0.0.5:8000"),
+            Some("10.0.0.5:8000")
+        )));
+        assert!(!host_allowed(&request(
+            Some("10.0.0.6:8000"),
+            Some("10.0.0.5:8000")
+        )));
+        assert!(!host_allowed(&request(
+            Some("0.0.0.0:8000"),
+            Some("0.0.0.0:8000")
+        )));
+        // No Host at all is not a browser.
+        assert!(host_allowed(&request(None, None)));
+    }
+
+    #[test]
+    fn auth_gate_keeps_loopback_only_until_login_exists() {
+        // Task 3.4 updates this test together with `AUTH_IMPLEMENTED`.
+        assert!(loopback_only(0));
+        assert!(loopback_only(3));
     }
 
     #[test]

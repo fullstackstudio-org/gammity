@@ -33,7 +33,10 @@ pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 pub use axum::Router;
 pub use logs::{LogBuffer, LogFilter, LogLayer};
 pub use play::{AllowAll, PlayAccess, PlayDenied, PlayRequest, PlayState};
-pub use router::{Roles, router, router_with_api, router_with_play, router_with_roles};
+pub use router::{
+    AUTH_IMPLEMENTED, Roles, loopback_only, router, router_with_api, router_with_play,
+    router_with_roles,
+};
 pub use stats_hub::StatsHub;
 pub use ws::{CloseReason, WsLimits};
 
@@ -162,7 +165,7 @@ impl ApiState {
     /// State of the config file as an API object.
     #[must_use]
     pub fn config_status(&self) -> dto::ConfigStatus {
-        let revision = self.inner.config.revision().as_str().to_owned();
+        let revision = self.inner.config.revision().short().to_owned();
         match &*self.inner.config.status() {
             gammity_config::ConfigStatus::Valid => dto::ConfigStatus {
                 valid: true,
@@ -176,7 +179,7 @@ impl ApiState {
             } => dto::ConfigStatus {
                 valid: false,
                 revision,
-                rejected_revision: rejected.as_ref().map(|r| r.as_str().to_owned()),
+                rejected_revision: rejected.as_ref().map(|r| r.short().to_owned()),
                 problems: problems.iter().map(convert::problem).collect(),
             },
         }
@@ -196,6 +199,11 @@ pub async fn serve_router(
     app: Router,
 ) -> io::Result<()> {
     let shutdown = cancel.clone();
+    // The bind address lets the router accept a `Host` naming the listener itself.
+    let app = match listener.local_addr() {
+        Ok(addr) => app.layer(axum::Extension(router::ListenerAddr(addr))),
+        Err(_) => app,
+    };
     let service = app.into_make_service_with_connect_info::<SocketAddr>();
     let server =
         axum::serve(listener.tap_io(tune_connection), service).with_graceful_shutdown(async move {

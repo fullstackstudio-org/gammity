@@ -117,7 +117,8 @@ fn key_of(p: &UdpParams, rtp: RtpMode) -> SourceKey {
         RtpMode::On => add("rtp", "on"),
         RtpMode::Off => add("rtp", "off"),
     }
-    SourceKey::new(key)
+    // Addresses and receive options only: nothing secret.
+    SourceKey::public(key)
 }
 
 impl SourceFactory for UdpFactory {

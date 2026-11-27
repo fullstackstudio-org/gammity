@@ -36,6 +36,20 @@ pub use udp::{UdpFactory, UdpStats};
 /// Size of the receive slab: one allocation serves many reads.
 pub(crate) const SLAB_SIZE: usize = 64 * 1024;
 
+/// A hasher for secret values that go into a [`gammity_core::SourceKey`] as an identity
+/// token (passphrases, headers).
+///
+/// It is SipHash keyed with random bytes drawn once per process, so the token is stable for
+/// the life of the process (equal secrets give equal keys, which sources are shared by) but
+/// reveals nothing about the secret: unlike an unkeyed hash it cannot be brute-forced
+/// offline from a log line.
+pub(crate) fn secret_hasher() -> std::hash::DefaultHasher {
+    use std::hash::{BuildHasher, RandomState};
+    use std::sync::OnceLock;
+    static STATE: OnceLock<RandomState> = OnceLock::new();
+    STATE.get_or_init(RandomState::new).build_hasher()
+}
+
 /// Errors when building a source factory from configuration.
 #[derive(Debug, thiserror::Error)]
 pub enum InputError {

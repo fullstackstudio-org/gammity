@@ -20,25 +20,114 @@ use crate::stats::SourceStats;
 /// The factory builds it from its configuration in a canonical form (for example
 /// `udp://239.255.0.1:1234?iface=eth0`), so that spelling differences in the config do not
 /// open the same socket twice.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct SourceKey(Arc<str>);
+///
+/// The full key is only used for identity (equality, hashing, ordering, [`Self::as_str`]).
+/// [`fmt::Display`] and [`fmt::Debug`] show a separate display form, which is what logs and
+/// the API must use: a URL may carry credentials (`user:pass@host`, `?token=...`) that must
+/// never end up in a log line, the log ring or a WebSocket message.
+#[derive(Clone)]
+pub struct SourceKey {
+    identity: Arc<str>,
+    display: Arc<str>,
+}
 
 impl SourceKey {
-    /// Wraps an already normalised key.
+    /// Wraps an already normalised key. The display form drops any userinfo, query string
+    /// and fragment, since those may hold credentials.
     pub fn new(key: impl AsRef<str>) -> Self {
-        Self(Arc::from(key.as_ref()))
+        let key = key.as_ref();
+        Self {
+            identity: Arc::from(key),
+            display: Arc::from(redact(key)),
+        }
     }
 
-    /// The key as a string.
+    /// Wraps a normalised key that holds no secrets; it is shown unchanged. Factories use
+    /// this for keys built only from addresses and harmless options (`?iface=`, `?mode=`).
+    pub fn public(key: impl AsRef<str>) -> Self {
+        let key: Arc<str> = Arc::from(key.as_ref());
+        Self {
+            identity: Arc::clone(&key),
+            display: key,
+        }
+    }
+
+    /// The full key, for identity only. Never log or expose it: use [`Self::display`].
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.identity
+    }
+
+    /// The form that is safe to show in logs and the API.
+    pub fn display(&self) -> &str {
+        &self.display
+    }
+}
+
+impl PartialEq for SourceKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.identity == other.identity
+    }
+}
+
+impl Eq for SourceKey {}
+
+impl std::hash::Hash for SourceKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.identity.hash(state);
+    }
+}
+
+impl PartialOrd for SourceKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for SourceKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.identity.cmp(&other.identity)
     }
 }
 
 impl fmt::Display for SourceKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.display)
     }
+}
+
+impl fmt::Debug for SourceKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("SourceKey").field(&&*self.display).finish()
+    }
+}
+
+/// Removes what may hold credentials from a URL-like key: the userinfo of the authority
+/// (`user:pass@`) and every query string or fragment (`?token=...`, `#...`) up to the next
+/// space. Text after a space (such as the ` #<hash>` identity suffix of some keys) is kept.
+fn redact(key: &str) -> String {
+    let (prefix, rest) = match key.find("://") {
+        Some(i) => key.split_at(i + 3),
+        None => ("", key),
+    };
+    let authority_end = rest.find(['/', '?', '#', ' ']).unwrap_or(rest.len());
+    let (authority, mut tail) = rest.split_at(authority_end);
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let mut out = String::with_capacity(key.len());
+    out.push_str(prefix);
+    out.push_str(authority);
+    while let Some(start) = tail.find(['?', '#']) {
+        // A '#' right after a space starts an identity suffix, not a fragment.
+        if tail[..start].ends_with(' ') {
+            break;
+        }
+        out.push_str(&tail[..start]);
+        let end = tail[start..].find(' ').map_or(tail.len(), |e| start + e);
+        tail = &tail[end..];
+    }
+    out.push_str(tail);
+    out
 }
 
 /// Lifecycle state of a source, published on a `watch` channel.
@@ -172,6 +261,29 @@ pub trait SourceFactory: Send + Sync + fmt::Debug + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_form_hides_credentials() {
+        let key = SourceKey::new("http://user:pass@example.test:8080/a.ts?token=s3cret #00ff");
+        assert_eq!(key.display(), "http://example.test:8080/a.ts #00ff");
+        for shown in [key.to_string(), format!("{key:?}"), format!("{key:#?}")] {
+            assert!(!shown.contains("pass"), "{shown}");
+            assert!(!shown.contains("user"), "{shown}");
+            assert!(!shown.contains("s3cret"), "{shown}");
+        }
+        // Identity still uses the full key.
+        assert_eq!(
+            key.as_str(),
+            "http://user:pass@example.test:8080/a.ts?token=s3cret #00ff"
+        );
+        assert_ne!(key, SourceKey::new("http://example.test:8080/a.ts #00ff"));
+        assert_eq!(redact("https://h/p#frag?x=1 rest?y"), "https://h/p rest");
+        assert_eq!(redact("mock://shared"), "mock://shared");
+        assert_eq!(redact("u:p@host/x"), "host/x");
+        let public = SourceKey::public("udp://239.255.0.1:1234?iface=lo");
+        assert_eq!(public.to_string(), "udp://239.255.0.1:1234?iface=lo");
+        assert_eq!(public, SourceKey::new("udp://239.255.0.1:1234?iface=lo"));
+    }
 
     #[test]
     fn demand_union() {

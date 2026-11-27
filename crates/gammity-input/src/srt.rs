@@ -10,7 +10,6 @@
 //! srt-tokio hands out one `Bytes` per SRT message, so unlike the UDP source there is no
 //! receive slab here; the aligner publishes zero-copy slices of those messages.
 
-use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -142,7 +141,8 @@ impl SrtFactory {
 
 /// Key such as `srt://example.net:9000?mode=caller` or `srt://0.0.0.0:9000?mode=listener`,
 /// plus a hash of everything else that changes the session. Passphrase and stream id may be
-/// credentials, so only a hash of their raw (unresolved) values goes into the key.
+/// credentials, so only a keyed hash ([`crate::secret_hasher`]) of their raw (unresolved)
+/// values goes into the key.
 fn key_of(input: &SrtInput, endpoint: &SrtEndpoint) -> SourceKey {
     let mut key = match endpoint {
         SrtEndpoint::Caller { .. } => format!(
@@ -164,7 +164,7 @@ fn key_of(input: &SrtInput, endpoint: &SrtEndpoint) -> SourceKey {
         key.push_str(&net::normalise_interface(iface));
     }
     key.push_str(&format!("&latency={}", input.latency_ms));
-    let mut hasher = DefaultHasher::new();
+    let mut hasher = crate::secret_hasher();
     let mut custom = false;
     if let Some(p) = &input.passphrase {
         p.raw().hash(&mut hasher);
@@ -178,7 +178,8 @@ fn key_of(input: &SrtInput, endpoint: &SrtEndpoint) -> SourceKey {
     if custom {
         key.push_str(&format!(" #{:016x}", hasher.finish()));
     }
-    SourceKey::new(key)
+    // Addresses and options only; the secrets are behind a keyed hash.
+    SourceKey::public(key)
 }
 
 impl SourceFactory for SrtFactory {
@@ -512,6 +513,29 @@ mod tests {
                 .starts_with("srt://[::1]:9000?mode=listener&latency=120 #")
         );
         assert!(!key.as_str().contains("0123456789ab"));
+
+        // The hash is keyed per process: equal secrets share a source, different ones do
+        // not, and the token is not the unkeyed (offline brute-forceable) DefaultHasher one.
+        let same = SrtFactory::new(&input(serde_json::json!({
+            "mode": "listener", "host": "::1", "passphrase": "0123456789ab", "streamid": "x"
+        })))
+        .unwrap();
+        assert_eq!(same.key(), key);
+        let other = SrtFactory::new(&input(serde_json::json!({
+            "mode": "listener", "host": "::1", "passphrase": "0123456789ac", "streamid": "x"
+        })))
+        .unwrap();
+        assert_ne!(other.key(), key);
+        let mut unkeyed = std::hash::DefaultHasher::new();
+        gammity_config::Secret::new("0123456789ab")
+            .raw()
+            .hash(&mut unkeyed);
+        None::<u8>.hash(&mut unkeyed);
+        "x".to_owned().hash(&mut unkeyed);
+        assert!(
+            !key.as_str()
+                .ends_with(&format!("{:016x}", unkeyed.finish()))
+        );
     }
 
     #[test]

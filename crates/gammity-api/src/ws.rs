@@ -266,14 +266,14 @@ impl Conn<'_> {
         let message = match event {
             ConfigEvent::Changed { revision, diff } => {
                 ServerMessage::ConfigChanged(ConfigChanged {
-                    revision: revision.as_str().to_owned(),
+                    revision: revision.short().to_owned(),
                     source: "file".to_owned(),
                     streams: diff.changed_streams().map(|s| s.id.clone()).collect(),
                 })
             }
             ConfigEvent::Invalid { revision, problems } => {
                 ServerMessage::ConfigInvalid(ConfigInvalid {
-                    revision: revision.as_ref().map(|r| r.as_str().to_owned()),
+                    revision: revision.as_ref().map(|r| r.short().to_owned()),
                     problems: problems.iter().map(crate::convert::problem).collect(),
                 })
             }

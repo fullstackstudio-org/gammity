@@ -100,7 +100,8 @@ impl FileFactory {
         Ok(Self {
             path,
             looped: input.looped,
-            key: SourceKey::new(key),
+            // A local path and the loop flag: nothing secret.
+            key: SourceKey::public(key),
             stats: Arc::new(FileStats::default()),
         })
     }
