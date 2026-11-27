@@ -1,1 +1,92 @@
-//! Input drivers (UDP, HTTP, HLS, RTP, SRT, ...) that feed MPEG-TS into the core.
+//! Input drivers (UDP, RTP, HTTP-TS, file) that feed aligned MPEG-TS into the core.
+//!
+//! Every driver is a [`gammity_core::SourceFactory`] built from its `gammity-config` input
+//! type; use [`factory_for`] to get the right one for an [`Input`]. The factories normalise
+//! their [`SourceKey`](gammity_core::SourceKey), so two inputs that point at the same
+//! socket/URL/file with the same processing share one running source.
+//!
+//! Hot-path rules (see the data path in the plan): reads go into a 64 KiB `BytesMut` slab that
+//! is split into `Bytes` per datagram or read, so there is one allocation per slab and none
+//! per packet. Aligned runs are published as zero-copy slices of those buffers.
+//!
+//! Linux is the only target platform. The code compiles on other Unix systems (so development
+//! on macOS works) but the socket behaviour that matters in production is only tested on Linux.
+
+mod file;
+mod http_ts;
+#[allow(unsafe_code)] // Interface lookups (`getifaddrs`, `if_nametoindex`) need libc; see `net`.
+mod net;
+mod rtp;
+mod udp;
+
+use std::sync::Arc;
+
+use gammity_config::model::Input;
+use gammity_core::SourceFactory;
+use gammity_core::stats::Counter;
+use gammity_ts::aligner::TsAligner;
+
+pub use file::{FileFactory, FileStats};
+pub use http_ts::{HttpFactory, HttpStats};
+pub use rtp::RtpStats;
+pub use udp::{UdpFactory, UdpStats};
+
+/// Size of the receive slab: one allocation serves many reads.
+pub(crate) const SLAB_SIZE: usize = 64 * 1024;
+
+/// Errors when building a source factory from configuration.
+#[derive(Debug, thiserror::Error)]
+pub enum InputError {
+    /// The configuration is not usable for this input type.
+    #[error("invalid input configuration: {0}")]
+    Invalid(String),
+    /// The input type is not implemented by this crate (yet).
+    #[error("input type `{0}` is not supported by this build")]
+    Unsupported(&'static str),
+}
+
+/// Builds the source factory for a configured input.
+///
+/// Supports `udp` (including RTP), `http` and `file`; other input types return
+/// [`InputError::Unsupported`].
+pub fn factory_for(input: &Input) -> Result<Arc<dyn SourceFactory>, InputError> {
+    match input {
+        Input::Udp(i) => Ok(Arc::new(UdpFactory::new(i)?)),
+        Input::Http(i) => Ok(Arc::new(HttpFactory::new(i)?)),
+        Input::File(i) => Ok(Arc::new(FileFactory::new(i)?)),
+        other => Err(InputError::Unsupported(other.kind())),
+    }
+}
+
+/// Counters of the [`TsAligner`] of a source; they survive restarts of the source.
+#[derive(Debug, Default)]
+pub struct AlignStats {
+    /// Times an established packet lock was lost (garbage in the stream).
+    pub sync_losses: Counter,
+    /// Bytes thrown away because they were not part of an aligned packet.
+    pub dropped_bytes: Counter,
+}
+
+/// Copies the cumulative counters of one aligner into [`AlignStats`] as deltas.
+#[derive(Debug, Default)]
+pub(crate) struct AlignerSync {
+    losses: u64,
+    dropped: u64,
+}
+
+impl AlignerSync {
+    pub(crate) fn sync(&mut self, aligner: &TsAligner, stats: &AlignStats) {
+        let losses = aligner.sync_losses();
+        let dropped = aligner.dropped_bytes();
+        if losses != self.losses {
+            stats.sync_losses.add(losses.saturating_sub(self.losses));
+            self.losses = losses;
+        }
+        if dropped != self.dropped {
+            stats
+                .dropped_bytes
+                .add(dropped.saturating_sub(self.dropped));
+            self.dropped = dropped;
+        }
+    }
+}

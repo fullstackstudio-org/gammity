@@ -1,0 +1,290 @@
+//! UDP and RTP-over-UDP source: unicast, multicast, SSM.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use bytes::{Bytes, BytesMut};
+use gammity_config::model::{RtpMode, UdpInput};
+use gammity_core::stats::Counter;
+use gammity_core::{
+    Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus, TsChunk,
+};
+use gammity_ts::aligner::{Aligned, TsAligner};
+use socket2::SockRef;
+use tokio::net::UdpSocket;
+use tokio::time::{Interval, MissedTickBehavior};
+
+use crate::net::{self, UdpParams};
+use crate::rtp::{self, RtpStats, SeqTracker};
+use crate::{AlignStats, AlignerSync, InputError, SLAB_SIZE};
+
+/// A datagram bigger than this is truncated; the slab is renewed when less room is left.
+/// Large enough for jumbo frames.
+const MAX_DATAGRAM: usize = 9216;
+/// Datagrams read per wake-up before yielding to other tasks (fairness on a flooded socket).
+const MAX_READS_PER_WAKEUP: usize = 512;
+
+/// Counters of a UDP source; they survive restarts of the source.
+#[derive(Debug, Default)]
+pub struct UdpStats {
+    /// Datagrams received.
+    pub datagrams: Counter,
+    /// RTP layer counters (all zero for plain TS over UDP).
+    pub rtp: RtpStats,
+    /// TS alignment counters.
+    pub align: AlignStats,
+    /// Times the multicast join was renewed (`igmp_renew_s`).
+    pub renewals: Counter,
+}
+
+/// Creates UDP/RTP sources from a [`UdpInput`].
+///
+/// Keep a clone of [`UdpFactory::stats`] to read the counters (RTP loss in particular).
+#[derive(Debug, Clone)]
+pub struct UdpFactory {
+    params: UdpParams,
+    rtp: RtpMode,
+    renew: Option<Duration>,
+    key: SourceKey,
+    stats: Arc<UdpStats>,
+}
+
+impl UdpFactory {
+    /// Validates the input and builds the factory.
+    pub fn new(input: &UdpInput) -> Result<Self, InputError> {
+        if input.port == 0 {
+            return Err(InputError::Invalid("UDP port must not be 0".into()));
+        }
+        if let Some(source) = input.source {
+            if !input.address.is_multicast() {
+                return Err(InputError::Invalid(
+                    "`source` (SSM) needs a multicast `address`".into(),
+                ));
+            }
+            if source.is_ipv4() != input.address.is_ipv4() {
+                return Err(InputError::Invalid(
+                    "`source` and `address` must be the same IP version".into(),
+                ));
+            }
+        }
+        let params = UdpParams {
+            addr: input.address,
+            port: input.port,
+            interface: input.interface.clone(),
+            source: input.source,
+            buffer_kb: input.socket_buffer_kb,
+        };
+        Ok(Self {
+            key: key_of(&params, input.rtp),
+            params,
+            rtp: input.rtp,
+            renew: input
+                .igmp_renew_s
+                .map(|s| Duration::from_secs(u64::from(s.max(1)))),
+            stats: Arc::new(UdpStats::default()),
+        })
+    }
+
+    /// Counters shared by every source this factory creates.
+    pub fn stats(&self) -> Arc<UdpStats> {
+        Arc::clone(&self.stats)
+    }
+}
+
+/// Canonical key such as `udp://239.1.2.3:1234?iface=eth0&ssm=10.0.0.1&rtp=on`.
+///
+/// Receive buffer and renew interval are left out: they do not change what is received, so
+/// inputs that only differ there share one socket.
+fn key_of(p: &UdpParams, rtp: RtpMode) -> SourceKey {
+    let mut key = format!("udp://{}", std::net::SocketAddr::new(p.addr, p.port));
+    let mut sep = '?';
+    let mut add = |name: &str, value: &str| {
+        key.push(sep);
+        key.push_str(name);
+        key.push('=');
+        key.push_str(value);
+        sep = '&';
+    };
+    if let Some(iface) = &p.interface {
+        add("iface", &net::normalise_interface(iface));
+    }
+    if let Some(src) = p.source {
+        add("ssm", &src.to_string());
+    }
+    match rtp {
+        RtpMode::Auto => {}
+        RtpMode::On => add("rtp", "on"),
+        RtpMode::Off => add("rtp", "off"),
+    }
+    SourceKey::new(key)
+}
+
+impl SourceFactory for UdpFactory {
+    fn key(&self) -> SourceKey {
+        self.key.clone()
+    }
+
+    fn create(&self) -> Result<Box<dyn Source>, SourceError> {
+        Ok(Box::new(UdpSource {
+            params: self.params.clone(),
+            rtp: self.rtp,
+            renew: self.renew,
+            stats: Arc::clone(&self.stats),
+            aligner: TsAligner::new(),
+            aligner_sync: AlignerSync::default(),
+            seq: SeqTracker::default(),
+            slab: BytesMut::with_capacity(SLAB_SIZE),
+        }))
+    }
+}
+
+struct UdpSource {
+    params: UdpParams,
+    rtp: RtpMode,
+    renew: Option<Duration>,
+    stats: Arc<UdpStats>,
+    aligner: TsAligner,
+    aligner_sync: AlignerSync,
+    seq: SeqTracker,
+    slab: BytesMut,
+}
+
+#[async_trait]
+impl Source for UdpSource {
+    async fn run(mut self: Box<Self>, ctx: SourceCtx) -> Result<(), SourceError> {
+        ctx.set_status(SourceStatus::Connecting);
+        let (std_socket, membership) = net::open_udp(&self.params)?;
+        let socket = UdpSocket::from_std(std_socket)?;
+        ctx.set_status(SourceStatus::Running);
+
+        let mut renew = self.renew.map(|period| {
+            let mut i = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+            i.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            i
+        });
+
+        loop {
+            tokio::select! {
+                biased;
+                () = ctx.cancel.cancelled() => return Ok(()),
+                () = tick(&mut renew) => {
+                    match membership.renew(&SockRef::from(&socket)) {
+                        Ok(()) => self.stats.renewals.inc(),
+                        Err(e) => tracing::warn!(source = %ctx.key, "multicast re-join failed: {e}"),
+                    }
+                }
+                ready = socket.readable() => {
+                    ready?;
+                    self.drain(&socket, &ctx)?;
+                }
+            }
+        }
+    }
+}
+
+/// Waits for the next renew tick, or forever when renewing is off.
+async fn tick(interval: &mut Option<Interval>) {
+    match interval {
+        Some(i) => {
+            i.tick().await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
+impl UdpSource {
+    /// Reads datagrams until the socket would block (or the per-wake-up budget is used up).
+    fn drain(&mut self, socket: &UdpSocket, ctx: &SourceCtx) -> std::io::Result<()> {
+        let now = std::time::Instant::now();
+        for _ in 0..MAX_READS_PER_WAKEUP {
+            if self.slab.capacity() < MAX_DATAGRAM {
+                // The old slab stays alive for as long as chunks point into it.
+                self.slab = BytesMut::with_capacity(SLAB_SIZE);
+            }
+            match socket.try_recv_buf(&mut self.slab) {
+                Ok(0) => {
+                    self.slab.clear();
+                }
+                Ok(_) => {
+                    // `split` hands out the bytes just read and keeps the rest of the slab.
+                    let datagram = self.slab.split().freeze();
+                    self.stats.datagrams.inc();
+                    self.handle(datagram, now, ctx);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        // Budget used up: the socket is still readable, so the caller's `readable()` returns
+        // immediately after other tasks had a turn.
+        Ok(())
+    }
+
+    fn handle(&mut self, datagram: Bytes, now: std::time::Instant, ctx: &SourceCtx) {
+        let payload = match self.rtp {
+            RtpMode::Off => datagram,
+            RtpMode::Auto if !rtp::looks_like_rtp(&datagram) => datagram,
+            RtpMode::Auto | RtpMode::On => match rtp::parse(&datagram) {
+                Ok(h) => {
+                    self.seq.observe(&h, &self.stats.rtp);
+                    datagram.slice(h.payload)
+                }
+                Err(_) => {
+                    self.stats.rtp.malformed.inc();
+                    return;
+                }
+            },
+        };
+        self.aligner.push(&payload, |run| {
+            let data = match run {
+                Aligned::Input { offset, packets } => payload.slice(offset..offset + packets.len()),
+                // Straddles two datagrams: the only copy, and rare for aligned senders.
+                Aligned::Carried(bytes) => Bytes::copy_from_slice(bytes),
+            };
+            ctx.publish(TsChunk::new_unchecked(data, now));
+        });
+        self.aligner_sync.sync(&self.aligner, &self.stats.align);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input(address: &str) -> UdpInput {
+        serde_json::from_value(serde_json::json!({
+            "id": "a",
+            "address": address,
+            "port": 1234,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn key_is_canonical() {
+        let a = UdpFactory::new(&input("239.1.2.3")).unwrap();
+        assert_eq!(a.key().as_str(), "udp://239.1.2.3:1234");
+
+        let mut i = input("239.1.2.3");
+        i.interface = Some("::1".into());
+        i.source = None;
+        i.rtp = RtpMode::On;
+        i.socket_buffer_kb = Some(99);
+        assert_eq!(
+            UdpFactory::new(&i).unwrap().key().as_str(),
+            "udp://239.1.2.3:1234?iface=::1&rtp=on"
+        );
+    }
+
+    #[test]
+    fn rejects_bad_ssm() {
+        let mut i = input("10.0.0.1");
+        i.source = Some("10.0.0.2".parse().unwrap());
+        assert!(UdpFactory::new(&i).is_err());
+        let mut i = input("239.1.1.1");
+        i.source = Some("::1".parse().unwrap());
+        assert!(UdpFactory::new(&i).is_err());
+    }
+}

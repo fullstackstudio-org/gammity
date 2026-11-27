@@ -1,0 +1,161 @@
+//! HTTP-TS source against a tiny local server (plain TCP, hand-written HTTP/1.1 responses so
+//! the test controls exactly when a connection is dropped).
+
+#![allow(clippy::unwrap_used, clippy::needless_pass_by_value)]
+
+mod common;
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use common::{collect, fixture, registry, subscribe};
+use gammity_config::Secret;
+use gammity_config::model::HttpInput;
+use gammity_input::HttpFactory;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+/// What the server saw and did.
+#[derive(Default)]
+struct Server {
+    /// Raw request heads, in order of arrival.
+    requests: Mutex<Vec<String>>,
+    /// Number of `/ts` requests handled.
+    ts_requests: AtomicUsize,
+}
+
+async fn read_head(stream: &mut TcpStream) -> String {
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if stream.read(&mut byte).await.unwrap_or(0) == 0 {
+            break;
+        }
+        head.push(byte[0]);
+    }
+    String::from_utf8_lossy(&head).into_owned()
+}
+
+async fn handle(mut stream: TcpStream, server: Arc<Server>, data: Arc<Vec<u8>>) {
+    let head = read_head(&mut stream).await;
+    let path = head
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or_default()
+        .to_owned();
+    server.requests.lock().unwrap().push(head);
+    match path.as_str() {
+        "/start" => {
+            let _ = stream
+                .write_all(b"HTTP/1.1 302 Found\r\nLocation: /ts\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+        }
+        "/ts" => {
+            let n = server.ts_requests.fetch_add(1, Ordering::SeqCst);
+            let _ = stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+            if n == 0 {
+                // First connection: half of the file, then the server drops the connection.
+                let half = data.len() / 2 / 188 * 188;
+                let _ = stream.write_all(&data[..half]).await;
+                let _ = stream.shutdown().await;
+            } else {
+                let _ = stream.write_all(&data).await;
+                // Keep the connection open like a live stream.
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            }
+        }
+        _ => {
+            let _ = stream
+                .write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+        }
+    }
+}
+
+async fn start_server(data: Arc<Vec<u8>>) -> (u16, Arc<Server>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = Arc::new(Server::default());
+    let shared = Arc::clone(&server);
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            tokio::spawn(handle(stream, Arc::clone(&shared), Arc::clone(&data)));
+        }
+    });
+    (port, server)
+}
+
+fn http_input(port: u16, path: &str) -> HttpInput {
+    let mut input: HttpInput = serde_json::from_value(serde_json::json!({
+        "id": "h",
+        "url": format!("http://127.0.0.1:{port}{path}"),
+        "reconnect_delay_s": 0,
+        "user_agent": "gammity-test/1",
+    }))
+    .unwrap();
+    input
+        .headers
+        .insert("X-Test".into(), Secret::new("secret-value"));
+    input
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn follows_redirect_sends_headers_and_reconnects_after_a_drop() {
+    let data = Arc::new(fixture());
+    let (port, server) = start_server(Arc::clone(&data)).await;
+    let factory = HttpFactory::new(&http_input(port, "/start")).unwrap();
+    let stats = factory.stats();
+    let registry = registry();
+    let mut sub = subscribe(&registry, factory);
+
+    // First connection delivers half the file, then it is dropped; the source reconnects and
+    // gets the whole file.
+    let half = data.len() / 2 / 188 * 188;
+    let want_len = half + data.len();
+    let (got, _, _) = collect(&mut sub, want_len, Duration::from_secs(15)).await;
+    assert_eq!(got.len(), want_len);
+    assert!(got[..half] == data[..half], "first connection differs");
+    assert!(got[half..] == data[..], "data after the reconnect differs");
+
+    assert!(server.ts_requests.load(Ordering::SeqCst) >= 2);
+    assert!(stats.disconnects.get() >= 1);
+    assert!(stats.connections.get() >= 2);
+    let requests = server.requests.lock().unwrap();
+    assert!(requests.len() >= 3, "start + two /ts requests expected");
+    for head in requests.iter() {
+        let lower = head.to_ascii_lowercase();
+        assert!(lower.contains("user-agent: gammity-test/1"), "{head}");
+        assert!(lower.contains("x-test: secret-value"), "{head}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bad_status_is_retried_not_fatal() {
+    let data = Arc::new(fixture());
+    let (port, server) = start_server(data).await;
+    let mut input = http_input(port, "/missing");
+    input.headers.clear();
+    let factory = HttpFactory::new(&input).unwrap();
+    let stats = factory.stats();
+    let registry = registry();
+    let _sub = subscribe(&registry, factory);
+
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(
+        stats.attempts.get() >= 2,
+        "attempts: {}",
+        stats.attempts.get()
+    );
+    assert_eq!(stats.connections.get(), 0);
+    assert!(server.requests.lock().unwrap().len() >= 2);
+}

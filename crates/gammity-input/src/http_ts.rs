@@ -1,0 +1,304 @@
+//! HTTP(S) MPEG-TS source: one long-running GET, reconnecting with backoff.
+
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Once};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use gammity_config::model::HttpInput;
+use gammity_core::stats::Counter;
+use gammity_core::{
+    Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus, TsChunk,
+};
+use gammity_ts::aligner::{Aligned, TsAligner};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use reqwest::{Client, Url};
+
+use crate::{AlignStats, AlignerSync, InputError};
+
+/// Largest wait between two connection attempts.
+const MAX_BACKOFF: Duration = Duration::from_secs(30);
+/// Smallest wait, so a `reconnect_delay_s` of 0 cannot spin.
+const MIN_BACKOFF: Duration = Duration::from_millis(100);
+/// Seconds without a byte before the connection counts as stalled, when `timeout_s` is unset.
+const DEFAULT_STALL_S: u32 = 5;
+
+/// Counters of an HTTP source; they survive restarts of the source.
+#[derive(Debug, Default)]
+pub struct HttpStats {
+    /// Connection attempts, successful or not.
+    pub attempts: Counter,
+    /// Responses that started streaming.
+    pub connections: Counter,
+    /// Connections that ended or could not be made (and were retried).
+    pub disconnects: Counter,
+    /// Body bytes received.
+    pub bytes: Counter,
+    /// TS alignment counters.
+    pub align: AlignStats,
+}
+
+/// Creates HTTP-TS sources from an [`HttpInput`].
+#[derive(Debug, Clone)]
+pub struct HttpFactory {
+    input: HttpInput,
+    url: Url,
+    key: SourceKey,
+    stats: Arc<HttpStats>,
+}
+
+impl HttpFactory {
+    /// Validates the input and builds the factory.
+    ///
+    /// Secrets in the headers are not resolved here but on every (re)start, so a changed
+    /// environment variable is picked up at the next reconnect.
+    pub fn new(input: &HttpInput) -> Result<Self, InputError> {
+        let mut url =
+            Url::parse(&input.url).map_err(|e| InputError::Invalid(format!("invalid URL: {e}")))?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(InputError::Invalid(
+                "URL must be http:// or https://".into(),
+            ));
+        }
+        url.set_fragment(None);
+        install_crypto_provider();
+        Ok(Self {
+            key: key_of(&url, input),
+            url,
+            input: input.clone(),
+            stats: Arc::new(HttpStats::default()),
+        })
+    }
+
+    /// Counters shared by every source this factory creates.
+    pub fn stats(&self) -> Arc<HttpStats> {
+        Arc::clone(&self.stats)
+    }
+}
+
+/// Key: the URL, plus a hash of whatever else changes the request. The headers may hold
+/// credentials, so only a hash of the raw (unresolved) values goes into the key.
+fn key_of(url: &Url, input: &HttpInput) -> SourceKey {
+    let mut key = url.to_string();
+    let mut hasher = DefaultHasher::new();
+    let mut custom = false;
+    for (name, value) in &input.headers {
+        name.to_ascii_lowercase().hash(&mut hasher);
+        value.raw().hash(&mut hasher);
+        custom = true;
+    }
+    if let Some(ua) = &input.user_agent {
+        ua.hash(&mut hasher);
+        custom = true;
+    }
+    if !input.tls_verify {
+        "insecure".hash(&mut hasher);
+        custom = true;
+    }
+    if custom {
+        key.push_str(&format!(" #{:016x}", hasher.finish()));
+    }
+    SourceKey::new(key)
+}
+
+/// reqwest needs a process-wide rustls crypto provider (feature `rustls-no-provider`); this
+/// build uses `ring` so there is no C dependency.
+fn install_crypto_provider() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        // Err means another component installed a provider first, which is fine.
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+}
+
+impl SourceFactory for HttpFactory {
+    fn key(&self) -> SourceKey {
+        self.key.clone()
+    }
+
+    fn create(&self) -> Result<Box<dyn Source>, SourceError> {
+        let mut headers = HeaderMap::new();
+        for (name, secret) in &self.input.headers {
+            let value = secret
+                .resolve()
+                .map_err(|e| SourceError::Other(format!("header `{name}`: {e}")))?;
+            let name = HeaderName::from_bytes(name.as_bytes())
+                .map_err(|_| SourceError::Other(format!("invalid header name `{name}`")))?;
+            let mut value = HeaderValue::from_str(&value)
+                .map_err(|_| SourceError::Other(format!("invalid value for header `{name}`")))?;
+            value.set_sensitive(true);
+            headers.insert(name, value);
+        }
+        let user_agent = self
+            .input
+            .user_agent
+            .clone()
+            .unwrap_or_else(|| concat!("gammity/", env!("CARGO_PKG_VERSION")).to_owned());
+        let client = Client::builder()
+            .user_agent(user_agent)
+            .default_headers(headers)
+            .connect_timeout(Duration::from_secs(u64::from(
+                self.input.connect_timeout_s.max(1),
+            )))
+            .read_timeout(Duration::from_secs(u64::from(
+                self.input.timeout_s.unwrap_or(DEFAULT_STALL_S).max(1),
+            )))
+            .danger_accept_invalid_certs(!self.input.tls_verify)
+            .build()
+            .map_err(|e| SourceError::Other(format!("cannot build HTTP client: {e}")))?;
+        Ok(Box::new(HttpSource {
+            client,
+            url: self.url.clone(),
+            base_delay: Duration::from_secs(u64::from(self.input.reconnect_delay_s))
+                .max(MIN_BACKOFF),
+            stats: Arc::clone(&self.stats),
+            aligner: TsAligner::new(),
+            aligner_sync: AlignerSync::default(),
+        }))
+    }
+}
+
+struct HttpSource {
+    client: Client,
+    url: Url,
+    base_delay: Duration,
+    stats: Arc<HttpStats>,
+    aligner: TsAligner,
+    aligner_sync: AlignerSync,
+}
+
+/// How one connection ended.
+enum Ended {
+    Cancelled,
+    /// `got_data` tells whether the connection delivered anything (resets the backoff).
+    Lost {
+        reason: String,
+        got_data: bool,
+    },
+}
+
+#[async_trait]
+impl Source for HttpSource {
+    async fn run(mut self: Box<Self>, ctx: SourceCtx) -> Result<(), SourceError> {
+        let mut delay = self.base_delay;
+        loop {
+            ctx.set_status(SourceStatus::Connecting);
+            self.stats.attempts.inc();
+            match self.connection(&ctx).await {
+                Ended::Cancelled => return Ok(()),
+                Ended::Lost { reason, got_data } => {
+                    self.stats.disconnects.inc();
+                    if got_data {
+                        delay = self.base_delay;
+                    }
+                    tracing::warn!(source = %ctx.key, "HTTP input lost ({reason}), retrying in {delay:?}");
+                    ctx.set_status(SourceStatus::Failed { reason });
+                    tokio::select! {
+                        biased;
+                        () = ctx.cancel.cancelled() => return Ok(()),
+                        () = tokio::time::sleep(delay) => {}
+                    }
+                    delay = (delay * 2).min(MAX_BACKOFF.max(self.base_delay));
+                }
+            }
+        }
+    }
+}
+
+impl HttpSource {
+    /// One connection: request, stream the body, until it ends, fails or is cancelled.
+    async fn connection(&mut self, ctx: &SourceCtx) -> Ended {
+        let request = self.client.get(self.url.clone()).send();
+        let mut response = tokio::select! {
+            biased;
+            () = ctx.cancel.cancelled() => return Ended::Cancelled,
+            r = request => match r {
+                Ok(r) => r,
+                Err(e) => return lost(e.without_url().to_string(), false),
+            },
+        };
+        if !response.status().is_success() {
+            return lost(format!("HTTP status {}", response.status()), false);
+        }
+
+        self.stats.connections.inc();
+        self.aligner.reset();
+        ctx.set_status(SourceStatus::Running);
+        let mut got_data = false;
+        loop {
+            let next = tokio::select! {
+                biased;
+                () = ctx.cancel.cancelled() => return Ended::Cancelled,
+                r = response.chunk() => r,
+            };
+            match next {
+                Ok(Some(bytes)) => {
+                    got_data = true;
+                    self.stats.bytes.add(bytes.len() as u64);
+                    self.feed(&bytes, ctx);
+                }
+                Ok(None) => return lost("connection closed by server".into(), got_data),
+                Err(e) => return lost(e.without_url().to_string(), got_data),
+            }
+        }
+    }
+
+    fn feed(&mut self, bytes: &Bytes, ctx: &SourceCtx) {
+        let now = std::time::Instant::now();
+        self.aligner.push(bytes, |run| {
+            let data = match run {
+                Aligned::Input { offset, packets } => bytes.slice(offset..offset + packets.len()),
+                Aligned::Carried(carried) => Bytes::copy_from_slice(carried),
+            };
+            ctx.publish(TsChunk::new_unchecked(data, now));
+        });
+        self.aligner_sync.sync(&self.aligner, &self.stats.align);
+    }
+}
+
+fn lost(reason: String, got_data: bool) -> Ended {
+    Ended::Lost { reason, got_data }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input(url: &str) -> HttpInput {
+        serde_json::from_value(serde_json::json!({ "id": "h", "url": url })).unwrap()
+    }
+
+    #[test]
+    fn key_drops_fragment_and_hides_secrets() {
+        let a = HttpFactory::new(&input("http://example.test/a.ts#frag")).unwrap();
+        assert_eq!(a.key().as_str(), "http://example.test/a.ts");
+
+        let mut i = input("http://example.test/a.ts");
+        i.headers.insert(
+            "Authorization".into(),
+            gammity_config::Secret::new("Bearer hunter2"),
+        );
+        let k = HttpFactory::new(&i).unwrap().key();
+        assert!(k.as_str().starts_with("http://example.test/a.ts #"));
+        assert!(!k.as_str().contains("hunter2"));
+    }
+
+    #[test]
+    fn rejects_other_schemes() {
+        assert!(HttpFactory::new(&input("ftp://example.test/a.ts")).is_err());
+        assert!(HttpFactory::new(&input("not a url")).is_err());
+    }
+
+    #[test]
+    fn unresolved_secret_is_an_error_not_a_panic() {
+        let mut i = input("http://example.test/a.ts");
+        i.headers.insert(
+            "X-Token".into(),
+            gammity_config::Secret::new("${env:GAMMITY_TEST_SURELY_UNSET}"),
+        );
+        let f = HttpFactory::new(&i).unwrap();
+        assert!(f.create().is_err());
+    }
+}
