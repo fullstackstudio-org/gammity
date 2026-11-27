@@ -1,4 +1,4 @@
-//! Input drivers (UDP, RTP, HTTP-TS, file) that feed aligned MPEG-TS into the core.
+//! Input drivers (UDP, RTP, HTTP-TS, SRT, file) that feed aligned MPEG-TS into the core.
 //!
 //! Every driver is a [`gammity_core::SourceFactory`] built from its `gammity-config` input
 //! type; use [`factory_for`] to get the right one for an [`Input`]. The factories normalise
@@ -17,6 +17,7 @@ mod http_ts;
 #[allow(unsafe_code)] // Interface lookups (`getifaddrs`, `if_nametoindex`) need libc; see `net`.
 mod net;
 mod rtp;
+mod srt;
 mod udp;
 
 use std::sync::Arc;
@@ -29,6 +30,7 @@ use gammity_ts::aligner::TsAligner;
 pub use file::{FileFactory, FileStats};
 pub use http_ts::{HttpFactory, HttpStats};
 pub use rtp::RtpStats;
+pub use srt::{SrtFactory, SrtStats};
 pub use udp::{UdpFactory, UdpStats};
 
 /// Size of the receive slab: one allocation serves many reads.
@@ -47,12 +49,13 @@ pub enum InputError {
 
 /// Builds the source factory for a configured input.
 ///
-/// Supports `udp` (including RTP), `http` and `file`; other input types return
+/// Supports `udp` (including RTP), `http`, `srt` and `file`; other input types return
 /// [`InputError::Unsupported`].
 pub fn factory_for(input: &Input) -> Result<Arc<dyn SourceFactory>, InputError> {
     match input {
         Input::Udp(i) => Ok(Arc::new(UdpFactory::new(i)?)),
         Input::Http(i) => Ok(Arc::new(HttpFactory::new(i)?)),
+        Input::Srt(i) => Ok(Arc::new(SrtFactory::new(i)?)),
         Input::File(i) => Ok(Arc::new(FileFactory::new(i)?)),
         other => Err(InputError::Unsupported(other.kind())),
     }
