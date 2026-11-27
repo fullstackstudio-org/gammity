@@ -120,7 +120,7 @@
       {#if row.video_codec || tracks}
         <div class="t-small">{[row.video_codec, tracks].filter(Boolean).join(', ')}</div>
       {/if}
-      <Sparkline values={spark} width={170} height={34} color={row.status === 'error' ? 'var(--alarm)' : 'var(--cobalt)'} />
+      <Sparkline values={spark} width={170} height={34} color={row.status === 'error' ? 'var(--alarm)' : 'var(--accent)'} />
       <ul class="plines">
         {#each lines as line (line)}<li>{line}</li>{/each}
       </ul>
@@ -197,9 +197,9 @@
     border-radius: 6px;
   }
   .card.active {
-    border-color: var(--cobalt);
-    box-shadow: inset 3px 0 0 var(--cobalt);
-    background: color-mix(in srgb, var(--cobalt) 6%, var(--surface));
+    border-color: var(--accent);
+    box-shadow: inset 3px 0 0 var(--accent);
+    background: color-mix(in srgb, var(--accent) 6%, var(--surface));
   }
   .card.dim {
     opacity: 0.65;
@@ -265,7 +265,7 @@
     position: relative;
   }
   .wire.live {
-    color: var(--cobalt);
+    color: var(--accent);
   }
   .wire.live .line {
     border-top-style: solid;
@@ -290,7 +290,7 @@
     text-align: center;
     font-size: 12.5px;
     font-weight: 600;
-    color: var(--cobalt);
+    color: var(--accent);
     white-space: nowrap;
   }
   .mid .proc {

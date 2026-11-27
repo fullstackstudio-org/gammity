@@ -3,7 +3,7 @@
   import PageHeader from '../lib/components/PageHeader.svelte';
 </script>
 
-<PageHeader title="EPG" />
+<PageHeader title="EPG" context="Programme guides for your channels." />
 <div class="pg">
   <div class="panel soon">
     <Icon name="epg" size={28} />
@@ -25,7 +25,7 @@
     gap: 10px;
     max-width: 640px;
     padding: 28px 28px 26px;
-    color: var(--cobalt);
+    color: var(--accent);
   }
   h2 {
     color: var(--ink);

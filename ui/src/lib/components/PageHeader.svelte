@@ -1,16 +1,18 @@
 <script lang="ts">
-  // Page header: title top-left, the segmented stat strip top-right, optional tabs below.
+  // Page header: title with a context line, optional tabs below with an accent underline.
   import type { Snippet } from 'svelte';
-  import StatStrip from './StatStrip.svelte';
 
   let {
     title,
+    context,
     crumb,
     lead,
     tabs,
     actions,
   }: {
     title?: string;
+    /** One quiet line under the title that says what the page is for. */
+    context?: string;
     /** Small link above the title, for example the way back to the list. */
     crumb?: Snippet;
     /** Replaces the plain title (the stream page builds its own). */
@@ -29,9 +31,9 @@
         {@render lead()}
       {:else}
         <h1>{title}</h1>
+        {#if context}<p class="context">{context}</p>{/if}
       {/if}
     </div>
-    <StatStrip />
   </div>
   {#if tabs}
     <div class="tabs">{@render tabs()}</div>
@@ -58,6 +60,11 @@
   .crumb {
     margin-bottom: 4px;
     font-size: 13px;
+  }
+  .context {
+    margin: 2px 0 0;
+    color: var(--muted);
+    font-size: 14px;
   }
   h1 {
     font-size: 26px;

@@ -99,7 +99,7 @@
     {
       key: 'rate',
       label: 'Bit rate',
-      color: row?.status === 'error' ? 'var(--alarm)' : 'var(--cobalt)',
+      color: row?.status === 'error' ? 'var(--alarm)' : 'var(--accent)',
       values: sparkValues,
       area: true,
       format: (v) => bitrate(v * 1000),
@@ -121,7 +121,7 @@
   });
 
   const kindColor: Record<PidKind, string> = {
-    video: 'var(--cobalt)',
+    video: 'var(--accent)',
     audio: 'var(--onair)',
     subtitle: 'var(--caution)',
     teletext: 'var(--caution)',
@@ -271,7 +271,7 @@
               series={rateSeries}
               domain={[live.now - 60_000, live.now]}
               height={112}
-              axisFormat={(v) => `${int(v / 1000)}`}
+              left={{ kind: 'rate', perUnit: 1000 }}
               empty="Collecting bit rate samples."
               label="Bit rate of the last 60 seconds"
             />
@@ -512,7 +512,7 @@
     text-decoration: none;
   }
   .back:hover {
-    color: var(--cobalt);
+    color: var(--accent);
     text-decoration: underline;
   }
   .title {
@@ -636,8 +636,8 @@
     margin-left: 6px;
     padding: 0 7px;
     border-radius: 4px;
-    background: color-mix(in srgb, var(--cobalt) 14%, var(--surface));
-    color: var(--cobalt);
+    background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+    color: var(--accent);
     font-size: 12px;
     font-weight: 600;
     line-height: 18px;

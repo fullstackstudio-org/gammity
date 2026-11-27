@@ -2,7 +2,7 @@
   import { toasts, type ToastKind } from '../toast.svelte';
 
   const color: Record<ToastKind, string> = {
-    info: 'var(--cobalt)',
+    info: 'var(--accent)',
     ok: 'var(--onair)',
     warn: 'var(--caution)',
     bad: 'var(--alarm)',
@@ -40,7 +40,7 @@
     padding: 10px 12px 10px 14px;
     background: var(--surface);
     border: 1px solid var(--line);
-    border-left: 4px solid var(--cobalt);
+    border-left: 4px solid var(--accent);
     border-radius: 6px;
     box-shadow: var(--shadow-pop);
     font-size: 14px;

@@ -113,7 +113,7 @@ fn pid_labels(psi: Option<&PsiTree>) -> HashMap<u16, (String, PidKind)> {
         labels.insert(
             program.pmt_pid,
             (
-                format!("PMT (programma {})", program.program_number),
+                format!("PMT (program {})", program.program_number),
                 PidKind::Psi,
             ),
         );

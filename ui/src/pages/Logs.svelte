@@ -3,7 +3,7 @@
   import PageHeader from '../lib/components/PageHeader.svelte';
 </script>
 
-<PageHeader title="Logs" />
+<PageHeader title="Logs" context="Live server log." />
 <div class="pg">
   <LogView />
 </div>

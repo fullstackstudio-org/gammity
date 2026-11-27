@@ -55,7 +55,7 @@
     },
     {
       "id": "test",
-      "name": "Testbeeld",
+      "name": "Test card",
       "inputs": [{ "id": "f", "type": "file", "path": "/var/lib/gammity/test.ts", "loop": true }],
       "outputs": [{ "id": "ts", "type": "http_ts" }]
     }

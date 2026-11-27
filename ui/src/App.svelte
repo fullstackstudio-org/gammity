@@ -1,7 +1,8 @@
 <script lang="ts">
   import { router } from './lib/router.svelte';
   import Banners from './lib/components/Banners.svelte';
-  import Rail from './lib/components/Rail.svelte';
+  import TallyRibbon from './lib/components/TallyRibbon.svelte';
+  import TopBar from './lib/components/TopBar.svelte';
   import Toasts from './lib/components/Toasts.svelte';
   import Config from './pages/Config.svelte';
   import Epg from './pages/Epg.svelte';
@@ -14,10 +15,12 @@
 </script>
 
 <div class="shell">
-  <Rail />
-  <div class="main">
-    <Banners />
-    <main>
+  <header class="chrome">
+    <TopBar />
+    <TallyRibbon />
+  </header>
+  <Banners />
+  <main>
       {#if router.path === '/overview'}
         <Overview />
       {:else if router.path === '/streams'}
@@ -39,8 +42,7 @@
       {:else if router.path === '/config'}
         <Config />
       {/if}
-    </main>
-  </div>
+  </main>
 </div>
 
 <Toasts />
@@ -48,13 +50,13 @@
 <style>
   .shell {
     display: flex;
+    flex-direction: column;
     min-height: 100vh;
   }
-  .main {
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-    min-width: 0;
+  .chrome {
+    position: sticky;
+    top: 0;
+    z-index: 40;
   }
   main {
     flex: 1;

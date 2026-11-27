@@ -1,6 +1,6 @@
 <script lang="ts">
   // Overview: the home page. Fleet tiles, two charts of the last hour and the error heatmap.
-  import { bitrateParts, int } from '../lib/format';
+  import { bitrate, bitrateParts, int } from '../lib/format';
   import { live } from '../lib/live.svelte';
   import { prefs } from '../lib/prefs.svelte';
   import Chart, { type ChartSeries } from '../lib/components/Chart.svelte';
@@ -38,19 +38,12 @@
     return { times, onairs, viewers, ins, outs };
   });
 
-  const nl0 = new Intl.NumberFormat('en-GB', { maximumFractionDigits: 0 });
-  const nl1 = new Intl.NumberFormat('en-GB', { maximumFractionDigits: 1 });
-
-  const netUnit = $derived.by(() => {
-    const max = Math.max(0, ...points.ins, ...points.outs);
-    return max >= 1e6 ? { div: 1e6, name: 'Mbit/s' } : { div: 1e3, name: 'kbit/s' };
-  });
 
   const countSeries = $derived<ChartSeries[]>([
     {
       key: 'onair',
       label: 'Streams online',
-      color: 'var(--cobalt)',
+      color: 'var(--accent)',
       values: points.onairs,
       area: true,
       format: (v) => int(v),
@@ -70,10 +63,10 @@
     {
       key: 'in',
       label: 'In',
-      color: 'var(--cobalt)',
+      color: 'var(--accent)',
       values: points.ins,
       area: true,
-      format: (v) => `${nl1.format(v / netUnit.div)} ${netUnit.name}`,
+      format: (v) => bitrate(v),
     },
     {
       key: 'out',
@@ -81,7 +74,7 @@
       color: 'var(--series2)',
       values: points.outs,
       dash: '6 4',
-      format: (v) => `${nl1.format(v / netUnit.div)} ${netUnit.name}`,
+      format: (v) => bitrate(v),
     },
   ]);
 
@@ -94,11 +87,11 @@
   }
 </script>
 
-<PageHeader title="Overview" />
+<PageHeader title="Overview" context="Fleet health now and over the last hour." />
 
 <div class="page" class:stale={live.stale}>
-  <section class="tiles" aria-label="Summary">
-    <div class="tile">
+  <section class="fleet panel" aria-label="Summary">
+    <div class="stat">
       <div class="t-label">Streams online</div>
       <div class="big num">{int(onair)}<span class="of"> of {int(total)}</span></div>
       <div class="foot">
@@ -107,7 +100,7 @@
       </div>
     </div>
 
-    <div class="tile" class:alarm={errors > 0}>
+    <div class="stat" class:alarm={errors > 0}>
       <div class="t-label">Streams with errors</div>
       <div class="big num" class:bad={errors > 0}>
         {#if errors > 0}
@@ -127,7 +120,7 @@
       </div>
     </div>
 
-    <div class="tile">
+    <div class="stat">
       <div class="t-label">Viewers</div>
       <div class="big num">{int(clients)}</div>
       <div class="foot">
@@ -136,7 +129,7 @@
       </div>
     </div>
 
-    <div class="tile">
+    <div class="stat">
       <div class="t-label">Bandwidth</div>
       <div class="bw">
         <div>
@@ -161,21 +154,21 @@
           times={points.times}
           series={countSeries}
           {domain}
-          axisFormat={(v) => nl0.format(v)}
-          minTop={4}
+          left={{ kind: 'count', minTop: 4 }}
+          right={{ kind: 'count', minTop: 4 }}
           empty="The first data points arrive within a minute."
           label="Streams online and viewers in the last hour"
         />
       </div>
     </div>
     <div class="panel">
-      <div class="panel-head">Network, last hour in {netUnit.name}</div>
+      <div class="panel-head">Network, last hour</div>
       <div class="body">
         <Chart
           times={points.times}
           series={netSeries}
           {domain}
-          axisFormat={(v) => nl0.format(v / netUnit.div)}
+          left={{ kind: 'rate' }}
           empty="The first data points arrive within a minute."
           label="Inbound and outbound bandwidth in the last hour"
         />
@@ -204,31 +197,33 @@
   .page.stale {
     opacity: 0.8;
   }
-  .tiles {
+  .fleet {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 14px;
   }
-  .tile {
+  .stat {
     display: flex;
     flex-direction: column;
     gap: 2px;
-    min-height: 124px;
-    padding: 14px 18px 12px;
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: 8px;
+    min-height: 118px;
+    padding: 14px 22px 12px;
   }
-  .tile.alarm {
-    background: color-mix(in srgb, var(--alarm) 9%, var(--surface));
-    border-color: color-mix(in srgb, var(--alarm) 55%, var(--line));
+  .stat.alarm {
+    background: color-mix(in srgb, var(--alarm) 7%, var(--surface));
+  }
+  .stat + .stat {
+    border-left: 1px solid var(--line);
+  }
+  .big,
+  .mid {
+    font-family: var(--font-display);
   }
   .big {
     display: flex;
     align-items: center;
     gap: 10px;
     margin-top: 2px;
-    font-size: 40px;
+    font-size: 46px;
     font-weight: 600;
     line-height: 1.1;
     letter-spacing: -0.01em;
@@ -257,7 +252,7 @@
   .link {
     all: unset;
     cursor: pointer;
-    color: var(--cobalt);
+    color: var(--accent);
     font-size: 13.5px;
     font-weight: 500;
   }
@@ -265,7 +260,7 @@
     text-decoration: underline;
   }
   .link:focus-visible {
-    outline: 2px solid var(--cobalt);
+    outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
   .link.bad {
@@ -297,7 +292,7 @@
     font-weight: 500;
   }
   .mid {
-    font-size: 28px;
+    font-size: 32px;
     font-weight: 600;
     line-height: 1.1;
   }
@@ -318,16 +313,26 @@
     font-weight: 400;
   }
   @media (max-width: 1100px) {
-    .tiles {
+    .fleet {
       grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .stat:nth-child(3) {
+      border-left: 0;
+    }
+    .stat:nth-child(n + 3) {
+      border-top: 1px solid var(--line);
     }
     .charts {
       grid-template-columns: minmax(0, 1fr);
     }
   }
   @media (max-width: 560px) {
-    .tiles {
+    .fleet {
       grid-template-columns: minmax(0, 1fr);
+    }
+    .stat + .stat {
+      border-left: 0;
+      border-top: 1px solid var(--line);
     }
   }
 </style>

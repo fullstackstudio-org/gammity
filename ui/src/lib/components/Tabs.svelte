@@ -43,7 +43,7 @@
     color: var(--ink);
   }
   a.active {
-    color: var(--cobalt);
+    color: var(--accent);
   }
   a.active::after {
     content: '';
@@ -53,15 +53,15 @@
     bottom: -1px;
     height: 3px;
     border-radius: 3px 3px 0 0;
-    background: var(--cobalt);
+    background: var(--accent);
   }
   .n {
     font-size: 12px;
     font-weight: 600;
     padding: 0 6px;
     border-radius: 9px;
-    background: color-mix(in srgb, var(--cobalt) 12%, var(--surface));
-    color: var(--cobalt);
+    background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+    color: var(--accent);
     line-height: 18px;
   }
 </style>

@@ -47,16 +47,19 @@ export function percent(n: number | null | undefined): string {
   return n == null ? '–' : `${f0.format(n)}%`;
 }
 
-/** Seconds as "3d 4h 12m" / "4h 12m" / "12m 5s". */
+/**
+ * A time span for people: "12 s", "4 min", "3 h 12 min", "50 d 1 h". Two units at most; a zero
+ * second unit is left out ("3 h", "50 d").
+ */
 export function duration(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
+  if (s < 60) return `${s} s`;
   const d = Math.floor(s / 86400);
   const h = Math.floor((s % 86400) / 3600);
   const m = Math.floor((s % 3600) / 60);
-  if (d > 0) return `${d}d ${h}h ${m}m`;
-  if (h > 0) return `${h}h ${m}m`;
-  if (m > 0) return `${m}m ${s % 60}s`;
-  return `${s}s`;
+  if (d > 0) return h > 0 ? `${d} d ${h} h` : `${d} d`;
+  if (h > 0) return m > 0 ? `${h} h ${m} min` : `${h} h`;
+  return `${m} min`;
 }
 
 const timeFormat = new Intl.DateTimeFormat('en-GB', {
@@ -91,15 +94,8 @@ export function shortRevision(revision: string): string {
   return revision.slice(0, 8);
 }
 
-/** Seconds as "50d 01:31" (days, hours and minutes), the way the stat strip shows the uptime. */
-export function uptime(seconds: number): string {
-  const s = Math.max(0, Math.floor(seconds));
-  const d = Math.floor(s / 86400);
-  const h = Math.floor((s % 86400) / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const hm = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-  return d > 0 ? `${d}d ${hm}` : hm;
-}
+/** Server uptime; reads like any other time span. */
+export const uptime = duration;
 
 const hmFormat = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
 

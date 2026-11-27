@@ -42,7 +42,7 @@
           values={live.spark[row.id] ?? []}
           width={64}
           height={20}
-          color={row.status === 'error' ? 'var(--alarm)' : 'var(--cobalt)'}
+          color={row.status === 'error' ? 'var(--alarm)' : 'var(--accent)'}
         />
       {/if}
     </div>
@@ -66,7 +66,7 @@
     overflow: hidden;
   }
   .tile:hover {
-    border-color: color-mix(in srgb, var(--cobalt) 55%, var(--line));
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
   }
   .tile.error {
     border-color: var(--alarm);

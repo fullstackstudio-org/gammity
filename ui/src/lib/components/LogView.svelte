@@ -21,7 +21,7 @@
     error: 'var(--alarm)',
     warn: 'var(--caution)',
     info: 'var(--onair)',
-    debug: 'var(--cobalt)',
+    debug: 'var(--accent)',
     trace: 'var(--muted)',
   };
   /** Lines rendered at most; the buffer keeps more. */
@@ -192,7 +192,7 @@
     all: unset;
     cursor: pointer;
     text-decoration: underline;
-    color: var(--cobalt);
+    color: var(--accent);
   }
   .log {
     min-height: 260px;
@@ -225,7 +225,7 @@
   }
   .st {
     flex-shrink: 0;
-    color: var(--cobalt);
+    color: var(--accent);
     text-decoration: none;
   }
   .st:hover {

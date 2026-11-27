@@ -27,6 +27,13 @@
   let errorsFirst = $state(true);
   let selected = $state<Record<string, boolean>>({});
   let restarting = $state(false);
+  /** Selection mode: the checkbox column and the bulk bar only show while it is on. */
+  let selecting = $state(false);
+
+  function toggleSelecting() {
+    selecting = !selecting;
+    if (!selecting) selected = {};
+  }
 
   const rank: Record<StreamState, number> = { error: 0, starting: 1, onair: 2, off: 3 };
   const filter = $derived(prefs.streamFilter);
@@ -172,7 +179,7 @@
   );
 </script>
 
-<PageHeader title="Streams" />
+<PageHeader title="Streams" context="Every channel with its source, processing and outputs." />
 
 <div class="pg" class:stale={live.stale}>
   <div class="bar">
@@ -193,6 +200,9 @@
       <input type="checkbox" bind:checked={errorsFirst} />
       Errors first
     </label>
+    <button type="button" class="btn" aria-pressed={selecting} class:on={selecting} onclick={toggleSelecting}>
+      {selecting ? 'Done selecting' : 'Select'}
+    </button>
     <div class="seg" role="group" aria-label="View">
       <button type="button" aria-pressed={prefs.streamView === 'lijst'} onclick={() => prefs.setView('lijst')}>
         <Icon name="list" size={16} /> List
@@ -203,17 +213,18 @@
     </div>
   </div>
 
-  {#if selectedIds.length > 0}
+  {#if selecting}
     <div class="bulk" role="region" aria-label="Actions for the selection">
       <strong class="num">{selectedIds.length} {selectedIds.length === 1 ? 'stream' : 'streams'} selected</strong>
+      <button type="button" class="btn small" onclick={toggleAll}>{allVisibleSelected ? 'Clear listed' : 'Select all listed'}</button>
       <ConfirmButton
         label="Restart selected"
+        disabled={selectedIds.length === 0}
         confirmText="Restart {selectedIds.length} {selectedIds.length === 1 ? 'stream' : 'streams'}?"
         busy={restarting}
         small
         onconfirm={restartSelected}
       />
-      <button type="button" class="btn small" onclick={() => (selected = {})}>Clear selection</button>
     </div>
   {/if}
 
@@ -232,14 +243,7 @@
       <table class="tbl">
         <thead>
           <tr>
-            <th class="chk">
-              <input
-                type="checkbox"
-                aria-label="Select all listed streams"
-                checked={allVisibleSelected}
-                onchange={toggleAll}
-              />
-            </th>
+            {#if selecting}<th class="chk"><span class="sr-only">Select</span></th>{/if}
             <th aria-sort={ariaSort('name')}>
               <button type="button" onclick={() => sortBy('name')}>
                 Stream <span class="dir" aria-hidden="true">{sortKey === 'name' ? (sortDir === 1 ? '▲' : '▼') : ''}</span>
@@ -264,12 +268,14 @@
             {@const prio = priorityOf(s)}
             {@const cfg = live.streamConfig[s.id]}
             {@const outs = outputTags(s.id)}
-            <tr class="row" class:err={s.status === 'error'} class:off={s.status === 'off'} onclick={() => open(s.id)}>
-              <td class="chk" onclick={(e) => e.stopPropagation()}>
-                <input type="checkbox" aria-label="Select {s.name}" bind:checked={selected[s.id]} />
-              </td>
+            <tr class="row st-{s.status}" class:off={s.status === 'off'} onclick={() => (selecting ? (selected[s.id] = !selected[s.id]) : open(s.id))}>
+              {#if selecting}
+                <td class="chk" onclick={(e) => e.stopPropagation()}>
+                  <input type="checkbox" aria-label="Select {s.name}" bind:checked={selected[s.id]} />
+                </td>
+              {/if}
               <td class="c-stream">
-                <a href={streamHref(s.id)} class="name" onclick={(e) => e.stopPropagation()}>{s.name}</a>
+                <a href={streamHref(s.id)} class="name display" onclick={(e) => e.stopPropagation()}>{s.name}</a>
                 <div class="meta">
                   <span class="mono">{s.id}</span>
                   {#each s.tags as tag (tag)}<span class="tag">{tag}</span>{/each}
@@ -309,7 +315,7 @@
                       values={live.spark[s.id] ?? []}
                       width={72}
                       height={20}
-                      color={s.status === 'error' ? 'var(--alarm)' : 'var(--cobalt)'}
+                      color={s.status === 'error' ? 'var(--alarm)' : 'var(--accent)'}
                     />
                   </div>
                 {:else}
@@ -352,7 +358,7 @@
               </td>
             </tr>
           {:else}
-            <tr><td colspan="6" class="emptycell">{emptyText}</td></tr>
+            <tr><td colspan="7" class="emptycell">{emptyText}</td></tr>
           {/each}
         </tbody>
       </table>
@@ -395,15 +401,19 @@
     align-items: center;
     gap: 6px;
   }
+  .btn.on {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
   .bulk {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 12px;
     padding: 8px 14px;
-    border: 1px solid color-mix(in srgb, var(--cobalt) 40%, var(--line));
+    border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
     border-radius: 8px;
-    background: color-mix(in srgb, var(--cobalt) 7%, var(--surface));
+    background: color-mix(in srgb, var(--accent) 7%, var(--surface));
     font-size: 14px;
   }
   .raster {
@@ -432,8 +442,21 @@
   .row {
     cursor: pointer;
   }
-  .row.err td:first-child {
+  /* The 3 px bar on the left edge of a row carries the status next to the status word. */
+  .row td:first-child {
+    box-shadow: inset 3px 0 0 var(--idle);
+  }
+  .row.st-onair td:first-child {
+    box-shadow: inset 3px 0 0 var(--onair);
+  }
+  .row.st-starting td:first-child {
+    box-shadow: inset 3px 0 0 var(--caution);
+  }
+  .row.st-error td:first-child {
     box-shadow: inset 3px 0 0 var(--alarm);
+  }
+  .row.st-error td {
+    background: color-mix(in srgb, var(--alarm) 5%, var(--surface));
   }
   .row.off .c-stream .name,
   .row.off .c-src,
@@ -446,14 +469,15 @@
     width: 8px;
   }
   .name {
-    font-size: 15px;
+    font-size: 19px;
     font-weight: 600;
+    line-height: 1.2;
     color: var(--ink);
     text-decoration: none;
   }
-  .name:hover {
-    color: var(--cobalt);
-    text-decoration: underline;
+  .name:hover,
+  .name:focus-visible {
+    color: var(--accent);
   }
   .meta {
     display: flex;
@@ -494,6 +518,11 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    padding: 0 6px;
+    border-radius: 4px;
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    line-height: 18px;
   }
   .src-sub {
     display: flex;

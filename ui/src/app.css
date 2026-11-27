@@ -5,82 +5,71 @@
   Light is the default theme; dark follows the OS until the viewer picks one with the toggle.
   Status is never colour alone: every status has a shape and a word (see StatusMark.svelte).
 */
+/* Light is the default; the dark values live in two places (OS preference and the explicit toggle). */
 :root {
-  --paper: #f3f5f8;
+  --paper: #f1f3f2;
   --surface: #ffffff;
-  --surface-2: #f6f8fb;
-  --ink: #172030;
-  --muted: #5e687a;
-  --line: #dce1e8;
-  --cobalt: #1d3fcb;
-  --on-cobalt: #ffffff;
-  --onair: #12804a;
-  --alarm: #c4321f;
-  --caution: #a86a08;
-  --idle: #8a93a3;
-  --series2: #0d7f86;
-  --frame: #131a25;
-  --frame-ink: #d5deec;
-  --frame-muted: #8c9ab0;
-  --rail: #1a2e9e;
-  --rail-ink: #dfe5ff;
-  --rail-ink-strong: #ffffff;
-  --rail-active: rgb(255 255 255 / 0.17);
-  --rail-hover: rgb(255 255 255 / 0.09);
-  --shadow-pop: 0 6px 24px rgb(23 32 48 / 0.16), 0 1px 3px rgb(23 32 48 / 0.12);
+  --surface-2: #f6f8f7;
+  --ink: #1a2321;
+  --muted: #5f6b68;
+  --line: #d9dfdd;
+  --accent: #0b6577;
+  --on-accent: #ffffff;
+  --onair: #1e8a4c;
+  --alarm: #c2361f;
+  --caution: #b07a0a;
+  --idle: #8c9693;
+  --series2: #4a5a56;
+  --bar: #f9faf9;
+  --frame: #121a19;
+  --frame-ink: #d5dfdc;
+  --frame-muted: #8a9a96;
+  --shadow-pop: 0 6px 24px rgb(26 35 33 / 0.16), 0 1px 3px rgb(26 35 33 / 0.12);
   color-scheme: light;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
-    --paper: #0e131a;
-    --surface: #161c25;
-    --surface-2: #1a212c;
-    --ink: #e6eaf0;
-    --muted: #8e99ab;
-    --line: #263041;
-    --cobalt: #7088ff;
-    --on-cobalt: #0b1020;
-    --onair: #3dcb82;
-    --alarm: #ff6b57;
-    --caution: #f0b23e;
-    --idle: #5d6778;
-    --series2: #3cc3c9;
-    --frame: #0a0f16;
-    --frame-ink: #d5deec;
-    --frame-muted: #7f8da3;
-    --rail: #121a3d;
-    --rail-ink: #aab6e6;
-    --rail-ink-strong: #ffffff;
-    --rail-active: rgb(255 255 255 / 0.12);
-    --rail-hover: rgb(255 255 255 / 0.06);
+    --paper: #101615;
+    --surface: #18201f;
+    --surface-2: #1c2524;
+    --ink: #e3e9e7;
+    --muted: #8f9c98;
+    --line: #27312f;
+    --accent: #4fb8c9;
+    --on-accent: #08171a;
+    --onair: #46c27c;
+    --alarm: #ff6a55;
+    --caution: #e6b43c;
+    --idle: #67716e;
+    --series2: #b4c2be;
+    --bar: #141b1a;
+    --frame: #0b100f;
+    --frame-ink: #d5dfdc;
+    --frame-muted: #7f8f8b;
     --shadow-pop: 0 6px 24px rgb(0 0 0 / 0.5), 0 1px 3px rgb(0 0 0 / 0.4);
     color-scheme: dark;
   }
 }
 
 :root[data-theme='dark'] {
-  --paper: #0e131a;
-  --surface: #161c25;
-  --surface-2: #1a212c;
-  --ink: #e6eaf0;
-  --muted: #8e99ab;
-  --line: #263041;
-  --cobalt: #7088ff;
-  --on-cobalt: #0b1020;
-  --onair: #3dcb82;
-  --alarm: #ff6b57;
-  --caution: #f0b23e;
-  --idle: #5d6778;
-  --series2: #3cc3c9;
-  --frame: #0a0f16;
-  --frame-ink: #d5deec;
-  --frame-muted: #7f8da3;
-  --rail: #121a3d;
-  --rail-ink: #aab6e6;
-  --rail-ink-strong: #ffffff;
-  --rail-active: rgb(255 255 255 / 0.12);
-  --rail-hover: rgb(255 255 255 / 0.06);
+  --paper: #101615;
+  --surface: #18201f;
+  --surface-2: #1c2524;
+  --ink: #e3e9e7;
+  --muted: #8f9c98;
+  --line: #27312f;
+  --accent: #4fb8c9;
+  --on-accent: #08171a;
+  --onair: #46c27c;
+  --alarm: #ff6a55;
+  --caution: #e6b43c;
+  --idle: #67716e;
+  --series2: #b4c2be;
+  --bar: #141b1a;
+  --frame: #0b100f;
+  --frame-ink: #d5dfdc;
+  --frame-muted: #7f8f8b;
   --shadow-pop: 0 6px 24px rgb(0 0 0 / 0.5), 0 1px 3px rgb(0 0 0 / 0.4);
   color-scheme: dark;
 }
@@ -92,7 +81,7 @@
   --color-ink: var(--ink);
   --color-muted: var(--muted);
   --color-line: var(--line);
-  --color-cobalt: var(--cobalt);
+  --color-accent: var(--accent);
   --color-onair: var(--onair);
   --color-alarm: var(--alarm);
   --color-caution: var(--caution);
@@ -118,6 +107,11 @@ body {
   font-feature-settings: 'tnum' 1;
 }
 
+input[type='checkbox'],
+input[type='radio'] {
+  accent-color: var(--accent);
+}
+
 h1,
 h2,
 h3 {
@@ -129,7 +123,7 @@ a {
 }
 
 :focus-visible {
-  outline: 2px solid var(--cobalt);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
   border-radius: 4px;
 }
@@ -215,13 +209,13 @@ a {
   opacity: 0.5;
 }
 .btn.primary {
-  background: var(--cobalt);
-  border-color: var(--cobalt);
-  color: var(--on-cobalt);
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
 }
 .btn.primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--cobalt) 88%, black);
-  border-color: color-mix(in srgb, var(--cobalt) 88%, black);
+  background: color-mix(in srgb, var(--accent) 88%, black);
+  border-color: color-mix(in srgb, var(--accent) 88%, black);
 }
 .btn.danger {
   border-color: color-mix(in srgb, var(--alarm) 55%, var(--line));
@@ -274,9 +268,9 @@ a {
   background: var(--surface-2);
 }
 .chip[aria-pressed='true'] {
-  border-color: var(--cobalt);
-  background: color-mix(in srgb, var(--cobalt) 10%, var(--surface));
-  color: var(--cobalt);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  color: var(--accent);
 }
 .chip .n {
   font-weight: 600;
@@ -305,8 +299,8 @@ a {
   border-left: 1px solid var(--line);
 }
 .seg button[aria-pressed='true'] {
-  background: color-mix(in srgb, var(--cobalt) 10%, var(--surface));
-  color: var(--cobalt);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  color: var(--accent);
 }
 .seg button:hover:not([aria-pressed='true']) {
   background: var(--surface-2);
@@ -361,7 +355,7 @@ a {
   color: var(--ink);
 }
 .tbl th button:focus-visible {
-  outline: 2px solid var(--cobalt);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 .tbl th.r,
@@ -377,7 +371,7 @@ a {
   border-bottom: 0;
 }
 .tbl tbody tr:hover td {
-  background: color-mix(in srgb, var(--cobalt) 4%, var(--surface));
+  background: color-mix(in srgb, var(--accent) 4%, var(--surface));
 }
 
 /* Switch (on/off). */
@@ -405,11 +399,11 @@ a {
   transition: transform 0.15s;
 }
 .switch[aria-checked='true'] {
-  background: var(--cobalt);
-  border-color: var(--cobalt);
+  background: var(--accent);
+  border-color: var(--accent);
 }
 .switch[aria-checked='true']::after {
-  background: var(--on-cobalt);
+  background: var(--on-accent);
   transform: translateX(16px);
 }
 .switch:disabled {

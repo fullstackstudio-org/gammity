@@ -202,7 +202,7 @@
     border-radius: 4px;
   }
   .row:hover {
-    background: color-mix(in srgb, var(--cobalt) 5%, transparent);
+    background: color-mix(in srgb, var(--accent) 5%, transparent);
   }
   .name {
     overflow: hidden;
@@ -221,7 +221,7 @@
     height: 20px;
     border-radius: 2px;
     background: color-mix(in srgb, var(--line) 55%, var(--surface));
-    color: var(--on-cobalt);
+    color: var(--on-accent);
   }
   .cell.l1 {
     background: color-mix(in srgb, var(--caution) 45%, var(--surface));

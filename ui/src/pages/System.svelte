@@ -44,7 +44,7 @@
   }
 </script>
 
-<PageHeader title="System" />
+<PageHeader title="System" context="The host, the process and the listeners." />
 
 <div class="pg" class:stale={live.stale}>
   {#if failure}
@@ -213,7 +213,7 @@
   .meter span {
     display: block;
     height: 100%;
-    background: var(--cobalt);
+    background: var(--accent);
   }
   .ok {
     color: var(--onair);

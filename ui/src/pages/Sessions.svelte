@@ -58,7 +58,7 @@
   }
 </script>
 
-<PageHeader title="Sessions" />
+<PageHeader title="Sessions" context="Viewers and destinations connected right now." />
 
 <div class="pg" class:stale={live.stale}>
   <div class="bar">
@@ -139,7 +139,7 @@
     text-decoration: none;
   }
   .sname:hover {
-    color: var(--cobalt);
+    color: var(--accent);
     text-decoration: underline;
   }
   .muted {

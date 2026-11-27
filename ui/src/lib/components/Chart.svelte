@@ -13,6 +13,70 @@
     /** Text for the legend and tooltip. */
     format: (value: number) => string;
   }
+
+  /** How one vertical axis reads its values: plain counts, or bit rates with an automatic unit. */
+  export interface AxisSpec {
+    kind: 'count' | 'rate';
+    /** Rate axes only: bits per second per unit of the series values (1000 when they are kbit/s). */
+    perUnit?: number;
+    /** Smallest top of the axis (in the unit shown), so a small number does not get a cramped scale. */
+    minTop?: number;
+  }
+
+  export interface AxisScale {
+    ticks: { value: number; label: string }[];
+    top: number;
+    /** Unit caption above the axis; empty for counts. */
+    unit: string;
+  }
+
+  const RATE_UNITS = [
+    { div: 1, name: 'bit/s' },
+    { div: 1e3, name: 'kbit/s' },
+    { div: 1e6, name: 'Mbit/s' },
+    { div: 1e9, name: 'Gbit/s' },
+  ];
+
+  /** The step of a tick scale: 1, 2, 2.5 or 5 times a power of ten (no 2.5 for whole numbers). */
+  export function niceStep(max: number, intervals: number, whole: boolean): number {
+    const raw = max / intervals;
+    if (!(raw > 0)) return 1;
+    const exp = Math.pow(10, Math.floor(Math.log10(raw)));
+    const f = raw / exp;
+    const nice = f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 && !whole ? 2.5 : f <= 5 ? 5 : 10;
+    const step = nice * exp;
+    return whole ? Math.max(1, step) : step;
+  }
+
+  function decimalsOf(step: number): number {
+    const text = String(Number(step.toFixed(6)));
+    const dot = text.indexOf('.');
+    return dot < 0 ? 0 : text.length - dot - 1;
+  }
+
+  /** Nice rounded ticks for the highest value `max` (raw series units). */
+  export function axisScale(max: number, spec: AxisSpec, intervals?: number): AxisScale {
+    let div = 1;
+    let unit = '';
+    if (spec.kind === 'rate') {
+      const bps = max * (spec.perUnit ?? 1);
+      let pick = RATE_UNITS[1];
+      for (const u of RATE_UNITS) if (bps >= u.div) pick = u;
+      div = pick.div / (spec.perUnit ?? 1);
+      unit = pick.name;
+    }
+    const scaledMax = Math.max(max / div, spec.minTop ?? 1);
+    const whole = spec.kind === 'count';
+    const step = niceStep(scaledMax, intervals ?? 4, whole);
+    const n = intervals ?? Math.max(1, Math.ceil(scaledMax / step - 1e-9));
+    const digits = decimalsOf(step);
+    const fmt = new Intl.NumberFormat('en-GB', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+    const ticks = Array.from({ length: n + 1 }, (_, i) => {
+      const shown = Number((i * step).toFixed(6));
+      return { value: shown * div, label: fmt.format(shown) };
+    });
+    return { ticks, top: ticks[n].value, unit };
+  }
 </script>
 
 <script lang="ts">
@@ -26,23 +90,19 @@
     series,
     domain,
     height = 210,
-    axisFormat,
-    rightAxisFormat,
+    left = { kind: 'count' },
+    right = { kind: 'count' },
     empty = 'No data points yet.',
     label,
-    minTop = 1,
   }: {
     times: number[];
     series: ChartSeries[];
     domain: [number, number];
     height?: number;
-    /** Tick labels of the left axis (and of the right one when `rightAxisFormat` is not set). */
-    axisFormat: (value: number) => string;
-    rightAxisFormat?: (value: number) => string;
+    left?: AxisSpec;
+    right?: AxisSpec;
     empty?: string;
     label: string;
-    /** Smallest top of an axis, so a small count does not get fractional ticks. */
-    minTop?: number;
   } = $props();
 
   let width = $state(600);
@@ -51,35 +111,28 @@
   const hasRight = $derived(series.some((s) => s.axis === 'r'));
   const padL = 46;
   const padR = $derived(hasRight ? 46 : 14);
-  const padT = 8;
-  const padB = 24;
-  const plotW = $derived(Math.max(10, width - padL - padR));
-  const plotH = $derived(height - padT - padB);
 
-  /** A round upper bound for an axis: 1, 2, 2.5, 5 or 10 times a power of ten. */
-  function niceMax(max: number): number {
-    if (max <= minTop) return minTop;
-    const exp = Math.pow(10, Math.floor(Math.log10(max)));
-    const f = max / exp;
-    const nice = f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10;
-    return nice * exp;
-  }
-
-  function topOf(axis: 'l' | 'r'): number {
+  function maxOf(axis: 'l' | 'r'): number {
     let max = 0;
     for (const s of series) {
       if ((s.axis ?? 'l') !== axis) continue;
       for (const v of s.values) if (v > max) max = v;
     }
-    return niceMax(max);
+    return max;
   }
-  const topL = $derived(topOf('l'));
-  const topR = $derived(topOf('r'));
+  const scaleL = $derived(axisScale(maxOf('l'), left));
+  // The right axis uses as many intervals as the left one, so both line up with the gridlines.
+  const scaleR = $derived(axisScale(maxOf('r'), right, scaleL.ticks.length - 1));
+  const topL = $derived(scaleL.top);
+  const topR = $derived(scaleR.top);
+  const captions = $derived(scaleL.unit !== '' || (hasRight && scaleR.unit !== ''));
+  const padT = $derived(captions ? 20 : 8);
+  const padB = 24;
+  const plotW = $derived(Math.max(10, width - padL - padR));
+  const plotH = $derived(height - padT - padB);
 
   const x = (t: number) => padL + ((t - domain[0]) / Math.max(1, domain[1] - domain[0])) * plotW;
   const y = (v: number, top: number) => padT + plotH - Math.min(v / top, 1) * plotH;
-
-  const grid = [0, 0.25, 0.5, 0.75, 1];
 
   const xTicks = $derived.by(() => {
     const span = domain[1] - domain[0];
@@ -146,14 +199,18 @@
       onpointermove={onMove}
       onpointerleave={() => (hover = null)}
     >
-      {#each grid as g (g)}
-        {@const gy = padT + plotH - g * plotH}
+      {#each scaleL.ticks as t (t.value)}
+        {@const gy = y(t.value, topL)}
         <line x1={padL} x2={padL + plotW} y1={gy} y2={gy} stroke="var(--line)" stroke-width="1" />
-        <text x={padL - 8} y={gy + 4} text-anchor="end" class="tick">{axisFormat(g * topL)}</text>
-        {#if hasRight}
-          <text x={padL + plotW + 8} y={gy + 4} text-anchor="start" class="tick">{(rightAxisFormat ?? axisFormat)(g * topR)}</text>
-        {/if}
+        <text x={padL - 8} y={gy + 4} text-anchor="end" class="tick">{t.label}</text>
       {/each}
+      {#if hasRight}
+        {#each scaleR.ticks as t (t.value)}
+          <text x={padL + plotW + 8} y={y(t.value, topR) + 4} text-anchor="start" class="tick">{t.label}</text>
+        {/each}
+      {/if}
+      {#if scaleL.unit}<text x={padL - 8} y={11} text-anchor="end" class="tick unit">{scaleL.unit}</text>{/if}
+      {#if hasRight && scaleR.unit}<text x={padL + plotW + 8} y={11} text-anchor="start" class="tick unit">{scaleR.unit}</text>{/if}
       {#each xTicks as t (t)}
         <text x={x(t)} y={height - 6} text-anchor="middle" class="tick">{clockShort(t)}</text>
       {/each}
@@ -213,6 +270,9 @@
     font-size: 12px;
     fill: var(--muted);
     font-variant-numeric: tabular-nums;
+  }
+  .tick.unit {
+    font-weight: 500;
   }
   .empty {
     display: grid;

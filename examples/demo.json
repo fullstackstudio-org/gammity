@@ -10,7 +10,7 @@
       "id": "demo",
       "name": "Demo (H.264 + AAC)",
       "inputs": [
-        { "type": "file", "id": "fixture", "path": "tests/fixtures/h264_aac_spts.ts" }
+        { "type": "file", "id": "main", "path": "tests/fixtures/h264_aac_spts.ts" }
       ],
       "outputs": [
         { "type": "http_ts", "id": "http" },
@@ -21,7 +21,7 @@
       "id": "demo-mpeg2",
       "name": "Demo (MPEG-2 + MP2)",
       "inputs": [
-        { "type": "file", "id": "fixture", "path": "tests/fixtures/mpeg2_mp2_spts.ts" }
+        { "type": "file", "id": "main", "path": "tests/fixtures/mpeg2_mp2_spts.ts" }
       ],
       "outputs": [
         { "type": "http_ts", "id": "http" }

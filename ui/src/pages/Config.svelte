@@ -81,7 +81,7 @@
   const text = $derived(view ? JSON.stringify(ordered(view.config), null, 2) : '');
 </script>
 
-<PageHeader title="Config" />
+<PageHeader title="Config" context="The running config file." />
 
 <div class="pg">
   <div class="top">

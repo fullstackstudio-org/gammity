@@ -23,15 +23,9 @@ export type StreamView = 'lijst' | 'raster';
 export type StreamFilter = 'all' | StreamState;
 
 class Prefs {
-  railExpanded = $state(read('gammity-rail') === 'open');
   streamView = $state<StreamView>(read('gammity-streamview') === 'raster' ? 'raster' : 'lijst');
-  /** Not persisted: the Overzicht tiles set it to jump to the faulty streams. */
+  /** Not persisted: the Overview panel set it to jump to the faulty streams. */
   streamFilter = $state<StreamFilter>('all');
-
-  toggleRail() {
-    this.railExpanded = !this.railExpanded;
-    write('gammity-rail', this.railExpanded ? 'open' : 'closed');
-  }
 
   setView(view: StreamView) {
     this.streamView = view;

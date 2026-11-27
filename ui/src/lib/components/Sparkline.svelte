@@ -5,7 +5,7 @@
     values,
     width = 110,
     height = 26,
-    color = 'var(--cobalt)',
+    color = 'var(--accent)',
     max = 0,
     label = 'Bitrate van de laatste minuut',
   }: {
