@@ -31,7 +31,7 @@ use crate::chunk::TsChunk;
 use crate::psi_snapshot::{PsiSnapshot, PsiTracker};
 use crate::registry::{RegistryError, SourceRegistry, SourceSubscription};
 use crate::stats::StreamStats;
-use crate::stream::{InputSlotSpec, Pipeline, StageCtx, StreamSettings};
+use crate::stream::{InputSlotSpec, Pipeline, StageCtx, StreamCarry, StreamSettings};
 
 /// How late a timer-driven stage may run after its wake-up instant. Steady input usually
 /// runs the stages before this, so the timer rarely fires on busy streams.
@@ -64,6 +64,22 @@ pub(crate) struct StreamCore {
     pending_recv: Option<std::time::Instant>,
     /// Keeps the shared PAT/PMT snapshot of the stream current.
     psi: PsiTracker,
+    /// State handed from the previous pipeline of this stream to this one (and on to the next).
+    carry: Option<StreamCarry>,
+}
+
+impl Drop for StreamCore {
+    /// Saves the stages' carried state, also when the task panics or is aborted, so the next
+    /// pipeline of the stream continues where this one stopped.
+    fn drop(&mut self) {
+        if let Some(carry) = &self.carry {
+            carry.with(|state| {
+                for stage in &mut self.pipeline.stages {
+                    stage.suspend(state);
+                }
+            });
+        }
+    }
 }
 
 /// Result of draining the ready input chunks within one wake-up.
@@ -98,7 +114,22 @@ impl StreamCore {
             pending_since: None,
             pending_recv: None,
             psi: PsiTracker::new(Arc::new(PsiSnapshot::new())),
+            carry: None,
         }
+    }
+
+    /// Continues from the state the previous pipeline of this stream left in `carry`, and
+    /// leaves this pipeline's state there when it stops.
+    pub(crate) fn with_carry(mut self, carry: StreamCarry) -> Self {
+        let ctx = &mut self.ctx;
+        let stages = &mut self.pipeline.stages;
+        carry.with(|state| {
+            for stage in stages.iter_mut() {
+                stage.resume(state, ctx);
+            }
+        });
+        self.carry = Some(carry);
+        self
     }
 
     /// Publishes the stream's PAT/PMT into a snapshot shared with readers.
@@ -262,6 +293,7 @@ pub(crate) struct StreamTaskCtx {
     pub out: StreamBusTx,
     pub stats: Arc<StreamStats>,
     pub psi: Arc<PsiSnapshot>,
+    pub carry: StreamCarry,
     pub cancel: CancellationToken,
 }
 
@@ -276,6 +308,7 @@ pub(crate) async fn run_stream(ctx: StreamTaskCtx) -> Result<(), StreamError> {
         out,
         stats,
         psi,
+        carry,
         cancel,
     } = ctx;
     let mut slots: Vec<InputSlot> = inputs
@@ -294,8 +327,9 @@ pub(crate) async fn run_stream(ctx: StreamTaskCtx) -> Result<(), StreamError> {
         .insert(registry.subscribe(&slot.spec.source, slot.spec.demand.clone())?);
 
     let budget = settings.budget.max(1);
-    let mut core =
-        StreamCore::new(pipeline, out, Arc::clone(&stats), settings).with_psi_snapshot(psi);
+    let mut core = StreamCore::new(pipeline, out, Arc::clone(&stats), settings)
+        .with_psi_snapshot(psi)
+        .with_carry(carry);
     let timer = tokio::time::sleep_until(Instant::now());
     tokio::pin!(timer);
     let mut armed: Option<Instant> = None;
@@ -562,6 +596,7 @@ mod tests {
             out,
             stats: Arc::new(StreamStats::default()),
             psi: Arc::new(PsiSnapshot::new()),
+            carry: StreamCarry::default(),
             cancel: cancel.clone(),
         };
         let task = tokio::spawn(run_stream(ctx));
@@ -583,6 +618,54 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_stalled_input_goes_off_air_while_psi_keeps_flowing() {
+        use crate::stream::PipelineFactory;
+        let tracker = tokio_util::task::TaskTracker::new();
+        let registry = SourceRegistry::new(tracker.clone());
+        let source = mock::MockSourceFactory::new("stall-onair");
+        let out = BusTx::new(1024);
+        let mut rx = out.subscribe();
+        let cancel = CancellationToken::new();
+        let analyzer = crate::AnalyzerHandle::new();
+        let pipeline = crate::ProcessorFactory::new(crate::ProcessingSpec::default())
+            .with_output_analyzer(analyzer.clone())
+            .build();
+        let ctx = StreamTaskCtx {
+            inputs: vec![InputSlotSpec {
+                source: source.as_factory(),
+                demand: crate::Demand::all(),
+            }],
+            pipeline,
+            settings: StreamSettings::default(),
+            registry: registry.clone(),
+            out,
+            stats: Arc::new(StreamStats::default()),
+            psi: Arc::new(PsiSnapshot::new()),
+            carry: StreamCarry::default(),
+            cancel: cancel.clone(),
+        };
+        let task = tokio::spawn(run_stream(ctx));
+        assert!(mock::wait_until(Duration::from_secs(1), || source.is_running()).await);
+        // Two seconds of live input: PSI plus video.
+        for _ in 0..40 {
+            assert!(source.feed(psi_chunk()));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(analyzer.snapshot().onair, "live input is on air");
+        count_pid(&mut rx, 0);
+
+        // The input stalls: within two windows the output is off air, PAT keeps coming.
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        let snap = analyzer.snapshot();
+        assert!(!snap.onair, "stalled input must not be on air");
+        assert!(snap.bitrate_bps > 0, "the carousel still sends PSI");
+        assert!(count_pid(&mut rx, 0) >= 18, "PAT keeps flowing");
+        cancel.cancel();
+        assert_eq!(task.await.expect("join"), Ok(()));
+        registry.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_stream_without_inputs_emits_no_psi() {
         let tracker = tokio_util::task::TaskTracker::new();
         let registry = SourceRegistry::new(tracker.clone());
@@ -597,6 +680,7 @@ mod tests {
             out,
             stats: Arc::new(StreamStats::default()),
             psi: Arc::new(PsiSnapshot::new()),
+            carry: StreamCarry::default(),
             cancel: cancel.clone(),
         };
         let task = tokio::spawn(run_stream(ctx));

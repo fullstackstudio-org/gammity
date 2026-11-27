@@ -382,3 +382,119 @@ async fn a_restart_with_a_new_bus_capacity_replaces_the_slot() {
     registry.shutdown().await;
     assert_eq!(tracker.len(), 0);
 }
+
+/// PAT (program 1 -> PMT 0x1000) and PMT (H.264 on 0x100, which is also the PCR PID) with
+/// continuity counter `cc`, followed by five video packets with sequence numbers from `seq`.
+fn program_chunk(cc: u8, seq: u64) -> crate::TsChunk {
+    use gammity_ts::{Pat, PatEntry, Pmt, PmtStream, SectionPacketizer};
+    let pat = Pat::new(
+        1,
+        0,
+        vec![PatEntry {
+            program_number: 1,
+            pid: 0x1000,
+        }],
+    )
+    .to_section()
+    .expect("pat");
+    let pmt = Pmt {
+        program_number: 1,
+        version: 0,
+        current_next: true,
+        section_number: 0,
+        last_section_number: 0,
+        pcr_pid: PID,
+        program_descriptors: Vec::new(),
+        streams: vec![PmtStream {
+            stream_type: 0x1B,
+            pid: PID,
+            descriptors: Vec::new(),
+        }],
+    }
+    .to_section()
+    .expect("pmt");
+    let mut data = Vec::new();
+    SectionPacketizer::new(0)
+        .expect("pid")
+        .packetize(&pat, cc, &mut data);
+    SectionPacketizer::new(0x1000)
+        .expect("pid")
+        .packetize(&pmt, cc, &mut data);
+    for i in 0..5 {
+        data.extend_from_slice(&mock::packet(PID, seq + i));
+    }
+    crate::TsChunk::new_unchecked(bytes::Bytes::from(data), std::time::Instant::now())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_restart_keeps_continuity_counters_and_flags_the_discontinuity() {
+    let (tracker, registry, mut sup) = setup();
+    let source = MockSourceFactory::new("mock://cc-restart");
+    let pipeline: Arc<dyn PipelineFactory> = Arc::new(crate::ProcessorFactory::new(
+        crate::ProcessingSpec::default(),
+    ));
+    let base = spec(
+        "s",
+        &source,
+        pipeline,
+        Vec::new(),
+        StreamSettings::default(),
+    );
+    sup.apply(ApplyPlan::Add(base.clone())).await;
+    let info = sup.view().stream(&StreamId::new("s")).expect("s");
+    // Stands in for an output: subscribed to the stream bus across the restart.
+    let mut rx = info.bus.subscribe();
+
+    assert!(mock::wait_until(WAIT, || source.is_running()).await);
+    for round in 0..20u64 {
+        assert!(source.feed(program_chunk((round & 0x0F) as u8, round * 5)));
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+
+    sup.apply(ApplyPlan::Restart(base)).await;
+    assert!(mock::wait_until(WAIT, || info.stats.starts.get() == 2).await);
+    assert!(mock::wait_until(WAIT, || source.is_running()).await);
+    // The input continues with unrelated counters (as after a source reconnect).
+    for round in 0..20u64 {
+        assert!(source.feed(program_chunk(((round + 9) & 0x0F) as u8, 7777 + round * 5)));
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+
+    let mut packets: Vec<[u8; 188]> = Vec::new();
+    while let Ok(c) = rx.try_recv() {
+        packets.extend(c.packets().copied());
+    }
+    let pid_of = |p: &[u8; 188]| (u16::from(p[1] & 0x1F) << 8) | u16::from(p[2]);
+    for pid in [0u16, 0x1000, PID] {
+        let mut last: Option<u8> = None;
+        let mut payload_packets = 0;
+        for p in packets.iter().filter(|p| pid_of(p) == pid) {
+            let cc = p[3] & 0x0F;
+            let has_payload = p[3] & 0x10 != 0;
+            if let Some(prev) = last {
+                let want = if has_payload { (prev + 1) & 0x0F } else { prev };
+                assert_eq!(cc, want, "CC break on PID {pid:#x}");
+            }
+            if has_payload {
+                payload_packets += 1;
+            }
+            last = Some(cc);
+        }
+        assert!(
+            payload_packets > 8,
+            "PID {pid:#x}: {payload_packets} packets"
+        );
+    }
+    let flagged = packets
+        .iter()
+        .filter(|p| pid_of(p) == PID && p[3] & 0x20 != 0 && p[4] > 0 && p[5] & 0x80 != 0)
+        .count();
+    assert_eq!(
+        flagged, 1,
+        "one discontinuity on the PCR PID after the restart"
+    );
+
+    sup.shutdown().await;
+    registry.shutdown().await;
+    assert_eq!(tracker.len(), 0);
+}

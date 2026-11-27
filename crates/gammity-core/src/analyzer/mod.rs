@@ -16,6 +16,10 @@
 //! v1 measures: packets, bitrate (total and per PID, 1 s window), CC errors per PID, sync
 //! byte errors, TEI, the scrambled flag (`transport_scrambling_control`), "on air" and the
 //! PAT/PMT model.
+//!
+//! "On air" means: the PAT and a PMT are known *and* elementary-stream data arrived in the
+//! last window. PSI alone does not count, because the stream's PSI carousel keeps sending
+//! PAT/PMT while the input is stalled; counting those bytes would keep a dead stream on air.
 
 pub mod bitrate;
 pub mod cc;
@@ -142,7 +146,8 @@ pub struct AnalyzerSnapshot {
     pub tei_errors: u64,
     /// Total bitrate over the last closed window.
     pub bitrate_bps: u64,
-    /// Data arrived in the last window and a PAT plus at least one PMT is known.
+    /// Elementary-stream data (not PSI/SI, not null packets) arrived in the last window and
+    /// a PAT plus at least one PMT is known.
     pub onair: bool,
     /// A scrambled packet was seen in the last closed window.
     pub scrambled: bool,
@@ -175,7 +180,13 @@ pub struct Analyzer {
     slots: Box<[u16; 0x2000]>,
     pids: Vec<PidState>,
     psi: PsiTracker,
+    /// Elementary-stream packets in the current window (see [`is_es_pid`]).
+    window_es_packets: u64,
 }
+
+/// First PID that is not reserved for PSI/SI tables (PAT, CAT, NIT, SDT, EIT, TDT, ...).
+const FIRST_ES_PID: u16 = 0x0020;
+const PID_NULL: u16 = 0x1FFF;
 
 impl fmt::Debug for Analyzer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -200,6 +211,7 @@ impl Analyzer {
             slots: Box::new([NO_SLOT; 0x2000]),
             pids: Vec::new(),
             psi: PsiTracker::new(ProgramFilter::All),
+            window_es_packets: 0,
         }
     }
 
@@ -229,6 +241,7 @@ impl Analyzer {
         let mut sync_errors = 0u64;
         let mut tei = 0u64;
         let mut psi_changed = false;
+        let mut es = 0u64;
         for raw in packets {
             count += 1;
             if raw[0] != SYNC_BYTE {
@@ -253,8 +266,11 @@ impl Analyzer {
             }
             if self.psi.is_psi_pid(pid) {
                 psi_changed |= self.psi.push(&p).any();
+            } else if pid >= FIRST_ES_PID && pid != PID_NULL {
+                es += 1;
             }
         }
+        self.window_es_packets = self.window_es_packets.saturating_add(es);
         let s = &self.handle.0;
         s.packets.add(count);
         if cc_errors > 0 {
@@ -298,10 +314,13 @@ impl Analyzer {
         }
         table.sort_unstable_by_key(|p| p.pid);
         let has_psi = self.psi.pat().is_some() && self.psi.first_pmt().is_some();
+        let es = std::mem::take(&mut self.window_es_packets);
         let s = &self.handle.0;
+        // The total bitrate includes PSI (what really goes over the wire); "on air" needs
+        // elementary-stream data, so a stalled input with a running PSI carousel is off air.
         s.bitrate_bps.set(bps(bytes, elapsed));
         s.scrambled.set(u64::from(any_scrambled));
-        s.onair.set(u64::from(bytes > 0 && has_psi));
+        s.onair.set(u64::from(bytes > 0 && es > 0 && has_psi));
         s.pids.store(Arc::new(table));
     }
 
@@ -408,5 +427,66 @@ mod tests {
         let s = h.snapshot();
         assert_eq!(s.bitrate_bps, 0);
         assert!(!s.scrambled);
+    }
+
+    fn psi_packets() -> Vec<u8> {
+        use gammity_ts::{Pat, PatEntry, Pmt, PmtStream, SectionPacketizer};
+        let pat = Pat::new(
+            1,
+            0,
+            vec![PatEntry {
+                program_number: 1,
+                pid: 0x1000,
+            }],
+        )
+        .to_section()
+        .expect("pat");
+        let pmt = Pmt {
+            program_number: 1,
+            version: 0,
+            current_next: true,
+            section_number: 0,
+            last_section_number: 0,
+            pcr_pid: 0x100,
+            program_descriptors: Vec::new(),
+            streams: vec![PmtStream {
+                stream_type: 0x1B,
+                pid: 0x100,
+                descriptors: Vec::new(),
+            }],
+        }
+        .to_section()
+        .expect("pmt");
+        let mut data = Vec::new();
+        SectionPacketizer::new(0)
+            .expect("pid")
+            .packetize(&pat, 0, &mut data);
+        SectionPacketizer::new(0x1000)
+            .expect("pid")
+            .packetize(&pmt, 0, &mut data);
+        data
+    }
+
+    #[test]
+    fn psi_alone_is_not_on_air() {
+        let h = AnalyzerHandle::new();
+        let mut a = Analyzer::new(h.clone());
+        let t0 = Instant::now();
+        let psi = psi_packets();
+        a.feed(&psi, t0);
+        a.feed(&pkt(0x100, 0, false), t0);
+        a.tick(t0 + Duration::from_secs(1));
+        assert!(h.snapshot().onair, "PSI plus video");
+
+        // Only PSI (a carousel on a stalled input), SI and null packets: off air, while the
+        // bitrate still shows the bytes that went out.
+        let t1 = t0 + Duration::from_millis(1500);
+        a.feed(&psi, t1);
+        a.feed(&pkt(0x11, 0, false), t1);
+        a.feed(&pkt(0x1FFF, 0, false), t1);
+        a.tick(t0 + Duration::from_secs(2));
+        let s = h.snapshot();
+        assert!(!s.onair, "PSI only");
+        assert!(s.bitrate_bps > 0);
     }
 }

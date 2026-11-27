@@ -58,8 +58,9 @@ pub use session::{
 pub use source::{Demand, Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus};
 pub use stream::stages::{PidMapping, ProcessingSpec, ProcessorFactory, PsiMode, PsiVersionStore};
 pub use stream::{
-    InputSlotSpec, PacketStage, PassAll, PassthroughPipeline, Pipeline, PipelineFactory, Selector,
-    StageCtx, StreamError, StreamId, StreamMeta, StreamSettings, StreamSpec,
+    CarryState, InputSlotSpec, PacketStage, PassAll, PassthroughPipeline, Pipeline,
+    PipelineFactory, Selector, StageCtx, StreamCarry, StreamError, StreamId, StreamMeta,
+    StreamSettings, StreamSpec,
 };
 pub use supervisor::{
     ApplyPlan, OutputInfo, StreamInfo, Supervisor, SupervisorConfig, SupervisorView,
