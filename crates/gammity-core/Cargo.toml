@@ -7,5 +7,22 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[features]
+# Exposes the `mock` module (mock source, output and pipeline) for tests in other crates.
+test-util = []
+
+[dependencies]
+arc-swap.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+gammity-ts.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync", "rt", "time", "macros"] }
+tokio-util = { workspace = true, features = ["rt"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["sync", "rt", "time", "macros", "test-util"] }
+
 [lints]
 workspace = true

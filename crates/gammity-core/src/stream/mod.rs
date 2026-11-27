@@ -1,0 +1,185 @@
+//! Streams: runtime spec, processing stages and the stream task.
+//!
+//! A stream takes chunks from its active input (a [`crate::SourceSubscription`]), runs them
+//! through a [`Pipeline`] (a [`Selector`] that copies packets into the stream's own
+//! [`TsBatch`], then a chain of in-place [`PacketStage`]s) and publishes the result on its
+//! stream bus in chunks of at most 7 packets.
+
+pub(crate) mod task;
+
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::time::Instant;
+
+use crate::batch::TsBatch;
+use crate::bus::STREAM_BUS_CAPACITY;
+use crate::chunk::TsChunk;
+use crate::output::OutputSpec;
+use crate::source::{Demand, SourceFactory};
+
+pub use task::StreamError;
+
+/// Identity of a stream (from the config).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct StreamId(Arc<str>);
+
+impl StreamId {
+    /// Wraps an id.
+    pub fn new(id: impl AsRef<str>) -> Self {
+        Self(Arc::from(id.as_ref()))
+    }
+
+    /// The id as a string.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for StreamId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Descriptive data of a stream that can change without touching the datapath.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StreamMeta {
+    /// Display name.
+    pub name: String,
+}
+
+/// Datapath tunables of a stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamSettings {
+    /// A partial chunk is published after this long (`settings.flush_ms`).
+    pub flush: Duration,
+    /// Packets per published chunk (7 = 1316 bytes, one UDP datagram).
+    pub chunk_packets: usize,
+    /// Maximum input chunks processed per wake-up before yielding.
+    pub budget: usize,
+    /// Capacity of the stream bus, in chunks.
+    pub bus_capacity: usize,
+}
+
+impl Default for StreamSettings {
+    fn default() -> Self {
+        Self {
+            flush: Duration::from_millis(5),
+            chunk_packets: 7,
+            budget: 64,
+            bus_capacity: STREAM_BUS_CAPACITY,
+        }
+    }
+}
+
+/// One input slot of a stream: which source to use and what is needed from it.
+#[derive(Debug, Clone)]
+pub struct InputSlotSpec {
+    /// Builds (or identifies, via its key) the shared source.
+    pub source: Arc<dyn SourceFactory>,
+    /// What this input needs from the source (program numbers for MPTS, later DVB).
+    pub demand: Demand,
+}
+
+/// Runtime description of one stream, built from the config by the reload logic (task 1.8).
+#[derive(Debug, Clone)]
+pub struct StreamSpec {
+    /// Unique id.
+    pub id: StreamId,
+    /// Descriptive data.
+    pub meta: StreamMeta,
+    /// Ordered input slots (redundancy later); for now only the first one is used.
+    pub inputs: Vec<InputSlotSpec>,
+    /// Builds the processing pipeline; called again on every (re)start of the stream task.
+    pub pipeline: Arc<dyn PipelineFactory>,
+    /// Outputs on the stream bus.
+    pub outputs: Vec<OutputSpec>,
+    /// Datapath tunables.
+    pub settings: StreamSettings,
+}
+
+/// Context handed to selectors and stages on every call.
+#[derive(Debug, Clone)]
+pub struct StageCtx {
+    /// Current time (tokio clock, so tests with paused time are deterministic).
+    pub now: Instant,
+    /// Index of the active input slot.
+    pub input: usize,
+}
+
+/// Copies packets of an input chunk into the stream's batch. This is the one copy per
+/// forwarded packet on the datapath; only what the selector copies reaches the stages.
+pub trait Selector: Send {
+    /// Appends the wanted packets of `chunk` to `batch`.
+    fn select(&mut self, chunk: &TsChunk, batch: &mut TsBatch, ctx: &mut StageCtx);
+
+    /// Called when the active input changes (redundancy switch).
+    fn on_input_switch(&mut self, _ctx: &mut StageCtx) {}
+}
+
+/// In-place processing step of a stream pipeline. Batch-oriented, so a bitslice
+/// descrambler fits later. Works on the batch window only.
+pub trait PacketStage: Send {
+    /// Processes the packets in the batch window (rewrite, drop, insert).
+    fn process(&mut self, batch: &mut TsBatch, ctx: &mut StageCtx);
+
+    /// Called when the active input changes (redundancy switch).
+    fn on_input_switch(&mut self, _ctx: &mut StageCtx) {}
+}
+
+/// Selector that forwards every packet.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct PassAll;
+
+impl Selector for PassAll {
+    fn select(&mut self, chunk: &TsChunk, batch: &mut TsBatch, _ctx: &mut StageCtx) {
+        if let Err(e) = batch.extend_from_packets(chunk.data()) {
+            tracing::debug!(error = %e, "dropping malformed input chunk");
+        }
+    }
+}
+
+/// A selector plus its stage chain.
+pub struct Pipeline {
+    /// Copies packets from input chunks into the batch.
+    pub selector: Box<dyn Selector>,
+    /// Stages, run in order on every batch.
+    pub stages: Vec<Box<dyn PacketStage>>,
+}
+
+impl fmt::Debug for Pipeline {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Pipeline")
+            .field("stages", &self.stages.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Pipeline {
+    /// Forwards everything unchanged.
+    pub fn passthrough() -> Self {
+        Self {
+            selector: Box::new(PassAll),
+            stages: Vec::new(),
+        }
+    }
+}
+
+/// Builds a fresh [`Pipeline`] for a stream (placeholder for the processing config; the
+/// processor stages of task 1.4 plug in here).
+pub trait PipelineFactory: Send + Sync + fmt::Debug + 'static {
+    /// Builds the pipeline; called on every (re)start of the stream task.
+    fn build(&self) -> Pipeline;
+}
+
+/// Factory for [`Pipeline::passthrough`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct PassthroughPipeline;
+
+impl PipelineFactory for PassthroughPipeline {
+    fn build(&self) -> Pipeline {
+        Pipeline::passthrough()
+    }
+}

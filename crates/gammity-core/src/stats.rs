@@ -1,0 +1,258 @@
+//! Lock-free statistics shared between the datapath and the API.
+//!
+//! Every counter is an `AtomicU64` updated with `Relaxed` ordering: the hot path only pays an
+//! uncontended atomic add, and readers (the stats hub, the API) accept slightly stale values.
+//! Each stats struct has a `snapshot()` that copies the counters into a plain value type.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// A monotonic or gauge counter readable from any thread.
+#[derive(Debug, Default)]
+pub struct Counter(AtomicU64);
+
+impl Counter {
+    /// Adds `n`.
+    #[inline]
+    pub fn add(&self, n: u64) {
+        self.0.fetch_add(n, Ordering::Relaxed);
+    }
+
+    /// Adds one.
+    #[inline]
+    pub fn inc(&self) {
+        self.add(1);
+    }
+
+    /// Subtracts one (for gauges), saturating at zero.
+    #[inline]
+    pub fn dec(&self) {
+        let mut current = self.0.load(Ordering::Relaxed);
+        while let Some(next) = current.checked_sub(1) {
+            match self
+                .0
+                .compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed)
+            {
+                Ok(_) => return,
+                Err(actual) => current = actual,
+            }
+        }
+    }
+
+    /// Overwrites the value (for gauges).
+    #[inline]
+    pub fn set(&self, v: u64) {
+        self.0.store(v, Ordering::Relaxed);
+    }
+
+    /// Current value.
+    #[inline]
+    pub fn get(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// Counters of one bus (source or stream bus), shared by its sender side.
+#[derive(Debug, Default)]
+pub struct BusStats {
+    /// Chunks published.
+    pub sent_chunks: Counter,
+    /// Chunks published while nobody was subscribed (dropped by the channel).
+    pub unsubscribed_chunks: Counter,
+    /// Chunks that receivers missed because they lagged, summed over all receivers.
+    pub lagged_chunks: Counter,
+    /// Number of `Lagged` events over all receivers.
+    pub lag_events: Counter,
+}
+
+/// Plain copy of [`BusStats`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BusStatsSnapshot {
+    pub sent_chunks: u64,
+    pub unsubscribed_chunks: u64,
+    pub lagged_chunks: u64,
+    pub lag_events: u64,
+}
+
+impl BusStats {
+    /// Copies the counters.
+    pub fn snapshot(&self) -> BusStatsSnapshot {
+        BusStatsSnapshot {
+            sent_chunks: self.sent_chunks.get(),
+            unsubscribed_chunks: self.unsubscribed_chunks.get(),
+            lagged_chunks: self.lagged_chunks.get(),
+            lag_events: self.lag_events.get(),
+        }
+    }
+}
+
+/// Counters of one shared source (registry entry). Survives restarts of the source task.
+#[derive(Debug, Default)]
+pub struct SourceStats {
+    /// Chunks published on the source bus.
+    pub chunks: Counter,
+    /// Packets published on the source bus.
+    pub packets: Counter,
+    /// Bytes published on the source bus.
+    pub bytes: Counter,
+    /// Times the source task was started (first start included).
+    pub starts: Counter,
+    /// Times the source task ended with an error or a panic.
+    pub failures: Counter,
+    /// Current number of subscribers (gauge).
+    pub subscribers: Counter,
+}
+
+/// Plain copy of [`SourceStats`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SourceStatsSnapshot {
+    pub chunks: u64,
+    pub packets: u64,
+    pub bytes: u64,
+    pub starts: u64,
+    pub failures: u64,
+    pub subscribers: u64,
+}
+
+impl SourceStats {
+    /// Records one published chunk of `packets` packets.
+    #[inline]
+    pub fn record_chunk(&self, packets: usize) {
+        self.chunks.inc();
+        self.packets.add(packets as u64);
+        self.bytes
+            .add((packets * gammity_ts::packet::TS_PACKET_SIZE) as u64);
+    }
+
+    /// Copies the counters.
+    pub fn snapshot(&self) -> SourceStatsSnapshot {
+        SourceStatsSnapshot {
+            chunks: self.chunks.get(),
+            packets: self.packets.get(),
+            bytes: self.bytes.get(),
+            starts: self.starts.get(),
+            failures: self.failures.get(),
+            subscribers: self.subscribers.get(),
+        }
+    }
+}
+
+/// Counters of one stream. Survives restarts of the stream task (owned by the supervisor slot).
+#[derive(Debug, Default)]
+pub struct StreamStats {
+    /// Chunks received from the active input.
+    pub input_chunks: Counter,
+    /// Packets received from the active input.
+    pub input_packets: Counter,
+    /// Input chunks missed because the stream task lagged behind its source bus.
+    pub input_lagged_chunks: Counter,
+    /// Packets published on the stream bus.
+    pub output_packets: Counter,
+    /// Chunks published on the stream bus.
+    pub output_chunks: Counter,
+    /// Partial chunks published because `flush_ms` expired.
+    pub timed_flushes: Counter,
+    /// Times the stream task yielded because it used up its per-wake-up budget.
+    pub budget_yields: Counter,
+    /// Times the stream task was started (first start included).
+    pub starts: Counter,
+    /// Times the stream task was restarted after a panic or error.
+    pub restarts: Counter,
+    /// Times the stream task panicked.
+    pub panics: Counter,
+    /// Index of the active input slot (gauge).
+    pub active_input: Counter,
+}
+
+/// Plain copy of [`StreamStats`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StreamStatsSnapshot {
+    pub input_chunks: u64,
+    pub input_packets: u64,
+    pub input_lagged_chunks: u64,
+    pub output_packets: u64,
+    pub output_chunks: u64,
+    pub timed_flushes: u64,
+    pub budget_yields: u64,
+    pub starts: u64,
+    pub restarts: u64,
+    pub panics: u64,
+    pub active_input: u64,
+}
+
+impl StreamStats {
+    /// Copies the counters.
+    pub fn snapshot(&self) -> StreamStatsSnapshot {
+        StreamStatsSnapshot {
+            input_chunks: self.input_chunks.get(),
+            input_packets: self.input_packets.get(),
+            input_lagged_chunks: self.input_lagged_chunks.get(),
+            output_packets: self.output_packets.get(),
+            output_chunks: self.output_chunks.get(),
+            timed_flushes: self.timed_flushes.get(),
+            budget_yields: self.budget_yields.get(),
+            starts: self.starts.get(),
+            restarts: self.restarts.get(),
+            panics: self.panics.get(),
+            active_input: self.active_input.get(),
+        }
+    }
+}
+
+/// Counters of one output. Survives restarts of the output task.
+#[derive(Debug, Default)]
+pub struct OutputStats {
+    /// Chunks the output took from the stream bus.
+    pub chunks: Counter,
+    /// Bytes the output took from the stream bus.
+    pub bytes: Counter,
+    /// Chunks missed because the output lagged behind the stream bus.
+    pub dropped_chunks: Counter,
+    /// Number of `Lagged` events.
+    pub lag_events: Counter,
+    /// Times the output task was started (first start included).
+    pub starts: Counter,
+    /// Times the output task ended with an error or a panic.
+    pub failures: Counter,
+}
+
+/// Plain copy of [`OutputStats`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OutputStatsSnapshot {
+    pub chunks: u64,
+    pub bytes: u64,
+    pub dropped_chunks: u64,
+    pub lag_events: u64,
+    pub starts: u64,
+    pub failures: u64,
+}
+
+impl OutputStats {
+    /// Copies the counters.
+    pub fn snapshot(&self) -> OutputStatsSnapshot {
+        OutputStatsSnapshot {
+            chunks: self.chunks.get(),
+            bytes: self.bytes.get(),
+            dropped_chunks: self.dropped_chunks.get(),
+            lag_events: self.lag_events.get(),
+            starts: self.starts.get(),
+            failures: self.failures.get(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counter_gauge_saturates() {
+        let c = Counter::default();
+        c.inc();
+        c.add(4);
+        assert_eq!(c.get(), 5);
+        c.set(1);
+        c.dec();
+        c.dec();
+        assert_eq!(c.get(), 0);
+    }
+}
