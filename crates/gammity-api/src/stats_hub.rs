@@ -1,0 +1,641 @@
+//! [`StatsHub`]: one task that collects all statistics once per second (AD-14).
+//!
+//! Every tick the hub reads the atomics of all streams, builds a [`StreamRow`] per stream,
+//! compares it with the previous tick and publishes the changes (and the system numbers) on
+//! an internal broadcast channel as ready-made JSON. WebSocket connections only forward these
+//! messages; they never read the datapath themselves, so a slow browser cannot hold anything
+//! up. The hub also keeps the latest rows and a 60 s bitrate history per stream, from which
+//! snapshots for new connections and the REST endpoints are built.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use axum::extract::ws::Utf8Bytes;
+use gammity_config::ConfigStore;
+use gammity_config::model::Stream as StreamConfig;
+use gammity_core::{
+    RuntimeRegistry, StreamId, StreamInfo, StreamRuntime, StreamStatus as CoreStatus,
+};
+use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
+
+use crate::convert;
+use crate::dto::{
+    InputInfo, InputRef, OutputInfo, OutputState, ServerMessage, SessionInfo, StreamCounters,
+    StreamRow, StreamState, StreamStatus, StreamsSnapshot, StreamsUpdate, SystemInfo, SystemStats,
+};
+use crate::sys;
+
+/// Interval between two collections.
+pub const TICK: Duration = Duration::from_secs(1);
+/// Length of the bitrate history kept per stream, in samples (one per tick).
+pub const HISTORY: usize = 60;
+/// A new stream without data counts as `starting` for this long before it becomes an error.
+const GRACE: Duration = Duration::from_secs(5);
+/// Capacity of the broadcast channel; a receiver that falls further behind is resynced.
+const CHANNEL: usize = 8;
+
+/// What one tick publishes. The JSON is built once and shared by all connections.
+#[derive(Debug)]
+pub struct HubFrame {
+    /// Sequence number of this tick.
+    pub seq: u64,
+    /// `streams.update` message.
+    pub streams: Utf8Bytes,
+    /// `system.stats` message.
+    pub system: Utf8Bytes,
+}
+
+#[derive(Debug, Default)]
+struct HubState {
+    seq: u64,
+    order: Vec<String>,
+    rows: HashMap<String, StreamRow>,
+    history: HashMap<String, VecDeque<u32>>,
+    /// Total continuity errors per tick, the last `HISTORY + 1` samples.
+    cc_history: HashMap<String, VecDeque<u64>>,
+    first_seen: HashMap<String, Instant>,
+    system: Option<SystemStats>,
+}
+
+#[derive(Debug)]
+struct Inner {
+    runtime: RuntimeRegistry,
+    config: ConfigStore,
+    started: Instant,
+    started_at_ms: u64,
+    tx: broadcast::Sender<Arc<HubFrame>>,
+    state: RwLock<HubState>,
+    rates: Mutex<sys::Rates>,
+}
+
+/// Collects and publishes statistics. Cheap to clone; clones share state.
+#[derive(Debug, Clone)]
+pub struct StatsHub {
+    inner: Arc<Inner>,
+}
+
+impl StatsHub {
+    /// A hub reading from `runtime` and `config`. Nothing runs until [`StatsHub::spawn`].
+    #[must_use]
+    pub fn new(runtime: RuntimeRegistry, config: ConfigStore) -> Self {
+        let (tx, _) = broadcast::channel(CHANNEL);
+        Self {
+            inner: Arc::new(Inner {
+                runtime,
+                config,
+                started: Instant::now(),
+                started_at_ms: now_ms(),
+                tx,
+                state: RwLock::new(HubState::default()),
+                rates: Mutex::new(sys::Rates::new()),
+            }),
+        }
+    }
+
+    /// Starts the collection task; it ends when `cancel` fires.
+    pub fn spawn(&self, cancel: CancellationToken) -> tokio::task::JoinHandle<()> {
+        let hub = self.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(TICK);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    () = cancel.cancelled() => break,
+                    _ = tick.tick() => {
+                        hub.collect_now();
+                    }
+                }
+            }
+        })
+    }
+
+    /// Subscribes to the per-tick messages.
+    #[must_use]
+    pub fn subscribe(&self) -> broadcast::Receiver<Arc<HubFrame>> {
+        self.inner.tx.subscribe()
+    }
+
+    /// Sequence number of the last tick (0 before the first).
+    #[must_use]
+    pub fn seq(&self) -> u64 {
+        self.read().seq
+    }
+
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, HubState> {
+        self.inner
+            .state
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The runtime registry the hub reads.
+    #[must_use]
+    pub fn runtime(&self) -> &RuntimeRegistry {
+        &self.inner.runtime
+    }
+
+    /// All streams in config order, with their bitrate history.
+    #[must_use]
+    pub fn snapshot(&self) -> StreamsSnapshot {
+        let state = self.read();
+        let streams = state
+            .order
+            .iter()
+            .filter_map(|id| {
+                let mut row = state.rows.get(id)?.clone();
+                row.spark = Some(
+                    state
+                        .history
+                        .get(id)
+                        .map(|h| h.iter().copied().collect())
+                        .unwrap_or_default(),
+                );
+                Some(row)
+            })
+            .collect();
+        StreamsSnapshot {
+            seq: state.seq,
+            streams,
+        }
+    }
+
+    /// The rows as of the last tick, in config order (collects once when nothing ran yet).
+    #[must_use]
+    pub fn rows(&self) -> Vec<StreamRow> {
+        if self.seq() == 0 {
+            self.collect_now();
+        }
+        let state = self.read();
+        state
+            .order
+            .iter()
+            .filter_map(|id| state.rows.get(id).cloned())
+            .collect()
+    }
+
+    /// The row of one stream as of the last tick.
+    #[must_use]
+    pub fn row(&self, id: &str) -> Option<StreamRow> {
+        if self.seq() == 0 {
+            self.collect_now();
+        }
+        self.read().rows.get(id).cloned()
+    }
+
+    /// The system numbers as of the last tick.
+    #[must_use]
+    pub fn system_stats(&self) -> SystemStats {
+        if self.seq() == 0 {
+            self.collect_now();
+        }
+        self.read().system.clone().unwrap_or_else(empty_system)
+    }
+
+    /// `GET /system`: static facts plus the live numbers.
+    #[must_use]
+    pub fn system_info(&self) -> SystemInfo {
+        let ffmpeg = sys::find_ffmpeg();
+        SystemInfo {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            os: std::env::consts::OS.to_owned(),
+            arch: std::env::consts::ARCH.to_owned(),
+            hostname: sys::hostname(),
+            cpu_cores: std::thread::available_parallelism()
+                .map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX)),
+            started_at_ms: self.inner.started_at_ms,
+            ffmpeg: ffmpeg.is_some(),
+            ffmpeg_path: ffmpeg.map(|p| p.display().to_string()),
+            stats: self.system_stats(),
+        }
+    }
+
+    /// Collects the statistics, updates the state and publishes the frame.
+    pub fn collect_now(&self) -> Arc<HubFrame> {
+        let now = Instant::now();
+        let config = self.inner.config.config();
+        let runtime = self.inner.runtime.clone();
+        let sessions = runtime.session_registry().snapshots();
+        let mut session_counts: HashMap<&str, u32> = HashMap::new();
+        for s in &sessions {
+            *session_counts.entry(s.stream.as_str()).or_default() += 1;
+        }
+
+        // System numbers first: they do not depend on the state lock.
+        let sample = sys::read_sample();
+        let gauges = sys::read_instant();
+        let rates = self
+            .inner
+            .rates
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .update(now, sample);
+
+        let mut guard = self
+            .inner
+            .state
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let state = &mut *guard;
+        let order: Vec<String> = config.streams.iter().map(|s| s.id.clone()).collect();
+        let mut new_rows: Vec<StreamRow> = Vec::with_capacity(order.len());
+        for stream in &config.streams {
+            let first_seen = *state.first_seen.entry(stream.id.clone()).or_insert(now);
+            let sessions = session_counts.get(stream.id.as_str()).copied().unwrap_or(0);
+            let (row, cc_total) = build_row(
+                stream,
+                &runtime,
+                sessions,
+                now.saturating_duration_since(first_seen),
+            );
+            let cc = state.cc_history.entry(stream.id.clone()).or_default();
+            cc.push_back(cc_total);
+            while cc.len() > HISTORY + 1 {
+                cc.pop_front();
+            }
+            let cc_1m = cc
+                .front()
+                .map_or(0, |first| cc_total.saturating_sub(*first));
+            let hist = state.history.entry(stream.id.clone()).or_default();
+            hist.push_back(u32::try_from(row.bitrate_bps.div_ceil(1000)).unwrap_or(u32::MAX));
+            while hist.len() > HISTORY {
+                hist.pop_front();
+            }
+            new_rows.push(StreamRow {
+                cc_errors_1m: cc_1m,
+                ..row
+            });
+        }
+
+        let mut changed = Vec::new();
+        for row in &new_rows {
+            if state.rows.get(&row.id) != Some(row) {
+                changed.push(row.clone());
+            }
+        }
+        let removed: Vec<String> = state
+            .rows
+            .keys()
+            .filter(|id| !order.contains(id))
+            .cloned()
+            .collect();
+        for id in &removed {
+            state.rows.remove(id);
+            state.history.remove(id);
+            state.cc_history.remove(id);
+            state.first_seen.remove(id);
+        }
+        let order_changed = state.order != order;
+        for row in new_rows {
+            state.rows.insert(row.id.clone(), row);
+        }
+        state.order.clone_from(&order);
+
+        let system = SystemStats {
+            cpu_percent: rates.cpu_percent,
+            host_cpu_percent: rates.host_cpu_percent,
+            rss_bytes: gauges.rss_bytes,
+            threads: gauges.threads,
+            load_1: gauges.load.map(|l| l.0),
+            load_5: gauges.load.map(|l| l.1),
+            load_15: gauges.load.map(|l| l.2),
+            mem_total_bytes: gauges.mem_total,
+            mem_available_bytes: gauges.mem_available,
+            net: rates.net,
+            uptime_s: self.inner.started.elapsed().as_secs(),
+            streams_total: count(state.rows.len()),
+            streams_onair: count(
+                state
+                    .rows
+                    .values()
+                    .filter(|r| r.status == StreamState::Onair)
+                    .count(),
+            ),
+            streams_error: count(
+                state
+                    .rows
+                    .values()
+                    .filter(|r| r.status == StreamState::Error)
+                    .count(),
+            ),
+            sessions: count(sessions.len()),
+        };
+        state.seq += 1;
+        let seq = state.seq;
+        state.system = Some(system.clone());
+        drop(guard);
+
+        let update = ServerMessage::StreamsUpdate(StreamsUpdate {
+            seq,
+            changed,
+            removed,
+            order: order_changed.then_some(order),
+        });
+        let frame = Arc::new(HubFrame {
+            seq,
+            streams: to_text(&update),
+            system: to_text(&ServerMessage::SystemStats(system)),
+        });
+        // No receivers is the normal case without open dashboards.
+        let _ = self.inner.tx.send(Arc::clone(&frame));
+        frame
+    }
+
+    /// Everything about one stream, or `None` when the config does not have it.
+    #[must_use]
+    pub fn stream_status(&self, id: &str) -> Option<StreamStatus> {
+        let summary = self.row(id)?;
+        let config = self.inner.config.config();
+        let cfg = config.stream(id)?;
+        let runtime = &self.inner.runtime;
+        let sid = StreamId::new(id);
+        let rt = runtime.get(&sid);
+        let info = runtime.supervised(&sid);
+        let active = runtime.active_input(&sid).map(|i| i.id);
+        let sessions: Vec<SessionInfo> = runtime
+            .sessions(&sid)
+            .iter()
+            .map(convert::session_info)
+            .collect();
+
+        let inputs = cfg
+            .inputs
+            .iter()
+            .map(|input| {
+                let irt = rt
+                    .as_ref()
+                    .and_then(|rt| rt.inputs.iter().find(|i| i.id == input.id()));
+                let analyzer = irt
+                    .and_then(|i| i.analyzer.as_ref())
+                    .map(|h| convert::analyzer_info(&h.snapshot()));
+                InputInfo {
+                    id: input.id().to_owned(),
+                    kind: input.kind().to_owned(),
+                    target: serde_json::to_value(input)
+                        .ok()
+                        .and_then(|v| convert::target_of(&v)),
+                    enabled: input.enabled(),
+                    active: active.as_deref() == Some(input.id()),
+                    signal: analyzer.as_ref().is_some_and(|a| a.onair),
+                    error: irt.and_then(|i| i.error.clone()),
+                    analyzer,
+                }
+            })
+            .collect();
+
+        let outputs = cfg
+            .outputs
+            .iter()
+            .map(|output| {
+                let oid = output.id();
+                let running = info
+                    .as_ref()
+                    .and_then(|i| i.outputs.iter().find(|o| o.id.as_str() == oid));
+                let problem = rt.as_ref().and_then(|rt| {
+                    rt.output_problems
+                        .iter()
+                        .find(|p| p.id.as_str() == oid)
+                        .map(|p| p.reason.clone())
+                });
+                let (state, reason) = if !output.enabled() {
+                    (OutputState::Disabled, None)
+                } else if let Some(reason) = problem {
+                    (OutputState::Failed, Some(reason))
+                } else if let Some(o) = running {
+                    convert::output_state(&o.status.borrow())
+                } else {
+                    (OutputState::Idle, None)
+                };
+                let stats = running.map(|o| o.stats.snapshot());
+                OutputInfo {
+                    id: oid.to_owned(),
+                    kind: output.kind().to_owned(),
+                    target: serde_json::to_value(output)
+                        .ok()
+                        .and_then(|v| convert::target_of(&v).or_else(|| default_play_path(&v, id))),
+                    state,
+                    reason,
+                    bytes: stats.map_or(0, |s| s.bytes),
+                    dropped_chunks: stats.map_or(0, |s| s.dropped_chunks),
+                    failures: stats.map_or(0, |s| s.failures),
+                    sessions: count(sessions.iter().filter(|s| s.output == oid).count()),
+                }
+            })
+            .collect();
+
+        let output_analyzer = rt
+            .as_ref()
+            .map(|rt| convert::analyzer_info(&rt.output_analyzer.snapshot()))
+            .unwrap_or_else(|| {
+                convert::analyzer_info(&gammity_core::AnalyzerHandle::new().snapshot())
+            });
+        let counters = info.as_ref().map_or_else(
+            || StreamCounters {
+                input_packets: 0,
+                output_packets: 0,
+                input_lagged_chunks: 0,
+                starts: 0,
+                restarts: 0,
+                panics: 0,
+            },
+            |i| {
+                let s = i.stats.snapshot();
+                StreamCounters {
+                    input_packets: s.input_packets,
+                    output_packets: s.output_packets,
+                    input_lagged_chunks: s.input_lagged_chunks,
+                    starts: s.starts,
+                    restarts: s.restarts,
+                    panics: s.panics,
+                }
+            },
+        );
+        Some(StreamStatus {
+            summary,
+            warnings: rt
+                .as_ref()
+                .map(|rt| rt.warnings.clone())
+                .unwrap_or_default(),
+            inputs,
+            outputs,
+            output_analyzer,
+            counters,
+            sessions,
+        })
+    }
+}
+
+/// The default path of an HTTP-TS output without `path`.
+fn default_play_path(output: &serde_json::Value, stream: &str) -> Option<String> {
+    (output.get("type")?.as_str()? == "http_ts").then(|| format!("/play/{stream}"))
+}
+
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+fn to_text(message: &ServerMessage) -> Utf8Bytes {
+    // The messages are plain data; serialization cannot fail.
+    Utf8Bytes::from(serde_json::to_string(message).unwrap_or_default())
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn empty_system() -> SystemStats {
+    SystemStats {
+        cpu_percent: None,
+        host_cpu_percent: None,
+        rss_bytes: None,
+        threads: None,
+        load_1: None,
+        load_5: None,
+        load_15: None,
+        mem_total_bytes: None,
+        mem_available_bytes: None,
+        net: Vec::new(),
+        uptime_s: 0,
+        streams_total: 0,
+        streams_onair: 0,
+        streams_error: 0,
+        sessions: 0,
+    }
+}
+
+/// Builds the table row of one configured stream and its total continuity error count.
+/// `cc_errors_1m` is filled in by the caller, which owns the history.
+fn build_row(
+    cfg: &StreamConfig,
+    runtime: &RuntimeRegistry,
+    sessions: u32,
+    age: Duration,
+) -> (StreamRow, u64) {
+    let sid = StreamId::new(&cfg.id);
+    let rt = runtime.get(&sid);
+    let info = runtime.supervised(&sid);
+    let active = runtime.active_input(&sid);
+
+    let out_snap = rt.as_ref().map(|rt| rt.output_analyzer.snapshot());
+    let in_snap = active
+        .as_ref()
+        .and_then(|i| i.analyzer.as_ref())
+        .map(gammity_core::AnalyzerHandle::snapshot);
+    let inputs_up = rt.as_ref().map_or(0, |rt| {
+        rt.inputs
+            .iter()
+            .filter(|i| i.analyzer.as_ref().is_some_and(|a| a.snapshot().onair))
+            .count()
+    });
+    let outputs_enabled = cfg.outputs.iter().filter(|o| o.enabled()).count();
+    let outputs_running = info.as_ref().map_or(0, |i| {
+        i.outputs
+            .iter()
+            .filter(|o| *o.status.borrow() == gammity_core::OutputStatus::Running)
+            .count()
+    });
+
+    let (status, issue) = stream_state(
+        cfg.enabled,
+        rt.as_deref(),
+        info.as_ref(),
+        out_snap.as_ref().is_some_and(|s| s.onair),
+        in_snap.as_ref().is_some_and(|s| s.onair),
+        active.is_some(),
+        age,
+    );
+
+    let cc_total = in_snap
+        .as_ref()
+        .or(out_snap.as_ref())
+        .map_or(0, |s| s.cc_errors);
+    let row = StreamRow {
+        id: cfg.id.clone(),
+        name: cfg.name.clone().unwrap_or_else(|| cfg.id.clone()),
+        description: cfg.description.clone(),
+        tags: cfg.tags.clone(),
+        enabled: cfg.enabled,
+        status,
+        issue,
+        active_input: active.as_ref().map(|i| InputRef {
+            id: i.id.clone(),
+            kind: i.kind.clone(),
+        }),
+        inputs_total: count(cfg.inputs.iter().filter(|i| i.enabled()).count()),
+        inputs_up: count(inputs_up),
+        outputs_total: count(outputs_enabled),
+        outputs_running: count(outputs_running),
+        bitrate_bps: out_snap.as_ref().map_or(0, |s| s.bitrate_bps),
+        input_bitrate_bps: in_snap.as_ref().map_or(0, |s| s.bitrate_bps),
+        cc_errors: cc_total,
+        cc_errors_1m: 0,
+        scrambled: in_snap
+            .as_ref()
+            .or(out_snap.as_ref())
+            .is_some_and(|s| s.scrambled),
+        sessions,
+        restarts: info.as_ref().map_or(0, |i| i.stats.restarts.get()),
+        spark: None,
+    };
+    (row, cc_total)
+}
+
+/// Decides the overall state of a stream and the reason when it is an error.
+fn stream_state(
+    enabled: bool,
+    rt: Option<&StreamRuntime>,
+    info: Option<&StreamInfo>,
+    out_onair: bool,
+    in_onair: bool,
+    has_active_input: bool,
+    age: Duration,
+) -> (StreamState, Option<String>) {
+    if !enabled {
+        return (StreamState::Off, None);
+    }
+    let Some(rt) = rt else {
+        return (StreamState::Starting, None);
+    };
+    if let CoreStatus::Failed { reason } = &rt.status {
+        return (StreamState::Error, Some(reason.clone()));
+    }
+    if out_onair {
+        return (StreamState::Onair, None);
+    }
+    if info.is_none() || age < GRACE {
+        return (StreamState::Starting, None);
+    }
+    let issue = if let Some(p) = rt.output_problems.first() {
+        format!("uitvoer {} niet gestart: {}", p.id, p.reason)
+    } else if !has_active_input {
+        "geen bruikbare input".to_owned()
+    } else if !in_onair {
+        "geen signaal op de actieve input".to_owned()
+    } else {
+        "geen geldige uitvoer (PAT/PMT ontbreekt)".to_owned()
+    };
+    (StreamState::Error, Some(issue))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disabled_and_unapplied_streams() {
+        let (s, _) = stream_state(false, None, None, false, false, false, Duration::ZERO);
+        assert_eq!(s, StreamState::Off);
+        let (s, issue) = stream_state(true, None, None, false, false, false, Duration::ZERO);
+        assert_eq!(s, StreamState::Starting);
+        assert!(issue.is_none());
+    }
+
+    #[test]
+    fn history_constants_are_sane() {
+        assert_eq!(HISTORY, 60);
+        assert_eq!(TICK, Duration::from_secs(1));
+    }
+}

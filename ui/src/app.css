@@ -13,6 +13,7 @@
   --ok: #15803d;
   --warn: #b45309;
   --bad: #b91c1c;
+  --info: #1d4ed8;
   color-scheme: light;
 }
 
@@ -29,6 +30,7 @@
     --ok: #4ade80;
     --warn: #fbbf24;
     --bad: #f87171;
+    --info: #60a5fa;
     color-scheme: dark;
   }
 }
@@ -45,6 +47,7 @@
   --ok: #4ade80;
   --warn: #fbbf24;
   --bad: #f87171;
+  --info: #60a5fa;
   color-scheme: dark;
 }
 
@@ -60,6 +63,7 @@
   --color-ok: var(--ok);
   --color-warn: var(--warn);
   --color-bad: var(--bad);
+  --color-info: var(--info);
   --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 }
@@ -82,4 +86,105 @@ body {
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+/* Numbers line up in columns. */
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Dense data tables (the NOC look): small caps headers, tight rows, subtle row separation. */
+.tbl {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.tbl th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-align: left;
+  text-transform: uppercase;
+  white-space: nowrap;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.tbl th.r,
+.tbl td.r {
+  text-align: right;
+}
+.tbl td {
+  padding: 5px 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  vertical-align: middle;
+}
+.tbl tbody tr:last-child td {
+  border-bottom: 0;
+}
+.tbl tbody tr.click {
+  cursor: pointer;
+}
+.tbl tbody tr.click:hover td {
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+}
+
+/* A coloured bar on the left edge of a row shows the state at a glance. */
+.tbl td.edge {
+  padding-left: 0;
+  width: 4px;
+  padding-right: 0;
+}
+.tbl td.edge span {
+  display: block;
+  width: 4px;
+  height: 30px;
+  border-radius: 0 2px 2px 0;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 5px;
+  padding: 3px 9px;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.btn:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+.btn:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.btn.danger {
+  border-color: color-mix(in srgb, var(--bad) 55%, var(--border));
+  color: var(--bad);
+}
+.btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

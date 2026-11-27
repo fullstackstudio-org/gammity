@@ -14,12 +14,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gammity_config::model::Settings;
+use gammity_config::model::{Settings, Stream};
 use gammity_config::{Config, ConfigDiff, StreamChange};
 use gammity_core::{
     Analyzer, AnalyzerHandle, ApplyPlan, Demand, PsiVersionStore, RecvError, RegistryConfig,
     RuntimeRegistry, SessionRegistry, SourceFactory, SourceKey, SourceRegistry, StreamId,
-    Supervisor, SupervisorConfig, SupervisorView, TaskTracker,
+    StreamRuntime, StreamSettings, Supervisor, SupervisorConfig, SupervisorView, TaskTracker,
 };
 use gammity_output::PlayRegistry;
 use tokio::time::Instant;
@@ -141,33 +141,9 @@ impl Engine {
             let Some(stream) = config.stream(&change.id) else {
                 continue;
             };
-            let extras = self.extras.entry(id.clone()).or_default();
-            if change.change == StreamChange::Add {
-                // A new stream starts with fresh counters.
-                *extras = StreamExtras::default();
-            }
-            let ctx = WiringCtx {
-                play: &self.play,
-                versions: &self.versions,
-                settings,
-            };
-            let b = wiring::build_stream(stream, ctx, &extras.analyzers);
-            for w in &b.runtime.warnings {
-                tracing::warn!(stream = %id, "{w}");
-            }
-            for p in &b.runtime.output_problems {
-                tracing::error!(stream = %id, output = %p.id, "output not started: {}", p.reason);
-            }
-            if let gammity_core::StreamStatus::Failed { reason } = &b.runtime.status {
-                tracing::error!(stream = %id, "stream cannot run: {reason}");
-            }
-            plans.push(match change.change {
-                StreamChange::UpdateMeta => ApplyPlan::UpdateMeta(b.spec),
-                StreamChange::ReconcileOutputs => ApplyPlan::ReconcileOutputs(b.spec),
-                StreamChange::Restart => ApplyPlan::Restart(b.spec),
-                _ => ApplyPlan::Add(b.spec),
-            });
-            built.push((id, b.runtime, b.used_inputs));
+            let (plan, runtime, used) = self.prepare(stream, &id, settings, change.change);
+            plans.push(plan);
+            built.push((id, runtime, used));
         }
         tracing::debug!(plans = plans.len(), "applying config");
         self.supervisor.apply_all(plans).await;
@@ -195,6 +171,68 @@ impl Engine {
         }
         self.applied = config;
         diff
+    }
+
+    /// Builds the plan, the runtime record and the used inputs of one stream.
+    fn prepare(
+        &mut self,
+        stream: &Stream,
+        id: &StreamId,
+        settings: StreamSettings,
+        change: StreamChange,
+    ) -> (ApplyPlan, StreamRuntime, Vec<UsedInput>) {
+        let extras = self.extras.entry(id.clone()).or_default();
+        if change == StreamChange::Add {
+            // A new stream starts with fresh counters.
+            *extras = StreamExtras::default();
+        }
+        let ctx = WiringCtx {
+            play: &self.play,
+            versions: &self.versions,
+            settings,
+        };
+        let b = wiring::build_stream(stream, ctx, &extras.analyzers);
+        for w in &b.runtime.warnings {
+            tracing::warn!(stream = %id, "{w}");
+        }
+        for p in &b.runtime.output_problems {
+            tracing::error!(stream = %id, output = %p.id, "output not started: {}", p.reason);
+        }
+        if let gammity_core::StreamStatus::Failed { reason } = &b.runtime.status {
+            tracing::error!(stream = %id, "stream cannot run: {reason}");
+        }
+        let plan = match change {
+            StreamChange::UpdateMeta => ApplyPlan::UpdateMeta(b.spec),
+            StreamChange::ReconcileOutputs => ApplyPlan::ReconcileOutputs(b.spec),
+            StreamChange::Restart => ApplyPlan::Restart(b.spec),
+            _ => ApplyPlan::Add(b.spec),
+        };
+        (plan, b.runtime, b.used_inputs)
+    }
+
+    /// Restarts one stream with the config it runs with; nothing is written to the config.
+    /// The error is a message for people.
+    pub async fn restart_stream(&mut self, id: &str) -> Result<(), String> {
+        let config = Arc::clone(&self.applied);
+        let stream = config
+            .stream(id)
+            .ok_or_else(|| format!("stream '{id}' bestaat niet"))?;
+        if !stream.enabled {
+            return Err("de stream staat uit".to_owned());
+        }
+        let sid = StreamId::new(id);
+        let settings = wiring::stream_settings(&self.boot, &config.settings);
+        tracing::info!(stream = %sid, "restart requested");
+        let (plan, mut runtime, used) = self.prepare(stream, &sid, settings, StreamChange::Restart);
+        self.supervisor.apply(plan).await;
+        self.sync_taps(&sid, &used);
+        if let Some(extras) = self.extras.get(&sid) {
+            for input in &mut runtime.inputs {
+                input.analyzer = extras.taps.get(&input.id).map(|t| t.handle.clone());
+            }
+        }
+        self.runtime.insert(runtime);
+        Ok(())
     }
 
     /// Starts, keeps or stops the input taps of a stream so they match `used`.

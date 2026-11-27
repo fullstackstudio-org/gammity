@@ -15,6 +15,11 @@ struct Assets;
 const INDEX: &str = "index.html";
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 const NO_CACHE: &str = "no-cache";
+/// Strict CSP: only own scripts (no inline scripts), own styles (the UI sets some style
+/// attributes), same-origin API and WebSocket.
+const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; \
+form-action 'self'; frame-ancestors 'none'";
 
 /// Cache-Control value for an embedded file path (without leading slash).
 fn cache_control(path: &str) -> &'static str {
@@ -75,7 +80,11 @@ pub(crate) fn serve(method: &Method, request_path: &str, headers: &HeaderMap) ->
 
     let mut builder = Response::builder()
         .header(header::ETAG, etag.as_str())
-        .header(header::CACHE_CONTROL, cache);
+        .header(header::CACHE_CONTROL, cache)
+        .header(header::CONTENT_SECURITY_POLICY, CSP)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::REFERRER_POLICY, "no-referrer")
+        .header(header::X_FRAME_OPTIONS, "DENY");
 
     if etag_matches(headers, &etag) {
         return builder
