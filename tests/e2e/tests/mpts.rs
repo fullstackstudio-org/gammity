@@ -1,0 +1,59 @@
+//! A three-program MPTS: each program selected with `pnr` (alone, and combined with a filter
+//! and a remap), and the default when `pnr` is absent.
+
+use gammity_e2e::config::Transform;
+use gammity_e2e::scenario::*;
+use gammity_e2e::verify::pids_of;
+use gammity_ts::StreamKind;
+
+const MPTS: &str = "mpts_3programs.ts";
+
+/// Without `pnr` an MPTS input yields its first program (the output is always an SPTS).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn udp_to_udp_mpts_without_pnr_gives_the_first_program() {
+    let t = Transform {
+        expect_pnr: Some(101),
+        ..Transform::none()
+    };
+    udp_to_udp(MPTS, &t).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn file_to_http_program_101() {
+    file_to_http(MPTS, &Transform::program(101)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn file_to_http_program_102() {
+    file_to_http(MPTS, &Transform::program(102)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn file_to_http_program_103_audio_only() {
+    file_to_http(MPTS, &Transform::program(103)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn udp_to_udp_program_102() {
+    udp_to_udp(MPTS, &Transform::program(102)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn udp_to_http_program_101_without_audio() {
+    let mut t = Transform::program(101);
+    t.drop = pids_of(MPTS, Some(101), StreamKind::Audio);
+    udp_to_http(MPTS, &t).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn http_to_udp_program_102_with_remapped_video() {
+    let mut t = Transform::program(102);
+    let video = pids_of(MPTS, Some(102), StreamKind::Video);
+    t.remap = vec![(video[0], 0x200)];
+    http_to_udp(MPTS, &t).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn srt_listener_to_udp_program_103() {
+    srt_listener_to_udp(MPTS, &Transform::program(103)).await;
+}

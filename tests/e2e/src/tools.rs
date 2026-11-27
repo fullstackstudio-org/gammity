@@ -1,0 +1,149 @@
+//! External tools (ffmpeg, ffprobe, TSDuck, srt-live-transmit): detection, skip rules and
+//! wrappers that turn their output into assertions.
+//!
+//! A missing tool normally skips the scenario that needs it, with a visible message. Set
+//! `E2E_REQUIRE` to a comma-separated list of tool names (or `all`) to turn a missing tool
+//! into a failure instead: CI requires `ffmpeg,ffprobe`, the Linux test VM requires `all`.
+//! Tool names: `ffmpeg`, `ffprobe`, `ffmpeg-srt`, `tsp`, `srt-live-transmit`.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+/// Whether `tool` can be started at all (any exit status counts).
+fn runs(tool: &str, arg: &str) -> bool {
+    Command::new(tool)
+        .arg(arg)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok()
+}
+
+fn ffmpeg_has_srt() -> bool {
+    Command::new("ffmpeg")
+        .args(["-hide_banner", "-protocols"])
+        .output()
+        .is_ok_and(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .any(|l| l.trim() == "srt")
+        })
+}
+
+fn available(tool: &str) -> bool {
+    match tool {
+        "ffmpeg" => runs("ffmpeg", "-version"),
+        "ffprobe" => runs("ffprobe", "-version"),
+        "ffmpeg-srt" => runs("ffmpeg", "-version") && ffmpeg_has_srt(),
+        "tsp" => runs("tsp", "--version"),
+        "srt-live-transmit" => runs("srt-live-transmit", "-version"),
+        other => panic!("unknown tool name {other:?}"),
+    }
+}
+
+/// Returns `true` if the tool is present. If not: panics when the tool is listed in
+/// `E2E_REQUIRE`, otherwise prints why the scenario is skipped and returns `false`.
+pub fn have(tool: &str) -> bool {
+    if available(tool) {
+        return true;
+    }
+    let required = std::env::var("E2E_REQUIRE").unwrap_or_default();
+    if required
+        .split(',')
+        .map(str::trim)
+        .any(|r| r == "all" || r == tool)
+    {
+        panic!("required tool {tool:?} is not available (E2E_REQUIRE={required})");
+    }
+    eprintln!("SKIPPED: {tool} is not available on this machine");
+    false
+}
+
+/// Skips the rest of a test (with a message) when a tool is missing.
+#[macro_export]
+macro_rules! require_tool {
+    ($tool:expr) => {
+        if !$crate::tools::have($tool) {
+            return;
+        }
+    };
+}
+
+/// Streams of one program as ffprobe sees them: PID -> (codec type, codec name).
+pub type ProbeStreams = BTreeMap<u16, (String, String)>;
+
+/// ffprobe's view of a file: program number -> its streams.
+pub type Probe = BTreeMap<u16, ProbeStreams>;
+
+/// Runs `ffprobe -show_programs` on a file.
+pub fn ffprobe(path: &Path) -> Probe {
+    let out = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_programs",
+            "-show_streams",
+            "-of",
+            "json",
+        ])
+        .arg(path)
+        .output()
+        .expect("run ffprobe");
+    assert!(
+        out.status.success(),
+        "ffprobe failed on {}: {}",
+        path.display(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("ffprobe json");
+    let mut probe = Probe::new();
+    for program in json["programs"].as_array().into_iter().flatten() {
+        let id = program["program_id"]
+            .as_u64()
+            .and_then(|v| u16::try_from(v).ok())
+            .expect("program_id");
+        let streams = probe.entry(id).or_default();
+        for s in program["streams"].as_array().into_iter().flatten() {
+            let pid = s["id"]
+                .as_str()
+                .and_then(|v| u16::from_str_radix(v.trim_start_matches("0x"), 16).ok())
+                .expect("stream id");
+            streams.insert(
+                pid,
+                (
+                    s["codec_type"].as_str().unwrap_or("?").to_owned(),
+                    s["codec_name"].as_str().unwrap_or("?").to_owned(),
+                ),
+            );
+        }
+    }
+    probe
+}
+
+/// Runs TSDuck's continuity checker over a capture and returns what it complained about.
+///
+/// `tsp` exits 0 whatever it finds, so the report lines are the verdict. `pcrverify` is left
+/// out on purpose: on a file it compares PCRs to the (non-constant) read timing and reports
+/// jitter for any VBR stream; PCR ordering and spacing are checked on the capture instead.
+pub fn tsp_continuity(path: &Path) -> Vec<String> {
+    let out = Command::new("tsp")
+        .args(["-I", "file"])
+        .arg(path)
+        .args(["-P", "continuity", "-O", "drop"])
+        .output()
+        .expect("run tsp");
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    text.lines()
+        .filter(|l| {
+            let l = l.to_ascii_lowercase();
+            l.contains("continuity:") || l.contains("error")
+        })
+        .map(str::to_owned)
+        .collect()
+}

@@ -9,7 +9,11 @@ ffmpeg door `scripts/gen-fixtures.sh`. Er zit geen echt uitzendmateriaal in. Opn
 
 Andere ffmpeg-versies kunnen andere bytes opleveren. De tests in `crates/gammity-ts/tests/fixtures.rs`
 controleren structuur (PID's, programmanummers, codecs, talen) en byte-exacte roundtrips van de PSI, dus na
-opnieuw genereren moeten ze nog steeds slagen.
+opnieuw genereren moeten ze nog steeds slagen. De end-to-end-tests (`tests/e2e`, zie `docs/testing.md`) lezen
+programma's, PID's en streamtypes uit de fixtures zelf, dus ook zij blijven slagen zolang de structuur
+(één of drie programma's, een PCR per programma, video + audio) gelijk blijft. De fixtures duren bewust maar
+ongeveer 2 seconden en blijven onder 1 MB; de e2e-tests herhalen ze eindeloos (met doorlopende continuity
+counters) als ze een langere stream nodig hebben, dus er is geen aparte lange variant.
 
 | Bestand | Inhoud |
 | --- | --- |

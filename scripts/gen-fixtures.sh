@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Generates the small synthetic MPEG-TS fixtures in tests/fixtures/ with ffmpeg.
 # All content is synthetic (testsrc + sine); no real broadcast material.
+# Used by crates/gammity-ts/tests and by tests/e2e (see docs/testing.md). The e2e tests read
+# programs and PIDs from the files, so changing PID numbers here is fine; keeping one video
+# stream per SPTS fixture and one PCR per program is not optional.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

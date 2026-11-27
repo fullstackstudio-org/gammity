@@ -659,6 +659,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "gammity-e2e"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "gammity-srt",
+ "gammity-ts",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "gammity-epg"
 version = "0.1.0"
 

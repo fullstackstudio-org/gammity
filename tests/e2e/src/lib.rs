@@ -1,0 +1,22 @@
+//! End-to-end harness for gammity.
+//!
+//! Tests start the real `gammity` binary with a temporary config, feed it through loopback
+//! (UDP, HTTP, SRT, file), capture what comes out and check it with `gammity-ts`, `ffprobe`
+//! and TSDuck. See `docs/testing.md` for how to run them and which tools they use.
+//!
+//! This crate is test support: panicking on setup errors is the intended failure mode.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::needless_pass_by_value
+)]
+
+pub mod analyze;
+pub mod capture;
+pub mod config;
+pub mod process;
+pub mod scenario;
+pub mod scenario_external;
+pub mod sender;
+pub mod tools;
+pub mod verify;

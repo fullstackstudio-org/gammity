@@ -57,7 +57,34 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --workspace --exclude gammity-e2e
+
+  e2e:
+    name: End-to-end (loopback)
+    runs-on: ubuntu-latest
+    needs: ui
+    env:
+      # A missing ffmpeg/ffprobe must fail the job, not skip the checks. srt-live-transmit and
+      # TSDuck are optional here: their scenarios skip with a visible message.
+      E2E_REQUIRE: ffmpeg,ffprobe
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-dist
+          path: ui/dist
+      - name: Install ffmpeg and SRT tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          sudo apt-get install -y --no-install-recommends srt-tools || echo "srt-tools not available, srt-live-transmit scenarios will skip"
+      - name: Install toolchain
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: e2e
+      - name: End-to-end tests
+        run: cargo test -p gammity-e2e -- --nocapture --test-threads=4
 
   deny:
     name: cargo-deny
