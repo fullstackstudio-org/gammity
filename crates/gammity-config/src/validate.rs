@@ -1,0 +1,893 @@
+//! Semantic validation: everything the JSON schema cannot express.
+//!
+//! Every problem is an [`Issue`] with a path such as `streams[2].outputs[0].port`. Messages are
+//! Dutch because they are shown to operators.
+
+use std::{collections::HashMap, fmt, net::SocketAddr};
+
+use crate::{
+    model::{
+        Config, EpgDefaults, FileInput, HlsInput, HttpInput, Input, ListenerRole, Output,
+        PidLayout, PlayPolicy, PlayRequire, PreviewMode, Processing, PsiMode, SCHEMA_VERSION,
+        ServiceInfo, SrtInput, SrtMode, SrtOutput, Stream, StreamEpg, UdpInput, UdpOutput,
+    },
+    secret::{Secret, SecretKind},
+};
+
+/// How serious an [`Issue`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    /// The config cannot be used.
+    Error,
+    /// The config works but something is probably not intended.
+    Warning,
+}
+
+/// One validation finding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Issue {
+    /// Error or warning.
+    pub severity: Severity,
+    /// Location in the config, for example `streams[2].outputs[0].port`. Empty for the whole file.
+    pub path: String,
+    /// What is wrong, for people.
+    pub message: String,
+}
+
+impl Issue {
+    /// An error at `path`.
+    pub fn error(path: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            severity: Severity::Error,
+            path: path.into(),
+            message: message.into(),
+        }
+    }
+
+    /// A warning at `path`.
+    pub fn warning(path: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            severity: Severity::Warning,
+            path: path.into(),
+            message: message.into(),
+        }
+    }
+
+    /// Whether this is an error.
+    #[must_use]
+    pub fn is_error(&self) -> bool {
+        self.severity == Severity::Error
+    }
+}
+
+impl fmt::Display for Issue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.path.is_empty() {
+            f.write_str(&self.message)
+        } else {
+            write!(f, "{}: {}", self.path, self.message)
+        }
+    }
+}
+
+/// Whether any issue is an error.
+#[must_use]
+pub fn has_errors(issues: &[Issue]) -> bool {
+    issues.iter().any(Issue::is_error)
+}
+
+/// Validate a parsed config. Returns errors and warnings in file order.
+#[must_use]
+pub fn validate(config: &Config) -> Vec<Issue> {
+    let mut v = Validator::default();
+    v.config(config);
+    v.issues
+}
+
+const NOT_SUPPORTED: &str = "nog niet ondersteund";
+
+#[derive(Default)]
+struct Validator {
+    issues: Vec<Issue>,
+}
+
+impl Validator {
+    fn error(&mut self, path: &str, message: impl Into<String>) {
+        self.issues.push(Issue::error(path, message));
+    }
+
+    fn warn(&mut self, path: &str, message: impl Into<String>) {
+        self.issues.push(Issue::warning(path, message));
+    }
+
+    /// Error when `value` is outside `min..=max`.
+    fn range(&mut self, path: &str, value: u64, min: u64, max: u64) {
+        if value < min || value > max {
+            let message = if max == u64::MAX {
+                format!("moet minimaal {min} zijn (nu {value})")
+            } else {
+                format!("moet tussen {min} en {max} liggen (nu {value})")
+            };
+            self.error(path, message);
+        }
+    }
+
+    fn min(&mut self, path: &str, value: impl Into<u64>, min: u64) {
+        self.range(path, value.into(), min, u64::MAX);
+    }
+
+    fn secret(&mut self, path: &str, secret: &Secret) {
+        match secret.kind() {
+            SecretKind::Literal => {}
+            SecretKind::Invalid => self.error(
+                path,
+                "ongeldige verwijzing, gebruik de vorm ${env:NAAM} met NAAM uit letters, cijfers en _",
+            ),
+            SecretKind::Env(name) => {
+                if std::env::var_os(name).is_none() {
+                    self.warn(path, format!("omgevingsvariabele {name} is niet gezet"));
+                }
+            }
+        }
+    }
+
+    fn config(&mut self, c: &Config) {
+        if c.version != SCHEMA_VERSION {
+            self.error(
+                "version",
+                format!(
+                    "schemaversie {} wordt niet ondersteund, verwacht {SCHEMA_VERSION}",
+                    c.version
+                ),
+            );
+        }
+        self.settings(c);
+        self.http(c);
+        self.auth(c);
+        self.logging(c);
+        self.epg(c);
+        self.streams(c);
+        self.outputs_across_streams(c);
+        self.reserved(c);
+    }
+
+    fn settings(&mut self, c: &Config) {
+        let s = &c.settings;
+        if let Some(threads) = s.threads {
+            self.min("settings.threads", threads, 1);
+        }
+        self.range("settings.flush_ms", s.flush_ms.into(), 1, 1000);
+        self.min("settings.source_bus_chunks", s.source_bus_chunks, 16);
+        self.min("settings.stream_bus_chunks", s.stream_bus_chunks, 16);
+        self.min("settings.preview_concurrency", s.preview_concurrency, 1);
+        if s.ffmpeg_path.as_deref().is_some_and(str::is_empty) {
+            self.error("settings.ffmpeg_path", "mag niet leeg zijn");
+        }
+    }
+
+    fn http(&mut self, c: &Config) {
+        let listeners = &c.http.listeners;
+        for (i, l) in listeners.iter().enumerate() {
+            let base = format!("http.listeners[{i}]");
+            if l.roles.is_empty() {
+                self.error(&format!("{base}.roles"), "minstens één rol is nodig");
+            }
+            if let Some(tls) = &l.tls {
+                if tls.cert.is_empty() {
+                    self.error(&format!("{base}.tls.cert"), "mag niet leeg zijn");
+                }
+                if tls.key.is_empty() {
+                    self.error(&format!("{base}.tls.key"), "mag niet leeg zijn");
+                }
+            }
+            if let Some(j) = listeners[..i]
+                .iter()
+                .position(|o| binds_overlap(o.bind, l.bind))
+            {
+                self.error(
+                    &format!("{base}.bind"),
+                    format!(
+                        "adres {} botst met http.listeners[{j}] ({})",
+                        l.bind, listeners[j].bind
+                    ),
+                );
+            }
+        }
+        if !listeners
+            .iter()
+            .any(|l| l.roles.contains(&ListenerRole::Api))
+        {
+            self.warn(
+                "http.listeners",
+                "geen listener met de rol api: de API en het dashboard zijn niet bereikbaar",
+            );
+        }
+    }
+
+    fn auth(&mut self, c: &Config) {
+        let a = &c.auth;
+        self.min("auth.session_ttl_s", a.session_ttl_s, 1);
+        self.min("auth.login_rate_limit", a.login_rate_limit, 1);
+        self.play_policy("auth.play", &a.play);
+        if a.backend.as_ref().is_some_and(|b| !b.is_null()) {
+            self.error("auth.backend", NOT_SUPPORTED);
+        }
+
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        for (i, u) in c.users.iter().enumerate() {
+            let base = format!("users[{i}]");
+            if u.name.is_empty() {
+                self.error(&format!("{base}.name"), "mag niet leeg zijn");
+            } else if let Some(first) = seen.insert(&u.name, i) {
+                self.error(
+                    &format!("{base}.name"),
+                    format!(
+                        "gebruikersnaam {:?} komt ook voor in users[{first}]",
+                        u.name
+                    ),
+                );
+            }
+            if !is_argon2id_hash(&u.password_hash) {
+                self.error(
+                    &format!("{base}.password_hash"),
+                    "geen geldige argon2id-hash, maak er een met `gammity hash-password`",
+                );
+            }
+        }
+
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        for (i, t) in c.api_tokens.iter().enumerate() {
+            let base = format!("api_tokens[{i}]");
+            if t.name.is_empty() {
+                self.error(&format!("{base}.name"), "mag niet leeg zijn");
+            } else if let Some(first) = seen.insert(&t.name, i) {
+                self.error(
+                    &format!("{base}.name"),
+                    format!(
+                        "tokennaam {:?} komt ook voor in api_tokens[{first}]",
+                        t.name
+                    ),
+                );
+            }
+            if t.token_hash.len() != 64 || !t.token_hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                self.error(
+                    &format!("{base}.token_hash"),
+                    "moet een SHA-256 zijn van 64 hexadecimale tekens",
+                );
+            }
+        }
+    }
+
+    fn play_policy(&mut self, base: &str, p: &PlayPolicy) {
+        self.min(&format!("{base}.token_ttl_s"), p.token_ttl_s, 1);
+        if let Some(secret) = &p.token_secret {
+            self.secret(&format!("{base}.token_secret"), secret);
+        }
+        if p.require == PlayRequire::Token && p.token_secret.is_none() {
+            self.error(
+                &format!("{base}.token_secret"),
+                "is verplicht als require = \"token\"",
+            );
+        }
+    }
+
+    fn logging(&mut self, c: &Config) {
+        self.min("logging.ring_size", c.logging.ring_size, 1);
+        if let Some(file) = &c.logging.file {
+            if file.path.is_empty() {
+                self.error("logging.file.path", "mag niet leeg zijn");
+            }
+            self.min("logging.file.max_size_mb", file.max_size_mb, 1);
+        }
+    }
+
+    fn epg(&mut self, c: &Config) {
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        for (i, s) in c.epg.sources.iter().enumerate() {
+            let base = format!("epg.sources[{i}]");
+            if !valid_id(&s.id) {
+                self.error(&format!("{base}.id"), ID_RULE);
+            } else if let Some(first) = seen.insert(&s.id, i) {
+                self.error(
+                    &format!("{base}.id"),
+                    format!("id {:?} komt ook voor in epg.sources[{first}]", s.id),
+                );
+            }
+            match (&s.url, &s.path) {
+                (Some(_), Some(_)) => self.error(&base, "url en path sluiten elkaar uit"),
+                (None, None) => self.error(&base, "geef een url of een path op"),
+                (Some(url), None) => {
+                    if !is_http_url(url) {
+                        self.error(&format!("{base}.url"), URL_RULE);
+                    }
+                }
+                (None, Some(path)) => {
+                    if path.is_empty() {
+                        self.error(&format!("{base}.path"), "mag niet leeg zijn");
+                    }
+                }
+            }
+            self.range(
+                &format!("{base}.refresh_s"),
+                s.refresh_s.into(),
+                60,
+                u64::MAX,
+            );
+            self.min(&format!("{base}.timeout_s"), s.timeout_s, 1);
+            if s.timezone.as_deref().is_some_and(str::is_empty) {
+                self.error(&format!("{base}.timezone"), "mag niet leeg zijn");
+            }
+        }
+        self.epg_defaults("epg.defaults", &c.epg.defaults);
+    }
+
+    fn epg_defaults(&mut self, base: &str, d: &EpgDefaults) {
+        if let Some(lang) = &d.language {
+            self.lang(&format!("{base}.language"), lang);
+        }
+        if let Some(days) = d.schedule_days {
+            self.range(&format!("{base}.schedule_days"), days.into(), 1, 14);
+        }
+        if let Some(rate) = d.max_bitrate_kbps {
+            self.min(&format!("{base}.max_bitrate_kbps"), rate, 1);
+        }
+    }
+
+    fn lang(&mut self, path: &str, lang: &str) {
+        if !is_lang(lang) {
+            self.error(
+                path,
+                "moet een taalcode van 3 kleine letters zijn (ISO 639-2), bijvoorbeeld nld",
+            );
+        }
+    }
+
+    fn streams(&mut self, c: &Config) {
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        for (i, s) in c.streams.iter().enumerate() {
+            let base = format!("streams[{i}]");
+            if !valid_id(&s.id) {
+                self.error(&format!("{base}.id"), ID_RULE);
+            } else if let Some(first) = seen.insert(&s.id, i) {
+                self.error(
+                    &format!("{base}.id"),
+                    format!("stream-id {:?} komt ook voor in streams[{first}]", s.id),
+                );
+            }
+            self.stream(c, &base, s);
+        }
+    }
+
+    fn stream(&mut self, c: &Config, base: &str, s: &Stream) {
+        if let Some(od) = &s.on_demand {
+            self.min(
+                &format!("{base}.on_demand.idle_timeout_s"),
+                od.idle_timeout_s,
+                1,
+            );
+        }
+
+        if s.inputs.is_empty() {
+            self.error(&format!("{base}.inputs"), "minstens één input is nodig");
+        }
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        for (j, input) in s.inputs.iter().enumerate() {
+            let ibase = format!("{base}.inputs[{j}]");
+            if !valid_id(input.id()) {
+                self.error(&format!("{ibase}.id"), ID_RULE);
+            } else if let Some(first) = seen.insert(input.id(), j) {
+                self.error(
+                    &format!("{ibase}.id"),
+                    format!(
+                        "input-id {:?} komt ook voor in {base}.inputs[{first}]",
+                        input.id()
+                    ),
+                );
+            }
+            if let Some(pnr) = input.pnr() {
+                self.min(&format!("{ibase}.pnr"), pnr, 1);
+            }
+            if let Some(t) = input.timeout_s() {
+                self.min(&format!("{ibase}.timeout_s"), t, 1);
+            }
+            self.input(&ibase, input);
+        }
+
+        if let Some(t) = s.backup.timeout_s {
+            self.min(&format!("{base}.backup.timeout_s"), t, 1);
+        }
+
+        self.processing(base, &s.processing);
+
+        if let Some(epg) = &s.epg {
+            self.stream_epg(c, &format!("{base}.epg"), epg);
+        }
+
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        for (j, output) in s.outputs.iter().enumerate() {
+            let obase = format!("{base}.outputs[{j}]");
+            if !valid_id(output.id()) {
+                self.error(&format!("{obase}.id"), ID_RULE);
+            } else if let Some(first) = seen.insert(output.id(), j) {
+                self.error(
+                    &format!("{obase}.id"),
+                    format!(
+                        "output-id {:?} komt ook voor in {base}.outputs[{first}]",
+                        output.id()
+                    ),
+                );
+            }
+            self.output(&obase, &s.id, output);
+        }
+
+        if let Some(play) = &s.play {
+            self.play_policy(&format!("{base}.play"), play);
+        }
+    }
+
+    fn stream_epg(&mut self, c: &Config, base: &str, epg: &StreamEpg) {
+        if !c.epg.sources.iter().any(|s| s.id == epg.source) {
+            self.error(
+                &format!("{base}.source"),
+                format!("epg-source {:?} bestaat niet in epg.sources", epg.source),
+            );
+        }
+        if epg.channel.is_empty() {
+            self.error(&format!("{base}.channel"), "mag niet leeg zijn");
+        }
+        if let Some(lang) = &epg.language {
+            self.lang(&format!("{base}.language"), lang);
+        }
+        if let Some(days) = epg.schedule_days {
+            self.range(&format!("{base}.schedule_days"), days.into(), 1, 14);
+        }
+        if let Some(rate) = epg.max_bitrate_kbps {
+            self.min(&format!("{base}.max_bitrate_kbps"), rate, 1);
+        }
+    }
+
+    fn input(&mut self, base: &str, input: &Input) {
+        match input {
+            Input::Udp(i) => self.udp_input(base, i),
+            Input::Http(i) => self.http_input(base, i),
+            Input::Hls(i) => self.hls_input(base, i),
+            Input::Srt(i) => self.srt_input(base, i),
+            Input::File(i) => self.file_input(base, i),
+            Input::Dvb(_) => self.error(
+                &format!("{base}.type"),
+                format!("invoertype \"dvb\" is {NOT_SUPPORTED} (fase 7)"),
+            ),
+            Input::Stream(_) => self.error(
+                &format!("{base}.type"),
+                format!("invoertype \"stream\" is {NOT_SUPPORTED}"),
+            ),
+        }
+    }
+
+    fn udp_input(&mut self, base: &str, i: &UdpInput) {
+        if let Some(source) = i.source {
+            if !i.address.is_multicast() {
+                self.error(
+                    &format!("{base}.source"),
+                    "een bronadres (SSM) kan alleen bij een multicastadres",
+                );
+            } else if source.is_ipv4() != i.address.is_ipv4() {
+                self.error(
+                    &format!("{base}.source"),
+                    "bronadres en groep moeten dezelfde IP-versie hebben",
+                );
+            }
+        }
+        if i.port == 0 {
+            self.error(&format!("{base}.port"), "poort 0 is niet toegestaan");
+        }
+        if let Some(kb) = i.socket_buffer_kb {
+            self.min(&format!("{base}.socket_buffer_kb"), kb, 1);
+        }
+        if let Some(s) = i.igmp_renew_s {
+            self.min(&format!("{base}.igmp_renew_s"), s, 1);
+        }
+    }
+
+    fn http_input(&mut self, base: &str, i: &HttpInput) {
+        if !is_http_url(&i.url) {
+            self.error(&format!("{base}.url"), URL_RULE);
+        }
+        for (name, value) in &i.headers {
+            self.secret(&format!("{base}.headers.{name}"), value);
+        }
+        self.min(&format!("{base}.connect_timeout_s"), i.connect_timeout_s, 1);
+    }
+
+    fn hls_input(&mut self, base: &str, i: &HlsInput) {
+        if !is_http_url(&i.url) {
+            self.error(&format!("{base}.url"), URL_RULE);
+        }
+        for (name, value) in &i.headers {
+            self.secret(&format!("{base}.headers.{name}"), value);
+        }
+        self.min(&format!("{base}.segment_timeout_s"), i.segment_timeout_s, 1);
+        self.min(
+            &format!("{base}.live_edge_segments"),
+            i.live_edge_segments,
+            1,
+        );
+    }
+
+    fn file_input(&mut self, base: &str, i: &FileInput) {
+        if i.path.is_empty() {
+            self.error(&format!("{base}.path"), "mag niet leeg zijn");
+        }
+    }
+
+    fn srt_input(&mut self, base: &str, i: &SrtInput) {
+        self.srt_common(
+            base,
+            SrtCommon {
+                mode: i.mode,
+                host: i.host.as_deref(),
+                port: i.port,
+                passphrase: i.passphrase.as_ref(),
+                pbkeylen: i.pbkeylen,
+                connect_timeout_s: i.connect_timeout_s,
+            },
+        );
+    }
+
+    fn srt_common(&mut self, base: &str, c: SrtCommon<'_>) {
+        if c.port == 0 {
+            self.error(&format!("{base}.port"), "poort 0 is niet toegestaan");
+        }
+        match (c.mode, c.host) {
+            (SrtMode::Caller, None) => {
+                self.error(
+                    &format!("{base}.host"),
+                    "is verplicht bij mode = \"caller\"",
+                );
+            }
+            (_, Some(host)) if host.is_empty() || host.chars().any(char::is_whitespace) => {
+                self.error(&format!("{base}.host"), "geen geldige hostnaam of IP-adres");
+            }
+            _ => {}
+        }
+        if let Some(pass) = c.passphrase {
+            self.secret(&format!("{base}.passphrase"), pass);
+            if let Some(literal) = pass.literal()
+                && !(10..=79).contains(&literal.chars().count())
+            {
+                self.error(
+                    &format!("{base}.passphrase"),
+                    "moet tussen 10 en 79 tekens lang zijn",
+                );
+            }
+        }
+        if let Some(len) = c.pbkeylen {
+            if !matches!(len, 16 | 24 | 32) {
+                self.error(&format!("{base}.pbkeylen"), "moet 16, 24 of 32 zijn");
+            }
+            if c.passphrase.is_none() {
+                self.error(
+                    &format!("{base}.pbkeylen"),
+                    "kan alleen samen met een passphrase",
+                );
+            }
+        }
+        self.min(&format!("{base}.connect_timeout_s"), c.connect_timeout_s, 1);
+    }
+
+    fn output(&mut self, base: &str, stream_id: &str, output: &Output) {
+        match output {
+            Output::Udp(o) => self.udp_output(base, o),
+            Output::HttpTs(o) => {
+                if let Some(n) = o.max_clients {
+                    self.min(&format!("{base}.max_clients"), n, 1);
+                }
+                if let Some(kb) = o.client_buffer_kb {
+                    self.min(&format!("{base}.client_buffer_kb"), kb, 1);
+                }
+            }
+            Output::Hls(o) => {
+                self.min(&format!("{base}.segment_s"), o.segment_s, 1);
+                self.min(&format!("{base}.window"), o.window, 1);
+            }
+            Output::Dash(o) => {
+                self.min(&format!("{base}.segment_s"), o.segment_s, 1);
+                self.min(&format!("{base}.window"), o.window, 1);
+            }
+            Output::Srt(o) => self.srt_output(base, o),
+            Output::Preview(o) => {
+                self.min(&format!("{base}.interval_s"), o.interval_s, 1);
+                self.range(&format!("{base}.width"), o.width.into(), 16, 4096);
+                self.range(&format!("{base}.quality"), o.quality.into(), 1, 31);
+                if o.mode != PreviewMode::Enabled && o.interval_s != 30 {
+                    self.warn(
+                        &format!("{base}.interval_s"),
+                        "wordt genegeerd: alleen van belang bij mode = \"enabled\"",
+                    );
+                }
+                if o.mode != PreviewMode::OnDemand && o.cache_s != 10 {
+                    self.warn(
+                        &format!("{base}.cache_s"),
+                        "wordt genegeerd: alleen van belang bij mode = \"on_demand\"",
+                    );
+                }
+            }
+        }
+        if let Some(path) = output.http_path(stream_id)
+            && let Some(problem) = http_path_problem(&path)
+        {
+            self.error(&format!("{base}.path"), problem);
+        }
+    }
+
+    fn udp_output(&mut self, base: &str, o: &UdpOutput) {
+        if o.port == 0 {
+            self.error(&format!("{base}.port"), "poort 0 is niet toegestaan");
+        }
+        self.range(&format!("{base}.ttl"), o.ttl.into(), 1, 255);
+        self.range(
+            &format!("{base}.packets_per_datagram"),
+            o.packets_per_datagram.into(),
+            1,
+            7,
+        );
+        if let Some(kbps) = o.cbr_kbps {
+            self.min(&format!("{base}.cbr_kbps"), kbps, 1);
+        }
+        if let Some(kb) = o.socket_buffer_kb {
+            self.min(&format!("{base}.socket_buffer_kb"), kb, 1);
+        }
+    }
+
+    fn srt_output(&mut self, base: &str, o: &SrtOutput) {
+        self.srt_common(
+            base,
+            SrtCommon {
+                mode: o.mode,
+                host: o.host.as_deref(),
+                port: o.port,
+                passphrase: o.passphrase.as_ref(),
+                pbkeylen: o.pbkeylen,
+                connect_timeout_s: o.connect_timeout_s,
+            },
+        );
+        if let Some(n) = o.max_clients {
+            if o.mode == SrtMode::Caller {
+                self.error(
+                    &format!("{base}.max_clients"),
+                    "kan alleen bij mode = \"listener\"",
+                );
+            }
+            self.min(&format!("{base}.max_clients"), n, 1);
+        }
+    }
+
+    /// Checks that compare outputs of different streams: URL paths and network destinations.
+    fn outputs_across_streams(&mut self, c: &Config) {
+        let mut paths: HashMap<String, String> = HashMap::new();
+        let mut udp_targets: HashMap<(std::net::IpAddr, u16), String> = HashMap::new();
+        let mut srt_ports: HashMap<u16, String> = HashMap::new();
+
+        for (i, s) in c.streams.iter().enumerate() {
+            for (j, o) in s.outputs.iter().enumerate() {
+                if !o.enabled() {
+                    continue;
+                }
+                let here = format!("streams[{i}].outputs[{j}]");
+                if let Some(path) = o.http_path(&s.id)
+                    && let Some(first) = paths.insert(path.clone(), here.clone())
+                {
+                    self.error(
+                        &format!("{here}.path"),
+                        format!("pad {path} is al in gebruik door {first}"),
+                    );
+                }
+                match o {
+                    Output::Udp(u) => {
+                        if let Some(first) = udp_targets.insert((u.address, u.port), here.clone()) {
+                            self.error(
+                                &format!("{here}.port"),
+                                format!(
+                                    "doel {}:{} is al in gebruik door {first}",
+                                    u.address, u.port
+                                ),
+                            );
+                        }
+                    }
+                    Output::Srt(srt) if srt.mode == SrtMode::Listener => {
+                        if let Some(first) = srt_ports.insert(srt.port, here.clone()) {
+                            self.error(
+                                &format!("{here}.port"),
+                                format!("SRT-poort {} is al in gebruik door {first}", srt.port),
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn processing(&mut self, stream_base: &str, p: &Processing) {
+        let base = format!("{stream_base}.processing");
+        for (name, value) in [
+            ("set_pnr", p.set_pnr),
+            ("set_tsid", p.set_tsid),
+            ("set_onid", p.set_onid),
+        ] {
+            if let Some(v) = value {
+                self.min(&format!("{base}.{name}"), v, 1);
+            }
+        }
+        for (name, value) in [
+            ("pat_interval_ms", p.psi.pat_interval_ms),
+            ("pmt_interval_ms", p.psi.pmt_interval_ms),
+            ("sdt_interval_ms", p.psi.sdt_interval_ms),
+        ] {
+            self.range(&format!("{base}.psi.{name}"), value.into(), 10, 10_000);
+        }
+
+        for (k, entry) in p.pid_map.iter().enumerate() {
+            let ebase = format!("{base}.pid_map[{k}]");
+            if !(32..=8190).contains(&entry.to) {
+                self.error(
+                    &format!("{ebase}.to"),
+                    format!(
+                        "PID {} valt buiten 32..=8190 (0..31 en 8191 zijn gereserveerd)",
+                        entry.to
+                    ),
+                );
+            }
+            if let Some(first) = p.pid_map[..k].iter().position(|e| e.to == entry.to) {
+                self.error(
+                    &format!("{ebase}.to"),
+                    format!("PID {} komt ook voor in pid_map[{first}]", entry.to),
+                );
+            }
+            if let Some(first) = p.pid_map[..k].iter().position(|e| e.from == entry.from) {
+                self.error(
+                    &format!("{ebase}.from"),
+                    format!("{} komt ook voor in pid_map[{first}]", entry.from),
+                );
+            }
+        }
+
+        if !p.keep_pids.is_empty() && !p.drop_pids.is_empty() {
+            self.error(
+                &format!("{base}.keep_pids"),
+                "kan niet samen met drop_pids: kies de een of de ander",
+            );
+        }
+
+        for (k, lang) in p.languages.audio.iter().enumerate() {
+            self.lang(&format!("{base}.languages.audio[{k}]"), lang);
+        }
+
+        if p.psi.mode == PsiMode::Passthrough {
+            let msg = "werkt niet met psi.mode = \"passthrough\" (alleen drop_pids werkt dan)";
+            let mut conflicts: Vec<&str> = Vec::new();
+            if !p.pid_map.is_empty() {
+                conflicts.push("pid_map");
+            }
+            if !p.keep_pids.is_empty() {
+                conflicts.push("keep_pids");
+            }
+            if p.set_pnr.is_some() {
+                conflicts.push("set_pnr");
+            }
+            if p.set_tsid.is_some() {
+                conflicts.push("set_tsid");
+            }
+            if p.set_onid.is_some() {
+                conflicts.push("set_onid");
+            }
+            if p.service != ServiceInfo::default() {
+                conflicts.push("service");
+            }
+            if p.pid_layout == PidLayout::Normalize {
+                conflicts.push("pid_layout");
+            }
+            if !p.languages.audio.is_empty() {
+                conflicts.push("languages");
+            }
+            for name in conflicts {
+                self.error(&format!("{base}.{name}"), msg);
+            }
+        }
+    }
+
+    fn reserved(&mut self, c: &Config) {
+        for (name, len) in [
+            ("adapters", c.adapters.len()),
+            ("softcam", c.softcam.len()),
+            ("cas", c.cas.len()),
+            ("multiplexes", c.multiplexes.len()),
+        ] {
+            if len > 0 {
+                self.error(
+                    name,
+                    format!("sectie {name:?} is {NOT_SUPPORTED}: laat de lijst leeg"),
+                );
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SrtCommon<'a> {
+    mode: SrtMode,
+    host: Option<&'a str>,
+    port: u16,
+    passphrase: Option<&'a Secret>,
+    pbkeylen: Option<u8>,
+    connect_timeout_s: u32,
+}
+
+const ID_RULE: &str =
+    "ongeldig id: gebruik a-z, 0-9, _ en -, begin met een letter of cijfer, maximaal 64 tekens";
+const URL_RULE: &str = "moet een http:// of https:// URL met een host zijn";
+
+/// `^[a-z0-9][a-z0-9_-]{0,63}$`
+fn valid_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    let first_ok = matches!(chars.next(), Some(c) if c.is_ascii_lowercase() || c.is_ascii_digit());
+    first_ok
+        && id.len() <= 64
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
+fn is_lang(s: &str) -> bool {
+    s.len() == 3 && s.bytes().all(|b| b.is_ascii_lowercase())
+}
+
+fn is_http_url(url: &str) -> bool {
+    let rest = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"));
+    rest.is_some_and(|r| {
+        let host = r.split(['/', '?', '#']).next().unwrap_or("");
+        !host.is_empty() && !url.chars().any(char::is_whitespace)
+    })
+}
+
+/// A PHC string for argon2id: `$argon2id$v=19$m=..,t=..,p=..$salt$hash`.
+fn is_argon2id_hash(hash: &str) -> bool {
+    let Some(rest) = hash.strip_prefix("$argon2id$") else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split('$').collect();
+    parts.len() == 4
+        && parts[0].starts_with("v=")
+        && parts[1].contains("m=")
+        && parts[2..].iter().all(|p| !p.is_empty())
+}
+
+fn http_path_problem(path: &str) -> Option<String> {
+    if !path.starts_with('/') {
+        return Some("moet met / beginnen".to_owned());
+    }
+    if path.len() > 256 {
+        return Some("is te lang (maximaal 256 tekens)".to_owned());
+    }
+    if path
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '?' | '#'))
+    {
+        return Some("mag geen spaties, ? of # bevatten".to_owned());
+    }
+    if path.split('/').any(|seg| seg == "..") {
+        return Some("mag geen .. bevatten".to_owned());
+    }
+    if path.contains('{') || path.contains('}') {
+        return Some("alleen de plaatshouder {id} is toegestaan".to_owned());
+    }
+    None
+}
+
+/// Two bind addresses collide when the ports are equal and the IPs are equal or one is a wildcard.
+fn binds_overlap(a: SocketAddr, b: SocketAddr) -> bool {
+    a.port() == b.port()
+        && (a.ip() == b.ip()
+            || (a.ip().is_unspecified() && a.ip().is_ipv4() == b.ip().is_ipv4())
+            || (b.ip().is_unspecified() && a.ip().is_ipv4() == b.ip().is_ipv4()))
+}

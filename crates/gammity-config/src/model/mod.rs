@@ -1,0 +1,133 @@
+//! The configuration model: plain serde types with `deny_unknown_fields`, defaults and a JSON
+//! schema. Everything is `Clone + PartialEq` so two configs can be diffed.
+
+mod auth;
+mod defaults;
+mod epg;
+mod input;
+mod net;
+mod output;
+mod pid;
+mod settings;
+mod stream;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+pub use auth::{ApiToken, Auth, PlayPolicy, PlayRequire, Role, User};
+pub use epg::{EpgCharset, EpgConfig, EpgDefaults, EpgResolved, EpgSource, StreamEpg};
+pub use input::{
+    DvbInput, FileInput, FilePace, HlsIndex, HlsInput, HlsMaxBandwidth, HlsVariant, HlsVariantName,
+    HttpInput, Input, SrtInput, SrtMode, StreamInput, UdpInput,
+};
+pub use net::{Cidr, RtpMode};
+pub use output::{
+    DashOutput, HlsContainer, HlsOutput, HttpTsOutput, Output, PreviewMode, PreviewOutput,
+    SrtOutput, UdpOutput,
+};
+pub use pid::{MAX_PID, PidSelector};
+pub use settings::{
+    HttpConfig, Listener, ListenerRole, LogFile, LogFormat, LogLevel, Logging, Settings, Tls,
+};
+pub use stream::{
+    Backup, BackupMode, FailOn, Languages, OnAllFailed, OnDemand, PassDrop, PidLayout, PidMapEntry,
+    Processing, Psi, PsiMode, ServiceInfo, Stream, TdtMode,
+};
+
+/// The schema version this build understands.
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// The whole configuration file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// Path or URL of the JSON schema, for editors.
+    #[serde(rename = "$schema", default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
+    /// Schema version; currently `1`.
+    pub version: u32,
+    /// Process-wide settings.
+    #[serde(default, skip_serializing_if = "defaults::is_default")]
+    #[schemars(transform = defaults::default_schema::<Settings>)]
+    pub settings: Settings,
+    /// HTTP listeners.
+    #[serde(default, skip_serializing_if = "defaults::is_default")]
+    #[schemars(transform = defaults::default_schema::<HttpConfig>)]
+    pub http: HttpConfig,
+    /// Authentication and default stream access.
+    #[serde(default, skip_serializing_if = "defaults::is_default")]
+    #[schemars(transform = defaults::default_schema::<Auth>)]
+    pub auth: Auth,
+    /// Dashboard/API users.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub users: Vec<User>,
+    /// API tokens.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub api_tokens: Vec<ApiToken>,
+    /// Logging.
+    #[serde(default, skip_serializing_if = "defaults::is_default")]
+    #[schemars(transform = defaults::default_schema::<Logging>)]
+    pub logging: Logging,
+    /// EPG sources and defaults.
+    #[serde(default, skip_serializing_if = "defaults::is_default")]
+    #[schemars(transform = defaults::default_schema::<EpgConfig>)]
+    pub epg: EpgConfig,
+    /// The streams.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub streams: Vec<Stream>,
+    /// DVB adapters. Reserved: must be empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 0))]
+    pub adapters: Vec<serde_json::Value>,
+    /// Softcam definitions. Reserved: must be empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 0))]
+    pub softcam: Vec<serde_json::Value>,
+    /// Conditional access definitions. Reserved: must be empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 0))]
+    pub cas: Vec<serde_json::Value>,
+    /// Multiplex definitions. Reserved: must be empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 0))]
+    pub multiplexes: Vec<serde_json::Value>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            schema: None,
+            version: SCHEMA_VERSION,
+            settings: Settings::default(),
+            http: HttpConfig::default(),
+            auth: Auth::default(),
+            users: Vec::new(),
+            api_tokens: Vec::new(),
+            logging: Logging::default(),
+            epg: EpgConfig::default(),
+            streams: Vec::new(),
+            adapters: Vec::new(),
+            softcam: Vec::new(),
+            cas: Vec::new(),
+            multiplexes: Vec::new(),
+        }
+    }
+}
+
+impl Config {
+    /// Find a stream by id.
+    #[must_use]
+    pub fn stream(&self, id: &str) -> Option<&Stream> {
+        self.streams.iter().find(|s| s.id == id)
+    }
+
+    /// Serialize in the canonical form: fixed key order, two-space indent, defaults omitted,
+    /// trailing newline. Serializing the same config twice gives identical bytes.
+    #[must_use]
+    pub fn to_canonical_json(&self) -> String {
+        // Serializing plain data into a String cannot fail.
+        let mut text = serde_json::to_string_pretty(self).unwrap_or_default();
+        text.push('\n');
+        text
+    }
+}

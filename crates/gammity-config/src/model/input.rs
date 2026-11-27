@@ -1,0 +1,441 @@
+//! Stream inputs.
+
+use std::{collections::BTreeMap, net::IpAddr};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::{
+    defaults::{self as d, is_default},
+    net::RtpMode,
+};
+use crate::secret::Secret;
+
+/// One input of a stream. The `type` key selects the variant.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Input {
+    /// UDP or RTP over UDP, unicast or multicast.
+    Udp(UdpInput),
+    /// MPEG-TS over HTTP(S).
+    Http(HttpInput),
+    /// HLS playlist.
+    Hls(HlsInput),
+    /// SRT, as caller or listener.
+    Srt(SrtInput),
+    /// A local TS file.
+    File(FileInput),
+    /// A DVB adapter. Reserved for a later phase.
+    Dvb(DvbInput),
+    /// The output of another stream. Reserved for a later phase.
+    Stream(StreamInput),
+}
+
+impl Input {
+    /// The input id, unique within its stream.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Udp(i) => &i.id,
+            Self::Http(i) => &i.id,
+            Self::Hls(i) => &i.id,
+            Self::Srt(i) => &i.id,
+            Self::File(i) => &i.id,
+            Self::Dvb(i) => &i.id,
+            Self::Stream(i) => &i.id,
+        }
+    }
+
+    /// The value of the `type` key.
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Udp(_) => "udp",
+            Self::Http(_) => "http",
+            Self::Hls(_) => "hls",
+            Self::Srt(_) => "srt",
+            Self::File(_) => "file",
+            Self::Dvb(_) => "dvb",
+            Self::Stream(_) => "stream",
+        }
+    }
+
+    /// Whether the input is enabled.
+    #[must_use]
+    pub fn enabled(&self) -> bool {
+        match self {
+            Self::Udp(i) => i.enabled,
+            Self::Http(i) => i.enabled,
+            Self::Hls(i) => i.enabled,
+            Self::Srt(i) => i.enabled,
+            Self::File(i) => i.enabled,
+            Self::Dvb(i) => i.enabled,
+            Self::Stream(i) => i.enabled,
+        }
+    }
+
+    /// The program number to select from a multi-program source, if set.
+    #[must_use]
+    pub fn pnr(&self) -> Option<u16> {
+        match self {
+            Self::Udp(i) => i.pnr,
+            Self::Http(i) => i.pnr,
+            Self::Hls(i) => i.pnr,
+            Self::Srt(i) => i.pnr,
+            Self::File(i) => i.pnr,
+            Self::Dvb(i) => i.pnr,
+            Self::Stream(i) => i.pnr,
+        }
+    }
+
+    /// Seconds without data before the input counts as failed, if set.
+    #[must_use]
+    pub fn timeout_s(&self) -> Option<u32> {
+        match self {
+            Self::Udp(i) => i.timeout_s,
+            Self::Http(i) => i.timeout_s,
+            Self::Hls(i) => i.timeout_s,
+            Self::Srt(i) => i.timeout_s,
+            Self::File(i) => i.timeout_s,
+            Self::Dvb(i) => i.timeout_s,
+            Self::Stream(i) => i.timeout_s,
+        }
+    }
+}
+
+/// UDP or RTP input.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UdpInput {
+    /// Input id, unique within the stream.
+    pub id: String,
+    /// Disabled inputs are ignored.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// Program number to select from a multi-program source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 65535))]
+    pub pnr: Option<u16>,
+    /// Seconds without data before the input counts as failed. Default: 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub timeout_s: Option<u32>,
+    /// Multicast group or unicast address to receive on.
+    pub address: IpAddr,
+    /// UDP port.
+    #[serde(default = "d::udp_port::get", skip_serializing_if = "d::udp_port::is")]
+    #[schemars(transform = d::udp_port::schema)]
+    pub port: u16,
+    /// Network interface (name or IP address) used for the multicast join.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
+    /// Source address for source-specific multicast (SSM).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<IpAddr>,
+    /// RTP handling: `auto`, `true` or `false`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<RtpMode>)]
+    pub rtp: RtpMode,
+    /// Socket receive buffer in KiB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub socket_buffer_kb: Option<u32>,
+    /// Re-send the IGMP join every this many seconds. Default: off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub igmp_renew_s: Option<u32>,
+}
+
+/// MPEG-TS over HTTP(S).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HttpInput {
+    /// Input id, unique within the stream.
+    pub id: String,
+    /// Disabled inputs are ignored.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// Program number to select from a multi-program source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 65535))]
+    pub pnr: Option<u16>,
+    /// Seconds without data before the input counts as failed. Default: 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub timeout_s: Option<u32>,
+    /// `http://` or `https://` URL.
+    pub url: String,
+    /// Extra request headers. Values may be secrets.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, Secret>,
+    /// Value of the `User-Agent` header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
+    /// Connection timeout in seconds.
+    #[serde(
+        default = "d::http_connect_timeout_s::get",
+        skip_serializing_if = "d::http_connect_timeout_s::is"
+    )]
+    #[schemars(transform = d::http_connect_timeout_s::schema)]
+    #[schemars(range(min = 1))]
+    pub connect_timeout_s: u32,
+    /// Seconds to wait before reconnecting.
+    #[serde(
+        default = "d::http_reconnect_delay_s::get",
+        skip_serializing_if = "d::http_reconnect_delay_s::is"
+    )]
+    #[schemars(transform = d::http_reconnect_delay_s::schema)]
+    pub reconnect_delay_s: u32,
+    /// Verify the server certificate.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub tls_verify: bool,
+}
+
+/// Named HLS variant choices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HlsVariantName {
+    /// The variant with the highest bandwidth.
+    #[default]
+    Highest,
+    /// The variant with the lowest bandwidth.
+    Lowest,
+}
+
+/// Pick the best variant up to a bandwidth.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HlsMaxBandwidth {
+    /// Maximum bandwidth in bits per second.
+    #[schemars(range(min = 1))]
+    pub max_bandwidth: u64,
+}
+
+/// Pick a variant by its position in the master playlist.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HlsIndex {
+    /// Zero-based index in the master playlist.
+    pub index: u32,
+}
+
+/// Which variant of a master playlist to play.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum HlsVariant {
+    /// `"highest"` or `"lowest"`.
+    Named(HlsVariantName),
+    /// `{ "max_bandwidth": <bits/s> }`.
+    MaxBandwidth(HlsMaxBandwidth),
+    /// `{ "index": <n> }`.
+    Index(HlsIndex),
+}
+
+impl Default for HlsVariant {
+    fn default() -> Self {
+        Self::Named(HlsVariantName::Highest)
+    }
+}
+
+/// HLS input.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HlsInput {
+    /// Input id, unique within the stream.
+    pub id: String,
+    /// Disabled inputs are ignored.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// Program number to select from a multi-program source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 65535))]
+    pub pnr: Option<u16>,
+    /// Seconds without data before the input counts as failed. Default: 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub timeout_s: Option<u32>,
+    /// `http://` or `https://` URL of the playlist.
+    pub url: String,
+    /// Variant to play when the URL is a master playlist.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<HlsVariant>)]
+    pub variant: HlsVariant,
+    /// Extra request headers. Values may be secrets.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, Secret>,
+    /// Value of the `User-Agent` header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
+    /// Timeout for fetching one segment, in seconds.
+    #[serde(
+        default = "d::hls_segment_timeout_s::get",
+        skip_serializing_if = "d::hls_segment_timeout_s::is"
+    )]
+    #[schemars(transform = d::hls_segment_timeout_s::schema)]
+    #[schemars(range(min = 1))]
+    pub segment_timeout_s: u32,
+    /// How many segments from the live edge to start at.
+    #[serde(
+        default = "d::hls_live_edge_segments::get",
+        skip_serializing_if = "d::hls_live_edge_segments::is"
+    )]
+    #[schemars(transform = d::hls_live_edge_segments::schema)]
+    #[schemars(range(min = 1))]
+    pub live_edge_segments: u32,
+}
+
+/// SRT connection mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SrtMode {
+    /// Connect to a remote listener.
+    Caller,
+    /// Wait for a remote caller.
+    Listener,
+}
+
+/// SRT input.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SrtInput {
+    /// Input id, unique within the stream.
+    pub id: String,
+    /// Disabled inputs are ignored.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// Program number to select from a multi-program source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 65535))]
+    pub pnr: Option<u16>,
+    /// Seconds without data before the input counts as failed. Default: 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub timeout_s: Option<u32>,
+    /// `caller` connects to `host`, `listener` waits on `port`.
+    pub mode: SrtMode,
+    /// Remote host (caller) or local address to bind (listener).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// Remote port (caller) or local port (listener).
+    pub port: u16,
+    /// Local network interface (name or IP address).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
+    /// Receive latency in milliseconds.
+    #[serde(
+        default = "d::srt_latency_ms::get",
+        skip_serializing_if = "d::srt_latency_ms::is"
+    )]
+    #[schemars(transform = d::srt_latency_ms::schema)]
+    pub latency_ms: u32,
+    /// Encryption passphrase (10 to 79 characters).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passphrase: Option<Secret>,
+    /// Key length in bytes: 16, 24 or 32. Only valid together with `passphrase`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 16, max = 32))]
+    pub pbkeylen: Option<u8>,
+    /// SRT stream id (access control string).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streamid: Option<String>,
+    /// Connection timeout in seconds.
+    #[serde(
+        default = "d::srt_connect_timeout_s::get",
+        skip_serializing_if = "d::srt_connect_timeout_s::is"
+    )]
+    #[schemars(transform = d::srt_connect_timeout_s::schema)]
+    #[schemars(range(min = 1))]
+    pub connect_timeout_s: u32,
+}
+
+/// Pacing of a file input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FilePace {
+    /// Pace on the PCR timestamps in the file.
+    #[default]
+    Pcr,
+}
+
+/// A local TS file, for tests and slates.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FileInput {
+    /// Input id, unique within the stream.
+    pub id: String,
+    /// Disabled inputs are ignored.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// Program number to select from a multi-program source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 65535))]
+    pub pnr: Option<u16>,
+    /// Seconds without data before the input counts as failed. Default: 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub timeout_s: Option<u32>,
+    /// Path of the TS file.
+    pub path: String,
+    /// Start over at the end of the file.
+    #[serde(
+        rename = "loop",
+        default = "d::yes::get",
+        skip_serializing_if = "d::yes::is"
+    )]
+    #[schemars(transform = d::yes::schema)]
+    pub looped: bool,
+    /// How playback is paced.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<FilePace>)]
+    pub pace: FilePace,
+}
+
+/// A DVB adapter input. Reserved: the schema knows it, validation rejects it until phase 7.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DvbInput {
+    /// Input id, unique within the stream.
+    pub id: String,
+    /// Disabled inputs are ignored.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// Program number to select from a multi-program source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 65535))]
+    pub pnr: Option<u16>,
+    /// Seconds without data before the input counts as failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub timeout_s: Option<u32>,
+    /// Adapter number. Reserved.
+    pub adapter: u32,
+}
+
+/// The output of another stream as input. Reserved: validation rejects it for now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StreamInput {
+    /// Input id, unique within the stream.
+    pub id: String,
+    /// Disabled inputs are ignored.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// Program number to select from a multi-program source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 65535))]
+    pub pnr: Option<u16>,
+    /// Seconds without data before the input counts as failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub timeout_s: Option<u32>,
+    /// Id of the stream to take as input. Reserved.
+    pub stream: String,
+}
