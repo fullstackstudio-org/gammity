@@ -1,0 +1,539 @@
+//! SRT source (caller and listener) on the shared [`gammity_srt`] transport (AD-4).
+//!
+//! - Caller: connects to `host:port`, reconnects with exponential backoff (reset after a
+//!   connection that delivered data) and reports the reason of the last failure in the status.
+//! - Listener: binds `port` once and serves one sender at a time; a second caller is rejected
+//!   (SRT reject "overload") while a sender is connected. A caller with a wrong passphrase or
+//!   mismatching encryption is rejected with a clear status; the listener keeps running.
+//! - Both: a connection without data for `timeout_s` (default 5 s) is dropped.
+//!
+//! srt-tokio hands out one `Bytes` per SRT message, so unlike the UDP source there is no
+//! receive slab here; the aligner publishes zero-copy slices of those messages.
+
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use gammity_config::model::SrtInput;
+use gammity_core::stats::Counter;
+use gammity_core::{
+    Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus, TsChunk,
+};
+use gammity_srt::{
+    RejectKind, SrtConnection, SrtEndpoint, SrtError, SrtLinkStats, SrtOptions, SrtRequest,
+    SrtServer,
+};
+use gammity_ts::aligner::{Aligned, TsAligner};
+use tokio::time::{Instant, MissedTickBehavior};
+
+use crate::{AlignStats, AlignerSync, InputError, net};
+
+/// First wait between two caller attempts.
+const MIN_BACKOFF: Duration = Duration::from_millis(500);
+/// Largest wait between two caller attempts.
+const MAX_BACKOFF: Duration = Duration::from_secs(30);
+/// Seconds without data before a connection counts as stalled, when `timeout_s` is unset.
+const DEFAULT_STALL_S: u32 = 5;
+/// How often the link statistics are copied into [`SrtStats`].
+const STATS_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Counters of an SRT source; they survive restarts and reconnects of the source.
+///
+/// The link counters (`packets` to `decrypt_errors`) are summed over all connections.
+#[derive(Debug, Default)]
+pub struct SrtStats {
+    /// Connection attempts (caller) or accepted handshakes started (listener).
+    pub attempts: Counter,
+    /// Connections established.
+    pub connections: Counter,
+    /// Established connections that ended (peer closed, timeout, stall).
+    pub disconnects: Counter,
+    /// Callers refused by the listener (busy, encryption mismatch, wrong passphrase).
+    pub rejected: Counter,
+    /// Handshakes that failed on the passphrase or on encryption settings (both modes).
+    pub auth_failures: Counter,
+    /// Payload bytes received.
+    pub bytes: Counter,
+    /// SRT data packets received, retransmissions included.
+    pub packets: Counter,
+    /// Data packets counted as lost by the protocol stack (srt-tokio 0.4 does not count
+    /// them; see `loss_reports`).
+    pub lost: Counter,
+    /// Loss reports (NAK packets) sent to the sender.
+    pub loss_reports: Counter,
+    /// Retransmitted packets received (recovered losses).
+    pub retransmitted: Counter,
+    /// Packets dropped because they could not be recovered within the latency.
+    pub dropped: Counter,
+    /// Packets that could not be decrypted.
+    pub decrypt_errors: Counter,
+    /// Round-trip time of the current connection in microseconds (gauge; 0 = unknown or no
+    /// connection; srt-tokio 0.4 does not measure it).
+    pub rtt_us: Counter,
+    /// 1 while a sender is connected, else 0 (gauge).
+    pub connected: Counter,
+    /// TS alignment counters.
+    pub align: AlignStats,
+}
+
+/// Creates SRT sources from an [`SrtInput`].
+///
+/// Keep a clone of [`SrtFactory::stats`] to read the counters.
+#[derive(Debug, Clone)]
+pub struct SrtFactory {
+    input: SrtInput,
+    endpoint: SrtEndpoint,
+    key: SourceKey,
+    stats: Arc<SrtStats>,
+}
+
+impl SrtFactory {
+    /// Validates the input and builds the factory.
+    ///
+    /// The passphrase is resolved on every (re)start, so a changed environment variable is
+    /// picked up at the next restart.
+    pub fn new(input: &SrtInput) -> Result<Self, InputError> {
+        let endpoint = SrtEndpoint::new(input.mode, input.host.as_deref(), input.port)
+            .map_err(|e| InputError::Invalid(e.to_string()))?;
+        if let SrtEndpoint::Listener { .. } = endpoint
+            && let Some(host) = &input.host
+            && host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<IpAddr>()
+                .is_err()
+        {
+            return Err(InputError::Invalid(
+                "SRT listener `host` must be a local IP address".into(),
+            ));
+        }
+        if let Some(len) = input.pbkeylen {
+            if !matches!(len, 16 | 24 | 32) {
+                return Err(InputError::Invalid("pbkeylen must be 16, 24 or 32".into()));
+            }
+            if input.passphrase.is_none() {
+                return Err(InputError::Invalid("pbkeylen needs a passphrase".into()));
+            }
+        }
+        if let Some(literal) = input.passphrase.as_ref().and_then(|p| p.literal())
+            && !(10..=79).contains(&literal.len())
+        {
+            return Err(InputError::Invalid(
+                "SRT passphrase must be 10 to 79 bytes long".into(),
+            ));
+        }
+        Ok(Self {
+            key: key_of(input, &endpoint),
+            endpoint,
+            input: input.clone(),
+            stats: Arc::new(SrtStats::default()),
+        })
+    }
+
+    /// Counters shared by every source this factory creates.
+    pub fn stats(&self) -> Arc<SrtStats> {
+        Arc::clone(&self.stats)
+    }
+}
+
+/// Key such as `srt://example.net:9000?mode=caller` or `srt://0.0.0.0:9000?mode=listener`,
+/// plus a hash of everything else that changes the session. Passphrase and stream id may be
+/// credentials, so only a hash of their raw (unresolved) values goes into the key.
+fn key_of(input: &SrtInput, endpoint: &SrtEndpoint) -> SourceKey {
+    let mut key = match endpoint {
+        SrtEndpoint::Caller { .. } => format!(
+            "srt://{}?mode=caller",
+            endpoint.remote().unwrap_or_default()
+        ),
+        SrtEndpoint::Listener { port } => {
+            let host = input.host.as_deref().unwrap_or("0.0.0.0");
+            let host = host.trim_start_matches('[').trim_end_matches(']');
+            let addr = match host.parse::<IpAddr>() {
+                Ok(ip) => std::net::SocketAddr::new(ip, *port).to_string(),
+                Err(_) => format!("{host}:{port}"),
+            };
+            format!("srt://{addr}?mode=listener")
+        }
+    };
+    if let Some(iface) = &input.interface {
+        key.push_str("&iface=");
+        key.push_str(&net::normalise_interface(iface));
+    }
+    key.push_str(&format!("&latency={}", input.latency_ms));
+    let mut hasher = DefaultHasher::new();
+    let mut custom = false;
+    if let Some(p) = &input.passphrase {
+        p.raw().hash(&mut hasher);
+        input.pbkeylen.hash(&mut hasher);
+        custom = true;
+    }
+    if let Some(sid) = &input.streamid {
+        sid.hash(&mut hasher);
+        custom = true;
+    }
+    if custom {
+        key.push_str(&format!(" #{:016x}", hasher.finish()));
+    }
+    SourceKey::new(key)
+}
+
+impl SourceFactory for SrtFactory {
+    fn key(&self) -> SourceKey {
+        self.key.clone()
+    }
+
+    fn create(&self) -> Result<Box<dyn Source>, SourceError> {
+        let mut opts =
+            SrtOptions::from_input(&self.input).map_err(|e| SourceError::Other(e.to_string()))?;
+        opts.local_ip = local_ip(&self.input)?;
+        Ok(Box::new(SrtSource {
+            endpoint: self.endpoint.clone(),
+            opts,
+            stall: Duration::from_secs(u64::from(
+                self.input.timeout_s.unwrap_or(DEFAULT_STALL_S).max(1),
+            )),
+            stats: Arc::clone(&self.stats),
+            aligner: TsAligner::new(),
+            aligner_sync: AlignerSync::default(),
+        }))
+    }
+}
+
+/// Local address to bind: the listener's `host`, else the address of `interface`.
+fn local_ip(input: &SrtInput) -> Result<Option<IpAddr>, SourceError> {
+    if input.mode == gammity_config::model::SrtMode::Listener
+        && let Some(host) = &input.host
+    {
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        return host
+            .parse()
+            .map(Some)
+            .map_err(|_| SourceError::Other(format!("invalid listener address `{host}`")));
+    }
+    match &input.interface {
+        Some(iface) => match iface.parse::<IpAddr>() {
+            Ok(ip) => Ok(Some(ip)),
+            Err(_) => Ok(Some(IpAddr::V4(net::interface_ipv4(iface)?))),
+        },
+        None => Ok(None),
+    }
+}
+
+struct SrtSource {
+    endpoint: SrtEndpoint,
+    opts: SrtOptions,
+    stall: Duration,
+    stats: Arc<SrtStats>,
+    aligner: TsAligner,
+    aligner_sync: AlignerSync,
+}
+
+/// How one connection ended.
+enum Ended {
+    Cancelled,
+    /// `got_data` tells whether the connection delivered anything (resets the backoff).
+    Lost {
+        reason: String,
+        got_data: bool,
+    },
+    /// The listener task died; the source must restart (and bind again).
+    ListenerGone,
+}
+
+#[async_trait]
+impl Source for SrtSource {
+    async fn run(mut self: Box<Self>, ctx: SourceCtx) -> Result<(), SourceError> {
+        match self.endpoint.clone() {
+            SrtEndpoint::Caller { .. } => self.run_caller(&ctx).await,
+            SrtEndpoint::Listener { port } => self.run_listener(port, &ctx).await,
+        }
+    }
+}
+
+impl SrtSource {
+    async fn run_caller(&mut self, ctx: &SourceCtx) -> Result<(), SourceError> {
+        let remote = self.endpoint.remote().unwrap_or_default();
+        let mut delay = MIN_BACKOFF;
+        loop {
+            ctx.set_status(SourceStatus::Connecting);
+            self.stats.attempts.inc();
+            let attempt = tokio::select! {
+                biased;
+                () = ctx.cancel.cancelled() => return Ok(()),
+                r = gammity_srt::connect(&remote, &self.opts) => r,
+            };
+            let reason = match attempt {
+                Ok(conn) => {
+                    tracing::info!(source = %ctx.key, "SRT connected to {}", conn.peer());
+                    match self.receive(conn, None, ctx).await {
+                        Ended::Cancelled => return Ok(()),
+                        // Only reported when `receive` was given a listener.
+                        Ended::ListenerGone => "listener gone".to_owned(),
+                        Ended::Lost { reason, got_data } => {
+                            if got_data {
+                                delay = MIN_BACKOFF;
+                            }
+                            reason
+                        }
+                    }
+                }
+                Err(e) => {
+                    if matches!(
+                        e,
+                        SrtError::Rejected(RejectKind::BadPassphrase)
+                            | SrtError::Rejected(RejectKind::EncryptionMismatch)
+                            | SrtError::Rejected(RejectKind::NoKeyLength)
+                    ) {
+                        self.stats.auth_failures.inc();
+                    }
+                    e.to_string()
+                }
+            };
+            tracing::warn!(source = %ctx.key, "SRT input to {remote} lost ({reason}), retrying in {delay:?}");
+            ctx.set_status(SourceStatus::Failed { reason });
+            tokio::select! {
+                biased;
+                () = ctx.cancel.cancelled() => return Ok(()),
+                () = tokio::time::sleep(delay) => {}
+            }
+            delay = (delay * 2).min(MAX_BACKOFF);
+        }
+    }
+
+    async fn run_listener(&mut self, port: u16, ctx: &SourceCtx) -> Result<(), SourceError> {
+        ctx.set_status(SourceStatus::Connecting);
+        let mut server = SrtServer::bind(port, &self.opts)
+            .await
+            .map_err(|e| SourceError::Other(format!("cannot listen on SRT port {port}: {e}")))?;
+        tracing::info!(source = %ctx.key, "SRT listening on {}", server.local_addr());
+        loop {
+            let request = tokio::select! {
+                biased;
+                () = ctx.cancel.cancelled() => return Ok(()),
+                r = server.next_request() => r,
+            };
+            let Some(request) = request else {
+                return Err(SourceError::Other("SRT listener stopped".into()));
+            };
+            let peer = request.peer();
+            self.stats.attempts.inc();
+            let accepted = tokio::select! {
+                biased;
+                () = ctx.cancel.cancelled() => return Ok(()),
+                r = request.accept() => r,
+            };
+            let reason = match accepted {
+                Ok(conn) => {
+                    tracing::info!(source = %ctx.key, "SRT sender {peer} connected");
+                    match self.receive(conn, Some(&mut server), ctx).await {
+                        Ended::Cancelled => return Ok(()),
+                        Ended::ListenerGone => {
+                            return Err(SourceError::Other("SRT listener stopped".into()));
+                        }
+                        Ended::Lost { reason, .. } => format!("sender {peer}: {reason}"),
+                    }
+                }
+                Err(SrtError::Rejected(kind)) => {
+                    self.stats.rejected.inc();
+                    if matches!(
+                        kind,
+                        RejectKind::BadPassphrase
+                            | RejectKind::EncryptionMismatch
+                            | RejectKind::NoKeyLength
+                    ) {
+                        self.stats.auth_failures.inc();
+                    }
+                    format!("rejected caller {peer}: {kind}")
+                }
+                Err(e) => format!("handshake with {peer} failed: {e}"),
+            };
+            tracing::warn!(source = %ctx.key, "SRT input on port {port}: {reason}");
+            // The listener keeps waiting; the status tells why there is no sender.
+            ctx.set_status(SourceStatus::Failed { reason });
+        }
+    }
+
+    /// Receives from one connection until it ends. In listener mode `server` is polled too,
+    /// so that further callers are rejected while this sender is connected.
+    async fn receive(
+        &mut self,
+        mut conn: SrtConnection,
+        mut server: Option<&mut SrtServer>,
+        ctx: &SourceCtx,
+    ) -> Ended {
+        self.stats.connections.inc();
+        self.stats.connected.set(1);
+        ctx.set_status(SourceStatus::Running);
+        let mut got_data = false;
+        let mut link = LinkSync::default();
+        let mut deadline = Instant::now() + self.stall;
+        let mut tick = tokio::time::interval(STATS_INTERVAL);
+        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+        let ended = loop {
+            tokio::select! {
+                biased;
+                () = ctx.cancel.cancelled() => break Ended::Cancelled,
+                data = conn.recv() => match data {
+                    Some(payload) => {
+                        got_data = true;
+                        deadline = Instant::now() + self.stall;
+                        self.handle(&payload, ctx);
+                    }
+                    None => break Ended::Lost { reason: "connection closed".into(), got_data },
+                },
+                request = next_request(&mut server) => match request {
+                    Some(request) => self.reject_busy(request, ctx).await,
+                    None => break Ended::ListenerGone,
+                },
+                _ = tick.tick() => link.sync(conn.stats(), &self.stats),
+                () = tokio::time::sleep_until(deadline) => {
+                    break Ended::Lost {
+                        reason: format!("no data for {} s", self.stall.as_secs()),
+                        got_data,
+                    };
+                }
+            }
+        };
+        link.sync(conn.stats(), &self.stats);
+        self.stats.connected.set(0);
+        self.stats.rtt_us.set(0);
+        if !matches!(ended, Ended::Cancelled) {
+            self.stats.disconnects.inc();
+        }
+        conn.close().await;
+        ended
+    }
+
+    async fn reject_busy(&self, request: SrtRequest, ctx: &SourceCtx) {
+        tracing::warn!(source = %ctx.key, "SRT caller {} rejected: a sender is already connected", request.peer());
+        self.stats.rejected.inc();
+        request.reject(RejectKind::Busy).await;
+    }
+
+    fn handle(&mut self, payload: &Bytes, ctx: &SourceCtx) {
+        let now = std::time::Instant::now();
+        self.stats.bytes.add(payload.len() as u64);
+        self.aligner.push(payload, |run| {
+            let data = match run {
+                Aligned::Input { offset, packets } => payload.slice(offset..offset + packets.len()),
+                // Straddles two messages (a sender that does not send whole packets).
+                Aligned::Carried(bytes) => Bytes::copy_from_slice(bytes),
+            };
+            ctx.publish(TsChunk::new_unchecked(data, now));
+        });
+        self.aligner_sync.sync(&self.aligner, &self.stats.align);
+    }
+}
+
+/// Waits for the next caller on the listener, or forever in caller mode.
+async fn next_request(server: &mut Option<&mut SrtServer>) -> Option<SrtRequest> {
+    match server {
+        Some(server) => server.next_request().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Copies the cumulative link statistics of one connection into [`SrtStats`] as deltas.
+#[derive(Debug, Default)]
+struct LinkSync {
+    last: SrtLinkStats,
+}
+
+impl LinkSync {
+    fn sync(&mut self, now: Option<SrtLinkStats>, stats: &SrtStats) {
+        let Some(now) = now else { return };
+        let last = &self.last;
+        stats
+            .packets
+            .add(now.rx_packets.saturating_sub(last.rx_packets));
+        stats.lost.add(now.rx_lost.saturating_sub(last.rx_lost));
+        stats
+            .loss_reports
+            .add(now.rx_loss_reports.saturating_sub(last.rx_loss_reports));
+        stats
+            .retransmitted
+            .add(now.rx_retransmitted.saturating_sub(last.rx_retransmitted));
+        stats
+            .dropped
+            .add(now.rx_dropped.saturating_sub(last.rx_dropped));
+        stats
+            .decrypt_errors
+            .add(now.rx_decrypt_errors.saturating_sub(last.rx_decrypt_errors));
+        stats.rtt_us.set(
+            now.rtt
+                .map_or(0, |rtt| u64::try_from(rtt.as_micros()).unwrap_or(u64::MAX)),
+        );
+        self.last = now;
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::needless_pass_by_value)]
+mod tests {
+    use super::*;
+
+    fn input(extra: serde_json::Value) -> SrtInput {
+        let mut base = serde_json::json!({ "id": "s", "port": 9000 });
+        base.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(base).unwrap()
+    }
+
+    #[test]
+    fn keys_are_canonical_and_hide_credentials() {
+        let caller = SrtFactory::new(&input(serde_json::json!({
+            "mode": "caller", "host": "example.net"
+        })))
+        .unwrap();
+        assert_eq!(
+            caller.key().as_str(),
+            "srt://example.net:9000?mode=caller&latency=120"
+        );
+
+        let listener = SrtFactory::new(&input(serde_json::json!({ "mode": "listener" }))).unwrap();
+        assert_eq!(
+            listener.key().as_str(),
+            "srt://0.0.0.0:9000?mode=listener&latency=120"
+        );
+
+        let secret = SrtFactory::new(&input(serde_json::json!({
+            "mode": "listener", "host": "::1", "passphrase": "0123456789ab", "streamid": "x"
+        })))
+        .unwrap();
+        let key = secret.key();
+        assert!(
+            key.as_str()
+                .starts_with("srt://[::1]:9000?mode=listener&latency=120 #")
+        );
+        assert!(!key.as_str().contains("0123456789ab"));
+    }
+
+    #[test]
+    fn rejects_bad_config() {
+        assert!(SrtFactory::new(&input(serde_json::json!({ "mode": "caller" }))).is_err());
+        assert!(
+            SrtFactory::new(&input(serde_json::json!({
+                "mode": "listener", "host": "not-an-ip"
+            })))
+            .is_err()
+        );
+        assert!(
+            SrtFactory::new(&input(serde_json::json!({
+                "mode": "listener", "pbkeylen": 16
+            })))
+            .is_err()
+        );
+        assert!(
+            SrtFactory::new(&input(serde_json::json!({
+                "mode": "listener", "passphrase": "short"
+            })))
+            .is_err()
+        );
+    }
+}

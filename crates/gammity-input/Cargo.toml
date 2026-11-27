@@ -12,6 +12,7 @@ async-trait.workspace = true
 bytes.workspace = true
 gammity-config.workspace = true
 gammity-core.workspace = true
+gammity-srt.workspace = true
 gammity-ts.workspace = true
 libc.workspace = true
 reqwest.workspace = true
