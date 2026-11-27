@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic EIT schedule for tests/fixtures/si_tables.ts, compiled with default charset ISO-8859-15. -->
+<tsduck>
+  <EIT type="0" version="9" current="true" actual="true" service_id="0x0102" transport_stream_id="0x0042" original_network_id="0x2210">
+    <event event_id="0x2001" start_time="2025-11-28 00:30:00" duration="01:30:00" running_status="undefined" CA_mode="false">
+      <short_event_descriptor language_code="fra">
+        <event_name>Météo à 5 €</event_name>
+        <text>Prévisions détaillées.</text>
+      </short_event_descriptor>
+      <content_descriptor>
+        <content content_nibble_level_1="2" content_nibble_level_2="1" user_byte="0x12"/>
+        <content content_nibble_level_1="15" content_nibble_level_2="15" user_byte="0xFF"/>
+      </content_descriptor>
+    </event>
+    <event event_id="0x2002" start_time="2025-11-28 03:00:00" duration="00:45:00" running_status="undefined" CA_mode="true">
+      <short_event_descriptor language_code="fra">
+        <event_name>Œuvre</event_name>
+        <text>Pièce de théâtre</text>
+      </short_event_descriptor>
+      <parental_rating_descriptor>
+        <country country_code="FRA" rating="13"/>
+        <country country_code="BEL" rating="0"/>
+      </parental_rating_descriptor>
+    </event>
+  </EIT>
+</tsduck>

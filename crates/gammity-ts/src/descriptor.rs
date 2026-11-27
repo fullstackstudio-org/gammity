@@ -8,6 +8,8 @@
 use std::fmt;
 
 use crate::psi::PsiError;
+use crate::psi::tdt_tot::UtcTime;
+use crate::text::{Charset, DvbString, encode_bounded};
 
 /// Descriptor tags used in this crate.
 pub mod tag {
@@ -33,7 +35,32 @@ pub mod tag {
     pub const ATSC_AC3: u8 = 0x81;
     /// ETSI EN 300 468 VBI_teletext_descriptor.
     pub const VBI_TELETEXT: u8 = 0x46;
+    /// ETSI EN 300 468 network_name_descriptor.
+    pub const NETWORK_NAME: u8 = 0x40;
+    /// ETSI EN 300 468 service_list_descriptor.
+    pub const SERVICE_LIST: u8 = 0x41;
+    /// ETSI EN 300 468 service_descriptor.
+    pub const SERVICE: u8 = 0x48;
+    /// ETSI EN 300 468 short_event_descriptor.
+    pub const SHORT_EVENT: u8 = 0x4D;
+    /// ETSI EN 300 468 extended_event_descriptor.
+    pub const EXTENDED_EVENT: u8 = 0x4E;
+    /// ETSI EN 300 468 content_descriptor.
+    pub const CONTENT: u8 = 0x54;
+    /// ETSI EN 300 468 parental_rating_descriptor.
+    pub const PARENTAL_RATING: u8 = 0x55;
+    /// ETSI EN 300 468 local_time_offset_descriptor.
+    pub const LOCAL_TIME_OFFSET: u8 = 0x58;
+    /// ETSI EN 300 468 private_data_specifier_descriptor.
+    pub const PRIVATE_DATA_SPECIFIER: u8 = 0x5F;
+    /// EACEM / NorDig (v1) logical_channel_descriptor (a private descriptor).
+    pub const LOGICAL_CHANNEL: u8 = 0x83;
 }
+
+/// `private_data_specifier` value of EACEM (used with the logical channel descriptor).
+pub const PDS_EACEM: u32 = 0x0000_0028;
+/// `private_data_specifier` value of NorDig.
+pub const PDS_NORDIG: u32 = 0x0000_0029;
 
 /// A raw descriptor: tag plus up to 255 bytes of data.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -217,8 +244,277 @@ pub struct SubtitlingEntry {
     pub ancillary_page_id: u16,
 }
 
+/// Largest descriptor payload.
+const MAX_DESCRIPTOR_DATA: usize = 255;
+
+/// Service descriptor contents (tag 0x48).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ServiceDescriptor {
+    /// `service_type` (0x01 digital TV, 0x02 radio, 0x16 H.264 SD, 0x19 H.264 HD, 0x1F HEVC, ...).
+    pub service_type: u8,
+    /// `service_provider_name`.
+    pub provider_name: DvbString,
+    /// `service_name`.
+    pub service_name: DvbString,
+}
+
+impl ServiceDescriptor {
+    /// Builds a service descriptor, shortening the names so that the descriptor fits.
+    #[must_use]
+    pub fn new(service_type: u8, provider: &str, name: &str, charset: Charset) -> Self {
+        // service_type + two length bytes.
+        let budget = MAX_DESCRIPTOR_DATA - 3;
+        let (service_name, _) = encode_bounded(name, charset, budget);
+        let (provider_name, _) = encode_bounded(provider, charset, budget - service_name.len());
+        Self {
+            service_type,
+            provider_name: DvbString(provider_name),
+            service_name: DvbString(service_name),
+        }
+    }
+}
+
+/// Short event descriptor contents (tag 0x4D).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShortEventDescriptor {
+    /// `ISO_639_language_code`.
+    pub language: Language,
+    /// `event_name`.
+    pub event_name: DvbString,
+    /// `text` (short description).
+    pub text: DvbString,
+}
+
+impl ShortEventDescriptor {
+    /// Builds a short event descriptor; the name is kept whole if possible and the text gets
+    /// the remaining room.
+    #[must_use]
+    pub fn new(language: Language, name: &str, text: &str, charset: Charset) -> Self {
+        // Language code + two length bytes.
+        let budget = MAX_DESCRIPTOR_DATA - 5;
+        let (event_name, _) = encode_bounded(name, charset, budget);
+        let (text, _) = encode_bounded(text, charset, budget - event_name.len());
+        Self {
+            language,
+            event_name: DvbString(event_name),
+            text: DvbString(text),
+        }
+    }
+}
+
+/// One item (description + value) of an extended event descriptor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtendedEventItem {
+    /// `item_description`, e.g. "Director".
+    pub description: DvbString,
+    /// `item`.
+    pub item: DvbString,
+}
+
+/// Extended event descriptor contents (tag 0x4E).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtendedEventDescriptor {
+    /// 4-bit `descriptor_number`.
+    pub descriptor_number: u8,
+    /// 4-bit `last_descriptor_number`.
+    pub last_descriptor_number: u8,
+    /// `ISO_639_language_code`.
+    pub language: Language,
+    /// Items.
+    pub items: Vec<ExtendedEventItem>,
+    /// `text` (this descriptor's part of the long description).
+    pub text: DvbString,
+}
+
+/// Room for text in an extended event descriptor without items.
+const EXTENDED_EVENT_TEXT_ROOM: usize = MAX_DESCRIPTOR_DATA - 6;
+
+impl ExtendedEventDescriptor {
+    /// Splits a long description over as many descriptors as needed (at most 16, the rest is
+    /// cut off). Every part is encoded on its own (selector included) and no character is
+    /// split between descriptors. Empty text gives no descriptors.
+    #[must_use]
+    pub fn split(language: Language, text: &str, charset: Charset) -> Vec<Self> {
+        let mut parts = Vec::new();
+        let mut rest = text;
+        while !rest.is_empty() && parts.len() < 16 {
+            let (encoded, used) = encode_bounded(rest, charset, EXTENDED_EVENT_TEXT_ROOM);
+            if used == 0 {
+                break;
+            }
+            rest = rest.get(used..).unwrap_or_default();
+            // Text made only of dropped control characters encodes to nothing.
+            if !encoded.is_empty() {
+                parts.push(DvbString(encoded));
+            }
+        }
+        let last = u8::try_from(parts.len().saturating_sub(1)).unwrap_or(15);
+        parts
+            .into_iter()
+            .zip(0u8..)
+            .map(|(text, number)| Self {
+                descriptor_number: number,
+                last_descriptor_number: last,
+                language,
+                items: Vec::new(),
+                text,
+            })
+            .collect()
+    }
+
+    /// Joins the text of a set of extended event descriptors (decoded part by part, in
+    /// `descriptor_number` order).
+    #[must_use]
+    pub fn join(descriptors: &[Self]) -> String {
+        let mut sorted: Vec<&Self> = descriptors.iter().collect();
+        sorted.sort_by_key(|d| d.descriptor_number);
+        sorted.iter().map(|d| d.text.decode()).collect()
+    }
+}
+
+/// One entry of a content descriptor (tag 0x54).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContentEntry {
+    /// `content_nibble_level_1` (genre: 0x1 movie, 0x2 news, 0x4 sports, ...).
+    pub level1: u8,
+    /// `content_nibble_level_2`.
+    pub level2: u8,
+    /// `user_byte`.
+    pub user_byte: u8,
+}
+
+/// One entry of a parental rating descriptor (tag 0x55).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParentalRatingEntry {
+    /// ISO 3166 `country_code`.
+    pub country: [u8; 3],
+    /// `rating` (0x01..=0x0F: minimum age = rating + 3).
+    pub rating: u8,
+}
+
+impl ParentalRatingEntry {
+    /// The minimum age, for ratings 0x01..=0x0F.
+    #[must_use]
+    pub fn minimum_age(&self) -> Option<u8> {
+        (1..=0x0F).contains(&self.rating).then(|| self.rating + 3)
+    }
+}
+
+/// One entry of a service list descriptor (tag 0x41).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServiceListEntry {
+    /// `service_id`.
+    pub service_id: u16,
+    /// `service_type`.
+    pub service_type: u8,
+}
+
+/// One entry of a logical channel descriptor (tag 0x83, EACEM or NorDig v1).
+///
+/// EACEM uses a 10-bit channel number after five reserved bits, NorDig v1 a 14-bit number
+/// after one reserved bit. Parsing reads 14 bits unless bits 10..=13 are all set (EACEM
+/// reserved bits; no valid NorDig number reaches 15360), so both variants decode correctly.
+/// Writing uses the NorDig layout with the reserved bit set, which EACEM receivers read as
+/// the same number for channels below 1024.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LcnEntry {
+    /// `service_id`.
+    pub service_id: u16,
+    /// `visible_service_flag`.
+    pub visible: bool,
+    /// `logical_channel_number`.
+    pub lcn: u16,
+}
+
+/// One entry of a local time offset descriptor (tag 0x58).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalTimeOffsetEntry {
+    /// ISO 3166 `country_code`.
+    pub country: [u8; 3],
+    /// 6-bit `country_region_id`.
+    pub region_id: u8,
+    /// `local_time_offset_polarity`: `true` means local time is behind UTC.
+    pub negative: bool,
+    /// `local_time_offset` in minutes.
+    pub offset_minutes: u16,
+    /// `time_of_change`.
+    pub time_of_change: UtcTime,
+    /// `next_time_offset` in minutes (same polarity).
+    pub next_offset_minutes: u16,
+}
+
+impl LocalTimeOffsetEntry {
+    /// The current offset from UTC in signed minutes.
+    #[must_use]
+    pub fn offset(&self) -> i32 {
+        let m = i32::from(self.offset_minutes);
+        if self.negative { -m } else { m }
+    }
+
+    /// The offset after `time_of_change` in signed minutes.
+    #[must_use]
+    pub fn next_offset(&self) -> i32 {
+        let m = i32::from(self.next_offset_minutes);
+        if self.negative { -m } else { m }
+    }
+}
+
+/// Decodes a 4-digit BCD `hhmm` value into minutes.
+fn bcd_hhmm_to_minutes(v: u16) -> Option<u16> {
+    let [h, m] = v.to_be_bytes();
+    let h = bcd_byte(h)?;
+    let m = bcd_byte(m)?;
+    (m < 60).then_some(u16::from(h) * 60 + u16::from(m))
+}
+
+/// Encodes minutes as a 4-digit BCD `hhmm` value (hours wrap at 100).
+fn minutes_to_bcd_hhmm(minutes: u16) -> u16 {
+    let h = ((minutes / 60) % 100) as u8;
+    let m = (minutes % 60) as u8;
+    u16::from_be_bytes([to_bcd(h), to_bcd(m)])
+}
+
+/// Decodes one BCD byte (two digits).
+pub(crate) fn bcd_byte(b: u8) -> Option<u8> {
+    let (hi, lo) = (b >> 4, b & 0x0F);
+    (hi <= 9 && lo <= 9).then_some(hi * 10 + lo)
+}
+
+/// Encodes 0..=99 as one BCD byte.
+pub(crate) fn to_bcd(v: u8) -> u8 {
+    ((v / 10 % 10) << 4) | (v % 10)
+}
+
+/// Splits `data` into a length-prefixed field and the rest.
+fn take_prefixed(data: &[u8]) -> Result<(&[u8], &[u8]), PsiError> {
+    let (&len, rest) = data.split_first().ok_or(PsiError::Truncated)?;
+    rest.split_at_checked(usize::from(len))
+        .ok_or(PsiError::Truncated)
+}
+
+/// Appends a length-prefixed field.
+fn push_prefixed(d: &mut Vec<u8>, field: &[u8]) -> Result<(), PsiError> {
+    d.push(u8::try_from(field.len()).map_err(|_| PsiError::TooLong(field.len()))?);
+    d.extend_from_slice(field);
+    Ok(())
+}
+
+/// Checks that `data` consists of whole `N`-byte entries.
+fn whole_entries<'a, const N: usize>(
+    data: &'a [u8],
+    what: &'static str,
+) -> Result<&'a [[u8; N]], PsiError> {
+    let (entries, rest) = data.as_chunks::<N>();
+    if rest.is_empty() {
+        Ok(entries)
+    } else {
+        Err(PsiError::Malformed(what))
+    }
+}
+
 /// Typed form of the descriptors gammity understands.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum KnownDescriptor {
     /// Registration descriptor (tag 0x05).
     Registration {
@@ -239,6 +535,24 @@ pub enum KnownDescriptor {
     Teletext(Vec<TeletextEntry>),
     /// DVB subtitling descriptor (tag 0x59).
     Subtitling(Vec<SubtitlingEntry>),
+    /// Network name descriptor (tag 0x40).
+    NetworkName(DvbString),
+    /// Service list descriptor (tag 0x41).
+    ServiceList(Vec<ServiceListEntry>),
+    /// Service descriptor (tag 0x48).
+    Service(ServiceDescriptor),
+    /// Short event descriptor (tag 0x4D).
+    ShortEvent(ShortEventDescriptor),
+    /// Extended event descriptor (tag 0x4E).
+    ExtendedEvent(ExtendedEventDescriptor),
+    /// Content descriptor (tag 0x54).
+    Content(Vec<ContentEntry>),
+    /// Parental rating descriptor (tag 0x55).
+    ParentalRating(Vec<ParentalRatingEntry>),
+    /// Local time offset descriptor (tag 0x58).
+    LocalTimeOffset(Vec<LocalTimeOffsetEntry>),
+    /// Logical channel descriptor (tag 0x83, EACEM / NorDig v1).
+    LogicalChannel(Vec<LcnEntry>),
 }
 
 /// Reads optional fields in flag order from `data`, advancing it.
@@ -357,6 +671,123 @@ impl KnownDescriptor {
                     additional_info: rest.to_vec(),
                 })
             }
+            tag::NETWORK_NAME => Self::NetworkName(DvbString(data.to_vec())),
+            tag::SERVICE_LIST => Self::ServiceList(
+                whole_entries::<3>(data, "service list descriptor length")?
+                    .iter()
+                    .map(|&[a, b, service_type]| ServiceListEntry {
+                        service_id: u16::from_be_bytes([a, b]),
+                        service_type,
+                    })
+                    .collect(),
+            ),
+            tag::SERVICE => {
+                let (&service_type, rest) = data.split_first().ok_or(PsiError::Truncated)?;
+                let (provider, rest) = take_prefixed(rest)?;
+                let (name, rest) = take_prefixed(rest)?;
+                if !rest.is_empty() {
+                    return Err(PsiError::LengthMismatch);
+                }
+                Self::Service(ServiceDescriptor {
+                    service_type,
+                    provider_name: DvbString(provider.to_vec()),
+                    service_name: DvbString(name.to_vec()),
+                })
+            }
+            tag::SHORT_EVENT => {
+                let (lang, rest) = data.split_at_checked(3).ok_or(PsiError::Truncated)?;
+                let (name, rest) = take_prefixed(rest)?;
+                let (text, rest) = take_prefixed(rest)?;
+                if !rest.is_empty() {
+                    return Err(PsiError::LengthMismatch);
+                }
+                Self::ShortEvent(ShortEventDescriptor {
+                    language: Language(lang.try_into().map_err(|_| PsiError::Truncated)?),
+                    event_name: DvbString(name.to_vec()),
+                    text: DvbString(text.to_vec()),
+                })
+            }
+            tag::EXTENDED_EVENT => {
+                let (head, rest) = data.split_at_checked(4).ok_or(PsiError::Truncated)?;
+                let [numbers, l0, l1, l2] =
+                    <[u8; 4]>::try_from(head).map_err(|_| PsiError::Truncated)?;
+                let (mut item_bytes, rest) = take_prefixed(rest)?;
+                let mut items = Vec::new();
+                while !item_bytes.is_empty() {
+                    let (description, r) = take_prefixed(item_bytes)?;
+                    let (item, r) = take_prefixed(r)?;
+                    items.push(ExtendedEventItem {
+                        description: DvbString(description.to_vec()),
+                        item: DvbString(item.to_vec()),
+                    });
+                    item_bytes = r;
+                }
+                let (text, rest) = take_prefixed(rest)?;
+                if !rest.is_empty() {
+                    return Err(PsiError::LengthMismatch);
+                }
+                Self::ExtendedEvent(ExtendedEventDescriptor {
+                    descriptor_number: numbers >> 4,
+                    last_descriptor_number: numbers & 0x0F,
+                    language: Language([l0, l1, l2]),
+                    items,
+                    text: DvbString(text.to_vec()),
+                })
+            }
+            tag::CONTENT => Self::Content(
+                whole_entries::<2>(data, "content descriptor length")?
+                    .iter()
+                    .map(|&[n, user_byte]| ContentEntry {
+                        level1: n >> 4,
+                        level2: n & 0x0F,
+                        user_byte,
+                    })
+                    .collect(),
+            ),
+            tag::PARENTAL_RATING => Self::ParentalRating(
+                whole_entries::<4>(data, "parental rating descriptor length")?
+                    .iter()
+                    .map(|&[a, b, c, rating]| ParentalRatingEntry {
+                        country: [a, b, c],
+                        rating,
+                    })
+                    .collect(),
+            ),
+            tag::LOCAL_TIME_OFFSET => {
+                let mut entries = Vec::new();
+                for e in whole_entries::<13>(data, "local time offset descriptor length")? {
+                    let [a, b, c, region, o0, o1, t0, t1, t2, t3, t4, n0, n1] = *e;
+                    entries.push(LocalTimeOffsetEntry {
+                        country: [a, b, c],
+                        region_id: region >> 2,
+                        negative: region & 0x01 != 0,
+                        offset_minutes: bcd_hhmm_to_minutes(u16::from_be_bytes([o0, o1]))
+                            .ok_or(PsiError::Malformed("local_time_offset"))?,
+                        time_of_change: UtcTime([t0, t1, t2, t3, t4]),
+                        next_offset_minutes: bcd_hhmm_to_minutes(u16::from_be_bytes([n0, n1]))
+                            .ok_or(PsiError::Malformed("next_time_offset"))?,
+                    });
+                }
+                Self::LocalTimeOffset(entries)
+            }
+            tag::LOGICAL_CHANNEL => Self::LogicalChannel(
+                whole_entries::<4>(data, "logical channel descriptor length")?
+                    .iter()
+                    .map(|&[a, b, c, d]| {
+                        let word = u16::from_be_bytes([c, d]);
+                        let lcn = if word & 0x3C00 == 0x3C00 {
+                            word & 0x03FF
+                        } else {
+                            word & 0x3FFF
+                        };
+                        LcnEntry {
+                            service_id: u16::from_be_bytes([a, b]),
+                            visible: word & 0x8000 != 0,
+                            lcn,
+                        }
+                    })
+                    .collect(),
+            ),
             _ => return Ok(None),
         };
         Ok(Some(parsed))
@@ -373,6 +804,15 @@ impl KnownDescriptor {
             Self::Eac3(_) => tag::EAC3,
             Self::Teletext(_) => tag::TELETEXT,
             Self::Subtitling(_) => tag::SUBTITLING,
+            Self::NetworkName(_) => tag::NETWORK_NAME,
+            Self::ServiceList(_) => tag::SERVICE_LIST,
+            Self::Service(_) => tag::SERVICE,
+            Self::ShortEvent(_) => tag::SHORT_EVENT,
+            Self::ExtendedEvent(_) => tag::EXTENDED_EVENT,
+            Self::Content(_) => tag::CONTENT,
+            Self::ParentalRating(_) => tag::PARENTAL_RATING,
+            Self::LocalTimeOffset(_) => tag::LOCAL_TIME_OFFSET,
+            Self::LogicalChannel(_) => tag::LOGICAL_CHANNEL,
         }
     }
 
@@ -443,6 +883,62 @@ impl KnownDescriptor {
                 d.push(flags);
                 d.extend(fields.iter().filter_map(|(f, _)| *f));
                 d.extend_from_slice(&e.additional_info);
+            }
+            Self::NetworkName(name) => d.extend_from_slice(name.as_bytes()),
+            Self::ServiceList(entries) => {
+                for e in entries {
+                    d.extend_from_slice(&e.service_id.to_be_bytes());
+                    d.push(e.service_type);
+                }
+            }
+            Self::Service(s) => {
+                d.push(s.service_type);
+                push_prefixed(&mut d, s.provider_name.as_bytes())?;
+                push_prefixed(&mut d, s.service_name.as_bytes())?;
+            }
+            Self::ShortEvent(s) => {
+                d.extend_from_slice(&s.language.0);
+                push_prefixed(&mut d, s.event_name.as_bytes())?;
+                push_prefixed(&mut d, s.text.as_bytes())?;
+            }
+            Self::ExtendedEvent(x) => {
+                d.push(((x.descriptor_number & 0x0F) << 4) | (x.last_descriptor_number & 0x0F));
+                d.extend_from_slice(&x.language.0);
+                let mut items = Vec::new();
+                for item in &x.items {
+                    push_prefixed(&mut items, item.description.as_bytes())?;
+                    push_prefixed(&mut items, item.item.as_bytes())?;
+                }
+                push_prefixed(&mut d, &items)?;
+                push_prefixed(&mut d, x.text.as_bytes())?;
+            }
+            Self::Content(entries) => {
+                for e in entries {
+                    d.push(((e.level1 & 0x0F) << 4) | (e.level2 & 0x0F));
+                    d.push(e.user_byte);
+                }
+            }
+            Self::ParentalRating(entries) => {
+                for e in entries {
+                    d.extend_from_slice(&e.country);
+                    d.push(e.rating);
+                }
+            }
+            Self::LocalTimeOffset(entries) => {
+                for e in entries {
+                    d.extend_from_slice(&e.country);
+                    d.push(((e.region_id & 0x3F) << 2) | 0x02 | u8::from(e.negative));
+                    d.extend_from_slice(&minutes_to_bcd_hhmm(e.offset_minutes).to_be_bytes());
+                    d.extend_from_slice(&e.time_of_change.0);
+                    d.extend_from_slice(&minutes_to_bcd_hhmm(e.next_offset_minutes).to_be_bytes());
+                }
+            }
+            Self::LogicalChannel(entries) => {
+                for e in entries {
+                    d.extend_from_slice(&e.service_id.to_be_bytes());
+                    let word = (u16::from(e.visible) << 15) | 0x4000 | (e.lcn & 0x3FFF);
+                    d.extend_from_slice(&word.to_be_bytes());
+                }
             }
         }
         Descriptor::new(self.tag(), d)
@@ -619,5 +1115,190 @@ mod tests {
             .known(),
             Ok(None)
         );
+    }
+
+    #[test]
+    fn dvb_si_descriptors_roundtrip() {
+        roundtrip(&KnownDescriptor::NetworkName(DvbString::from("Net")));
+        roundtrip(&KnownDescriptor::ServiceList(vec![
+            ServiceListEntry {
+                service_id: 1,
+                service_type: 0x19,
+            },
+            ServiceListEntry {
+                service_id: 0xFFFF,
+                service_type: 2,
+            },
+        ]));
+        roundtrip(&KnownDescriptor::Service(ServiceDescriptor::new(
+            0x01,
+            "Provider",
+            "NPO 1",
+            Charset::Iso6937,
+        )));
+        roundtrip(&KnownDescriptor::ShortEvent(ShortEventDescriptor::new(
+            Language(*b"nld"),
+            "Journaal",
+            "Het nieuws",
+            Charset::Utf8,
+        )));
+        roundtrip(&KnownDescriptor::ExtendedEvent(ExtendedEventDescriptor {
+            descriptor_number: 1,
+            last_descriptor_number: 2,
+            language: Language(*b"eng"),
+            items: vec![ExtendedEventItem {
+                description: DvbString::from("Director"),
+                item: DvbString::from("Someone"),
+            }],
+            text: DvbString::from("More text"),
+        }));
+        roundtrip(&KnownDescriptor::Content(vec![ContentEntry {
+            level1: 0x4,
+            level2: 0x3,
+            user_byte: 0xAA,
+        }]));
+        roundtrip(&KnownDescriptor::ParentalRating(vec![
+            ParentalRatingEntry {
+                country: *b"NLD",
+                rating: 0x09,
+            },
+        ]));
+        roundtrip(&KnownDescriptor::LocalTimeOffset(vec![
+            LocalTimeOffsetEntry {
+                country: *b"BRA",
+                region_id: 3,
+                negative: true,
+                offset_minutes: 180,
+                time_of_change: UtcTime([0xC0, 0x79, 0x12, 0x45, 0x00]),
+                next_offset_minutes: 120,
+            },
+        ]));
+        roundtrip(&KnownDescriptor::LogicalChannel(vec![
+            LcnEntry {
+                service_id: 10,
+                visible: true,
+                lcn: 1,
+            },
+            LcnEntry {
+                service_id: 11,
+                visible: false,
+                lcn: 9999,
+            },
+        ]));
+    }
+
+    #[test]
+    fn service_descriptor_bytes_and_limits() {
+        let d = KnownDescriptor::Service(ServiceDescriptor::new(1, "P", "N", Charset::Iso6937))
+            .to_descriptor()
+            .expect("encode");
+        assert_eq!(d.data, [1, 1, b'P', 1, b'N']);
+        let long = "x".repeat(400);
+        let s = ServiceDescriptor::new(1, &long, &long, Charset::Utf8);
+        assert_eq!(s.service_name.len(), 252);
+        assert!(s.provider_name.is_empty());
+        let d = KnownDescriptor::Service(s).to_descriptor().expect("fits");
+        assert_eq!(d.data.len(), 255);
+        let e = ShortEventDescriptor::new(Language(*b"nld"), "Naam", &long, Charset::Utf8);
+        let d = KnownDescriptor::ShortEvent(e)
+            .to_descriptor()
+            .expect("fits");
+        assert_eq!(d.data.len(), 255);
+        // Trailing bytes after the last field.
+        let bad = Descriptor {
+            tag: tag::SERVICE,
+            data: vec![1, 0, 0, 9],
+        };
+        assert_eq!(bad.known(), Err(PsiError::LengthMismatch));
+        let bad = Descriptor {
+            tag: tag::SHORT_EVENT,
+            data: vec![b'n', b'l', b'd', 5, b'a'],
+        };
+        assert_eq!(bad.known(), Err(PsiError::Truncated));
+    }
+
+    #[test]
+    fn extended_event_split_and_join() {
+        let text = "Ä".repeat(300) + "end";
+        let parts = ExtendedEventDescriptor::split(Language(*b"deu"), &text, Charset::Utf8);
+        assert_eq!(parts.len(), 3);
+        assert!(parts.iter().all(|p| p.last_descriptor_number == 2));
+        for p in &parts {
+            let d = KnownDescriptor::ExtendedEvent(p.clone())
+                .to_descriptor()
+                .expect("fits");
+            assert!(d.data.len() <= 255);
+        }
+        let mut shuffled = parts;
+        shuffled.reverse();
+        assert_eq!(ExtendedEventDescriptor::join(&shuffled), text);
+        assert!(ExtendedEventDescriptor::split(Language(*b"deu"), "", Charset::Utf8).is_empty());
+        let huge = "y".repeat(10_000);
+        assert_eq!(
+            ExtendedEventDescriptor::split(Language(*b"deu"), &huge, Charset::Iso6937).len(),
+            16
+        );
+    }
+
+    #[test]
+    fn lcn_eacem_and_nordig_layouts() {
+        // EACEM: visible, five reserved bits set, LCN 21.
+        let eacem = Descriptor {
+            tag: tag::LOGICAL_CHANNEL,
+            data: vec![0x00, 0x05, 0xFC, 0x15],
+        };
+        // NorDig v1: visible, reserved bit set, LCN 1234.
+        let nordig = Descriptor {
+            tag: tag::LOGICAL_CHANNEL,
+            data: vec![0x00, 0x06, 0xC4, 0xD2],
+        };
+        let Ok(Some(KnownDescriptor::LogicalChannel(e))) = eacem.known() else {
+            panic!("not LCN");
+        };
+        assert_eq!(e[0].lcn, 21);
+        assert!(e[0].visible);
+        let Ok(Some(KnownDescriptor::LogicalChannel(n))) = nordig.known() else {
+            panic!("not LCN");
+        };
+        assert_eq!(n[0].lcn, 1234);
+        assert_eq!(n[0].service_id, 6);
+        let written = KnownDescriptor::LogicalChannel(e)
+            .to_descriptor()
+            .expect("encode");
+        assert_eq!(written.data, [0x00, 0x05, 0xC0, 0x15]);
+        assert!(
+            Descriptor {
+                tag: tag::LOGICAL_CHANNEL,
+                data: vec![0; 5]
+            }
+            .known()
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn parental_rating_age_and_bcd_errors() {
+        let r = ParentalRatingEntry {
+            country: *b"NLD",
+            rating: 0x09,
+        };
+        assert_eq!(r.minimum_age(), Some(12));
+        assert_eq!(ParentalRatingEntry { rating: 0, ..r }.minimum_age(), None);
+        let mut data = vec![b'N', b'L', b'D', 0x02, 0x01, 0x00];
+        data.extend_from_slice(&[0xC0, 0x79, 0x12, 0x45, 0x00, 0x02, 0x00]);
+        let ok = Descriptor {
+            tag: tag::LOCAL_TIME_OFFSET,
+            data: data.clone(),
+        };
+        let Ok(Some(KnownDescriptor::LocalTimeOffset(e))) = ok.known() else {
+            panic!("not LTO");
+        };
+        assert_eq!((e[0].offset(), e[0].next_offset()), (60, 120));
+        data[4] = 0x1A;
+        let bad = Descriptor {
+            tag: tag::LOCAL_TIME_OFFSET,
+            data,
+        };
+        assert_eq!(bad.known(), Err(PsiError::Malformed("local_time_offset")));
     }
 }

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic DVB SI for tests/fixtures/si_tables.ts (see ../README.md). PID 0x01. -->
+<tsduck>
+  <CAT version="1" current="true">
+    <CA_descriptor CA_system_id="0x0B00" CA_PID="0x0600">
+      <private_data>01 02 03</private_data>
+    </CA_descriptor>
+    <CA_descriptor CA_system_id="0x1801" CA_PID="0x0601"/>
+  </CAT>
+</tsduck>

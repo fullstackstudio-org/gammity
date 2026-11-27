@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic DVB SI for tests/fixtures/si_tables.ts (see ../README.md). PID 0x12, default charset. -->
+<tsduck>
+  <EIT type="pf" version="3" current="true" actual="true" service_id="0x0102" transport_stream_id="0x0042" original_network_id="0x2210">
+    <event event_id="0x1234" start_time="2025-11-28 12:00:00" duration="00:30:00" running_status="running" CA_mode="false">
+      <short_event_descriptor language_code="nld">
+        <event_name>Journaal</event_name>
+        <text>Het nieuws van de dag, met één item over Ærø.</text>
+      </short_event_descriptor>
+      <extended_event_descriptor descriptor_number="0" last_descriptor_number="1" language_code="nld">
+        <item>
+          <description>Regie</description>
+          <name>Iemand</name>
+        </item>
+        <text>Eerste deel van de lange beschrijving. </text>
+      </extended_event_descriptor>
+      <extended_event_descriptor descriptor_number="1" last_descriptor_number="1" language_code="nld">
+        <text>Tweede deel.</text>
+      </extended_event_descriptor>
+      <content_descriptor>
+        <content content_nibble_level_1="2" content_nibble_level_2="0" user_byte="0"/>
+      </content_descriptor>
+      <parental_rating_descriptor>
+        <country country_code="NLD" rating="9"/>
+      </parental_rating_descriptor>
+    </event>
+  </EIT>
+</tsduck>
