@@ -1,1 +1,54 @@
 //! Core engine of gammity: stream graph, supervision and shared state.
+//!
+//! Datapath (no I/O in this crate; sources and outputs plug in through factory traits):
+//!
+//! ```text
+//! Source task --SourceBus--> Stream task (selector -> stages) --StreamBus--> Output tasks
+//! ```
+//!
+//! - [`TsChunk`]: refcounted run of whole TS packets, the unit on both buses.
+//! - [`bus`]: bounded broadcast buses with lag accounting ([`SourceBusTx`], [`StreamBusTx`]).
+//! - [`Source`] / [`SourceFactory`] / [`SourceCtx`]: reception points, shared through the
+//!   [`SourceRegistry`] (normalised key, refcount, linger, restart backoff).
+//! - [`TsBatch`]: the stream's mutable packet slab; [`PacketStage`]s work on it in place.
+//! - [`Output`] / [`OutputFactory`] / [`OutputCtx`]: subscribers of a stream bus.
+//! - [`Supervisor`] + [`ApplyPlan`]: lifecycle of streams and outputs, panic isolation.
+//! - [`stats`]: atomic counters readable by the API.
+#![forbid(unsafe_code)]
+
+pub mod batch;
+pub mod bus;
+pub mod chunk;
+pub mod output;
+pub mod registry;
+pub mod restart;
+pub mod source;
+pub mod stats;
+pub mod stream;
+pub mod supervisor;
+
+#[cfg(any(test, feature = "test-util"))]
+pub mod mock;
+
+pub use batch::{BatchError, TsBatch};
+pub use bus::{
+    BusRx, BusTx, RecvError, SourceBusRx, SourceBusTx, StreamBusRx, StreamBusTx, TryRecvError,
+};
+pub use chunk::{ChunkError, TsChunk};
+pub use output::{
+    Output, OutputCtx, OutputError, OutputEvent, OutputFactory, OutputId, OutputSpec, OutputStatus,
+};
+pub use registry::{RegistryConfig, RegistryError, SourceRegistry, SourceSubscription};
+pub use restart::{Backoff, RestartPolicy};
+pub use source::{Demand, Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus};
+pub use stream::{
+    InputSlotSpec, PacketStage, PassAll, PassthroughPipeline, Pipeline, PipelineFactory, Selector,
+    StageCtx, StreamError, StreamId, StreamMeta, StreamSettings, StreamSpec,
+};
+pub use supervisor::{
+    ApplyPlan, OutputInfo, StreamInfo, Supervisor, SupervisorConfig, SupervisorView,
+};
+pub use tokio_util::task::TaskTracker;
+
+#[cfg(test)]
+mod tests;
