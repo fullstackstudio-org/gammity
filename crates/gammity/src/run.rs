@@ -47,7 +47,10 @@ pub fn run(config_path: &Path) -> Result<()> {
         eprintln!("waarschuwing: {w}");
     }
     let config = store.config();
-    let log = LogControl::init(&config.logging);
+    let logs = gammity_api::LogBuffer::new(
+        usize::try_from(config.logging.ring_size).unwrap_or(usize::MAX),
+    );
+    let log = LogControl::init(&config.logging, &logs);
 
     let threads = config
         .settings
@@ -69,7 +72,7 @@ pub fn run(config_path: &Path) -> Result<()> {
         .thread_name("gammity-worker")
         .build()
         .context("cannot build tokio runtime")?;
-    let result = runtime.block_on(serve(store, log));
+    let result = runtime.block_on(serve(store, log, logs));
     // Do not wait for blocking tasks (a reload in progress): shutdown must stay fast.
     runtime.shutdown_background();
     tracing::info!("stopped");
@@ -80,17 +83,27 @@ fn default_threads() -> usize {
     std::thread::available_parallelism().map_or(1, usize::from)
 }
 
-async fn serve(store: ConfigStore, log: LogControl) -> Result<()> {
+async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer) -> Result<()> {
     let tracker = TaskTracker::new();
     let mut engine = Engine::new(store.boot_settings(), tracker.clone());
     let play = gammity_api::PlayState::new(engine.play().clone(), engine.view());
-    let mut listeners = Listeners::new(play);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let (api, mut commands) = gammity_api::ApiState::new(
+        engine.runtime().clone(),
+        store.clone(),
+        logs,
+        cancel.child_token(),
+    );
+    api.start();
+    let mut listeners = Listeners::new(play, Some(api.clone()));
 
     // Subscribe before the first apply so no change can slip in between.
     let mut events = store.subscribe();
     let config = store.config();
     engine.apply(Arc::clone(&config)).await;
-    let failed = listeners.apply(&config.http.listeners).await;
+    let failed = listeners
+        .apply(&config.http.listeners, config.users.len())
+        .await;
     if listeners.bound().is_empty() {
         engine.shutdown().await;
         let reasons: Vec<String> = failed.iter().map(|(b, r)| format!("{b}: {r}")).collect();
@@ -107,7 +120,6 @@ async fn serve(store: ConfigStore, log: LogControl) -> Result<()> {
             None
         }
     };
-    let cancel = tokio_util::sync::CancellationToken::new();
     spawn_signal_handlers(&store, &cancel);
 
     let mut applied_logging = config.logging.clone();
@@ -120,6 +132,9 @@ async fn serve(store: ConfigStore, log: LogControl) -> Result<()> {
                     apply_config(&store, &mut engine, &mut listeners, &config).await;
                     if config.logging != applied_logging {
                         log.apply(&config.logging);
+                        api.logs().set_capacity(
+                            usize::try_from(config.logging.ring_size).unwrap_or(usize::MAX),
+                        );
                         applied_logging = config.logging.clone();
                     }
                 }
@@ -127,6 +142,13 @@ async fn serve(store: ConfigStore, log: LogControl) -> Result<()> {
                     // Already logged by the store; the running config stays.
                 }
                 Err(RecvError::Closed) => break,
+            },
+            Some(command) = commands.recv() => match command {
+                gammity_api::ControlCommand::RestartStream { id, reply } => {
+                    let result = engine.restart_stream(&id).await;
+                    // The requester may have given up waiting; that is fine.
+                    let _ = reply.send(result);
+                }
             },
         }
     }
@@ -154,7 +176,9 @@ async fn apply_config(
     for s in diff.changed_streams() {
         tracing::info!(stream = %s.id, change = %s.change, "stream updated from config");
     }
-    listeners.apply(&config.http.listeners).await;
+    listeners
+        .apply(&config.http.listeners, config.users.len())
+        .await;
     let pending = store.restart_required();
     if !pending.is_empty() {
         tracing::warn!(
@@ -216,7 +240,7 @@ fn level_name(level: LogLevel) -> &'static str {
 }
 
 impl LogControl {
-    fn init(logging: &Logging) -> Self {
+    fn init(logging: &Logging, logs: &gammity_api::LogBuffer) -> Self {
         let (filter, from_env) = match EnvFilter::try_from_default_env() {
             Ok(f) => (f, true),
             Err(_) => (EnvFilter::new(level_name(logging.level)), false),
@@ -225,6 +249,7 @@ impl LogControl {
         tracing_subscriber::registry()
             .with(layer)
             .with(tracing_subscriber::fmt::layer().with_writer(std::io::stdout))
+            .with(logs.layer())
             .init();
         warn_unsupported(logging);
         Self { handle, from_env }

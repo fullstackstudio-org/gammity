@@ -1,0 +1,409 @@
+//! The WebSocket endpoint `/api/v1/ws`.
+//!
+//! Per connection there are two tasks joined by a bounded queue: the *producer* (this module's
+//! [`run_connection`] loop) turns hub frames, log lines and config events into messages, and
+//! the *writer* pushes them into the socket. The producer never waits for the socket:
+//!
+//! - `system.stats` and `streams.update` are "latest wins": when the queue is full the message
+//!   is dropped, and after a dropped `streams.update` the next tick sends a full
+//!   `streams.snapshot` instead, so the client converges without having seen every delta.
+//! - log lines are collected in a bounded batch and flushed at most 10 times a second; lines
+//!   that do not fit are counted in `dropped`.
+//! - a client whose queue stays full for [`WsLimits::stall_limit`], or whose socket accepts
+//!   nothing for [`WsLimits::write_timeout`], is disconnected. A browser that stopped reading
+//!   therefore costs a bounded amount of memory and never slows the hub or other clients.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use axum::extract::ws::{Message, Utf8Bytes};
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
+use gammity_config::ConfigEvent;
+use tokio::sync::{broadcast, mpsc};
+use tokio_util::sync::CancellationToken;
+
+use crate::ApiState;
+use crate::dto::{
+    ClientMessage, ConfigChanged, ConfigInvalid, Hello, LogBatch, LogLine, ServerMessage, WsError,
+};
+use crate::logs::LogFilter;
+use crate::stats_hub::HubFrame;
+
+/// Largest message a client may send.
+pub const MAX_CLIENT_MESSAGE: usize = 16 * 1024;
+/// Lines of history sent when a client subscribes to `logs`.
+const LOG_BACKLOG: usize = 500;
+
+/// Tunables of a connection.
+#[derive(Debug, Clone, Copy)]
+pub struct WsLimits {
+    /// Messages that may wait for the socket.
+    pub queue_len: usize,
+    /// How long the queue may stay full before the client is disconnected.
+    pub stall_limit: Duration,
+    /// How long one socket write may take.
+    pub write_timeout: Duration,
+    /// Interval at which collected log lines are flushed.
+    pub log_flush: Duration,
+    /// Log lines kept for the next flush; more are counted as dropped.
+    pub max_pending_logs: usize,
+}
+
+impl Default for WsLimits {
+    fn default() -> Self {
+        Self {
+            queue_len: 64,
+            stall_limit: Duration::from_secs(10),
+            write_timeout: Duration::from_secs(15),
+            log_flush: Duration::from_millis(100),
+            max_pending_logs: 500,
+        }
+    }
+}
+
+/// Why a connection ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseReason {
+    /// The client closed or the socket failed on the read side.
+    ClientClosed,
+    /// The client did not read fast enough.
+    SlowClient,
+    /// The server is shutting down.
+    Shutdown,
+    /// Writing to the socket failed.
+    WriteFailed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WriterEnd {
+    Done,
+    Failed,
+    Stalled,
+}
+
+#[derive(Debug, Default)]
+struct Topics {
+    streams: bool,
+    system: bool,
+    logs: bool,
+}
+
+/// State of one connection.
+struct Conn<'a> {
+    api: &'a ApiState,
+    out: mpsc::Sender<Message>,
+    limits: WsLimits,
+    topics: Topics,
+    /// Frames up to this sequence number are covered by the last snapshot.
+    streams_seq: u64,
+    /// The next `streams.*` message must be a full snapshot.
+    streams_resync: bool,
+    /// Log lines up to this id were part of the backlog.
+    log_floor: u64,
+    pending_logs: Vec<Arc<LogLine>>,
+    dropped_logs: u64,
+    full_since: Option<Instant>,
+}
+
+impl Conn<'_> {
+    /// Queues a message; false when the queue is full (or the writer is gone).
+    fn send_text(&mut self, text: Utf8Bytes) -> bool {
+        match self.out.try_send(Message::Text(text)) {
+            Ok(()) => {
+                self.full_since = None;
+                true
+            }
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                self.full_since.get_or_insert_with(Instant::now);
+                false
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => false,
+        }
+    }
+
+    fn send(&mut self, message: &ServerMessage) -> bool {
+        // The messages are plain data; serialization cannot fail.
+        let text = serde_json::to_string(message).unwrap_or_default();
+        self.send_text(Utf8Bytes::from(text))
+    }
+
+    fn stalled(&self) -> bool {
+        self.full_since
+            .is_some_and(|since| since.elapsed() >= self.limits.stall_limit)
+    }
+
+    fn error(&mut self, code: &str, message: String) {
+        self.send(&ServerMessage::Error(WsError {
+            code: code.to_owned(),
+            message,
+        }));
+    }
+
+    fn hello(&mut self) {
+        let config = self.api.config_status();
+        let hello = Hello {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            revision: config.revision.clone(),
+            server_time_ms: now_ms(),
+            role: "admin".to_owned(),
+            config,
+        };
+        self.send(&ServerMessage::Hello(hello));
+    }
+
+    fn send_snapshot(&mut self) {
+        let snapshot = self.api.hub().snapshot();
+        let seq = snapshot.seq;
+        if self.send(&ServerMessage::StreamsSnapshot(snapshot)) {
+            self.streams_seq = seq;
+            self.streams_resync = false;
+        } else {
+            self.streams_resync = true;
+        }
+    }
+
+    fn subscribe(&mut self, topics: &[String]) {
+        for topic in topics {
+            match topic.as_str() {
+                "streams" => {
+                    self.topics.streams = true;
+                    self.send_snapshot();
+                }
+                "system" => {
+                    self.topics.system = true;
+                    let stats = self.api.hub().system_stats();
+                    self.send(&ServerMessage::SystemStats(stats));
+                }
+                "logs" => {
+                    self.topics.logs = true;
+                    let lines = self.api.logs().tail(&LogFilter::default(), LOG_BACKLOG);
+                    self.log_floor = lines.last().map_or(self.log_floor, |l| l.id);
+                    self.pending_logs.clear();
+                    self.dropped_logs = 0;
+                    let batch = LogBatch {
+                        lines: lines.iter().map(|l| (**l).clone()).collect(),
+                        dropped: 0,
+                        backlog: true,
+                    };
+                    self.send(&ServerMessage::Log(batch));
+                }
+                other => self.error("unknown_topic", format!("onbekend topic '{other}'")),
+            }
+        }
+    }
+
+    fn unsubscribe(&mut self, topics: &[String]) {
+        for topic in topics {
+            match topic.as_str() {
+                "streams" => self.topics.streams = false,
+                "system" => self.topics.system = false,
+                "logs" => {
+                    self.topics.logs = false;
+                    self.pending_logs.clear();
+                    self.dropped_logs = 0;
+                }
+                other => self.error("unknown_topic", format!("onbekend topic '{other}'")),
+            }
+        }
+    }
+
+    fn on_text(&mut self, text: &str) {
+        match serde_json::from_str::<ClientMessage>(text) {
+            Ok(ClientMessage::Subscribe { topics }) => self.subscribe(&topics),
+            Ok(ClientMessage::Unsubscribe { topics }) => self.unsubscribe(&topics),
+            Ok(ClientMessage::Ping) => {
+                self.send(&ServerMessage::Pong);
+            }
+            Err(e) => self.error("bad_message", format!("ongeldig bericht: {e}")),
+        }
+    }
+
+    fn on_frame(&mut self, frame: &HubFrame) {
+        if self.topics.streams && frame.seq > self.streams_seq {
+            if self.streams_resync {
+                // The snapshot covers this frame.
+                self.send_snapshot();
+            } else if self.send_text(frame.streams.clone()) {
+                self.streams_seq = frame.seq;
+            } else {
+                // A delta was lost: the next frame carries a full snapshot instead.
+                self.streams_resync = true;
+            }
+        }
+        if self.topics.system {
+            // Latest wins: a dropped sample is replaced by the next one.
+            self.send_text(frame.system.clone());
+        }
+    }
+
+    fn on_log(&mut self, line: Arc<LogLine>) {
+        if !self.topics.logs || line.id <= self.log_floor {
+            return;
+        }
+        if self.pending_logs.len() >= self.limits.max_pending_logs {
+            self.dropped_logs += 1;
+        } else {
+            self.pending_logs.push(line);
+        }
+    }
+
+    fn flush_logs(&mut self) {
+        if self.pending_logs.is_empty() && self.dropped_logs == 0 {
+            return;
+        }
+        let batch = LogBatch {
+            lines: self.pending_logs.iter().map(|l| (**l).clone()).collect(),
+            dropped: self.dropped_logs,
+            backlog: false,
+        };
+        if self.send(&ServerMessage::Log(batch)) {
+            self.pending_logs.clear();
+            self.dropped_logs = 0;
+        }
+    }
+
+    fn on_config_event(&mut self, event: &ConfigEvent) {
+        let message = match event {
+            ConfigEvent::Changed { revision, diff } => {
+                ServerMessage::ConfigChanged(ConfigChanged {
+                    revision: revision.as_str().to_owned(),
+                    source: "file".to_owned(),
+                    streams: diff.changed_streams().map(|s| s.id.clone()).collect(),
+                })
+            }
+            ConfigEvent::Invalid { revision, problems } => {
+                ServerMessage::ConfigInvalid(ConfigInvalid {
+                    revision: revision.as_ref().map(|r| r.as_str().to_owned()),
+                    problems: problems.iter().map(crate::convert::problem).collect(),
+                })
+            }
+        };
+        self.send(&message);
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Pushes queued messages into the socket until the queue is closed.
+async fn writer<K>(
+    mut sink: impl Sink<Message, Error = K> + Unpin,
+    mut rx: mpsc::Receiver<Message>,
+    write_timeout: Duration,
+) -> WriterEnd {
+    while let Some(message) = rx.recv().await {
+        match tokio::time::timeout(write_timeout, sink.send(message)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => return WriterEnd::Failed,
+            Err(_) => return WriterEnd::Stalled,
+        }
+    }
+    let _ = tokio::time::timeout(write_timeout, sink.close()).await;
+    WriterEnd::Done
+}
+
+/// Serves one WebSocket connection until it ends; see the module docs.
+///
+/// `socket` is any message stream and sink (an axum `WebSocket`, or a fake in tests).
+pub async fn run_connection<S, E, K>(
+    socket: S,
+    api: &ApiState,
+    limits: WsLimits,
+    cancel: CancellationToken,
+) -> CloseReason
+where
+    S: Stream<Item = Result<Message, E>> + Sink<Message, Error = K> + Send + Unpin + 'static,
+    E: Send + 'static,
+    K: Send + 'static,
+{
+    let (sink, mut incoming) = socket.split();
+    let (out, out_rx) = mpsc::channel(limits.queue_len.max(1));
+    let mut writer = tokio::spawn(writer(sink, out_rx, limits.write_timeout));
+    let mut writer_done = false;
+
+    let mut frames = api.hub().subscribe();
+    let mut logs = api.logs().subscribe();
+    let mut config_events = api.config().subscribe();
+    let mut flush = tokio::time::interval(limits.log_flush);
+    flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut check = tokio::time::interval((limits.stall_limit / 4).max(Duration::from_millis(10)));
+    check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    let mut conn = Conn {
+        api,
+        out,
+        limits,
+        topics: Topics::default(),
+        streams_seq: 0,
+        streams_resync: false,
+        log_floor: 0,
+        pending_logs: Vec::new(),
+        dropped_logs: 0,
+        full_since: None,
+    };
+    conn.hello();
+
+    let reason = loop {
+        tokio::select! {
+            () = cancel.cancelled() => break CloseReason::Shutdown,
+            ended = &mut writer => {
+                writer_done = true;
+                break match ended {
+                    Ok(WriterEnd::Stalled) => CloseReason::SlowClient,
+                    Ok(WriterEnd::Done) => CloseReason::ClientClosed,
+                    Ok(WriterEnd::Failed) | Err(_) => CloseReason::WriteFailed,
+                };
+            }
+            message = incoming.next() => match message {
+                None | Some(Err(_) | Ok(Message::Close(_))) => break CloseReason::ClientClosed,
+                Some(Ok(Message::Text(text))) => conn.on_text(text.as_str()),
+                Some(Ok(_)) => {}
+            },
+            frame = frames.recv() => match frame {
+                Ok(frame) => conn.on_frame(&frame),
+                Err(broadcast::error::RecvError::Lagged(_)) => conn.streams_resync = true,
+                Err(broadcast::error::RecvError::Closed) => {}
+            },
+            line = logs.recv() => match line {
+                Ok(line) => conn.on_log(line),
+                Err(broadcast::error::RecvError::Lagged(n)) => {
+                    if conn.topics.logs {
+                        conn.dropped_logs += n;
+                    }
+                }
+                Err(broadcast::error::RecvError::Closed) => {}
+            },
+            _ = flush.tick() => conn.flush_logs(),
+            event = config_events.recv() => {
+                if let Ok(event) = event {
+                    conn.on_config_event(&event);
+                }
+            }
+            _ = check.tick() => {}
+        }
+        if conn.stalled() {
+            break CloseReason::SlowClient;
+        }
+    };
+
+    if !writer_done {
+        match reason {
+            CloseReason::SlowClient | CloseReason::WriteFailed => writer.abort(),
+            _ => {
+                // Let the writer flush a close frame, but never wait long for it.
+                let _ = conn.out.try_send(Message::Close(None));
+                drop(conn);
+                if tokio::time::timeout(Duration::from_millis(500), &mut writer)
+                    .await
+                    .is_err()
+                {
+                    writer.abort();
+                }
+            }
+        }
+    }
+    reason
+}

@@ -1,0 +1,412 @@
+{
+  "version": 1,
+  "http": {
+    "listeners": [
+      {
+        "bind": "127.0.0.1:8000"
+      }
+    ]
+  },
+  "streams": [
+    {
+      "id": "s01",
+      "name": "Kanaal 01",
+      "tags": [
+        "nieuws"
+      ],
+      "inputs": [
+        {
+          "type": "file",
+          "id": "bron",
+          "path": "tests/fixtures/h264_aac_spts.ts"
+        }
+      ],
+      "outputs": [
+        {
+          "type": "http_ts",
+          "id": "http"
+        }
+      ]
+    },
+    {
+      "id": "s02",
+      "name": "Kanaal 02",
+      "tags": [
+        "sport"
+      ],
+      "inputs": [
+        {
+          "type": "file",
+          "id": "bron",
+          "path": "tests/fixtures/mpeg2_mp2_spts.ts"
+        }
+      ],
+      "outputs": [
+        {
+          "type": "http_ts",
+          "id": "http"
+        }
+      ]
+    },
+    {
+      "id": "s03",
+      "name": "Kanaal 03",
+      "tags": [
+        "film"
+      ],
+      "inputs": [
+        {
+          "type": "file",
+          "id": "bron",
+          "path": "tests/fixtures/hevc_ac3_spts.ts"
+        }
+      ],
+      "outputs": [
+        {
+          "type": "http_ts",
+          "id": "http"
+        }
+      ]
+    },
+    {
+      "id": "s04",
+      "name": "Kanaal 04",
+      "tags": [
+        "kids"
+      ],
+      "inputs": [
+        {
+          "type": "file",
+          "id": "bron",
+          "path": "tests/fixtures/h264_aac_spts.ts"
+        }
+      ],
+      "outputs": [
+        {
+          "type": "http_ts",
+          "id": "http"
+        }
+      ]
+    },
+    {
+      "id": "s05",
+      "name": "Kanaal 05",
+      "tags": [
+        "muziek"
+      ],
+      "inputs": [
+        {
+          "type": "file",
+          "id": "bron",
+          "path": "tests/fixtures/mpeg2_mp2_spts.ts"
+        }
+      ],
+      "outputs": [
+        {
+          "type": "http_ts",
+          "id": "http"
+        }
+      ]
+    },
+    {
+      "id": "s06",
+      "name": "Kanaal 06",
+      "tags": [
+        "nieuws"
+      ],
+      "inputs": [
+        {
+          "type": "file",
+          "id": "bron",
+          "path": "tests/fixtures/hevc_ac3_spts.ts"
+        }
+      ],
+      "outputs": [
+        {
+          "type": "http_ts",
+          "id": "http"
+        }
+      ]
+    },
+    {
+      "id": "s07",
+      "name": "Kanaal 07",
+      "tags": [
+        "sport"
+      ],
+      "inputs": [
+        {
+          "type": "file",
+          "id": "bron",
+          "path": "tests/fixtures/h264_aac_spts.ts"
+        }
+      ],
+      "outputs": [
+        {
+          "type": "http_ts",
+          "id": "http"
+        }
+      ]
+    },
+    {
+      "id": "s08",
+      "name": "Kanaal 08",
+      "tags": [
+        "film"
+      ],
+      "inputs": [
+        {
+          "type": "file",
+          "id": "bron",
+          "path": "tests/fixtures/mpeg2_mp2_spts.ts"
+        }
+      ],
+      "outputs": [
+        {
+          "type": "http_ts",
+          "id": "http"
+        }
+      ]
+    },
+    {
+      "id": "s09",
+      "name": "Kanaal 09",
+      "tags": [
+        "kids"
+      ],
+      "inputs": [
+        {
+          "type": "file",
+          "id": "bron",
+          "path": "tests/fixtures/hevc_ac3_spts.ts"
+        }
+      ],
+      "outputs": [
+        {
+          "type": "http_ts",
+          "id": "http"
+        }
+      ]
+    },
+    {
+      "id": "s10",
+      "name": "Kanaal 10",
+      "tags": [
+        "muziek"
+      ],
+      "inputs": [
+        {
+          "type": "file",
+          "id": "bron",
+          "path": "tests/fixtures/h264_aac_spts.ts"
+        }
+      ],
+      "outputs": [
+        {
+          "type": "http_ts",
+          "id": "http"
+        }
+      ]
+    },
+    {
+      "id": "s11",
+      "name": "Kanaal 11",
+      "tags": [
+        "nieuws"
+      ],
+      "inputs": [
+        {
+          "type": "file",
+          "id": "bron",
+          "path": "tests/fixtures/mpeg2_mp2_spts.ts"
+        }
+      ],
+      "outputs": [
+        {
+          "type": "http_ts",
+          "id": "http"
+        }
+      ]
+    },
+    {
+      "id": "s12",
+      "name": "Kanaal 12",
+      "tags": [
+        "sport"
+      ],
+      "inputs": [
+        {
+          "type": "file",
+          "id": "bron",
+          "path": "tests/fixtures/hevc_ac3_spts.ts"
+        }
+      ],
+      "outputs": [
+        {
+          "type": "http_ts",
+          "id": "http"
+        }
+      ]
+    },
+    {
+      "id": "s13",
+      "name": "Kanaal 13",
+      "tags": [
+        "film"
+      ],
+      "inputs": [
+        {
+          "type": "file",
+          "id": "bron",
+          "path": "tests/fixtures/h264_aac_spts.ts"
+        }
+      ],
+      "outputs": [
+        {
+          "type": "http_ts",
+          "id": "http"
+        }
+      ]
+    },
+    {
+      "id": "s14",
+      "name": "Kanaal 14",
+      "tags": [
+        "kids"
+      ],
+      "inputs": [
+        {
+          "type": "file",
+          "id": "bron",
+          "path": "tests/fixtures/mpeg2_mp2_spts.ts"
+        }
+      ],
+      "outputs": [
+        {
+          "type": "http_ts",
+          "id": "http"
+        }
+      ]
+    },
+    {
+      "id": "s15",
+      "name": "Kanaal 15",
+      "tags": [
+        "muziek"
+      ],
+      "inputs": [
+        {
+          "type": "file",
+          "id": "bron",
+          "path": "tests/fixtures/hevc_ac3_spts.ts"
+        }
+      ],
+      "outputs": [
+        {
+          "type": "http_ts",
+          "id": "http"
+        }
+      ]
+    },
+    {
+      "id": "s16",
+      "name": "Kanaal 16",
+      "tags": [
+        "nieuws"
+      ],
+      "inputs": [
+        {
+          "type": "file",
+          "id": "bron",
+          "path": "tests/fixtures/h264_aac_spts.ts"
+        }
+      ],
+      "outputs": [
+        {
+          "type": "http_ts",
+          "id": "http"
+        }
+      ]
+    },
+    {
+      "id": "s17",
+      "name": "Kanaal 17",
+      "tags": [
+        "sport"
+      ],
+      "inputs": [
+        {
+          "type": "file",
+          "id": "bron",
+          "path": "tests/fixtures/mpeg2_mp2_spts.ts"
+        }
+      ],
+      "outputs": [
+        {
+          "type": "http_ts",
+          "id": "http"
+        }
+      ]
+    },
+    {
+      "id": "s18",
+      "name": "Kanaal 18",
+      "tags": [
+        "film"
+      ],
+      "inputs": [
+        {
+          "type": "file",
+          "id": "bron",
+          "path": "tests/fixtures/hevc_ac3_spts.ts"
+        }
+      ],
+      "outputs": [
+        {
+          "type": "http_ts",
+          "id": "http"
+        }
+      ]
+    },
+    {
+      "id": "s19",
+      "name": "Kanaal 19",
+      "tags": [
+        "kids"
+      ],
+      "inputs": [
+        {
+          "type": "file",
+          "id": "bron",
+          "path": "tests/fixtures/h264_aac_spts.ts"
+        }
+      ],
+      "outputs": [
+        {
+          "type": "http_ts",
+          "id": "http"
+        }
+      ]
+    },
+    {
+      "id": "s20",
+      "name": "Kanaal 20",
+      "tags": [
+        "muziek"
+      ],
+      "inputs": [
+        {
+          "type": "file",
+          "id": "bron",
+          "path": "tests/fixtures/mpeg2_mp2_spts.ts"
+        }
+      ],
+      "outputs": [
+        {
+          "type": "http_ts",
+          "id": "http"
+        }
+      ]
+    }
+  ]
+}

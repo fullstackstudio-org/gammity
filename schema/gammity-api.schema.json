@@ -1,0 +1,1771 @@
+{
+  "$defs": {
+    "AnalyzerInfo": {
+      "description": "Numbers of one analyzer (an input or the outgoing stream).",
+      "properties": {
+        "bitrate_bps": {
+          "description": "Total bitrate over the last second, bits per second.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cc_errors": {
+          "description": "Continuity errors over all PIDs.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "onair": {
+          "description": "Data arrives and PAT plus PMT are known.",
+          "type": "boolean"
+        },
+        "packets": {
+          "description": "Packets analyzed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pids": {
+          "description": "Per-PID table, sorted by PID.",
+          "items": {
+            "$ref": "#/$defs/PidRow"
+          },
+          "type": "array"
+        },
+        "psi": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PsiTree"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "PAT/PMT model, if received."
+        },
+        "scrambled": {
+          "description": "A scrambled packet was seen in the last second.",
+          "type": "boolean"
+        },
+        "sync_errors": {
+          "description": "Packets without the sync byte.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tei_errors": {
+          "description": "Packets with the transport error indicator.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "packets",
+        "bitrate_bps",
+        "cc_errors",
+        "sync_errors",
+        "tei_errors",
+        "onair",
+        "scrambled",
+        "pids"
+      ],
+      "type": "object"
+    },
+    "ApiError": {
+      "description": "Body of an error response (`{ \"ok\": false, \"error\": ... }`).",
+      "properties": {
+        "code": {
+          "description": "Machine-readable code (`not_found`, `config_invalid`, ...).",
+          "type": "string"
+        },
+        "details": {
+          "description": "Per-field details.",
+          "items": {
+            "$ref": "#/$defs/ErrorDetail"
+          },
+          "type": "array"
+        },
+        "message": {
+          "description": "For people.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ClientMessage": {
+      "description": "Messages from the client to the server.",
+      "oneOf": [
+        {
+          "description": "Start receiving topics: `streams`, `system`, `logs`.",
+          "properties": {
+            "topics": {
+              "description": "The topics.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "subscribe",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "topics"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Stop receiving topics.",
+          "properties": {
+            "topics": {
+              "description": "The topics.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "unsubscribe",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "topics"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Liveness check; answered with `pong`.",
+          "properties": {
+            "type": {
+              "const": "ping",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ConfigChanged": {
+      "description": "A new config is running (`config.changed`).",
+      "properties": {
+        "revision": {
+          "description": "The new revision.",
+          "type": "string"
+        },
+        "source": {
+          "description": "`file` for a change of the config file.",
+          "type": "string"
+        },
+        "streams": {
+          "description": "Streams whose config changed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "revision",
+        "source",
+        "streams"
+      ],
+      "type": "object"
+    },
+    "ConfigInvalid": {
+      "description": "The config file was rejected (`config.invalid`).",
+      "properties": {
+        "problems": {
+          "description": "Why.",
+          "items": {
+            "$ref": "#/$defs/ConfigProblem"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "description": "Revision of the rejected file.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "problems"
+      ],
+      "type": "object"
+    },
+    "ConfigProblem": {
+      "description": "A problem found in the config file.",
+      "properties": {
+        "column": {
+          "description": "1-based column (syntax errors only).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "line": {
+          "description": "1-based line (syntax errors only).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "message": {
+          "description": "What is wrong.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Where (`streams[2].outputs[0].port`); empty for the whole file.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ConfigStatus": {
+      "description": "Whether the file on disk is in use.",
+      "properties": {
+        "problems": {
+          "description": "Why the file was rejected.",
+          "items": {
+            "$ref": "#/$defs/ConfigProblem"
+          },
+          "type": "array"
+        },
+        "rejected_revision": {
+          "description": "Revision of the rejected file, when the file is invalid.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision": {
+          "description": "Revision of the running config.",
+          "type": "string"
+        },
+        "valid": {
+          "description": "The running config is the file on disk.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "valid",
+        "revision",
+        "problems"
+      ],
+      "type": "object"
+    },
+    "ConfigView": {
+      "description": "`GET /config`.",
+      "properties": {
+        "config": {
+          "description": "The running config with secrets redacted."
+        },
+        "restart_required": {
+          "description": "Settings that only take effect after a restart.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/ConfigStatus",
+          "description": "State of the file on disk."
+        },
+        "warnings": {
+          "description": "Validation warnings of the running config.",
+          "items": {
+            "$ref": "#/$defs/ConfigProblem"
+          },
+          "type": "array"
+        },
+        "writable": {
+          "description": "Whether the API may write the config file.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "config",
+        "status",
+        "writable",
+        "restart_required",
+        "warnings"
+      ],
+      "type": "object"
+    },
+    "ErrorDetail": {
+      "description": "Detail of an error response.",
+      "properties": {
+        "message": {
+          "description": "What.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Where.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "message"
+      ],
+      "type": "object"
+    },
+    "EsRow": {
+      "description": "One elementary stream in a PMT.",
+      "properties": {
+        "codec": {
+          "description": "Codec name (`H.264`, `AAC`, ...).",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/PidKind",
+          "description": "Broad role."
+        },
+        "language": {
+          "description": "ISO 639 language, when the PMT has one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pid": {
+          "description": "Elementary PID.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stream_type": {
+          "description": "The `stream_type` byte.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pid",
+        "stream_type",
+        "codec",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "Hello": {
+      "description": "First message of a connection.",
+      "properties": {
+        "config": {
+          "$ref": "#/$defs/ConfigStatus",
+          "description": "State of the config file."
+        },
+        "revision": {
+          "description": "Running config revision.",
+          "type": "string"
+        },
+        "role": {
+          "description": "Role of this connection.",
+          "type": "string"
+        },
+        "server_time_ms": {
+          "description": "Server time, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "version": {
+          "description": "gammity version.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "revision",
+        "server_time_ms",
+        "role",
+        "config"
+      ],
+      "type": "object"
+    },
+    "InputInfo": {
+      "description": "One input of a stream, in the stream detail.",
+      "properties": {
+        "active": {
+          "description": "The stream task uses this input.",
+          "type": "boolean"
+        },
+        "analyzer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AnalyzerInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Numbers of the raw TS of this input."
+        },
+        "enabled": {
+          "description": "Enabled in the config.",
+          "type": "boolean"
+        },
+        "error": {
+          "description": "Why the input cannot be used.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Input id.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "Input type.",
+          "type": "string"
+        },
+        "signal": {
+          "description": "Data arrives on this input.",
+          "type": "boolean"
+        },
+        "target": {
+          "description": "Address, URL (without credentials) or path.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "enabled",
+        "active",
+        "signal"
+      ],
+      "type": "object"
+    },
+    "InputRef": {
+      "description": "A reference to one input of a stream.",
+      "properties": {
+        "id": {
+          "description": "Input id.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "Input type (`udp`, `http`, `file`, ...).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "LogBatch": {
+      "description": "A batch of log lines (`log`).",
+      "properties": {
+        "backlog": {
+          "description": "True for the history sent right after subscribing; the client replaces its buffer.",
+          "type": "boolean"
+        },
+        "dropped": {
+          "description": "Lines that were dropped because this client was too slow.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lines": {
+          "description": "The lines, oldest first.",
+          "items": {
+            "$ref": "#/$defs/LogLine"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "lines",
+        "dropped",
+        "backlog"
+      ],
+      "type": "object"
+    },
+    "LogLevel": {
+      "description": "Log level, most severe first.",
+      "oneOf": [
+        {
+          "const": "error",
+          "description": "Errors.",
+          "type": "string"
+        },
+        {
+          "const": "warn",
+          "description": "Warnings.",
+          "type": "string"
+        },
+        {
+          "const": "info",
+          "description": "Normal operation.",
+          "type": "string"
+        },
+        {
+          "const": "debug",
+          "description": "Debugging detail.",
+          "type": "string"
+        },
+        {
+          "const": "trace",
+          "description": "Very detailed.",
+          "type": "string"
+        }
+      ]
+    },
+    "LogLine": {
+      "description": "One log line.",
+      "properties": {
+        "id": {
+          "description": "Increasing id; unique within one process run.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "level": {
+          "$ref": "#/$defs/LogLevel",
+          "description": "Level."
+        },
+        "message": {
+          "description": "The message with its fields (`key=value`).",
+          "type": "string"
+        },
+        "stream": {
+          "description": "Stream the line belongs to, when it has a `stream` field.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target": {
+          "description": "Module path of the log call.",
+          "type": "string"
+        },
+        "ts_ms": {
+          "description": "Time, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "ts_ms",
+        "level",
+        "target",
+        "message"
+      ],
+      "type": "object"
+    },
+    "NetRate": {
+      "description": "Network interface rates.",
+      "properties": {
+        "name": {
+          "description": "Interface name.",
+          "type": "string"
+        },
+        "rx_bps": {
+          "description": "Bytes received per second.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rx_bytes": {
+          "description": "Bytes received since boot.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tx_bps": {
+          "description": "Bytes sent per second.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tx_bytes": {
+          "description": "Bytes sent since boot.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "rx_bps",
+        "tx_bps",
+        "rx_bytes",
+        "tx_bytes"
+      ],
+      "type": "object"
+    },
+    "OutputInfo": {
+      "description": "One output of a stream, in the stream detail.",
+      "properties": {
+        "bytes": {
+          "description": "Bytes taken from the stream bus.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dropped_chunks": {
+          "description": "Chunks missed because the output lagged.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failures": {
+          "description": "Times the output task failed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "description": "Output id.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "Output type.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why it failed or could not start.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessions": {
+          "description": "Client sessions on this output.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/OutputState",
+          "description": "State."
+        },
+        "target": {
+          "description": "Destination address or path.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "state",
+        "bytes",
+        "dropped_chunks",
+        "failures",
+        "sessions"
+      ],
+      "type": "object"
+    },
+    "OutputState": {
+      "description": "State of an output.",
+      "oneOf": [
+        {
+          "const": "idle",
+          "description": "Created, not started yet.",
+          "type": "string"
+        },
+        {
+          "const": "starting",
+          "description": "Opening its socket.",
+          "type": "string"
+        },
+        {
+          "const": "running",
+          "description": "Delivering data.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "The last attempt failed; it is retried.",
+          "type": "string"
+        },
+        {
+          "const": "stopped",
+          "description": "Stopped.",
+          "type": "string"
+        },
+        {
+          "const": "disabled",
+          "description": "Disabled in the config.",
+          "type": "string"
+        }
+      ]
+    },
+    "PidKind": {
+      "description": "Broad role of a PID, for the PID table.",
+      "oneOf": [
+        {
+          "const": "video",
+          "description": "Video elementary stream.",
+          "type": "string"
+        },
+        {
+          "const": "audio",
+          "description": "Audio elementary stream.",
+          "type": "string"
+        },
+        {
+          "const": "subtitle",
+          "description": "DVB subtitles.",
+          "type": "string"
+        },
+        {
+          "const": "teletext",
+          "description": "Teletext.",
+          "type": "string"
+        },
+        {
+          "const": "data",
+          "description": "Other data.",
+          "type": "string"
+        },
+        {
+          "const": "psi",
+          "description": "PSI/SI tables (PAT, PMT, SDT, ...).",
+          "type": "string"
+        },
+        {
+          "const": "null",
+          "description": "Null packets.",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "Not described by the PSI seen so far.",
+          "type": "string"
+        }
+      ]
+    },
+    "PidRow": {
+      "description": "One row of the per-PID table.",
+      "properties": {
+        "bitrate_bps": {
+          "description": "Bitrate over the last second, bits per second.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cc_errors": {
+          "description": "Continuity errors since the analyzer started.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/PidKind",
+          "description": "Broad role."
+        },
+        "label": {
+          "description": "What it carries, for example `H.264 video`, `PMT (program 1)`, `PAT`.",
+          "type": "string"
+        },
+        "packets": {
+          "description": "Packets since the analyzer started.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pid": {
+          "description": "The PID.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "scrambled": {
+          "description": "A scrambled packet was seen in the last second.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "pid",
+        "label",
+        "kind",
+        "bitrate_bps",
+        "packets",
+        "cc_errors",
+        "scrambled"
+      ],
+      "type": "object"
+    },
+    "ProgramRow": {
+      "description": "One program of the PAT with its PMT (when received).",
+      "properties": {
+        "pcr_pid": {
+          "description": "PCR PID.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pmt_pid": {
+          "description": "PID of the PMT.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pmt_seen": {
+          "description": "Whether the PMT was received.",
+          "type": "boolean"
+        },
+        "program_number": {
+          "description": "`program_number` (service id).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "streams": {
+          "description": "Elementary streams.",
+          "items": {
+            "$ref": "#/$defs/EsRow"
+          },
+          "type": "array"
+        },
+        "version": {
+          "description": "PMT version.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "program_number",
+        "pmt_pid",
+        "pmt_seen",
+        "streams"
+      ],
+      "type": "object"
+    },
+    "PsiTree": {
+      "description": "The PAT/PMT model of one analyzer.",
+      "properties": {
+        "network_pid": {
+          "description": "Network PID from the PAT, if any.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "programs": {
+          "description": "Programs in PAT order.",
+          "items": {
+            "$ref": "#/$defs/ProgramRow"
+          },
+          "type": "array"
+        },
+        "transport_stream_id": {
+          "description": "`transport_stream_id` of the PAT.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "version": {
+          "description": "PAT version.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "transport_stream_id",
+        "version",
+        "programs"
+      ],
+      "type": "object"
+    },
+    "ReloadResponse": {
+      "description": "`POST /config/reload`.",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/ReloadResult",
+          "description": "What happened."
+        },
+        "revision": {
+          "description": "The running revision.",
+          "type": "string"
+        },
+        "streams": {
+          "description": "Streams that changed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "result",
+        "revision",
+        "streams"
+      ],
+      "type": "object"
+    },
+    "ReloadResult": {
+      "description": "What `POST /config/reload` did.",
+      "oneOf": [
+        {
+          "const": "unchanged",
+          "description": "The file was already processed.",
+          "type": "string"
+        },
+        {
+          "const": "changed",
+          "description": "A new config is running.",
+          "type": "string"
+        }
+      ]
+    },
+    "ServerMessage": {
+      "description": "Messages from the server to the client.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/Hello",
+          "description": "First message after connecting.",
+          "properties": {
+            "type": {
+              "const": "hello",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/StreamsSnapshot",
+          "description": "All streams; sent after subscribing to `streams` and after a resync.",
+          "properties": {
+            "type": {
+              "const": "streams.snapshot",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/StreamsUpdate",
+          "description": "Changed streams, once per second.",
+          "properties": {
+            "type": {
+              "const": "streams.update",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/SystemStats",
+          "description": "Host and process numbers, once per second.",
+          "properties": {
+            "type": {
+              "const": "system.stats",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/LogBatch",
+          "description": "Log lines.",
+          "properties": {
+            "type": {
+              "const": "log",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/ConfigChanged",
+          "description": "A new config is running.",
+          "properties": {
+            "type": {
+              "const": "config.changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/ConfigInvalid",
+          "description": "The config file was rejected.",
+          "properties": {
+            "type": {
+              "const": "config.invalid",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/WsError",
+          "description": "A protocol error.",
+          "properties": {
+            "type": {
+              "const": "error",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Answer to `ping`.",
+          "properties": {
+            "type": {
+              "const": "pong",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SessionInfo": {
+      "description": "A client session.",
+      "properties": {
+        "age_s": {
+          "description": "Seconds since the start.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "bytes_sent": {
+          "description": "Bytes delivered.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dropped_chunks": {
+          "description": "Chunks dropped.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "description": "Session id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lag_events": {
+          "description": "Lag episodes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "output": {
+          "description": "Output serving the client.",
+          "type": "string"
+        },
+        "remote": {
+          "description": "Client address.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started_at_ms": {
+          "description": "Start time, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stream": {
+          "description": "Stream being watched.",
+          "type": "string"
+        },
+        "user_agent": {
+          "description": "Client `User-Agent`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "stream",
+        "output",
+        "started_at_ms",
+        "age_s",
+        "bytes_sent",
+        "lag_events",
+        "dropped_chunks"
+      ],
+      "type": "object"
+    },
+    "StreamCounters": {
+      "description": "Datapath counters of a stream.",
+      "properties": {
+        "input_lagged_chunks": {
+          "description": "Input chunks missed because the stream task lagged.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "input_packets": {
+          "description": "Packets received from the active input.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "output_packets": {
+          "description": "Packets published on the stream bus.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "panics": {
+          "description": "Panics of the stream task.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "restarts": {
+          "description": "Restarts after a failure.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "starts": {
+          "description": "Times the stream task was started.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "input_packets",
+        "output_packets",
+        "input_lagged_chunks",
+        "starts",
+        "restarts",
+        "panics"
+      ],
+      "type": "object"
+    },
+    "StreamRow": {
+      "description": "One row of the stream table.",
+      "properties": {
+        "active_input": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InputRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The input the stream currently uses."
+        },
+        "bitrate_bps": {
+          "description": "Bitrate of the outgoing transport stream, bits per second.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cc_errors": {
+          "description": "Continuity errors since the stream was applied (active input).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cc_errors_1m": {
+          "description": "Continuity errors in the last 60 seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "description": {
+          "description": "Free-form description from the config.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "Whether the stream is enabled in the config.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "Stream id.",
+          "type": "string"
+        },
+        "input_bitrate_bps": {
+          "description": "Bitrate of the active input, bits per second.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "inputs_total": {
+          "description": "Number of configured inputs.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "inputs_up": {
+          "description": "Number of inputs that deliver a signal.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "issue": {
+          "description": "Short reason when the state is `error`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Display name (the id when the config has no name).",
+          "type": "string"
+        },
+        "outputs_running": {
+          "description": "Number of outputs that run.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "outputs_total": {
+          "description": "Number of configured outputs.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "restarts": {
+          "description": "Times the stream task restarted after a failure.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "scrambled": {
+          "description": "A scrambled packet was seen in the last second.",
+          "type": "boolean"
+        },
+        "sessions": {
+          "description": "Number of client sessions.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "spark": {
+          "description": "Bitrate history in kbit/s, one sample per second (oldest first). Only in snapshots.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/StreamState",
+          "description": "Overall state."
+        },
+        "tags": {
+          "description": "Tags from the config.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "tags",
+        "enabled",
+        "status",
+        "inputs_total",
+        "inputs_up",
+        "outputs_total",
+        "outputs_running",
+        "bitrate_bps",
+        "input_bitrate_bps",
+        "cc_errors",
+        "cc_errors_1m",
+        "scrambled",
+        "sessions",
+        "restarts"
+      ],
+      "type": "object"
+    },
+    "StreamState": {
+      "description": "Overall state of a stream, as shown in the dashboard.",
+      "oneOf": [
+        {
+          "const": "onair",
+          "description": "Delivering a valid transport stream.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "Enabled but not delivering (no signal, failed input or output problem).",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "Disabled in the config.",
+          "type": "string"
+        },
+        {
+          "const": "starting",
+          "description": "Just started or applied; no data yet.",
+          "type": "string"
+        }
+      ]
+    },
+    "StreamStatus": {
+      "description": "Everything about one stream (`GET /streams/{id}/status`).",
+      "properties": {
+        "counters": {
+          "$ref": "#/$defs/StreamCounters",
+          "description": "Datapath counters."
+        },
+        "inputs": {
+          "description": "All inputs in priority order.",
+          "items": {
+            "$ref": "#/$defs/InputInfo"
+          },
+          "type": "array"
+        },
+        "output_analyzer": {
+          "$ref": "#/$defs/AnalyzerInfo",
+          "description": "Numbers and PSI of the outgoing transport stream."
+        },
+        "outputs": {
+          "description": "All outputs.",
+          "items": {
+            "$ref": "#/$defs/OutputInfo"
+          },
+          "type": "array"
+        },
+        "sessions": {
+          "description": "Client sessions of this stream.",
+          "items": {
+            "$ref": "#/$defs/SessionInfo"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "$ref": "#/$defs/StreamRow",
+          "description": "The table row of this stream."
+        },
+        "warnings": {
+          "description": "Config fields this build ignores.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "summary",
+        "warnings",
+        "inputs",
+        "outputs",
+        "output_analyzer",
+        "counters",
+        "sessions"
+      ],
+      "type": "object"
+    },
+    "StreamsSnapshot": {
+      "description": "Snapshot of all streams (`streams.snapshot`).",
+      "properties": {
+        "seq": {
+          "description": "Sequence number; updates with a lower or equal number are already included.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "streams": {
+          "description": "All streams in config order, with their bitrate history.",
+          "items": {
+            "$ref": "#/$defs/StreamRow"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "seq",
+        "streams"
+      ],
+      "type": "object"
+    },
+    "StreamsUpdate": {
+      "description": "Changed streams since the previous tick (`streams.update`).",
+      "properties": {
+        "changed": {
+          "description": "Full rows of the streams that changed, without history.",
+          "items": {
+            "$ref": "#/$defs/StreamRow"
+          },
+          "type": "array"
+        },
+        "order": {
+          "description": "All stream ids in config order, only when the order or the set changed.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "removed": {
+          "description": "Ids of streams that no longer exist.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "seq": {
+          "description": "Sequence number.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq",
+        "changed",
+        "removed"
+      ],
+      "type": "object"
+    },
+    "SystemInfo": {
+      "description": "`GET /system`.",
+      "properties": {
+        "arch": {
+          "description": "CPU architecture.",
+          "type": "string"
+        },
+        "cpu_cores": {
+          "description": "Logical CPU cores.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ffmpeg": {
+          "description": "Whether an `ffmpeg` executable was found in `PATH`.",
+          "type": "boolean"
+        },
+        "ffmpeg_path": {
+          "description": "Where `ffmpeg` was found.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hostname": {
+          "description": "Host name, where known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "os": {
+          "description": "Operating system.",
+          "type": "string"
+        },
+        "started_at_ms": {
+          "description": "Start time, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stats": {
+          "$ref": "#/$defs/SystemStats",
+          "description": "The live numbers."
+        },
+        "version": {
+          "description": "gammity version.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "os",
+        "arch",
+        "cpu_cores",
+        "started_at_ms",
+        "ffmpeg",
+        "stats"
+      ],
+      "type": "object"
+    },
+    "SystemStats": {
+      "description": "Live numbers of the host and the process (`system.stats`).",
+      "properties": {
+        "cpu_percent": {
+          "description": "Process CPU use as a percentage of the whole machine; absent where not measurable.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "host_cpu_percent": {
+          "description": "CPU use of the whole host in percent.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "load_1": {
+          "description": "Load average over 1 minute.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "load_15": {
+          "description": "Load average over 15 minutes.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "load_5": {
+          "description": "Load average over 5 minutes.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "mem_available_bytes": {
+          "description": "Memory available to programs.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "mem_total_bytes": {
+          "description": "Memory of the host.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "net": {
+          "description": "Network interfaces (without loopback).",
+          "items": {
+            "$ref": "#/$defs/NetRate"
+          },
+          "type": "array"
+        },
+        "rss_bytes": {
+          "description": "Resident memory of the process.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sessions": {
+          "description": "Client sessions.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "streams_error": {
+          "description": "Streams in error.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "streams_onair": {
+          "description": "Streams on air.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "streams_total": {
+          "description": "Configured streams.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threads": {
+          "description": "Threads of the process.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "uptime_s": {
+          "description": "Seconds since gammity started.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "net",
+        "uptime_s",
+        "streams_total",
+        "streams_onair",
+        "streams_error",
+        "sessions"
+      ],
+      "type": "object"
+    },
+    "WsError": {
+      "description": "A protocol error (`error`).",
+      "properties": {
+        "code": {
+          "description": "Machine-readable code.",
+          "type": "string"
+        },
+        "message": {
+          "description": "For people.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "All API types in one struct, only to bundle their schemas ([`api_schema`]).",
+  "properties": {
+    "client_message": {
+      "$ref": "#/$defs/ClientMessage"
+    },
+    "config_status": {
+      "$ref": "#/$defs/ConfigStatus"
+    },
+    "config_view": {
+      "$ref": "#/$defs/ConfigView"
+    },
+    "error": {
+      "$ref": "#/$defs/ApiError"
+    },
+    "log_line": {
+      "$ref": "#/$defs/LogLine"
+    },
+    "reload": {
+      "$ref": "#/$defs/ReloadResponse"
+    },
+    "server_message": {
+      "$ref": "#/$defs/ServerMessage"
+    },
+    "session": {
+      "$ref": "#/$defs/SessionInfo"
+    },
+    "stream_row": {
+      "$ref": "#/$defs/StreamRow"
+    },
+    "stream_status": {
+      "$ref": "#/$defs/StreamStatus"
+    },
+    "system": {
+      "$ref": "#/$defs/SystemInfo"
+    }
+  },
+  "required": [
+    "stream_row",
+    "stream_status",
+    "session",
+    "system",
+    "log_line",
+    "config_view",
+    "config_status",
+    "reload",
+    "error",
+    "server_message",
+    "client_message"
+  ],
+  "title": "gammity API",
+  "type": "object"
+}

@@ -8,7 +8,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use gammity_api::{PlayState, Roles};
+use gammity_api::{ApiState, PlayState, Roles};
 use gammity_config::model::{Listener, ListenerRole};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -30,6 +30,7 @@ struct Running {
 #[derive(Debug)]
 pub struct Listeners {
     play: PlayState,
+    api: Option<ApiState>,
     running: Vec<Running>,
 }
 
@@ -61,10 +62,12 @@ pub fn effective(configured: &[Listener]) -> Vec<Listener> {
 }
 
 impl Listeners {
-    /// No listeners yet; `play` serves the HTTP-TS outputs on listeners with the play role.
-    pub fn new(play: PlayState) -> Self {
+    /// No listeners yet; `play` serves the HTTP-TS outputs on listeners with the play role
+    /// and `api` the REST API and WebSocket on listeners with the api role.
+    pub fn new(play: PlayState, api: Option<ApiState>) -> Self {
         Self {
             play,
+            api,
             running: Vec::new(),
         }
     }
@@ -75,8 +78,14 @@ impl Listeners {
     }
 
     /// Brings the listeners in line with `configured`. Returns the listeners that could not
-    /// be started (with the reason); the others run.
-    pub async fn apply(&mut self, configured: &[Listener]) -> Vec<(SocketAddr, String)> {
+    /// be started (with the reason); the others run. `users` is the number of configured
+    /// users: without any, the api and ui roles only serve loopback peers (the router
+    /// enforces that), and binding them to a non-loopback address is warned about.
+    pub async fn apply(
+        &mut self,
+        configured: &[Listener],
+        users: usize,
+    ) -> Vec<(SocketAddr, String)> {
         let wanted = effective(configured);
         let (keep, stop): (Vec<Running>, Vec<Running>) = std::mem::take(&mut self.running)
             .into_iter()
@@ -101,7 +110,15 @@ impl Listeners {
                 Ok(socket) => {
                     let r = roles(&l);
                     tracing::info!(bind = %l.bind, api = r.api, ui = r.ui, play = r.play, "listening");
-                    let router = gammity_api::router_with_roles(r, Some(self.play.clone()));
+                    if users == 0 && (r.api || r.ui) && !l.bind.ip().to_canonical().is_loopback() {
+                        tracing::warn!(
+                            bind = %l.bind,
+                            "no users are configured: the api/ui roles of this listener only \
+                             accept connections from localhost until users are added"
+                        );
+                    }
+                    let router =
+                        gammity_api::router_with_api(r, Some(self.play.clone()), self.api.clone());
                     let cancel = CancellationToken::new();
                     let token = cancel.clone();
                     let bind = l.bind;

@@ -1,0 +1,700 @@
+//! Data types of the API: REST responses and WebSocket messages.
+//!
+//! Every type derives [`JsonSchema`]; [`api_schema`] bundles them in one schema document from
+//! which `scripts/gen-ui-types.sh` generates `ui/src/lib/api-types.ts`. The envelope around
+//! REST responses (`{ "ok": true, "data": ..., "revision": ... }`) is built in the router and
+//! documented in the plan; it is not modelled here.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// Overall state of a stream, as shown in the dashboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamState {
+    /// Delivering a valid transport stream.
+    Onair,
+    /// Enabled but not delivering (no signal, failed input or output problem).
+    Error,
+    /// Disabled in the config.
+    Off,
+    /// Just started or applied; no data yet.
+    Starting,
+}
+
+/// A reference to one input of a stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InputRef {
+    /// Input id.
+    pub id: String,
+    /// Input type (`udp`, `http`, `file`, ...).
+    pub kind: String,
+}
+
+/// One row of the stream table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StreamRow {
+    /// Stream id.
+    pub id: String,
+    /// Display name (the id when the config has no name).
+    pub name: String,
+    /// Free-form description from the config.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub description: Option<String>,
+    /// Tags from the config.
+    pub tags: Vec<String>,
+    /// Whether the stream is enabled in the config.
+    pub enabled: bool,
+    /// Overall state.
+    pub status: StreamState,
+    /// Short reason when the state is `error`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub issue: Option<String>,
+    /// The input the stream currently uses.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub active_input: Option<InputRef>,
+    /// Number of configured inputs.
+    pub inputs_total: u32,
+    /// Number of inputs that deliver a signal.
+    pub inputs_up: u32,
+    /// Number of configured outputs.
+    pub outputs_total: u32,
+    /// Number of outputs that run.
+    pub outputs_running: u32,
+    /// Bitrate of the outgoing transport stream, bits per second.
+    pub bitrate_bps: u64,
+    /// Bitrate of the active input, bits per second.
+    pub input_bitrate_bps: u64,
+    /// Continuity errors since the stream was applied (active input).
+    pub cc_errors: u64,
+    /// Continuity errors in the last 60 seconds.
+    pub cc_errors_1m: u64,
+    /// A scrambled packet was seen in the last second.
+    pub scrambled: bool,
+    /// Number of client sessions.
+    pub sessions: u32,
+    /// Times the stream task restarted after a failure.
+    pub restarts: u64,
+    /// Bitrate history in kbit/s, one sample per second (oldest first). Only in snapshots.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub spark: Option<Vec<u32>>,
+}
+
+/// Broad role of a PID, for the PID table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PidKind {
+    /// Video elementary stream.
+    Video,
+    /// Audio elementary stream.
+    Audio,
+    /// DVB subtitles.
+    Subtitle,
+    /// Teletext.
+    Teletext,
+    /// Other data.
+    Data,
+    /// PSI/SI tables (PAT, PMT, SDT, ...).
+    Psi,
+    /// Null packets.
+    Null,
+    /// Not described by the PSI seen so far.
+    Unknown,
+}
+
+/// One row of the per-PID table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PidRow {
+    /// The PID.
+    pub pid: u16,
+    /// What it carries, for example `H.264 video`, `PMT (program 1)`, `PAT`.
+    pub label: String,
+    /// Broad role.
+    pub kind: PidKind,
+    /// Bitrate over the last second, bits per second.
+    pub bitrate_bps: u64,
+    /// Packets since the analyzer started.
+    pub packets: u64,
+    /// Continuity errors since the analyzer started.
+    pub cc_errors: u64,
+    /// A scrambled packet was seen in the last second.
+    pub scrambled: bool,
+}
+
+/// One elementary stream in a PMT.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EsRow {
+    /// Elementary PID.
+    pub pid: u16,
+    /// The `stream_type` byte.
+    pub stream_type: u8,
+    /// Codec name (`H.264`, `AAC`, ...).
+    pub codec: String,
+    /// Broad role.
+    pub kind: PidKind,
+    /// ISO 639 language, when the PMT has one.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub language: Option<String>,
+}
+
+/// One program of the PAT with its PMT (when received).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProgramRow {
+    /// `program_number` (service id).
+    pub program_number: u16,
+    /// PID of the PMT.
+    pub pmt_pid: u16,
+    /// Whether the PMT was received.
+    pub pmt_seen: bool,
+    /// PMT version.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub version: Option<u8>,
+    /// PCR PID.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub pcr_pid: Option<u16>,
+    /// Elementary streams.
+    pub streams: Vec<EsRow>,
+}
+
+/// The PAT/PMT model of one analyzer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PsiTree {
+    /// `transport_stream_id` of the PAT.
+    pub transport_stream_id: u16,
+    /// PAT version.
+    pub version: u8,
+    /// Network PID from the PAT, if any.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub network_pid: Option<u16>,
+    /// Programs in PAT order.
+    pub programs: Vec<ProgramRow>,
+}
+
+/// Numbers of one analyzer (an input or the outgoing stream).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AnalyzerInfo {
+    /// Packets analyzed.
+    pub packets: u64,
+    /// Total bitrate over the last second, bits per second.
+    pub bitrate_bps: u64,
+    /// Continuity errors over all PIDs.
+    pub cc_errors: u64,
+    /// Packets without the sync byte.
+    pub sync_errors: u64,
+    /// Packets with the transport error indicator.
+    pub tei_errors: u64,
+    /// Data arrives and PAT plus PMT are known.
+    pub onair: bool,
+    /// A scrambled packet was seen in the last second.
+    pub scrambled: bool,
+    /// Per-PID table, sorted by PID.
+    pub pids: Vec<PidRow>,
+    /// PAT/PMT model, if received.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub psi: Option<PsiTree>,
+}
+
+/// One input of a stream, in the stream detail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InputInfo {
+    /// Input id.
+    pub id: String,
+    /// Input type.
+    pub kind: String,
+    /// Address, URL (without credentials) or path.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub target: Option<String>,
+    /// Enabled in the config.
+    pub enabled: bool,
+    /// The stream task uses this input.
+    pub active: bool,
+    /// Data arrives on this input.
+    pub signal: bool,
+    /// Why the input cannot be used.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub error: Option<String>,
+    /// Numbers of the raw TS of this input.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub analyzer: Option<AnalyzerInfo>,
+}
+
+/// State of an output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputState {
+    /// Created, not started yet.
+    Idle,
+    /// Opening its socket.
+    Starting,
+    /// Delivering data.
+    Running,
+    /// The last attempt failed; it is retried.
+    Failed,
+    /// Stopped.
+    Stopped,
+    /// Disabled in the config.
+    Disabled,
+}
+
+/// One output of a stream, in the stream detail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OutputInfo {
+    /// Output id.
+    pub id: String,
+    /// Output type.
+    pub kind: String,
+    /// Destination address or path.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub target: Option<String>,
+    /// State.
+    pub state: OutputState,
+    /// Why it failed or could not start.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub reason: Option<String>,
+    /// Bytes taken from the stream bus.
+    pub bytes: u64,
+    /// Chunks missed because the output lagged.
+    pub dropped_chunks: u64,
+    /// Times the output task failed.
+    pub failures: u64,
+    /// Client sessions on this output.
+    pub sessions: u32,
+}
+
+/// Datapath counters of a stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StreamCounters {
+    /// Packets received from the active input.
+    pub input_packets: u64,
+    /// Packets published on the stream bus.
+    pub output_packets: u64,
+    /// Input chunks missed because the stream task lagged.
+    pub input_lagged_chunks: u64,
+    /// Times the stream task was started.
+    pub starts: u64,
+    /// Restarts after a failure.
+    pub restarts: u64,
+    /// Panics of the stream task.
+    pub panics: u64,
+}
+
+/// A client session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionInfo {
+    /// Session id.
+    pub id: u64,
+    /// Stream being watched.
+    pub stream: String,
+    /// Output serving the client.
+    pub output: String,
+    /// Client address.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub remote: Option<String>,
+    /// Client `User-Agent`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub user_agent: Option<String>,
+    /// Start time, Unix milliseconds.
+    pub started_at_ms: u64,
+    /// Seconds since the start.
+    pub age_s: u64,
+    /// Bytes delivered.
+    pub bytes_sent: u64,
+    /// Lag episodes.
+    pub lag_events: u64,
+    /// Chunks dropped.
+    pub dropped_chunks: u64,
+}
+
+/// Everything about one stream (`GET /streams/{id}/status`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StreamStatus {
+    /// The table row of this stream.
+    pub summary: StreamRow,
+    /// Config fields this build ignores.
+    pub warnings: Vec<String>,
+    /// All inputs in priority order.
+    pub inputs: Vec<InputInfo>,
+    /// All outputs.
+    pub outputs: Vec<OutputInfo>,
+    /// Numbers and PSI of the outgoing transport stream.
+    pub output_analyzer: AnalyzerInfo,
+    /// Datapath counters.
+    pub counters: StreamCounters,
+    /// Client sessions of this stream.
+    pub sessions: Vec<SessionInfo>,
+}
+
+/// Network interface rates.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NetRate {
+    /// Interface name.
+    pub name: String,
+    /// Bytes received per second.
+    pub rx_bps: u64,
+    /// Bytes sent per second.
+    pub tx_bps: u64,
+    /// Bytes received since boot.
+    pub rx_bytes: u64,
+    /// Bytes sent since boot.
+    pub tx_bytes: u64,
+}
+
+/// Live numbers of the host and the process (`system.stats`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SystemStats {
+    /// Process CPU use as a percentage of the whole machine; absent where not measurable.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub cpu_percent: Option<f32>,
+    /// CPU use of the whole host in percent.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub host_cpu_percent: Option<f32>,
+    /// Resident memory of the process.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub rss_bytes: Option<u64>,
+    /// Threads of the process.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub threads: Option<u32>,
+    /// Load average over 1 minute.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub load_1: Option<f32>,
+    /// Load average over 5 minutes.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub load_5: Option<f32>,
+    /// Load average over 15 minutes.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub load_15: Option<f32>,
+    /// Memory of the host.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub mem_total_bytes: Option<u64>,
+    /// Memory available to programs.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub mem_available_bytes: Option<u64>,
+    /// Network interfaces (without loopback).
+    pub net: Vec<NetRate>,
+    /// Seconds since gammity started.
+    pub uptime_s: u64,
+    /// Configured streams.
+    pub streams_total: u32,
+    /// Streams on air.
+    pub streams_onair: u32,
+    /// Streams in error.
+    pub streams_error: u32,
+    /// Client sessions.
+    pub sessions: u32,
+}
+
+/// `GET /system`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SystemInfo {
+    /// gammity version.
+    pub version: String,
+    /// Operating system.
+    pub os: String,
+    /// CPU architecture.
+    pub arch: String,
+    /// Host name, where known.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub hostname: Option<String>,
+    /// Logical CPU cores.
+    pub cpu_cores: u32,
+    /// Start time, Unix milliseconds.
+    pub started_at_ms: u64,
+    /// Whether an `ffmpeg` executable was found in `PATH`.
+    pub ffmpeg: bool,
+    /// Where `ffmpeg` was found.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub ffmpeg_path: Option<String>,
+    /// The live numbers.
+    pub stats: SystemStats,
+}
+
+/// Log level, most severe first.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum LogLevel {
+    /// Errors.
+    Error,
+    /// Warnings.
+    Warn,
+    /// Normal operation.
+    Info,
+    /// Debugging detail.
+    Debug,
+    /// Very detailed.
+    Trace,
+}
+
+/// One log line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LogLine {
+    /// Increasing id; unique within one process run.
+    pub id: u64,
+    /// Time, Unix milliseconds.
+    pub ts_ms: u64,
+    /// Level.
+    pub level: LogLevel,
+    /// Module path of the log call.
+    pub target: String,
+    /// Stream the line belongs to, when it has a `stream` field.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub stream: Option<String>,
+    /// The message with its fields (`key=value`).
+    pub message: String,
+}
+
+/// A problem found in the config file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConfigProblem {
+    /// Where (`streams[2].outputs[0].port`); empty for the whole file.
+    pub path: String,
+    /// What is wrong.
+    pub message: String,
+    /// 1-based line (syntax errors only).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub line: Option<u32>,
+    /// 1-based column (syntax errors only).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub column: Option<u32>,
+}
+
+/// Whether the file on disk is in use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConfigStatus {
+    /// The running config is the file on disk.
+    pub valid: bool,
+    /// Revision of the running config.
+    pub revision: String,
+    /// Revision of the rejected file, when the file is invalid.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub rejected_revision: Option<String>,
+    /// Why the file was rejected.
+    pub problems: Vec<ConfigProblem>,
+}
+
+/// `GET /config`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ConfigView {
+    /// The running config with secrets redacted.
+    pub config: serde_json::Value,
+    /// State of the file on disk.
+    pub status: ConfigStatus,
+    /// Whether the API may write the config file.
+    pub writable: bool,
+    /// Settings that only take effect after a restart.
+    pub restart_required: Vec<String>,
+    /// Validation warnings of the running config.
+    pub warnings: Vec<ConfigProblem>,
+}
+
+/// What `POST /config/reload` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReloadResult {
+    /// The file was already processed.
+    Unchanged,
+    /// A new config is running.
+    Changed,
+}
+
+/// `POST /config/reload`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReloadResponse {
+    /// What happened.
+    pub result: ReloadResult,
+    /// The running revision.
+    pub revision: String,
+    /// Streams that changed.
+    pub streams: Vec<String>,
+}
+
+/// Detail of an error response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ErrorDetail {
+    /// Where.
+    pub path: String,
+    /// What.
+    pub message: String,
+}
+
+/// Body of an error response (`{ "ok": false, "error": ... }`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ApiError {
+    /// Machine-readable code (`not_found`, `config_invalid`, ...).
+    pub code: String,
+    /// For people.
+    pub message: String,
+    /// Per-field details.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub details: Vec<ErrorDetail>,
+}
+
+/// Snapshot of all streams (`streams.snapshot`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StreamsSnapshot {
+    /// Sequence number; updates with a lower or equal number are already included.
+    pub seq: u64,
+    /// All streams in config order, with their bitrate history.
+    pub streams: Vec<StreamRow>,
+}
+
+/// Changed streams since the previous tick (`streams.update`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StreamsUpdate {
+    /// Sequence number.
+    pub seq: u64,
+    /// Full rows of the streams that changed, without history.
+    pub changed: Vec<StreamRow>,
+    /// Ids of streams that no longer exist.
+    pub removed: Vec<String>,
+    /// All stream ids in config order, only when the order or the set changed.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub order: Option<Vec<String>>,
+}
+
+/// First message of a connection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Hello {
+    /// gammity version.
+    pub version: String,
+    /// Running config revision.
+    pub revision: String,
+    /// Server time, Unix milliseconds.
+    pub server_time_ms: u64,
+    /// Role of this connection.
+    pub role: String,
+    /// State of the config file.
+    pub config: ConfigStatus,
+}
+
+/// A batch of log lines (`log`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LogBatch {
+    /// The lines, oldest first.
+    pub lines: Vec<LogLine>,
+    /// Lines that were dropped because this client was too slow.
+    pub dropped: u64,
+    /// True for the history sent right after subscribing; the client replaces its buffer.
+    pub backlog: bool,
+}
+
+/// A new config is running (`config.changed`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConfigChanged {
+    /// The new revision.
+    pub revision: String,
+    /// `file` for a change of the config file.
+    pub source: String,
+    /// Streams whose config changed.
+    pub streams: Vec<String>,
+}
+
+/// The config file was rejected (`config.invalid`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConfigInvalid {
+    /// Revision of the rejected file.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub revision: Option<String>,
+    /// Why.
+    pub problems: Vec<ConfigProblem>,
+}
+
+/// A protocol error (`error`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WsError {
+    /// Machine-readable code.
+    pub code: String,
+    /// For people.
+    pub message: String,
+}
+
+/// Messages from the server to the client.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type")]
+pub enum ServerMessage {
+    /// First message after connecting.
+    #[serde(rename = "hello")]
+    Hello(Hello),
+    /// All streams; sent after subscribing to `streams` and after a resync.
+    #[serde(rename = "streams.snapshot")]
+    StreamsSnapshot(StreamsSnapshot),
+    /// Changed streams, once per second.
+    #[serde(rename = "streams.update")]
+    StreamsUpdate(StreamsUpdate),
+    /// Host and process numbers, once per second.
+    #[serde(rename = "system.stats")]
+    SystemStats(SystemStats),
+    /// Log lines.
+    #[serde(rename = "log")]
+    Log(LogBatch),
+    /// A new config is running.
+    #[serde(rename = "config.changed")]
+    ConfigChanged(ConfigChanged),
+    /// The config file was rejected.
+    #[serde(rename = "config.invalid")]
+    ConfigInvalid(ConfigInvalid),
+    /// A protocol error.
+    #[serde(rename = "error")]
+    Error(WsError),
+    /// Answer to `ping`.
+    #[serde(rename = "pong")]
+    Pong,
+}
+
+/// Messages from the client to the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type")]
+pub enum ClientMessage {
+    /// Start receiving topics: `streams`, `system`, `logs`.
+    #[serde(rename = "subscribe")]
+    Subscribe {
+        /// The topics.
+        topics: Vec<String>,
+    },
+    /// Stop receiving topics.
+    #[serde(rename = "unsubscribe")]
+    Unsubscribe {
+        /// The topics.
+        topics: Vec<String>,
+    },
+    /// Liveness check; answered with `pong`.
+    #[serde(rename = "ping")]
+    Ping,
+}
+
+/// All API types in one struct, only to bundle their schemas ([`api_schema`]).
+#[derive(Debug, Serialize, JsonSchema)]
+#[allow(dead_code)]
+struct ApiTypes {
+    stream_row: StreamRow,
+    stream_status: StreamStatus,
+    session: SessionInfo,
+    system: SystemInfo,
+    log_line: LogLine,
+    config_view: ConfigView,
+    config_status: ConfigStatus,
+    reload: ReloadResponse,
+    error: ApiError,
+    server_message: ServerMessage,
+    client_message: ClientMessage,
+}
+
+/// The JSON schema of all API types (REST data and WebSocket messages).
+#[must_use]
+pub fn api_schema() -> serde_json::Value {
+    let mut value = serde_json::to_value(schemars::schema_for!(ApiTypes)).unwrap_or_default();
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("title".to_owned(), "gammity API".into());
+    }
+    value
+}
+
+/// [`api_schema`] as pretty-printed text with a trailing newline (the content of
+/// `schema/gammity-api.schema.json`).
+#[must_use]
+pub fn api_schema_pretty() -> String {
+    let mut text = serde_json::to_string_pretty(&api_schema()).unwrap_or_default();
+    text.push('\n');
+    text
+}

@@ -1,0 +1,820 @@
+//! API v1 end to end: REST endpoints and the WebSocket message flow against a real engine,
+//! config store and listener, plus the slow-client rules on a fake socket.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::extract::ws::Message as AxumMessage;
+use axum::http::{Method, Request, StatusCode};
+use futures_util::{Sink, SinkExt, Stream, StreamExt, stream};
+use gammity::engine::Engine;
+use gammity_api::dto::ServerMessage;
+use gammity_api::{
+    ApiState, CloseReason, ControlCommand, LogBuffer, PlayState, Roles, WsLimits, router_with_api,
+};
+use gammity_config::{ConfigEvent, ConfigStore};
+use gammity_core::{StreamId, TaskTracker};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tokio_util::sync::{CancellationToken, PollSender};
+use tower::ServiceExt;
+
+fn fixture(name: &str) -> String {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures")
+        .join(name)
+        .display()
+        .to_string()
+}
+
+fn stream_json(id: &str, name: &str, fixture_name: &str, extra: &str) -> String {
+    format!(
+        r#"{{ "id": "{id}", "name": "{name}", "tags": ["test"],
+             "inputs": [{{ "type": "file", "id": "f", "path": "{}" }}],
+             "outputs": [{{ "type": "http_ts", "id": "http" }}] {extra} }}"#,
+        fixture(fixture_name)
+    )
+}
+
+fn config_text(streams: &[String]) -> String {
+    format!(
+        "{{ \"version\": 1, \"streams\": [{}] }}\n",
+        streams.join(",\n")
+    )
+}
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("gammity-api-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    dir
+}
+
+/// A running gammity: store, engine loop (events and commands), stats hub and a listener.
+struct Harness {
+    dir: PathBuf,
+    path: PathBuf,
+    store: ConfigStore,
+    api: ApiState,
+    app: axum::Router,
+    addr: SocketAddr,
+    cancel: CancellationToken,
+    _watcher: gammity_config::ConfigWatcher,
+}
+
+impl Harness {
+    async fn start(tag: &str, text: &str) -> Self {
+        let dir = temp_dir(tag);
+        let path = dir.join("gammity.json");
+        std::fs::write(&path, text).expect("write config");
+        let store = ConfigStore::open(&path).expect("open config");
+        let mut engine = Engine::new(store.boot_settings(), TaskTracker::new());
+        let mut events = store.subscribe();
+        engine.apply(store.config()).await;
+        let logs = LogBuffer::new(500);
+        let cancel = CancellationToken::new();
+        let (api, mut commands) = ApiState::new(
+            engine.runtime().clone(),
+            store.clone(),
+            logs,
+            cancel.child_token(),
+        );
+        api.start();
+        let play = PlayState::new(engine.play().clone(), engine.view());
+        let app = router_with_api(Roles::ALL, Some(play), Some(api.clone()));
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(gammity_api::serve_router(
+            listener,
+            cancel.clone(),
+            app.clone(),
+        ));
+        let loop_store = store.clone();
+        let loop_cancel = cancel.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = loop_cancel.cancelled() => break,
+                    event = events.recv() => {
+                        if matches!(event, Ok(ConfigEvent::Changed { .. }) | Err(_)) {
+                            engine.apply(loop_store.config()).await;
+                        }
+                    }
+                    Some(ControlCommand::RestartStream { id, reply }) = commands.recv() => {
+                        let _ = reply.send(engine.restart_stream(&id).await);
+                    }
+                }
+            }
+            engine.shutdown().await;
+        });
+        let watcher = store.watch().expect("watch");
+        Self {
+            dir,
+            path,
+            store,
+            api,
+            app,
+            addr,
+            cancel,
+            _watcher: watcher,
+        }
+    }
+
+    /// One request through the router, as if from `peer`.
+    async fn call(&self, method: Method, uri: &str, peer: &str) -> (StatusCode, Value) {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .body(Body::empty())
+            .unwrap();
+        let peer: SocketAddr = if peer.contains(':') {
+            format!("[{peer}]:50000").parse().unwrap()
+        } else {
+            format!("{peer}:50000").parse().unwrap()
+        };
+        request.extensions_mut().insert(ConnectInfo(peer));
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, value)
+    }
+
+    async fn get(&self, uri: &str) -> (StatusCode, Value) {
+        self.call(Method::GET, uri, "127.0.0.1").await
+    }
+
+    async fn rows(&self) -> Vec<Value> {
+        let (status, body) = self.get("/api/v1/streams").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["data"].as_array().cloned().unwrap_or_default()
+    }
+
+    async fn wait_until(&self, what: &str, mut f: impl AsyncFnMut(&Self) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
+            if f(self).await {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("timed out waiting for: {what}");
+    }
+
+    fn write_config(&self, text: &str) {
+        std::fs::write(&self.path, text).expect("write config");
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn row<'a>(rows: &'a [Value], id: &str) -> &'a Value {
+    rows.iter()
+        .find(|r| r["id"] == id)
+        .unwrap_or_else(|| panic!("no row {id}"))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rest_endpoints_describe_streams_config_and_system() {
+    let disabled = stream_json("off", "Uit", "h264_aac_spts.ts", r#", "enabled": false"#);
+    let secret_stream = r#"{ "id": "net", "inputs": [{ "type": "http", "id": "h",
+              "url": "http://user:pw@127.0.0.1:9/x.ts?token=abc",
+              "headers": { "Authorization": "Bearer topsecret" } }] }"#
+        .to_owned();
+    let text = config_text(&[
+        stream_json("a", "Eerste", "h264_aac_spts.ts", ""),
+        stream_json("b", "Tweede", "mpeg2_mp2_spts.ts", ""),
+        disabled,
+        secret_stream,
+    ]);
+    let h = Harness::start("rest", &text).await;
+
+    // Health and the envelope.
+    let (status, body) = h.get("/api/v1/health").await;
+    assert_eq!((status, &body), (StatusCode::OK, &json!({ "ok": true })));
+    let (status, body) = h.get("/api/v1/streams").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["ok"], true);
+    assert_eq!(
+        body["revision"].as_str().unwrap(),
+        h.store.revision().as_str()
+    );
+
+    // The streams come on air; the disabled one is off; the broken one is an error.
+    h.wait_until("streams on air", async |h| {
+        let rows = h.rows().await;
+        row(&rows, "a")["status"] == "onair" && row(&rows, "b")["status"] == "onair"
+    })
+    .await;
+    let rows = h.rows().await;
+    assert_eq!(rows.len(), 4);
+    assert_eq!(row(&rows, "off")["status"], "off");
+    assert_eq!(row(&rows, "a")["name"], "Eerste");
+    assert_eq!(row(&rows, "a")["active_input"]["id"], "f");
+    assert_eq!(row(&rows, "a")["active_input"]["kind"], "file");
+    assert!(row(&rows, "a")["bitrate_bps"].as_u64().unwrap() > 0);
+    assert_eq!(row(&rows, "net")["name"], "net");
+
+    // Stream detail: inputs, outputs, per-PID table and PSI model.
+    let (status, body) = h.get("/api/v1/streams/b/status").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let data = &body["data"];
+    assert_eq!(data["inputs"][0]["active"], true);
+    assert_eq!(data["inputs"][0]["signal"], true);
+    assert_eq!(data["outputs"][0]["id"], "http");
+    assert_eq!(data["outputs"][0]["target"], "/play/b");
+    assert_eq!(data["outputs"][0]["state"], "running");
+    let pids = data["output_analyzer"]["pids"].as_array().unwrap();
+    let labels: Vec<&str> = pids.iter().map(|p| p["label"].as_str().unwrap()).collect();
+    assert!(labels.contains(&"PAT"), "{labels:?}");
+    assert!(
+        labels.iter().any(|l| l.starts_with("MPEG-2 video")),
+        "{labels:?}"
+    );
+    assert!(labels.contains(&"MPEG audio (nld)"), "{labels:?}");
+    let program = &data["output_analyzer"]["psi"]["programs"][0];
+    assert_eq!(program["program_number"], 0x0102);
+    assert_eq!(program["pmt_pid"], 0x0200);
+    assert_eq!(program["streams"].as_array().unwrap().len(), 2);
+    assert!(data["inputs"][0]["analyzer"]["pids"].is_array());
+
+    let (status, body) = h.get("/api/v1/streams/nope/status").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["ok"], false);
+    assert_eq!(body["error"]["code"], "stream_not_found");
+
+    // The config: secrets are redacted, the schema is served.
+    let (status, body) = h.get("/api/v1/config").await;
+    assert_eq!(status, StatusCode::OK);
+    let text = body.to_string();
+    assert!(!text.contains("topsecret"), "{text}");
+    assert!(!text.contains("pw@"), "{text}");
+    assert_eq!(body["data"]["status"]["valid"], true);
+    assert_eq!(body["data"]["config"]["streams"][3]["id"], "net");
+    let (status, body) = h.get("/api/v1/config/schema").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["data"]["$defs"].is_object() || body["data"]["definitions"].is_object());
+
+    // System numbers.
+    let (status, body) = h.get("/api/v1/system").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["data"]["version"], env!("CARGO_PKG_VERSION"));
+    assert!(body["data"]["ffmpeg"].is_boolean());
+    assert_eq!(body["data"]["stats"]["streams_total"], 4);
+    assert!(body["data"]["cpu_cores"].as_u64().unwrap() >= 1);
+
+    // Logs come from the ring buffer, newest last, filtered.
+    h.api.logs().push(
+        gammity_api::dto::LogLevel::Info,
+        "t",
+        Some("a".into()),
+        "eerste".into(),
+    );
+    h.api.logs().push(
+        gammity_api::dto::LogLevel::Error,
+        "t",
+        Some("b".into()),
+        "tweede".into(),
+    );
+    let (_, body) = h.get("/api/v1/logs?limit=10").await;
+    let lines = body["data"].as_array().unwrap();
+    assert_eq!(lines.last().unwrap()["message"], "tweede");
+    let (_, body) = h.get("/api/v1/logs?stream=a").await;
+    assert_eq!(body["data"].as_array().unwrap().len(), 1);
+    let (_, body) = h.get("/api/v1/logs?level=error").await;
+    assert_eq!(body["data"].as_array().unwrap().len(), 1);
+
+    // Unknown API paths use the error envelope.
+    let (status, body) = h.get("/api/v1/nope").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"]["code"], "not_found");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_sessions_and_reload() {
+    let text = config_text(&[stream_json("a", "A", "h264_aac_spts.ts", "")]);
+    let h = Harness::start("ctl", &text).await;
+    h.wait_until("on air", async |h| {
+        row(&h.rows().await, "a")["status"] == "onair"
+    })
+    .await;
+
+    // Restart: the stream task starts again; a disabled or unknown stream is refused.
+    let starts = |h: &Harness| {
+        h.api
+            .runtime()
+            .supervised(&StreamId::new("a"))
+            .unwrap()
+            .stats
+            .starts
+            .get()
+    };
+    let before = starts(&h);
+    let (status, body) = h
+        .call(Method::POST, "/api/v1/streams/a/restart", "127.0.0.1")
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["restarted"], true);
+    h.wait_until("stream task restarted", async |h| starts(h) > before)
+        .await;
+    let (status, _) = h
+        .call(Method::POST, "/api/v1/streams/zzz/restart", "127.0.0.1")
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Sessions: a play client shows up and can be closed.
+    let play_url = format!("http://{}/play/a", h.addr);
+    let mut client = tokio::net::TcpStream::connect(h.addr).await.unwrap();
+    tokio::io::AsyncWriteExt::write_all(
+        &mut client,
+        format!("GET /play/a HTTP/1.1\r\nHost: {}\r\n\r\n", h.addr).as_bytes(),
+    )
+    .await
+    .unwrap();
+    let _ = play_url;
+    h.wait_until("session listed", async |h| {
+        let (_, body) = h.get("/api/v1/sessions").await;
+        !body["data"].as_array().unwrap().is_empty()
+    })
+    .await;
+    let (_, body) = h.get("/api/v1/sessions").await;
+    let session = &body["data"][0];
+    assert_eq!(session["stream"], "a");
+    assert_eq!(session["output"], "http");
+    let sid = session["id"].as_u64().unwrap();
+    let (status, _) = h
+        .call(
+            Method::DELETE,
+            &format!("/api/v1/sessions/{sid}"),
+            "127.0.0.1",
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    h.wait_until("session closed", async |h| {
+        let (_, body) = h.get("/api/v1/sessions").await;
+        body["data"].as_array().unwrap().is_empty()
+    })
+    .await;
+    let (status, _) = h
+        .call(Method::DELETE, "/api/v1/sessions/99999", "127.0.0.1")
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    drop(client);
+
+    // Reload: an unchanged file is a no-op, an edit is applied, a broken file is a 422.
+    let (status, body) = h
+        .call(Method::POST, "/api/v1/config/reload", "127.0.0.1")
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["result"], "unchanged");
+    h.write_config(&config_text(&[
+        stream_json("a", "A", "h264_aac_spts.ts", ""),
+        stream_json("b", "B", "mpeg2_mp2_spts.ts", ""),
+    ]));
+    let (status, body) = h
+        .call(Method::POST, "/api/v1/config/reload", "127.0.0.1")
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["result"], "changed");
+    assert_eq!(body["data"]["streams"], json!(["b"]));
+    h.write_config("{ \"version\": 1, \"streams\": [ { \"id\": ");
+    let (status, body) = h
+        .call(Method::POST, "/api/v1/config/reload", "127.0.0.1")
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["error"]["code"], "config_invalid");
+    assert!(!body["error"]["details"].as_array().unwrap().is_empty());
+    let (_, body) = h.get("/api/v1/config").await;
+    assert_eq!(body["data"]["status"]["valid"], false);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_users_only_loopback_may_use_the_api() {
+    let text = config_text(&[stream_json("a", "A", "h264_aac_spts.ts", "")]);
+    let h = Harness::start("guard", &text).await;
+    let (status, body) = h.call(Method::GET, "/api/v1/streams", "192.0.2.10").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"]["code"], "forbidden");
+    // The UI is held back as well, the health check is not.
+    let (status, _) = h.call(Method::GET, "/", "192.0.2.10").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = h.call(Method::GET, "/api/v1/health", "192.0.2.10").await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = h.call(Method::GET, "/api/v1/streams", "::1").await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+// ---- WebSocket -------------------------------------------------------------------------
+
+type Client =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn connect(addr: SocketAddr) -> Client {
+    let (client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/v1/ws"))
+        .await
+        .expect("connect");
+    client
+}
+
+async fn send(client: &mut Client, value: &Value) {
+    client
+        .send(WsMessage::text(value.to_string()))
+        .await
+        .expect("send");
+}
+
+/// The next server message, parsed with the API's own type.
+async fn next_message(client: &mut Client) -> ServerMessage {
+    let message = tokio::time::timeout(Duration::from_secs(6), client.next())
+        .await
+        .expect("timed out waiting for a message")
+        .expect("closed")
+        .expect("error");
+    match message {
+        WsMessage::Text(text) => serde_json::from_str(text.as_str()).expect("server message"),
+        other => panic!("unexpected frame {other:?}"),
+    }
+}
+
+async fn next_until(
+    client: &mut Client,
+    mut accept: impl FnMut(&ServerMessage) -> bool,
+) -> ServerMessage {
+    loop {
+        let m = next_message(client).await;
+        if accept(&m) {
+            return m;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn websocket_flow_snapshot_updates_and_config_events() {
+    let text = config_text(&[
+        stream_json("a", "Eerste", "h264_aac_spts.ts", ""),
+        stream_json("b", "Tweede", "mpeg2_mp2_spts.ts", ""),
+    ]);
+    let h = Harness::start("ws", &text).await;
+    let mut client = connect(h.addr).await;
+
+    let ServerMessage::Hello(hello) = next_message(&mut client).await else {
+        panic!("expected hello first");
+    };
+    assert_eq!(hello.version, env!("CARGO_PKG_VERSION"));
+    assert!(hello.config.valid);
+    assert_eq!(hello.revision, h.store.revision().as_str());
+
+    // Subscribe: a snapshot of all streams, the log backlog and system numbers follow.
+    h.api.logs().push(
+        gammity_api::dto::LogLevel::Info,
+        "t",
+        None,
+        "voor het abonneren".into(),
+    );
+    send(
+        &mut client,
+        &json!({ "type": "subscribe", "topics": ["streams", "system", "logs"] }),
+    )
+    .await;
+    let ServerMessage::StreamsSnapshot(snapshot) = next_message(&mut client).await else {
+        panic!("expected a snapshot");
+    };
+    assert_eq!(snapshot.streams.len(), 2);
+    assert_eq!(snapshot.streams[0].id, "a");
+    assert!(snapshot.streams[0].spark.is_some());
+    let ServerMessage::SystemStats(stats) = next_message(&mut client).await else {
+        panic!("expected system stats");
+    };
+    assert_eq!(stats.streams_total, 2);
+    let ServerMessage::Log(backlog) = next_message(&mut client).await else {
+        panic!("expected the log backlog");
+    };
+    assert!(backlog.backlog);
+    assert!(
+        backlog
+            .lines
+            .iter()
+            .any(|l| l.message == "voor het abonneren")
+    );
+
+    // Once a second: streams.update (also while nothing changed) and system.stats.
+    let mut last_seq = snapshot.seq;
+    let mut updates = 0;
+    let mut saw_system = false;
+    while updates < 2 || !saw_system {
+        match next_message(&mut client).await {
+            ServerMessage::StreamsUpdate(u) => {
+                assert!(u.seq > last_seq, "sequence must increase");
+                last_seq = u.seq;
+                updates += 1;
+            }
+            ServerMessage::SystemStats(_) => saw_system = true,
+            _ => {}
+        }
+    }
+
+    // Log lines arrive in batches.
+    h.api.logs().push(
+        gammity_api::dto::LogLevel::Warn,
+        "t",
+        Some("a".into()),
+        "live regel".into(),
+    );
+    let ServerMessage::Log(batch) = next_until(
+        &mut client,
+        |m| matches!(m, ServerMessage::Log(b) if !b.backlog),
+    )
+    .await
+    else {
+        unreachable!();
+    };
+    assert_eq!(batch.lines[0].message, "live regel");
+    assert_eq!(batch.dropped, 0);
+
+    // Edit the stream list in the file: the change shows up within two seconds, no refresh.
+    let started = Instant::now();
+    h.write_config(&config_text(&[
+        stream_json("a", "Hernoemd", "h264_aac_spts.ts", ""),
+        stream_json("c", "Nieuw", "hevc_ac3_spts.ts", ""),
+    ]));
+    let mut changed_event = false;
+    let mut renamed = false;
+    let mut added = false;
+    let mut removed = false;
+    while !(changed_event && renamed && added && removed) {
+        match next_message(&mut client).await {
+            ServerMessage::ConfigChanged(c) => {
+                changed_event = true;
+                assert_eq!(c.source, "file");
+                assert!(c.streams.contains(&"c".to_owned()), "{c:?}");
+            }
+            ServerMessage::StreamsUpdate(u) => {
+                renamed |= u
+                    .changed
+                    .iter()
+                    .any(|r| r.id == "a" && r.name == "Hernoemd");
+                added |= u.changed.iter().any(|r| r.id == "c");
+                removed |= u.removed.contains(&"b".to_owned());
+            }
+            _ => {}
+        }
+    }
+    let elapsed = started.elapsed();
+    eprintln!("config edit visible over the websocket after {elapsed:?}");
+    assert!(
+        elapsed < Duration::from_millis(2500),
+        "the edit took {elapsed:?} to show up"
+    );
+
+    // A broken file produces config.invalid with the problems; the running state stays.
+    h.write_config("{ \"version\": 1, \"streams\": [ ");
+    let ServerMessage::ConfigInvalid(invalid) = next_until(&mut client, |m| {
+        matches!(m, ServerMessage::ConfigInvalid(_))
+    })
+    .await
+    else {
+        unreachable!();
+    };
+    assert!(!invalid.problems.is_empty());
+
+    // Protocol errors do not close the connection.
+    client.send(WsMessage::text("{ nonsense")).await.unwrap();
+    let ServerMessage::Error(e) =
+        next_until(&mut client, |m| matches!(m, ServerMessage::Error(_))).await
+    else {
+        unreachable!();
+    };
+    assert_eq!(e.code, "bad_message");
+    send(
+        &mut client,
+        &json!({ "type": "subscribe", "topics": ["bogus"] }),
+    )
+    .await;
+    let ServerMessage::Error(e) =
+        next_until(&mut client, |m| matches!(m, ServerMessage::Error(_))).await
+    else {
+        unreachable!();
+    };
+    assert_eq!(e.code, "unknown_topic");
+    send(&mut client, &json!({ "type": "ping" })).await;
+    next_until(&mut client, |m| matches!(m, ServerMessage::Pong)).await;
+    send(
+        &mut client,
+        &json!({ "type": "unsubscribe", "topics": ["streams", "system", "logs"] }),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn websocket_checks_the_origin() {
+    let text = config_text(&[stream_json("a", "A", "h264_aac_spts.ts", "")]);
+    let h = Harness::start("origin", &text).await;
+    let attempt = |origin: &'static str| async move {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let mut request = format!("ws://{}/api/v1/ws", h.addr)
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert("origin", origin.parse().unwrap());
+        tokio_tungstenite::connect_async(request).await
+    };
+    assert!(attempt("https://evil.example").await.is_err());
+    assert!(attempt("http://localhost:5173").await.is_ok());
+}
+
+// ---- slow clients ----------------------------------------------------------------------
+
+/// A socket whose reading side is the test's script and whose writing side is a bounded
+/// channel the test may or may not read from (the "browser").
+struct FakeSocket {
+    incoming: Pin<Box<dyn Stream<Item = Result<AxumMessage, Infallible>> + Send>>,
+    out: PollSender<AxumMessage>,
+}
+
+impl Stream for FakeSocket {
+    type Item = Result<AxumMessage, Infallible>;
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.incoming.as_mut().poll_next(cx)
+    }
+}
+
+impl Sink<AxumMessage> for FakeSocket {
+    type Error = Infallible;
+    fn poll_ready(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+        // A closed receiver ends the writer; here it simply never completes.
+        match self.out.poll_reserve(cx) {
+            Poll::Ready(Ok(())) => Poll::Ready(Ok(())),
+            Poll::Ready(Err(_)) => Poll::Pending,
+            Poll::Pending => Poll::Pending,
+        }
+    }
+    fn start_send(mut self: Pin<&mut Self>, item: AxumMessage) -> Result<(), Infallible> {
+        let _ = self.out.send_item(item);
+        Ok(())
+    }
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+        Poll::Ready(Ok(()))
+    }
+    fn poll_close(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+        self.out.close();
+        Poll::Ready(Ok(()))
+    }
+}
+
+fn fake_socket(script: Vec<Value>) -> (FakeSocket, mpsc::Receiver<AxumMessage>) {
+    let (tx, rx) = mpsc::channel(1);
+    let messages: Vec<Result<AxumMessage, Infallible>> = script
+        .into_iter()
+        .map(|v| Ok(AxumMessage::Text(v.to_string().into())))
+        .collect();
+    let socket = FakeSocket {
+        incoming: Box::pin(stream::iter(messages).chain(stream::pending())),
+        out: PollSender::new(tx),
+    };
+    (socket, rx)
+}
+
+/// An `ApiState` without streams, with tight WebSocket limits.
+async fn bare_api(dir_tag: &str, limits: WsLimits) -> (ApiState, PathBuf, CancellationToken) {
+    let dir = temp_dir(dir_tag);
+    let path = dir.join("gammity.json");
+    std::fs::write(&path, "{ \"version\": 1 }\n").unwrap();
+    let store = ConfigStore::open(&path).unwrap();
+    let engine = Engine::new(store.boot_settings(), TaskTracker::new());
+    let cancel = CancellationToken::new();
+    let (api, _commands) = ApiState::new(
+        engine.runtime().clone(),
+        store,
+        LogBuffer::new(100),
+        cancel.clone(),
+    );
+    (api.with_ws_limits(limits), dir, cancel)
+}
+
+fn tight_limits() -> WsLimits {
+    WsLimits {
+        queue_len: 4,
+        stall_limit: Duration::from_millis(300),
+        write_timeout: Duration::from_secs(60),
+        log_flush: Duration::from_millis(10),
+        max_pending_logs: 20,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_that_does_not_read_is_disconnected_when_its_queue_stays_full() {
+    let (api, dir, cancel) = bare_api("slow", tight_limits()).await;
+    // Subscribed to logs, never reads.
+    let (socket, _rx_kept_unread) =
+        fake_socket(vec![json!({ "type": "subscribe", "topics": ["logs"] })]);
+    let connection = tokio::spawn({
+        let api = api.clone();
+        let cancel = cancel.clone();
+        async move { gammity_api::ws::run_connection(socket, &api, tight_limits(), cancel).await }
+    });
+    // A busy logger; it must never be held up by the stuck client.
+    let logger = tokio::spawn({
+        let logs = api.logs().clone();
+        async move {
+            let started = Instant::now();
+            for i in 0..400 {
+                logs.push(
+                    gammity_api::dto::LogLevel::Info,
+                    "t",
+                    None,
+                    format!("regel {i}"),
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            started.elapsed()
+        }
+    });
+    let reason = tokio::time::timeout(Duration::from_secs(8), connection)
+        .await
+        .expect("the connection must end")
+        .unwrap();
+    assert_eq!(reason, CloseReason::SlowClient);
+    // The logger ran at its own pace (400 x 5 ms), not blocked by the dead client.
+    assert!(logger.await.unwrap() < Duration::from_secs(8));
+    cancel.cancel();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_client_that_catches_up_gets_a_snapshot_and_counted_log_drops() {
+    let limits = WsLimits {
+        stall_limit: Duration::from_secs(30),
+        ..tight_limits()
+    };
+    let (api, dir, cancel) = bare_api("catchup", limits).await;
+    let (socket, mut rx) = fake_socket(vec![
+        json!({ "type": "subscribe", "topics": ["streams", "logs"] }),
+    ]);
+    let connection = tokio::spawn({
+        let api = api.clone();
+        let cancel = cancel.clone();
+        async move { gammity_api::ws::run_connection(socket, &api, limits, cancel).await }
+    });
+    // Do not read yet; produce more than the queue and the log batch can hold.
+    for tick in 0..6 {
+        api.hub().collect_now();
+        for i in 0..60 {
+            api.logs().push(
+                gammity_api::dto::LogLevel::Info,
+                "t",
+                None,
+                format!("tick {tick} regel {i}"),
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Now read everything that comes, while the hub keeps ticking.
+    let mut types: Vec<String> = Vec::new();
+    let mut dropped = 0;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut snapshots = 0;
+    while Instant::now() < deadline && snapshots < 2 {
+        api.hub().collect_now();
+        while let Ok(Some(message)) =
+            tokio::time::timeout(Duration::from_millis(150), rx.recv()).await
+        {
+            let AxumMessage::Text(text) = message else {
+                continue;
+            };
+            let value: Value = serde_json::from_str(text.as_str()).unwrap();
+            let kind = value["type"].as_str().unwrap().to_owned();
+            if kind == "streams.snapshot" {
+                snapshots += 1;
+            }
+            if kind == "log" {
+                dropped += value["dropped"].as_u64().unwrap();
+            }
+            types.push(kind);
+        }
+    }
+    assert!(
+        snapshots >= 2,
+        "after dropped updates the client must be resynced with a snapshot: {types:?}"
+    );
+    assert!(dropped > 0, "dropped log lines must be counted: {types:?}");
+    cancel.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(3), connection).await;
+    let _ = std::fs::remove_dir_all(dir);
+}

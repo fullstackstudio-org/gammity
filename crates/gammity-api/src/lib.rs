@@ -1,114 +1,186 @@
 //! HTTP API (REST, WebSocket) and embedded web UI for gammity.
+//!
+//! - [`router`]: the routers (REST under `/api/v1`, the WebSocket, play routes, the SPA).
+//! - [`ApiState`]: what the API reads and controls (runtime registry, config store, stats
+//!   hub, log buffer) and the command channel to the engine.
+//! - [`StatsHub`]: the once-a-second statistics collector (AD-14).
+//! - [`ws`]: the WebSocket connection logic.
+//! - [`dto`]: all data types, with JSON schemas for the generated TypeScript types.
 
+mod convert;
+pub mod dto;
+pub mod logs;
 pub mod play;
+mod router;
+pub mod stats_hub;
+mod sys;
 mod ui;
+pub mod ws;
 
-use std::{io, net::SocketAddr, time::Duration};
+use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
-use axum::{
-    Json, Router,
-    extract::{ConnectInfo, Request, State},
-    http::StatusCode,
-    response::{IntoResponse, Response},
-    routing::get,
-    serve::ListenerExt,
-};
-use serde_json::{Value, json};
+use axum::serve::ListenerExt;
+use gammity_config::ConfigStore;
+use gammity_core::RuntimeRegistry;
 use tokio::net::TcpListener;
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 /// Maximum time the server waits for open connections after shutdown was requested.
 /// Play clients normally end on their own when their stream stops; this caps the wait.
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 
+pub use axum::Router;
+pub use logs::{LogBuffer, LogFilter, LogLayer};
 pub use play::{AllowAll, PlayAccess, PlayDenied, PlayRequest, PlayState};
+pub use router::{Roles, router, router_with_api, router_with_play, router_with_roles};
+pub use stats_hub::StatsHub;
+pub use ws::{CloseReason, WsLimits};
 
-/// What one HTTP listener serves (AD-13).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Roles {
-    /// The REST API (`/api/v1/...`).
-    pub api: bool,
-    /// The embedded dashboard (SPA).
-    pub ui: bool,
-    /// Stream delivery (HTTP-TS play paths).
-    pub play: bool,
+/// A command from the API to the engine, which owns the supervisor.
+#[derive(Debug)]
+pub enum ControlCommand {
+    /// Restart a stream (its task and the wiring of its inputs); nothing is written to the
+    /// config.
+    RestartStream {
+        /// Stream id.
+        id: String,
+        /// Answer; `Err` carries a message for people.
+        reply: oneshot::Sender<Result<(), String>>,
+    },
 }
 
-impl Roles {
-    /// Every role.
-    pub const ALL: Self = Self {
-        api: true,
-        ui: true,
-        play: true,
-    };
+/// Capacity of the command channel.
+const CONTROL_QUEUE: usize = 16;
+
+#[derive(Debug)]
+struct ApiInner {
+    runtime: RuntimeRegistry,
+    config: ConfigStore,
+    hub: StatsHub,
+    logs: LogBuffer,
+    control: mpsc::Sender<ControlCommand>,
+    cancel: CancellationToken,
+    ws_limits: WsLimits,
 }
 
-/// Shared state of the fallback handler.
+/// Everything the API handlers read and control. Cheap to clone; clones share state.
 #[derive(Debug, Clone)]
-struct AppState {
-    play: Option<PlayState>,
-    ui: bool,
+pub struct ApiState {
+    inner: Arc<ApiInner>,
 }
 
-/// Builds the complete HTTP router without play routes: API routes first, then the embedded
-/// SPA.
-pub fn router() -> Router {
-    router_with_play(None)
-}
-
-/// Builds the complete HTTP router. With a [`PlayState`] the registered HTTP-TS outputs
-/// (`/play/{id}` by default, or their configured path) are served as well; they take
-/// precedence over the SPA but not over `/api`.
-pub fn router_with_play(play: Option<PlayState>) -> Router {
-    router_with_roles(Roles::ALL, play)
-}
-
-/// Builds the router of a listener with the given roles. Paths of a role the listener does
-/// not have answer 404 (`/api` paths always as JSON).
-pub fn router_with_roles(roles: Roles, play: Option<PlayState>) -> Router {
-    let state = AppState {
-        play: if roles.play { play } else { None },
-        ui: roles.ui,
-    };
-    let mut router = Router::new();
-    if roles.api {
-        let api = Router::new()
-            .route("/health", get(health))
-            .fallback(api_not_found);
-        router = router.nest("/api/v1", api);
+impl ApiState {
+    /// Creates the state and the receiving end of the command channel (the engine's side).
+    /// `cancel` ends the stats hub and every WebSocket connection.
+    #[must_use]
+    pub fn new(
+        runtime: RuntimeRegistry,
+        config: ConfigStore,
+        logs: LogBuffer,
+        cancel: CancellationToken,
+    ) -> (Self, mpsc::Receiver<ControlCommand>) {
+        let (control, rx) = mpsc::channel(CONTROL_QUEUE);
+        let hub = StatsHub::new(runtime.clone(), config.clone());
+        let state = Self {
+            inner: Arc::new(ApiInner {
+                runtime,
+                config,
+                hub,
+                logs,
+                control,
+                cancel,
+                ws_limits: WsLimits::default(),
+            }),
+        };
+        (state, rx)
     }
-    router.fallback(fallback).with_state(state)
-}
 
-async fn health() -> Json<Value> {
-    Json(json!({ "ok": true }))
-}
-
-async fn api_not_found() -> (StatusCode, Json<Value>) {
-    (StatusCode::NOT_FOUND, Json(json!({ "error": "not_found" })))
-}
-
-/// Unknown `/api` paths are a JSON 404 (never the SPA); play paths go to the play router;
-/// everything else is the SPA.
-async fn fallback(State(state): State<AppState>, request: Request) -> Response {
-    let (parts, _body) = request.into_parts();
-    let path = parts.uri.path();
-    if path == "/api" || path.starts_with("/api/") {
-        return api_not_found().await.into_response();
-    }
-    if let Some(play) = &state.play {
-        let peer = parts
-            .extensions
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|c| c.0);
-        if let Some(response) = play::serve(play, &parts.method, &parts.uri, &parts.headers, peer) {
-            return response;
+    /// The same state with other WebSocket limits (tests).
+    #[must_use]
+    pub fn with_ws_limits(&self, ws_limits: WsLimits) -> Self {
+        let inner = &*self.inner;
+        Self {
+            inner: Arc::new(ApiInner {
+                runtime: inner.runtime.clone(),
+                config: inner.config.clone(),
+                hub: inner.hub.clone(),
+                logs: inner.logs.clone(),
+                control: inner.control.clone(),
+                cancel: inner.cancel.clone(),
+                ws_limits,
+            }),
         }
     }
-    if !state.ui {
-        return (StatusCode::NOT_FOUND, "not found\n").into_response();
+
+    /// Starts the stats hub task; it ends with the state's cancellation token.
+    pub fn start(&self) -> tokio::task::JoinHandle<()> {
+        self.inner.hub.spawn(self.inner.cancel.clone())
     }
-    ui::serve(&parts.method, path, &parts.headers)
+
+    /// The runtime registry.
+    #[must_use]
+    pub fn runtime(&self) -> &RuntimeRegistry {
+        &self.inner.runtime
+    }
+
+    /// The config store.
+    #[must_use]
+    pub fn config(&self) -> &ConfigStore {
+        &self.inner.config
+    }
+
+    /// The stats hub.
+    #[must_use]
+    pub fn hub(&self) -> &StatsHub {
+        &self.inner.hub
+    }
+
+    /// The log buffer.
+    #[must_use]
+    pub fn logs(&self) -> &LogBuffer {
+        &self.inner.logs
+    }
+
+    /// Cancelled on shutdown.
+    #[must_use]
+    pub fn cancel(&self) -> &CancellationToken {
+        &self.inner.cancel
+    }
+
+    /// WebSocket limits of this state.
+    #[must_use]
+    pub fn ws_limits(&self) -> WsLimits {
+        self.inner.ws_limits
+    }
+
+    /// Sends a command to the engine; false when the engine is gone.
+    pub(crate) async fn command(&self, command: ControlCommand) -> bool {
+        self.inner.control.send(command).await.is_ok()
+    }
+
+    /// State of the config file as an API object.
+    #[must_use]
+    pub fn config_status(&self) -> dto::ConfigStatus {
+        let revision = self.inner.config.revision().as_str().to_owned();
+        match &*self.inner.config.status() {
+            gammity_config::ConfigStatus::Valid => dto::ConfigStatus {
+                valid: true,
+                revision,
+                rejected_revision: None,
+                problems: Vec::new(),
+            },
+            gammity_config::ConfigStatus::Invalid {
+                revision: rejected,
+                problems,
+            } => dto::ConfigStatus {
+                valid: false,
+                revision,
+                rejected_revision: rejected.as_ref().map(|r| r.as_str().to_owned()),
+                problems: problems.iter().map(convert::problem).collect(),
+            },
+        }
+    }
 }
 
 /// Serves HTTP on `listener` until `cancel` fires, then shuts down gracefully
@@ -117,7 +189,7 @@ pub async fn serve(listener: TcpListener, cancel: CancellationToken) -> io::Resu
     serve_router(listener, cancel, router()).await
 }
 
-/// Like [`serve`], with a router from [`router_with_play`].
+/// Like [`serve`], with a router from [`router_with_play`] or [`router_with_api`].
 pub async fn serve_router(
     listener: TcpListener,
     cancel: CancellationToken,
