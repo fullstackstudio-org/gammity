@@ -12,11 +12,12 @@
 //! sees the version jump back after a hot reload. Short sections (TDT) have no version and are
 //! sent as given.
 //!
-//! Timing: the carousel runs inside the stage chain, so it can only insert packets when input
-//! arrives. An entry is due when `now >= next_due`; after sending, `next_due` advances by the
-//! interval (keeping the phase), or restarts from `now` when it fell more than an interval
-//! behind. The jitter of the interval is therefore at most the input chunk spacing. A changed
-//! table is sent at the next opportunity.
+//! Timing: the carousel runs inside the stage chain. With steady input it inserts due tables
+//! while processing input chunks; when input is slow or stalled the stream task runs the stage
+//! chain on a timer instead (see [`PacketStage::next_wakeup`] and the stream task), at most
+//! 20 ms after the table was due. An entry is due when `now >= next_due`; after sending,
+//! `next_due` advances by the interval (keeping the phase), or restarts from `now` when it
+//! fell more than an interval behind. A changed table is sent at the next opportunity.
 //!
 //! Hot path: emitting rewrites the continuity counters of the stored packets in place and
 //! copies them into the batch; no allocation. Allocation happens only when a table changes.
@@ -281,6 +282,11 @@ impl Carousel {
         self.entries.is_empty()
     }
 
+    /// When the next table is due, if the carousel holds any.
+    pub fn next_due(&self) -> Option<Instant> {
+        self.entries.iter().filter_map(|e| e.next_due).min()
+    }
+
     /// Inserts the packets of every due table at the front of the batch window, in entry
     /// order, and schedules the next emission.
     pub fn emit_due(&mut self, now: Instant, batch: &mut TsBatch) {
@@ -404,6 +410,10 @@ impl PacketStage for PsiCarousel {
     fn process(&mut self, batch: &mut TsBatch, ctx: &mut StageCtx) {
         self.update(ctx);
         self.carousel.emit_due(ctx.now, batch);
+    }
+
+    fn next_wakeup(&self) -> Option<Instant> {
+        self.carousel.next_due()
     }
 }
 

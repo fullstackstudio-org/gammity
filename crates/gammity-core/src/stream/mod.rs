@@ -144,6 +144,13 @@ pub trait PacketStage: Send {
 
     /// Called when the active input changes (redundancy switch).
     fn on_input_switch(&mut self, _ctx: &mut StageCtx) {}
+
+    /// When this stage wants to run even if no input arrives (for example the PSI carousel
+    /// when its next table is due). The stream task then runs the stage chain on an empty
+    /// batch window shortly after this instant; see the stream task docs.
+    fn next_wakeup(&self) -> Option<Instant> {
+        None
+    }
 }
 
 /// Selector that forwards every packet.

@@ -4,8 +4,23 @@
 //! and takes the current time as a parameter so it can be unit tested without a runtime.
 //! [`run_stream`] is the async shell: it subscribes the active input slot, applies the
 //! fairness budget and the flush timer, and stops on cancellation.
+//!
+//! # Timer-driven stages (PSI carousel)
+//!
+//! Stages normally run when an input chunk arrives. A stage that has to emit on time (the PSI
+//! carousel) reports its next due instant through [`crate::PacketStage::next_wakeup`]; when
+//! no input chunk ran the chain within [`TICK_GRACE`] after that instant, the task runs the
+//! stage chain on an empty batch window. So PAT/PMT keep their interval at low bitrates and
+//! while the input is stalled, which keeps receivers locked on the program.
+//!
+//! Decision: there is no PSI without an input. The timer only runs inside the input loop,
+//! that is while the stream holds a subscription on its active input; a stream without inputs
+//! (or whose input source closed, which ends the task) emits nothing. The carousel also stays
+//! empty until the input's own PAT/PMT was seen, so a stream that never received its program
+//! emits no made-up PSI either.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -17,6 +32,10 @@ use crate::psi_snapshot::{PsiSnapshot, PsiTracker};
 use crate::registry::{RegistryError, SourceRegistry, SourceSubscription};
 use crate::stats::StreamStats;
 use crate::stream::{InputSlotSpec, Pipeline, StageCtx, StreamSettings};
+
+/// How late a timer-driven stage may run after its wake-up instant. Steady input usually
+/// runs the stages before this, so the timer rarely fires on busy streams.
+pub(crate) const TICK_GRACE: Duration = Duration::from_millis(20);
 
 /// Why a stream task ended without being cancelled.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -92,32 +111,74 @@ impl StreamCore {
     pub(crate) fn ingest(&mut self, chunk: &TsChunk, now: Instant) {
         self.stats.input_chunks.inc();
         self.stats.input_packets.add(chunk.packet_count() as u64);
+        self.ctx.now = now;
+        self.pipeline
+            .selector
+            .select(chunk, &mut self.batch, &mut self.ctx);
+        self.run_stages(chunk.recv(), now);
+    }
+
+    /// Runs the stage chain on the batch window, commits it and publishes full chunks.
+    /// `recv` is the arrival time of the data in the window.
+    fn run_stages(&mut self, recv: std::time::Instant, now: Instant) {
         let ctx = &mut self.ctx;
-        ctx.now = now;
-        self.pipeline.selector.select(chunk, &mut self.batch, ctx);
         for stage in &mut self.pipeline.stages {
             stage.process(&mut self.batch, ctx);
         }
         self.batch.commit();
         if self.batch.committed_len() > 0 && self.pending_recv.is_none() {
-            self.pending_recv = Some(chunk.recv());
+            self.pending_recv = Some(recv);
         }
 
         let mut emitted = false;
         while self.batch.committed_len() >= self.settings.chunk_packets {
-            let recv = self.pending_recv.take().unwrap_or(chunk.recv());
-            self.publish(self.settings.chunk_packets, recv);
+            let r = self.pending_recv.take().unwrap_or(recv);
+            self.publish(self.settings.chunk_packets, r);
             emitted = true;
         }
         if self.batch.committed_len() == 0 {
             self.pending_since = None;
             self.pending_recv = None;
         } else if emitted {
-            // The remainder came from this chunk.
+            // The remainder came from this window.
             self.pending_since = Some(now);
-            self.pending_recv = Some(chunk.recv());
+            self.pending_recv = Some(recv);
         } else {
             self.pending_since.get_or_insert(now);
+        }
+    }
+
+    /// When the stage chain must run without input: [`TICK_GRACE`] after the earliest
+    /// [`crate::PacketStage::next_wakeup`]. With steady input the stages run (and emit what is
+    /// due) before this, so the timer only fires when input is slow or stalled.
+    pub(crate) fn tick_deadline(&self) -> Option<Instant> {
+        self.pipeline
+            .stages
+            .iter()
+            .filter_map(|s| s.next_wakeup())
+            .min()
+            .map(|t| t + TICK_GRACE)
+    }
+
+    /// Runs the stage chain on an empty window when its tick deadline passed (so the PSI
+    /// carousel keeps its interval without input). Returns true if it ran.
+    pub(crate) fn tick_due(&mut self, now: Instant) -> bool {
+        match self.tick_deadline() {
+            Some(deadline) if deadline <= now => {
+                self.stats.timer_ticks.inc();
+                self.ctx.now = now;
+                self.run_stages(std::time::Instant::now(), now);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The next instant the stream task has to wake up without input (flush or tick).
+    pub(crate) fn next_deadline(&self) -> Option<Instant> {
+        match (self.flush_deadline(), self.tick_deadline()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         }
     }
 
@@ -235,23 +296,27 @@ pub(crate) async fn run_stream(ctx: StreamTaskCtx) -> Result<(), StreamError> {
     let budget = settings.budget.max(1);
     let mut core =
         StreamCore::new(pipeline, out, Arc::clone(&stats), settings).with_psi_snapshot(psi);
-    let flush_timer = tokio::time::sleep_until(Instant::now());
-    tokio::pin!(flush_timer);
+    let timer = tokio::time::sleep_until(Instant::now());
+    tokio::pin!(timer);
     let mut armed: Option<Instant> = None;
 
     let result = loop {
-        let deadline = core.flush_deadline();
+        let deadline = core.next_deadline();
         if deadline != armed {
             if let Some(d) = deadline {
-                flush_timer.as_mut().reset(d);
+                timer.as_mut().reset(d);
             }
             armed = deadline;
         }
         tokio::select! {
             biased;
             _ = cancel.cancelled() => break Ok(()),
-            _ = &mut flush_timer, if armed.is_some() => {
-                core.flush_due(Instant::now());
+            _ = &mut timer, if armed.is_some() => {
+                let now = Instant::now();
+                core.tick_due(now);
+                core.flush_due(now);
+                // Re-arm from the new deadlines even if they equal the old value.
+                armed = None;
             }
             received = sub.rx().recv() => match received {
                 Ok(chunk) => {
@@ -384,6 +449,161 @@ mod tests {
         assert_eq!(stats.input_chunks.get(), 100);
         drop(input);
         assert!(core.drain_ready(&mut in_rx, 64).closed);
+    }
+
+    /// One chunk with PAT (program 1 -> PMT 0x1000), PMT (H.264 on 0x100, PCR 0x100) and one
+    /// video packet.
+    fn psi_chunk() -> TsChunk {
+        use gammity_ts::{Pat, PatEntry, Pmt, PmtStream, SectionPacketizer};
+        let pat = Pat::new(
+            1,
+            0,
+            vec![PatEntry {
+                program_number: 1,
+                pid: 0x1000,
+            }],
+        )
+        .to_section()
+        .expect("pat");
+        let pmt = Pmt {
+            program_number: 1,
+            version: 0,
+            current_next: true,
+            section_number: 0,
+            last_section_number: 0,
+            pcr_pid: 0x100,
+            program_descriptors: Vec::new(),
+            streams: vec![PmtStream {
+                stream_type: 0x1B,
+                pid: 0x100,
+                descriptors: Vec::new(),
+            }],
+        }
+        .to_section()
+        .expect("pmt");
+        let mut data = Vec::new();
+        SectionPacketizer::new(0)
+            .expect("pid")
+            .packetize(&pat, 0, &mut data);
+        SectionPacketizer::new(0x1000)
+            .expect("pid")
+            .packetize(&pmt, 0, &mut data);
+        data.extend_from_slice(&mock::packet(0x100, 0));
+        TsChunk::new_unchecked(bytes::Bytes::from(data), std::time::Instant::now())
+    }
+
+    fn count_pid(rx: &mut crate::bus::BusRx, pid: u16) -> usize {
+        let mut n = 0;
+        while let Ok(c) = rx.try_recv() {
+            n += c
+                .packets()
+                .filter(|p| ((u16::from(p[1] & 0x1F) << 8) | u16::from(p[2])) == pid)
+                .count();
+        }
+        n
+    }
+
+    fn processor() -> Pipeline {
+        use crate::stream::PipelineFactory;
+        crate::ProcessorFactory::new(crate::ProcessingSpec::default()).build()
+    }
+
+    #[test]
+    fn carousel_ticks_without_input() {
+        let out = BusTx::new(256);
+        let mut rx = out.subscribe();
+        let stats = Arc::new(StreamStats::default());
+        let mut core = StreamCore::new(
+            processor(),
+            out,
+            Arc::clone(&stats),
+            StreamSettings::default(),
+        );
+        // No PSI seen yet: nothing to wake up for.
+        assert_eq!(core.tick_deadline(), None);
+        let t0 = Instant::now();
+        core.ingest(&psi_chunk(), t0);
+        core.flush_pending();
+        assert_eq!(count_pid(&mut rx, 0), 1, "PAT right away");
+
+        // The input stalls for a second: PAT keeps its 100 ms interval from the timer.
+        let mut pats = 0;
+        for ms in (10..=1000).step_by(10) {
+            let now = t0 + Duration::from_millis(ms);
+            core.tick_due(now);
+            core.flush_due(now);
+            pats += count_pid(&mut rx, 0);
+        }
+        core.flush_pending();
+        pats += count_pid(&mut rx, 0);
+        assert!((9..=11).contains(&pats), "{pats} PATs in 1 s without input");
+        assert!(stats.timer_ticks.get() >= 9);
+        // The deadline is at most TICK_GRACE after the next due table.
+        let next = core.tick_deadline().expect("deadline");
+        assert!(next <= t0 + Duration::from_millis(1100) + TICK_GRACE);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_input_keeps_psi_flowing_in_the_stream_task() {
+        let tracker = tokio_util::task::TaskTracker::new();
+        let registry = SourceRegistry::new(tracker.clone());
+        let source = mock::MockSourceFactory::new("stall");
+        let out = BusTx::new(1024);
+        let mut rx = out.subscribe();
+        let cancel = CancellationToken::new();
+        let ctx = StreamTaskCtx {
+            inputs: vec![InputSlotSpec {
+                source: source.as_factory(),
+                demand: crate::Demand::all(),
+            }],
+            pipeline: processor(),
+            settings: StreamSettings::default(),
+            registry: registry.clone(),
+            out,
+            stats: Arc::new(StreamStats::default()),
+            psi: Arc::new(PsiSnapshot::new()),
+            cancel: cancel.clone(),
+        };
+        let task = tokio::spawn(run_stream(ctx));
+        assert!(mock::wait_until(Duration::from_secs(1), || source.is_running()).await);
+        assert!(source.feed(psi_chunk()));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let first = count_pid(&mut rx, 0);
+        assert_eq!(first, 1);
+        // One second without any input.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let pats = count_pid(&mut rx, 0);
+        assert!(
+            (9..=11).contains(&pats),
+            "{pats} PATs in 1 s of stalled input"
+        );
+        cancel.cancel();
+        assert_eq!(task.await.expect("join"), Ok(()));
+        registry.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_without_inputs_emits_no_psi() {
+        let tracker = tokio_util::task::TaskTracker::new();
+        let registry = SourceRegistry::new(tracker.clone());
+        let out = BusTx::new(64);
+        let mut rx = out.subscribe();
+        let cancel = CancellationToken::new();
+        let ctx = StreamTaskCtx {
+            inputs: Vec::new(),
+            pipeline: processor(),
+            settings: StreamSettings::default(),
+            registry,
+            out,
+            stats: Arc::new(StreamStats::default()),
+            psi: Arc::new(PsiSnapshot::new()),
+            cancel: cancel.clone(),
+        };
+        let task = tokio::spawn(run_stream(ctx));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(rx.try_recv().is_err());
+        cancel.cancel();
+        assert_eq!(task.await.expect("join"), Ok(()));
     }
 
     #[test]

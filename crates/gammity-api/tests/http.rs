@@ -35,6 +35,43 @@ async fn health_returns_ok_json() {
 }
 
 #[tokio::test]
+async fn listener_roles_limit_what_is_served() {
+    use gammity_api::Roles;
+    let play_only = gammity_api::router_with_roles(
+        Roles {
+            api: false,
+            ui: false,
+            play: true,
+        },
+        None,
+    );
+    assert_eq!(
+        get(&play_only, "/api/v1/health", None).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        get(&play_only, "/", None).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let api_only = gammity_api::router_with_roles(
+        Roles {
+            api: true,
+            ui: false,
+            play: false,
+        },
+        None,
+    );
+    assert_eq!(
+        get(&api_only, "/api/v1/health", None).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        get(&api_only, "/", None).await.status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
 async fn unknown_api_paths_are_json_404() {
     let app = gammity_api::router();
     for uri in ["/api/v1/nope", "/api/other", "/api"] {

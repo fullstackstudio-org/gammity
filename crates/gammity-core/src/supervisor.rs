@@ -206,10 +206,14 @@ impl Supervisor {
             ApplyPlan::Unchanged(_) => {}
             ApplyPlan::Remove(id) => self.remove(&id).await,
             ApplyPlan::Add(spec) | ApplyPlan::Restart(spec) => {
-                if self.streams.contains_key(&spec.id) {
-                    self.restart(spec).await;
-                } else {
-                    self.add(spec);
+                match self.streams.get(&spec.id) {
+                    // A restart keeps the stream bus, so a new bus capacity needs a new slot.
+                    Some(slot) if slot.spec.settings.bus_capacity != spec.settings.bus_capacity => {
+                        self.remove(&spec.id).await;
+                        self.add(spec);
+                    }
+                    Some(_) => self.restart(spec).await,
+                    None => self.add(spec),
                 }
             }
             ApplyPlan::ReconcileOutputs(spec) => match self.streams.get_mut(&spec.id) {

@@ -1,0 +1,147 @@
+//! HTTP listeners from `http.listeners`, with their roles (AD-13), rebound on config changes.
+//!
+//! Each listener gets a router with only its roles ([`gammity_api::router_with_roles`]). On a
+//! config change, listeners whose definition is unchanged keep running (and so do the play
+//! sessions on them); changed or removed ones are shut down gracefully before new ones bind,
+//! so a listener can move to another role set on the same address.
+
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use gammity_api::{PlayState, Roles};
+use gammity_config::model::{Listener, ListenerRole};
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+
+/// Address used when the config has no listeners.
+pub const DEFAULT_BIND: &str = "127.0.0.1:8000";
+
+/// Upper bound for a listener to finish after cancellation (its own grace is 3 s).
+const STOP_WAIT: Duration = Duration::from_secs(4);
+
+#[derive(Debug)]
+struct Running {
+    config: Listener,
+    cancel: CancellationToken,
+    join: JoinHandle<()>,
+}
+
+/// The running HTTP listeners.
+#[derive(Debug)]
+pub struct Listeners {
+    play: PlayState,
+    running: Vec<Running>,
+}
+
+/// Roles of a listener as the API crate understands them.
+fn roles(listener: &Listener) -> Roles {
+    Roles {
+        api: listener.roles.contains(&ListenerRole::Api),
+        ui: listener.roles.contains(&ListenerRole::Ui),
+        play: listener.roles.contains(&ListenerRole::Play),
+    }
+}
+
+/// The listeners to run for `configured` (the default listener when there are none).
+#[must_use]
+pub fn effective(configured: &[Listener]) -> Vec<Listener> {
+    if configured.is_empty() {
+        // The constant is a valid address.
+        let bind: SocketAddr = DEFAULT_BIND
+            .parse()
+            .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], 8000)));
+        vec![Listener {
+            bind,
+            roles: vec![ListenerRole::Api, ListenerRole::Ui, ListenerRole::Play],
+            tls: None,
+        }]
+    } else {
+        configured.to_vec()
+    }
+}
+
+impl Listeners {
+    /// No listeners yet; `play` serves the HTTP-TS outputs on listeners with the play role.
+    pub fn new(play: PlayState) -> Self {
+        Self {
+            play,
+            running: Vec::new(),
+        }
+    }
+
+    /// Addresses currently served.
+    pub fn bound(&self) -> Vec<SocketAddr> {
+        self.running.iter().map(|r| r.config.bind).collect()
+    }
+
+    /// Brings the listeners in line with `configured`. Returns the listeners that could not
+    /// be started (with the reason); the others run.
+    pub async fn apply(&mut self, configured: &[Listener]) -> Vec<(SocketAddr, String)> {
+        let wanted = effective(configured);
+        let (keep, stop): (Vec<Running>, Vec<Running>) = std::mem::take(&mut self.running)
+            .into_iter()
+            .partition(|r| wanted.contains(&r.config));
+        for r in stop {
+            tracing::info!(bind = %r.config.bind, "stopping HTTP listener");
+            stop_one(r).await;
+        }
+        self.running = keep;
+        let mut failed = Vec::new();
+        for l in wanted {
+            if self.running.iter().any(|r| r.config == l) {
+                continue;
+            }
+            if l.tls.is_some() {
+                let reason = "TLS wordt nog niet ondersteund; listener niet gestart".to_owned();
+                tracing::error!(bind = %l.bind, "{reason}");
+                failed.push((l.bind, reason));
+                continue;
+            }
+            match tokio::net::TcpListener::bind(l.bind).await {
+                Ok(socket) => {
+                    let r = roles(&l);
+                    tracing::info!(bind = %l.bind, api = r.api, ui = r.ui, play = r.play, "listening");
+                    let router = gammity_api::router_with_roles(r, Some(self.play.clone()));
+                    let cancel = CancellationToken::new();
+                    let token = cancel.clone();
+                    let bind = l.bind;
+                    let join = tokio::spawn(async move {
+                        if let Err(e) = gammity_api::serve_router(socket, token, router).await {
+                            tracing::error!(%bind, "HTTP server failed: {e}");
+                        }
+                    });
+                    self.running.push(Running {
+                        config: l,
+                        cancel,
+                        join,
+                    });
+                }
+                Err(e) => {
+                    let reason = format!("cannot bind: {e}");
+                    tracing::error!(bind = %l.bind, "{reason}");
+                    failed.push((l.bind, reason));
+                }
+            }
+        }
+        failed
+    }
+
+    /// Stops every listener (graceful, at most the API's shutdown grace).
+    pub async fn shutdown(&mut self) {
+        let all = std::mem::take(&mut self.running);
+        for r in &all {
+            r.cancel.cancel();
+        }
+        for r in all {
+            stop_one(r).await;
+        }
+    }
+}
+
+async fn stop_one(r: Running) {
+    r.cancel.cancel();
+    let mut join = r.join;
+    if tokio::time::timeout(STOP_WAIT, &mut join).await.is_err() {
+        join.abort();
+    }
+}

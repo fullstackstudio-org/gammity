@@ -1,0 +1,499 @@
+//! Pure diff between two configs: what has to change at runtime.
+//!
+//! [`diff`] compares the running config with a newly loaded one and says, per stream and per
+//! global section, how little has to be touched. It has no side effects; the runtime maps the
+//! result onto supervisor plans and listener changes.
+//!
+//! Stream rules (matched on `id`; a disabled stream counts as absent):
+//!
+//! - identical: [`StreamChange::Unchanged`];
+//! - only `name`, `description`, `tags`, `play` or `epg` differ: [`StreamChange::UpdateMeta`]
+//!   (the datapath keeps running; `epg` will switch a carousel entry once EPG exists);
+//! - only `outputs` differ (possibly together with the fields above):
+//!   [`StreamChange::ReconcileOutputs`];
+//! - anything else (inputs, processing, backup, on_demand, ...): [`StreamChange::Restart`];
+//! - new or newly enabled: [`StreamChange::Add`]; gone or disabled: [`StreamChange::Remove`].
+//!
+//! Global sections: `users`, `api_tokens`, `auth`, `logging` and `epg` are applied live;
+//! `http` rebinds listeners; `settings.flush_ms` restarts every running stream (it is a
+//! datapath tunable); `settings.threads` and the bus sizes need a process restart.
+
+use std::fmt;
+
+use crate::model::{Config, Settings, Stream};
+
+/// What happens to one stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StreamChange {
+    /// Nothing changed.
+    Unchanged,
+    /// Only descriptive fields changed; nothing restarts.
+    UpdateMeta,
+    /// Only outputs (and maybe descriptive fields) changed; the stream task keeps running.
+    ReconcileOutputs,
+    /// The stream task restarts (unchanged outputs and the stream bus stay).
+    Restart,
+    /// A new (or newly enabled) stream.
+    Add,
+    /// The stream is gone (or disabled).
+    Remove,
+}
+
+impl StreamChange {
+    /// Stable lowercase name, for logs and the API.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unchanged => "unchanged",
+            Self::UpdateMeta => "update_meta",
+            Self::ReconcileOutputs => "reconcile_outputs",
+            Self::Restart => "restart",
+            Self::Add => "add",
+            Self::Remove => "remove",
+        }
+    }
+}
+
+impl fmt::Display for StreamChange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The change of one stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamDiff {
+    /// Stream id.
+    pub id: String,
+    /// What happens to it.
+    pub change: StreamChange,
+}
+
+/// A global section of the config.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Section {
+    /// `settings`.
+    Settings,
+    /// `http`.
+    Http,
+    /// `auth`.
+    Auth,
+    /// `users`.
+    Users,
+    /// `api_tokens`.
+    ApiTokens,
+    /// `logging`.
+    Logging,
+    /// `epg`.
+    Epg,
+}
+
+impl Section {
+    /// The key of the section in the config file.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Settings => "settings",
+            Self::Http => "http",
+            Self::Auth => "auth",
+            Self::Users => "users",
+            Self::ApiTokens => "api_tokens",
+            Self::Logging => "logging",
+            Self::Epg => "epg",
+        }
+    }
+}
+
+/// How a changed global section is applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SectionAction {
+    /// Swapped in place; nothing restarts.
+    Live,
+    /// HTTP listeners are rebound (unchanged listeners keep running).
+    RebindListeners,
+    /// Every running stream restarts (datapath tunables such as `settings.flush_ms`).
+    RestartStreams,
+    /// Only takes effect after a restart of the process (`settings.threads`, bus sizes).
+    ProcessRestartRequired,
+}
+
+/// One changed global section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SectionDiff {
+    /// The section.
+    pub section: Section,
+    /// How it is applied.
+    pub action: SectionAction,
+    /// Changed fields as config paths (for example `settings.threads`).
+    pub fields: Vec<String>,
+}
+
+/// Everything that differs between two configs.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ConfigDiff {
+    /// Per stream (removals first, then in the order of the new config). Streams that are
+    /// disabled in both configs are left out.
+    pub streams: Vec<StreamDiff>,
+    /// Changed global sections; a section can appear more than once with different actions.
+    pub sections: Vec<SectionDiff>,
+}
+
+impl ConfigDiff {
+    /// True when nothing has to change.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.sections.is_empty()
+            && self
+                .streams
+                .iter()
+                .all(|s| s.change == StreamChange::Unchanged)
+    }
+
+    /// The change of stream `id`, if it is listed.
+    #[must_use]
+    pub fn stream(&self, id: &str) -> Option<StreamChange> {
+        self.streams.iter().find(|s| s.id == id).map(|s| s.change)
+    }
+
+    /// The streams that change (everything except [`StreamChange::Unchanged`]).
+    pub fn changed_streams(&self) -> impl Iterator<Item = &StreamDiff> {
+        self.streams
+            .iter()
+            .filter(|s| s.change != StreamChange::Unchanged)
+    }
+
+    /// Whether some section needs `action`.
+    #[must_use]
+    pub fn needs(&self, action: SectionAction) -> bool {
+        self.sections.iter().any(|s| s.action == action)
+    }
+}
+
+/// Compares two configs. Pure: no I/O, no side effects.
+#[must_use]
+pub fn diff(old: &Config, new: &Config) -> ConfigDiff {
+    let sections = sections(old, new);
+    let restart_all = sections
+        .iter()
+        .any(|s| s.action == SectionAction::RestartStreams);
+
+    let mut streams = Vec::new();
+    for o in old.streams.iter().filter(|s| s.enabled) {
+        if !new.streams.iter().any(|n| n.id == o.id && n.enabled) {
+            streams.push(StreamDiff {
+                id: o.id.clone(),
+                change: StreamChange::Remove,
+            });
+        }
+    }
+    for n in new.streams.iter().filter(|s| s.enabled) {
+        let change = match old.streams.iter().find(|o| o.id == n.id && o.enabled) {
+            None => StreamChange::Add,
+            Some(o) => {
+                let change = stream_change(o, n);
+                if restart_all && change != StreamChange::Restart {
+                    StreamChange::Restart
+                } else {
+                    change
+                }
+            }
+        };
+        streams.push(StreamDiff {
+            id: n.id.clone(),
+            change,
+        });
+    }
+    ConfigDiff { streams, sections }
+}
+
+/// How stream `old` becomes `new` (same id, both enabled).
+#[must_use]
+pub fn stream_change(old: &Stream, new: &Stream) -> StreamChange {
+    if old == new {
+        return StreamChange::Unchanged;
+    }
+    if datapath(old) != datapath(new) {
+        StreamChange::Restart
+    } else if old.outputs != new.outputs {
+        StreamChange::ReconcileOutputs
+    } else {
+        StreamChange::UpdateMeta
+    }
+}
+
+/// The stream without the fields that can change while the stream task keeps running.
+fn datapath(s: &Stream) -> Stream {
+    Stream {
+        name: None,
+        description: None,
+        tags: Vec::new(),
+        epg: None,
+        play: None,
+        outputs: Vec::new(),
+        ..s.clone()
+    }
+}
+
+fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
+    let mut out = Vec::new();
+    settings(&old.settings, &new.settings, &mut out);
+    let mut whole = |section: Section, changed: bool, action: SectionAction| {
+        if changed {
+            out.push(SectionDiff {
+                section,
+                action,
+                fields: vec![section.as_str().to_owned()],
+            });
+        }
+    };
+    whole(
+        Section::Http,
+        old.http != new.http,
+        SectionAction::RebindListeners,
+    );
+    whole(Section::Auth, old.auth != new.auth, SectionAction::Live);
+    whole(Section::Users, old.users != new.users, SectionAction::Live);
+    whole(
+        Section::ApiTokens,
+        old.api_tokens != new.api_tokens,
+        SectionAction::Live,
+    );
+    whole(
+        Section::Logging,
+        old.logging != new.logging,
+        SectionAction::Live,
+    );
+    whole(Section::Epg, old.epg != new.epg, SectionAction::Live);
+    out
+}
+
+fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
+    let mut process = Vec::new();
+    let mut streams = Vec::new();
+    let mut live = Vec::new();
+    let field = |changed: bool, name: &str, into: &mut Vec<String>| {
+        if changed {
+            into.push(format!("settings.{name}"));
+        }
+    };
+    field(old.threads != new.threads, "threads", &mut process);
+    field(
+        old.source_bus_chunks != new.source_bus_chunks,
+        "source_bus_chunks",
+        &mut process,
+    );
+    field(
+        old.stream_bus_chunks != new.stream_bus_chunks,
+        "stream_bus_chunks",
+        &mut process,
+    );
+    field(old.flush_ms != new.flush_ms, "flush_ms", &mut streams);
+    field(
+        old.config_writable != new.config_writable,
+        "config_writable",
+        &mut live,
+    );
+    field(old.ffmpeg_path != new.ffmpeg_path, "ffmpeg_path", &mut live);
+    field(
+        old.preview_concurrency != new.preview_concurrency,
+        "preview_concurrency",
+        &mut live,
+    );
+    for (action, fields) in [
+        (SectionAction::ProcessRestartRequired, process),
+        (SectionAction::RestartStreams, streams),
+        (SectionAction::Live, live),
+    ] {
+        if !fields.is_empty() {
+            out.push(SectionDiff {
+                section: Section::Settings,
+                action,
+                fields,
+            });
+        }
+    }
+}
+
+/// Settings that differ between the config the process booted with and `current`, and only
+/// take effect after a process restart (`settings.threads`, bus sizes).
+#[must_use]
+pub fn restart_required(boot: &Settings, current: &Settings) -> Vec<String> {
+    let mut out = Vec::new();
+    settings(boot, current, &mut out);
+    out.into_iter()
+        .filter(|s| s.action == SectionAction::ProcessRestartRequired)
+        .flat_map(|s| s.fields)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::load_str;
+
+    fn config(streams: &str, extra: &str) -> Config {
+        let text = format!(r#"{{ "version": 1, {extra} "streams": [{streams}] }}"#);
+        load_str(&text).expect("valid config").config
+    }
+
+    fn stream(id: &str, body: &str) -> String {
+        format!(
+            r#"{{ "id": "{id}", "inputs": [{{ "type": "file", "id": "a", "path": "/x.ts" }}] {body} }}"#
+        )
+    }
+
+    const OUT_UDP: &str =
+        r#", "outputs": [{ "type": "udp", "id": "u", "address": "127.0.0.1", "port": 5000 }]"#;
+    const OUT_TWO: &str = r#", "outputs": [{ "type": "udp", "id": "u", "address": "127.0.0.1", "port": 5000 }, { "type": "http_ts", "id": "h" }]"#;
+
+    fn changes(d: &ConfigDiff) -> Vec<(&str, StreamChange)> {
+        d.streams
+            .iter()
+            .map(|s| (s.id.as_str(), s.change))
+            .collect()
+    }
+
+    #[test]
+    fn identical_configs_have_an_empty_diff() {
+        let a = config(&stream("a", OUT_UDP), "");
+        let d = diff(&a, &a.clone());
+        assert!(d.is_empty());
+        assert_eq!(changes(&d), vec![("a", StreamChange::Unchanged)]);
+    }
+
+    #[test]
+    fn descriptive_fields_only_update_meta() {
+        let a = config(&stream("a", OUT_UDP), "");
+        for body in [
+            r#", "name": "Nieuw""#,
+            r#", "description": "x""#,
+            r#", "tags": ["nieuws"]"#,
+        ] {
+            let b = config(&stream("a", &format!("{OUT_UDP}{body}")), "");
+            assert_eq!(
+                stream_change(&a.streams[0], &b.streams[0]),
+                StreamChange::UpdateMeta,
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn output_changes_reconcile_outputs() {
+        let a = config(&stream("a", OUT_UDP), "");
+        let b = config(&stream("a", OUT_TWO), "");
+        assert_eq!(
+            diff(&a, &b).stream("a"),
+            Some(StreamChange::ReconcileOutputs)
+        );
+        // Outputs and name together: still no restart.
+        let c = config(&stream("a", &format!(r#"{OUT_TWO}, "name": "N""#)), "");
+        assert_eq!(
+            diff(&a, &c).stream("a"),
+            Some(StreamChange::ReconcileOutputs)
+        );
+    }
+
+    #[test]
+    fn input_or_processing_changes_restart() {
+        let a = config(&stream("a", OUT_UDP), "");
+        let b = config(
+            &stream(
+                "a",
+                &format!(r#"{OUT_TWO}, "processing": {{ "drop_pids": [256] }}"#),
+            ),
+            "",
+        );
+        assert_eq!(diff(&a, &b).stream("a"), Some(StreamChange::Restart));
+        let c = config(
+            r#"{ "id": "a", "inputs": [{ "type": "file", "id": "a", "path": "/y.ts" }], "outputs": [{ "type": "udp", "id": "u", "address": "127.0.0.1", "port": 5000 }] }"#,
+            "",
+        );
+        assert_eq!(diff(&a, &c).stream("a"), Some(StreamChange::Restart));
+    }
+
+    #[test]
+    fn add_remove_and_enabled() {
+        let a = config(&format!("{}, {}", stream("a", ""), stream("b", "")), "");
+        let b = config(
+            &format!(
+                "{}, {}, {}",
+                stream("b", ""),
+                stream("c", ""),
+                stream("d", r#", "enabled": false"#)
+            ),
+            "",
+        );
+        let d = diff(&a, &b);
+        assert_eq!(
+            changes(&d),
+            vec![
+                ("a", StreamChange::Remove),
+                ("b", StreamChange::Unchanged),
+                ("c", StreamChange::Add),
+            ]
+        );
+        // Disabling is a removal, enabling an addition.
+        let off = config(&stream("a", r#", "enabled": false"#), "");
+        let on = config(&stream("a", ""), "");
+        assert_eq!(diff(&on, &off).stream("a"), Some(StreamChange::Remove));
+        assert_eq!(diff(&off, &on).stream("a"), Some(StreamChange::Add));
+        assert!(diff(&off, &off.clone()).streams.is_empty());
+    }
+
+    #[test]
+    fn global_sections() {
+        let a = config(&stream("a", ""), "");
+        let b = config(
+            &stream("a", ""),
+            r#""http": { "listeners": [{ "bind": "127.0.0.1:8001" }] },
+               "logging": { "level": "debug" },
+               "settings": { "threads": 2, "stream_bus_chunks": 512, "config_writable": false },"#,
+        );
+        let d = diff(&a, &b);
+        assert_eq!(d.stream("a"), Some(StreamChange::Unchanged));
+        let find = |section, action| {
+            d.sections
+                .iter()
+                .find(|s| s.section == section && s.action == action)
+                .map(|s| s.fields.clone())
+        };
+        assert_eq!(
+            find(Section::Settings, SectionAction::ProcessRestartRequired),
+            Some(vec![
+                "settings.threads".to_owned(),
+                "settings.stream_bus_chunks".to_owned()
+            ])
+        );
+        assert_eq!(
+            find(Section::Settings, SectionAction::Live),
+            Some(vec!["settings.config_writable".to_owned()])
+        );
+        assert!(find(Section::Http, SectionAction::RebindListeners).is_some());
+        assert!(find(Section::Logging, SectionAction::Live).is_some());
+        assert!(!d.needs(SectionAction::RestartStreams));
+        assert_eq!(
+            restart_required(&a.settings, &b.settings),
+            vec!["settings.threads", "settings.stream_bus_chunks"]
+        );
+    }
+
+    #[test]
+    fn flush_ms_restarts_every_running_stream() {
+        let a = config(&format!("{}, {}", stream("a", ""), stream("b", "")), "");
+        let b = config(
+            &format!(
+                "{}, {}",
+                stream("a", r#", "name": "x""#),
+                stream("b", OUT_UDP)
+            ),
+            r#""settings": { "flush_ms": 20 },"#,
+        );
+        let d = diff(&a, &b);
+        assert!(d.needs(SectionAction::RestartStreams));
+        assert_eq!(
+            changes(&d),
+            vec![("a", StreamChange::Restart), ("b", StreamChange::Restart)]
+        );
+    }
+}

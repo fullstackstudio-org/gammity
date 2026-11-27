@@ -752,6 +752,24 @@ impl Validator {
             }
         }
 
+        // A target must not land on a PID that also passes unchanged: a numeric `keep_pids`
+        // entry that is not remapped itself would end up on the same output PID.
+        for (k, entry) in p.pid_map.iter().enumerate() {
+            let collides = p.keep_pids.iter().position(|sel| {
+                *sel == crate::model::PidSelector::Pid(entry.to)
+                    && !p.pid_map.iter().any(|e| e.from == *sel)
+            });
+            if let Some(i) = collides {
+                self.error(
+                    &format!("{base}.pid_map[{k}].to"),
+                    format!(
+                        "PID {} wordt ook ongewijzigd doorgegeven (keep_pids[{i}]); twee PID's zouden samenvallen",
+                        entry.to
+                    ),
+                );
+            }
+        }
+
         if !p.keep_pids.is_empty() && !p.drop_pids.is_empty() {
             self.error(
                 &format!("{base}.keep_pids"),

@@ -18,9 +18,37 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 /// Maximum time the server waits for open connections after shutdown was requested.
-const SHUTDOWN_GRACE: Duration = Duration::from_millis(800);
+/// Play clients normally end on their own when their stream stops; this caps the wait.
+pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 
 pub use play::{AllowAll, PlayAccess, PlayDenied, PlayRequest, PlayState};
+
+/// What one HTTP listener serves (AD-13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Roles {
+    /// The REST API (`/api/v1/...`).
+    pub api: bool,
+    /// The embedded dashboard (SPA).
+    pub ui: bool,
+    /// Stream delivery (HTTP-TS play paths).
+    pub play: bool,
+}
+
+impl Roles {
+    /// Every role.
+    pub const ALL: Self = Self {
+        api: true,
+        ui: true,
+        play: true,
+    };
+}
+
+/// Shared state of the fallback handler.
+#[derive(Debug, Clone)]
+struct AppState {
+    play: Option<PlayState>,
+    ui: bool,
+}
 
 /// Builds the complete HTTP router without play routes: API routes first, then the embedded
 /// SPA.
@@ -32,14 +60,24 @@ pub fn router() -> Router {
 /// (`/play/{id}` by default, or their configured path) are served as well; they take
 /// precedence over the SPA but not over `/api`.
 pub fn router_with_play(play: Option<PlayState>) -> Router {
-    let api = Router::new()
-        .route("/health", get(health))
-        .fallback(api_not_found);
+    router_with_roles(Roles::ALL, play)
+}
 
-    Router::new()
-        .nest("/api/v1", api)
-        .fallback(fallback)
-        .with_state(play)
+/// Builds the router of a listener with the given roles. Paths of a role the listener does
+/// not have answer 404 (`/api` paths always as JSON).
+pub fn router_with_roles(roles: Roles, play: Option<PlayState>) -> Router {
+    let state = AppState {
+        play: if roles.play { play } else { None },
+        ui: roles.ui,
+    };
+    let mut router = Router::new();
+    if roles.api {
+        let api = Router::new()
+            .route("/health", get(health))
+            .fallback(api_not_found);
+        router = router.nest("/api/v1", api);
+    }
+    router.fallback(fallback).with_state(state)
 }
 
 async fn health() -> Json<Value> {
@@ -52,13 +90,13 @@ async fn api_not_found() -> (StatusCode, Json<Value>) {
 
 /// Unknown `/api` paths are a JSON 404 (never the SPA); play paths go to the play router;
 /// everything else is the SPA.
-async fn fallback(State(play): State<Option<PlayState>>, request: Request) -> Response {
+async fn fallback(State(state): State<AppState>, request: Request) -> Response {
     let (parts, _body) = request.into_parts();
     let path = parts.uri.path();
     if path == "/api" || path.starts_with("/api/") {
         return api_not_found().await.into_response();
     }
-    if let Some(play) = &play {
+    if let Some(play) = &state.play {
         let peer = parts
             .extensions
             .get::<ConnectInfo<SocketAddr>>()
@@ -66,6 +104,9 @@ async fn fallback(State(play): State<Option<PlayState>>, request: Request) -> Re
         if let Some(response) = play::serve(play, &parts.method, &parts.uri, &parts.headers, peer) {
             return response;
         }
+    }
+    if !state.ui {
+        return (StatusCode::NOT_FOUND, "not found\n").into_response();
     }
     ui::serve(&parts.method, path, &parts.headers)
 }

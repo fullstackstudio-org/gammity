@@ -1,17 +1,28 @@
-//! Configuration types, JSON schema and validation for gammity.
+//! Configuration types, JSON schema, validation and the config store for gammity.
 //!
 //! The config is one JSON file. This crate owns its model ([`model`]), the generated JSON
-//! schema ([`schema`]), loading with path-aware errors ([`load`]) and semantic validation
-//! ([`validate`]). It contains no network or runtime code.
+//! schema ([`schema`]), loading with path-aware errors ([`load`]), semantic validation
+//! ([`validate`]), the pure diff between two configs ([`diff`]) and the [`ConfigStore`] that
+//! owns the running config, reloads it and watches the file ([`store`], [`watch`]). It
+//! contains no network or stream runtime code: applying a diff is the runtime's job.
 
+pub mod diff;
 pub mod load;
 pub mod model;
 pub mod schema;
 pub mod secret;
+pub mod store;
 pub mod validate;
+pub mod watch;
 
+pub use diff::{ConfigDiff, Section, SectionAction, SectionDiff, StreamChange, StreamDiff, diff};
 pub use load::{ConfigError, Loaded, load_file, load_str, load_value, parse_str, parse_value};
 pub use model::Config;
 pub use schema::{json_schema, json_schema_pretty};
 pub use secret::{Secret, SecretError, SecretKind};
+pub use store::{
+    ConfigEvent, ConfigProblem, ConfigSnapshot, ConfigStatus, ConfigStore, MutationError,
+    ReloadOutcome, Revision,
+};
 pub use validate::{Issue, Severity, has_errors, validate};
+pub use watch::{ConfigWatcher, DEBOUNCE, WatchError};

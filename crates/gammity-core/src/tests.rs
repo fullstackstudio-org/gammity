@@ -349,3 +349,36 @@ async fn reconcile_outputs_and_update_meta_keep_the_stream_running() {
     registry.shutdown().await;
     assert_eq!(tracker.len(), 0);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_restart_with_a_new_bus_capacity_replaces_the_slot() {
+    let (tracker, registry, mut sup) = setup();
+    let source = MockSourceFactory::new("mock://capacity");
+    let o1 = MockOutputFactory::new(MockOutputMode::Reading);
+    let base = spec(
+        "s",
+        &source,
+        Arc::new(PassthroughPipeline),
+        vec![output("o1", &o1)],
+        StreamSettings::default(),
+    );
+    sup.apply(ApplyPlan::Add(base.clone())).await;
+    let before = sup.view().stream(&StreamId::new("s")).expect("s");
+
+    // Same capacity: the slot (and its stats) stay.
+    sup.apply(ApplyPlan::Restart(base.clone())).await;
+    let same = sup.view().stream(&StreamId::new("s")).expect("s");
+    assert!(Arc::ptr_eq(&before.stats, &same.stats));
+
+    // New capacity: a fresh slot with a new bus; the output restarts on it.
+    let mut bigger = base.clone();
+    bigger.settings.bus_capacity = StreamSettings::default().bus_capacity * 2;
+    sup.apply(ApplyPlan::Restart(bigger)).await;
+    let after = sup.view().stream(&StreamId::new("s")).expect("s");
+    assert!(!Arc::ptr_eq(&before.stats, &after.stats));
+    assert!(mock::wait_until(WAIT, || o1.starts() == 2 && o1.running() == 1).await);
+
+    sup.shutdown().await;
+    registry.shutdown().await;
+    assert_eq!(tracker.len(), 0);
+}

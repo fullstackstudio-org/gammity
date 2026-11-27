@@ -1,0 +1,7 @@
+//! The gammity server as a library: config-to-runtime wiring, the engine that applies config
+//! changes, HTTP listeners and `gammity run`. The `gammity` binary adds the CLI on top.
+
+pub mod engine;
+pub mod http;
+pub mod run;
+pub mod wiring;

@@ -18,6 +18,7 @@
 //! - [`analyzer`]: TS analysis per input and per stream.
 //! - [`session`]: registry of client sessions (HTTP-TS viewers and the like).
 //! - [`psi_snapshot`]: the latest PAT/PMT of a stream, for clients that join late.
+//! - [`runtime`]: per stream how the config was resolved (inputs, analyzers, problems).
 #![forbid(unsafe_code)]
 
 pub mod analyzer;
@@ -28,6 +29,7 @@ pub mod output;
 pub mod psi_snapshot;
 pub mod registry;
 pub mod restart;
+pub mod runtime;
 pub mod session;
 pub mod source;
 pub mod stats;
@@ -49,6 +51,7 @@ pub use output::{
 pub use psi_snapshot::PsiSnapshot;
 pub use registry::{RegistryConfig, RegistryError, SourceRegistry, SourceSubscription};
 pub use restart::{Backoff, RestartPolicy};
+pub use runtime::{InputRuntime, OutputProblem, RuntimeRegistry, StreamRuntime, StreamStatus};
 pub use session::{
     NewSession, Session, SessionError, SessionGuard, SessionId, SessionRegistry, SessionSnapshot,
 };

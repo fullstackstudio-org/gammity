@@ -229,6 +229,22 @@ fn pid_map_targets_must_be_unique_and_in_range() {
 }
 
 #[test]
+fn pid_map_target_must_not_collide_with_a_kept_pid() {
+    let mut c = base();
+    c["streams"][0]["processing"] = json!({
+        "keep_pids": [256, 257],
+        "pid_map": [{ "from": 256, "to": 257 }]
+    });
+    assert_error(&c, "streams[0].processing.pid_map[0].to", "keep_pids[1]");
+    // A swap is fine: 257 is remapped itself.
+    c["streams"][0]["processing"] = json!({
+        "keep_pids": [256, 257],
+        "pid_map": [{ "from": 256, "to": 257 }, { "from": 257, "to": 256 }]
+    });
+    assert_valid(&c);
+}
+
+#[test]
 fn pid_map_sources_must_be_unique() {
     let mut c = base();
     c["streams"][0]["processing"] = json!({ "pid_map": [

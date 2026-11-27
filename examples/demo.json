@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "http": {
+    "listeners": [
+      { "bind": "127.0.0.1:8000" }
+    ]
+  },
+  "streams": [
+    {
+      "id": "demo",
+      "name": "Demo (H.264 + AAC)",
+      "inputs": [
+        { "type": "file", "id": "fixture", "path": "tests/fixtures/h264_aac_spts.ts" }
+      ],
+      "outputs": [
+        { "type": "http_ts", "id": "http" },
+        { "type": "udp", "id": "udp", "address": "127.0.0.1", "port": 1234 }
+      ]
+    },
+    {
+      "id": "demo-mpeg2",
+      "name": "Demo (MPEG-2 + MP2)",
+      "inputs": [
+        { "type": "file", "id": "fixture", "path": "tests/fixtures/mpeg2_mp2_spts.ts" }
+      ],
+      "outputs": [
+        { "type": "http_ts", "id": "http" }
+      ]
+    }
+  ]
+}

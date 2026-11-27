@@ -153,6 +153,8 @@ pub struct StreamStats {
     pub timed_flushes: Counter,
     /// Times the stream task yielded because it used up its per-wake-up budget.
     pub budget_yields: Counter,
+    /// Times the stage chain ran on its timer because no input arrived (PSI carousel).
+    pub timer_ticks: Counter,
     /// Times the stream task was started (first start included).
     pub starts: Counter,
     /// Times the stream task was restarted after a panic or error.
@@ -173,6 +175,7 @@ pub struct StreamStatsSnapshot {
     pub output_chunks: u64,
     pub timed_flushes: u64,
     pub budget_yields: u64,
+    pub timer_ticks: u64,
     pub starts: u64,
     pub restarts: u64,
     pub panics: u64,
@@ -190,6 +193,7 @@ impl StreamStats {
             output_chunks: self.output_chunks.get(),
             timed_flushes: self.timed_flushes.get(),
             budget_yields: self.budget_yields.get(),
+            timer_ticks: self.timer_ticks.get(),
             starts: self.starts.get(),
             restarts: self.restarts.get(),
             panics: self.panics.get(),
