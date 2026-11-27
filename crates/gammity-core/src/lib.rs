@@ -14,8 +14,11 @@
 //! - [`Output`] / [`OutputFactory`] / [`OutputCtx`]: subscribers of a stream bus.
 //! - [`Supervisor`] + [`ApplyPlan`]: lifecycle of streams and outputs, panic isolation.
 //! - [`stats`]: atomic counters readable by the API.
+//! - [`stream::stages`]: the processor (program select, PID filter/remap, PSI carousel, CC fix).
+//! - [`analyzer`]: TS analysis per input and per stream.
 #![forbid(unsafe_code)]
 
+pub mod analyzer;
 pub mod batch;
 pub mod bus;
 pub mod chunk;
@@ -30,6 +33,7 @@ pub mod supervisor;
 #[cfg(any(test, feature = "test-util"))]
 pub mod mock;
 
+pub use analyzer::{Analyzer, AnalyzerHandle, AnalyzerSnapshot, AnalyzerStage};
 pub use batch::{BatchError, TsBatch};
 pub use bus::{
     BusRx, BusTx, RecvError, SourceBusRx, SourceBusTx, StreamBusRx, StreamBusTx, TryRecvError,
@@ -41,6 +45,7 @@ pub use output::{
 pub use registry::{RegistryConfig, RegistryError, SourceRegistry, SourceSubscription};
 pub use restart::{Backoff, RestartPolicy};
 pub use source::{Demand, Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus};
+pub use stream::stages::{PidMapping, ProcessingSpec, ProcessorFactory, PsiMode, PsiVersionStore};
 pub use stream::{
     InputSlotSpec, PacketStage, PassAll, PassthroughPipeline, Pipeline, PipelineFactory, Selector,
     StageCtx, StreamError, StreamId, StreamMeta, StreamSettings, StreamSpec,
