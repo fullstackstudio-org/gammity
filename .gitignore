@@ -3,3 +3,7 @@
 
 # Local configs with real stream addresses
 *.local.json
+
+# UI
+/ui/node_modules/
+/ui/dist/

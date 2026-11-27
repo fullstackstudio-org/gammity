@@ -1,0 +1,49 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/fullstackstudio-org/gammity"
+authors = ["FullStack Studio and gammity contributors"]
+
+[workspace.dependencies]
+# Internal crates: add an entry here when a crate starts depending on another one
+gammity-api = { path = "crates/gammity-api", version = "0.1.0" }
+
+# External crates
+anyhow = "1.0.105"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json"] }
+clap = { version = "4.6.10", features = ["derive"] }
+http-body-util = "0.1.5"
+mimalloc = "0.1.52"
+rust-embed = "8.14.0"
+serde_json = "1.0.154"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "signal", "time", "macros"] }
+tokio-util = "0.7.20"
+tower = { version = "0.5.3", features = ["util"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+unwrap_used = "warn"
+todo = "warn"
+unimplemented = "warn"
+undocumented_unsafe_blocks = "warn"
+needless_pass_by_value = "warn"
+redundant_clone = "warn"
+uninlined_format_args = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

@@ -1,0 +1,25 @@
+[package]
+name = "gammity-api"
+description = "HTTP API (REST, WebSocket) and embedded web UI for gammity."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+build = "build.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+axum.workspace = true
+rust-embed.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+tower.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }

@@ -1,0 +1,56 @@
+# gammity
+
+An open-source MPEG-TS restreamer written in Rust: a single static binary with an embedded
+realtime dashboard, configured by one JSON file. Linux is the target platform.
+
+## Status
+
+Early development. Only the project skeleton exists: the CLI, the HTTP server with the embedded
+web UI and a health endpoint. Streaming functionality is not implemented yet.
+
+## Building
+
+Requirements: a recent stable Rust toolchain (installed automatically by `rustup` from
+`rust-toolchain.toml`) and Node.js 24 for the web UI.
+
+```sh
+# Web UI (embedded into the binary; optional for a plain `cargo build`)
+cd ui && npm ci && npm run build && cd ..
+
+# Binary
+cargo build --release -p gammity
+```
+
+`cargo build` never calls npm. When `ui/dist` has not been built, a small placeholder page is
+embedded instead.
+
+Run it with the example configuration and open <http://127.0.0.1:8000>:
+
+```sh
+cargo run -p gammity -- run -c examples/minimal.json
+```
+
+Other useful commands:
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo deny check          # licences and advisories
+```
+
+For UI development run `npm run dev` in `ui/`; the dev server proxies `/api` to
+`127.0.0.1:8000`.
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in
+this project by you, as defined in the Apache-2.0 license, shall be dual licensed as above,
+without any additional terms or conditions.

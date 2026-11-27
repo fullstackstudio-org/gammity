@@ -1,0 +1,11 @@
+[package]
+name = "gammity-config"
+description = "Configuration types, JSON schema and validation for gammity."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true

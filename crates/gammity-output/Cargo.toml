@@ -1,0 +1,11 @@
+[package]
+name = "gammity-output"
+description = "Output drivers (UDP, HTTP, HLS, ...) that deliver MPEG-TS from the core."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true

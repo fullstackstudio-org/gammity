@@ -1,0 +1,22 @@
+[package]
+name = "gammity"
+description = "gammity: an open-source MPEG-TS restreamer."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gammity-api.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+mimalloc.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
