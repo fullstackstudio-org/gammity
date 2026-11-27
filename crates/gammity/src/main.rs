@@ -1,5 +1,7 @@
 //! gammity: an open-source MPEG-TS restreamer.
 
+mod cli;
+
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -60,50 +62,62 @@ fn main() -> ExitCode {
             println!("gammity {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        Command::Run { config } => match run(&config) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(err) => {
-                eprintln!("error: {err:#}");
-                ExitCode::FAILURE
-            }
-        },
-        Command::Check { .. } | Command::Schema | Command::HashPassword | Command::Init { .. } => {
-            eprintln!("not implemented yet");
-            ExitCode::from(2)
-        }
+        Command::Run { config } => report(run(&config)),
+        Command::Check { path } => cli::check::run(&path),
+        Command::Schema => report(cli::schema::run().map_err(Into::into)),
+        Command::HashPassword => report(cli::hash_password::run()),
+        Command::Init { path } => report(cli::init::run(&path)),
     }
 }
 
-/// Settings read from the config file while the real config loader does not exist yet.
+/// Settings taken from the validated config that are needed before the server starts.
 #[derive(Debug)]
 struct BootSettings {
     bind: SocketAddr,
     threads: usize,
 }
 
-// TODO(1.2): replace with gammity-config
+/// Load and validate the config file, then pick the boot settings from it.
+///
+/// Until the API task (1.9) wires up all listeners, only the first one is served; without a
+/// listener the default address is used.
 fn load_boot_settings(path: &Path) -> Result<BootSettings> {
-    let text = std::fs::read_to_string(path)
-        .with_context(|| format!("cannot read config file {}", path.display()))?;
-    let value: serde_json::Value = serde_json::from_str(&text)
-        .with_context(|| format!("invalid JSON in {}", path.display()))?;
+    let loaded = match gammity_config::load_file(path) {
+        Ok(loaded) => loaded,
+        Err(err) => {
+            cli::print_config_error(&err);
+            anyhow::bail!("{}: configuratie is ongeldig", path.display());
+        }
+    };
+    cli::print_issues(&loaded.warnings);
+    let config = loaded.config;
 
-    let bind = value
-        .pointer("/http/listeners/0/bind")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or(DEFAULT_BIND);
-    let bind: SocketAddr = bind
-        .parse()
-        .with_context(|| format!("invalid listener address {bind:?}"))?;
-
-    let threads = value
-        .pointer("/settings/threads")
-        .and_then(serde_json::Value::as_u64)
+    let bind = config.http.listeners.first().map_or_else(
+        || DEFAULT_BIND.parse().context("invalid default bind"),
+        |l| Ok(l.bind),
+    )?;
+    if config.http.listeners.len() > 1 {
+        eprintln!("waarschuwing: alleen de eerste listener wordt gebruikt tot taak 1.9");
+    }
+    let threads = config
+        .settings
+        .threads
         .and_then(|n| usize::try_from(n).ok())
         .filter(|&n| n > 0)
         .unwrap_or_else(default_threads);
 
     Ok(BootSettings { bind, threads })
+}
+
+/// Turn a subcommand result into an exit code, printing the error.
+fn report(result: Result<()>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err:#}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn default_threads() -> usize {

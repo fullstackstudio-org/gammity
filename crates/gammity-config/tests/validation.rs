@@ -1,0 +1,534 @@
+//! One test per semantic validation rule: a bad config and the expected error path.
+
+#![allow(clippy::unwrap_used, clippy::needless_pass_by_value)]
+
+mod support;
+
+use serde_json::{Value, json};
+use support::{assert_error, assert_valid, assert_warning, base, errors, warnings};
+
+fn stream(config: &mut Value, index: usize) -> &mut Value {
+    &mut config["streams"][index]
+}
+
+#[test]
+fn base_config_is_valid() {
+    assert_valid(&base());
+    assert!(errors(&base()).is_empty());
+}
+
+#[test]
+fn schema_version_must_be_one() {
+    let mut c = base();
+    c["version"] = json!(2);
+    assert_error(&c, "version", "schemaversie");
+}
+
+#[test]
+fn stream_ids_must_be_unique() {
+    let mut c = base();
+    let second = c["streams"][0].clone();
+    c["streams"].as_array_mut().unwrap().push(second);
+    assert_error(&c, "streams[1].id", "komt ook voor in streams[0]");
+}
+
+#[test]
+fn stream_id_must_match_pattern() {
+    for bad in ["", "Has Upper", "-lead", "a/b", &"x".repeat(65)] {
+        let mut c = base();
+        c["streams"][0]["id"] = json!(bad);
+        assert_error(&c, "streams[0].id", "ongeldig id");
+    }
+    let mut c = base();
+    c["streams"][0]["id"] = json!("npo1_hd-2");
+    assert_valid(&c);
+}
+
+#[test]
+fn input_ids_must_be_unique_within_a_stream() {
+    let mut c = base();
+    let dup = json!({ "id": "i", "type": "file", "path": "/x.ts" });
+    stream(&mut c, 0)["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(dup);
+    assert_error(&c, "streams[0].inputs[1].id", "komt ook voor");
+}
+
+#[test]
+fn output_ids_must_be_unique_within_a_stream() {
+    let mut c = base();
+    let dup = json!({ "id": "o", "type": "hls" });
+    stream(&mut c, 0)["outputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(dup);
+    assert_error(&c, "streams[0].outputs[1].id", "komt ook voor");
+}
+
+#[test]
+fn same_id_in_different_streams_is_fine() {
+    let mut c = base();
+    let mut second = c["streams"][0].clone();
+    second["id"] = json!("b");
+    c["streams"].as_array_mut().unwrap().push(second);
+    assert_valid(&c);
+}
+
+#[test]
+fn a_stream_needs_at_least_one_input() {
+    let mut c = base();
+    c["streams"][0]["inputs"] = json!([]);
+    assert_error(&c, "streams[0].inputs", "minstens één input");
+}
+
+#[test]
+fn two_outputs_cannot_share_a_path() {
+    // Both http_ts outputs fall back to /play/<stream id>.
+    let mut c = base();
+    stream(&mut c, 0)["outputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "id": "o2", "type": "http_ts" }));
+    assert_error(&c, "streams[0].outputs[1].path", "/play/a");
+}
+
+#[test]
+fn paths_collide_across_streams_and_output_types() {
+    let mut c = base();
+    c["streams"][0]["outputs"] = json!([{ "id": "o", "type": "hls", "path": "/shared" }]);
+    let mut second = c["streams"][0].clone();
+    second["id"] = json!("b");
+    second["outputs"] = json!([{ "id": "p", "type": "dash", "path": "/shared" }]);
+    c["streams"].as_array_mut().unwrap().push(second);
+    assert_error(
+        &c,
+        "streams[1].outputs[0].path",
+        "al in gebruik door streams[0].outputs[0]",
+    );
+}
+
+#[test]
+fn disabled_outputs_do_not_claim_paths_or_targets() {
+    let mut c = base();
+    stream(&mut c, 0)["outputs"].as_array_mut().unwrap().extend([
+        json!({ "id": "o2", "type": "http_ts", "enabled": false }),
+        json!({ "id": "u1", "type": "udp", "address": "239.0.0.1", "port": 1234 }),
+        json!({ "id": "u2", "type": "udp", "address": "239.0.0.1", "port": 1234, "enabled": false }),
+    ]);
+    assert_valid(&c);
+}
+
+#[test]
+fn two_outputs_cannot_share_a_udp_target() {
+    let mut c = base();
+    stream(&mut c, 0)["outputs"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            json!({ "id": "u1", "type": "udp", "address": "239.0.0.1", "port": 1234 }),
+            json!({ "id": "u2", "type": "udp", "address": "239.0.0.1", "port": 1234, "ttl": 8 }),
+        ]);
+    assert_error(&c, "streams[0].outputs[2].port", "239.0.0.1:1234");
+}
+
+#[test]
+fn srt_listener_outputs_cannot_share_a_port() {
+    let mut c = base();
+    stream(&mut c, 0)["outputs"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            json!({ "id": "s1", "type": "srt", "mode": "listener", "port": 9000 }),
+            json!({ "id": "s2", "type": "srt", "mode": "listener", "port": 9000 }),
+        ]);
+    assert_error(&c, "streams[0].outputs[2].port", "SRT-poort 9000");
+}
+
+#[test]
+fn two_listeners_cannot_share_an_address() {
+    let mut c = base();
+    c["http"]["listeners"] = json!([{ "bind": "127.0.0.1:8000" }, { "bind": "127.0.0.1:8000" }]);
+    assert_error(&c, "http.listeners[1].bind", "botst met http.listeners[0]");
+
+    // A wildcard address overlaps with any address on the same port.
+    c["http"]["listeners"] = json!([{ "bind": "0.0.0.0:8000" }, { "bind": "127.0.0.1:8000" }]);
+    assert_error(&c, "http.listeners[1].bind", "botst");
+
+    c["http"]["listeners"] = json!([{ "bind": "127.0.0.1:8000" }, { "bind": "127.0.0.1:8001" }]);
+    assert_valid(&c);
+}
+
+#[test]
+fn listener_without_roles_is_rejected() {
+    let mut c = base();
+    c["http"]["listeners"] = json!([{ "bind": "127.0.0.1:8000", "roles": [] }]);
+    assert_error(&c, "http.listeners[0].roles", "minstens één rol");
+}
+
+#[test]
+fn missing_api_listener_is_only_a_warning() {
+    let mut c = base();
+    c["http"]["listeners"] = json!([{ "bind": "0.0.0.0:8080", "roles": ["play"] }]);
+    assert_valid(&c);
+    assert_warning(&c, "http.listeners", "rol api");
+    c["http"]["listeners"] = json!([]);
+    assert_valid(&c);
+    assert_warning(&c, "http.listeners", "rol api");
+}
+
+#[test]
+fn stream_epg_source_must_exist() {
+    let mut c = base();
+    c["streams"][0]["epg"] = json!({ "source": "nope", "channel": "x" });
+    assert_error(&c, "streams[0].epg.source", "bestaat niet");
+
+    c["epg"] = json!({ "sources": [{ "id": "nl", "url": "https://epg.example.net/nl.xml" }] });
+    c["streams"][0]["epg"] = json!({ "source": "nl", "channel": "x" });
+    assert_valid(&c);
+}
+
+#[test]
+fn epg_source_needs_exactly_one_of_url_and_path() {
+    let mut c = base();
+    c["epg"] = json!({ "sources": [{ "id": "nl" }] });
+    assert_error(&c, "epg.sources[0]", "url of een path");
+    c["epg"] =
+        json!({ "sources": [{ "id": "nl", "url": "https://x.example/a", "path": "/a.xml" }] });
+    assert_error(&c, "epg.sources[0]", "sluiten elkaar uit");
+    c["epg"] = json!({ "sources": [{ "id": "nl", "url": "ftp://x.example/a" }] });
+    assert_error(&c, "epg.sources[0].url", "http");
+    c["epg"] = json!({ "sources": [
+        { "id": "nl", "path": "/a.xml" }, { "id": "nl", "path": "/b.xml" }
+    ] });
+    assert_error(&c, "epg.sources[1].id", "komt ook voor");
+}
+
+#[test]
+fn pid_map_targets_must_be_unique_and_in_range() {
+    let mut c = base();
+    c["streams"][0]["processing"] = json!({ "pid_map": [
+        { "from": "video", "to": 256 },
+        { "from": "audio", "to": 256 }
+    ] });
+    assert_error(
+        &c,
+        "streams[0].processing.pid_map[1].to",
+        "komt ook voor in pid_map[0]",
+    );
+
+    for bad in [0, 31, 8191] {
+        c["streams"][0]["processing"] = json!({ "pid_map": [{ "from": "video", "to": bad }] });
+        assert_error(&c, "streams[0].processing.pid_map[0].to", "32..=8190");
+    }
+
+    c["streams"][0]["processing"] = json!({ "pid_map": [
+        { "from": "video", "to": 32 }, { "from": 4097, "to": 8190 }
+    ] });
+    assert_valid(&c);
+}
+
+#[test]
+fn pid_map_sources_must_be_unique() {
+    let mut c = base();
+    c["streams"][0]["processing"] = json!({ "pid_map": [
+        { "from": "video", "to": 256 }, { "from": "video", "to": 257 }
+    ] });
+    assert_error(&c, "streams[0].processing.pid_map[1].from", "komt ook voor");
+}
+
+#[test]
+fn keep_pids_and_drop_pids_exclude_each_other() {
+    let mut c = base();
+    c["streams"][0]["processing"] = json!({ "keep_pids": ["video"], "drop_pids": [300] });
+    assert_error(&c, "streams[0].processing.keep_pids", "drop_pids");
+    c["streams"][0]["processing"] = json!({ "keep_pids": ["video"] });
+    assert_valid(&c);
+}
+
+#[test]
+fn passthrough_only_supports_drop_pids() {
+    let mut c = base();
+    c["streams"][0]["processing"] = json!({
+        "psi": { "mode": "passthrough" },
+        "drop_pids": [300],
+        "set_pnr": 1,
+        "pid_map": [{ "from": "video", "to": 256 }],
+        "service": { "name": "x" }
+    });
+    assert_error(&c, "streams[0].processing.set_pnr", "passthrough");
+    assert_error(&c, "streams[0].processing.pid_map", "passthrough");
+    assert_error(&c, "streams[0].processing.service", "passthrough");
+    c["streams"][0]["processing"] = json!({ "psi": { "mode": "passthrough" }, "drop_pids": [300] });
+    assert_valid(&c);
+}
+
+#[test]
+fn processing_numbers_are_range_checked() {
+    let mut c = base();
+    c["streams"][0]["processing"] = json!({ "set_tsid": 0, "psi": { "pat_interval_ms": 5 } });
+    assert_error(&c, "streams[0].processing.set_tsid", "minimaal 1");
+    assert_error(
+        &c,
+        "streams[0].processing.psi.pat_interval_ms",
+        "tussen 10 en 10000",
+    );
+    c["streams"][0]["processing"] = json!({ "languages": { "audio": ["nl"] } });
+    assert_error(
+        &c,
+        "streams[0].processing.languages.audio[0]",
+        "3 kleine letters",
+    );
+}
+
+fn srt_input(extra: Value) -> Value {
+    let mut input =
+        json!({ "id": "s", "type": "srt", "mode": "caller", "host": "x.example", "port": 9000 });
+    for (k, v) in extra.as_object().unwrap() {
+        input[k] = v.clone();
+    }
+    input
+}
+
+#[test]
+fn srt_passphrase_must_be_10_to_79_characters() {
+    for (len, ok) in [(9, false), (10, true), (79, true), (80, false)] {
+        let mut c = base();
+        c["streams"][0]["inputs"] = json!([srt_input(json!({ "passphrase": "p".repeat(len) }))]);
+        if ok {
+            assert_valid(&c);
+        } else {
+            assert_error(&c, "streams[0].inputs[0].passphrase", "10 en 79");
+        }
+    }
+}
+
+#[test]
+fn srt_passphrase_rule_applies_to_outputs_too() {
+    let mut c = base();
+    c["streams"][0]["outputs"] = json!([
+        { "id": "s", "type": "srt", "mode": "listener", "port": 9000, "passphrase": "short" }
+    ]);
+    assert_error(&c, "streams[0].outputs[0].passphrase", "10 en 79");
+}
+
+#[test]
+fn srt_pbkeylen_requires_passphrase_and_a_valid_value() {
+    let mut c = base();
+    c["streams"][0]["inputs"] = json!([srt_input(json!({ "pbkeylen": 16 }))]);
+    assert_error(&c, "streams[0].inputs[0].pbkeylen", "passphrase");
+
+    c["streams"][0]["inputs"] = json!([srt_input(
+        json!({ "pbkeylen": 20, "passphrase": "long-enough-pass" })
+    )]);
+    assert_error(&c, "streams[0].inputs[0].pbkeylen", "16, 24 of 32");
+
+    c["streams"][0]["inputs"] = json!([srt_input(
+        json!({ "pbkeylen": 32, "passphrase": "long-enough-pass" })
+    )]);
+    assert_valid(&c);
+}
+
+#[test]
+fn srt_caller_needs_a_host() {
+    let mut c = base();
+    c["streams"][0]["inputs"] =
+        json!([{ "id": "s", "type": "srt", "mode": "caller", "port": 9000 }]);
+    assert_error(&c, "streams[0].inputs[0].host", "caller");
+    c["streams"][0]["inputs"] =
+        json!([{ "id": "s", "type": "srt", "mode": "listener", "port": 9000 }]);
+    assert_valid(&c);
+}
+
+#[test]
+fn srt_max_clients_is_listener_only() {
+    let mut c = base();
+    c["streams"][0]["outputs"] = json!([
+        { "id": "s", "type": "srt", "mode": "caller", "host": "x.example", "port": 9000, "max_clients": 4 }
+    ]);
+    assert_error(&c, "streams[0].outputs[0].max_clients", "listener");
+}
+
+#[test]
+fn ssm_source_requires_a_multicast_address() {
+    let mut c = base();
+    c["streams"][0]["inputs"] = json!([
+        { "id": "i", "type": "udp", "address": "10.0.0.5", "port": 5000, "source": "10.0.0.1" }
+    ]);
+    assert_error(&c, "streams[0].inputs[0].source", "multicast");
+
+    c["streams"][0]["inputs"] = json!([
+        { "id": "i", "type": "udp", "address": "232.1.1.1", "port": 5000, "source": "10.0.0.1" }
+    ]);
+    assert_valid(&c);
+
+    c["streams"][0]["inputs"] = json!([
+        { "id": "i", "type": "udp", "address": "232.1.1.1", "port": 5000, "source": "2001:db8::1" }
+    ]);
+    assert_error(&c, "streams[0].inputs[0].source", "IP-versie");
+}
+
+#[test]
+fn reserved_sections_must_be_empty() {
+    for section in ["adapters", "softcam", "cas", "multiplexes"] {
+        let mut c = base();
+        c[section] = json!([{ "anything": true }]);
+        assert_error(&c, section, "nog niet ondersteund");
+    }
+    let mut c = base();
+    c["auth"] = json!({ "backend": { "type": "ldap" } });
+    assert_error(&c, "auth.backend", "nog niet ondersteund");
+}
+
+#[test]
+fn reserved_input_types_are_rejected() {
+    let mut c = base();
+    c["streams"][0]["inputs"] = json!([{ "id": "d", "type": "dvb", "adapter": 0 }]);
+    assert_error(&c, "streams[0].inputs[0].type", "nog niet ondersteund");
+    c["streams"][0]["inputs"] = json!([{ "id": "d", "type": "stream", "stream": "other" }]);
+    assert_error(&c, "streams[0].inputs[0].type", "nog niet ondersteund");
+}
+
+#[test]
+fn urls_must_be_http() {
+    let mut c = base();
+    c["streams"][0]["inputs"] = json!([{ "id": "h", "type": "http", "url": "rtmp://x.example/a" }]);
+    assert_error(&c, "streams[0].inputs[0].url", "http");
+    c["streams"][0]["inputs"] = json!([{ "id": "h", "type": "hls", "url": "https://" }]);
+    assert_error(&c, "streams[0].inputs[0].url", "host");
+}
+
+#[test]
+fn users_need_unique_names_and_argon2id_hashes() {
+    let mut c = base();
+    c["users"] = json!([
+        { "name": "a", "password_hash": "plaintext", "role": "admin" },
+        { "name": "a", "password_hash": "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaGhhc2g", "role": "observer" }
+    ]);
+    assert_error(&c, "users[0].password_hash", "argon2id");
+    assert_error(&c, "users[1].name", "komt ook voor in users[0]");
+    assert!(
+        !errors(&c)
+            .iter()
+            .any(|i| i.path == "users[1].password_hash"),
+        "a well-formed hash is accepted"
+    );
+}
+
+#[test]
+fn api_tokens_need_a_sha256_hex_hash() {
+    let mut c = base();
+    c["api_tokens"] = json!([{ "name": "ci", "token_hash": "abc", "role": "observer" }]);
+    assert_error(&c, "api_tokens[0].token_hash", "SHA-256");
+    c["api_tokens"] = json!([{ "name": "ci", "token_hash": "a".repeat(64), "role": "observer" }]);
+    assert_valid(&c);
+}
+
+#[test]
+fn token_access_needs_a_secret() {
+    let mut c = base();
+    c["auth"] = json!({ "play": { "require": "token" } });
+    assert_error(&c, "auth.play.token_secret", "verplicht");
+    c["auth"] = json!({ "play": { "require": "token", "token_secret": "s3cret-value" } });
+    assert_valid(&c);
+    c["streams"][0]["play"] = json!({ "require": "token" });
+    assert_error(&c, "streams[0].play.token_secret", "verplicht");
+}
+
+#[test]
+fn malformed_secret_references_are_errors() {
+    let mut c = base();
+    c["streams"][0]["inputs"] = json!([srt_input(json!({ "passphrase": "${env:}" }))]);
+    assert_error(
+        &c,
+        "streams[0].inputs[0].passphrase",
+        "ongeldige verwijzing",
+    );
+    c["streams"][0]["inputs"] = json!([
+        { "id": "h", "type": "http", "url": "https://x.example/a", "headers": { "X-Key": "pre${env:A}" } }
+    ]);
+    assert_error(
+        &c,
+        "streams[0].inputs[0].headers.X-Key",
+        "ongeldige verwijzing",
+    );
+}
+
+#[test]
+fn unset_environment_reference_warns_but_is_valid() {
+    let mut c = base();
+    c["streams"][0]["inputs"] = json!([srt_input(
+        json!({ "passphrase": "${env:GAMMITY_TEST_SURELY_UNSET_VAR}" })
+    )]);
+    assert_valid(&c);
+    assert_warning(
+        &c,
+        "streams[0].inputs[0].passphrase",
+        "GAMMITY_TEST_SURELY_UNSET_VAR",
+    );
+}
+
+#[test]
+fn preview_settings_for_the_wrong_mode_warn() {
+    let mut c = base();
+    c["streams"][0]["outputs"] =
+        json!([{ "id": "p", "type": "preview", "mode": "on_demand", "interval_s": 5 }]);
+    assert_valid(&c);
+    assert_warning(&c, "streams[0].outputs[0].interval_s", "mode = \"enabled\"");
+    c["streams"][0]["outputs"] =
+        json!([{ "id": "p", "type": "preview", "mode": "enabled", "cache_s": 99 }]);
+    assert_warning(&c, "streams[0].outputs[0].cache_s", "on_demand");
+    c["streams"][0]["outputs"] = json!([{ "id": "p", "type": "preview", "mode": "disabled" }]);
+    assert!(
+        warnings(&c)
+            .iter()
+            .all(|w| w.path != "streams[0].outputs[0].interval_s")
+    );
+}
+
+#[test]
+fn output_paths_must_be_well_formed() {
+    for bad in ["no-slash", "/a b", "/a/../b", "/a?x=1", "/{nope}"] {
+        let mut c = base();
+        c["streams"][0]["outputs"] = json!([{ "id": "o", "type": "hls", "path": bad }]);
+        assert_error(&c, "streams[0].outputs[0].path", "");
+    }
+    let mut c = base();
+    c["streams"][0]["outputs"] = json!([{ "id": "o", "type": "hls", "path": "/live/{id}/hd" }]);
+    assert_valid(&c);
+}
+
+#[test]
+fn numeric_limits_are_enforced() {
+    let mut c = base();
+    c["settings"] = json!({ "threads": 0, "flush_ms": 0, "stream_bus_chunks": 4 });
+    assert_error(&c, "settings.threads", "minimaal 1");
+    assert_error(&c, "settings.flush_ms", "tussen 1 en 1000");
+    assert_error(&c, "settings.stream_bus_chunks", "minimaal 16");
+
+    let mut c = base();
+    c["streams"][0]["outputs"] = json!([{ "id": "u", "type": "udp", "address": "239.0.0.1", "port": 1234, "packets_per_datagram": 8 }]);
+    assert_error(
+        &c,
+        "streams[0].outputs[0].packets_per_datagram",
+        "tussen 1 en 7",
+    );
+
+    let mut c = base();
+    c["streams"][0]["inputs"][0]["pnr"] = json!(0);
+    assert_error(&c, "streams[0].inputs[0].pnr", "minimaal 1");
+
+    let mut c = base();
+    c["streams"][0]["outputs"] = json!([{ "id": "p", "type": "preview", "quality": 40 }]);
+    assert_error(&c, "streams[0].outputs[0].quality", "tussen 1 en 31");
+}
+
+#[test]
+fn all_errors_are_reported_at_once() {
+    let mut c = base();
+    c["version"] = json!(9);
+    c["adapters"] = json!([1]);
+    c["streams"][0]["id"] = json!("BAD");
+    let found = errors(&c);
+    assert!(found.len() >= 3, "{found:?}");
+}

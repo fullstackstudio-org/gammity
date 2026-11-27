@@ -1,0 +1,2369 @@
+{
+  "$defs": {
+    "ApiToken": {
+      "additionalProperties": false,
+      "description": "An API token for scripts.",
+      "properties": {
+        "name": {
+          "description": "Unique token name.",
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/Role",
+          "description": "Role of the token."
+        },
+        "token_hash": {
+          "description": "SHA-256 of the token, as 64 hexadecimal characters.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "token_hash",
+        "role"
+      ],
+      "type": "object"
+    },
+    "Auth": {
+      "additionalProperties": false,
+      "description": "Authentication and default stream access.",
+      "properties": {
+        "backend": {
+          "description": "Reserved for external authentication backends. Must be absent."
+        },
+        "login_rate_limit": {
+          "default": 5,
+          "description": "Maximum login attempts per minute per IP address.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "play": {
+          "$ref": "#/$defs/PlayPolicy",
+          "default": {},
+          "description": "Default access policy for stream delivery; a stream can override it."
+        },
+        "session_ttl_s": {
+          "default": 43200,
+          "description": "Lifetime of a dashboard session in seconds.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "Backup": {
+      "additionalProperties": false,
+      "description": "Redundancy between the inputs of a stream.",
+      "properties": {
+        "fail_on": {
+          "default": [
+            "no_data",
+            "no_psi"
+          ],
+          "description": "Conditions that make an input fail. Default: `no_data` and `no_psi`.",
+          "items": {
+            "$ref": "#/$defs/FailOn"
+          },
+          "type": "array"
+        },
+        "initial_delay_s": {
+          "description": "Seconds to wait for an input to come up at start. Default per input type: udp, srt and\nfile 5, http and hls 10.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "mode": {
+          "$ref": "#/$defs/BackupMode",
+          "default": "active",
+          "description": "How the active input is chosen."
+        },
+        "on_all_failed": {
+          "$ref": "#/$defs/OnAllFailed",
+          "default": "keep_last",
+          "description": "Behaviour when every input has failed."
+        },
+        "return_delay_s": {
+          "default": 10,
+          "description": "Seconds an input must be healthy before returning to it.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start_delay_s": {
+          "default": 5,
+          "description": "Seconds to wait before starting a lower priority input.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "timeout_s": {
+          "description": "Seconds without data before an input counts as failed; overrides the input's `timeout_s`.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "warm_standby": {
+          "description": "Keep lower priority inputs running so a switch is instant.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "BackupMode": {
+      "description": "How the active input is chosen.",
+      "oneOf": [
+        {
+          "const": "active",
+          "description": "Fail over to the next healthy input and return to a higher priority input when it recovers.",
+          "type": "string"
+        },
+        {
+          "const": "passive",
+          "description": "Fail over and stop the previous input; no automatic return.",
+          "type": "string"
+        },
+        {
+          "const": "disabled",
+          "description": "Only manual switching.",
+          "type": "string"
+        }
+      ]
+    },
+    "Cidr": {
+      "description": "An IP network in CIDR notation, for example `10.0.0.0/8`. A bare address means a single host.",
+      "examples": [
+        "10.0.0.0/8",
+        "2001:db8::/32",
+        "192.168.1.10"
+      ],
+      "type": "string"
+    },
+    "EpgCharset": {
+      "description": "Text encoding of EIT strings.",
+      "oneOf": [
+        {
+          "const": "utf8",
+          "description": "UTF-8 (DVB prefix 0x15).",
+          "type": "string"
+        },
+        {
+          "const": "iso8859_1",
+          "description": "ISO 8859-1 (Latin 1).",
+          "type": "string"
+        },
+        {
+          "const": "iso6937",
+          "description": "The DVB default table (ISO 6937), no prefix.",
+          "type": "string"
+        }
+      ]
+    },
+    "EpgConfig": {
+      "additionalProperties": false,
+      "description": "EPG configuration shared by all streams.",
+      "properties": {
+        "defaults": {
+          "$ref": "#/$defs/EpgDefaults",
+          "default": {},
+          "description": "Defaults for the `epg` section of every stream."
+        },
+        "sources": {
+          "description": "XMLTV sources.",
+          "items": {
+            "$ref": "#/$defs/EpgSource"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "EpgDefaults": {
+      "additionalProperties": false,
+      "description": "EPG settings that can be set globally (`epg.defaults`); every field is optional here.",
+      "properties": {
+        "charset": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EpgCharset"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Text encoding. Built-in default: `utf8`."
+        },
+        "language": {
+          "description": "Language of the event texts (ISO 639-2). Built-in default: `eng`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "max_bitrate_kbps": {
+          "description": "Upper bound of the EIT bitrate in kbit/s. Built-in default: 100.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "present_following": {
+          "description": "Generate EIT present/following. Built-in default: true.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "schedule": {
+          "description": "Generate EIT schedule. Built-in default: true.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "schedule_days": {
+          "description": "Number of days of schedule. Built-in default: 3.",
+          "format": "uint32",
+          "maximum": 14,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "EpgSource": {
+      "additionalProperties": false,
+      "description": "One XMLTV source: either a URL or a local path.",
+      "properties": {
+        "id": {
+          "description": "Unique id, referenced by `streams[].epg.source`.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Local XMLTV file. Mutually exclusive with `url`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "refresh_s": {
+          "default": 21600,
+          "description": "Refresh interval in seconds.",
+          "format": "uint32",
+          "minimum": 60,
+          "type": "integer"
+        },
+        "timeout_s": {
+          "default": 60,
+          "description": "Download timeout in seconds.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "timezone": {
+          "description": "IANA time zone used for XMLTV times without an offset, for example `Europe/Amsterdam`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "`http(s)` URL of the XMLTV file (plain or gzip). Mutually exclusive with `path`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "FailOn": {
+      "description": "A condition that makes an input count as failed.",
+      "oneOf": [
+        {
+          "const": "no_data",
+          "description": "No packets within the input timeout.",
+          "type": "string"
+        },
+        {
+          "const": "no_psi",
+          "description": "No PAT/PMT for the selected program.",
+          "type": "string"
+        },
+        {
+          "const": "scrambled",
+          "description": "The selected program is scrambled.",
+          "type": "string"
+        },
+        {
+          "const": "cc_errors",
+          "description": "Continuity counter errors above a threshold.",
+          "type": "string"
+        }
+      ]
+    },
+    "FilePace": {
+      "description": "Pacing of a file input.",
+      "oneOf": [
+        {
+          "const": "pcr",
+          "description": "Pace on the PCR timestamps in the file.",
+          "type": "string"
+        }
+      ]
+    },
+    "HlsContainer": {
+      "description": "Segment container of an HLS output.",
+      "oneOf": [
+        {
+          "const": "ts",
+          "description": "MPEG-TS segments.",
+          "type": "string"
+        },
+        {
+          "const": "fmp4",
+          "description": "Fragmented MP4 (CMAF) segments. Available from phase 5.",
+          "type": "string"
+        }
+      ]
+    },
+    "HlsIndex": {
+      "additionalProperties": false,
+      "description": "Pick a variant by its position in the master playlist.",
+      "properties": {
+        "index": {
+          "description": "Zero-based index in the master playlist.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "index"
+      ],
+      "type": "object"
+    },
+    "HlsMaxBandwidth": {
+      "additionalProperties": false,
+      "description": "Pick the best variant up to a bandwidth.",
+      "properties": {
+        "max_bandwidth": {
+          "description": "Maximum bandwidth in bits per second.",
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_bandwidth"
+      ],
+      "type": "object"
+    },
+    "HlsVariant": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HlsVariantName",
+          "description": "`\"highest\"` or `\"lowest\"`."
+        },
+        {
+          "$ref": "#/$defs/HlsMaxBandwidth",
+          "description": "`{ \"max_bandwidth\": <bits/s> }`."
+        },
+        {
+          "$ref": "#/$defs/HlsIndex",
+          "description": "`{ \"index\": <n> }`."
+        }
+      ],
+      "description": "Which variant of a master playlist to play."
+    },
+    "HlsVariantName": {
+      "description": "Named HLS variant choices.",
+      "oneOf": [
+        {
+          "const": "highest",
+          "description": "The variant with the highest bandwidth.",
+          "type": "string"
+        },
+        {
+          "const": "lowest",
+          "description": "The variant with the lowest bandwidth.",
+          "type": "string"
+        }
+      ]
+    },
+    "HttpConfig": {
+      "additionalProperties": false,
+      "description": "HTTP server configuration.",
+      "properties": {
+        "cors_origins": {
+          "description": "Origins allowed for cross-origin API requests.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "listeners": {
+          "description": "Addresses to listen on. Each listener serves the roles it lists.",
+          "items": {
+            "$ref": "#/$defs/Listener"
+          },
+          "type": "array"
+        },
+        "trusted_proxies": {
+          "description": "Networks whose `X-Forwarded-For` header is trusted.",
+          "items": {
+            "$ref": "#/$defs/Cidr"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "Input": {
+      "description": "One input of a stream. The `type` key selects the variant.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "UDP or RTP over UDP, unicast or multicast.",
+          "properties": {
+            "address": {
+              "description": "Multicast group or unicast address to receive on.",
+              "format": "ip",
+              "type": "string"
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled inputs are ignored.",
+              "type": "boolean"
+            },
+            "id": {
+              "description": "Input id, unique within the stream.",
+              "type": "string"
+            },
+            "igmp_renew_s": {
+              "description": "Re-send the IGMP join every this many seconds. Default: off.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "interface": {
+              "description": "Network interface (name or IP address) used for the multicast join.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pnr": {
+              "description": "Program number to select from a multi-program source.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "port": {
+              "default": 1234,
+              "description": "UDP port.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rtp": {
+              "$ref": "#/$defs/RtpMode",
+              "default": "auto",
+              "description": "RTP handling: `auto`, `true` or `false`."
+            },
+            "socket_buffer_kb": {
+              "description": "Socket receive buffer in KiB.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "source": {
+              "description": "Source address for source-specific multicast (SSM).",
+              "format": "ip",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "timeout_s": {
+              "description": "Seconds without data before the input counts as failed. Default: 5.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "udp",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "address"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "MPEG-TS over HTTP(S).",
+          "properties": {
+            "connect_timeout_s": {
+              "default": 10,
+              "description": "Connection timeout in seconds.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled inputs are ignored.",
+              "type": "boolean"
+            },
+            "headers": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Secret"
+              },
+              "description": "Extra request headers. Values may be secrets.",
+              "type": "object"
+            },
+            "id": {
+              "description": "Input id, unique within the stream.",
+              "type": "string"
+            },
+            "pnr": {
+              "description": "Program number to select from a multi-program source.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "reconnect_delay_s": {
+              "default": 2,
+              "description": "Seconds to wait before reconnecting.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "timeout_s": {
+              "description": "Seconds without data before the input counts as failed. Default: 5.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "tls_verify": {
+              "default": true,
+              "description": "Verify the server certificate.",
+              "type": "boolean"
+            },
+            "type": {
+              "const": "http",
+              "type": "string"
+            },
+            "url": {
+              "description": "`http://` or `https://` URL.",
+              "type": "string"
+            },
+            "user_agent": {
+              "description": "Value of the `User-Agent` header.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "HLS playlist.",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "description": "Disabled inputs are ignored.",
+              "type": "boolean"
+            },
+            "headers": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Secret"
+              },
+              "description": "Extra request headers. Values may be secrets.",
+              "type": "object"
+            },
+            "id": {
+              "description": "Input id, unique within the stream.",
+              "type": "string"
+            },
+            "live_edge_segments": {
+              "default": 3,
+              "description": "How many segments from the live edge to start at.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "pnr": {
+              "description": "Program number to select from a multi-program source.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "segment_timeout_s": {
+              "default": 10,
+              "description": "Timeout for fetching one segment, in seconds.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "timeout_s": {
+              "description": "Seconds without data before the input counts as failed. Default: 5.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "hls",
+              "type": "string"
+            },
+            "url": {
+              "description": "`http://` or `https://` URL of the playlist.",
+              "type": "string"
+            },
+            "user_agent": {
+              "description": "Value of the `User-Agent` header.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "variant": {
+              "$ref": "#/$defs/HlsVariant",
+              "default": "highest",
+              "description": "Variant to play when the URL is a master playlist."
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "SRT, as caller or listener.",
+          "properties": {
+            "connect_timeout_s": {
+              "default": 5,
+              "description": "Connection timeout in seconds.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled inputs are ignored.",
+              "type": "boolean"
+            },
+            "host": {
+              "description": "Remote host (caller) or local address to bind (listener).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "Input id, unique within the stream.",
+              "type": "string"
+            },
+            "interface": {
+              "description": "Local network interface (name or IP address).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "latency_ms": {
+              "default": 120,
+              "description": "Receive latency in milliseconds.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "mode": {
+              "$ref": "#/$defs/SrtMode",
+              "description": "`caller` connects to `host`, `listener` waits on `port`."
+            },
+            "passphrase": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Encryption passphrase (10 to 79 characters)."
+            },
+            "pbkeylen": {
+              "description": "Key length in bytes: 16, 24 or 32. Only valid together with `passphrase`.",
+              "format": "uint8",
+              "maximum": 32,
+              "minimum": 16,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "pnr": {
+              "description": "Program number to select from a multi-program source.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "port": {
+              "description": "Remote port (caller) or local port (listener).",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "streamid": {
+              "description": "SRT stream id (access control string).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "timeout_s": {
+              "description": "Seconds without data before the input counts as failed. Default: 5.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "srt",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "mode",
+            "port"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A local TS file.",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "description": "Disabled inputs are ignored.",
+              "type": "boolean"
+            },
+            "id": {
+              "description": "Input id, unique within the stream.",
+              "type": "string"
+            },
+            "loop": {
+              "default": true,
+              "description": "Start over at the end of the file.",
+              "type": "boolean"
+            },
+            "pace": {
+              "$ref": "#/$defs/FilePace",
+              "default": "pcr",
+              "description": "How playback is paced."
+            },
+            "path": {
+              "description": "Path of the TS file.",
+              "type": "string"
+            },
+            "pnr": {
+              "description": "Program number to select from a multi-program source.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "timeout_s": {
+              "description": "Seconds without data before the input counts as failed. Default: 5.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "file",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A DVB adapter. Reserved for a later phase.",
+          "properties": {
+            "adapter": {
+              "description": "Adapter number. Reserved.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled inputs are ignored.",
+              "type": "boolean"
+            },
+            "id": {
+              "description": "Input id, unique within the stream.",
+              "type": "string"
+            },
+            "pnr": {
+              "description": "Program number to select from a multi-program source.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "timeout_s": {
+              "description": "Seconds without data before the input counts as failed.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "dvb",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "adapter"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The output of another stream. Reserved for a later phase.",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "description": "Disabled inputs are ignored.",
+              "type": "boolean"
+            },
+            "id": {
+              "description": "Input id, unique within the stream.",
+              "type": "string"
+            },
+            "pnr": {
+              "description": "Program number to select from a multi-program source.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "stream": {
+              "description": "Id of the stream to take as input. Reserved.",
+              "type": "string"
+            },
+            "timeout_s": {
+              "description": "Seconds without data before the input counts as failed.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "stream",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "stream"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Languages": {
+      "additionalProperties": false,
+      "description": "Which languages to keep.",
+      "properties": {
+        "audio": {
+          "description": "Audio languages to keep (ISO 639-2, lowercase). Empty keeps all audio.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "Listener": {
+      "additionalProperties": false,
+      "description": "One HTTP listener.",
+      "properties": {
+        "bind": {
+          "description": "Address and port to bind, for example `127.0.0.1:8000`.",
+          "type": "string"
+        },
+        "roles": {
+          "default": [
+            "api",
+            "ui",
+            "play"
+          ],
+          "description": "Roles served on this listener. Default: all roles.",
+          "items": {
+            "$ref": "#/$defs/ListenerRole"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "tls": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Tls"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "TLS certificate and key. Without it the listener speaks plain HTTP."
+        }
+      },
+      "required": [
+        "bind"
+      ],
+      "type": "object"
+    },
+    "ListenerRole": {
+      "description": "What a listener serves.",
+      "oneOf": [
+        {
+          "const": "api",
+          "description": "The REST API and WebSocket.",
+          "type": "string"
+        },
+        {
+          "const": "ui",
+          "description": "The dashboard.",
+          "type": "string"
+        },
+        {
+          "const": "play",
+          "description": "Stream delivery (HTTP-TS, HLS, DASH, preview).",
+          "type": "string"
+        }
+      ]
+    },
+    "LogFile": {
+      "additionalProperties": false,
+      "description": "A rotating log file.",
+      "properties": {
+        "keep": {
+          "default": 5,
+          "description": "Number of rotated files to keep.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_size_mb": {
+          "default": 50,
+          "description": "Rotate after this many megabytes.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "path": {
+          "description": "Path of the active log file.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "LogFormat": {
+      "description": "Log line format.",
+      "oneOf": [
+        {
+          "const": "text",
+          "description": "Human readable text.",
+          "type": "string"
+        },
+        {
+          "const": "json",
+          "description": "One JSON object per line.",
+          "type": "string"
+        }
+      ]
+    },
+    "LogLevel": {
+      "description": "Log verbosity.",
+      "oneOf": [
+        {
+          "const": "error",
+          "description": "Errors only.",
+          "type": "string"
+        },
+        {
+          "const": "warn",
+          "description": "Warnings and errors.",
+          "type": "string"
+        },
+        {
+          "const": "info",
+          "description": "Normal operation.",
+          "type": "string"
+        },
+        {
+          "const": "debug",
+          "description": "Detailed diagnostics.",
+          "type": "string"
+        },
+        {
+          "const": "trace",
+          "description": "Everything.",
+          "type": "string"
+        }
+      ]
+    },
+    "Logging": {
+      "additionalProperties": false,
+      "description": "Logging configuration.",
+      "properties": {
+        "file": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LogFile"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional log file with size-based rotation."
+        },
+        "format": {
+          "$ref": "#/$defs/LogFormat",
+          "default": "text",
+          "description": "Line format."
+        },
+        "level": {
+          "$ref": "#/$defs/LogLevel",
+          "default": "info",
+          "description": "Minimum level."
+        },
+        "ring_size": {
+          "default": 2000,
+          "description": "Number of log lines kept in memory for the dashboard.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "stdout": {
+          "default": true,
+          "description": "Write logs to standard output.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "OnAllFailed": {
+      "description": "What to do when every input has failed.",
+      "oneOf": [
+        {
+          "const": "keep_last",
+          "description": "Stay on the last input.",
+          "type": "string"
+        },
+        {
+          "const": "stop",
+          "description": "Stop the outputs.",
+          "type": "string"
+        }
+      ]
+    },
+    "OnDemand": {
+      "additionalProperties": false,
+      "description": "On-demand operation of a stream.",
+      "properties": {
+        "idle_timeout_s": {
+          "default": 30,
+          "description": "Stop the stream after this many seconds without viewers.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "Output": {
+      "description": "One output of a stream. The `type` key selects the variant.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "UDP or RTP over UDP.",
+          "properties": {
+            "address": {
+              "description": "Destination address (unicast or multicast).",
+              "format": "ip",
+              "type": "string"
+            },
+            "cbr_kbps": {
+              "description": "Constant bitrate in kbit/s (pads with null packets). Off by default.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled outputs are not started.",
+              "type": "boolean"
+            },
+            "id": {
+              "description": "Output id, unique within the stream.",
+              "type": "string"
+            },
+            "interface": {
+              "description": "Network interface (name or IP address) to send from.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "packets_per_datagram": {
+              "default": 7,
+              "description": "TS packets per datagram (1 to 7).",
+              "format": "uint8",
+              "maximum": 7,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "port": {
+              "description": "Destination port.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rtp": {
+              "description": "Wrap the packets in RTP.",
+              "type": "boolean"
+            },
+            "socket_buffer_kb": {
+              "description": "Socket send buffer in KiB.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "ttl": {
+              "default": 32,
+              "description": "Multicast TTL.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": {
+              "const": "udp",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "address",
+            "port"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "MPEG-TS over HTTP.",
+          "properties": {
+            "client_buffer_kb": {
+              "description": "Buffer per client in KiB. Default: built-in.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled outputs are not started.",
+              "type": "boolean"
+            },
+            "id": {
+              "description": "Output id, unique within the stream.",
+              "type": "string"
+            },
+            "max_clients": {
+              "description": "Maximum number of simultaneous clients. Default: unlimited.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "URL path. Default: `/play/{id}` with the stream id.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "http_ts",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "HLS.",
+          "properties": {
+            "container": {
+              "$ref": "#/$defs/HlsContainer",
+              "default": "ts",
+              "description": "Segment container."
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled outputs are not started.",
+              "type": "boolean"
+            },
+            "id": {
+              "description": "Output id, unique within the stream.",
+              "type": "string"
+            },
+            "path": {
+              "description": "URL path. Default: `/hls/{id}` with the stream id.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "segment_s": {
+              "default": 4,
+              "description": "Target segment duration in seconds.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": {
+              "const": "hls",
+              "type": "string"
+            },
+            "window": {
+              "default": 5,
+              "description": "Number of segments in the playlist.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "DASH.",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "description": "Disabled outputs are not started.",
+              "type": "boolean"
+            },
+            "id": {
+              "description": "Output id, unique within the stream.",
+              "type": "string"
+            },
+            "path": {
+              "description": "URL path. Default: `/dash/{id}` with the stream id.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "segment_s": {
+              "default": 4,
+              "description": "Target segment duration in seconds.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": {
+              "const": "dash",
+              "type": "string"
+            },
+            "window": {
+              "default": 5,
+              "description": "Number of segments in the manifest.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "SRT, as caller or listener.",
+          "properties": {
+            "connect_timeout_s": {
+              "default": 5,
+              "description": "Connection timeout in seconds.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled outputs are not started.",
+              "type": "boolean"
+            },
+            "host": {
+              "description": "Remote host (caller) or local address to bind (listener).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "Output id, unique within the stream.",
+              "type": "string"
+            },
+            "interface": {
+              "description": "Local network interface (name or IP address).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "latency_ms": {
+              "default": 120,
+              "description": "Latency in milliseconds.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "max_clients": {
+              "description": "Maximum number of simultaneous callers (listener mode only).",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "mode": {
+              "$ref": "#/$defs/SrtMode",
+              "description": "`caller` connects to `host`, `listener` waits on `port`."
+            },
+            "passphrase": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Encryption passphrase (10 to 79 characters)."
+            },
+            "pbkeylen": {
+              "description": "Key length in bytes: 16, 24 or 32. Only valid together with `passphrase`.",
+              "format": "uint8",
+              "maximum": 32,
+              "minimum": 16,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "port": {
+              "description": "Remote port (caller) or local port (listener).",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "streamid": {
+              "description": "SRT stream id (access control string).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "srt",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "mode",
+            "port"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "JPEG preview images.",
+          "properties": {
+            "cache_s": {
+              "default": 10,
+              "description": "Seconds a generated image stays valid (mode `on_demand` only).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled outputs are not started.",
+              "type": "boolean"
+            },
+            "id": {
+              "description": "Output id, unique within the stream.",
+              "type": "string"
+            },
+            "interval_s": {
+              "default": 30,
+              "description": "Seconds between images (mode `enabled` only).",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "mode": {
+              "$ref": "#/$defs/PreviewMode",
+              "default": "enabled",
+              "description": "When images are produced."
+            },
+            "path": {
+              "description": "URL path. Default: `/preview/{id}.jpg` with the stream id.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "quality": {
+              "default": 5,
+              "description": "JPEG quality as an ffmpeg `-q:v` value (1 best, 31 worst).",
+              "format": "uint8",
+              "maximum": 31,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": {
+              "const": "preview",
+              "type": "string"
+            },
+            "width": {
+              "default": 480,
+              "description": "Image width in pixels.",
+              "format": "uint32",
+              "maximum": 4096,
+              "minimum": 16,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PassDrop": {
+      "description": "Pass or drop a table.",
+      "oneOf": [
+        {
+          "const": "pass",
+          "description": "Pass the table from the input.",
+          "type": "string"
+        },
+        {
+          "const": "drop",
+          "description": "Remove the table.",
+          "type": "string"
+        }
+      ]
+    },
+    "PidLayout": {
+      "description": "PID layout of the output.",
+      "oneOf": [
+        {
+          "const": "preserve",
+          "description": "Keep the PIDs of the input.",
+          "type": "string"
+        },
+        {
+          "const": "normalize",
+          "description": "Renumber PIDs to a fixed layout.",
+          "type": "string"
+        }
+      ]
+    },
+    "PidMapEntry": {
+      "additionalProperties": false,
+      "description": "Rewrite one PID.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/PidSelector",
+          "description": "The PID or selector to rewrite."
+        },
+        "to": {
+          "description": "The new PID (32..=8190).",
+          "format": "uint16",
+          "maximum": 8190,
+          "minimum": 32,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    "PidSelector": {
+      "anyOf": [
+        {
+          "maximum": 8190,
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "pattern": "^(pmt|pcr|video|audio|teletext|audio:[a-z]{3}|subtitle:[a-z]{3}|audio#[0-9]+)$",
+          "type": "string"
+        }
+      ],
+      "description": "A PID number (0..=8190) or a selector: `pmt`, `pcr`, `video`, `audio`, `audio:<lang>`, `audio#<n>`, `subtitle:<lang>`, `teletext`. Languages are ISO 639-2 codes in lowercase."
+    },
+    "PlayPolicy": {
+      "additionalProperties": false,
+      "description": "Access policy for stream delivery.",
+      "properties": {
+        "allow": {
+          "description": "Networks that may play. Empty means everyone (subject to `deny` and `require`).",
+          "items": {
+            "$ref": "#/$defs/Cidr"
+          },
+          "type": "array"
+        },
+        "deny": {
+          "description": "Networks that may never play. Wins over `allow`.",
+          "items": {
+            "$ref": "#/$defs/Cidr"
+          },
+          "type": "array"
+        },
+        "require": {
+          "$ref": "#/$defs/PlayRequire",
+          "default": "none",
+          "description": "What the client must present."
+        },
+        "token_bind_ip": {
+          "description": "Bind tokens to the client IP address.",
+          "type": "boolean"
+        },
+        "token_secret": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "HMAC secret for tokens (required when `require` is `token`)."
+        },
+        "token_ttl_s": {
+          "default": 3600,
+          "description": "Lifetime of a token in seconds.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "PlayRequire": {
+      "description": "What a client must present to receive a stream.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "Nothing beyond the allow/deny lists.",
+          "type": "string"
+        },
+        {
+          "const": "token",
+          "description": "A valid signed token in the URL.",
+          "type": "string"
+        },
+        {
+          "const": "user",
+          "description": "A logged-in user.",
+          "type": "string"
+        }
+      ]
+    },
+    "PreviewMode": {
+      "description": "When preview images are produced.",
+      "oneOf": [
+        {
+          "const": "disabled",
+          "description": "No preview.",
+          "type": "string"
+        },
+        {
+          "const": "on_demand",
+          "description": "Generate on request and cache for `cache_s` seconds.",
+          "type": "string"
+        },
+        {
+          "const": "enabled",
+          "description": "Generate every `interval_s` seconds in the background; requests get the cached image.",
+          "type": "string"
+        }
+      ]
+    },
+    "Processing": {
+      "additionalProperties": false,
+      "description": "Processing of the transport stream.",
+      "properties": {
+        "drop_pids": {
+          "description": "PIDs or selectors to remove. Cannot be combined with `keep_pids`.",
+          "items": {
+            "$ref": "#/$defs/PidSelector"
+          },
+          "type": "array"
+        },
+        "keep_pids": {
+          "description": "PIDs or selectors to keep; everything else is removed.",
+          "items": {
+            "$ref": "#/$defs/PidSelector"
+          },
+          "type": "array"
+        },
+        "languages": {
+          "$ref": "#/$defs/Languages",
+          "default": {},
+          "description": "Languages to keep."
+        },
+        "pid_layout": {
+          "$ref": "#/$defs/PidLayout",
+          "default": "preserve",
+          "description": "PID layout."
+        },
+        "pid_map": {
+          "description": "Explicit PID rewrites.",
+          "items": {
+            "$ref": "#/$defs/PidMapEntry"
+          },
+          "type": "array"
+        },
+        "psi": {
+          "$ref": "#/$defs/Psi",
+          "default": {},
+          "description": "PSI handling."
+        },
+        "service": {
+          "$ref": "#/$defs/ServiceInfo",
+          "default": {},
+          "description": "Service description for the SDT."
+        },
+        "set_onid": {
+          "description": "Output original network id.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "set_pnr": {
+          "description": "Output program number.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "set_tsid": {
+          "description": "Output transport stream id.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Psi": {
+      "additionalProperties": false,
+      "description": "PSI handling.",
+      "properties": {
+        "cat": {
+          "$ref": "#/$defs/PassDrop",
+          "default": "drop",
+          "description": "CAT handling. Default: `drop`."
+        },
+        "eit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PassDrop"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "EIT handling. Default: `pass`, or `drop` when the stream has an `epg`."
+        },
+        "mode": {
+          "$ref": "#/$defs/PsiMode",
+          "default": "regenerate",
+          "description": "Regenerate or pass through."
+        },
+        "nit": {
+          "$ref": "#/$defs/PassDrop",
+          "default": "drop",
+          "description": "NIT handling. Default: `drop`."
+        },
+        "pat_interval_ms": {
+          "default": 100,
+          "description": "PAT repetition interval in milliseconds.",
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 10,
+          "type": "integer"
+        },
+        "pmt_interval_ms": {
+          "default": 100,
+          "description": "PMT repetition interval in milliseconds.",
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 10,
+          "type": "integer"
+        },
+        "sdt_interval_ms": {
+          "default": 500,
+          "description": "SDT repetition interval in milliseconds.",
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 10,
+          "type": "integer"
+        },
+        "tdt": {
+          "$ref": "#/$defs/TdtMode",
+          "default": "pass",
+          "description": "TDT/TOT handling. Default: `pass`."
+        }
+      },
+      "type": "object"
+    },
+    "PsiMode": {
+      "description": "Whether PSI is rebuilt or passed through.",
+      "oneOf": [
+        {
+          "const": "regenerate",
+          "description": "Rebuild PAT, PMT and SDT.",
+          "type": "string"
+        },
+        {
+          "const": "passthrough",
+          "description": "Pass PSI through; only `drop_pids` applies.",
+          "type": "string"
+        }
+      ]
+    },
+    "Role": {
+      "description": "Role of a user or API token.",
+      "oneOf": [
+        {
+          "const": "admin",
+          "description": "Full access.",
+          "type": "string"
+        },
+        {
+          "const": "observer",
+          "description": "Read-only access; secrets are redacted.",
+          "type": "string"
+        },
+        {
+          "const": "stream",
+          "description": "Access to stream delivery only.",
+          "type": "string"
+        }
+      ]
+    },
+    "RtpMode": {
+      "anyOf": [
+        {
+          "const": "auto",
+          "type": "string"
+        },
+        {
+          "type": "boolean"
+        }
+      ],
+      "default": "auto",
+      "description": "`\"auto\"` detects RTP, `true` always expects RTP, `false` never."
+    },
+    "Secret": {
+      "description": "A secret value. Either a literal or a reference `${env:NAME}` to an environment variable that is resolved when the value is used.",
+      "type": "string"
+    },
+    "ServiceInfo": {
+      "additionalProperties": false,
+      "description": "Service description written to the SDT.",
+      "properties": {
+        "name": {
+          "description": "Service name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "description": "Service provider name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "description": "DVB service type (1 = digital television).",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Settings": {
+      "additionalProperties": false,
+      "description": "Process-wide tuning. Changing `threads` or the bus sizes needs a process restart.",
+      "properties": {
+        "config_writable": {
+          "default": true,
+          "description": "Whether the API may write changes back to the config file.",
+          "type": "boolean"
+        },
+        "ffmpeg_path": {
+          "description": "Path of the ffmpeg binary used for previews. Default: `ffmpeg` from `PATH`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "flush_ms": {
+          "default": 5,
+          "description": "Flush an incomplete chunk after this many milliseconds.",
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "preview_concurrency": {
+          "default": 2,
+          "description": "Maximum number of concurrent preview decodes.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "source_bus_chunks": {
+          "default": 512,
+          "description": "Capacity of a source bus, in chunks.",
+          "format": "uint32",
+          "minimum": 16,
+          "type": "integer"
+        },
+        "stream_bus_chunks": {
+          "default": 1024,
+          "description": "Capacity of a stream bus, in chunks.",
+          "format": "uint32",
+          "minimum": 16,
+          "type": "integer"
+        },
+        "threads": {
+          "description": "Number of tokio worker threads. Default: the number of CPU cores.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SrtMode": {
+      "description": "SRT connection mode.",
+      "oneOf": [
+        {
+          "const": "caller",
+          "description": "Connect to a remote listener.",
+          "type": "string"
+        },
+        {
+          "const": "listener",
+          "description": "Wait for a remote caller.",
+          "type": "string"
+        }
+      ]
+    },
+    "Stream": {
+      "additionalProperties": false,
+      "description": "One stream: a set of redundant inputs, processing, and outputs.",
+      "properties": {
+        "backup": {
+          "$ref": "#/$defs/Backup",
+          "default": {},
+          "description": "Redundancy between the inputs."
+        },
+        "description": {
+          "description": "Free-form description.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "default": true,
+          "description": "Disabled streams are not started.",
+          "type": "boolean"
+        },
+        "epg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StreamEpg"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "EPG for this stream."
+        },
+        "id": {
+          "description": "Unique id (`a-z`, `0-9`, `_`, `-`, at most 64 characters); appears in URLs.",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+          "type": "string"
+        },
+        "inputs": {
+          "description": "Inputs in priority order; at least one.",
+          "items": {
+            "$ref": "#/$defs/Input"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "name": {
+          "description": "Display name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on_demand": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OnDemand"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Start the stream only while someone is watching."
+        },
+        "outputs": {
+          "description": "Outputs.",
+          "items": {
+            "$ref": "#/$defs/Output"
+          },
+          "type": "array"
+        },
+        "play": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlayPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Access policy for this stream; replaces `auth.play`."
+        },
+        "processing": {
+          "$ref": "#/$defs/Processing",
+          "default": {},
+          "description": "Processing of the transport stream."
+        },
+        "tags": {
+          "description": "Free-form tags for grouping and filtering.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "inputs"
+      ],
+      "type": "object"
+    },
+    "StreamEpg": {
+      "additionalProperties": false,
+      "description": "Per-stream EPG settings; unset fields fall back to `epg.defaults`, then to built-in values.",
+      "properties": {
+        "channel": {
+          "description": "Channel id in the XMLTV file.",
+          "type": "string"
+        },
+        "charset": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EpgCharset"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Text encoding."
+        },
+        "language": {
+          "description": "Language of the event texts (ISO 639-2).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "max_bitrate_kbps": {
+          "description": "Upper bound of the EIT bitrate in kbit/s.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "present_following": {
+          "description": "Generate EIT present/following.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "schedule": {
+          "description": "Generate EIT schedule.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "schedule_days": {
+          "description": "Number of days of schedule.",
+          "format": "uint32",
+          "maximum": 14,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "source": {
+          "description": "Id of an entry in `epg.sources`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "channel"
+      ],
+      "type": "object"
+    },
+    "TdtMode": {
+      "description": "Handling of the time tables (TDT/TOT).",
+      "oneOf": [
+        {
+          "const": "pass",
+          "description": "Pass from the input.",
+          "type": "string"
+        },
+        {
+          "const": "drop",
+          "description": "Remove.",
+          "type": "string"
+        },
+        {
+          "const": "generate",
+          "description": "Generate from the system clock.",
+          "type": "string"
+        }
+      ]
+    },
+    "Tls": {
+      "additionalProperties": false,
+      "description": "TLS material for a listener (PEM files).",
+      "properties": {
+        "cert": {
+          "description": "Path of the certificate chain (PEM).",
+          "type": "string"
+        },
+        "key": {
+          "description": "Path of the private key (PEM).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cert",
+        "key"
+      ],
+      "type": "object"
+    },
+    "User": {
+      "additionalProperties": false,
+      "description": "A dashboard/API user.",
+      "properties": {
+        "allow": {
+          "description": "Networks the user may log in from. Empty means anywhere.",
+          "items": {
+            "$ref": "#/$defs/Cidr"
+          },
+          "type": "array"
+        },
+        "enabled": {
+          "default": true,
+          "description": "Disabled users cannot log in.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Unique user name.",
+          "type": "string"
+        },
+        "password_hash": {
+          "description": "Argon2id hash in PHC format; create one with `gammity hash-password`.",
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/Role",
+          "description": "Role of the user."
+        }
+      },
+      "required": [
+        "name",
+        "password_hash",
+        "role"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The whole configuration file.",
+  "properties": {
+    "$schema": {
+      "description": "Path or URL of the JSON schema, for editors.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "adapters": {
+      "description": "DVB adapters. Reserved: must be empty.",
+      "items": true,
+      "maxItems": 0,
+      "type": "array"
+    },
+    "api_tokens": {
+      "description": "API tokens.",
+      "items": {
+        "$ref": "#/$defs/ApiToken"
+      },
+      "type": "array"
+    },
+    "auth": {
+      "$ref": "#/$defs/Auth",
+      "default": {},
+      "description": "Authentication and default stream access."
+    },
+    "cas": {
+      "description": "Conditional access definitions. Reserved: must be empty.",
+      "items": true,
+      "maxItems": 0,
+      "type": "array"
+    },
+    "epg": {
+      "$ref": "#/$defs/EpgConfig",
+      "default": {},
+      "description": "EPG sources and defaults."
+    },
+    "http": {
+      "$ref": "#/$defs/HttpConfig",
+      "default": {},
+      "description": "HTTP listeners."
+    },
+    "logging": {
+      "$ref": "#/$defs/Logging",
+      "default": {},
+      "description": "Logging."
+    },
+    "multiplexes": {
+      "description": "Multiplex definitions. Reserved: must be empty.",
+      "items": true,
+      "maxItems": 0,
+      "type": "array"
+    },
+    "settings": {
+      "$ref": "#/$defs/Settings",
+      "default": {},
+      "description": "Process-wide settings."
+    },
+    "softcam": {
+      "description": "Softcam definitions. Reserved: must be empty.",
+      "items": true,
+      "maxItems": 0,
+      "type": "array"
+    },
+    "streams": {
+      "description": "The streams.",
+      "items": {
+        "$ref": "#/$defs/Stream"
+      },
+      "type": "array"
+    },
+    "users": {
+      "description": "Dashboard/API users.",
+      "items": {
+        "$ref": "#/$defs/User"
+      },
+      "type": "array"
+    },
+    "version": {
+      "description": "Schema version; currently `1`.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version"
+  ],
+  "title": "gammity configuration",
+  "type": "object"
+}

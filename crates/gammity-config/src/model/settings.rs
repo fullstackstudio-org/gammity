@@ -1,0 +1,203 @@
+//! Process-wide settings, HTTP listeners, logging.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
+
+use super::{
+    defaults::{self as d, is_default},
+    net::Cidr,
+};
+
+/// Process-wide tuning. Changing `threads` or the bus sizes needs a process restart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct Settings {
+    /// Number of tokio worker threads. Default: the number of CPU cores.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub threads: Option<u32>,
+    /// Flush an incomplete chunk after this many milliseconds.
+    #[serde(skip_serializing_if = "d::flush_ms::is")]
+    #[schemars(transform = d::flush_ms::schema)]
+    #[schemars(range(min = 1, max = 1000))]
+    pub flush_ms: u32,
+    /// Capacity of a source bus, in chunks.
+    #[serde(skip_serializing_if = "d::source_bus_chunks::is")]
+    #[schemars(transform = d::source_bus_chunks::schema)]
+    #[schemars(range(min = 16))]
+    pub source_bus_chunks: u32,
+    /// Capacity of a stream bus, in chunks.
+    #[serde(skip_serializing_if = "d::stream_bus_chunks::is")]
+    #[schemars(transform = d::stream_bus_chunks::schema)]
+    #[schemars(range(min = 16))]
+    pub stream_bus_chunks: u32,
+    /// Whether the API may write changes back to the config file.
+    #[serde(skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub config_writable: bool,
+    /// Path of the ffmpeg binary used for previews. Default: `ffmpeg` from `PATH`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ffmpeg_path: Option<String>,
+    /// Maximum number of concurrent preview decodes.
+    #[serde(skip_serializing_if = "d::preview_concurrency::is")]
+    #[schemars(transform = d::preview_concurrency::schema)]
+    #[schemars(range(min = 1))]
+    pub preview_concurrency: u32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            threads: None,
+            flush_ms: d::flush_ms::get(),
+            source_bus_chunks: d::source_bus_chunks::get(),
+            stream_bus_chunks: d::stream_bus_chunks::get(),
+            config_writable: d::yes::get(),
+            ffmpeg_path: None,
+            preview_concurrency: d::preview_concurrency::get(),
+        }
+    }
+}
+
+/// HTTP server configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct HttpConfig {
+    /// Addresses to listen on. Each listener serves the roles it lists.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub listeners: Vec<Listener>,
+    /// Networks whose `X-Forwarded-For` header is trusted.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub trusted_proxies: Vec<Cidr>,
+    /// Origins allowed for cross-origin API requests.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cors_origins: Vec<String>,
+}
+
+/// What a listener serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ListenerRole {
+    /// The REST API and WebSocket.
+    Api,
+    /// The dashboard.
+    Ui,
+    /// Stream delivery (HTTP-TS, HLS, DASH, preview).
+    Play,
+}
+
+/// One HTTP listener.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Listener {
+    /// Address and port to bind, for example `127.0.0.1:8000`.
+    pub bind: SocketAddr,
+    /// Roles served on this listener. Default: all roles.
+    #[serde(
+        default = "d::listener_roles::get",
+        skip_serializing_if = "d::listener_roles::is"
+    )]
+    #[schemars(transform = d::listener_roles::schema)]
+    #[schemars(length(min = 1))]
+    pub roles: Vec<ListenerRole>,
+    /// TLS certificate and key. Without it the listener speaks plain HTTP.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls: Option<Tls>,
+}
+
+/// TLS material for a listener (PEM files).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Tls {
+    /// Path of the certificate chain (PEM).
+    pub cert: String,
+    /// Path of the private key (PEM).
+    pub key: String,
+}
+
+/// Log verbosity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LogLevel {
+    /// Errors only.
+    Error,
+    /// Warnings and errors.
+    Warn,
+    /// Normal operation.
+    #[default]
+    Info,
+    /// Detailed diagnostics.
+    Debug,
+    /// Everything.
+    Trace,
+}
+
+/// Log line format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LogFormat {
+    /// Human readable text.
+    #[default]
+    Text,
+    /// One JSON object per line.
+    Json,
+}
+
+/// Logging configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct Logging {
+    /// Minimum level.
+    #[serde(skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<LogLevel>)]
+    pub level: LogLevel,
+    /// Line format.
+    #[serde(skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<LogFormat>)]
+    pub format: LogFormat,
+    /// Write logs to standard output.
+    #[serde(skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub stdout: bool,
+    /// Optional log file with size-based rotation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<LogFile>,
+    /// Number of log lines kept in memory for the dashboard.
+    #[serde(skip_serializing_if = "d::ring_size::is")]
+    #[schemars(transform = d::ring_size::schema)]
+    #[schemars(range(min = 1))]
+    pub ring_size: u32,
+}
+
+impl Default for Logging {
+    fn default() -> Self {
+        Self {
+            level: LogLevel::default(),
+            format: LogFormat::default(),
+            stdout: d::yes::get(),
+            file: None,
+            ring_size: d::ring_size::get(),
+        }
+    }
+}
+
+/// A rotating log file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LogFile {
+    /// Path of the active log file.
+    pub path: String,
+    /// Rotate after this many megabytes.
+    #[serde(
+        default = "d::log_max_size_mb::get",
+        skip_serializing_if = "d::log_max_size_mb::is"
+    )]
+    #[schemars(transform = d::log_max_size_mb::schema)]
+    #[schemars(range(min = 1))]
+    pub max_size_mb: u32,
+    /// Number of rotated files to keep.
+    #[serde(default = "d::log_keep::get", skip_serializing_if = "d::log_keep::is")]
+    #[schemars(transform = d::log_keep::schema)]
+    pub keep: u32,
+}

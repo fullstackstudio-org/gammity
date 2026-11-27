@@ -1,0 +1,97 @@
+//! Default values and the matching "is this the default" predicates used by
+//! `skip_serializing_if`, so a serialized config omits everything that equals its default.
+
+/// Generate `get()` (the default) and `is()` (equals the default) for one field.
+macro_rules! default_value {
+    ($name:ident: $ty:ty = $val:expr) => {
+        pub(crate) mod $name {
+            #[allow(unused_imports)]
+            use super::*;
+
+            pub(crate) fn get() -> $ty {
+                $val
+            }
+
+            pub(crate) fn is(v: &$ty) -> bool {
+                *v == $val
+            }
+
+            /// Record the default in the JSON schema (`skip_serializing_if` hides it otherwise).
+            pub(crate) fn schema(schema: &mut schemars::Schema) {
+                schema.insert("default".to_owned(), serde_json::json!($val));
+            }
+        }
+    };
+}
+
+#[allow(unused_imports)]
+use crate::model::{FailOn, ListenerRole};
+
+pub(crate) fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+
+/// Record `T::default()` as the schema default of a field.
+pub(crate) fn default_schema<T: Default + serde::Serialize>(schema: &mut schemars::Schema) {
+    if let Ok(value) = serde_json::to_value(T::default()) {
+        schema.insert("default".to_owned(), value);
+    }
+}
+
+pub(crate) fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+// settings
+default_value!(flush_ms: u32 = 5);
+default_value!(source_bus_chunks: u32 = 512);
+default_value!(stream_bus_chunks: u32 = 1024);
+default_value!(preview_concurrency: u32 = 2);
+default_value!(yes: bool = true);
+
+// http
+default_value!(listener_roles: Vec<ListenerRole> = vec![ListenerRole::Api, ListenerRole::Ui, ListenerRole::Play]);
+
+// auth
+default_value!(session_ttl_s: u32 = 43_200);
+default_value!(login_rate_limit: u32 = 5);
+default_value!(token_ttl_s: u32 = 3600);
+
+// logging
+default_value!(ring_size: u32 = 2000);
+default_value!(log_max_size_mb: u32 = 50);
+default_value!(log_keep: u32 = 5);
+
+// epg
+default_value!(epg_refresh_s: u32 = 21_600);
+default_value!(epg_timeout_s: u32 = 60);
+
+// stream
+default_value!(on_demand_idle_s: u32 = 30);
+default_value!(backup_start_delay_s: u32 = 5);
+default_value!(backup_return_delay_s: u32 = 10);
+default_value!(fail_on: Vec<FailOn> = vec![FailOn::NoData, FailOn::NoPsi]);
+
+// inputs
+default_value!(udp_port: u16 = 1234);
+default_value!(http_connect_timeout_s: u32 = 10);
+default_value!(http_reconnect_delay_s: u32 = 2);
+default_value!(hls_segment_timeout_s: u32 = 10);
+default_value!(hls_live_edge_segments: u32 = 3);
+default_value!(srt_latency_ms: u32 = 120);
+default_value!(srt_connect_timeout_s: u32 = 5);
+
+// outputs
+default_value!(udp_ttl: u8 = 32);
+default_value!(udp_packets_per_datagram: u8 = 7);
+default_value!(segment_s: u32 = 4);
+default_value!(hls_window: u32 = 5);
+default_value!(preview_interval_s: u32 = 30);
+default_value!(preview_cache_s: u32 = 10);
+default_value!(preview_width: u32 = 480);
+default_value!(preview_quality: u8 = 5);
+
+// processing
+default_value!(pat_interval_ms: u32 = 100);
+default_value!(pmt_interval_ms: u32 = 100);
+default_value!(sdt_interval_ms: u32 = 500);

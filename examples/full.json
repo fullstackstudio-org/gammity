@@ -1,0 +1,67 @@
+{
+  "$schema": "../schema/gammity.schema.json",
+  "version": 1,
+  "settings": { "threads": 4, "config_writable": true },
+  "http": {
+    "listeners": [
+      { "bind": "127.0.0.1:8000", "roles": ["api", "ui"] },
+      { "bind": "0.0.0.0:8080", "roles": ["play"] }
+    ],
+    "trusted_proxies": ["10.0.0.0/8"]
+  },
+  "auth": {
+    "session_ttl_s": 43200,
+    "play": { "allow": ["10.0.0.0/8", "192.168.0.0/16"], "require": "none" }
+  },
+  "users": [
+    { "name": "admin", "password_hash": "$argon2id$v=19$m=19456,t=2,p=1$d0ZwXkR2fwK3m8bHB6UJxg$DxdZ98jucdLps3iiwYEbI8dfqu3rYpg/94DrKVP2D5M", "role": "admin" },
+    { "name": "noc", "password_hash": "$argon2id$v=19$m=19456,t=2,p=1$dKdnVjnsiWsG+5ftfWsMQQ$3U0Fo811YOkrKb4XtNHLc6IwMxrQcSWFJEeayQFVAcU", "role": "observer" }
+  ],
+  "logging": { "level": "info", "format": "text", "stdout": true, "ring_size": 2000 },
+  "epg": {
+    "sources": [
+      { "id": "nl", "url": "https://epg.example.net/nl.xml.gz", "refresh_s": 21600, "timezone": "Europe/Amsterdam" }
+    ]
+  },
+  "streams": [
+    {
+      "id": "npo1",
+      "name": "NPO 1 HD",
+      "tags": ["nl", "hd"],
+      "inputs": [
+        { "id": "main", "type": "udp", "address": "232.10.1.1", "port": 5000, "interface": "eth1",
+          "source": "10.20.0.5", "pnr": 1010 },
+        { "id": "srt-backup", "type": "srt", "mode": "caller", "host": "backup.example.net", "port": 9000,
+          "latency_ms": 200, "passphrase": "${env:NPO1_SRT_PASS}", "streamid": "npo1" },
+        { "id": "hls-backup", "type": "hls", "url": "https://cdn.example.net/npo1/index.m3u8", "variant": "highest" }
+      ],
+      "backup": { "mode": "active", "return_delay_s": 15, "on_all_failed": "keep_last" },
+      "processing": {
+        "pid_layout": "normalize",
+        "set_pnr": 1, "set_tsid": 100, "set_onid": 8720,
+        "service": { "name": "NPO 1 HD", "provider": "Gammity" },
+        "languages": { "audio": ["nld"] },
+        "psi": { "tdt": "generate" }
+      },
+      "epg": { "source": "nl", "channel": "npo1.nl", "language": "nld", "schedule_days": 3 },
+      "outputs": [
+        { "id": "mc", "type": "udp", "address": "239.100.0.1", "port": 1234, "interface": "eth2", "ttl": 8 },
+        { "id": "ts", "type": "http_ts" },
+        { "id": "hls", "type": "hls", "segment_s": 4, "window": 5 },
+        { "id": "dash", "type": "dash" },
+        { "id": "srt", "type": "srt", "mode": "listener", "port": 9101, "latency_ms": 120 },
+        { "id": "thumb", "type": "preview", "mode": "enabled", "interval_s": 20, "width": 480 }
+      ]
+    },
+    {
+      "id": "test",
+      "name": "Testbeeld",
+      "inputs": [{ "id": "f", "type": "file", "path": "/var/lib/gammity/test.ts", "loop": true }],
+      "outputs": [{ "id": "ts", "type": "http_ts" }]
+    }
+  ],
+  "adapters": [],
+  "softcam": [],
+  "cas": [],
+  "multiplexes": []
+}
