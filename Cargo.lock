@@ -688,6 +688,7 @@ dependencies = [
  "gammity-input",
  "gammity-output",
  "gammity-srt",
+ "gammity-ts",
  "getrandom 0.4.3",
  "http-body-util",
  "mimalloc",

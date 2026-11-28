@@ -38,6 +38,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use gammity_ts::packet::{TS_PACKET_SIZE, write_null_packet};
+use gammity_ts::psi::PID_EIT;
 
 use crate::mux::clock::{TICKS_PER_SECOND, Ticks, ticks_from_duration};
 use crate::mux::pids::{PidBlock, PidOwners, StickyMap, allocate};
@@ -455,6 +456,15 @@ impl MuxCore {
         };
         if s.push(data, recv, &mut sh) {
             *si_dirty = true;
+        }
+        if let Some(eit) = &mut self.eit {
+            for raw in data.as_chunks::<TS_PACKET_SIZE>().0 {
+                if raw[0] == 0x47
+                    && ((u16::from(raw[1] & 0x1F) << 8) | u16::from(raw[2])) == PID_EIT
+                {
+                    eit.input_packet(service_id, raw, recv);
+                }
+            }
         }
         true
     }

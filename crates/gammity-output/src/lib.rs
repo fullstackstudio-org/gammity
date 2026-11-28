@@ -99,6 +99,29 @@ pub fn factory_for_stream(
     factory_with_name(&stream.id, stream.name.as_deref(), output, play)
 }
 
+/// Builds the factory of one output of multiplex `mux_id` (display name `name`) that sends a
+/// CBR transport stream of `bitrate_bps`. Only `udp` (paced pre-shaped: no padding, no PCR
+/// restamping), `http_ts` and `srt` are possible; validation keeps the others out.
+pub fn factory_for_mux(
+    mux_id: &str,
+    name: Option<&str>,
+    bitrate_bps: u64,
+    output: &Output,
+    play: &PlayRegistry,
+) -> Result<Arc<dyn OutputFactory>, OutputBuildError> {
+    match output {
+        Output::Udp(o) => Ok(Arc::new(
+            UdpOutputFactory::new(o)?
+                .with_pre_shaped(bitrate_bps)
+                .with_session_name(name.map(str::to_owned)),
+        )),
+        Output::HttpTs(_) | Output::Srt(_) => factory_with_name(mux_id, name, output, play),
+        Output::Hls(_) => Err(OutputBuildError::Unsupported("hls on a multiplex")),
+        Output::Dash(_) => Err(OutputBuildError::Unsupported("dash on a multiplex")),
+        Output::Preview(_) => Err(OutputBuildError::Unsupported("preview on a multiplex")),
+    }
+}
+
 fn factory_with_name(
     stream_id: &str,
     stream_name: Option<&str>,

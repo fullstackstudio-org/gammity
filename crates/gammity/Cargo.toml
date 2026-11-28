@@ -26,6 +26,7 @@ gammity-core.workspace = true
 gammity-epg.workspace = true
 gammity-input.workspace = true
 gammity-output.workspace = true
+gammity-ts.workspace = true
 argon2.workspace = true
 getrandom.workspace = true
 rpassword.workspace = true

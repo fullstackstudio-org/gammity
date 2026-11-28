@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use gammity_config::model::{Settings, Stream};
 use gammity_config::{Config, ConfigDiff, StreamChange};
+use gammity_core::mux::{MuxManager, MuxManagerConfig};
 use gammity_core::{
     ApplyPlan, LiveEit, PsiVersionStore, RegistryConfig, RuntimeRegistry, SessionRegistry,
     SourceRegistry, StreamId, StreamRuntime, StreamSettings, Supervisor, SupervisorConfig,
@@ -31,6 +32,8 @@ use crate::wiring::{self, StreamAnalyzers, WiringCtx};
 
 /// Session close reason when a stream is removed from the config.
 const REASON_STREAM_REMOVED: &str = "stream removed from the config";
+/// Session close reason when a multiplex is removed from the config.
+const REASON_MUX_REMOVED: &str = "multiplex removed from the config";
 
 /// Runtime state the engine keeps per stream besides the supervisor slot.
 #[derive(Debug)]
@@ -42,6 +45,7 @@ struct StreamExtras {
 #[derive(Debug)]
 pub struct Engine {
     supervisor: Supervisor,
+    muxes: MuxManager,
     registry: SourceRegistry,
     sessions: SessionRegistry,
     play: PlayRegistry,
@@ -68,6 +72,13 @@ impl Engine {
             },
         );
         let supervisor = Supervisor::new(registry.clone(), SupervisorConfig::default());
+        let versions = PsiVersionStore::new();
+        let muxes = MuxManager::new(
+            supervisor.view(),
+            registry.tracker().clone(),
+            versions.clone(),
+            MuxManagerConfig::default(),
+        );
         let sessions = SessionRegistry::new();
         let play = PlayRegistry::new(sessions.clone());
         let runtime = RuntimeRegistry::new(supervisor.view(), sessions.clone());
@@ -78,10 +89,11 @@ impl Engine {
         let wake_rx = runtime.on_demand().take_wake_receiver();
         Self {
             supervisor,
+            muxes,
             registry,
             sessions,
             play,
-            versions: PsiVersionStore::new(),
+            versions,
             runtime,
             boot: boot.clone(),
             applied: Arc::new(empty_config()),
@@ -232,8 +244,45 @@ impl Engine {
                     .set_policy(wiring::backup_policy(stream, &config.settings.failover));
             }
         }
+        self.apply_muxes(&config).await;
         self.applied = config;
         diff
+    }
+
+    /// Brings the running multiplexes in line with `config` (after the streams, so every
+    /// service finds the current bus of its stream; MUX-AD-11).
+    async fn apply_muxes(&mut self, config: &Config) {
+        let wanted: Vec<_> = config
+            .multiplexes
+            .iter()
+            .filter(|m| m.enabled)
+            .map(|m| {
+                let run = crate::mux::build_mux(m, config, &self.play, |id| self.live_eit(id));
+                for w in &run.warnings {
+                    tracing::warn!(mux = %m.id, "{w}");
+                }
+                for p in &run.output_problems {
+                    tracing::error!(mux = %m.id, output = %p.id, "output not started: {}", p.reason);
+                }
+                run
+            })
+            .collect();
+        for id in self.muxes.apply(wanted).await {
+            let closed = self.sessions.close_stream(&id, REASON_MUX_REMOVED);
+            if closed > 0 {
+                tracing::info!(mux = %id, sessions = closed, "closed sessions of removed multiplex");
+            }
+        }
+    }
+
+    /// Restarts the multiplexer task of `id` (bus, outputs and continuity stay). The error
+    /// is a message for people.
+    pub async fn restart_mux(&mut self, id: &str) -> Result<(), String> {
+        if self.muxes.restart(&StreamId::new(id)).await {
+            Ok(())
+        } else {
+            Err(format!("multiplex '{id}' is not running"))
+        }
     }
 
     /// Builds the plan, the runtime record and the used inputs of one stream.
@@ -305,6 +354,10 @@ impl Engine {
     /// Stops every stream and output, then the sources.
     pub async fn shutdown(&mut self) {
         self.cancel.cancel();
+        for id in self.muxes.ids() {
+            self.sessions.close_stream(&id, "server shutting down");
+        }
+        self.muxes.shutdown().await;
         let ids: Vec<StreamId> = self.extras.keys().cloned().collect();
         for id in &ids {
             self.sessions.close_stream(id, "server shutting down");

@@ -92,6 +92,11 @@ impl BusTx {
     pub fn stats(&self) -> &Arc<BusStats> {
         &self.stats
     }
+
+    /// Whether both handles publish into the same ring.
+    pub fn same_bus(&self, other: &Self) -> bool {
+        self.tx.same_channel(&other.tx)
+    }
 }
 
 /// Receiving side of a bus.

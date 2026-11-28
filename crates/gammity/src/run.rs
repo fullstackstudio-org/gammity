@@ -223,6 +223,9 @@ async fn apply_config(
     for s in diff.changed_streams() {
         tracing::info!(stream = %s.id, change = %s.change, "stream updated from config");
     }
+    for m in diff.changed_multiplexes() {
+        tracing::info!(mux = %m.id, change = %m.change, services = m.services.len(), "multiplex updated from config");
+    }
     listeners
         .apply(&config.http.listeners, config.users.len())
         .await;

@@ -217,6 +217,10 @@ pub struct MuxSiSpec {
     pub time: MuxTimeSpec,
     /// Repetition intervals.
     pub intervals: SiIntervals,
+    /// Bitrate budget of the merged EIT in bit/s (`eit.max_kbps`; used by [`MuxEit`]).
+    ///
+    /// [`MuxEit`]: crate::mux::MuxEit
+    pub eit_max_bps: u64,
 }
 
 impl Default for MuxSiSpec {
@@ -229,9 +233,13 @@ impl Default for MuxSiSpec {
             nit: MuxNitSpec::default(),
             time: MuxTimeSpec::default(),
             intervals: SiIntervals::default(),
+            eit_max_bps: DEFAULT_EIT_MAX_BPS,
         }
     }
 }
+
+/// Default `eit.max_kbps` in bit/s.
+pub const DEFAULT_EIT_MAX_BPS: u64 = 500_000;
 
 // ---------------------------------------------------------------------------------------
 // Shared network view
@@ -378,8 +386,8 @@ impl TimeSource {
 /// [`PsiVersionStore`]) and the continuity counters.
 #[derive(Debug, Clone)]
 pub struct SiCarry {
-    versions: PsiVersionStore,
-    ccs: Vec<(u16, u8)>,
+    pub(crate) versions: PsiVersionStore,
+    pub(crate) ccs: Vec<(u16, u8)>,
 }
 
 // ---------------------------------------------------------------------------------------

@@ -68,12 +68,20 @@ pub struct EitGenerators {
     running: HashMap<StreamId, EitGenerator>,
 }
 
+/// Whether `stream` gets an EIT generator: enabled, with an `epg` section and `psi.mode`
+/// "regenerate". A multiplex service of such a stream with `eit: auto` takes the generator's
+/// feed directly.
+#[must_use]
+pub fn generates_eit(stream: &Stream) -> bool {
+    stream.epg.is_some() && stream.enabled && stream.processing.psi.mode == PsiMode::Regenerate
+}
+
 /// What the generator of `stream` follows, if the stream generates EIT.
 fn target(config: &Config, stream: &Stream) -> Option<EitTarget> {
-    let epg = stream.epg.as_ref()?;
-    if !stream.enabled || stream.processing.psi.mode != PsiMode::Regenerate {
+    if !generates_eit(stream) {
         return None;
     }
+    let epg = stream.epg.as_ref()?;
     Some(EitTarget {
         source: epg.source.clone(),
         channel: epg.channel.clone(),

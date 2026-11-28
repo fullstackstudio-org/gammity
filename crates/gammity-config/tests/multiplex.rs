@@ -52,10 +52,18 @@ fn config(value: &Value) -> Config {
 }
 
 #[test]
-fn base_multiplex_is_valid_and_warns_that_it_does_not_run_yet() {
+fn base_multiplex_is_valid_without_warnings() {
     let c = mux_base();
     assert_valid(&c);
-    assert_warning(&c, "multiplexes", "not started yet");
+    let loaded = gammity_config::load_str(&c.to_string()).expect("valid");
+    assert!(
+        loaded
+            .warnings
+            .iter()
+            .all(|w| !w.to_string().contains("not started yet")),
+        "{:?}",
+        loaded.warnings
+    );
 }
 
 #[test]

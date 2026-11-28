@@ -67,6 +67,8 @@ pub struct UdpOutputStats {
 struct CbrParams {
     bitrate: u64,
     max_delay: Duration,
+    /// `Pad` for `cbr_kbps`; `PreShaped` for the output of a multiplex.
+    shaping: Shaping,
 }
 
 /// Socket parameters of one UDP output.
@@ -140,6 +142,7 @@ impl UdpOutputFactory {
                 Some(CbrParams {
                     bitrate,
                     max_delay: Duration::from_millis(u64::from(buffer_ms)),
+                    shaping: Shaping::Pad,
                 })
             }
         };
@@ -167,6 +170,23 @@ impl UdpOutputFactory {
     #[must_use]
     pub fn with_session_name(mut self, name: Option<String>) -> Self {
         self.session_name = name;
+        self
+    }
+
+    /// Sends a stream that is already a complete CBR stream of `bitrate_bps` (the output of a
+    /// multiplex): paced one packet per slot by the CBR pacer in [`Shaping::PreShaped`] mode,
+    /// without padding or PCR restamping. Replaces `cbr_kbps`.
+    #[must_use]
+    pub fn with_pre_shaped(mut self, bitrate_bps: u64) -> Self {
+        let max_delay = self.params.cbr.as_ref().map_or(
+            Duration::from_millis(u64::from(DEFAULT_CBR_BUFFER_MS)),
+            |c| c.max_delay,
+        );
+        self.params.cbr = Some(CbrParams {
+            bitrate: bitrate_bps.max(8 * TS_PACKET_SIZE as u64),
+            max_delay,
+            shaping: Shaping::PreShaped,
+        });
         self
     }
 
@@ -226,8 +246,11 @@ impl Output for UdpOutputTask {
                     packets_per_datagram: p.packets_per_datagram,
                     packet_size: p.ts_size,
                     max_delay: cbr.max_delay,
-                    clock: ClockMode::FollowPcr,
-                    shaping: Shaping::Pad,
+                    clock: match cbr.shaping {
+                        Shaping::Pad => ClockMode::FollowPcr,
+                        Shaping::PreShaped => ClockMode::Free,
+                    },
+                    shaping: cbr.shaping,
                 };
                 let sink = UdpSink::new(socket, p.rtp, Arc::clone(&self.stats));
                 let flow = Pacer::global()
