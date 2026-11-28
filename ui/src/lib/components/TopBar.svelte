@@ -11,6 +11,7 @@
   import Icon from './Icon.svelte';
   import Brand from './Brand.svelte';
   import PasswordDialog from './PasswordDialog.svelte';
+  import UpdateNotice from './UpdateNotice.svelte';
 
   let menuOpen = $state(false);
   let passwordOpen = $state(false);
@@ -71,6 +72,7 @@
       <span class="lt">{link.text}</span>
     </span>
     {#if live.serverVersion}<span class="ver num">v{live.serverVersion}</span>{/if}
+    <UpdateNotice />
     <a
       href="#/settings"
       class="icon-btn gear"

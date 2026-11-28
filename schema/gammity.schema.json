@@ -6189,6 +6189,11 @@
           "maximum": 100,
           "minimum": 0,
           "type": "integer"
+        },
+        "update_check": {
+          "default": true,
+          "description": "Check GitHub for a newer gammity release (once at start-up after a minute, then every\n12 hours) and show an \"update available\" notice in the dashboard and in\n`GET /api/v1/system/update`. Nothing is ever installed automatically: updating stays a\nmanual `gammity update`. The check only queries the GitHub releases API and sends\nnothing about this server. Set to `false` to turn it off (for example on hosts without\ninternet access). Applies live.",
+          "type": "boolean"
         }
       },
       "type": "object"

@@ -59,6 +59,48 @@ enum Command {
     },
     /// Print the version.
     Version,
+    /// Check for, install or roll back a gammity release from GitHub (Linux builds).
+    ///
+    /// Every update is verified before anything is replaced: the minisign signature of
+    /// SHA256SUMS (release key embedded in this binary, see packaging/minisign.pub, with the
+    /// tag in its trusted comment), the SHA-256 of the tarball, and `<new binary> version`.
+    /// The previous binary stays as `<path>.old`. With `--check` the exit code is 0 when up to
+    /// date and 10 when an update is available.
+    Update(UpdateArgs),
+}
+
+#[derive(Debug, clap::Args)]
+#[allow(clippy::struct_excessive_bools)]
+struct UpdateArgs {
+    /// Only report whether a newer release exists (exit code 10 if so, 0 if not).
+    #[arg(long, conflicts_with = "rollback")]
+    check: bool,
+    /// Put the previous binary (`<path>.old`) back.
+    #[arg(long, conflicts_with_all = ["version", "pre"])]
+    rollback: bool,
+    /// Install (or check) this release instead of the latest, for example `v0.2.0`.
+    #[arg(long, value_name = "vX.Y.Z")]
+    version: Option<String>,
+    /// Include pre-releases when looking for the latest release.
+    #[arg(long)]
+    pre: bool,
+    /// Do not ask for confirmation.
+    #[arg(short, long)]
+    yes: bool,
+    /// GitHub repository (`owner/name`) to take releases from [env: GAMMITY_UPDATE_REPO].
+    /// Default: fullstackstudio-org/gammity.
+    #[arg(long, value_name = "OWNER/NAME")]
+    repo: Option<String>,
+    /// GitHub API address, for testing against a fake server [env: GAMMITY_UPDATE_API_URL].
+    #[arg(long, value_name = "URL", hide = true)]
+    api_url: Option<String>,
+    /// Restart the systemd unit `gammity` afterwards even when it was not detected. By default
+    /// it is restarted when it is active and runs this binary.
+    #[arg(long, conflicts_with = "no_restart")]
+    restart: bool,
+    /// Never restart the systemd unit.
+    #[arg(long)]
+    no_restart: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -148,6 +190,17 @@ fn main() -> ExitCode {
         Command::Schema => report(cli::schema::run().map_err(Into::into)),
         Command::HashPassword => report(cli::hash_password::run()),
         Command::Init { path } => report(cli::init::run(&path)),
+        Command::Update(args) => cli::update::run(&cli::update::Options {
+            check: args.check,
+            rollback: args.rollback,
+            version: args.version,
+            pre: args.pre,
+            yes: args.yes,
+            repo: args.repo,
+            api_url: args.api_url,
+            restart: args.restart,
+            no_restart: args.no_restart,
+        }),
         Command::Token { command } => match command {
             TokenCommand::Create { name, role } => report(cli::token::create(&name, role.into())),
             TokenCommand::Sign {

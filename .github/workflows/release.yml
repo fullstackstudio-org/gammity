@@ -1,7 +1,11 @@
 name: Release
 
 # A pushed tag `vX.Y.Z` builds static musl binaries for x86_64 and aarch64 (with the dashboard
-# embedded), and publishes them with SHA-256 checksums and the systemd unit as a GitHub release.
+# embedded), and publishes them with SHA-256 checksums, a minisign signature of the checksums
+# (`SHA256SUMS.minisig`, verified by `gammity update`) and the systemd unit as a GitHub release.
+# The release notes are the `## [X.Y.Z] - YYYY-MM-DD` section of CHANGELOG.md plus a fixed footer
+# (packaging/release-notes-footer.md); a tag without that section fails before anything is built.
+# See docs/releasing.md.
 
 on:
   push:
@@ -21,6 +25,30 @@ env:
   MUSL_CROSS_RELEASE: "20261001"
 
 jobs:
+  notes:
+    name: Release notes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Changelog section of the tag
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if ! scripts/changelog-section.sh "$version" > notes.md; then
+            echo "::error file=CHANGELOG.md::CHANGELOG.md has no non-empty section '## [${version}] - YYYY-MM-DD'. Move the Unreleased entries into it (docs/releasing.md), then tag again."
+            exit 1
+          fi
+          sed -e "s|{{VERSION}}|${version}|g" \
+              -e "s|{{TAG}}|${GITHUB_REF_NAME}|g" \
+              -e "s|{{REPOSITORY}}|${GITHUB_REPOSITORY}|g" \
+              packaging/release-notes-footer.md >> notes.md
+          cat notes.md
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-notes
+          path: notes.md
+          if-no-files-found: error
+          retention-days: 7
+
   ui:
     name: UI build
     runs-on: ubuntu-latest
@@ -46,7 +74,7 @@ jobs:
   build:
     name: Build ${{ matrix.target }}
     runs-on: ubuntu-latest
-    needs: ui
+    needs: [ui, notes]
     strategy:
       fail-fast: true
       matrix:
@@ -129,23 +157,55 @@ jobs:
 
   publish:
     name: Publish the release
-    runs-on: ubuntu-latest
-    needs: build
+    # Pinned image: minisign comes from its signed Ubuntu archive (0.11 on 24.04; unencrypted
+    # secret keys need >= 0.10).
+    runs-on: ubuntu-24.04
+    needs: [build, notes]
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: packaging
       - uses: actions/download-artifact@v8
         with:
-          pattern: release-*
+          pattern: release-[ax]*
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-notes
+          path: notes
       - name: Checksums
         working-directory: dist
         run: |
-          cat *.sha256 > SHA256SUMS
-          rm *.sha256
+          cat ./*.sha256 > SHA256SUMS
+          rm ./*.sha256
           sha256sum -c SHA256SUMS
           ls -l
+      - name: Install minisign
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign
+          minisign -v
+      - name: Sign SHA256SUMS
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          if [ -z "$MINISIGN_SECRET_KEY" ]; then
+            echo "::error::the repository secret MINISIGN_SECRET_KEY is not set"
+            exit 1
+          fi
+          umask 077
+          key="$(mktemp)"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key"
+          # The trusted comment is signed too; `gammity update` checks that it names the tag.
+          minisign -S -s "$key" -m dist/SHA256SUMS -x dist/SHA256SUMS.minisig \
+            -t "gammity ${GITHUB_REF_NAME} SHA256SUMS" < /dev/null
+          rm -f "$key"
+          # The signature must verify with the public key embedded in the binaries.
+          minisign -V -p packaging/minisign.pub -m dist/SHA256SUMS -x dist/SHA256SUMS.minisig
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -155,6 +215,6 @@ jobs:
           gh release create "$GITHUB_REF_NAME" dist/* \
             --repo "$GITHUB_REPOSITORY" \
             --title "gammity ${GITHUB_REF_NAME}" \
-            --generate-notes \
+            --notes-file notes/notes.md \
             --verify-tag \
             $prerelease

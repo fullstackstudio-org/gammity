@@ -144,7 +144,8 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `GET /servers` | the servers of `ui.servers`: `name`, `url`, `has_token`; `token` only for the admin role; operators and observers use `GET /servers/overview` or paste a token of their own |
 | `GET /servers/overview` | this server and every server of `ui.servers` with `reachable`, `error`, `version`, `hostname`, `uptime_s`, `streams_total`, `streams_onair`, `streams_error`, `sessions`; this server asks the others itself (`GET /api/v1/system` with their token, 4 s timeout, cached 5 s), so no token reaches the browser |
 | `GET /sessions`, `DELETE /sessions/{id}` | list and close sessions (the dashboard uses the `sessions` topic instead of polling this) |
-| `GET /system` | version, uptime, CPU, memory, threads, load, network, ffmpeg present |
+| `GET /system` | version, uptime, CPU, memory, threads, load, network, ffmpeg present; `stats.update` (`latest`, `url`) when a newer release is available |
+| `GET /system/update` | the background update check (`settings.update_check`): `enabled`, `current`, `latest`, `update_available`, `url`, `checked_at_ms`, `error`, `command`. Read-only: nothing is ever installed from the API; see "Updating" in docs/operations.md |
 | `GET /history?minutes=60` | per-minute history of the last hour (1 to 60 minutes), see below |
 | `GET /logs?stream=&level=&limit=` | from the ring buffer (`logging.ring_size`) |
 

@@ -62,6 +62,15 @@ pub struct Settings {
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<Failover>)]
     pub failover: Failover,
+    /// Check GitHub for a newer gammity release (once at start-up after a minute, then every
+    /// 12 hours) and show an "update available" notice in the dashboard and in
+    /// `GET /api/v1/system/update`. Nothing is ever installed automatically: updating stays a
+    /// manual `gammity update`. The check only queries the GitHub releases API and sends
+    /// nothing about this server. Set to `false` to turn it off (for example on hosts without
+    /// internet access). Applies live.
+    #[serde(skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub update_check: bool,
 }
 
 impl Default for Settings {
@@ -77,6 +86,7 @@ impl Default for Settings {
             data_dir: None,
             preview_concurrency: d::preview_concurrency::get(),
             failover: Failover::default(),
+            update_check: d::yes::get(),
         }
     }
 }

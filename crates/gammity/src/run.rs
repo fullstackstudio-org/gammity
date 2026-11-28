@@ -121,6 +121,12 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         .with_cas(engine.cas().clone());
     let mut eit = epg::EitGenerators::new(epg.store().clone(), &tracker, &cancel);
     api.start();
+    crate::update_check::spawn(
+        &tracker,
+        api.hub().clone(),
+        store.clone(),
+        cancel.child_token(),
+    );
     let mut listeners = Listeners::new(play.clone(), Some(api.clone()));
     let mut monitoring =
         gammity_api::monitoring::MonitoringManager::new(api.clone(), cancel.child_token());

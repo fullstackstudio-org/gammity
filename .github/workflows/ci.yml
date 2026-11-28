@@ -17,6 +17,18 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  changelog:
+    name: Changelog
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: CHANGELOG.md has an Unreleased section
+        run: |
+          if ! grep -q '^## \[Unreleased\]' CHANGELOG.md; then
+            echo "::error file=CHANGELOG.md::CHANGELOG.md must exist and have a '## [Unreleased]' heading (docs/releasing.md)"
+            exit 1
+          fi
+
   ui:
     name: UI build
     runs-on: ubuntu-latest

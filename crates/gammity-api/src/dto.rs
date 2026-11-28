@@ -984,6 +984,73 @@ pub struct SystemStats {
     pub in_bps: u64,
     /// Fleet outbound bit rate now, bits per second (same counting as `HistoryFleet::out_bps`).
     pub out_bps: u64,
+    /// A newer gammity release, when the update check (`settings.update_check`) found one.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub update: Option<UpdateNotice>,
+}
+
+/// A newer gammity release than the running one (the dashboard's "update available" notice).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UpdateNotice {
+    /// Tag of the newer release, `vX.Y.Z`.
+    pub latest: String,
+    /// Web page of the release (release notes).
+    pub url: String,
+}
+
+/// `GET /system/update`: the result of the background update check. Nothing is ever installed
+/// automatically; updating is `gammity update` on the host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UpdateStatus {
+    /// Whether the check is on (`settings.update_check`).
+    pub enabled: bool,
+    /// Running version.
+    pub current: String,
+    /// Newest published release, `vX.Y.Z`, once a check succeeded.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub latest: Option<String>,
+    /// Whether `latest` is newer than `current`.
+    pub update_available: bool,
+    /// Web page of `latest`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub url: Option<String>,
+    /// Time of the last successful check, Unix milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub checked_at_ms: Option<u64>,
+    /// Why the last check failed, when it did.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub error: Option<String>,
+    /// The command that installs the update on the host.
+    pub command: String,
+}
+
+impl UpdateStatus {
+    /// The status before any check ran.
+    #[must_use]
+    pub fn initial(enabled: bool) -> Self {
+        Self {
+            enabled,
+            current: env!("CARGO_PKG_VERSION").to_owned(),
+            latest: None,
+            update_available: false,
+            url: None,
+            checked_at_ms: None,
+            error: None,
+            command: "sudo gammity update".to_owned(),
+        }
+    }
+
+    /// The notice for the dashboard, when an update is available.
+    #[must_use]
+    pub fn notice(&self) -> Option<UpdateNotice> {
+        if !self.enabled || !self.update_available {
+            return None;
+        }
+        Some(UpdateNotice {
+            latest: self.latest.clone()?,
+            url: self.url.clone().unwrap_or_default(),
+        })
+    }
 }
 
 /// `GET /system`.
@@ -2451,6 +2518,7 @@ struct ApiTypes {
     pids: PidsResponse,
     session: SessionInfo,
     system: SystemInfo,
+    update_status: UpdateStatus,
     log_line: LogLine,
     config_view: ConfigView,
     config_status: ConfigStatus,

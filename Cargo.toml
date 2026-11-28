@@ -22,6 +22,7 @@ gammity-input = { path = "crates/gammity-input", version = "0.1.0" }
 gammity-output = { path = "crates/gammity-output", version = "0.1.0" }
 gammity-srt = { path = "crates/gammity-srt", version = "0.1.0" }
 gammity-segment = { path = "crates/gammity-segment", version = "0.1.0" }
+gammity-update = { path = "crates/gammity-update", version = "0.1.0" }
 gammity-srt-sys = { path = "crates/gammity-srt-sys", version = "0.1.0" }
 
 gammity-ts = { path = "crates/gammity-ts", version = "0.1.0" }
@@ -35,6 +36,7 @@ futures-core = "0.3.34"
 getrandom = "0.4.3"
 arc-swap = "1.9.5"
 async-trait = "0.1.92"
+blake2 = "0.11.0"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query", "ws"] }
 bytes = "1.12.2"
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
@@ -45,10 +47,12 @@ jiff = { version = "1.0.3", default-features = false, features = ["std", "tzdb-b
 libc = "0.2.191"
 md-5 = "0.11.0"
 mimalloc = "0.1.52"
+minisign-verify = "0.3.0"
 notify = "9.0.0"
 quick-xml = "0.42.0"
 proptest ={ version = "1.12.0", default-features = false, features = ["std"] }
 pkg-config = "0.3.34"
+ring = "0.17.14"
 rpassword = "7.5.5"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
 rust-embed = "8.14.0"
@@ -56,6 +60,7 @@ rustls-platform-verifier = "0.7.1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 schemars = { version = "1.2.3", features = ["derive"] }
+semver = "1.0.28"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_path_to_error = "0.1.20"
 serde_json = "1.0.154"
