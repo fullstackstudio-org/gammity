@@ -374,3 +374,106 @@ fn spawn_runner(
         join: tracker.spawn(run_mux_runner(ctx)),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bus::TryRecvError;
+    use crate::mux::{MuxPidSpec, MuxSiSpec, SiIntervals};
+    use crate::{SourceRegistry, Supervisor, SupervisorConfig};
+    use gammity_ts::packet::{PID_NULL, TS_PACKET_SIZE, TsPacket};
+
+    /// A multiplex without services whose PAT is due in every slot, so every packet on its
+    /// bus but the nulls carries a continuity counter.
+    fn dense_si(bitrate_bps: u64) -> MuxRunSpec {
+        let ms = Duration::from_millis;
+        MuxRunSpec {
+            spec: MuxSpec {
+                id: "mux".into(),
+                tsid: 1,
+                onid: 1,
+                bitrate_bps,
+                delay: ms(100),
+                pids: MuxPidSpec::default(),
+                services: Vec::new(),
+                si: MuxSiSpec {
+                    network_id: 1,
+                    network_name: "Net".into(),
+                    intervals: SiIntervals {
+                        pat: ms(1),
+                        pmt: ms(100),
+                        sdt: ms(5),
+                        nit: ms(5),
+                    },
+                    ..MuxSiSpec::default()
+                },
+            },
+            name: "mux".into(),
+            outputs: Vec::new(),
+            feeds: BTreeMap::new(),
+            output_problems: Vec::new(),
+            warnings: Vec::new(),
+        }
+    }
+
+    /// A planned restart (new bitrate) must not lose the packets the old mux task made but
+    /// had not published yet (the tail shorter than a chunk): the new task continues their
+    /// continuity counters, so a lost tail is a counter jump on the bus.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_planned_restart_publishes_every_packet_the_old_task_made() {
+        let tracker = TaskTracker::new();
+        let sup = Supervisor::new(
+            SourceRegistry::new(tracker.clone()),
+            SupervisorConfig::default(),
+        );
+        let mut mgr = MuxManager::new(
+            sup.view(),
+            tracker.clone(),
+            PsiVersionStore::new(),
+            MuxManagerConfig::default(),
+        );
+        mgr.apply(vec![dense_si(1_000_000)]).await;
+        let mut rx = mgr.slots[&StreamId::new("mux")].bus.subscribe();
+        let mut data = Vec::new();
+        let drain = |rx: &mut crate::bus::BusRx, data: &mut Vec<u8>| loop {
+            match rx.try_recv() {
+                Ok(chunk) => data.extend_from_slice(chunk.data()),
+                Err(TryRecvError::Empty) => break,
+                Err(e) => panic!("mux bus: {e:?}"),
+            }
+        };
+        for i in 0..12u64 {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            drain(&mut rx, &mut data);
+            // Odd bitrates leave a partial chunk behind most of the time.
+            mgr.apply(vec![dense_si(1_000_000 + (i % 2) * 333_000 + i * 1000)])
+                .await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        drain(&mut rx, &mut data);
+        let restarts = mgr.slots[&StreamId::new("mux")].task.planned_restarts.get();
+        mgr.shutdown().await;
+        assert!(restarts >= 10, "planned restarts: {restarts}");
+
+        let mut last: HashMap<u16, u8> = HashMap::new();
+        let mut errors = Vec::new();
+        let mut counted = 0;
+        for (i, raw) in data.as_chunks::<TS_PACKET_SIZE>().0.iter().enumerate() {
+            let p = TsPacket::new(raw);
+            if p.pid() == PID_NULL || !p.has_payload() {
+                continue;
+            }
+            counted += 1;
+            if let Some(prev) = last.insert(p.pid(), p.cc())
+                && p.cc() != (prev + 1) & 0x0F
+            {
+                errors.push((i, p.pid(), prev, p.cc()));
+            }
+        }
+        assert!(counted > 500, "SI packets on the bus: {counted}");
+        assert!(
+            errors.is_empty(),
+            "continuity errors across restarts: {errors:?}"
+        );
+    }
+}

@@ -46,7 +46,20 @@ impl Capture {
     }
 }
 
+/// Receive buffer sizes the UDP receiver asks for, largest first (the kernel caps them at
+/// `net.core.rmem_max`, macOS refuses sizes above `kern.ipc.maxsockbuf`). The 212 KiB Linux
+/// default holds less than 100 ms of a 20 Mbit/s multiplex, so a receiver task that is not
+/// scheduled for a moment (a loaded test machine, a large copy of the capture) would lose
+/// datagrams in the kernel, and the scenario would report continuity errors gammity never
+/// made.
+const UDP_RECEIVE_BUFFERS: [usize; 4] = [16 << 20, 8 << 20, 4 << 20, 2 << 20];
+
 /// A UDP receiver collecting everything sent to its port.
+///
+/// The receive task never waits for the capture buffer: while a reader holds it, datagrams
+/// collect in a local buffer and are appended at the next chance. [`UdpCapture::dropped`]
+/// reports datagrams the kernel dropped for lack of buffer space (Linux), so a scenario can
+/// tell a loss in the receiver from a loss in gammity.
 #[derive(Debug)]
 pub struct UdpCapture {
     /// The loopback port gammity's UDP output must target.
@@ -58,19 +71,56 @@ pub struct UdpCapture {
 impl UdpCapture {
     /// Binds a receiver on a free loopback port and starts collecting.
     pub async fn start() -> Self {
-        let socket = UdpSocket::bind("127.0.0.1:0").await.expect("bind receiver");
+        let socket = bind_receiver().expect("bind receiver");
         let port = socket.local_addr().expect("addr").port();
         let buf = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&buf);
         let task = tokio::spawn(async move {
             let mut dgram = vec![0u8; 65536];
-            while let Ok(n) = socket.recv(&mut dgram).await {
-                sink.lock()
-                    .expect("capture buffer")
-                    .extend_from_slice(&dgram[..n]);
+            let mut pending: Vec<u8> = Vec::new();
+            loop {
+                let received = if pending.is_empty() {
+                    socket.recv(&mut dgram).await.map(Some)
+                } else {
+                    // Flush what is pending even when nothing more arrives.
+                    tokio::time::timeout(Duration::from_millis(5), socket.recv(&mut dgram))
+                        .await
+                        .unwrap_or(Ok(0))
+                        .map(|n| (n > 0).then_some(n))
+                };
+                match received {
+                    Ok(Some(n)) => pending.extend_from_slice(&dgram[..n]),
+                    Ok(None) => {}
+                    Err(_) => break,
+                }
+                if let Ok(mut all) = sink.try_lock() {
+                    all.extend_from_slice(&pending);
+                    pending.clear();
+                }
             }
         });
         Self { port, buf, task }
+    }
+
+    /// Bytes received so far.
+    pub fn len(&self) -> usize {
+        self.buf.lock().expect("capture buffer").len()
+    }
+
+    /// True when nothing was received yet.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Panics when the kernel dropped datagrams on the receiver: the capture is then not
+    /// what gammity sent, and a continuity error in it says nothing about gammity.
+    pub fn assert_no_receiver_loss(&self, what: &str) {
+        if let Some(n) = self.dropped() {
+            assert_eq!(
+                n, 0,
+                "{what}: the test receiver dropped {n} datagram(s) (kernel receive buffer full); the capture is incomplete"
+            );
+        }
     }
 
     /// Waits until at least `want` bytes arrived, then returns everything captured so far.
@@ -78,7 +128,7 @@ impl UdpCapture {
     pub async fn collect(&self, want: usize, gammity: &mut Gammity) -> Capture {
         let deadline = Instant::now() + CAPTURE_TIMEOUT;
         loop {
-            let len = self.buf.lock().expect("capture buffer").len();
+            let len = self.len();
             if len >= want {
                 break;
             }
@@ -92,6 +142,50 @@ impl UdpCapture {
         }
         Capture::new(self.buf.lock().expect("capture buffer").clone())
     }
+
+    /// Like [`UdpCapture::collect`] without a gammity process: waits up to `timeout` for
+    /// `want` bytes and returns what arrived.
+    pub async fn wait(&self, want: usize, timeout: Duration) -> Capture {
+        let deadline = Instant::now() + timeout;
+        while self.len() < want && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Capture::new(self.buf.lock().expect("capture buffer").clone())
+    }
+
+    /// Datagrams the kernel dropped on this socket because its receive buffer was full
+    /// (`drops` in `/proc/net/udp`). `None` where that is not available (not Linux).
+    pub fn dropped(&self) -> Option<u64> {
+        udp_drops(self.port)
+    }
+}
+
+/// A loopback UDP socket on a free port with the largest receive buffer the system allows.
+fn bind_receiver() -> std::io::Result<UdpSocket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    // Best effort: a smaller buffer still works, it only tolerates shorter stalls.
+    for size in UDP_RECEIVE_BUFFERS {
+        if socket.set_recv_buffer_size(size).is_ok() {
+            break;
+        }
+    }
+    socket.bind(&std::net::SocketAddr::from(([127, 0, 0, 1], 0)).into())?;
+    socket.set_nonblocking(true)?;
+    UdpSocket::from_std(socket.into())
+}
+
+/// The `drops` counter of the IPv4 UDP socket bound to `port`, from `/proc/net/udp`.
+fn udp_drops(port: u16) -> Option<u64> {
+    let table = std::fs::read_to_string("/proc/net/udp").ok()?;
+    let local = format!(":{port:04X}");
+    table.lines().skip(1).find_map(|line| {
+        let mut fields = line.split_whitespace();
+        if !fields.nth(1)?.ends_with(&local) {
+            return None;
+        }
+        fields.last()?.parse().ok()
+    })
 }
 
 impl Drop for UdpCapture {

@@ -851,6 +851,7 @@ dependencies = [
  "gammity-srt",
  "gammity-ts",
  "serde_json",
+ "socket2",
  "tokio",
 ]
 

@@ -346,11 +346,13 @@ async fn run_mux(ctx: MuxTaskCtx) -> Result<Outcome, String> {
         tokio::select! {
             biased;
             () = ctx.cancel.cancelled() => {
+                flush(&ctx, &mut rest, &mut analyzer, &mut psi);
                 save(&ctx, &core);
                 return Ok(Outcome::Stopped);
             }
             changed = spec_rx.changed() => {
                 if changed.is_err() {
+                    flush(&ctx, &mut rest, &mut analyzer, &mut psi);
                     save(&ctx, &core);
                     return Ok(Outcome::Stopped);
                 }
@@ -359,6 +361,9 @@ async fn run_mux(ctx: MuxTaskCtx) -> Result<Outcome, String> {
                     continue;
                 }
                 if core.spec().needs_restart(&next) || core.apply(next.clone()).is_err() {
+                    // The next attempt continues the counters of every packet this one
+                    // made, so the short tail must go out too.
+                    flush(&ctx, &mut rest, &mut analyzer, &mut psi);
                     save(&ctx, &core);
                     return Ok(Outcome::Restart);
                 }
@@ -394,7 +399,8 @@ async fn run_mux(ctx: MuxTaskCtx) -> Result<Outcome, String> {
 }
 
 /// Publishes the polled packets in chunks of [`CHUNK_PACKETS`]; a short tail waits for the
-/// next tick, so every chunk on the bus is full.
+/// next tick, so every chunk on the bus is full (except the last of an attempt, see
+/// [`flush`]).
 fn publish(
     ctx: &MuxTaskCtx,
     out: &mut Vec<u8>,
@@ -432,6 +438,26 @@ fn publish(
     if full < data.len() {
         *rest = Some(data.slice(full..));
     }
+}
+
+/// Publishes the short tail [`publish`] keeps for the next tick as one shorter chunk. Called
+/// when an attempt ends: its packets were counted by the core (and the carry continues their
+/// continuity counters), so dropping them would put a counter jump on the bus.
+fn flush(
+    ctx: &MuxTaskCtx,
+    rest: &mut Option<Bytes>,
+    analyzer: &mut Analyzer,
+    psi: &mut PsiTracker,
+) {
+    let Some(data) = rest.take().filter(|d| !d.is_empty()) else {
+        return;
+    };
+    let now = Instant::now();
+    let chunk = TsChunk::new_unchecked(data, now.into_std());
+    psi.observe(&chunk);
+    analyzer.feed_chunk(&chunk, now);
+    ctx.bus.send(chunk);
+    ctx.task.chunks.inc();
 }
 
 /// Forwards the bus of one stream to the mux task.

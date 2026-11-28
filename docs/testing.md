@@ -100,6 +100,26 @@ file read time and reports jitter for every VBR stream. PCR order is checked in 
 A jitter measurement against the real arrival time (`tsp -I udp -P pcrverify`) belongs with the
 CBR pacing of phase 6.
 
+### Multiplex (`tests/multiplex.rs`)
+
+Five file streams (H.264/AAC, MPEG-2/MP2, HEVC/AC-3, one program of the MPTS fixture and its audio-only program
+as a radio service), four of them with a generated EIT and one with `eit: "pass"`, go into one 20 Mbit/s MPTS on
+UDP and HTTP-TS (see `docs/multiplex.md`). Checked on an 8 s capture: PAT (five programs and the NIT entry),
+SDT names and running status, NIT with cable delivery and the LCN of every service, EIT present/following per
+service with the multiplex ids, TDT and TOT every 5 s, the bitrate from the PCRs within 0.1%, every PCR within
+1.5 µs of its byte position, and with TSDuck `analyze` (no transport errors or discontinuities), `continuity`,
+`pcrverify` (14 µs), and the NIT (network name, EACEM LCNs), SDT and EIT tables. Then one service is removed
+and added again by hot reload: the four others keep their PIDs and see no continuity error and no PCR
+discontinuity besides those of the looping files. Finally the bitrate changes to 24 Mbit/s: the multiplexer
+restarts (the streams do not), the capture across the restart has no continuity error and the bitrate after it
+is the new one.
+
+The UDP receiver of the e2e harness asks for a 16 MiB socket buffer (capped by `net.core.rmem_max`) and
+never blocks on its capture buffer; every capture of this scenario also checks the kernel's drop counter of
+the receiving socket (`/proc/net/udp`), so a loss in the test receiver fails with its own message instead of
+showing up as continuity errors in gammity's output. Run it several times on the VM to show it is stable:
+`for i in 1 2 3 4 5; do cargo test -p gammity-e2e --test multiplex; done`.
+
 ### DVB on the fake backend (`tests/dvb.rs`, `crates/gammity/tests/dvb_api.rs`)
 
 Nothing here needs a DVB card. `GAMMITY_DVB_BACKEND=fake:<scenario.json>` makes the process use the scriptable fake
@@ -253,6 +273,20 @@ Other ffmpeg versions give other bytes. After regenerating, `cargo test -p gammi
 
 Players need a human: play `/play/<id>` in VLC, the HLS output in hls.js and the DASH output in dash.js and
 Shaka. Check picture, sound and that switching between streams gives no error messages.
+
+### Multiplex in VLC and on a set-top box
+
+1. Run a multiplex with a UDP output (see `docs/multiplex.md`) and open `udp://@<group>:<port>` (or
+   `http://<host>:8000/play/<mux-id>`) in VLC: Playback > Program lists every service by its SDT name, and
+   each one plays with picture and sound.
+2. On a DVB-C set-top box behind a modulator (or a gateway that takes the MPTS over IP): a network search
+   finds every multiplex of the `network_id` (NIT `scope: "network"`), the channel list has the configured
+   names in LCN order, hidden services (`visible: false`) are not in it, EPG now/next appears for the services
+   with an EIT, and the clock and its daylight saving offset come from TDT/TOT.
+3. Change a service name and add a service while watching another one: the watched one does not stutter, and
+   the box picks up the new name and channel after its next scan or SI update.
+
+Deviations found on a specific box go in this section, with the box model and firmware.
 
 ### HLS in hls.js
 

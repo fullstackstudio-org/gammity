@@ -57,7 +57,9 @@
 //!
 //! With [`Shaping::PreShaped`] the producer (the MPTS mux) already delivers a complete CBR
 //! stream with its own PCR clock model. The pacer then only times it: one packet per slot,
-//! unchanged, no null stripping, no padding, no restamping.
+//! unchanged, no null stripping, no padding, no restamping. [`FlowHandle::set_bitrate`]
+//! changes its rate in place (queue and schedule continue), for a multiplex that restarts
+//! with a new bitrate.
 //!
 //! # Above the target bitrate
 //!
@@ -165,8 +167,13 @@ impl FlowConfig {
 
 /// Queue capacity of a flow in packets: `max_delay` at the target bitrate.
 pub(crate) fn queue_capacity(cfg: &FlowConfig) -> usize {
-    let packets = u128::from(cfg.bitrate) * cfg.max_delay.as_micros()
-        / (1_000_000 * TS_PACKET_SIZE as u128 * 8);
+    capacity_for(cfg.bitrate, cfg.max_delay)
+}
+
+/// Queue capacity in packets: `max_delay` at `bitrate`, at least [`MIN_QUEUE_PACKETS`].
+pub(crate) fn capacity_for(bitrate: u64, max_delay: Duration) -> usize {
+    let packets =
+        u128::from(bitrate) * max_delay.as_micros() / (1_000_000 * TS_PACKET_SIZE as u128 * 8);
     usize::try_from(packets)
         .unwrap_or(usize::MAX)
         .max(MIN_QUEUE_PACKETS)
@@ -287,6 +294,13 @@ impl FlowHandle {
     /// Replaces the sink; the pacer switches at the next datagram.
     pub fn replace_sink(&self, sink: Box<dyn PacedSink>) {
         self.shared.replace_sink(sink);
+    }
+
+    /// Changes the bitrate of a [`Shaping::PreShaped`] flow (the multiplex restarted with a
+    /// new bitrate); the queue and the schedule continue, at the new rate from the next
+    /// packet on. Returns false, and changes nothing, for a padding flow.
+    pub fn set_bitrate(&self, bitrate: u64) -> bool {
+        self.shared.set_bitrate(bitrate)
     }
 
     /// Counters of the flow.
