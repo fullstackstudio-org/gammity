@@ -112,6 +112,22 @@ last frame) must match the `#EXTINF` within one frame. The file wrap gives a seg
 following segment with `#EXT-X-DISCONTINUITY`. Finally ffprobe opens the playlist URL itself and the
 downloads must show up in `/api/v1/sessions` with protocol `hls` and their user agent.
 
+### HLS input (`crates/gammity-input/tests/hls.rs`, `crates/gammity/tests/hls_loop.rs`)
+
+`hls.rs` runs the HLS input against a small local HTTP server (hand-written responses) that serves
+generated playlists and segments cut from the h264+aac fixture. It covers: a VOD playlist played once,
+byte for byte and paced over the `#EXTINF` durations (no gap above 300 ms), then status `Stopped`; variant
+selection from a master playlist (`highest`, `lowest`, `max_bandwidth`, `index`, an index that does not
+exist); a live playlist that gains a segment per reload (starts `live_edge_segments` from the end, fetches in
+order, once each); a sequence gap (`segments_missed`, discontinuity indicator on the first PCR after it,
+continuity counters that continue); `#EXT-X-DISCONTINUITY`; a 404 segment and a hung segment
+(`segment_timeout_s`) that are skipped; AES-128 and `#EXT-X-MAP` playlists (status `Failed` with a reason that
+starts with `unsupported:`, no segment requested); redirects, relative URIs and custom headers/user agent;
+a redirect loop, an oversized playlist and a failing playlist (reconnect with backoff).
+
+`hls_loop.rs` is the end-to-end loop: a looping file stream with an HLS output, a second stream with an HLS
+input on that output's URL and a UDP output. The UDP receiver must see a PAT, PCRs and no continuity error.
+
 ### JPEG previews (`tests/preview.rs`)
 
 Previews need `ffmpeg`. The tests start the real binary and make `ffmpeg` run through a wrapper script

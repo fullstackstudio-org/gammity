@@ -3,6 +3,7 @@
 
 use std::time::{Duration, Instant};
 
+use gammity_core::access::{AccessRequest, Decision};
 use gammity_core::mock::wait_until;
 use gammity_core::session::REASON_ADMIN;
 use gammity_core::{StreamBusTx, TsChunk};
@@ -348,5 +349,62 @@ async fn memory_stays_within_window_times_bitrate_plus_20_percent() {
     );
     // And the data itself is the stream share (PAT/PMT headers aside), so the bound is tight.
     assert!(memory >= 0.9 * bitrate_bytes_per_s * held_seconds);
+    out.stop().await;
+}
+
+/// Allows the connecting request, refuses every re-check.
+#[derive(Debug)]
+struct RevokeOnRecheck;
+
+#[async_trait::async_trait]
+impl gammity_core::access::AccessDecider for RevokeOnRecheck {
+    async fn decide(&self, request: &AccessRequest) -> Decision {
+        if request.recheck {
+            Decision::forbidden("revoked")
+        } else {
+            Decision::allow(None)
+        }
+    }
+}
+
+#[tokio::test]
+async fn recheck_refusal_closes_the_session_as_access_revoked() {
+    let out = Running::start(serde_json::json!({ "segment_s": 1, "window": 3 })).await;
+    let ep = out.endpoint();
+    let mut synth = Synth::video(25, 25);
+    out.send(&synth.frames(25 * 4)).await;
+    out.wait_segments(2).await;
+    let sessions = out.play.sessions().clone();
+    sessions.access().set(Arc::new(RevokeOnRecheck));
+
+    let request = AccessRequest::new(
+        StreamId::new("s1"),
+        OutputId::new("hls"),
+        gammity_core::access::AccessProtocol::Hls,
+    );
+    let mut decision = Decision::allow(None);
+    decision.recheck = Some(Duration::from_millis(100));
+    let admitted = HlsClient {
+        admission: Some(HlsAdmission { request, decision }),
+        ..client("10.0.0.1", "a")
+    };
+    assert!(matches!(
+        ep.serve(HlsResource::Playlist, admitted.clone(), false),
+        HlsReply::Playlist(_)
+    ));
+    let session = sessions.get(sessions.snapshots()[0].id).unwrap();
+    assert!(
+        wait_until(Duration::from_secs(5), || session.is_closed()).await,
+        "the re-check refusal must close the HLS session"
+    );
+    assert_eq!(
+        session.close_reason(),
+        Some(gammity_core::access::REASON_ACCESS_REVOKED)
+    );
+    // The client is refused from now on.
+    assert_eq!(
+        ep.serve(HlsResource::Playlist, admitted, false),
+        HlsReply::SessionClosed
+    );
     out.stop().await;
 }

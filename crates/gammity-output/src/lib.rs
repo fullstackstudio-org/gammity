@@ -36,7 +36,8 @@ use gammity_config::model::Output;
 use gammity_core::OutputFactory;
 
 pub use hls::{
-    HlsClient, HlsEndpoint, HlsFactory, HlsRegistry, HlsReply, HlsResource, PLAYLIST_NAME,
+    HlsAdmission, HlsClient, HlsEndpoint, HlsFactory, HlsRegistry, HlsReply, HlsResource,
+    PLAYLIST_NAME,
 };
 pub use http_ts::{
     ClientRequest, ClientStream, HttpTsFactory, PlayEndpoint, PlayRegistry, PlayRegistryError,

@@ -108,7 +108,7 @@ fn key_of(url: &Url, input: &HttpInput) -> SourceKey {
 
 /// reqwest needs a process-wide rustls crypto provider (feature `rustls-no-provider`); this
 /// build uses `ring` so there is no C dependency.
-fn install_crypto_provider() {
+pub(crate) fn install_crypto_provider() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         // Err means another component installed a provider first, which is fine.
@@ -122,18 +122,7 @@ impl SourceFactory for HttpFactory {
     }
 
     fn create(&self) -> Result<Box<dyn Source>, SourceError> {
-        let mut headers = HeaderMap::new();
-        for (name, secret) in &self.input.headers {
-            let value = secret
-                .resolve()
-                .map_err(|e| SourceError::Other(format!("header `{name}`: {e}")))?;
-            let name = HeaderName::from_bytes(name.as_bytes())
-                .map_err(|_| SourceError::Other(format!("invalid header name `{name}`")))?;
-            let mut value = HeaderValue::from_str(&value)
-                .map_err(|_| SourceError::Other(format!("invalid value for header `{name}`")))?;
-            value.set_sensitive(true);
-            headers.insert(name, value);
-        }
+        let headers = resolve_headers(&self.input.headers)?;
         let user_agent = self
             .input
             .user_agent
@@ -260,6 +249,26 @@ impl HttpSource {
         });
         self.aligner_sync.sync(&self.aligner, &self.stats.align);
     }
+}
+
+/// Resolves the secret values of configured request headers; the values are marked as
+/// sensitive so they stay out of debug output.
+pub(crate) fn resolve_headers(
+    configured: &std::collections::BTreeMap<String, gammity_config::Secret>,
+) -> Result<HeaderMap, SourceError> {
+    let mut headers = HeaderMap::new();
+    for (name, secret) in configured {
+        let value = secret
+            .resolve()
+            .map_err(|e| SourceError::Other(format!("header `{name}`: {e}")))?;
+        let name = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| SourceError::Other(format!("invalid header name `{name}`")))?;
+        let mut value = HeaderValue::from_str(&value)
+            .map_err(|_| SourceError::Other(format!("invalid value for header `{name}`")))?;
+        value.set_sensitive(true);
+        headers.insert(name, value);
+    }
+    Ok(headers)
 }
 
 fn lost(reason: String, got_data: bool) -> Ended {
