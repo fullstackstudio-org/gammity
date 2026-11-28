@@ -1,8 +1,9 @@
 //! Other gammity instances in one dashboard (`ui.servers`).
 //!
 //! - `GET /servers`: the configured servers. The API token of a server is included only for
-//!   callers with the operator or admin role (the dashboard then calls that server's API
-//!   directly with `Authorization: Bearer`); observers get `has_token` only.
+//!   admins (the dashboard then calls that server's API directly with `Authorization:
+//!   Bearer`); operators and observers get `has_token` only and paste a token of their own.
+//!   (Validation keeps user info and queries out of these URLs, so they hold no secret.)
 //! - `GET /servers/overview`: this server and every configured one with stream counts and
 //!   health, for the "All servers" page. The local server fetches `GET /api/v1/system` of each
 //!   remote server itself (with its token, 4 s timeout, all in parallel), so observers see
@@ -45,9 +46,11 @@ pub(crate) async fn list(
     principal: Option<Extension<Principal>>,
 ) -> Response {
     let config = api.config().config();
+    // A token handed out here is usable by whoever receives it, with the role it has on the
+    // remote server: only admins (who can read and change the config anyway) get it.
     let may_see_tokens = principal
         .as_ref()
-        .is_some_and(|Extension(p)| roles::permits(p.role, roles::Level::Operate));
+        .is_some_and(|Extension(p)| roles::permits(p.role, roles::Level::Admin));
     let servers: Vec<UiServerInfo> = config
         .ui
         .servers

@@ -392,6 +392,22 @@ async fn token_formats_promo_packages_and_middleware() {
     assert!(ministra.uri.contains("key=portal-key"), "{}", ministra.uri);
     assert!(ministra.uri.contains("token=good"), "{}", ministra.uri);
     drop(seen);
+    // A client parameter named like a configured one is dropped, not forwarded after it.
+    h.portal.seen.lock().unwrap().clear();
+    assert_eq!(
+        h.status("/play/mi?key=client-key&token=good&other=1").await,
+        StatusCode::OK
+    );
+    let seen = h.portal.seen.lock().unwrap().clone();
+    let ministra = seen
+        .iter()
+        .find(|s| s.uri.contains("chk_flussonic"))
+        .unwrap();
+    assert_eq!(ministra.uri.matches("key=").count(), 1, "{}", ministra.uri);
+    assert!(ministra.uri.contains("key=portal-key"), "{}", ministra.uri);
+    assert!(!ministra.uri.contains("client-key"), "{}", ministra.uri);
+    assert!(ministra.uri.contains("other=1"), "{}", ministra.uri);
+    drop(seen);
 
     // IPTVPORTAL: a `url` that has a path is used as it is.
     assert_eq!(h.status("/play/ip?token=good").await, StatusCode::OK);

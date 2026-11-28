@@ -484,6 +484,47 @@ async fn sixth_login_attempt_within_a_minute_is_rate_limited() {
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parallel_login_attempts_cannot_bypass_the_rate_limit() {
+    let h = Harness::start("ratelimit-parallel", "").await;
+    // Twenty wrong passwords at once from one address: the attempts are counted when they
+    // start, so no more than the limit (5) reach the password check.
+    let replies =
+        futures_util::future::join_all((0..20).map(|_| h.login_from("ann", "wrong", "192.0.2.40")))
+            .await;
+    let checked = replies
+        .iter()
+        .filter(|r| r.status == StatusCode::UNAUTHORIZED)
+        .count();
+    let limited = replies
+        .iter()
+        .filter(|r| r.status == StatusCode::TOO_MANY_REQUESTS)
+        .count();
+    assert_eq!(checked + limited, 20);
+    assert!(
+        checked <= 5,
+        "{checked} attempts reached the password check"
+    );
+    // And the address is blocked now, even for the right password.
+    let r = h.login_from("ann", PASSWORD, "192.0.2.40").await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    // A malformed body is no attempt and does not use up the quota of another address.
+    for _ in 0..10 {
+        let r = h
+            .call(
+                Method::POST,
+                "/api/v1/auth/login",
+                "192.0.2.41",
+                &[],
+                Some(serde_json::json!({ "nope": true })),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    }
+    let r = h.login_from("ann", PASSWORD, "192.0.2.41").await;
+    assert_eq!(r.status, StatusCode::OK);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn forwarded_for_from_an_untrusted_address_is_ignored() {
     // 10.0.0.0/8 is a trusted proxy; 192.0.2.30 is not.

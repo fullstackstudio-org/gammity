@@ -99,8 +99,10 @@ pub enum AdapterChange {
     /// The adapter is gone (or disabled): stop it. Validation guarantees no stream refers to
     /// a removed adapter.
     Removed,
-    /// Only descriptive fields (`name`) or demux planning limits (`max_filters`) changed;
-    /// nothing is retuned.
+    /// Only descriptive fields (`name`), demux planning limits (`max_filters`) or the CI
+    /// settings that the CAM applies while running (`ci.enabled`, `ci.max_services`,
+    /// `ci.ca_delay_s`) changed; nothing is retuned. The new config reaches the CA hook of
+    /// the adapter, which starts, stops or reconfigures its CAM.
     Live,
     /// The tuning or its monitoring changed (`tune`, `lnb`, `diseqc`, `lock_timeout_s`,
     /// `relock_grace_s`, `no_data_restart_s`): retune in place. Streams do not restart; they

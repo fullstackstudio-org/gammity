@@ -307,10 +307,19 @@ test('server switcher: show another server over CORS and list all servers', asyn
   await expect(switcher).toHaveValue('');
 });
 
-test('an observer gets no token for another server', async ({ page }) => {
-  await login(page, 'observer');
-  const servers = await page.evaluate(async () => (await (await fetch('/api/v1/servers')).json()).data);
-  expect(servers[0].name).toBe('mirror');
-  expect(servers[0].has_token).toBe(true);
-  expect(servers[0].token).toBeUndefined();
-});
+for (const role of ['operator', 'observer']) {
+  test(`an ${role} gets no token for another server but sees the overview and can paste one`, async ({ page }) => {
+    await login(page, role);
+    const servers = await page.evaluate(async () => (await (await fetch('/api/v1/servers')).json()).data);
+    expect(servers[0].name).toBe('mirror');
+    expect(servers[0].has_token).toBe(true);
+    expect(servers[0].token).toBeUndefined();
+    const switcher = page.getByLabel('Server');
+    await switcher.selectOption({ label: 'All servers…' });
+    await expect(page.getByRole('heading', { name: 'All servers' })).toBeVisible();
+    await expect(page.getByRole('row').filter({ hasText: 'mirror' })).toContainText('Reachable');
+    // Choosing the server asks for a token instead of showing it.
+    await switcher.selectOption('mirror');
+    await expect(page.getByLabel('API token', { exact: true })).toBeVisible();
+  });
+}

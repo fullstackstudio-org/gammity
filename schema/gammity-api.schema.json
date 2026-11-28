@@ -9019,7 +9019,7 @@
           "type": "string"
         },
         "token": {
-          "description": "The API token, only for callers with the operator or admin role.",
+          "description": "The API token, only for callers with the admin role.",
           "type": [
             "string",
             "null"

@@ -36,6 +36,26 @@ pub const MAX_IMAGE_BYTES: usize = 1024 * 1024;
 /// Subdirectory of `settings.data_dir` for uploaded pictures.
 const IMAGES_DIR: &str = "images";
 
+/// Uploads run one at a time: each puts its file in place, commits the config and rolls the
+/// file back when the commit fails, which must not interleave with another upload.
+static UPLOADS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A file name next to `name` in `dir` that no other upload uses.
+fn scratch_path(dir: &FsPath, name: &str, what: &str) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    dir.join(format!(".{name}.{}.{n}.{what}", std::process::id()))
+}
+
+fn write_failed() -> Response {
+    fail(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "image_write_failed",
+        "the picture could not be stored in settings.data_dir",
+        &[],
+    )
+}
+
 /// The URL the dashboard loads the picture of `stream` from, if it has one.
 #[must_use]
 pub fn display_url(stream: &Stream) -> Option<String> {
@@ -234,7 +254,8 @@ pub(crate) async fn upload(
     let dir = data_dir(&config, api.config().path()).join(IMAGES_DIR);
     let name = format!("{id}.{ext}");
     let target = dir.join(&name);
-    let temp = dir.join(format!(".{name}.upload"));
+    let _one_at_a_time = UPLOADS.lock().await;
+    let temp = scratch_path(&dir, &name, "upload");
     let written = async {
         tokio::fs::create_dir_all(&dir).await?;
         tokio::fs::write(&temp, &body).await
@@ -242,12 +263,28 @@ pub(crate) async fn upload(
     .await;
     if let Err(e) = written {
         tracing::error!(stream = %id, "cannot store the stream picture: {e}");
-        return fail(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "image_write_failed",
-            "the picture could not be stored in settings.data_dir",
-            &[],
-        );
+        let _ = tokio::fs::remove_file(&temp).await;
+        return write_failed();
+    }
+    // The file goes in place before the config names it, so a committed config never points
+    // to a picture that is not there; the previous file is kept to roll back to.
+    let previous = scratch_path(&dir, &name, "previous");
+    let had_previous = match tokio::fs::rename(&target, &previous).await {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => {
+            tracing::error!(stream = %id, "cannot store the stream picture: {e}");
+            let _ = tokio::fs::remove_file(&temp).await;
+            return write_failed();
+        }
+    };
+    if let Err(e) = tokio::fs::rename(&temp, &target).await {
+        tracing::error!(stream = %id, "cannot store the stream picture: {e}");
+        let _ = tokio::fs::remove_file(&temp).await;
+        if had_previous {
+            let _ = tokio::fs::rename(&previous, &target).await;
+        }
+        return write_failed();
     }
     let value = format!("{IMAGES_DIR}/{name}");
     let target_id = id.clone();
@@ -276,21 +313,22 @@ pub(crate) async fn upload(
     )
     .await;
     if response.status().is_success() {
-        if let Err(e) = tokio::fs::rename(&temp, &target).await {
-            tracing::error!("cannot store the stream picture: {e}");
-            let _ = tokio::fs::remove_file(&temp).await;
-            return fail(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "image_write_failed",
-                "the picture could not be stored in settings.data_dir",
-                &[],
-            );
+        if had_previous {
+            let _ = tokio::fs::remove_file(&previous).await;
         }
         // The other format of an earlier upload is no longer referenced.
         let other = if ext == "png" { "jpg" } else { "png" };
         let _ = tokio::fs::remove_file(dir.join(format!("{}.{other}", target_name(&target)))).await;
     } else {
-        let _ = tokio::fs::remove_file(&temp).await;
+        // The config did not change: put back what was there.
+        let restored = if had_previous {
+            tokio::fs::rename(&previous, &target).await
+        } else {
+            tokio::fs::remove_file(&target).await
+        };
+        if let Err(e) = restored {
+            tracing::error!(stream = %id, "cannot restore the previous stream picture: {e}");
+        }
     }
     response
 }

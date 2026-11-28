@@ -12,7 +12,11 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -35,6 +39,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 const SLOT_POLL: Duration = Duration::from_millis(250);
 /// How long to wait before opening a CA device again after it failed.
 const REOPEN_AFTER: Duration = Duration::from_secs(5);
+/// Longest a new CAM thread waits for the thread of an earlier run on the same adapter to
+/// close the CA device before it opens the device itself.
+const JOIN_PREVIOUS: Duration = Duration::from_secs(2);
 
 /// A program that an input wants descrambled by the CI of an adapter.
 #[derive(Debug, Clone)]
@@ -49,8 +56,29 @@ pub struct CiProgramSpec {
 struct Inner {
     /// Per adapter id: the programs of its `ci` inputs.
     programs: Mutex<HashMap<String, Vec<CiProgramSpec>>>,
-    /// Per adapter id: the running CAM's command channel.
-    cams: Mutex<HashMap<String, mpsc::Sender<Cmd>>>,
+    /// Per adapter id: the generation and command channel of the running CAM.
+    cams: Mutex<HashMap<String, (u64, mpsc::Sender<Cmd>)>>,
+    /// Per adapter id: who owns its status, and the threads of stopped runs. Shared by the
+    /// hooks of successive adapter tasks of the same id.
+    slots: Mutex<HashMap<String, Arc<Slot>>>,
+    /// The last generation handed out (one per CAM thread; 0 means none).
+    generation: AtomicU64,
+}
+
+/// The CI state of one adapter id across runs.
+///
+/// A stopped CAM thread ends on its own (within one device call) and must not touch the
+/// status after that: a newer run may already have published its own. Every CAM thread gets
+/// a generation; only the thread whose generation is the `owner` writes the adapter status
+/// and the input states, and it does so while holding the lock, so a stop that takes the
+/// ownership away cannot interleave with a write.
+#[derive(Debug, Default)]
+struct Slot {
+    /// Generation of the CAM thread that owns the status; 0: none.
+    owner: Mutex<u64>,
+    /// Threads of stopped runs that may still hold the CA device; the next CAM thread joins
+    /// them (bounded by [`JOIN_PREVIOUS`]) before it opens the device.
+    exiting: Mutex<Vec<JoinHandle<()>>>,
 }
 
 /// See the [module documentation](self). Cheap to clone. Nothing runs until an adapter with
@@ -75,9 +103,24 @@ impl CiService {
         drop(all);
         let cams = lock(&self.inner.cams);
         for id in ids {
-            if let Some(tx) = cams.get(&id) {
+            if let Some((_, tx)) = cams.get(&id) {
                 let _ = tx.send(Cmd::Programs);
             }
+        }
+    }
+
+    fn slot(&self, adapter: &str) -> Arc<Slot> {
+        Arc::clone(
+            lock(&self.inner.slots)
+                .entry(adapter.to_owned())
+                .or_default(),
+        )
+    }
+
+    /// Sets the state of every `ci` input of `adapter` to `off`.
+    fn all_off(&self, adapter: &str) {
+        for spec in self.programs_of(adapter) {
+            spec.stats.set_state(DescrambleState::Off);
         }
     }
 
@@ -96,6 +139,7 @@ impl CaHookFactory for CiService {
             service: self.clone(),
             ctx,
             cam: Mutex::new(None),
+            seen: Mutex::new(Seen::default()),
         })
     }
 }
@@ -112,6 +156,7 @@ enum Cmd {
 
 struct Running {
     tx: mpsc::Sender<Cmd>,
+    generation: u64,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -120,7 +165,18 @@ pub struct CiHook {
     id: String,
     service: CiService,
     ctx: CaHookContext,
+    /// Lock order: `cam` before `seen`.
     cam: Mutex<Option<Running>>,
+    /// What the adapter told the hook so far, replayed to a CAM that starts while the
+    /// adapter runs (a reload that enables `ci`): the demand and the PMTs of the transponder
+    /// are only reported when they change.
+    seen: Mutex<Seen>,
+}
+
+#[derive(Debug, Default)]
+struct Seen {
+    demand: Option<Demand>,
+    pmts: BTreeMap<u16, Arc<[u8]>>,
 }
 
 impl std::fmt::Debug for CiHook {
@@ -132,21 +188,62 @@ impl std::fmt::Debug for CiHook {
 }
 
 impl CiHook {
+    /// Records what `cmd` reports (see [`Seen`]) and hands it to the running CAM.
     fn send(&self, cmd: Cmd) {
-        if let Some(running) = lock(&self.cam).as_ref() {
+        let cam = lock(&self.cam);
+        {
+            let mut seen = lock(&self.seen);
+            match &cmd {
+                Cmd::Pmt(pnr, section) => {
+                    seen.pmts.insert(*pnr, Arc::clone(section));
+                }
+                Cmd::Tune => seen.pmts.clear(),
+                Cmd::Demand(demand) => seen.demand.clone_from(demand),
+                Cmd::Config(_) | Cmd::Programs | Cmd::Stop => {}
+            }
+        }
+        if let Some(running) = cam.as_ref() {
             let _ = running.tx.send(cmd);
         }
     }
 
     fn stop(&self) {
         let running = lock(&self.cam).take();
-        if let Some(mut running) = running {
-            lock(&self.service.inner.cams).remove(&self.id);
-            let _ = running.tx.send(Cmd::Stop);
-            // The thread ends within one receive timeout; do not wait for a hanging driver.
-            drop(running.thread.take());
+        let slot = self.service.slot(&self.id);
+        let Some(mut running) = running else {
+            // No CAM of this hook; clear the status unless another run owns it.
+            if *lock(&slot.owner) == 0 {
+                (self.ctx.status)(None);
+            }
+            return;
+        };
+        {
+            let mut cams = lock(&self.service.inner.cams);
+            if cams
+                .get(&self.id)
+                .is_some_and(|(generation, _)| *generation == running.generation)
+            {
+                cams.remove(&self.id);
+            }
         }
-        (self.ctx.status)(None);
+        let _ = running.tx.send(Cmd::Stop);
+        {
+            // From here on the stopping thread writes nothing: its generation is no longer
+            // the owner.
+            let mut owner = lock(&slot.owner);
+            if *owner == running.generation {
+                *owner = 0;
+                self.service.all_off(&self.id);
+                (self.ctx.status)(None);
+            }
+        }
+        // The thread ends within one device call; do not wait for a hanging driver here. The
+        // next CAM thread of this adapter joins it before it opens the CA device.
+        if let Some(thread) = running.thread.take() {
+            let mut exiting = lock(&slot.exiting);
+            exiting.retain(|t| !t.is_finished());
+            exiting.push(thread);
+        }
     }
 }
 
@@ -169,8 +266,29 @@ impl CaHook for CiHook {
             }
             (false, true) => {
                 let (tx, rx) = mpsc::channel();
+                {
+                    // A CAM that starts while the adapter runs learns the current demand and
+                    // PMTs first.
+                    let seen = lock(&self.seen);
+                    let _ = tx.send(Cmd::Demand(seen.demand.clone()));
+                    for (pnr, section) in &seen.pmts {
+                        let _ = tx.send(Cmd::Pmt(*pnr, Arc::clone(section)));
+                    }
+                }
+                let generation = self
+                    .service
+                    .inner
+                    .generation
+                    .fetch_add(1, Ordering::Relaxed)
+                    + 1;
+                let slot = self.service.slot(&self.id);
+                let previous = std::mem::take(&mut *lock(&slot.exiting));
+                *lock(&slot.owner) = generation;
                 let cam_thread = CiCam {
                     id: self.id.clone(),
+                    generation,
+                    slot,
+                    previous,
                     service: self.service.clone(),
                     ctx: self.ctx.clone(),
                     adapter: Arc::clone(adapter),
@@ -187,9 +305,11 @@ impl CaHook for CiHook {
                     .spawn(move || cam_thread.run());
                 match thread {
                     Ok(thread) => {
-                        lock(&self.service.inner.cams).insert(self.id.clone(), tx.clone());
+                        lock(&self.service.inner.cams)
+                            .insert(self.id.clone(), (generation, tx.clone()));
                         *cam = Some(Running {
                             tx,
+                            generation,
                             thread: Some(thread),
                         });
                     }
@@ -233,6 +353,11 @@ fn host_config(adapter: &Adapter, unit: Duration) -> HostConfig {
 /// (every device call blocks).
 struct CiCam {
     id: String,
+    /// See [`Slot`].
+    generation: u64,
+    slot: Arc<Slot>,
+    /// Threads of earlier runs on this adapter, joined before the device is opened.
+    previous: Vec<JoinHandle<()>>,
     service: CiService,
     ctx: CaHookContext,
     adapter: Arc<Adapter>,
@@ -248,6 +373,7 @@ struct CiCam {
 impl CiCam {
     fn run(mut self) {
         tracing::info!(adapter = %self.id, "CI started");
+        self.join_previous();
         self.update_wanted();
         let mut last_slot = Instant::now() - SLOT_POLL;
         let mut buf = Vec::new();
@@ -284,10 +410,33 @@ impl CiCam {
             self.publish();
         }
         self.device = None;
-        for spec in self.service.programs_of(&self.id) {
-            spec.stats.set_state(DescrambleState::Off);
+        // A stop already took the ownership (and set the inputs off); only a thread that
+        // ends while it still owns the status cleans up after itself.
+        let owner = lock(&self.slot.owner);
+        if *owner == self.generation {
+            self.service.all_off(&self.id);
         }
+        drop(owner);
         tracing::info!(adapter = %self.id, "CI stopped");
+    }
+
+    /// Waits (at most [`JOIN_PREVIOUS`]) until the threads of earlier runs on this adapter
+    /// have closed the CA device: a second open of the same device fails with `EBUSY`.
+    fn join_previous(&mut self) {
+        let deadline = Instant::now() + JOIN_PREVIOUS;
+        for thread in std::mem::take(&mut self.previous) {
+            while !thread.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if thread.is_finished() {
+                let _ = thread.join();
+            } else {
+                tracing::warn!(
+                    adapter = %self.id,
+                    "the CI thread of an earlier run still holds the CA device"
+                );
+            }
+        }
     }
 
     fn act(&mut self, now: Instant) {
@@ -389,6 +538,12 @@ impl CiCam {
     }
 
     fn publish(&mut self) {
+        // Only the owner writes, and it holds the lock while it does (see `Slot`).
+        let slot = Arc::clone(&self.slot);
+        let owner = lock(&slot.owner);
+        if *owner != self.generation {
+            return;
+        }
         let mut status = self.host.status();
         if self.adapter.kind == AdapterType::Ci && status.state == CiState::NoModule {
             status

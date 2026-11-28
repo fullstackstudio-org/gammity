@@ -572,9 +572,13 @@ impl AdapterHub {
             });
             (samples, events)
         };
+        // The adapter config can hold key material (its default `descramble`); observers
+        // read this, so it is redacted like `GET /config` (`PUT` restores the placeholders).
+        let mut adapter_config = serde_json::to_value(adapter).unwrap_or_default();
+        gammity_config::redact::redact(&mut adapter_config);
         Some(AdapterDetail {
             row,
-            config: serde_json::to_value(adapter).unwrap_or_default(),
+            config: adapter_config,
             filters,
             services,
             streams: users_of(&config, id),

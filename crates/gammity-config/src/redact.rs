@@ -1,15 +1,18 @@
 //! Redacting secrets in a serialized config, and putting them back when a client returns a
 //! redacted config.
 //!
-//! `GET /config` shows every secret as the placeholder [`REDACTED`] (`"***"`):
+//! `GET /config` (and every other API answer that carries a piece of the config) shows every
+//! secret as the placeholder [`REDACTED`] (`"***"`):
 //!
 //! - the values of the keys in [`SECRET_KEYS`] (`passphrase`, `token_secret`, `password`,
-//!   `password_hash`, `token`, `token_hash`),
+//!   `password_hash`, `token`, `token_hash`, `des_key`), and every element of a list under
+//!   such a key (`token_deny`),
 //! - the key material of `descramble` and `scramble` objects (`key`, `esw`, `id`; these names
 //!   are only secret inside such an object: `id` is the name of every list entry and `key` is
 //!   a file path in `settings...tls`),
-//! - every value of a `headers` object,
-//! - the user info of a `url` (`http://***@host/path`).
+//! - every value of a `headers` or `query` object,
+//! - the user info and the query parameter values of a `url`
+//!   (`http://***@host/path?token=***`; parameter names stay visible).
 //!
 //! References to environment variables (`${env:NAME}`) are not secrets and stay visible.
 //!
@@ -17,11 +20,13 @@
 //! [`restore`] replaces every placeholder by the value stored at the same place in the running
 //! config, so a form that never saw a secret does not erase it. "The same place" follows the
 //! path, with list entries matched by their `id` (or `name` when they have no `id`); entries
-//! without either (the tokens of a static access backend) are matched by position, which is
-//! only accepted when the list kept its length. A placeholder without a stored counterpart
-//! is an error with its path: the client has to send the real value. Consequently `"***"`
-//! itself can never be used as a secret value, and [`placeholders`] lets a writer verify
-//! that no placeholder ever reaches the file.
+//! without either (the tokens of a static access backend, the elements of `token_deny`) are
+//! matched by position, which is only accepted when the list kept its length. The secrets of
+//! a URL are only put back while the URL keeps its scheme, host, port and path (so a changed
+//! address never receives the old credentials); query values are matched by parameter name.
+//! A placeholder without a stored counterpart is an error with its path: the client has to
+//! send the real value. Consequently `"***"` itself can never be used as a secret value, and
+//! [`placeholders`] lets a writer verify that no placeholder ever reaches the file.
 
 use serde_json::{Map, Value};
 
@@ -30,7 +35,7 @@ use crate::validate::Issue;
 /// Placeholder for a redacted secret.
 pub const REDACTED: &str = "***";
 
-/// Keys whose string value is a secret.
+/// Keys whose value is a secret: a string, or a list of strings that are all secrets.
 pub const SECRET_KEYS: &[&str] = &[
     "passphrase",
     "token_secret",
@@ -39,7 +44,11 @@ pub const SECRET_KEYS: &[&str] = &[
     "token",
     "token_hash",
     "des_key",
+    "token_deny",
 ];
+
+/// Keys whose object value maps names to secrets: every value of the object is a secret.
+const SECRET_MAP_KEYS: &[&str] = &["headers", "query"];
 
 /// Keys of the objects under a `descramble` or `scramble` key that hold key material.
 const CAS_SECRET_KEYS: &[&str] = &["key", "esw", "id"];
@@ -55,6 +64,10 @@ pub fn is_secret_key(key: &str) -> bool {
     SECRET_KEYS.contains(&key)
 }
 
+fn is_secret_map_key(key: &str) -> bool {
+    SECRET_MAP_KEYS.contains(&key)
+}
+
 fn is_env_reference(s: &str) -> bool {
     s.starts_with("${env:") && s.ends_with('}')
 }
@@ -68,14 +81,22 @@ fn redact_string(value: &mut Value) {
     }
 }
 
+/// Redacts the value of a [`SECRET_KEYS`] key: a string or a list of strings.
+fn redact_secret(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(redact_string),
+        _ => redact_string(value),
+    }
+}
+
 /// Replaces secrets in a serialized config (or any part of one) with [`REDACTED`].
 pub fn redact(value: &mut Value) {
     match value {
         Value::Object(map) => {
             for (key, v) in map.iter_mut() {
                 if is_secret_key(key) {
-                    redact_string(v);
-                } else if is_cas_object_key(key) {
+                    redact_secret(v);
+                } else if is_cas_object_key(key) && v.is_object() {
                     if let Value::Object(cas) = v {
                         for (name, value) in cas.iter_mut() {
                             if CAS_SECRET_KEYS.contains(&name.as_str()) {
@@ -83,15 +104,13 @@ pub fn redact(value: &mut Value) {
                             }
                         }
                     }
-                } else if key == "headers" {
-                    if let Value::Object(headers) = v {
-                        headers.values_mut().for_each(redact_string);
+                } else if is_secret_map_key(key) && v.is_object() {
+                    if let Value::Object(entries) = v {
+                        entries.values_mut().for_each(redact_string);
                     }
-                } else if key == "url" {
-                    if let Value::String(s) = v
-                        && let Some(redacted) = redact_url_user_info(s)
-                    {
-                        *s = redacted;
+                } else if key == "url" && v.is_string() {
+                    if let Value::String(s) = v {
+                        *s = redact_url(s);
                     }
                 } else {
                     redact(v);
@@ -103,21 +122,184 @@ pub fn redact(value: &mut Value) {
     }
 }
 
-/// `scheme://user:pass@host/rest` split into (`scheme://`, `user:pass`, `host/rest`); `None`
-/// without user info.
-fn split_user_info(url: &str) -> Option<(&str, &str, &str)> {
-    let start = url.find("://")? + 3;
-    let rest = &url[start..];
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let at = rest[..end].rfind('@')?;
-    Some((&url[..start], &rest[..at], &rest[at + 1..]))
+// ---- URLs -------------------------------------------------------------------------------
+
+/// A URL split into the parts that matter for redaction. Only text with `://` is a URL.
+struct UrlParts<'a> {
+    /// `scheme://`.
+    scheme: &'a str,
+    /// The user info (`user:pass`) without the `@`.
+    user_info: Option<&'a str>,
+    /// Host, port and path.
+    location: &'a str,
+    /// The query without the `?`.
+    query: Option<&'a str>,
+    /// The fragment with its `#`, or empty.
+    fragment: &'a str,
 }
 
-/// The URL with its user info replaced by [`REDACTED`]; `None` when it has none.
-fn redact_url_user_info(url: &str) -> Option<String> {
-    let (scheme, _, rest) = split_user_info(url)?;
-    Some(format!("{scheme}{REDACTED}@{rest}"))
+impl<'a> UrlParts<'a> {
+    fn parse(url: &'a str) -> Option<Self> {
+        let start = url.find("://")? + 3;
+        let (scheme, rest) = url.split_at(start);
+        let (rest, fragment) = rest.find('#').map_or((rest, ""), |i| rest.split_at(i));
+        let (rest, query) = match rest.split_once('?') {
+            Some((r, q)) => (r, Some(q)),
+            None => (rest, None),
+        };
+        let authority_end = rest.find('/').unwrap_or(rest.len());
+        let (user_info, location) = match rest[..authority_end].rfind('@') {
+            Some(at) => (Some(&rest[..at]), &rest[at + 1..]),
+            None => (None, rest),
+        };
+        Some(Self {
+            scheme,
+            user_info,
+            location,
+            query,
+            fragment,
+        })
+    }
+
+    /// The query parameters as (name, value); a parameter without `=` has no value.
+    fn params(&self) -> Vec<(&'a str, Option<&'a str>)> {
+        self.query
+            .map(|q| {
+                q.split('&')
+                    .map(|pair| match pair.split_once('=') {
+                        Some((name, value)) => (name, Some(value)),
+                        None => (pair, None),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Whether the user info or a query value is the placeholder.
+    fn has_placeholder(&self) -> bool {
+        self.user_info == Some(REDACTED)
+            || self
+                .params()
+                .iter()
+                .any(|(_, value)| *value == Some(REDACTED))
+    }
+
+    fn build(&self, user_info: Option<&str>, params: &[(&str, Option<String>)]) -> String {
+        let mut out = String::from(self.scheme);
+        if let Some(info) = user_info {
+            out.push_str(info);
+            out.push('@');
+        }
+        out.push_str(self.location);
+        if self.query.is_some() {
+            out.push('?');
+            let pairs: Vec<String> = params
+                .iter()
+                .map(|(name, value)| match value {
+                    Some(v) => format!("{name}={v}"),
+                    None => (*name).to_owned(),
+                })
+                .collect();
+            out.push_str(&pairs.join("&"));
+        }
+        out.push_str(self.fragment);
+        out
+    }
 }
+
+/// The URL with its user info and the values of its query parameters replaced by
+/// [`REDACTED`] (`https://***@host/live.ts?token=***`); parameter names, empty values and
+/// `${env:NAME}` references stay. Text that is not a URL is returned as is.
+#[must_use]
+pub fn redact_url(url: &str) -> String {
+    let Some(parts) = UrlParts::parse(url) else {
+        return url.to_owned();
+    };
+    if parts.user_info.is_none() && parts.query.is_none() {
+        return url.to_owned();
+    }
+    let params: Vec<(&str, Option<String>)> = parts
+        .params()
+        .into_iter()
+        .map(|(name, value)| {
+            let value = value.map(|v| {
+                if v.is_empty() || is_env_reference(v) {
+                    v.to_owned()
+                } else {
+                    REDACTED.to_owned()
+                }
+            });
+            (name, value)
+        })
+        .collect();
+    parts.build(parts.user_info.map(|_| REDACTED), &params)
+}
+
+/// Puts the stored secrets back into a URL that holds placeholders. The stored URL only
+/// counts when scheme, host, port and path are unchanged.
+fn restore_url(value: &mut Value, stored: Option<&Value>, path: &str, out: &mut Vec<Issue>) {
+    let Some(url) = value.as_str() else {
+        return;
+    };
+    let Some(parts) = UrlParts::parse(url) else {
+        return;
+    };
+    if !parts.has_placeholder() {
+        return;
+    }
+    let stored = stored
+        .and_then(Value::as_str)
+        .and_then(UrlParts::parse)
+        .filter(|s| s.scheme == parts.scheme && s.location == parts.location);
+    let Some(stored) = stored else {
+        out.push(missing(path));
+        return;
+    };
+    let mut complete = true;
+    let user_info = match parts.user_info {
+        Some(REDACTED) => match stored.user_info.filter(|i| *i != REDACTED) {
+            Some(info) => Some(info),
+            None => {
+                complete = false;
+                Some(REDACTED)
+            }
+        },
+        other => other,
+    };
+    let stored_params = stored.params();
+    let mut seen: Vec<&str> = Vec::new();
+    let mut params: Vec<(&str, Option<String>)> = Vec::new();
+    for (name, value) in parts.params() {
+        // The n-th parameter of a name matches the n-th stored one of that name.
+        let occurrence = seen.iter().filter(|n| **n == name).count();
+        seen.push(name);
+        let value = match value {
+            Some(REDACTED) => {
+                let found = stored_params
+                    .iter()
+                    .filter(|(n, _)| *n == name)
+                    .nth(occurrence)
+                    .and_then(|(_, v)| *v)
+                    .filter(|v| *v != REDACTED);
+                if let Some(v) = found {
+                    Some(v.to_owned())
+                } else {
+                    complete = false;
+                    Some(REDACTED.to_owned())
+                }
+            }
+            other => other.map(str::to_owned),
+        };
+        params.push((name, value));
+    }
+    if complete {
+        *value = Value::String(parts.build(user_info, &params));
+    } else {
+        out.push(missing(path));
+    }
+}
+
+// ---- restoring --------------------------------------------------------------------------
 
 /// Puts the stored secrets back into `incoming` wherever it holds the placeholder.
 ///
@@ -157,7 +339,7 @@ fn restore_at(incoming: &mut Value, current: Option<&Value>, path: &str, out: &m
                 let here = join(path, key);
                 let stored = current.and_then(|c| c.get(key));
                 if is_secret_key(key) {
-                    restore_secret(v, stored, &here, out);
+                    restore_secret_value(v, stored, &here, out);
                 } else if is_cas_object_key(key) && v.is_object() {
                     if let Value::Object(cas) = v {
                         let stored = stored.and_then(Value::as_object);
@@ -168,10 +350,10 @@ fn restore_at(incoming: &mut Value, current: Option<&Value>, path: &str, out: &m
                             }
                         }
                     }
-                } else if key == "headers" && v.is_object() {
-                    if let Value::Object(headers) = v {
+                } else if is_secret_map_key(key) && v.is_object() {
+                    if let Value::Object(entries) = v {
                         let stored = stored.and_then(Value::as_object);
-                        for (name, value) in headers.iter_mut() {
+                        for (name, value) in entries.iter_mut() {
                             let at = join(&here, name);
                             restore_secret(value, stored.and_then(|s| s.get(name)), &at, out);
                         }
@@ -214,6 +396,27 @@ fn counterpart<'a>(
     if same_len { stored.get(index) } else { None }
 }
 
+/// Restores the value of a [`SECRET_KEYS`] key: a string, or a list of strings matched by
+/// position (only while the list kept its length).
+fn restore_secret_value(
+    value: &mut Value,
+    stored: Option<&Value>,
+    path: &str,
+    out: &mut Vec<Issue>,
+) {
+    if let Value::Array(items) = value {
+        let stored = stored
+            .and_then(Value::as_array)
+            .filter(|s| s.len() == items.len());
+        for (i, item) in items.iter_mut().enumerate() {
+            let at = format!("{path}[{i}]");
+            restore_secret(item, stored.and_then(|s| s.get(i)), &at, out);
+        }
+    } else {
+        restore_secret(value, stored, path, out);
+    }
+}
+
 fn restore_secret(value: &mut Value, stored: Option<&Value>, path: &str, out: &mut Vec<Issue>) {
     if value.as_str() != Some(REDACTED) {
         return;
@@ -224,26 +427,7 @@ fn restore_secret(value: &mut Value, stored: Option<&Value>, path: &str, out: &m
     }
 }
 
-fn restore_url(value: &mut Value, stored: Option<&Value>, path: &str, out: &mut Vec<Issue>) {
-    let Some(url) = value.as_str() else {
-        return;
-    };
-    let Some((scheme, user_info, rest)) = split_user_info(url) else {
-        return;
-    };
-    if user_info != REDACTED {
-        return;
-    }
-    let stored_info = stored
-        .and_then(Value::as_str)
-        .and_then(split_user_info)
-        .map(|(_, info, _)| info)
-        .filter(|info| *info != REDACTED);
-    match stored_info {
-        Some(info) => *value = Value::String(format!("{scheme}{info}@{rest}")),
-        None => out.push(missing(path)),
-    }
-}
+// ---- finding placeholders ---------------------------------------------------------------
 
 /// Paths of every placeholder in a serialized config that sits where [`redact`] would put
 /// one; a config containing any of them must not be written.
@@ -270,8 +454,16 @@ fn collect_object(map: &Map<String, Value>, path: &str, found: &mut Vec<String>)
     for (key, v) in map {
         let here = join(path, key);
         if is_secret_key(key) {
-            if v.as_str() == Some(REDACTED) {
-                found.push(here);
+            match v {
+                Value::Array(items) => {
+                    for (i, item) in items.iter().enumerate() {
+                        if item.as_str() == Some(REDACTED) {
+                            found.push(format!("{here}[{i}]"));
+                        }
+                    }
+                }
+                _ if v.as_str() == Some(REDACTED) => found.push(here),
+                _ => {}
             }
         } else if is_cas_object_key(key) && v.is_object() {
             if let Value::Object(cas) = v {
@@ -282,18 +474,18 @@ fn collect_object(map: &Map<String, Value>, path: &str, found: &mut Vec<String>)
                     }
                 }
             }
-        } else if key == "headers" && v.is_object() {
-            if let Value::Object(headers) = v {
-                for (name, value) in headers {
+        } else if is_secret_map_key(key) && v.is_object() {
+            if let Value::Object(entries) = v {
+                for (name, value) in entries {
                     if value.as_str() == Some(REDACTED) {
                         found.push(join(&here, name));
                     }
                 }
             }
-        } else if key == "url" {
+        } else if key == "url" && v.is_string() {
             if v.as_str()
-                .and_then(split_user_info)
-                .is_some_and(|(_, info, _)| info == REDACTED)
+                .and_then(UrlParts::parse)
+                .is_some_and(|p| p.has_placeholder())
             {
                 found.push(here);
             }
@@ -332,7 +524,7 @@ mod tests {
         assert_eq!(v["auth"]["play"]["token_secret"], REDACTED);
         assert_eq!(v["users"][0]["password_hash"], REDACTED);
         let input = &v["streams"][0]["inputs"][0];
-        assert_eq!(input["url"], "http://***@example.invalid/x?y=1");
+        assert_eq!(input["url"], "http://***@example.invalid/x?y=***");
         assert_eq!(input["headers"]["Authorization"], REDACTED);
         assert_eq!(input["headers"]["X-Env"], "${env:TOKEN}");
         assert_eq!(v["streams"][0]["inputs"][1]["passphrase"], REDACTED);
@@ -400,5 +592,205 @@ mod tests {
         let issues = restore(&mut shorter, &original, "x");
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].path, "x.tokens[0].token");
+    }
+
+    #[test]
+    fn url_query_values_are_redacted_and_restored_by_name() {
+        let original = json!({ "streams": [{ "id": "a", "inputs": [
+            { "type": "http", "id": "h",
+              "url": "http://provider.invalid/live.ts?token=t0k&flag&empty=&k=1&k=2&e=${env:E}#frag" }
+        ] }] });
+        let mut v = original.clone();
+        redact(&mut v);
+        let url = v["streams"][0]["inputs"][0]["url"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            url,
+            "http://provider.invalid/live.ts?token=***&flag&empty=&k=***&k=***&e=${env:E}#frag"
+        );
+        assert_eq!(placeholders(&v), ["streams[0].inputs[0].url"]);
+        // Reordered parameters still find their values by name (and occurrence).
+        v["streams"][0]["inputs"][0]["url"] =
+            json!("http://provider.invalid/live.ts?k=***&token=***&k=***&new=x");
+        assert!(restore(&mut v, &original, "").is_empty());
+        assert_eq!(
+            v["streams"][0]["inputs"][0]["url"],
+            "http://provider.invalid/live.ts?k=1&token=t0k&k=2&new=x"
+        );
+        // A placeholder for a parameter that was never stored is an error.
+        let mut unknown = json!({ "streams": [{ "id": "a", "inputs": [
+            { "type": "http", "id": "h", "url": "http://provider.invalid/live.ts?other=***" }
+        ] }] });
+        let issues = restore(&mut unknown, &original, "");
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].path, "streams[0].inputs[0].url");
+    }
+
+    #[test]
+    fn url_secrets_do_not_move_to_another_address() {
+        let original = json!({ "auth": { "backends": [
+            { "type": "http", "id": "b", "url": "https://u:p@portal.invalid/check?key=k3y" }
+        ] } });
+        for changed in [
+            "https://***@other.invalid/check?key=***",
+            "https://portal.invalid/check?key=***",
+            "https://***@portal.invalid/other?key=k",
+            "http://***@portal.invalid/check",
+        ] {
+            let mut v = json!({ "auth": { "backends": [
+                { "type": "http", "id": "b", "url": changed }
+            ] } });
+            let issues = restore(&mut v, &original, "");
+            let same_place = changed.starts_with("https://portal.invalid/check");
+            if same_place {
+                // Same address without user info: the key comes back.
+                assert!(issues.is_empty(), "{changed}: {issues:?}");
+                assert_eq!(
+                    v["auth"]["backends"][0]["url"],
+                    "https://portal.invalid/check?key=k3y"
+                );
+            } else {
+                assert_eq!(issues.len(), 1, "{changed}");
+                assert_eq!(issues[0].path, "auth.backends[0].url");
+                assert_eq!(v["auth"]["backends"][0]["url"], changed);
+            }
+        }
+    }
+
+    #[test]
+    fn query_maps_and_token_deny_are_secrets() {
+        let original = json!({ "auth": {
+            "token_deny": ["revoked-1", "${env:REVOKED}", "revoked-2"],
+            "backends": [{ "type": "flussonic", "id": "m", "url": "http://m.invalid/",
+                           "query": { "api_key": "k-1", "env": "${env:K}" } }]
+        } });
+        let mut v = original.clone();
+        redact(&mut v);
+        assert_eq!(
+            v["auth"]["token_deny"],
+            json!(["***", "${env:REVOKED}", "***"])
+        );
+        assert_eq!(v["auth"]["backends"][0]["query"]["api_key"], REDACTED);
+        assert_eq!(v["auth"]["backends"][0]["query"]["env"], "${env:K}");
+        assert_eq!(
+            placeholders(&v),
+            [
+                "auth.backends[0].query.api_key",
+                "auth.token_deny[0]",
+                "auth.token_deny[2]"
+            ]
+        );
+        let mut back = v.clone();
+        assert!(restore(&mut back, &original, "").is_empty());
+        assert_eq!(back, original);
+        // A deny list that changed its length cannot be matched by position.
+        let mut shorter = v.clone();
+        shorter["auth"]["token_deny"] = json!(["***", "new"]);
+        let issues = restore(&mut shorter, &original, "");
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].path, "auth.token_deny[0]");
+    }
+
+    /// A step on the way from the root of the config to a value.
+    #[derive(Debug, Clone)]
+    enum Step {
+        Key(String),
+        Item,
+        Entry,
+    }
+
+    /// Collects the path of every `Secret` in the config schema (following `$ref`s, every
+    /// variant of `oneOf`/`anyOf`/`allOf`, list items and map values).
+    fn secret_paths(
+        schema: &Value,
+        defs: &Map<String, Value>,
+        path: &mut Vec<Step>,
+        stack: &mut Vec<String>,
+        out: &mut Vec<Vec<Step>>,
+    ) {
+        let Some(obj) = schema.as_object() else {
+            return;
+        };
+        if let Some(reference) = obj.get("$ref").and_then(Value::as_str) {
+            let name = reference.trim_start_matches("#/$defs/").to_owned();
+            if name == "Secret" {
+                out.push(path.clone());
+            } else if !stack.contains(&name)
+                && let Some(def) = defs.get(&name)
+            {
+                stack.push(name);
+                secret_paths(def, defs, path, stack, out);
+                stack.pop();
+            }
+        }
+        for combinator in ["oneOf", "anyOf", "allOf"] {
+            for variant in obj
+                .get(combinator)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                secret_paths(variant, defs, path, stack, out);
+            }
+        }
+        if let Some(properties) = obj.get("properties").and_then(Value::as_object) {
+            for (key, property) in properties {
+                path.push(Step::Key(key.clone()));
+                secret_paths(property, defs, path, stack, out);
+                path.pop();
+            }
+        }
+        if let Some(items) = obj.get("items") {
+            path.push(Step::Item);
+            secret_paths(items, defs, path, stack, out);
+            path.pop();
+        }
+        if let Some(values) = obj.get("additionalProperties") {
+            path.push(Step::Entry);
+            secret_paths(values, defs, path, stack, out);
+            path.pop();
+        }
+    }
+
+    /// A minimal config document with `value` at `path`.
+    fn document(path: &[Step], value: Value) -> Value {
+        path.iter().rev().fold(value, |inner, step| match step {
+            Step::Key(key) => json!({ key.clone(): inner }),
+            Step::Item => json!([inner]),
+            Step::Entry => json!({ "entry": inner }),
+        })
+    }
+
+    /// Guard: every `Secret` field of the model, wherever it sits, is redacted, reported as
+    /// a placeholder and restored. A new `Secret` field that the key lists miss fails here.
+    #[test]
+    fn every_secret_field_of_the_schema_is_redacted_and_restored() {
+        const SENTINEL: &str = "sentinel-secret-7f3a";
+        let schema = crate::schema::json_schema();
+        let defs = schema["$defs"].as_object().expect("$defs").clone();
+        let mut paths = Vec::new();
+        secret_paths(&schema, &defs, &mut Vec::new(), &mut Vec::new(), &mut paths);
+        assert!(paths.len() >= 20, "the schema walk found only {paths:?}");
+        let mut all = Vec::new();
+        for path in &paths {
+            let original = document(path, json!(SENTINEL));
+            let mut shown = original.clone();
+            redact(&mut shown);
+            assert!(
+                !shown.to_string().contains(SENTINEL),
+                "a Secret at {path:?} is not redacted: {shown}"
+            );
+            assert_eq!(placeholders(&shown).len(), 1, "{path:?}: {shown}");
+            let issues = restore(&mut shown, &original, "");
+            assert!(issues.is_empty(), "{path:?}: {issues:?}");
+            assert_eq!(shown, original, "{path:?} is not restored");
+            all.push(original);
+        }
+        // And all of them together in one document.
+        let mut together = Value::Array(all);
+        redact(&mut together);
+        assert!(!together.to_string().contains(SENTINEL));
     }
 }

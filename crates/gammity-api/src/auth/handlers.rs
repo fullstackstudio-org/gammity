@@ -69,20 +69,28 @@ pub(crate) async fn login(
     }
     // Requests without a known address share one bucket.
     let key = ip.unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
-    if let Err(retry) = auth.limiter().check(key, Instant::now()) {
-        let mut r = fail(
-            StatusCode::TOO_MANY_REQUESTS,
-            "rate_limited",
-            "too many failed logins; try again later",
-            &[],
-        );
-        let secs = retry.as_secs().max(1).to_string();
-        if let Ok(v) = HeaderValue::from_str(&secs) {
-            r.headers_mut().insert(header::RETRY_AFTER, v);
+    // The attempt counts from here on (see `rate_limit`), so parallel requests cannot all
+    // pass while the password checks run.
+    let limit = config.auth.login_rate_limit;
+    let reserved = auth.limiter().reserve(key, limit, Instant::now());
+    let reserved = match reserved {
+        Ok(at) => at,
+        Err(retry) => {
+            let mut r = fail(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "too many failed logins; try again later",
+                &[],
+            );
+            let secs = retry.as_secs().max(1).to_string();
+            if let Ok(v) = HeaderValue::from_str(&secs) {
+                r.headers_mut().insert(header::RETRY_AFTER, v);
+            }
+            return r;
         }
-        return r;
-    }
+    };
     let Ok(request) = serde_json::from_slice::<LoginRequest>(&body) else {
+        auth.limiter().release(key, reserved);
         return fail(
             StatusCode::BAD_REQUEST,
             "bad_request",
@@ -91,6 +99,7 @@ pub(crate) async fn login(
         );
     };
     if request.user.len() > MAX_FIELD || request.password.len() > MAX_FIELD {
+        auth.limiter().release(key, reserved);
         return fail(
             StatusCode::BAD_REQUEST,
             "bad_request",
@@ -102,8 +111,7 @@ pub(crate) async fn login(
     let hash = user.map(|u| u.password_hash.clone());
     let verified = password::verify(request.password, hash).await;
     let Some(user) = user.filter(|_| verified) else {
-        auth.limiter()
-            .failure(key, config.auth.login_rate_limit, Instant::now());
+        auth.limiter().failure(key, limit, reserved, Instant::now());
         // Neither the name nor the password is logged: users mistype one for the other.
         tracing::info!(client = ?ip, "failed login");
         return fail(

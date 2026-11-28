@@ -279,9 +279,10 @@ On the remote server (Studio 2):
   dashboard should restart streams there) and put it in the local config, preferably as `${env:NAME}`.
 - The remote server must list the origin of the dashboard (scheme, host and port as the browser shows them) in
   `http.cors_origins`; see [api.md](api.md#cross-origin-requests-httpcors_origins) for what that allows.
-- Who gets the token: dashboard users with the operator or admin role receive it from `GET /api/v1/servers` and
-  their browser keeps it in memory; observers never see it. An observer (or anyone, for a server without a token
-  in the config) can paste a token of their own, which stays in that browser tab and goes only to that server.
+- Who gets the token: only dashboard users with the admin role receive it from `GET /api/v1/servers`, and their
+  browser keeps it in memory; operators and observers never see it (a token works for whoever holds it, with its
+  role on the remote server). An operator or observer (or anyone, for a server without a token in the config) can
+  paste a token of their own, which stays in that browser tab and goes only to that server.
 - The "All servers" page needs no token in the browser: the local server asks each remote server itself.
 - Login, users and the server list always stay on the local server. On a remote server the dashboard allows what
   the token's role allows there.
