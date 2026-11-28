@@ -646,6 +646,14 @@ async fn play_policy_tokens_users_and_networks() {
     let head = async |uri: &str, headers: &[(&str, &str)]| {
         h.call(Method::HEAD, uri, peer, headers, None).await.status
     };
+    // The streams register their play endpoints shortly after `apply`: wait for that first, so
+    // a 404 below means a refused stream and not a stream that is not up yet.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while head("/play/a", &[]).await == StatusCode::NOT_FOUND
+        && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     // Open stream.
     assert_eq!(head("/play/a", &[]).await, StatusCode::OK);
 
