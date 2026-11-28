@@ -106,6 +106,7 @@ impl Input {
 /// UDP or RTP input.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::url_options::url_shorthand_schema)]
 pub struct UdpInput {
     /// Input id, unique within the stream.
     pub id: String,
@@ -301,6 +302,7 @@ pub enum SrtMode {
 /// SRT input.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::url_options::url_shorthand_schema)]
 pub struct SrtInput {
     /// Input id, unique within the stream.
     pub id: String,

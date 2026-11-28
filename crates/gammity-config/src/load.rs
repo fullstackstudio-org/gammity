@@ -96,17 +96,25 @@ pub fn load_file(path: impl AsRef<Path>) -> Result<Loaded, ConfigError> {
 
 /// Parse and validate config text.
 pub fn load_str(text: &str) -> Result<Loaded, ConfigError> {
-    finish(parse_str(text)?)
+    load_value(&syntax_checked(text)?)
 }
 
-/// Parse and validate an already parsed JSON value.
+/// Parse and validate an already parsed JSON value. Astra-style URL options in the inputs
+/// are expanded first ([`crate::url_options`]); their warnings come first in
+/// [`Loaded::warnings`].
 pub fn load_value(value: &Value) -> Result<Loaded, ConfigError> {
-    finish(parse_value(value)?)
+    let (config, mut findings) = expand_and_parse(value)?;
+    findings.extend(validate(&config));
+    split(config, findings)
 }
 
 /// Validate a parsed config and split the findings.
 pub fn finish(config: Config) -> Result<Loaded, ConfigError> {
     let issues = validate(&config);
+    split(config, issues)
+}
+
+fn split(config: Config, issues: Vec<Issue>) -> Result<Loaded, ConfigError> {
     if has_errors(&issues) {
         Err(ConfigError::Invalid(issues))
     } else {
@@ -117,19 +125,38 @@ pub fn finish(config: Config) -> Result<Loaded, ConfigError> {
     }
 }
 
+/// Expands the URL options, then deserializes. Errors in the options end the load with all
+/// findings so far.
+fn expand_and_parse(value: &Value) -> Result<(Config, Vec<Issue>), ConfigError> {
+    let mut value = value.clone();
+    let findings = crate::url_options::expand(&mut value);
+    if has_errors(&findings) {
+        return Err(ConfigError::Invalid(findings));
+    }
+    Ok((parse_expanded(&value)?, findings))
+}
+
 /// Parse config text without semantic validation.
 pub fn parse_str(text: &str) -> Result<Config, ConfigError> {
-    let value: Value = serde_json::from_str(text).map_err(|e| ConfigError::Syntax {
+    parse_value(&syntax_checked(text)?)
+}
+
+fn syntax_checked(text: &str) -> Result<Value, ConfigError> {
+    serde_json::from_str(text).map_err(|e| ConfigError::Syntax {
         line: e.line(),
         column: e.column(),
         message: e.to_string(),
-    })?;
-    parse_value(&value)
+    })
 }
 
 /// Parse a JSON value into a [`Config`] without semantic validation. Errors carry the exact
-/// path of the offending key, for example `streams[2].outputs[0].port`.
+/// path of the offending key, for example `streams[2].outputs[0].port`. URL options are
+/// expanded; their warnings are dropped (use [`load_value`] to get them).
 pub fn parse_value(value: &Value) -> Result<Config, ConfigError> {
+    expand_and_parse(value).map(|(config, _)| config)
+}
+
+fn parse_expanded(value: &Value) -> Result<Config, ConfigError> {
     match serde_path_to_error::deserialize::<_, Config>(value) {
         Ok(config) => Ok(config),
         Err(err) => {

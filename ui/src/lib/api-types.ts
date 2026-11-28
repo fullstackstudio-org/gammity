@@ -453,6 +453,10 @@ export type ServerMessage = (Hello & {
   type: "streams.snapshot";
 }) | (StreamsUpdate & {
   type: "streams.update";
+}) | (SessionsSnapshot & {
+  type: "sessions.snapshot";
+}) | (SessionsUpdate & {
+  type: "sessions.update";
 }) | (SystemStats & {
   type: "system.stats";
 }) | (LogBatch & {
@@ -471,26 +475,68 @@ export type ServerMessage = (Hello & {
 
 /** A client session. */
 export interface SessionInfo {
-  /** Seconds since the start. */
+  /** Seconds since the start, as of the moment this object was built. */
   age_s: number;
+  /** Current delivery rate in bits per second (bytes of the last second). */
+  bitrate_bps: number;
   /** Bytes delivered. */
   bytes_sent: number;
   /** Chunks dropped. */
   dropped_chunks: number;
   /** Session id. */
   id: number;
+  /** Client IP address, after `trusted_proxies` handling. */
+  ip?: string | null;
   /** Lag episodes. */
   lag_events: number;
   /** Output serving the client. */
   output: string;
-  /** Client address. */
+  /** Protocol specific peer details, such as the SRT stream id and peer version. */
+  peer_info?: string | null;
+  /** How the client receives the stream: `http_ts`, `hls`, `dash` or `srt`. */
+  protocol: string;
+  /** Query parameters of the request, with credentials redacted. */
+  query?: SessionParam[];
+  /** Client address, without the port when it is not known (behind a trusted proxy). */
   remote?: string | null;
   /** Start time, Unix milliseconds. */
   started_at_ms: number;
   /** Stream being watched. */
   stream: string;
-  /** Client `User-Agent`. */
+  /** Authenticated user, if known. */
+  user?: string | null;
+  /** Client `User-Agent` (HTTP protocols). */
   user_agent?: string | null;
+}
+
+/** One query parameter of the request that opened a session. */
+export interface SessionParam {
+  /** Parameter name. */
+  key: string;
+  /** Value as sent; the value of a credential-like parameter (`token`, `password`, ...) is
+   * replaced by `***`. */
+  value: string;
+}
+
+/** All client sessions (`sessions.snapshot`). */
+export interface SessionsSnapshot {
+  /** Sequence number; updates with a lower or equal number are already included. */
+  seq: number;
+  /** All sessions, oldest first. */
+  sessions: SessionInfo[];
+}
+
+/** Sessions that appeared, changed or ended since the previous tick (`sessions.update`).
+ * Only sent when something changed. */
+export interface SessionsUpdate {
+  /** Sessions that were opened. */
+  added: SessionInfo[];
+  /** Ids of sessions that ended. */
+  removed: number[];
+  /** Sequence number. */
+  seq: number;
+  /** Sessions whose numbers changed (bytes, bitrate, lag). */
+  updated: SessionInfo[];
 }
 
 /** Datapath counters of a stream. */

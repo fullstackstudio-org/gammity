@@ -7,18 +7,25 @@
 //!
 //! Access control is not implemented yet. The place for it is [`PlayAccess::authorize`], which
 //! runs before a client is accepted; task 3.4 plugs the real policy (CIDR, tokens) in there.
-//! [`PlayAccess::client_addr`] is the hook for `X-Forwarded-For` from trusted proxies.
+//!
+//! The client address is the TCP peer, unless the peer is inside `http.trusted_proxies`: then
+//! `X-Forwarded-For` (or `X-Real-IP`) names the client, see [`forwarded_client`]. Headers from
+//! any other peer are ignored, so a client cannot choose the address that is recorded and
+//! checked.
 
 use std::fmt;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
+use arc_swap::ArcSwap;
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
+use gammity_config::model::Cidr;
+use gammity_core::session::sanitize_query;
 use gammity_core::{OutputId, SessionError, StreamId, SupervisorView};
 use gammity_output::{ClientRequest, ClientStream, PlayRegistry};
 
@@ -55,8 +62,8 @@ pub struct PlayDenied {
 
 /// Access control for play clients (hook for task 3.4).
 pub trait PlayAccess: Send + Sync + fmt::Debug + 'static {
-    /// The address to record and check for this client. The default is the TCP peer; a later
-    /// implementation honours `X-Forwarded-For` when the peer is a trusted proxy.
+    /// The address to record and check for this client. `peer` already went through the
+    /// trusted proxy handling ([`forwarded_client`]); the default keeps it.
     fn client_addr(&self, peer: Option<SocketAddr>, _headers: &HeaderMap) -> Option<SocketAddr> {
         peer
     }
@@ -81,6 +88,8 @@ pub struct PlayState {
     registry: PlayRegistry,
     view: SupervisorView,
     access: Arc<dyn PlayAccess>,
+    /// `http.trusted_proxies`; shared by all clones, so a config reload reaches every listener.
+    trusted_proxies: Arc<ArcSwap<Vec<Cidr>>>,
 }
 
 impl PlayState {
@@ -90,7 +99,14 @@ impl PlayState {
             registry,
             view,
             access: Arc::new(AllowAll),
+            trusted_proxies: Arc::new(ArcSwap::from_pointee(Vec::new())),
         }
+    }
+
+    /// Sets the networks whose `X-Forwarded-For` / `X-Real-IP` headers are believed
+    /// (`http.trusted_proxies`). Takes effect for the next client, on all clones of this state.
+    pub fn set_trusted_proxies(&self, proxies: Vec<Cidr>) {
+        self.trusted_proxies.store(Arc::new(proxies));
     }
 
     /// Replaces the access policy.
@@ -130,7 +146,10 @@ pub(crate) fn serve(
         return Some(r);
     }
 
-    let remote = state.access.client_addr(peer, headers);
+    let trusted = state.trusted_proxies.load();
+    let remote = state
+        .access
+        .client_addr(forwarded_client(peer, headers, &trusted), headers);
     let request = PlayRequest {
         path,
         query: uri.query(),
@@ -153,17 +172,74 @@ pub(crate) fn serve(
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
         .map(|v| v.chars().take(MAX_USER_AGENT).collect::<String>());
+    let query = uri.query().map(sanitize_query).unwrap_or_default();
     match endpoint.open_client(
         state.registry.sessions(),
         &info.bus,
         &info.psi,
-        ClientRequest { remote, user_agent },
+        ClientRequest {
+            remote,
+            user_agent,
+            user: None,
+            query,
+        },
     ) {
         Ok(client) => Some(ts_response(Body::from_stream(ClientBody {
             inner: client,
             ended: false,
         }))),
         Err(SessionError::Full(_)) => Some(unavailable("too many clients")),
+    }
+}
+
+/// The client address behind trusted proxies.
+///
+/// When `peer` is inside `trusted`, the address is taken from `X-Forwarded-For`: the entries
+/// are read from the right (the proxy nearest to us appended last) and trusted proxies are
+/// skipped, so the first address that is not a trusted proxy is the client. When every entry
+/// is a trusted proxy, the leftmost is used. Without `X-Forwarded-For`, `X-Real-IP` is used.
+/// Unparsable entries end the search (the chain is not believable beyond them). The port of
+/// a forwarded client is unknown and reported as 0.
+///
+/// A peer outside `trusted`, or none, is returned unchanged and the headers are ignored.
+#[must_use]
+pub fn forwarded_client(
+    peer: Option<SocketAddr>,
+    headers: &HeaderMap,
+    trusted: &[Cidr],
+) -> Option<SocketAddr> {
+    let peer_addr = peer?;
+    let is_trusted = |ip: IpAddr| trusted.iter().any(|c| c.contains(ip.to_canonical()));
+    if !is_trusted(peer_addr.ip()) {
+        return peer;
+    }
+    let chain: Vec<&str> = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .collect();
+    let mut client = None;
+    for entry in chain.iter().rev() {
+        let Ok(ip) = entry.parse::<IpAddr>() else {
+            break;
+        };
+        client = Some(ip);
+        if !is_trusted(ip) {
+            break;
+        }
+    }
+    if client.is_none() {
+        client = headers
+            .get("x-real-ip")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<IpAddr>().ok());
+    }
+    match client {
+        Some(ip) => Some(SocketAddr::new(ip.to_canonical(), 0)),
+        None => peer,
     }
 }
 
@@ -210,5 +286,106 @@ impl futures_core::Stream for ClientBody {
             }
             Poll::Pending => Poll::Pending,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for (k, v) in pairs {
+            h.append(*k, HeaderValue::from_str(v).unwrap());
+        }
+        h
+    }
+
+    fn cidrs(list: &[&str]) -> Vec<Cidr> {
+        list.iter().map(|c| c.parse().unwrap()).collect()
+    }
+
+    fn peer(addr: &str) -> Option<SocketAddr> {
+        Some(addr.parse().unwrap())
+    }
+
+    #[test]
+    fn untrusted_peer_cannot_choose_its_address() {
+        let h = headers(&[("x-forwarded-for", "1.2.3.4"), ("x-real-ip", "5.6.7.8")]);
+        let trusted = cidrs(&["10.0.0.0/8"]);
+        assert_eq!(
+            forwarded_client(peer("203.0.113.9:4000"), &h, &trusted),
+            peer("203.0.113.9:4000")
+        );
+        // No trusted proxies at all: the headers never count.
+        assert_eq!(
+            forwarded_client(peer("10.0.0.1:4000"), &h, &[]),
+            peer("10.0.0.1:4000")
+        );
+    }
+
+    #[test]
+    fn trusted_peer_uses_forwarded_for() {
+        let h = headers(&[("x-forwarded-for", "198.51.100.7")]);
+        let trusted = cidrs(&["10.0.0.0/8"]);
+        assert_eq!(
+            forwarded_client(peer("10.1.2.3:4000"), &h, &trusted),
+            peer("198.51.100.7:0")
+        );
+    }
+
+    #[test]
+    fn spoofed_left_entries_are_skipped() {
+        // The client sent "9.9.9.9"; our proxy appended the real peer and a second proxy its own.
+        let h = headers(&[("x-forwarded-for", "9.9.9.9, 198.51.100.7, 10.0.0.5")]);
+        let trusted = cidrs(&["10.0.0.0/8"]);
+        assert_eq!(
+            forwarded_client(peer("10.0.0.1:1"), &h, &trusted),
+            peer("198.51.100.7:0")
+        );
+    }
+
+    #[test]
+    fn several_header_lines_form_one_chain() {
+        let h = headers(&[
+            ("x-forwarded-for", "198.51.100.7"),
+            ("x-forwarded-for", "10.0.0.5"),
+        ]);
+        let trusted = cidrs(&["10.0.0.0/8"]);
+        assert_eq!(
+            forwarded_client(peer("10.0.0.1:1"), &h, &trusted),
+            peer("198.51.100.7:0")
+        );
+    }
+
+    #[test]
+    fn all_trusted_chain_gives_the_leftmost() {
+        let h = headers(&[("x-forwarded-for", "10.9.9.9, 10.0.0.5")]);
+        let trusted = cidrs(&["10.0.0.0/8"]);
+        assert_eq!(
+            forwarded_client(peer("10.0.0.1:1"), &h, &trusted),
+            peer("10.9.9.9:0")
+        );
+    }
+
+    #[test]
+    fn real_ip_is_the_fallback_and_garbage_is_ignored() {
+        let trusted = cidrs(&["10.0.0.0/8", "fd00::/8"]);
+        let h = headers(&[("x-real-ip", "198.51.100.8")]);
+        assert_eq!(
+            forwarded_client(peer("10.0.0.1:1"), &h, &trusted),
+            peer("198.51.100.8:0")
+        );
+        let h = headers(&[("x-forwarded-for", "not-an-ip"), ("x-real-ip", "also bad")]);
+        assert_eq!(
+            forwarded_client(peer("10.0.0.1:1"), &h, &trusted),
+            peer("10.0.0.1:1")
+        );
+        // IPv6 and an IPv4-mapped peer address.
+        let h = headers(&[("x-forwarded-for", "2001:db8::1")]);
+        assert_eq!(
+            forwarded_client(peer("[::ffff:10.0.0.1]:1"), &h, &trusted),
+            peer("[2001:db8::1]:0")
+        );
     }
 }

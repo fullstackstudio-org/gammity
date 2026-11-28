@@ -99,11 +99,12 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     let epg = epg::start(&tracker, &cancel);
     let api = api.with_epg(epg.clone());
     api.start();
-    let mut listeners = Listeners::new(play, Some(api.clone()));
+    let mut listeners = Listeners::new(play.clone(), Some(api.clone()));
 
     // Subscribe before the first apply so no change can slip in between.
     let mut events = store.subscribe();
     let config = store.config();
+    play.set_trusted_proxies(config.http.trusted_proxies.clone());
     engine.apply(Arc::clone(&config)).await;
     epg::apply(&epg, &config);
     let failed = listeners
@@ -131,6 +132,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
             event = events.recv() => match event {
                 Ok(ConfigEvent::Changed { .. }) | Err(RecvError::Lagged(_)) => {
                     let config = store.config();
+                    play.set_trusted_proxies(config.http.trusted_proxies.clone());
                     apply_config(&store, &mut engine, &mut listeners, &epg, &config).await;
                     if config.logging != applied_logging {
                         log.apply(&config.logging);

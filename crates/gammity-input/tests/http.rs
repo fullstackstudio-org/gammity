@@ -190,3 +190,44 @@ async fn follows_at_most_five_redirects() {
     // The original request plus five redirects.
     assert_eq!(server.loop_requests.load(Ordering::SeqCst), 6);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ua_option_in_the_url_is_sent_as_user_agent() {
+    let data = Arc::new(fixture());
+    let (port, server) = start_server(Arc::clone(&data)).await;
+    // The URL form goes through the real config loader, like a config file would.
+    let config = gammity_config::load_value(&serde_json::json!({
+        "version": 1,
+        "streams": [{
+            "id": "a",
+            "inputs": [{
+                "id": "h", "type": "http",
+                "url": format!("http://127.0.0.1:{port}/ts#ua=Astra/Test%201.0&timeout=7"),
+                "reconnect_delay_s": 0
+            }],
+            "outputs": [{ "id": "o", "type": "http_ts" }]
+        }]
+    }))
+    .unwrap()
+    .config;
+    let gammity_config::model::Input::Http(input) = &config.streams[0].inputs[0] else {
+        panic!("not an http input");
+    };
+    assert_eq!(input.timeout_s, Some(7));
+    assert_eq!(input.url, format!("http://127.0.0.1:{port}/ts"));
+
+    let factory = HttpFactory::new(input).unwrap();
+    let registry = registry();
+    let mut sub = subscribe(&registry, factory);
+    let (got, _, _) = collect(&mut sub, 188 * 20, Duration::from_secs(15)).await;
+    assert!(got.len() >= 188 * 20);
+    let requests = server.requests.lock().unwrap();
+    assert!(!requests.is_empty());
+    for head in requests.iter() {
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("user-agent: astra/test 1.0"),
+            "{head}"
+        );
+    }
+}

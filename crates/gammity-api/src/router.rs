@@ -462,13 +462,8 @@ async fn restart_stream(State(api): State<ApiState>, Path(id): Path<String>) -> 
 }
 
 async fn list_sessions(State(api): State<ApiState>) -> Response {
-    let sessions: Vec<SessionInfo> = api
-        .runtime()
-        .session_registry()
-        .snapshots()
-        .iter()
-        .map(convert::session_info)
-        .collect();
+    let snapshots = api.runtime().session_registry().snapshots();
+    let sessions: Vec<SessionInfo> = api.hub().session_infos(&snapshots);
     ok(&api, &sessions)
 }
 

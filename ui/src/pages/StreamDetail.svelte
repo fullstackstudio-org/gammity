@@ -1,6 +1,6 @@
 <script lang="ts">
   // One stream in detail. The headline numbers come from the live WebSocket; the detail
-  // (inputs, outputs, analysis, sessions) is polled once a second.
+  // (inputs, outputs, analysis) is polled once a second; the Sessions tab reads the live session list.
   import type { AnalyzerInfo, PidKind, PsiTree, StreamStatus } from '../lib/api-types';
   import { api, ApiFailure, errorText } from '../lib/api';
   import { bitrate, bytes, capital, dateTime, duration, hex, int } from '../lib/format';
@@ -14,6 +14,7 @@
   import LogView from '../lib/components/LogView.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
   import PreviewFrame from '../lib/components/PreviewFrame.svelte';
+  import SessionsTable from '../lib/components/SessionsTable.svelte';
   import SignalChain from '../lib/components/SignalChain.svelte';
   import StatusMark from '../lib/components/StatusMark.svelte';
   import Tabs from '../lib/components/Tabs.svelte';
@@ -80,15 +81,6 @@
       toasts.show('bad', `Stream not restarted: ${errorText(e)}`);
     } finally {
       restarting = false;
-    }
-  }
-
-  async function closeSession(sessionId: number) {
-    try {
-      await api.delete(`/sessions/${sessionId}`);
-      toasts.show('ok', `Session ${sessionId} closed.`);
-    } catch (e) {
-      toasts.show('bad', `Session not closed: ${errorText(e)}`);
     }
   }
 
@@ -477,28 +469,7 @@
         {/if}
       </div>
     {:else if tab === 'sessions'}
-      <div class="panel scroll">
-        <table class="tbl">
-          <thead>
-            <tr><th>Client</th><th>Output</th><th>Player</th><th class="r">Duration</th><th class="r">Sent</th><th class="r">Missed</th><th class="r">Action</th></tr>
-          </thead>
-          <tbody>
-            {#each detail.sessions as s (s.id)}
-              <tr>
-                <td class="mono">{s.remote ?? '-'}</td>
-                <td class="mono">{s.output}</td>
-                <td class="ua muted" title={s.user_agent ?? ''}>{s.user_agent ?? '-'}</td>
-                <td class="r num" title={dateTime(s.started_at_ms)}>{duration(s.age_s)}</td>
-                <td class="r num">{bytes(s.bytes_sent)}</td>
-                <td class="r num" class:bad={s.dropped_chunks > 0}>{int(s.dropped_chunks)}</td>
-                <td class="r"><ConfirmButton label="Close session" confirmText="Close session?" danger small onconfirm={() => closeSession(s.id)} /></td>
-              </tr>
-            {:else}
-              <tr><td colspan="7" class="empty">No one is watching this stream right now.</td></tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
+      <SessionsTable streamId={id} />
     {/if}
   {/if}
 </div>
@@ -654,13 +625,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  .ua {
-    max-width: 22rem;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 13px;
   }
   .empty {
     padding: 32px 16px !important;

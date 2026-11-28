@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::dto::{
     AnalyzerInfo, ConfigProblem, EsRow, OutputState, PidKind, PidRow, ProgramRow, PsiTree,
-    SessionInfo,
+    SessionInfo, SessionParam,
 };
 
 /// Placeholder for a redacted secret.
@@ -215,15 +215,36 @@ pub fn output_state(status: &OutputStatus) -> (OutputState, Option<String>) {
     }
 }
 
-/// A client session as an API object.
+/// A client session as an API object. `bitrate_bps` is the delivery rate over the last
+/// second, which only the stats hub knows.
 #[must_use]
-pub fn session_info(s: &SessionSnapshot) -> SessionInfo {
+pub fn session_info(s: &SessionSnapshot, bitrate_bps: u64) -> SessionInfo {
     SessionInfo {
         id: s.id.get(),
         stream: s.stream.to_string(),
         output: s.output.to_string(),
-        remote: s.remote.map(|r| r.to_string()),
+        protocol: s.protocol.to_string(),
+        // The port of a client behind a trusted proxy is unknown (0): show the address only.
+        remote: s.remote.map(|r| {
+            if r.port() == 0 {
+                r.ip().to_string()
+            } else {
+                r.to_string()
+            }
+        }),
+        ip: s.remote.map(|r| r.ip().to_string()),
         user_agent: s.user_agent.clone(),
+        peer_info: s.peer_info.clone(),
+        user: s.user.clone(),
+        query: s
+            .query
+            .iter()
+            .map(|(key, value)| SessionParam {
+                key: key.clone(),
+                value: value.clone(),
+            })
+            .collect(),
+        bitrate_bps,
         started_at_ms: s
             .started_at
             .duration_since(std::time::UNIX_EPOCH)

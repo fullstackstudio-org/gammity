@@ -85,6 +85,7 @@ enum WriterEnd {
 struct Topics {
     streams: bool,
     system: bool,
+    sessions: bool,
     logs: bool,
     history: bool,
 }
@@ -99,6 +100,10 @@ struct Conn<'a> {
     streams_seq: u64,
     /// The next `streams.*` message must be a full snapshot.
     streams_resync: bool,
+    /// Frames up to this sequence number are covered by the last `sessions.snapshot`.
+    sessions_seq: u64,
+    /// The next `sessions.*` message must be a full snapshot.
+    sessions_resync: bool,
     /// Log lines up to this id were part of the backlog.
     log_floor: u64,
     pending_logs: Vec<Arc<LogLine>>,
@@ -163,6 +168,17 @@ impl Conn<'_> {
         }
     }
 
+    fn send_sessions_snapshot(&mut self) {
+        let snapshot = self.api.hub().sessions_snapshot();
+        let seq = snapshot.seq;
+        if self.send(&ServerMessage::SessionsSnapshot(snapshot)) {
+            self.sessions_seq = seq;
+            self.sessions_resync = false;
+        } else {
+            self.sessions_resync = true;
+        }
+    }
+
     fn subscribe(&mut self, topics: &[String]) {
         for topic in topics {
             match topic.as_str() {
@@ -174,6 +190,10 @@ impl Conn<'_> {
                     self.topics.system = true;
                     let stats = self.api.hub().system_stats();
                     self.send(&ServerMessage::SystemStats(stats));
+                }
+                "sessions" => {
+                    self.topics.sessions = true;
+                    self.send_sessions_snapshot();
                 }
                 // No backlog: the client fetches `GET /history` and appends the ticks.
                 "history" => self.topics.history = true,
@@ -190,7 +210,7 @@ impl Conn<'_> {
                     };
                     self.send(&ServerMessage::Log(batch));
                 }
-                other => self.error("unknown_topic", format!("onbekend topic '{other}'")),
+                other => self.error("unknown_topic", format!("unknown topic '{other}'")),
             }
         }
     }
@@ -200,13 +220,14 @@ impl Conn<'_> {
             match topic.as_str() {
                 "streams" => self.topics.streams = false,
                 "system" => self.topics.system = false,
+                "sessions" => self.topics.sessions = false,
                 "history" => self.topics.history = false,
                 "logs" => {
                     self.topics.logs = false;
                     self.pending_logs.clear();
                     self.dropped_logs = 0;
                 }
-                other => self.error("unknown_topic", format!("onbekend topic '{other}'")),
+                other => self.error("unknown_topic", format!("unknown topic '{other}'")),
             }
         }
     }
@@ -232,6 +253,16 @@ impl Conn<'_> {
             } else {
                 // A delta was lost: the next frame carries a full snapshot instead.
                 self.streams_resync = true;
+            }
+        }
+        if self.topics.sessions && frame.seq > self.sessions_seq {
+            if self.sessions_resync {
+                self.send_sessions_snapshot();
+            } else if let Some(update) = &frame.sessions
+                && !self.send_text(update.clone())
+            {
+                // A delta was lost: the next frame carries a full snapshot instead.
+                self.sessions_resync = true;
             }
         }
         if self.topics.history
@@ -349,6 +380,8 @@ where
         topics: Topics::default(),
         streams_seq: 0,
         streams_resync: false,
+        sessions_seq: 0,
+        sessions_resync: false,
         log_floor: 0,
         pending_logs: Vec::new(),
         dropped_logs: 0,
@@ -374,7 +407,10 @@ where
             },
             frame = frames.recv() => match frame {
                 Ok(frame) => conn.on_frame(&frame),
-                Err(broadcast::error::RecvError::Lagged(_)) => conn.streams_resync = true,
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    conn.streams_resync = true;
+                    conn.sessions_resync = true;
+                }
                 Err(broadcast::error::RecvError::Closed) => {}
             },
             line = logs.recv() => match line {

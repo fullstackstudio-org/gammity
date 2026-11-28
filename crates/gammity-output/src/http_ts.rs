@@ -22,7 +22,7 @@ use gammity_core::session::{REASON_CLIENT_CLOSED, REASON_SLOW_CONSUMER, REASON_S
 use gammity_core::stats::OutputStats;
 use gammity_core::{
     NewSession, Output, OutputCtx, OutputError, OutputFactory, OutputId, OutputStatus, PsiSnapshot,
-    RecvError, Session, SessionError, SessionRegistry, StreamBusTx, StreamId,
+    RecvError, Session, SessionError, SessionProtocol, SessionRegistry, StreamBusTx, StreamId,
 };
 use gammity_ts::packet::TS_PACKET_SIZE;
 use tokio::sync::mpsc;
@@ -134,6 +134,10 @@ pub struct ClientRequest {
     pub remote: Option<std::net::SocketAddr>,
     /// `User-Agent` header.
     pub user_agent: Option<String>,
+    /// The authenticated user, if the access policy knows one.
+    pub user: Option<String>,
+    /// Query parameters, already sanitised (see `gammity_core::session::sanitize_query`).
+    pub query: Vec<(String, String)>,
 }
 
 impl PlayEndpoint {
@@ -175,6 +179,10 @@ impl PlayEndpoint {
                 output: self.output.clone(),
                 remote: request.remote,
                 user_agent: request.user_agent,
+                protocol: SessionProtocol::HttpTs,
+                peer_info: None,
+                user: request.user,
+                query: request.query,
                 parent_cancel: self.cancel.clone(),
             },
             self.max_clients,

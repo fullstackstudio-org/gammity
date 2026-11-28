@@ -12,6 +12,7 @@ pub mod model;
 pub mod schema;
 pub mod secret;
 pub mod store;
+pub mod url_options;
 pub mod validate;
 pub mod watch;
 

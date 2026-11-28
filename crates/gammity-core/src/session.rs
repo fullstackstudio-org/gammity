@@ -48,6 +48,86 @@ impl fmt::Display for SessionId {
     }
 }
 
+/// How a client receives the stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+#[non_exhaustive]
+pub enum SessionProtocol {
+    /// MPEG-TS over HTTP.
+    #[default]
+    HttpTs,
+    /// HLS playlist and segments.
+    Hls,
+    /// DASH manifest and segments.
+    Dash,
+    /// SRT listener output.
+    Srt,
+}
+
+impl SessionProtocol {
+    /// Stable lowercase name, as used in the API.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::HttpTs => "http_ts",
+            Self::Hls => "hls",
+            Self::Dash => "dash",
+            Self::Srt => "srt",
+        }
+    }
+}
+
+impl fmt::Display for SessionProtocol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Most query parameters kept per session.
+const MAX_QUERY_PARAMS: usize = 16;
+/// Longest key or value kept in a session's query parameters.
+const MAX_QUERY_TEXT: usize = 128;
+/// Replacement for the value of a sensitive query parameter.
+pub const REDACTED: &str = "***";
+
+/// Whether a query parameter name usually carries a credential.
+fn is_sensitive_param(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    [
+        "token",
+        "secret",
+        "pass",
+        "pwd",
+        "key",
+        "sig",
+        "auth",
+        "credential",
+    ]
+    .iter()
+    .any(|needle| key.contains(needle))
+}
+
+/// Parses a raw query string into the parameters kept in a session. Percent-decoding is
+/// left out on purpose (the text is only displayed). Values of credential-like parameters
+/// (`token`, `password`, `key`, `sig`, ...) are replaced by [`REDACTED`], and both the number
+/// of parameters and their length are capped.
+#[must_use]
+pub fn sanitize_query(raw: &str) -> Vec<(String, String)> {
+    let cut = |text: &str| text.chars().take(MAX_QUERY_TEXT).collect::<String>();
+    raw.split('&')
+        .filter(|pair| !pair.is_empty())
+        .take(MAX_QUERY_PARAMS)
+        .map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            let value = if is_sensitive_param(key) && !value.is_empty() {
+                REDACTED.to_owned()
+            } else {
+                cut(value)
+            };
+            (cut(key), value)
+        })
+        .collect()
+}
+
 /// Errors when opening a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SessionError {
@@ -67,6 +147,14 @@ pub struct NewSession {
     pub remote: Option<SocketAddr>,
     /// `User-Agent` of the client, if any.
     pub user_agent: Option<String>,
+    /// How the client receives the stream.
+    pub protocol: SessionProtocol,
+    /// Protocol specific peer details: the SRT stream id and peer version, for example.
+    pub peer_info: Option<String>,
+    /// The authenticated user, if the access policy knows one.
+    pub user: Option<String>,
+    /// Query parameters of the request, already passed through [`sanitize_query`].
+    pub query: Vec<(String, String)>,
     /// The session ends when this token is cancelled (the output's token); the session gets
     /// a child token.
     pub parent_cancel: CancellationToken,
@@ -80,6 +168,10 @@ pub struct Session {
     output: OutputId,
     remote: Option<SocketAddr>,
     user_agent: Option<String>,
+    protocol: SessionProtocol,
+    peer_info: Option<String>,
+    user: Option<String>,
+    query: Vec<(String, String)>,
     started: Instant,
     started_at: SystemTime,
     /// Bytes delivered to the client.
@@ -118,6 +210,26 @@ impl Session {
     /// Client `User-Agent`.
     pub fn user_agent(&self) -> Option<&str> {
         self.user_agent.as_deref()
+    }
+
+    /// How the client receives the stream.
+    pub fn protocol(&self) -> SessionProtocol {
+        self.protocol
+    }
+
+    /// Protocol specific peer details (SRT stream id, peer version).
+    pub fn peer_info(&self) -> Option<&str> {
+        self.peer_info.as_deref()
+    }
+
+    /// The authenticated user.
+    pub fn user(&self) -> Option<&str> {
+        self.user.as_deref()
+    }
+
+    /// Sanitised query parameters of the request.
+    pub fn query(&self) -> &[(String, String)] {
+        &self.query
     }
 
     /// Monotonic start time.
@@ -164,6 +276,10 @@ impl Session {
             output: self.output.clone(),
             remote: self.remote,
             user_agent: self.user_agent.clone(),
+            protocol: self.protocol,
+            peer_info: self.peer_info.clone(),
+            user: self.user.clone(),
+            query: self.query.clone(),
             started_at: self.started_at,
             age: self.started.elapsed(),
             bytes_sent: self.bytes_sent.get(),
@@ -187,6 +303,14 @@ pub struct SessionSnapshot {
     pub remote: Option<SocketAddr>,
     /// Client `User-Agent`.
     pub user_agent: Option<String>,
+    /// How the client receives the stream.
+    pub protocol: SessionProtocol,
+    /// Protocol specific peer details.
+    pub peer_info: Option<String>,
+    /// The authenticated user.
+    pub user: Option<String>,
+    /// Sanitised query parameters.
+    pub query: Vec<(String, String)>,
     /// Wall-clock start time.
     pub started_at: SystemTime,
     /// Time since the start.
@@ -250,6 +374,10 @@ impl SessionRegistry {
             output: new.output,
             remote: new.remote,
             user_agent: new.user_agent,
+            protocol: new.protocol,
+            peer_info: new.peer_info,
+            user: new.user,
+            query: new.query,
             started: Instant::now(),
             started_at: SystemTime::now(),
             bytes_sent: Counter::default(),
@@ -374,6 +502,10 @@ mod tests {
             output: OutputId::new(output),
             remote: Some("127.0.0.1:5000".parse().unwrap()),
             user_agent: Some("test".into()),
+            protocol: SessionProtocol::HttpTs,
+            peer_info: None,
+            user: None,
+            query: Vec::new(),
             parent_cancel: parent.clone(),
         }
     }
@@ -443,5 +575,31 @@ mod tests {
         );
         assert!(a.session().is_closed());
         assert!(!b.session().is_closed());
+    }
+
+    #[test]
+    fn query_keeps_plain_values_and_redacts_credentials() {
+        let q = sanitize_query("quality=hd&token=abc123&Password=x&flag&empty_token=");
+        assert_eq!(
+            q,
+            vec![
+                ("quality".into(), "hd".into()),
+                ("token".into(), REDACTED.into()),
+                ("Password".into(), REDACTED.into()),
+                ("flag".into(), String::new()),
+                ("empty_token".into(), String::new()),
+            ]
+        );
+    }
+
+    #[test]
+    fn query_is_capped() {
+        let many = (0..40)
+            .map(|n| format!("k{n}=v"))
+            .collect::<Vec<_>>()
+            .join("&");
+        assert_eq!(sanitize_query(&many).len(), MAX_QUERY_PARAMS);
+        let long = format!("a={}", "x".repeat(1000));
+        assert_eq!(sanitize_query(&long)[0].1.len(), MAX_QUERY_TEXT);
     }
 }
