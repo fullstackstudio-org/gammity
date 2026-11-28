@@ -54,15 +54,24 @@ const MATRIX: &[(On, &str, Level)] = &[
     (On::Post, "/auth/login", Level::Public),
     (On::Post, "/auth/logout", Level::Public),
     (On::Get, "/auth/me", Level::Public),
-    // Stream actions.
+    // Any logged-in dashboard user changes their own password (the handler refuses
+    // everything but a session).
+    (On::Post, "/auth/password", Level::Read),
+    // Stream actions. Enable/disable write `enabled` back to the file but count as stream
+    // actions, like restart.
     (On::Post, "/streams/*/restart", Level::Operate),
     (On::Post, "/streams/*/input", Level::Operate),
+    (On::Post, "/streams/*/enable", Level::Operate),
+    (On::Post, "/streams/*/disable", Level::Operate),
     (On::Delete, "/sessions/*", Level::Operate),
     (On::Post, "/epg/sources/*/refresh", Level::Operate),
-    // Config and users.
+    // Config and users. Validation is admin-only as well: only admins edit the config.
+    // `PUT /config`, stream create/replace/patch/delete and user changes are admin through
+    // the default for mutating methods.
     (On::Post, "/config/reload", Level::Admin),
     (On::Post, "/config/validate", Level::Admin),
     (On::Get, "/users", Level::Admin),
+    (On::Get, "/users/*", Level::Admin),
 ];
 
 fn path_matches(pattern: &str, path: &str) -> bool {
@@ -123,6 +132,23 @@ mod tests {
         );
         assert_eq!(required(&Method::DELETE, "/sessions/7"), Level::Operate);
         assert_eq!(required(&Method::POST, "/config/reload"), Level::Admin);
+        // Config mutations (task 3.5).
+        assert_eq!(required(&Method::PUT, "/config"), Level::Admin);
+        assert_eq!(required(&Method::POST, "/config/validate"), Level::Admin);
+        assert_eq!(required(&Method::POST, "/streams"), Level::Admin);
+        assert_eq!(required(&Method::PATCH, "/streams/a"), Level::Admin);
+        assert_eq!(required(&Method::DELETE, "/streams/a"), Level::Admin);
+        assert_eq!(required(&Method::GET, "/streams/a"), Level::Read);
+        assert_eq!(required(&Method::POST, "/streams/a/enable"), Level::Operate);
+        assert_eq!(
+            required(&Method::POST, "/streams/a/disable"),
+            Level::Operate
+        );
+        assert_eq!(required(&Method::GET, "/users"), Level::Admin);
+        assert_eq!(required(&Method::POST, "/users"), Level::Admin);
+        assert_eq!(required(&Method::PUT, "/users/ann"), Level::Admin);
+        assert_eq!(required(&Method::POST, "/users/ann/password"), Level::Admin);
+        assert_eq!(required(&Method::POST, "/auth/password"), Level::Read);
         // Unknown mutations default to admin, unknown reads to read.
         assert_eq!(required(&Method::PUT, "/streams/a"), Level::Admin);
         assert_eq!(

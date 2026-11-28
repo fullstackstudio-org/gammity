@@ -1,0 +1,191 @@
+//! `PUT /config` (replace the whole config) and `POST /config/validate` (check without
+//! writing).
+//!
+//! The body is the config object itself, or `{ "config": { ... } }` (the shape of
+//! `GET /config`'s data), optionally with a `"revision"` field. Secrets may be sent back as
+//! the placeholder `"***"` that `GET /config` shows: they keep their stored value (see
+//! [`gammity_config::redact`]).
+
+#![allow(
+    clippy::result_large_err,
+    reason = "errors are ready HTTP responses handed straight back to axum, once per request"
+)]
+
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use gammity_config::{ConfigProblem, redact};
+use serde::Serialize;
+use serde_json::Value;
+
+use super::mutate::{self, edit_json};
+use crate::ApiState;
+use crate::router::{fail, ok};
+
+/// Unwraps `{ "config": {...} }`; a body with a `version` key is the config itself.
+fn config_of(mut body: Value) -> Value {
+    if let Value::Object(map) = &mut body
+        && !map.contains_key("version")
+        && let Some(inner) = map.remove("config")
+    {
+        return inner;
+    }
+    body
+}
+
+fn require_object(value: &Value) -> Result<(), Response> {
+    if value.is_object() {
+        Ok(())
+    } else {
+        Err(fail(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "expected the configuration as a JSON object",
+            &[],
+        ))
+    }
+}
+
+/// `PUT /config`.
+pub(crate) async fn put(State(api): State<ApiState>, headers: HeaderMap, body: Bytes) -> Response {
+    let mut body = match mutate::json_body(&body) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let revision = match mutate::revision_of(&headers, Some(&mut body)) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let incoming = config_of(body);
+    if let Err(r) = require_object(&incoming) {
+        return r;
+    }
+    mutate::run(
+        &api,
+        revision,
+        move |config| {
+            edit_json(config, move |next, _| {
+                *next = incoming;
+                Ok(())
+            })
+        },
+        |revision| WriteResult {
+            revision: revision.short().to_owned(),
+        },
+    )
+    .await
+}
+
+/// Data of a successful mutation.
+#[derive(Debug, Serialize)]
+pub(crate) struct WriteResult {
+    /// The new short revision.
+    pub(crate) revision: String,
+}
+
+/// Result of `POST /config/validate`.
+#[derive(Debug, Serialize)]
+struct Validation {
+    /// True when the config could be applied.
+    valid: bool,
+    /// Errors (empty when valid), with config paths.
+    problems: Vec<Problem>,
+    /// Warnings.
+    warnings: Vec<Problem>,
+}
+
+#[derive(Debug, Serialize)]
+struct Problem {
+    path: String,
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    column: Option<usize>,
+}
+
+impl From<ConfigProblem> for Problem {
+    fn from(p: ConfigProblem) -> Self {
+        Self {
+            path: p.path,
+            message: p.message,
+            line: p.line,
+            column: p.column,
+        }
+    }
+}
+
+/// `POST /config/validate`: parses and validates the body like `PUT /config` would (secret
+/// placeholders are resolved against the running config) without writing anything. A body
+/// that is valid JSON always gets `200` with `valid` and the problems.
+pub(crate) async fn validate(State(api): State<ApiState>, body: Bytes) -> Response {
+    let body = match mutate::json_body(&body) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let mut incoming = config_of(body);
+    if let Value::Object(map) = &mut incoming {
+        map.remove("revision");
+    }
+    if let Err(r) = require_object(&incoming) {
+        return r;
+    }
+    let current = mutate::to_json(&api.config().config());
+    let issues = redact::restore(&mut incoming, &current, "");
+    let result = if issues.is_empty() {
+        match gammity_config::load_value(&incoming) {
+            Ok(loaded) => Validation {
+                valid: true,
+                problems: Vec::new(),
+                warnings: mutate::problems_from_issues(&loaded.warnings)
+                    .into_iter()
+                    .map(Problem::from)
+                    .collect(),
+            },
+            Err(e) => Validation {
+                valid: false,
+                problems: mutate::problems_of(&e)
+                    .into_iter()
+                    .map(Problem::from)
+                    .collect(),
+                warnings: e
+                    .issues()
+                    .iter()
+                    .filter(|i| !i.is_error())
+                    .map(|i| Problem {
+                        path: i.path.clone(),
+                        message: i.message.clone(),
+                        line: None,
+                        column: None,
+                    })
+                    .collect(),
+            },
+        }
+    } else {
+        Validation {
+            valid: false,
+            problems: mutate::problems_from_issues(&issues)
+                .into_iter()
+                .map(Problem::from)
+                .collect(),
+            warnings: Vec::new(),
+        }
+    };
+    ok(&api, &result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn config_may_come_wrapped() {
+        assert_eq!(
+            config_of(json!({ "config": { "version": 1 }, "revision": "x" })),
+            json!({ "version": 1 })
+        );
+        assert_eq!(config_of(json!({ "version": 1 })), json!({ "version": 1 }));
+    }
+}

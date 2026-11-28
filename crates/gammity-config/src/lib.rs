@@ -9,12 +9,14 @@
 pub mod diff;
 pub mod load;
 pub mod model;
+pub mod redact;
 pub mod schema;
 pub mod secret;
 pub mod store;
 pub mod url_options;
 pub mod validate;
 pub mod watch;
+pub mod write;
 
 pub use diff::{ConfigDiff, Section, SectionAction, SectionDiff, StreamChange, StreamDiff, diff};
 pub use load::{ConfigError, Loaded, load_file, load_str, load_value, parse_str, parse_value};
@@ -22,8 +24,8 @@ pub use model::Config;
 pub use schema::{json_schema, json_schema_pretty};
 pub use secret::{Secret, SecretError, SecretKind};
 pub use store::{
-    ConfigEvent, ConfigProblem, ConfigSnapshot, ConfigStatus, ConfigStore, MutationError,
-    ReloadOutcome, Revision,
+    ChangeSource, ConfigEvent, ConfigProblem, ConfigSnapshot, ConfigStatus, ConfigStore,
+    MutationError, ReloadOutcome, Revision,
 };
 pub use validate::{Issue, Severity, has_errors, validate};
 pub use watch::{ConfigWatcher, DEBOUNCE, WatchError};

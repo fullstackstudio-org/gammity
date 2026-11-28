@@ -16,10 +16,13 @@
 //! - Events go out on a broadcast channel. A receiver that lags should not replay diffs: it
 //!   should diff the config it applied last against [`ConfigStore::config`] (the diff is a
 //!   pure function, see [`crate::diff`]).
-//! - Writing from the API ([`ConfigStore::apply_mutation`]) is a stub until task 3.5; its
-//!   signature and conflict semantics (`If-Match` revision, external change not yet loaded)
-//!   are final. The store remembers the hash of its own writes so the watcher event they cause
-//!   is ignored.
+//! - Writing from the API ([`ConfigStore::apply_mutation`]) runs under the same mutex as
+//!   reloads, so mutations are serialised: check the `If-Match` revision and the file on disk
+//!   (an external change that was not loaded yet is a conflict), mutate a clone, validate,
+//!   write atomically ([`crate::write`], keeps `<name>.bak`), then swap and send the same
+//!   [`ConfigEvent::Changed`] a reload sends (with [`ChangeSource::Api`]). The store remembers
+//!   the hash of its own write so the watcher event it causes is ignored. When writing fails
+//!   nothing changes: the running config and the old file stay as they were.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -33,6 +36,7 @@ use crate::diff::{self, ConfigDiff};
 use crate::load::{ConfigError, finish, load_str};
 use crate::model::{Config, Settings};
 use crate::validate::Issue;
+use crate::{redact, write};
 
 /// Capacity of the event channel; slow receivers see `Lagged` and resync from the store.
 const EVENT_CAPACITY: usize = 64;
@@ -177,17 +181,40 @@ pub struct ConfigSnapshot {
     pub warnings: Arc<[Issue]>,
 }
 
+/// Where a config change came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeSource {
+    /// The file was (re)loaded: watcher, `SIGHUP` or `POST /config/reload`.
+    File,
+    /// A mutation from the API was written back.
+    Api,
+}
+
+impl ChangeSource {
+    /// The name used by the API (`file`, `api`).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::File => "file",
+            Self::Api => "api",
+        }
+    }
+}
+
 /// Internal events of the store (forwarded to the API/WebSocket as `config.changed` and
 /// `config.invalid`).
 #[derive(Debug, Clone)]
 pub enum ConfigEvent {
     /// A new config is running (also sent, with an empty diff, when a file returns to the
-    /// running revision after having been invalid).
+    /// running revision after having been invalid, or when a mutation only normalised the
+    /// file).
     Changed {
         /// The new revision.
         revision: Revision,
         /// What changed compared to the previous config.
         diff: Arc<ConfigDiff>,
+        /// What caused the change.
+        source: ChangeSource,
     },
     /// The file on disk was rejected; nothing changed.
     Invalid {
@@ -230,10 +257,30 @@ pub enum MutationError {
     },
     /// The mutated config does not validate: HTTP 422 with the problems.
     Invalid(Vec<ConfigProblem>),
-    /// Reading or writing the file failed.
+    /// The request itself is wrong (unknown stream, duplicate id, ...): HTTP 4xx with the
+    /// given code. Produced by mutation closures; nothing was written.
+    Rejected {
+        /// HTTP status code (400, 404, 409, ...).
+        status: u16,
+        /// Machine-readable error code.
+        code: String,
+        /// For people.
+        message: String,
+    },
+    /// Reading or writing the file failed; nothing changed.
     Io(String),
-    /// Writing back is not implemented yet (task 3.5).
-    NotImplemented,
+}
+
+impl MutationError {
+    /// A [`MutationError::Rejected`].
+    #[must_use]
+    pub fn rejected(status: u16, code: &str, message: impl Into<String>) -> Self {
+        Self::Rejected {
+            status,
+            code: code.to_owned(),
+            message: message.into(),
+        }
+    }
 }
 
 impl fmt::Display for MutationError {
@@ -250,8 +297,8 @@ impl fmt::Display for MutationError {
                 }
                 Ok(())
             }
-            Self::Io(e) => write!(f, "cannot access the config file: {e}"),
-            Self::NotImplemented => f.write_str("writing the config is not implemented yet"),
+            Self::Rejected { message, .. } => f.write_str(message),
+            Self::Io(e) => write!(f, "cannot write the config file: {e}"),
         }
     }
 }
@@ -403,7 +450,10 @@ impl ConfigStore {
             }
         };
         let revision = Revision::of(&bytes);
-        if state.own_write.as_ref() == Some(&revision) {
+        let current = self.inner.current.load_full();
+        // The store's own last write, still running: the watcher event it caused. (Once
+        // another version ran, the same bytes are an ordinary change again.)
+        if state.own_write.as_ref() == Some(&revision) && current.revision == revision {
             state.last_seen = Some(revision);
             return ReloadOutcome::OwnWrite;
         }
@@ -411,8 +461,8 @@ impl ConfigStore {
             return ReloadOutcome::Unchanged;
         }
         state.last_seen = Some(revision.clone());
+        state.own_write = None;
 
-        let current = self.inner.current.load_full();
         if current.revision == revision {
             // Back to the running file after an invalid version: clear the status.
             self.inner.status.store(Arc::new(ConfigStatus::Valid));
@@ -420,6 +470,7 @@ impl ConfigStore {
             let _ = self.inner.events.send(ConfigEvent::Changed {
                 revision: revision.clone(),
                 diff: Arc::clone(&diff),
+                source: ChangeSource::File,
             });
             return ReloadOutcome::Changed { revision, diff };
         }
@@ -446,6 +497,7 @@ impl ConfigStore {
         let _ = self.inner.events.send(ConfigEvent::Changed {
             revision: revision.clone(),
             diff: Arc::clone(&diff),
+            source: ChangeSource::File,
         });
         ReloadOutcome::Changed { revision, diff }
     }
@@ -466,44 +518,117 @@ impl ConfigStore {
         ReloadOutcome::Invalid(problems)
     }
 
-    /// Changes the config from the API and writes it back to the file.
+    /// Changes the config from the API and writes it back to the file. Blocking (file I/O
+    /// and validation); call it from `spawn_blocking`.
     ///
-    /// `if_match` is the revision the client based its change on (full or short form). The
-    /// mutation is refused with [`MutationError::Conflict`] when it is not the running
-    /// revision, or when the file on disk differs from the running revision (an external
-    /// change that was not loaded yet); nothing is overwritten then.
+    /// Mutations and reloads are serialised by one mutex, so at most one runs at a time.
+    /// `if_match` is the revision the client based its change on (full or short form, see
+    /// [`Revision::matches`]). In this order:
     ///
-    /// Stub until task 3.5: the checks run, the mutated config is validated, but nothing is
-    /// written and the result is [`MutationError::NotImplemented`]. The real implementation
-    /// writes atomically (temporary file, `fsync`, `rename`, `fsync` of the directory, keeps
-    /// `<name>.bak`), records the new hash as its own write, swaps the config and sends
-    /// [`ConfigEvent::Changed`].
+    /// 1. writing back is switched off: [`MutationError::ReadOnly`];
+    /// 2. `if_match` is not the running revision, or the file on disk differs from the
+    ///    running revision (an external change that was not loaded yet, or an invalid file):
+    ///    [`MutationError::Conflict`] with the running revision;
+    /// 3. `mutate` runs on a clone of the running config (its error is returned as is);
+    /// 4. the result is validated ([`MutationError::Invalid`] with paths), and a config that
+    ///    still holds a secret placeholder ([`redact::REDACTED`]) is refused;
+    /// 5. the canonical JSON ([`Config::to_canonical_json`]) is written atomically
+    ///    ([`write::write_atomic`], keeps `<name>.bak`). When it equals the file on disk byte
+    ///    for byte nothing is written and the running revision is returned;
+    /// 6. the store records the new hash as its own write, swaps the config and sends
+    ///    [`ConfigEvent::Changed`] with the diff and [`ChangeSource::Api`].
+    ///
+    /// Any error leaves the running config and the file unchanged.
     pub fn apply_mutation<F>(&self, if_match: &str, mutate: F) -> Result<Revision, MutationError>
     where
         F: FnOnce(&mut Config) -> Result<(), MutationError>,
     {
-        let _state = self.lock();
+        let mut state = self.lock();
         if !self.is_writable() {
             return Err(MutationError::ReadOnly);
         }
         let current = self.inner.current.load_full();
+        let conflict = || MutationError::Conflict {
+            current: current.revision.clone(),
+        };
         if !current.revision.matches(if_match) {
-            return Err(MutationError::Conflict {
-                current: current.revision.clone(),
-            });
+            return Err(conflict());
         }
         let on_disk =
             std::fs::read(&self.inner.path).map_err(|e| MutationError::Io(e.to_string()))?;
         if Revision::of(&on_disk) != current.revision {
-            return Err(MutationError::Conflict {
-                current: current.revision.clone(),
-            });
+            return Err(conflict());
         }
+
         let mut next = (*current.config).clone();
         mutate(&mut next)?;
-        finish(next).map_err(|e| MutationError::Invalid(ConfigProblem::from_error(&e)))?;
-        Err(MutationError::NotImplemented)
+        let loaded =
+            finish(next).map_err(|e| MutationError::Invalid(ConfigProblem::from_error(&e)))?;
+        let text = loaded.config.to_canonical_json();
+        refuse_placeholders(&text)?;
+        // What is written must load back to exactly this config.
+        let reloaded = load_str(&text).map_err(|e| {
+            MutationError::Io(format!("the written config would not load back: {e}"))
+        })?;
+        if reloaded.config != loaded.config {
+            return Err(MutationError::Io(
+                "the written config would not load back unchanged".to_owned(),
+            ));
+        }
+        if text.as_bytes() == on_disk.as_slice() {
+            return Ok(current.revision.clone());
+        }
+
+        write::write_atomic(&self.inner.path, text.as_bytes())
+            .map_err(|e| MutationError::Io(e.to_string()))?;
+        let revision = Revision::of(text.as_bytes());
+        state.own_write = Some(revision.clone());
+        state.last_seen = Some(revision.clone());
+        let diff = Arc::new(diff::diff(&current.config, &loaded.config));
+        self.inner.current.store(Arc::new(ConfigSnapshot {
+            config: Arc::new(loaded.config),
+            revision: revision.clone(),
+            warnings: loaded.warnings.into(),
+        }));
+        self.inner.status.store(Arc::new(ConfigStatus::Valid));
+        tracing::info!(
+            revision = %revision,
+            changed_streams = diff.changed_streams().count(),
+            changed_sections = diff.sections.len(),
+            "config changed through the API and written back"
+        );
+        let _ = self.inner.events.send(ConfigEvent::Changed {
+            revision: revision.clone(),
+            diff,
+            source: ChangeSource::Api,
+        });
+        Ok(revision)
     }
+}
+
+/// Refuses a serialized config that still holds a secret placeholder.
+fn refuse_placeholders(text: &str) -> Result<(), MutationError> {
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| MutationError::Io(e.to_string()))?;
+    let found = redact::placeholders(&value);
+    if found.is_empty() {
+        return Ok(());
+    }
+    Err(MutationError::Invalid(
+        found
+            .into_iter()
+            .map(|path| ConfigProblem {
+                path,
+                message: format!(
+                    "\"{}\" is the placeholder of a redacted secret and cannot be stored; \
+                     enter the value",
+                    redact::REDACTED
+                ),
+                line: None,
+                column: None,
+            })
+            .collect(),
+    ))
 }
 
 fn decode(bytes: &[u8]) -> Result<String, ConfigError> {
@@ -653,38 +778,240 @@ mod tests {
         assert!(store.status().is_valid());
     }
 
+    fn rename_a(c: &mut Config) -> Result<(), MutationError> {
+        c.streams[0].name = Some("Renamed".to_owned());
+        Ok(())
+    }
+
     #[test]
-    fn mutation_stub_checks_revision_and_disk() {
+    fn mutation_checks_revision_validates_and_writes_back() {
         let dir = TempDir::new("mutate");
         std::fs::write(dir.file(), ONE).expect("write");
         let store = ConfigStore::open(dir.file()).expect("open");
+        let mut events = store.subscribe();
         let rev = store.revision();
-        let ok = |_: &mut Config| Ok(());
         assert_eq!(
-            store.apply_mutation("0000000000000000", ok),
+            store.apply_mutation("0000000000000000", rename_a),
             Err(MutationError::Conflict {
                 current: rev.clone()
             })
-        );
-        assert_eq!(
-            store.apply_mutation(rev.short(), ok),
-            Err(MutationError::NotImplemented)
         );
         let invalid = store.apply_mutation(rev.short(), |c: &mut Config| {
             c.streams[0].id = "Invalid Id".to_owned();
             Ok(())
         });
         assert!(matches!(invalid, Err(MutationError::Invalid(_))));
-        // An external change that was not loaded yet is a conflict too.
+        let rejected = store.apply_mutation(rev.short(), |_: &mut Config| {
+            Err(MutationError::rejected(404, "stream_not_found", "nope"))
+        });
+        assert!(matches!(
+            rejected,
+            Err(MutationError::Rejected { status: 404, .. })
+        ));
+        assert_eq!(std::fs::read_to_string(dir.file()).expect("read"), ONE);
+
+        let new = store
+            .apply_mutation(rev.short(), rename_a)
+            .expect("mutation");
+        assert_ne!(new, rev);
+        assert_eq!(store.revision(), new);
+        assert_eq!(store.config().streams[0].name.as_deref(), Some("Renamed"));
+        let on_disk = std::fs::read(dir.file()).expect("read");
+        assert_eq!(Revision::of(&on_disk), new);
+        assert_eq!(
+            std::fs::read_to_string(crate::write::backup_path(&dir.file())).expect("bak"),
+            ONE
+        );
+        let Ok(ConfigEvent::Changed {
+            revision,
+            diff,
+            source,
+        }) = events.try_recv()
+        else {
+            panic!("expected config.changed");
+        };
+        assert_eq!((revision, source), (new.clone(), ChangeSource::Api));
+        assert_eq!(diff.stream("a"), Some(StreamChange::UpdateMeta));
+        // The watcher event of the own write is ignored.
+        assert!(matches!(store.reload(), ReloadOutcome::OwnWrite));
+        assert!(events.try_recv().is_err());
+        // The old revision is stale now.
+        assert!(matches!(
+            store.apply_mutation(rev.short(), rename_a),
+            Err(MutationError::Conflict { current }) if current == new
+        ));
+    }
+
+    #[test]
+    fn an_external_change_not_yet_loaded_is_a_conflict() {
+        let dir = TempDir::new("external");
+        std::fs::write(dir.file(), ONE).expect("write");
+        let store = ConfigStore::open(dir.file()).expect("open");
+        let rev = store.revision();
         std::fs::write(dir.file(), TWO).expect("write");
         assert_eq!(
-            store.apply_mutation(rev.as_str(), ok),
-            Err(MutationError::Conflict { current: rev })
+            store.apply_mutation(rev.as_str(), rename_a),
+            Err(MutationError::Conflict {
+                current: rev.clone()
+            })
         );
+        // Nothing was overwritten.
+        assert_eq!(std::fs::read_to_string(dir.file()).expect("read"), TWO);
+        assert_eq!(store.revision(), rev);
+    }
+
+    #[test]
+    fn concurrent_mutations_with_one_revision_let_exactly_one_win() {
+        let dir = TempDir::new("race");
+        std::fs::write(dir.file(), ONE).expect("write");
+        let store = ConfigStore::open(dir.file()).expect("open");
+        let rev = store.revision().short().to_owned();
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        let threads: Vec<_> = (0..8)
+            .map(|n| {
+                let store = store.clone();
+                let rev = rev.clone();
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    store.apply_mutation(&rev, move |c: &mut Config| {
+                        c.streams[0].name = Some(format!("writer {n}"));
+                        Ok(())
+                    })
+                })
+            })
+            .collect();
+        let results: Vec<_> = threads
+            .into_iter()
+            .map(|t| t.join().expect("thread"))
+            .collect();
+        let won: Vec<_> = results.iter().filter(|r| r.is_ok()).collect();
+        assert_eq!(won.len(), 1, "{results:?}");
+        let winner = won[0].clone().expect("ok");
+        for r in &results {
+            if let Err(e) = r {
+                assert_eq!(
+                    e,
+                    &MutationError::Conflict {
+                        current: winner.clone()
+                    }
+                );
+            }
+        }
+        assert_eq!(
+            Revision::of(&std::fs::read(dir.file()).expect("read")),
+            winner
+        );
+    }
+
+    #[test]
+    fn writing_back_an_unchanged_config_keeps_the_file_byte_identical() {
+        let dir = TempDir::new("identical");
+        // A hand-written file is normalised by the first write ...
+        std::fs::write(dir.file(), ONE).expect("write");
+        let store = ConfigStore::open(dir.file()).expect("open");
+        let first = store
+            .apply_mutation(store.revision().short(), |_: &mut Config| Ok(()))
+            .expect("normalise");
+        let normalised = std::fs::read(dir.file()).expect("read");
+        assert_eq!(normalised, store.config().to_canonical_json().as_bytes());
+        let mtime = std::fs::metadata(dir.file())
+            .and_then(|m| m.modified())
+            .ok();
+        // ... after which an unchanged write-back changes nothing at all.
+        let mut events = store.subscribe();
+        let second = store
+            .apply_mutation(first.short(), |_: &mut Config| Ok(()))
+            .expect("unchanged");
+        assert_eq!(second, first);
+        assert_eq!(std::fs::read(dir.file()).expect("read"), normalised);
+        assert_eq!(
+            std::fs::metadata(dir.file())
+                .and_then(|m| m.modified())
+                .ok(),
+            mtime
+        );
+        assert!(events.try_recv().is_err());
+    }
+
+    #[test]
+    fn read_only_refuses_mutations() {
+        let dir = TempDir::new("readonly");
+        std::fs::write(dir.file(), ONE).expect("write");
         let ro = ConfigStore::open_with(dir.file(), true).expect("open");
         assert_eq!(
-            ro.apply_mutation(ro.revision().short(), ok),
+            ro.apply_mutation(ro.revision().short(), rename_a),
             Err(MutationError::ReadOnly)
         );
+        let text = ONE.replace(
+            r#""version": 1,"#,
+            r#""version": 1, "settings": { "config_writable": false },"#,
+        );
+        std::fs::write(dir.file(), text).expect("write");
+        let store = ConfigStore::open(dir.file()).expect("open");
+        assert!(!store.is_writable());
+        assert_eq!(
+            store.apply_mutation(store.revision().short(), rename_a),
+            Err(MutationError::ReadOnly)
+        );
+    }
+
+    #[test]
+    fn a_failed_write_changes_nothing() {
+        let dir = TempDir::new("writefail");
+        std::fs::write(dir.file(), ONE).expect("write");
+        let store = ConfigStore::open(dir.file()).expect("open");
+        let rev = store.revision();
+        let mut events = store.subscribe();
+        // A non-empty directory in place of the backup makes the write fail (even as root).
+        let bak = crate::write::backup_path(&dir.file());
+        std::fs::create_dir(&bak).expect("dir");
+        std::fs::write(bak.join("x"), b"x").expect("write");
+        assert!(matches!(
+            store.apply_mutation(rev.short(), rename_a),
+            Err(MutationError::Io(_))
+        ));
+        assert_eq!(store.revision(), rev);
+        assert_eq!(store.config().streams[0].name, None);
+        assert_eq!(std::fs::read_to_string(dir.file()).expect("read"), ONE);
+        assert!(events.try_recv().is_err());
+        // Once the obstacle is gone the same revision still works.
+        std::fs::remove_dir_all(&bak).expect("rm");
+        assert!(store.apply_mutation(rev.short(), rename_a).is_ok());
+    }
+
+    #[test]
+    fn placeholders_never_reach_the_file() {
+        let dir = TempDir::new("placeholder");
+        std::fs::write(dir.file(), ONE).expect("write");
+        let store = ConfigStore::open(dir.file()).expect("open");
+        let result = store.apply_mutation(store.revision().short(), |c: &mut Config| {
+            c.auth.play.token_secret = Some(crate::Secret::new(crate::redact::REDACTED));
+            Ok(())
+        });
+        let Err(MutationError::Invalid(problems)) = result else {
+            panic!("expected invalid, got {result:?}");
+        };
+        assert_eq!(problems[0].path, "auth.play.token_secret");
+        assert_eq!(std::fs::read_to_string(dir.file()).expect("read"), ONE);
+    }
+
+    #[test]
+    fn own_write_bytes_from_outside_later_are_a_normal_change() {
+        let dir = TempDir::new("ownlater");
+        std::fs::write(dir.file(), ONE).expect("write");
+        let store = ConfigStore::open(dir.file()).expect("open");
+        let written = store
+            .apply_mutation(store.revision().short(), rename_a)
+            .expect("mutation");
+        let own = std::fs::read(dir.file()).expect("read");
+        std::fs::write(dir.file(), TWO).expect("write");
+        assert!(matches!(store.reload(), ReloadOutcome::Changed { .. }));
+        // Restoring the bytes of the earlier own write must be applied, not ignored.
+        std::fs::write(dir.file(), own).expect("write");
+        assert!(matches!(
+            store.reload(),
+            ReloadOutcome::Changed { revision, .. } if revision == written
+        ));
     }
 }

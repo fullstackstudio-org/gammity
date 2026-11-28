@@ -27,7 +27,7 @@ use axum::{
     http::{HeaderMap, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
 use gammity_config::ReloadOutcome;
 use gammity_core::session::REASON_ADMIN;
@@ -117,10 +117,30 @@ pub fn router_with_api(
                 .route("/auth/login", post(auth::handlers::login))
                 .route("/auth/logout", post(auth::handlers::logout))
                 .route("/auth/me", get(auth::handlers::me))
-                .route("/config", get(get_config))
+                .route("/auth/password", post(routes::users::change_own))
+                .route("/config", get(get_config).put(routes::config::put))
                 .route("/config/schema", get(get_schema))
                 .route("/config/reload", post(reload_config))
-                .route("/streams", get(list_streams))
+                .route("/config/validate", post(routes::config::validate))
+                .route("/streams", get(list_streams).post(routes::streams::create))
+                .route(
+                    "/streams/{id}",
+                    get(routes::streams::get)
+                        .put(routes::streams::replace)
+                        .patch(routes::streams::patch)
+                        .delete(routes::streams::delete),
+                )
+                .route("/streams/{id}/enable", post(routes::streams::enable))
+                .route("/streams/{id}/disable", post(routes::streams::disable))
+                .route(
+                    "/users",
+                    get(routes::users::list).post(routes::users::create),
+                )
+                .route(
+                    "/users/{name}",
+                    put(routes::users::update).delete(routes::users::delete),
+                )
+                .route("/users/{name}/password", post(routes::users::set_password))
                 .route("/streams/{id}/status", get(stream_status))
                 .route("/streams/{id}/preview.jpg", get(routes::preview::get))
                 .route("/streams/{id}/restart", post(restart_stream))

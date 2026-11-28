@@ -83,3 +83,11 @@ uninlined_format_args = "warn"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# Password hashing (argon2id, 19 MiB) is far too slow unoptimised; the API hashes new
+# passwords in tests and debug builds too.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
