@@ -1,7 +1,7 @@
 <script lang="ts">
   // The top bar: wordmark left, the pages as text tabs, link state, theme toggle and version right.
   // Below 760 px the pages move into a menu.
-  import { routes, router } from '../router.svelte';
+  import { routes, router, inSettings } from '../router.svelte';
   import { auth } from '../auth.svelte';
   import { live } from '../live.svelte';
   import { servers } from '../servers.svelte';
@@ -14,6 +14,7 @@
 
   let menuOpen = $state(false);
   let passwordOpen = $state(false);
+  let userOpen = $state(false);
 
   const link = $derived(
     live.conn === 'open' && !live.stale
@@ -24,11 +25,14 @@
   );
 
   function onKey(event: KeyboardEvent) {
-    if (event.key === 'Escape') menuOpen = false;
+    if (event.key === 'Escape') {
+      menuOpen = false;
+      userOpen = false;
+    }
   }
 </script>
 
-<svelte:window onkeydown={onKey} />
+<svelte:window onkeydown={onKey} onclick={(e) => { if (!(e.target as Element).closest?.('.usermenu')) userOpen = false; }} />
 
 <div class="top">
   <a href="#/overview" class="brand" aria-label="gammity, go to the overview">
@@ -37,7 +41,7 @@
   </a>
 
   <nav class="pages" class:open={menuOpen} aria-label="Main menu">
-    {#each routes.filter((r) => (!r.admin || auth.canAdmin) && !r.servers) as route (route.path)}
+    {#each routes.filter((r) => !r.hidden && !r.servers) as route (route.path)}
       {@const active = router.path === route.path}
       <a
         href={'#' + route.path}
@@ -64,16 +68,40 @@
           <rect x="0.75" y="0.75" width="8.5" height="8.5" fill="currentColor" />
         {/if}
       </svg>
-      {link.text}
+      <span class="lt">{link.text}</span>
     </span>
     {#if live.serverVersion}<span class="ver num">v{live.serverVersion}</span>{/if}
+    <a
+      href="#/settings"
+      class="icon-btn gear"
+      class:active={inSettings(router.path)}
+      aria-current={inSettings(router.path) ? 'page' : undefined}
+      title="Settings"
+      aria-label="Settings"
+      onclick={() => (menuOpen = false)}
+    >
+      <Icon name="gear" size={18} />
+    </a>
     {#if auth.enabled && auth.user}
-      <span class="who" title={`Signed in as ${auth.user} (${auth.role})`}>
-        <span class="user">{auth.user}</span>
-        <span class="role">{auth.role}</span>
-      </span>
-      <button type="button" class="btn small" onclick={() => (passwordOpen = true)}>Change password</button>
-      <button type="button" class="btn small" onclick={() => void auth.logout()}>Sign out</button>
+      <div class="usermenu">
+        <button
+          type="button"
+          class="who"
+          aria-haspopup="menu"
+          aria-expanded={userOpen}
+          title={`Signed in as ${auth.user} (${auth.role})`}
+          onclick={() => (userOpen = !userOpen)}
+        >
+          <span class="user">{auth.user}</span>
+          <span class="role">{auth.role}</span>
+        </button>
+        {#if userOpen}
+          <div class="pop" role="menu">
+            <button type="button" role="menuitem" onclick={() => { userOpen = false; passwordOpen = true; }}>Change password</button>
+            <button type="button" role="menuitem" onclick={() => { userOpen = false; void auth.logout(); }}>Sign out</button>
+          </div>
+        {/if}
+      </div>
     {/if}
     <button
       type="button"
@@ -158,6 +186,7 @@
     font-size: 13.5px;
   }
   .link {
+    white-space: nowrap;
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -166,11 +195,55 @@
   .ver {
     color: var(--muted);
   }
+  .usermenu {
+    position: relative;
+  }
   .who {
+    all: unset;
     display: inline-flex;
     align-items: baseline;
     gap: 6px;
     min-width: 0;
+    padding: 4px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .who:hover {
+    background: var(--surface-2);
+  }
+  .who:focus-visible {
+    outline: 2px solid var(--accent);
+  }
+  .pop {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 6px);
+    z-index: 50;
+    min-width: 170px;
+    padding: 4px;
+    display: flex;
+    flex-direction: column;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    box-shadow: var(--shadow-pop);
+  }
+  .pop button {
+    all: unset;
+    padding: 8px 10px;
+    border-radius: 5px;
+    cursor: pointer;
+    font-size: 14px;
+  }
+  .pop button:hover,
+  .pop button:focus-visible {
+    background: var(--surface-2);
+  }
+  .gear {
+    text-decoration: none;
+  }
+  .gear.active {
+    color: var(--accent);
   }
   .user {
     max-width: 140px;
@@ -201,19 +274,6 @@
   .menu {
     display: none;
   }
-  /* Eleven menu items plus the tools need the room on a laptop screen. */
-  @media (max-width: 1560px) {
-    .top {
-      gap: 18px;
-    }
-    .pages a {
-      padding: 0 8px;
-    }
-    .pages a.active::after {
-      left: 8px;
-      right: 8px;
-    }
-  }
   @media (max-width: 1380px) {
     .ver,
     .role {
@@ -242,8 +302,15 @@
     }
   }
   @media (max-width: 520px) {
-    .who {
+    .who,
+    .lt {
       display: none;
+    }
+    .tools {
+      gap: 6px;
+    }
+    .tools :global(.srv select) {
+      max-width: 110px;
     }
   }
   @media (max-width: 760px) {

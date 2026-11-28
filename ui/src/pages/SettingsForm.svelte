@@ -1,0 +1,515 @@
+<script lang="ts">
+  // One category of the Settings area as a form, drawn from the config schema. It loads the whole
+  // config, edits only the keys of its category and saves the whole config again (PUT /config)
+  // with the revision it was loaded at (If-Match). Secrets stay "***" unless typed over (the
+  // server puts the stored value back). Saving first shows the diff and, when the server can plan
+  // the change, what it does to the running channels. A 409 offers to re-apply the edits on the
+  // latest config; problems from the server (422) appear at their fields.
+  import { onDestroy, onMount } from 'svelte';
+  import type { ConfigView, WriteResult } from '../lib/api-types';
+  import { api, ApiFailure, errorText } from '../lib/api';
+  import { live } from '../lib/live.svelte';
+  import { toasts } from '../lib/toast.svelte';
+  import { casHref } from '../lib/router.svelte';
+  import { shortRevision } from '../lib/format';
+  import { emptySecretRows, loadSchema, prune, validate, type Issue, type Node, type SchemaModel } from '../lib/schema';
+  import { keysFor, managedKeys, type Group, type Section } from '../lib/settings';
+  import { settingsGuard } from '../lib/settingsguard.svelte';
+  import { clone, mergeDeep, stableJson } from '../lib/streamedit';
+  import { FormContext } from '../lib/form/context.svelte';
+  import FormScope from '../lib/form/FormScope.svelte';
+  import Field from '../lib/form/Field.svelte';
+  import ConfirmButton from '../lib/components/ConfirmButton.svelte';
+  import Icon from '../lib/components/Icon.svelte';
+  import PageHeader from '../lib/components/PageHeader.svelte';
+  import ReadOnlyNote from '../lib/components/ReadOnlyNote.svelte';
+  import ReviewDialog from '../lib/components/ReviewDialog.svelte';
+
+  let { section }: { section: Section } = $props();
+
+  type Obj = Record<string, unknown>;
+
+  const keys = $derived(managedKeys(section));
+
+  let model = $state.raw<SchemaModel | null>(null);
+  let ctx = $state.raw<FormContext | null>(null);
+  let failure = $state<string | null>(null);
+
+  /** The whole config as the server showed it (secrets as `***`). */
+  let config = $state.raw<Obj>({});
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let draft = $state<any>({});
+  /** The managed keys as loaded, pruned: what "changed" is measured against and merged from. */
+  let baseObj = $state.raw<Obj>({});
+  let revision = $state('');
+  let restart = $state.raw<string[]>([]);
+  let seqAtLoad = $state(0);
+
+  let attempted = $state(false);
+  let reviewing = $state(false);
+  let saving = $state(false);
+  let serverIssues = $state.raw<Issue[]>([]);
+  let general = $state<string | null>(null);
+  let conflict = $state<{ revision: string | null } | null>(null);
+
+  const editable = $derived(live.canEditConfig);
+
+  function pruned(source: Obj): Obj {
+    const out: Obj = {};
+    if (!model) return out;
+    for (const key of keys) {
+      const node = model.root.properties?.[key];
+      if (!node) continue;
+      if (source[key] === undefined) continue;
+      const v = prune(model, node, clone(source[key]));
+      if (v !== undefined) out[key] = v;
+    }
+    return out;
+  }
+
+  const mine = $derived(model ? pruned(draft) : {});
+  const dirty = $derived(stableJson(mine) !== stableJson(baseObj));
+  const clientIssues = $derived.by<Issue[]>(() => {
+    const m = model;
+    if (!m) return [];
+    const out: Issue[] = [];
+    for (const key of keys) {
+      const node = m.root.properties?.[key];
+      if (!node) continue;
+      out.push(...validate(m, node, mine[key], [key]));
+      out.push(...emptySecretRows(m, node, draft[key], [key]));
+    }
+    return out;
+  });
+  const shown = $derived<Issue[]>(attempted ? [...clientIssues, ...serverIssues] : serverIssues);
+
+  $effect(() => {
+    if (ctx) {
+      ctx.issues = shown;
+      ctx.readonly = !editable || saving;
+    }
+  });
+  $effect(() => {
+    settingsGuard.dirty = dirty;
+  });
+  onDestroy(() => (settingsGuard.dirty = false));
+
+  const changedElsewhere = $derived(
+    live.configChange.seq > seqAtLoad &&
+      live.configChange.revision !== revision &&
+      ['file', 'api'].includes(live.configChange.source),
+  );
+
+  async function load() {
+    failure = null;
+    try {
+      const m = await loadSchema();
+      const reply = await api.read<ConfigView>('/config');
+      model = m;
+      config = (reply.data.config ?? {}) as Obj;
+      revision = reply.data.status.revision;
+      restart = reply.data.restart_required ?? [];
+      const picked: Obj = {};
+      for (const key of keys) if (config[key] !== undefined) picked[key] = clone(config[key]);
+      draft = picked;
+      baseObj = pruned(picked);
+      seqAtLoad = live.configChange.seq;
+      attempted = false;
+      reviewing = false;
+      serverIssues = [];
+      general = null;
+      conflict = null;
+      const context = new FormContext(m);
+      ctx = context;
+    } catch (e) {
+      failure = errorText(e);
+    }
+  }
+
+  onMount(() => {
+    void load();
+    document.documentElement.style.setProperty('--toast-bottom', '84px');
+    const warn = (e: BeforeUnloadEvent) => {
+      if (dirty) e.preventDefault();
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => {
+      window.removeEventListener('beforeunload', warn);
+      document.documentElement.style.removeProperty('--toast-bottom');
+    };
+  });
+
+  // ---- reading and writing the draft by path ----------------------------------------------
+
+  const segs = (path: string) => path.split('.').filter((p) => p !== '');
+  function getAt(path: string): unknown {
+    let cur: unknown = draft;
+    for (const s of segs(path)) {
+      if (cur === null || typeof cur !== 'object') return undefined;
+      cur = (cur as Obj)[s];
+    }
+    return cur;
+  }
+  function setAt(path: string, value: unknown) {
+    const parts = segs(path);
+    let cur = draft as Obj;
+    for (const s of parts.slice(0, -1)) {
+      if (cur[s] === null || typeof cur[s] !== 'object') cur[s] = {};
+      cur = cur[s] as Obj;
+    }
+    const last = parts[parts.length - 1];
+    if (value === undefined) delete cur[last];
+    else cur[last] = value;
+  }
+
+  /** The schema node of the object at `path` (empty: the whole config). */
+  function nodeAt(path: string): Node | undefined {
+    if (!model) return undefined;
+    let node: Node = model.root;
+    for (const s of segs(path)) {
+      const next = model.shape(node).node.properties?.[s];
+      if (!next) return undefined;
+      node = next;
+    }
+    return node;
+  }
+
+  function propsOf(group: Group): Record<string, Node> {
+    const node = nodeAt(group.path);
+    return node && model ? (model.shape(node).node.properties ?? {}) : {};
+  }
+
+  function drawn(group: Group): string[] {
+    const props = propsOf(group);
+    return keysFor(group, Object.keys(props)).filter((k) => k !== '$schema' && k !== 'version');
+  }
+
+  const join = (group: Group, key: string) => (group.path === '' ? key : `${group.path}.${key}`);
+
+  const backendIds = $derived.by<string[]>(() => {
+    const list = ((draft?.auth?.backends ?? []) as { id?: string }[]).map((b) => b?.id ?? '').filter((x) => x !== '');
+    return list;
+  });
+
+  // ---- saving ------------------------------------------------------------------------------
+
+  /** The whole config with this category's keys replaced by the form's. */
+  function fullBody(): Obj {
+    const body: Obj = { ...config };
+    for (const key of keys) {
+      if (mine[key] === undefined) delete body[key];
+      else body[key] = mine[key];
+    }
+    return body;
+  }
+
+  function startReview() {
+    attempted = true;
+    general = null;
+    if (clientIssues.length > 0) {
+      toasts.show('warn', 'Some settings need attention before this can be saved.');
+      return;
+    }
+    reviewing = true;
+  }
+
+  async function freshRevision(): Promise<string> {
+    return (await api.read<ConfigView>('/config')).data.status.revision;
+  }
+
+  async function save(overwrite = false) {
+    if (!model || !editable) return;
+    saving = true;
+    general = null;
+    serverIssues = [];
+    try {
+      const rev = overwrite ? await freshRevision() : revision;
+      const reply = await api.change<WriteResult & { plan?: { summary?: string }; summary?: string }>('PUT', '/config', rev, fullBody());
+      const note = reply.data.plan?.summary ?? reply.data.summary;
+      toasts.show('ok', `Saved (${shortRevision(reply.data.revision)}).${note ? ` ${note}` : ''}`, note ? 9000 : undefined);
+      await load();
+    } catch (e) {
+      reviewing = false;
+      if (e instanceof ApiFailure) {
+        if (e.status === 409 && e.code === 'revision_conflict') {
+          conflict = { revision: e.revision };
+        } else if (e.code === 'config_invalid' || e.status === 422) {
+          serverIssues = e.details.map((d) => ({ path: d.path, message: d.message }));
+          if (serverIssues.length === 0) general = e.message;
+        } else if (e.code === 'config_read_only') {
+          general = 'The configuration is read-only on this server. Nothing was saved.';
+        } else general = e.message;
+      } else general = errorText(e);
+    } finally {
+      saving = false;
+    }
+  }
+
+  /** Loads the latest config and puts the edits of this category on top of it. */
+  async function reapply() {
+    if (!model) return;
+    try {
+      const reply = await api.read<ConfigView>('/config');
+      const latest = (reply.data.config ?? {}) as Obj;
+      const theirs = pruned(latest);
+      const merged = mergeDeep(baseObj, mine, theirs);
+      config = latest;
+      draft = clone(merged.value);
+      baseObj = theirs;
+      revision = reply.data.status.revision;
+      restart = reply.data.restart_required ?? [];
+      seqAtLoad = live.configChange.seq;
+      conflict = null;
+      const parts: string[] = [];
+      if (merged.theirs.length > 0) parts.push(`took the latest ${merged.theirs.join(', ')}`);
+      if (merged.mine.length > 0) parts.push(`kept your ${merged.mine.join(', ')}`);
+      if (merged.clashes.length > 0) parts.push(`both changed ${merged.clashes.join(', ')}: yours were kept`);
+      toasts.show(
+        merged.clashes.length > 0 ? 'warn' : 'ok',
+        `Reloaded revision ${shortRevision(revision)}${parts.length > 0 ? `. ${parts.join('; ')}` : ''}. Check the form and review again.`,
+        10000,
+      );
+    } catch (e) {
+      toasts.show('bad', `Could not reload: ${errorText(e)}`);
+    }
+  }
+
+  function revert() {
+    void load();
+  }
+</script>
+
+<PageHeader title={section.title} context={section.context} />
+
+<div class="pg">
+  <ReadOnlyNote />
+
+  {#if section.key === 'cas'}
+    <p class="t-small lead">
+      This page edits the configuration. The live state of softcams and CA systems is on the
+      <a href={casHref('softcams')}>status page</a>.
+    </p>
+  {:else if section.key === 'servers'}
+    <p class="t-small lead">The overview of these servers, with their stream counts, is on the <a href="#/servers">All servers</a> page.</p>
+  {/if}
+
+  {#if restart.length > 0}
+    <div class="note" role="status">
+      <Icon name="warn" size={16} />
+      <span><strong>Restart needed.</strong> These settings only apply after gammity restarts: <span class="mono">{restart.join(', ')}</span></span>
+    </div>
+  {/if}
+
+  {#if failure}
+    <div class="panel alert">Could not open the settings: {failure}</div>
+  {:else if !model || !ctx}
+    <div class="panel alert muted" aria-busy="true">Loading the settings.</div>
+  {:else}
+    {#if changedElsewhere && !conflict}
+      <div class="banner" role="status">
+        <Icon name="warn" size={16} />
+        <span><strong>The configuration changed.</strong> Reload to see the latest version.</span>
+        {#if dirty}
+          <ConfirmButton small label="Reload" confirmText="Discard your edits and reload?" onconfirm={revert} />
+        {:else}
+          <button type="button" class="btn small" onclick={revert}>Reload</button>
+        {/if}
+      </div>
+    {/if}
+
+    {#if conflict}
+      <div class="panel conflict" role="alert">
+        <h2>The configuration changed since you opened this form</h2>
+        <p>
+          Someone else saved a change{conflict.revision ? ` (revision ${shortRevision(conflict.revision)})` : ''}, or the file was edited on disk.
+          Nothing was saved.
+        </p>
+        <div class="acts">
+          <button type="button" class="btn primary" onclick={reapply}>Reload and re-apply</button>
+          <ConfirmButton label="Overwrite anyway" confirmText="Replace the latest version with yours?" danger busy={saving} onconfirm={() => save(true)} />
+          <button type="button" class="btn" onclick={() => (conflict = null)}>Keep editing</button>
+        </div>
+        <p class="t-small">
+          Reload and re-apply loads the latest version and keeps the settings you changed. Overwrite anyway saves your form as it is.
+        </p>
+      </div>
+    {/if}
+
+    {#if general}
+      <div class="panel alert" role="alert">{general}</div>
+    {/if}
+
+    {#if shown.length > 0 && (attempted || serverIssues.length > 0)}
+      <div class="panel problems" role="alert">
+        <strong>{shown.length} {shown.length === 1 ? 'problem' : 'problems'} to fix</strong>
+        <ul>
+          {#each shown.slice(0, 8) as issue, i (i)}
+            <li><code class="mono">{issue.path || 'config'}</code> {issue.message}</li>
+          {/each}
+          {#if shown.length > 8}<li class="t-small">and {shown.length - 8} more.</li>{/if}
+        </ul>
+      </div>
+    {/if}
+
+    <datalist id="auth-backends">
+      {#each backendIds as b (b)}<option value={b}></option>{/each}
+    </datalist>
+
+    <form
+      class="body"
+      novalidate
+      onsubmit={(e) => {
+        e.preventDefault();
+        startReview();
+      }}
+    >
+      {#key ctx}
+        <FormScope {ctx}>
+          {#each section.groups ?? [] as group, gi (gi)}
+            {@const ks = drawn(group)}
+            {#if ks.length > 0}
+              {@const single = ks.length === 1}
+              <section class="panel group" aria-label={group.title ?? section.title}>
+                {#if group.title && (!single || model.shape(propsOf(group)[ks[0]]).kind === 'object')}
+                  <h2>{group.title}</h2>
+                {/if}
+                {#if group.intro}<p class="intro">{group.intro}</p>{/if}
+                <div class={single && model.shape(propsOf(group)[ks[0]]).kind === 'object' ? 'one' : 'fgrid'}>
+                  {#each ks as key (key)}
+                    {@const p = join(group, key)}
+                    {@const kind = model.shape(propsOf(group)[key]).kind}
+                    <Field
+                      node={propsOf(group)[key]}
+                      bind:value={() => getAt(p), (v) => setAt(p, v)}
+                      path={p}
+                      label={single && group.title && kind !== 'object' ? group.title : undefined}
+                      bare={single && kind === 'object'}
+                    />
+                  {/each}
+                </div>
+              </section>
+            {/if}
+          {/each}
+        </FormScope>
+      {/key}
+
+      {#if editable}
+        <footer class="bar">
+          <span class="t-small">{#if saving}Saving.{:else if dirty}You have unsaved changes.{:else}No changes.{/if}</span>
+          <span class="sp"></span>
+          <button type="button" class="btn" disabled={!dirty || saving} onclick={revert}>Revert</button>
+          <button type="submit" class="btn primary" disabled={!dirty || saving}>Review changes</button>
+        </footer>
+      {/if}
+    </form>
+
+    <ReviewDialog
+      bind:open={reviewing}
+      before={stableJson(baseObj, 2)}
+      after={stableJson(mine, 2)}
+      planPath="/config/plan"
+      planBody={fullBody}
+      {saving}
+      onconfirm={() => save()}
+    />
+  {/if}
+</div>
+
+<style>
+  .lead {
+    margin: 0;
+  }
+  .alert {
+    padding: 14px 16px;
+    color: var(--alarm);
+  }
+  .alert.muted {
+    color: var(--muted);
+  }
+  .note,
+  .banner {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 9px 14px;
+    border: 1px solid color-mix(in srgb, var(--caution) 55%, var(--line));
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--caution) 10%, var(--surface));
+    font-size: 14px;
+  }
+  .conflict {
+    padding: 14px 18px;
+    border-color: color-mix(in srgb, var(--caution) 60%, var(--line));
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .conflict h2 {
+    font-size: 16px;
+    font-weight: 600;
+  }
+  .conflict p {
+    margin: 0;
+  }
+  .acts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
+  .problems {
+    padding: 12px 16px;
+    border-color: color-mix(in srgb, var(--alarm) 55%, var(--line));
+  }
+  .problems ul {
+    margin: 6px 0 0;
+    padding-left: 18px;
+    font-size: 13.5px;
+  }
+  .body {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .group {
+    padding: 16px 20px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .group h2 {
+    font-size: 16px;
+    font-weight: 600;
+  }
+  .intro {
+    margin: -6px 0 0;
+    color: var(--muted);
+    font-size: 14px;
+  }
+  .fgrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+    gap: 14px 18px;
+    align-items: start;
+  }
+  .one {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .bar {
+    position: sticky;
+    bottom: 0;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 20px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface);
+  }
+  .sp {
+    flex: 1;
+  }
+</style>

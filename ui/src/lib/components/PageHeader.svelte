@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { scrollfade } from '../scrollfade';
   // Page header: title with a context line, optional tabs below with an accent underline.
   import type { Snippet } from 'svelte';
 
@@ -36,7 +37,7 @@
     </div>
   </div>
   {#if tabs}
-    <div class="tabs">{@render tabs()}</div>
+    <div class="tabs hscroll" use:scrollfade>{@render tabs()}</div>
   {/if}
   {#if actions}
     <div class="actions">{@render actions()}</div>
@@ -77,7 +78,6 @@
     gap: 2px;
     margin-top: 14px;
     border-bottom: 1px solid var(--line);
-    overflow-x: auto;
   }
   .actions {
     margin-top: 16px;

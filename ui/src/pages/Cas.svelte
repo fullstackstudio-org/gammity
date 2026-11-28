@@ -11,7 +11,9 @@
   <Tabs items={casTabs} current={router.casTab} href={casHref} label="Conditional access sections" />
 {/snippet}
 
-<PageHeader title="Conditional access" context="Softcams descramble inputs. CA systems scramble streams and multiplex services with Simulcrypt." tabs={tabsRow} />
+<PageHeader title="Conditional access" context="Live state of the softcams and CA systems." tabs={tabsRow}>
+  {#snippet actions()}<a class="btn small" href="#/settings/cas">Edit softcams and CA systems</a>{/snippet}
+</PageHeader>
 
 {#if router.casTab === 'systems'}
   <CasSystems />

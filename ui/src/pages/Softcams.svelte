@@ -55,7 +55,7 @@
   {:else if softcams.length === 0}
     <div class="panel gone">
       <p>No softcams configured.</p>
-      <p class="t-small">Add a softcam to <code>softcam[]</code> on the Config page, then use it in an input with <code>descramble.type = "cam"</code>.</p>
+      <p class="t-small"><a href="#/settings/cas">Add a softcam in Settings</a>, then pick it in the descrambling of an input.</p>
     </div>
   {:else}
     {#each softcams as c (c.id)}

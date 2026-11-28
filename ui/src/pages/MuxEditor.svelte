@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { scrollfade } from '../lib/scrollfade';
   // Create or edit one multiplex with a form drawn from the config schema, like the stream editor.
   // Saving sends the revision the form was loaded at (If-Match): when the config moved on meanwhile
   // the server answers 409 and the page offers to re-apply the edits on the latest version, or to
@@ -30,6 +31,8 @@
   import FormScope from '../lib/form/FormScope.svelte';
   import Field from '../lib/form/Field.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
+  import ReviewDialog from '../lib/components/ReviewDialog.svelte';
+  import { stableJson } from '../lib/streamedit';
   import Icon from '../lib/components/Icon.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
   import ReadOnlyNote from '../lib/components/ReadOnlyNote.svelte';
@@ -55,6 +58,7 @@
   let tab = $state<MuxTabKey>('general');
   let attempted = $state(false);
   let saving = $state(false);
+  let reviewing = $state(false);
   let serverIssues = $state.raw<Issue[]>([]);
   let general = $state<string | null>(null);
   let conflict = $state<{ revision: string | null } | null>(null);
@@ -223,6 +227,22 @@
     if (issues.length > 0) tab = muxTabOf(issues[0].path);
   }
 
+  /** Editing an existing multiplex asks first: the diff and what saving does to the running channels. */
+  function review() {
+    if (mode === 'new') {
+      void save();
+      return;
+    }
+    attempted = true;
+    general = null;
+    if (clientIssues.length > 0) {
+      openFirstProblem(clientIssues);
+      toasts.show('warn', 'Some settings need attention before the multiplex can be saved.');
+      return;
+    }
+    reviewing = true;
+  }
+
   async function save(overwrite = false) {
     if (!model || !muxNode || !editable) return;
     attempted = true;
@@ -265,6 +285,7 @@
       } else general = errorText(e);
     } finally {
       saving = false;
+      reviewing = false;
     }
   }
 
@@ -391,7 +412,7 @@
       </div>
     {/if}
 
-    <div class="tabs" role="tablist" aria-label="Sections">
+    <div class="tabs hscroll" use:scrollfade role="tablist" aria-label="Sections">
       {#each MUX_TABS as t (t.key)}
         {@const n = counts(t.key)}
         <button
@@ -414,7 +435,7 @@
       novalidate
       onsubmit={(e) => {
         e.preventDefault();
-        void save();
+        review();
       }}
     >
       {#key ctx}
@@ -573,10 +594,19 @@
         <span class="sp"></span>
         <a class="btn" href={back}>Cancel</a>
         <button type="submit" class="btn primary" disabled={!editable || saving || (mode === 'edit' && !dirty)}>
-          {saving ? 'Saving' : mode === 'new' ? 'Create multiplex' : 'Save changes'}
+          {saving ? 'Saving' : mode === 'new' ? 'Create multiplex' : 'Review changes'}
         </button>
       </footer>
     </form>
+    <ReviewDialog
+      bind:open={reviewing}
+      before={stableJson(baseObj, 2)}
+      after={stableJson(mine, 2)}
+      planPath={`/multiplexes/${encodeURIComponent(id ?? '')}/plan`}
+      planBody={() => mine}
+      {saving}
+      onconfirm={() => save()}
+    />
   {/if}
 </div>
 
@@ -684,7 +714,7 @@
     position: absolute;
     left: 8px;
     right: 8px;
-    bottom: -1px;
+    bottom: 0;
     height: 3px;
     border-radius: 3px 3px 0 0;
     background: var(--accent);

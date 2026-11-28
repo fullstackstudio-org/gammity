@@ -445,7 +445,7 @@
         {/if}
       </div>
       {#if live.canEditConfig}
-        <p class="t-small">Secrets are hidden. <a href={editHref(id)}>Edit this stream</a> with the form, or change the whole config on the Config page.</p>
+        <p class="t-small">Secrets are hidden. <a href={editHref(id)}>Edit this stream</a> with the form, or change the whole config under Settings, Raw JSON.</p>
       {/if}
     {:else if !detail}
       <div class="panel gone muted">{failure ? 'Details are not available.' : 'Loading details.'}</div>

@@ -41,7 +41,7 @@
   {:else if systems.length === 0}
     <div class="panel gone">
       <p>No CA systems configured.</p>
-      <p class="t-small">Add a CA system to <code>cas[]</code> on the Config page, then use it in <code>scramble.cas</code> of a stream or multiplex service.</p>
+      <p class="t-small"><a href="#/settings/cas">Add a CA system in Settings</a>, then use it in the scrambling of a stream or multiplex service.</p>
     </div>
   {:else}
     {#each systems as c (c.id)}

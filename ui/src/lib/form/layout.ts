@@ -36,6 +36,25 @@ export const PRIMARY: Record<string, string[]> = {
   MuxNit: ['mode', 'scope', 'lcn', 'descriptors'],
   MuxPids: ['mode', 'start', 'block'],
   Backup: ['mode', 'on_all_failed', 'fail_on', 'down_after_s', 'return_after_s'],
+  // Settings pages: what each entry of a list shows first.
+  Listener: ['bind', 'roles', 'tls'],
+  EpgSource: ['id', 'type', 'url', 'path', 'refresh_s', 'timeout_s', 'stream', 'adapter', 'input', 'days', 'timezone'],
+  EpgExport: ['id', 'sources', 'file', 'http', 'gzip', 'days'],
+  'AuthBackend:http': ['id', 'url', 'method', 'format', 'headers', 'timeout_ms', 'on_error'],
+  'AuthBackend:static': ['id', 'users', 'tokens', 'packages'],
+  'AuthBackend:ministra': ['id', 'url', 'query', 'headers', 'timeout_ms', 'on_error'],
+  'AuthBackend:smarty': ['id', 'url', 'query', 'headers', 'timeout_ms', 'on_error'],
+  'AuthBackend:iptvportal': ['id', 'url', 'query', 'headers', 'timeout_ms', 'on_error'],
+  'Exporter:influxdb': ['id', 'url', 'api', 'org', 'bucket', 'database', 'token', 'username', 'password', 'interval_s'],
+  'Exporter:webhook': ['id', 'url', 'events', 'headers', 'timeout_s'],
+  'Exporter:zabbix': ['id', 'address', 'host', 'interval_s'],
+  Softcam: ['id', 'name', 'type', 'host', 'port', 'user', 'password', 'des_key', 'caid', 'enabled'],
+  Cas: ['id', 'name', 'super_cas_id', 'ecmg', 'emmg', 'fail', 'enabled'],
+  UiServer: ['name', 'url', 'token'],
+  ApiToken: ['name', 'role', 'token_hash'],
+  Logging: ['level', 'format', 'stdout', 'file', 'syslog', 'ring_size'],
+  Auth: ['play', 'publish', 'backends', 'token_deny', 'login_rate_limit', 'session_ttl_s'],
+  AdapterCi: ['enabled', 'device', 'ts_node', 'ca_delay_s', 'max_services'],
 };
 
 /** Types offered when adding an input or output (the reserved ones stay out of the menu). */
@@ -66,9 +85,28 @@ export const TYPE_LABEL: Record<string, string> = {
   biss_e: 'BISS mode E (not verified against hardware)',
   cam: 'Softcam (newcamd)',
   ci: 'CI module (DVB-CI)',
+  static: 'Static list of users and tokens',
+  ministra: 'Ministra',
+  smarty: 'Smarty',
+  iptvportal: 'IPTVPORTAL',
+  influxdb: 'InfluxDB',
+  webhook: 'Webhook',
+  zabbix: 'Zabbix',
 };
 
-export const SINGULAR: Record<string, string> = { inputs: 'input', outputs: 'output' };
+export const SINGULAR: Record<string, string> = {
+  inputs: 'input',
+  outputs: 'output',
+  backends: 'backend',
+  listeners: 'listener',
+  cas: 'CA system',
+  softcam: 'softcam',
+  api_tokens: 'API token',
+  servers: 'server',
+  sources: 'source',
+  exports: 'export',
+  exporters: 'exporter',
+};
 
 /** Settings that carry over when the type of an input or output changes. */
 const CARRY = [

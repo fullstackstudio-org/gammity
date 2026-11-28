@@ -12,7 +12,7 @@
   import { loadSchema, validate, type Issue, type SchemaModel } from '../lib/schema';
   import { toasts } from '../lib/toast.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
-  import DiffView from '../lib/components/DiffView.svelte';
+  import ReviewDialog from '../lib/components/ReviewDialog.svelte';
   import Icon from '../lib/components/Icon.svelte';
   import JsonEditor from '../lib/components/JsonEditor.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
@@ -219,7 +219,7 @@
   }
 </script>
 
-<PageHeader title="Config" context="The config as JSON. The file on disk stays the source of truth." />
+<PageHeader title="Raw JSON" context="The whole config as JSON, for what the forms do not cover. The file on disk stays the source of truth." />
 
 <div class="pg">
   <div class="top">
@@ -348,18 +348,7 @@
 
       {#if general}<p class="issues bad" role="alert">{general}</p>{/if}
 
-      {#if reviewing}
-        <div class="review">
-          <h2>Review the changes</h2>
-          <DiffView before={baseText} after={text} label="Changes to the config" />
-          <div class="acts">
-            <button type="button" class="btn primary" disabled={saving || !dirty} onclick={() => save()}>
-              {saving ? 'Saving' : 'Save config'}
-            </button>
-            <button type="button" class="btn" disabled={saving} onclick={() => (reviewing = false)}>Back to editing</button>
-          </div>
-        </div>
-      {:else if editable}
+      {#if editable}
         <div class="bar">
           <button type="button" class="btn" disabled={validating || !!syntaxError} onclick={checkWithServer}>
             {validating ? 'Validating' : 'Validate'}
@@ -370,6 +359,15 @@
         </div>
       {/if}
     </div>
+    <ReviewDialog
+      bind:open={reviewing}
+      before={baseText}
+      after={text}
+      planPath="/config/plan"
+      planBody={() => ('value' in parsed ? parsed.value : undefined)}
+      {saving}
+      onconfirm={() => save()}
+    />
   {:else if !failure}
     <div class="panel alert muted">Loading config.</div>
   {/if}
@@ -412,8 +410,7 @@
     flex-direction: column;
     gap: 10px;
   }
-  .conflict h2,
-  .review h2 {
+  .conflict h2 {
     font-size: 16px;
     font-weight: 600;
   }
@@ -476,11 +473,5 @@
     align-items: center;
     gap: 8px;
     padding: 12px 16px 14px;
-  }
-  .review {
-    padding: 14px 16px 16px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
   }
 </style>

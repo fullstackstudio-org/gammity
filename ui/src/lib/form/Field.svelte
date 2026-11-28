@@ -5,6 +5,7 @@
   import { getContext } from 'svelte';
   import Field from './Field.svelte';
   import SecretInput from './SecretInput.svelte';
+  import SecretList from './SecretList.svelte';
   import TagList from './TagList.svelte';
   import Icon from '../components/Icon.svelte';
   import { FORM, type FormContext } from './context.svelte';
@@ -151,7 +152,16 @@
     value = (value as unknown[]).filter((_, n) => n !== i);
   }
   let adding = $state('');
-  const offered = $derived(offer ?? (shape.item ? (OFFERED[ctx.model.shape(shape.item).ref ?? ''] ?? []) : []));
+  const offered = $derived.by(() => {
+    if (offer) return offer;
+    if (!shape.item) return [];
+    const itemInfo = ctx.model.shape(shape.item);
+    // Lists of other tagged unions (access backends, exporters) offer every type.
+    return OFFERED[itemInfo.ref ?? ''] ?? itemInfo.variants?.map((v) => v.tag) ?? [];
+  });
+  /** Whether the variant of a list entry has an `enabled` switch of its own. */
+  const hasEnabled = (item: Record<string, unknown> | undefined) =>
+    itemShape?.variants?.find((v) => v.tag === item?.type)?.node.properties?.enabled !== undefined;
   $effect.pre(() => {
     if (adding === '' && offered.length > 0) adding = offered[0];
   });
@@ -172,15 +182,16 @@
     if (previous?.enabled === false) next.enabled = false;
     list[i] = next;
   }
-  const singular = $derived(SINGULAR[keyName] ?? text.toLowerCase());
+  const singular = $derived(SINGULAR[keyName] ?? labelOf(keyName).toLowerCase().replace(/ies$/, 'y').replace(/s$/, ''));
 
-  // Maps of secrets (request headers).
-  let rows = $state<{ key: string; val: string }[]>([]);
+  // Maps (request headers, tags, packages): rows of a name and a value of the map's item type.
+  const mapItem = $derived(shape.kind === 'map' && shape.item ? ctx.model.shape(shape.item) : null);
+  let rows = $state<{ key: string; val: any }[]>([]);
   let rowsReady = false;
   $effect.pre(() => {
     if (shape.kind === 'map' && !rowsReady) {
       rowsReady = true;
-      rows = Object.entries((value ?? {}) as Record<string, string>).map(([key, val]) => ({ key, val }));
+      rows = Object.entries((value ?? {}) as Record<string, unknown>).map(([key, val]) => ({ key, val }));
     }
   });
   $effect(() => {
@@ -188,6 +199,7 @@
     const next = Object.fromEntries(rows.filter((r) => r.key !== '').map((r) => [r.key, r.val]));
     if (JSON.stringify(next) !== JSON.stringify(value ?? {})) value = next;
   });
+  const emptyOf = () => (mapItem?.kind === 'array' ? [] : '');
 </script>
 
 {#snippet message()}
@@ -259,7 +271,7 @@
     {@render message()}
   </div>
 {:else if shape.kind === 'string' || shape.kind === 'integer' || shape.kind === 'number'}
-  {@const dataList = keyName === 'source' && path.startsWith('epg') ? 'epg-sources' : keyName === 'channel' && path.startsWith('epg') ? 'epg-channels' : keyName === 'backend' ? 'auth-backends' : keyName === 'adapter' && path.startsWith('inputs') ? 'dvb-adapters' : keyName === 'pnr' && path.startsWith('inputs') ? 'dvb-pnrs' : undefined}
+  {@const dataList = keyName === 'source' && path.startsWith('epg') ? 'epg-sources' : keyName === 'channel' && path.startsWith('epg') ? 'epg-channels' : keyName === 'backend' ? 'auth-backends' : keyName === 'multiplex' ? 'mux-ids' : keyName === 'adapter' && path.startsWith('inputs') ? 'dvb-adapters' : keyName === 'pnr' && path.startsWith('inputs') ? 'dvb-pnrs' : undefined}
   <div class="f">
     {@render caption()}
     {#if shape.kind === 'string'}
@@ -367,6 +379,12 @@
     </div>
     {@render message()}
   </div>
+{:else if shape.kind === 'array' && itemShape?.kind === 'secret'}
+  <div class="f wide">
+    {@render caption()}
+    <SecretList bind:items={value} id={uid} label={text} {invalid} {describedby} disabled={off} />
+    {@render message()}
+  </div>
 {:else if shape.kind === 'array' && itemShape && (itemShape.kind === 'string' || itemShape.kind === 'pid')}
   <div class="f wide">
     {@render caption()}
@@ -426,15 +444,17 @@
               {/if}
             {/each}
           </select>
-          <label class="inl">
-            <input
-              type="checkbox"
-              disabled={off}
-              checked={item?.enabled ?? true}
-              onchange={(e) => (value[i].enabled = e.currentTarget.checked ? undefined : false)}
-            />
-            Enabled
-          </label>
+          {#if hasEnabled(item)}
+            <label class="inl">
+              <input
+                type="checkbox"
+                disabled={off}
+                checked={item?.enabled ?? true}
+                onchange={(e) => (value[i].enabled = e.currentTarget.checked ? undefined : false)}
+              />
+              Enabled
+            </label>
+          {/if}
           {#if count > 0}<span class="badge" role="status">{count} {count === 1 ? 'problem' : 'problems'}</span>{/if}
           <span class="sp"></span>
           <button type="button" class="ib" disabled={off || i === 0} aria-label="Move {singular} {i + 1} up" onclick={() => move(i, -1)}>
@@ -466,16 +486,30 @@
   <div class="f wide" role="group" aria-label={text}>
     <div class="listhead"><span class="lt">{text}</span></div>
     {@render message()}
-    {#each value ?? [] as _item, i (i)}
-      <div class="rowitem">
-        <Field node={shape.item as Node} bind:value={value[i]} path={`${path}[${i}]`} bare inline />
-        <button type="button" class="ib danger" disabled={off} aria-label="Remove {text} entry {i + 1}" onclick={() => removeAt(i)}>
-          <Icon name="close" size={16} />
-        </button>
-      </div>
+    {#each value ?? [] as item, i (i)}
+      {@const itemPath = `${path}[${i}]`}
+      {@const count = ctx.under(itemPath)}
+      <section class="card" class:bad={count > 0} aria-label="{singular} {i + 1}">
+        <header>
+          <span class="idx num" aria-hidden="true">{i + 1}</span>
+          <strong class="ctitle">{item?.id ?? item?.name ?? item?.bind ?? `${singular} ${i + 1}`}</strong>
+          {#if count > 0}<span class="badge" role="status">{count} {count === 1 ? 'problem' : 'problems'}</span>{/if}
+          <span class="sp"></span>
+          <button type="button" class="ib" disabled={off || i === 0} aria-label="Move {singular} {i + 1} up" onclick={() => move(i, -1)}>
+            <Icon name="up" size={16} />
+          </button>
+          <button type="button" class="ib" disabled={off || i === value.length - 1} aria-label="Move {singular} {i + 1} down" onclick={() => move(i, 1)}>
+            <Icon name="down" size={16} />
+          </button>
+          <button type="button" class="ib danger" disabled={off} aria-label="Remove {singular} {i + 1}" onclick={() => removeAt(i)}>
+            <Icon name="close" size={16} />
+          </button>
+        </header>
+        <Field node={shape.item as Node} bind:value={value[i]} path={itemPath} bare />
+      </section>
     {/each}
     <div class="addrow">
-      <button type="button" class="btn small" disabled={off} onclick={addItem}><Icon name="plus" size={14} /> Add entry</button>
+      <button type="button" class="btn" disabled={off} onclick={addItem}><Icon name="plus" size={15} /> Add {singular}</button>
     </div>
   </div>
 {:else if shape.kind === 'map'}
@@ -485,14 +519,22 @@
     {#each rows as row, i (i)}
       <div class="rowitem">
         <input class="field mono keyf" type="text" aria-label="{text} name {i + 1}" placeholder="Name" disabled={off} bind:value={row.key} />
-        <div class="grow"><SecretInput bind:value={row.val} id="{uid}-v{i}" label="{text} value {i + 1}" disabled={off} /></div>
+        <div class="grow">
+          {#if mapItem?.kind === 'secret'}
+            <SecretInput bind:value={row.val} id="{uid}-v{i}" label="{text} value {i + 1}" disabled={off} />
+          {:else if mapItem?.kind === 'array'}
+            <TagList bind:items={row.val} id="{uid}-v{i}" label="{text} value {i + 1}" placeholder="Add a value" disabled={off} />
+          {:else}
+            <input class="field" type="text" id="{uid}-v{i}" aria-label="{text} value {i + 1}" placeholder="Value" disabled={off} bind:value={row.val} />
+          {/if}
+        </div>
         <button type="button" class="ib danger" disabled={off} aria-label="Remove {text} entry {i + 1}" onclick={() => (rows = rows.filter((_, n) => n !== i))}>
           <Icon name="close" size={16} />
         </button>
       </div>
     {/each}
     <div class="addrow">
-      <button type="button" class="btn small" disabled={off} onclick={() => (rows = [...rows, { key: '', val: '' }])}>
+      <button type="button" class="btn small" disabled={off} onclick={() => (rows = [...rows, { key: '', val: emptyOf() }])}>
         <Icon name="plus" size={14} /> Add entry
       </button>
     </div>
@@ -551,7 +593,7 @@
 {:else}
   <div class="f wide">
     <span class="t-label">{text}</span>
-    <p class="hint">This setting is only available in the JSON editor on the Config page.</p>
+    <p class="hint">This setting is only available in the raw JSON editor (Settings, Raw JSON).</p>
   </div>
 {/if}
 
@@ -709,6 +751,13 @@
   }
   .sp {
     flex: 1;
+  }
+  .ctitle {
+    font-weight: 600;
+    font-size: 14px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .badge {
     font-size: 12px;

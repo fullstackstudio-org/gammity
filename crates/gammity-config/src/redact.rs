@@ -21,7 +21,9 @@
 //! config, so a form that never saw a secret does not erase it. "The same place" follows the
 //! path, with list entries matched by their `id` (or `name` when they have no `id`); entries
 //! without either (the tokens of a static access backend, the elements of `token_deny`) are
-//! matched by position, which is only accepted when the list kept its length. The secrets of
+//! matched by position, which is only accepted when the list kept or grew its length (new
+//! entries are appended after the stored ones; removing an entry makes the remaining
+//! placeholders ambiguous, so they are errors and the client re-enters them). The secrets of
 //! a URL are only put back while the URL keeps its scheme, host, port and path (so a changed
 //! address never receives the old credentials); query values are matched by parameter name.
 //! A placeholder without a stored counterpart is an error with its path: the client has to
@@ -367,7 +369,7 @@ fn restore_at(incoming: &mut Value, current: Option<&Value>, path: &str, out: &m
         }
         Value::Array(items) => {
             let stored = current.and_then(Value::as_array);
-            let same_len = stored.is_some_and(|s| s.len() == items.len());
+            let same_len = stored.is_some_and(|s| s.len() <= items.len());
             for (i, item) in items.iter_mut().enumerate() {
                 let here = format!("{path}[{i}]");
                 let counterpart = stored.and_then(|s| counterpart(item, s, i, same_len));
@@ -379,7 +381,7 @@ fn restore_at(incoming: &mut Value, current: Option<&Value>, path: &str, out: &m
 }
 
 /// The stored list entry that corresponds to `item`: same `id`, else same `name`, else (only
-/// for entries with neither key and a list of unchanged length) the same position.
+/// for entries with neither key and a list that kept or grew its length) the same position.
 fn counterpart<'a>(
     item: &Value,
     stored: &'a [Value],
@@ -397,7 +399,7 @@ fn counterpart<'a>(
 }
 
 /// Restores the value of a [`SECRET_KEYS`] key: a string, or a list of strings matched by
-/// position (only while the list kept its length).
+/// position (only while the list kept or grew its length: appended entries are new).
 fn restore_secret_value(
     value: &mut Value,
     stored: Option<&Value>,
@@ -407,7 +409,7 @@ fn restore_secret_value(
     if let Value::Array(items) = value {
         let stored = stored
             .and_then(Value::as_array)
-            .filter(|s| s.len() == items.len());
+            .filter(|s| s.len() <= items.len());
         for (i, item) in items.iter_mut().enumerate() {
             let at = format!("{path}[{i}]");
             restore_secret(item, stored.and_then(|s| s.get(i)), &at, out);
@@ -592,6 +594,18 @@ mod tests {
         let issues = restore(&mut shorter, &original, "x");
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].path, "x.tokens[0].token");
+    }
+
+    #[test]
+    fn appended_entries_keep_the_stored_ones_by_position() {
+        let original = json!({ "auth": { "token_deny": ["a", "b"] },
+            "tokens": [{ "token": "t1" }, { "token": "t2" }] });
+        let mut grown = json!({ "auth": { "token_deny": ["***", "***", "new"] },
+            "tokens": [{ "token": "***" }, { "token": "***" }, { "token": "t3" }] });
+        assert!(restore(&mut grown, &original, "").is_empty());
+        assert_eq!(grown["auth"]["token_deny"], json!(["a", "b", "new"]));
+        assert_eq!(grown["tokens"][1]["token"], "t2");
+        assert_eq!(grown["tokens"][2]["token"], "t3");
     }
 
     #[test]

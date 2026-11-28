@@ -164,6 +164,29 @@ a {
   opacity: 0.8;
 }
 
+/*
+  A bar that scrolls sideways (tabs): no scrollbars, no vertical scroll (setting overflow-x makes
+  overflow-y compute to auto, which showed a vertical bar for a 1px overhang), and an edge fade
+  on the side that has more (the scrollfade action sets data-fade-l / data-fade-r).
+*/
+.hscroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.hscroll::-webkit-scrollbar {
+  display: none;
+}
+.hscroll[data-fade-r='1'] {
+  mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+}
+.hscroll[data-fade-l='1'] {
+  mask-image: linear-gradient(to left, #000 calc(100% - 28px), transparent);
+}
+.hscroll[data-fade-l='1'][data-fade-r='1'] {
+  mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent);
+}
+
 /* Panels: the only rounded surfaces. */
 .panel {
   background: var(--surface);
