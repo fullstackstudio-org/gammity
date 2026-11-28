@@ -1,10 +1,11 @@
 //! Conditional access for gammity.
 //!
-//! This build has descrambling with BISS (mode 1, and mode E: not verified against
-//! hardware) on any input: [`descramble::DescrambleStage`] plugs into the stream pipeline
-//! through the stage slot of `gammity-core` and gets its keys from a [`key::KeyProvider`]
-//! through lock-free [`key::KeySlot`]s. Softcam (newcamd), DVB-CI and Simulcrypt build on the
-//! same pieces later.
+//! This build descrambles any input with BISS (mode 1, and mode E: not verified against
+//! hardware) or with control words from newcamd softcams: [`descramble::DescrambleStage`]
+//! plugs into the stream pipeline through the stage slot of `gammity-core` and gets its keys
+//! from a [`key::KeyProvider`] through lock-free [`key::KeySlot`]s. The softcam side is the
+//! [`cam::CamService`] (one per process) on top of the [`newcamd`] client. DVB-CI and
+//! Simulcrypt build on the same pieces later.
 //!
 //! Control words, keys and ECM content never appear in logs, `Debug` output or status types
 //! (CAS-AD-10); only counters, states, PIDs and CAIDs do.
@@ -17,9 +18,15 @@
 //! use (see `docs/cas.md`).
 #![forbid(unsafe_code)]
 
+pub mod cam;
 pub mod descramble;
 pub mod key;
+pub mod newcamd;
 pub mod status;
+#[cfg(feature = "test-util")]
+pub mod testing;
+
+pub use cam::{CamInputSpec, CamOptions, CamProvider, CamService};
 
 pub use descramble::{BuiltDescramble, DescrambleFactory, DescrambleStage, InputDescramble};
 pub use key::{FixedKey, KeyProvider, KeyRouting, KeySlot, KeyState};

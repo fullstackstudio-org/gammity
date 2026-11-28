@@ -134,17 +134,20 @@ pub struct Softcam {
     )]
     #[schemars(transform = d::softcam_reconnect_delay_s::schema)]
     pub reconnect_delay_s: u32,
-    /// The server splits the control word over two answers ("split cam").
+    /// Open a connection of its own for every input that uses this softcam, instead of one
+    /// shared connection.
     #[serde(default, skip_serializing_if = "d::is_false")]
     pub split_cam: bool,
     /// Also forward EMMs to the server.
     #[serde(default, skip_serializing_if = "d::is_false")]
     pub emm: bool,
-    /// Shift in milliseconds applied to the control word switch time. Default: 0.
+    /// Default `shift_ms` of the inputs that use this softcam first: the stream is delayed by
+    /// this many milliseconds so a slow softcam answers in time. Default: 0.
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(range(min = 0, max = 10000), transform = d::default_schema::<u32>)]
     pub shift_ms: u32,
-    /// Number of ECMs to skip between two requests to the server. Default: 0.
+    /// Default `skip_ecm` of the inputs that use this softcam first: the first N ECMs after an
+    /// input goes on air are not sent. Default: 0.
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(range(min = 0, max = 100), transform = d::default_schema::<u32>)]
     pub skip_ecm: u32,

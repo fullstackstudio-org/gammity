@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gammity_config::model::OnMissingKey;
-use gammity_core::stream::stages::{EcmStream, ProgramPlan, StageFactory};
+use gammity_core::stream::stages::{EcmStream, EmmStream, ProgramPlan, StageFactory};
 use gammity_core::{CarryState, HealthSignal, PacketStage, StageCtx, TsBatch};
 use gammity_csa::{KeyPair, Packet, Parity, descramble_packet, descramble_packets};
 use gammity_ts::{SectionAssembler, StreamKind, TsPacket};
@@ -129,6 +129,14 @@ struct EcmTap {
     last: Option<u64>,
 }
 
+/// EMM assembly of one EMM PID.
+#[derive(Debug)]
+struct EmmTap {
+    emm: EmmStream,
+    asm: SectionAssembler,
+    last: Option<u64>,
+}
+
 /// FNV-1a over a section (change detection only; never logged with content).
 fn hash(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
@@ -158,6 +166,7 @@ pub struct DescrambleStage {
     check: Box<[u64; 128]>,
     slots: Vec<SlotState>,
     ecm: Vec<EcmTap>,
+    emm: Vec<EmmTap>,
     route: Vec<u8>,
     scratch: Vec<Packet>,
     delay: DelayLine,
@@ -210,6 +219,7 @@ impl DescrambleStage {
             check: Box::new([0; 128]),
             slots: Vec::new(),
             ecm: Vec::new(),
+            emm: Vec::new(),
             route: Vec::new(),
             scratch: Vec::new(),
             delay: DelayLine::default(),
@@ -237,6 +247,7 @@ impl DescrambleStage {
         self.plan = None;
         self.slots.clear();
         self.ecm.clear();
+        self.emm.clear();
         self.delay.clear();
         self.window = Window::default();
         self.shift = Duration::ZERO;
@@ -252,6 +263,7 @@ impl DescrambleStage {
             } else {
                 DescrambleState::NotSupported
             });
+            cfg.provider.on_activate();
             self.shift = cfg.shift;
         }
     }
@@ -268,7 +280,7 @@ impl DescrambleStage {
         }
         self.plan.clone_from(&ctx.program);
         let plan = self.plan.as_deref();
-        let routing = cfg.provider.routing(plan.and_then(|p| p.ca.as_ref()));
+        let routing = cfg.provider.routing(plan);
 
         let mut old = std::mem::take(&mut self.slots);
         let mut index_of = |slot: &KeySlot, slots: &mut Vec<SlotState>| -> u8 {
@@ -331,6 +343,54 @@ impl DescrambleStage {
                     .collect()
             })
             .unwrap_or_default();
+
+        let mut taps = std::mem::take(&mut self.emm);
+        self.emm = plan
+            .and_then(|p| p.ca.as_ref())
+            .filter(|_| cfg.provider.wants_emm())
+            .map(|ca| {
+                ca.emm
+                    .iter()
+                    .map(|e| match taps.iter().position(|t| t.emm.pid == e.pid) {
+                        Some(i) => {
+                            let mut t = taps.swap_remove(i);
+                            t.emm = e.clone();
+                            t
+                        }
+                        None => EmmTap {
+                            emm: e.clone(),
+                            asm: SectionAssembler::new(),
+                            last: None,
+                        },
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+
+    /// Feeds EMM packets of the window to the provider (a section that repeats right away is
+    /// passed once; the provider dedupes and limits further).
+    fn tap_emm(&mut self, batch: &TsBatch, cfg: &InputDescramble) {
+        if self.emm.is_empty() {
+            return;
+        }
+        for raw in batch.iter() {
+            let pid = pid_of(raw);
+            let Some(tap) = self.emm.iter_mut().find(|t| t.emm.pid == pid) else {
+                continue;
+            };
+            let EmmTap { emm, asm, last } = tap;
+            asm.push(&TsPacket::new(raw), |section| {
+                if !matches!(section.first(), Some(0x82..=0x8F)) {
+                    return;
+                }
+                let h = hash(section);
+                if *last != Some(h) {
+                    *last = Some(h);
+                    cfg.provider.on_emm(emm, section);
+                }
+            });
+        }
     }
 
     /// Feeds ECM packets of the window to the provider (new content only).
@@ -569,6 +629,7 @@ impl PacketStage for DescrambleStage {
         };
         self.refresh_plan(ctx, cfg);
         self.tap_ecm(batch, cfg);
+        self.tap_emm(batch, cfg);
         if !self.shift.is_zero() {
             self.delay.pass(batch, ctx.now, self.shift);
         }

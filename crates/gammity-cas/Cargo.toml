@@ -1,27 +1,39 @@
 [package]
 name = "gammity-cas"
-description = "Conditional access for gammity: descrambling stage, key slots and BISS."
+description = "Conditional access for gammity: descrambling stage, key slots, BISS and newcamd softcams."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[features]
+# In-process fake counterparts (a newcamd server) and the test ECM format, for tests only.
+test-util = []
+
 [dependencies]
 arc-swap.workspace = true
 des = "=0.9.0"
+getrandom.workspace = true
 gammity-config.workspace = true
 gammity-core.workspace = true
 gammity-csa.workspace = true
 gammity-ts.workspace = true
+md-5 = "=0.11.0"
 serde.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["time", "net", "io-util", "sync", "rt", "macros"] }
+tokio-util.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
 bytes.workspace = true
-tokio = { workspace = true, features = ["sync", "rt", "time", "macros", "test-util"] }
+# Cross-check of the newcamd codec against an independent MIT implementation (never in the
+# binary; CAS-AD-2).
+camd = { version = "=0.2.1", features = ["test-server"] }
+gammity-cas = { path = ".", features = ["test-util"] }
+proptest.workspace = true
+tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "time", "macros", "test-util"] }
 
 [lints]
 workspace = true

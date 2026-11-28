@@ -1,8 +1,10 @@
 # Conditional access
 
-Status: BISS descrambling (mode 1 and mode E) works on every input type. Softcam (newcamd),
-DVB-CI, BISS output scrambling and Simulcrypt are accepted or reserved in the config but not
-implemented yet. Each feature is off unless a stream's config turns it on.
+Status: BISS descrambling (mode 1 and mode E) and softcam descrambling (newcamd) work on every
+input type. Softcam is tested against our own fake server and an independent implementation
+of the protocol, **not yet against a real newcamd server** (see "Softcam" below). DVB-CI, BISS
+output scrambling and Simulcrypt are accepted or reserved in the config but not implemented
+yet. Each feature is off unless a stream's config turns it on.
 
 ## Legal note
 
@@ -47,6 +49,69 @@ IRD does not accept a feed descrambled this way, report it.
 
 Secrets (`key`, `esw`, `id`) show as `***` in `GET /config`, unless they are `${env:NAME}`
 references.
+
+## Softcam (newcamd)
+
+```json
+"softcam": [{
+  "id": "cam1", "type": "newcamd", "host": "10.0.0.20", "port": 15000,
+  "user": "gammity", "password": "${env:CAM1_PASSWORD}", "des_key": "${env:CAM1_DES_KEY}"
+}],
+"streams": [{ "id": "s1", "inputs": [{ "type": "udp", "id": "in", "address": "232.10.2.1",
+  "port": 5000, "descramble": { "type": "cam", "cams": ["cam1", "cam2"] } }], "outputs": [] }]
+```
+
+Softcam keys:
+
+- `des_key`: the 14-byte key of the connection as 28 hex digits. There is no default key.
+- `caid`: use this CAID instead of the card's (also selects which ECMs are sent).
+- `timeout_s` (8): connect and login. `ecm_timeout_ms` (3000): one ECM request.
+- `reconnect_delay_s` (5): first wait before reconnecting; it doubles up to 60 s and resets after
+  a good login.
+- `split_cam`: one connection per input instead of one shared connection.
+- `emm`: forward EMMs (off by default).
+- `shift_ms`, `skip_ecm`: defaults for the inputs that name this softcam first.
+
+Input keys of `"type": "cam"`: `cams` (in order of preference), `caid`, `ecm_pid` (force one ECM
+PID), `shift_ms` (delay the stream so a slow softcam answers in time; 0..10000), `skip_ecm` (the
+first N ECMs after the input goes on air are not sent), `on_missing_key`.
+
+How it works:
+
+- One connection per softcam is shared by every stream that uses it (`split_cam` opens one per
+  input). The client logs in (md5-crypt password, triple-DES framing), reads the card data
+  (CAID, providers, unique address), and sends one ECM at a time; a newer ECM for the same key
+  slot replaces an older one that still waits. Keepalives go out on an idle connection.
+- Only ECMs of the candidate that fits are sent: CA descriptors (in PMT order) whose CAID is the
+  input's `caid`, else the softcam's `caid`, else the card's. After an empty answer the next
+  candidate is tried.
+- Answers are cached for 60 s per (CAID, ECM): two streams of the same service make one request
+  per ECM, and a restarted stream or a returning input needs no new request.
+- Failover over `cams`: requests go to the first connected softcam whose CAID fits. After three
+  failures in a row (time-outs or empty answers), or when its connection drops, the next one
+  takes over; an earlier one is used again once it has been connected (and not failed) for
+  30 s. A failed request is retried right away on the softcam then in charge, and an ECM that
+  could not be asked at all is asked again every 250 ms, so a softcam that comes back serves
+  the running cryptoperiod.
+- Control words are used as they arrive (no checksum correction); an all-zero half means "not
+  given" and keeps the current key of that parity. A new key half must prove itself on a PES
+  start before it is used (see below), and a key that turns out wrong drops the cached answer
+  and asks again.
+- With `emm: true`, EMMs of the card's CAID (from the CAT) go to the softcam the input
+  descrambles with now, deduplicated and at most 20 per second, and only when the card accepts
+  updates. gammity does not filter on the card's unique or shared address: that addressing is
+  specific to each CA system, so the server decides.
+- Standby inputs send no ECMs and no EMMs.
+
+Security: newcamd is weakly protected (keys derived with XOR from `des_key`, two-key triple DES,
+md5-crypt, no server authentication). Run it over a trusted network or a tunnel. Passwords and
+`des_key` are secrets (`***` in the API unless `${env:..}`); control words, ECMs and EMMs never
+appear in logs or API answers, only counters, times, PIDs, CAIDs and a short ECM hash.
+
+Verified against: our in-process fake server (`gammity-cas` feature `test-util`, which also
+speaks the test ECM format of CAS-AD-11), and the independent MIT crate `camd` in both
+directions (its client against our server, our client against its server). **Not verified
+against a real newcamd server or card**; see the manual checklist in `docs/testing.md`.
 
 ## What the descrambler does
 

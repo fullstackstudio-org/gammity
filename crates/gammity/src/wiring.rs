@@ -47,6 +47,8 @@ pub struct WiringCtx<'a> {
     pub adapters: &'a [Adapter],
     /// The config's softcams.
     pub softcams: &'a [Softcam],
+    /// The softcam service (present when `softcam[]` is not empty).
+    pub cam: Option<&'a gammity_cas::CamService>,
 }
 
 /// Live handles of a stream, kept by the caller across restarts so counters do not reset on a
@@ -191,6 +193,7 @@ pub fn build_stream(
                     rt.slot = Some(slots.len());
                     rt.analyzer = Some(analyzer.clone());
                     let mut health = None;
+                    let mut emm_caids = std::collections::BTreeSet::new();
                     match effective_descramble(input, ctx.adapters) {
                         Some(d) => {
                             let (stats, signal) = analyzers
@@ -200,9 +203,15 @@ pub fn build_stream(
                                     (Arc::new(DescrambleStats::new()), HealthSignal::new())
                                 })
                                 .clone();
+                            let cam = ctx.cam.map(|service| gammity_cas::descramble::CamContext {
+                                service,
+                                stream: &stream.id,
+                                input: input.id(),
+                            });
                             let built = gammity_cas::descramble::from_config(
                                 d,
                                 ctx.softcams,
+                                cam,
                                 stats,
                                 signal,
                             );
@@ -213,6 +222,9 @@ pub fn build_stream(
                                 ));
                             }
                             health = Some(built.input.signal.clone());
+                            if built.select.emm {
+                                emm_caids.extend(built.select.caids.iter().copied());
+                            }
                             descramble.push(Some(built.input));
                             ca_select.push(Some(built.select));
                         }
@@ -225,9 +237,12 @@ pub fn build_stream(
                         health,
                         id: input.id().to_owned(),
                         source: factory,
-                        demand: input
-                            .pnr()
-                            .map_or_else(Demand::all, |p| Demand::programs([p])),
+                        demand: Demand {
+                            emm_caids,
+                            ..input
+                                .pnr()
+                                .map_or_else(Demand::all, |p| Demand::programs([p]))
+                        },
                         pnr: input.pnr(),
                         priority,
                         initial_delay: Duration::from_secs(u64::from(default_initial_delay_s(
@@ -626,6 +641,7 @@ mod tests {
             failover: &failover,
             adapters: &[],
             softcams: &[],
+            cam: None,
         };
         let mut analyzers = StreamAnalyzers::default();
         let a = stream(
@@ -653,6 +669,7 @@ mod tests {
             failover: &failover,
             adapters: &[],
             softcams: &[],
+            cam: None,
         };
         let s = stream(
             r#"{ "id": "a",
@@ -748,6 +765,7 @@ mod tests {
             failover: &global,
             adapters: &[],
             softcams: &[],
+            cam: None,
         };
         let mut analyzers = StreamAnalyzers::default();
         let _ = build_stream(&over, ctx, &mut analyzers);
