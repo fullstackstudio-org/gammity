@@ -172,6 +172,7 @@ impl Scte35Hub {
                     reason: info.summary.clone(),
                     at_ms: record.at_ms,
                     scte35: Some(Box::new(info)),
+                    switch: None,
                 }));
             }
             *known = last;

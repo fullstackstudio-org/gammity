@@ -32,6 +32,8 @@ pub struct CcFix {
     offset: Box<[u8; 0x2000]>,
     resync: PidSet,
     pending_discontinuity: bool,
+    /// Flag an input switch with a discontinuity packet (passthrough timestamps).
+    switch_discontinuity: bool,
 }
 
 impl fmt::Debug for CcFix {
@@ -56,7 +58,17 @@ impl CcFix {
             offset: Box::new([0; 0x2000]),
             resync: PidSet::default(),
             pending_discontinuity: false,
+            switch_discontinuity: true,
         }
+    }
+
+    /// Whether an input switch is flagged with a discontinuity packet on the PCR PID (default
+    /// true). A restart of the stream task is always flagged: the new pipeline starts on the
+    /// input's own clock.
+    #[must_use]
+    pub fn with_switch_discontinuity(mut self, on: bool) -> Self {
+        self.switch_discontinuity = on;
+        self
     }
 
     /// The last output counter of `pid`, if any packet with payload was sent on it.
@@ -147,13 +159,14 @@ impl PacketStage for CcFix {
 
     fn on_input_switch(&mut self, _ctx: &mut StageCtx) {
         self.resync.fill();
-        self.pending_discontinuity = true;
+        self.pending_discontinuity = self.switch_discontinuity;
     }
 
-    fn resume(&mut self, carry: &CarryState, ctx: &mut StageCtx) {
+    fn resume(&mut self, carry: &CarryState, _ctx: &mut StageCtx) {
         if let Some(last) = &carry.cc_last_out {
             self.last_out.copy_from_slice(&last[..]);
-            self.on_input_switch(ctx);
+            self.resync.fill();
+            self.pending_discontinuity = true;
         }
     }
 

@@ -19,7 +19,7 @@ use crate::analyzer::{Analyzer, AnalyzerHandle, PsiSnapshot};
 use crate::bus::RecvError;
 use crate::registry::SourceRegistry;
 use crate::source::{Demand, SourceFactory};
-use crate::stream::backup::Conditions;
+use crate::stream::backup::{Conditions, LowBitrate};
 
 /// An input counts as `no_data` when no packet, or no elementary-stream packet, arrived for
 /// this long.
@@ -27,6 +27,17 @@ pub const NO_DATA_AFTER: Duration = Duration::from_secs(1);
 
 /// An input counts as `cc_errors` with at least this many continuity errors per second.
 pub const CC_ERRORS_PER_S: u64 = 10;
+
+/// Time constant of the average bitrate the `low_bitrate` condition compares with.
+const BITRATE_AVERAGE_S: f64 = 30.0;
+
+/// One-second windows at the start of probing that do not count at all (a source that just
+/// started often delivers a burst of buffered data first).
+const BITRATE_SKIP_WINDOWS: u32 = 2;
+
+/// One-second windows measured (after the skipped ones) before `low_bitrate` can hold (the
+/// average must mean something first).
+const BITRATE_WARMUP_WINDOWS: u32 = 5;
 
 /// Wait before an input monitor subscribes again after its source bus closed.
 const MONITOR_RETRY: Duration = Duration::from_secs(1);
@@ -132,6 +143,14 @@ pub struct HealthProbe {
     es_at: Option<Instant>,
     cc_window: (Instant, u64),
     cc_bad: bool,
+    low: LowBitrate,
+    /// Start and packet count of the current bitrate window.
+    rate_window: (Instant, u64),
+    /// Average bitrate (bit/s), exponentially weighted over [`BITRATE_AVERAGE_S`].
+    avg_bps: f64,
+    windows: u32,
+    /// Since when the bitrate is below the `low_bitrate` share of the average.
+    low_since: Option<Instant>,
 }
 
 impl HealthProbe {
@@ -145,7 +164,51 @@ impl HealthProbe {
             es_at: None,
             cc_window: (now, baseline.cc_errors),
             cc_bad: false,
+            low: LowBitrate::default(),
+            rate_window: (now, baseline.packets),
+            avg_bps: 0.0,
+            windows: 0,
+            low_since: None,
         }
+    }
+
+    /// Sets when the input counts as `low_bitrate` (the failover policy can change live).
+    pub fn set_low_bitrate(&mut self, low: LowBitrate) {
+        self.low = low;
+    }
+
+    /// Updates the bitrate windows; returns whether the input is `low_bitrate` at `now`.
+    #[allow(clippy::cast_precision_loss)]
+    fn low_bitrate(&mut self, sample: &HealthSample, now: Instant) -> bool {
+        let (since, base) = self.rate_window;
+        let elapsed = now.saturating_duration_since(since);
+        if elapsed >= Duration::from_secs(1) {
+            let secs = elapsed.as_secs_f64();
+            let bps = sample.packets.saturating_sub(base) as f64 * 188.0 * 8.0 / secs;
+            self.windows = self.windows.saturating_add(1);
+            if self.windows <= BITRATE_SKIP_WINDOWS {
+                self.rate_window = (now, sample.packets);
+                return false;
+            }
+            let counted = self.windows - BITRATE_SKIP_WINDOWS;
+            if counted > BITRATE_WARMUP_WINDOWS {
+                let below = bps < self.avg_bps * f64::from(self.low.percent) / 100.0;
+                if below {
+                    self.low_since.get_or_insert(since);
+                } else {
+                    self.low_since = None;
+                }
+            }
+            let alpha = if counted <= BITRATE_WARMUP_WINDOWS {
+                1.0 / f64::from(counted)
+            } else {
+                (secs / BITRATE_AVERAGE_S).min(1.0)
+            };
+            self.avg_bps += alpha * (bps - self.avg_bps);
+            self.rate_window = (now, sample.packets);
+        }
+        self.low_since
+            .is_some_and(|t| now.saturating_duration_since(t) >= self.low.after)
     }
 
     /// When the data stopped, while the input is `no_data`: the last packet (or the last
@@ -184,6 +247,7 @@ impl HealthProbe {
             self.cc_bad = rate >= threshold;
             self.cc_window = (now, sample.cc_errors);
         }
+        let low_bitrate = self.low_bitrate(&sample, now);
         self.last = sample;
         let fresh = |at: Option<Instant>| {
             at.is_some_and(|t| now.saturating_duration_since(t) < NO_DATA_AFTER)
@@ -193,6 +257,7 @@ impl HealthProbe {
             no_psi: !sample.psi,
             scrambled: sample.scrambled,
             cc_errors: self.cc_bad,
+            low_bitrate,
         }
     }
 }
@@ -398,5 +463,35 @@ mod tests {
         assert!(!program_known(&psi, Some(7)));
         // Without a pnr the first program of the PAT counts.
         assert!(!program_known(&psi, None));
+    }
+
+    #[test]
+    fn low_bitrate_after_a_drop_below_half_of_the_average() {
+        let t0 = Instant::now();
+        let mut p = HealthProbe::new(sample(0, 0, 0, true), t0);
+        p.set_low_bitrate(LowBitrate {
+            percent: 50,
+            after: Duration::from_secs(3),
+        });
+        // 1000 packets per second for 20 s (about 1.5 Mbit/s).
+        let mut packets = 0;
+        let mut ms = 0;
+        let mut feed = |p: &mut HealthProbe, per_s: u64, secs: u64| {
+            let mut last = Conditions::default();
+            for _ in 0..secs * 10 {
+                ms += 100;
+                packets += per_s / 10;
+                last = p.update(sample(packets, packets, 0, true), at(t0, ms));
+            }
+            last
+        };
+        assert!(!feed(&mut p, 1000, 20).low_bitrate);
+        // A drop to 40 %: low after three seconds, not before.
+        assert!(!feed(&mut p, 400, 2).low_bitrate);
+        assert!(feed(&mut p, 400, 2).low_bitrate);
+        // Back to normal.
+        assert!(!feed(&mut p, 1000, 2).low_bitrate);
+        // A dip to 60 % is not low.
+        assert!(!feed(&mut p, 600, 6).low_bitrate);
     }
 }

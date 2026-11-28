@@ -24,10 +24,12 @@
 //!
 //! # Timestamps
 //!
-//! No stage of a stream shifts PTS/DTS: PCR restamping (CBR UDP, the MPTS multiplexer)
-//! keeps the PCR on the source clock, so `pts_time + pts_adjustment` of a cue stays right in
-//! every TS output. Only the CMAF remux (DASH, HLS-fMP4) moves the timeline; the segmenter
-//! corrects `pts_adjustment` there (`gammity_ts::scte35::adjust_pts`).
+//! PCR restamping (CBR UDP, the MPTS multiplexer) keeps the PCR on the source clock and leaves
+//! PTS/DTS alone. With continuous timestamps the `timeline` stage (after this one) shifts PCR,
+//! PTS and DTS on an input switch and corrects the `pts_adjustment` of every cue with the same
+//! offset, the inserted ones included, so `pts_time + pts_adjustment` stays right in every TS
+//! output. The CMAF remux (DASH, HLS-fMP4) moves the timeline again; the segmenter corrects
+//! `pts_adjustment` there (`gammity_ts::scte35::adjust_pts`).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;

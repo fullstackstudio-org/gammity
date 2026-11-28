@@ -1,4 +1,4 @@
-//! Processor stages of a stream: `select -> filter_remap -> psi_carousel -> cc_fix`.
+//! Processor stages of a stream: `select -> filter_remap -> timeline -> psi_carousel -> cc_fix`.
 //!
 //! - [`ProgramSelector`] (the pipeline's [`crate::Selector`]) follows the input PAT/PMT and
 //!   SDT, picks the program and decides per PID what is copied into the batch. Whenever the
@@ -10,6 +10,8 @@
 //! - [`FilterRemap`] applies the plan's PID table in place (drop, remap, PCR-only).
 //! - [`PsiCarousel`] inserts the regenerated PAT/PMT/SDT (and a generated TDT and EIT) at
 //!   their interval.
+//! - [`Timeline`] (only with [`Timestamps::Continuous`], the default) rebases PCR, PTS and DTS
+//!   on an input switch so the output timeline continues.
 //! - [`CcFix`] keeps continuity counters continuous across input switches.
 //!
 //! Two stage slots ([`StageSlot`]) let a caller add its own stages without core knowing what
@@ -30,6 +32,7 @@ pub mod layout;
 pub mod psi_builder;
 pub mod select;
 pub(crate) mod si;
+pub mod timeline;
 
 use std::fmt;
 use std::sync::Arc;
@@ -48,6 +51,7 @@ pub use filter_remap::{FilterRemap, PidAction, PidTable};
 pub use layout::{CODEC_NAMES, Lang, Languages, PidLayout, PidRef, codec_by_name};
 pub use psi_builder::{InputService, LiveService, PmtHook, ServiceSpec};
 pub use select::ProgramSelector;
+pub use timeline::Timeline;
 
 /// Default PAT and PMT repetition interval.
 pub const DEFAULT_PSI_INTERVAL: Duration = Duration::from_millis(100);
@@ -65,6 +69,18 @@ pub enum PsiMode {
     #[default]
     Regenerate,
     /// Forward everything (PSI included) except `drop_pids`; no remapping, no regeneration.
+    Passthrough,
+}
+
+/// How output timestamps behave on an input switch (`processing.timestamps`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Timestamps {
+    /// PCR, PTS and DTS are rebased on a switch so the output timeline continues
+    /// ([`Timeline`]); no discontinuity is signalled.
+    #[default]
+    Continuous,
+    /// Every input keeps its own clock; a switch is signalled with the
+    /// `discontinuity_indicator` on the PCR PID.
     Passthrough,
 }
 
@@ -179,6 +195,8 @@ pub struct ProcessingSpec {
     /// SCTE-35 cue insertion (`processing.scte35`): with `insert` the regenerated PMT gets an
     /// SCTE-35 stream on `pid` when the input has none there.
     pub scte35: crate::scte35::Scte35Spec,
+    /// Output timestamps across input switches.
+    pub timestamps: Timestamps,
 }
 
 impl ProcessingSpec {
@@ -215,6 +233,7 @@ impl Default for ProcessingSpec {
             ca: CaMode::Auto,
             ca_select: Vec::new(),
             scte35: crate::scte35::Scte35Spec::default(),
+            timestamps: Timestamps::Continuous,
         }
     }
 }
@@ -439,8 +458,14 @@ impl PipelineFactory for ProcessorFactory {
             stages.push(Box::new(injector.stage()));
         }
         stages.extend(extra(StageSlot::AfterFilter));
+        let continuous = self.spec.timestamps == Timestamps::Continuous;
+        if continuous {
+            stages.push(Box::new(Timeline::new()));
+        }
         stages.push(Box::new(carousel));
-        stages.push(Box::new(CcFix::new()));
+        stages.push(Box::new(
+            CcFix::new().with_switch_discontinuity(!continuous),
+        ));
         if let Some(h) = &self.analyzer {
             stages.push(Box::new(AnalyzerStage::new(h.clone())));
         }

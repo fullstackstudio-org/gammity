@@ -7,6 +7,8 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+- Input switches (failover, return and manual) are now seamless: the new input is warmed up first, the old one stays on air until the new one's next keyframe, and the timestamps run on without a jump (`processing.timestamps`, default `continuous`). A degraded input (continuity errors, or the new `low_bitrate` condition) starts its backup early. Every switch reports its gap in the log, the stream events and `/metrics`. See docs/failover.md.
+- Null packets no longer count as continuity errors in the analyzer (their counter is undefined); a CBR input padded with null packets used to show many false CC errors.
 - Manual ad breaks (the "Ad break now" and "Return now" controls and `POST /streams/{id}/scte35`) are off unless `settings.manual_ad_breaks` is turned on.
 - SCTE-35 ad cues: cue PIDs pass through every TS output and the multiplexer, the analyzer lists the cues (Analysis tab, `stream.event`, `gammity_scte35_cues_total`), HLS outputs can mark ad breaks with `EXT-X-DATERANGE` or `EXT-X-CUE-OUT`/`-IN` (`ad_markers`) and cut segments at splice points (`split_at_cues`), DASH outputs can carry them as an `EventStream`, and operators can insert a break by hand (`processing.scte35`, `POST /api/v1/streams/{id}/scte35`, a control on the stream page). See docs/scte35.md.
 - HLS and DASH outputs offer teletext subtitle pages and CEA-608 closed captions as WebVTT subtitle tracks (setting `subtitles`, on by default); DVB bitmap subtitles still pass through untouched, and the dashboard shows the subtitle tracks of a stream.

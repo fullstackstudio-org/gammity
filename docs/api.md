@@ -605,10 +605,14 @@ on air has been unavailable (`fail_on`, default `no_data` and `no_psi`) for `dow
 healthy input with the highest priority (ties: list order). It returns only to an input with a strictly higher
 priority, once that input has been healthy for `return_after_s`; inputs with the same priority never switch back by
 themselves. Inputs with a higher priority than the one on air keep running for the return; the others start only
-when the input on air has been unavailable for `start_delay_s` (or always with `warm_standby`). A switch happens once
-the new input's PAT/PMT are known: continuity counters continue, the PCR PID gets a discontinuity flag, and the PMT
-gets a new version only if the composition differs. Defaults live in `settings.failover`; `streams[].backup`
-overrides any of them per stream. Both apply to running streams without a restart.
+when the input on air has been unavailable for `start_delay_s`, is degraded (`warm_on_degraded`), or always with
+`warm_standby`. A switch is made before break: the old input stays on air until the new one is ready (PAT/PMT known,
+data for `switch_settle_ms`, a keyframe) and the cut is made at the new input's keyframe, so continuity counters
+continue, the timeline continues (`processing.timestamps`) and the PMT gets a new version only if the composition
+differs; see [failover.md](failover.md). Every switch is a `stream.event` (`input_switch`) with a `switch` object
+(`cause`, `gap_ms`, `keyframe_aligned`, `wait_ms`); `backup.last_switch.measured` holds the same for the last one.
+Defaults live in `settings.failover`; `streams[].backup` overrides any of them per stream. Both apply to running
+streams without a restart.
 
 Each connection has a bounded queue. Numbers are "last one wins": when the queue is full a `streams.update` is
 dropped and a full `streams.snapshot` follows later. Log lines that do not fit are counted in `dropped`. A client

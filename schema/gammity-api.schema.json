@@ -9184,6 +9184,17 @@
         "stream": {
           "description": "Stream id.",
           "type": "string"
+        },
+        "switch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SwitchMeasured"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For an `input_switch`: how it went."
         }
       },
       "required": [
@@ -9946,6 +9957,17 @@
             "null"
           ]
         },
+        "measured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SwitchMeasured"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the switch went (absent while inputs are being tried after all of them failed)."
+        },
         "reason": {
           "description": "Why, for people.",
           "type": "string"
@@ -9959,6 +9981,40 @@
         "to",
         "reason",
         "at_ms"
+      ],
+      "type": "object"
+    },
+    "SwitchMeasured": {
+      "description": "How an input switch went, as measured by the stream.",
+      "properties": {
+        "cause": {
+          "description": "`start`, `failover`, `return`, `manual` or `recovered`.",
+          "type": "string"
+        },
+        "gap_ms": {
+          "description": "Milliseconds between the last packet of the old input and the first packet of the new\none in the output (rounded up); absent for the first input of the stream. For an input\nthat died it includes the time until the failure was detected.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "keyframe_aligned": {
+          "description": "The new input started at a keyframe, every elementary stream at a PES start.",
+          "type": "boolean"
+        },
+        "wait_ms": {
+          "description": "Milliseconds from the decision to switch until the switch (warming up the new input).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "cause",
+        "keyframe_aligned",
+        "wait_ms"
       ],
       "type": "object"
     },

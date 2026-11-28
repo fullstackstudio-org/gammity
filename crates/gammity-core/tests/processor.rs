@@ -472,7 +472,10 @@ fn input_switch_keeps_cc_continuous_and_marks_pcr_discontinuity() {
         out: Vec::new(),
         times: Vec::new(),
     };
-    let mut d = Driver::new(ProcessingSpec::default());
+    let mut d = Driver::new(ProcessingSpec {
+        timestamps: gammity_core::Timestamps::Passthrough,
+        ..ProcessingSpec::default()
+    });
     let half = packets(&data).len() / 2 * TS_PACKET_SIZE;
     d.feed(&data[..half], &times, 7, &mut run);
     let before = run.out.len();
@@ -487,6 +490,40 @@ fn input_switch_keeps_cc_continuous_and_marks_pcr_discontinuity() {
         "discontinuity packet on the PCR PID first"
     );
     assert!(first_after.discontinuity() && !first_after.has_payload());
+    check_clean(&run);
+}
+
+#[test]
+fn continuous_timestamps_do_not_flag_a_switch_and_keep_the_pcr_going() {
+    let data = fixture("h264_aac_spts.ts");
+    let times = packet_times(&data);
+    let mut run = Run {
+        out: Vec::new(),
+        times: Vec::new(),
+    };
+    let mut d = Driver::new(ProcessingSpec::default());
+    let half = packets(&data).len() / 2 * TS_PACKET_SIZE;
+    d.feed(&data[..half], &times, 7, &mut run);
+    let before = run.out.len();
+    // A hard switch (no splice information) to an input that starts from the beginning: its
+    // clock is seconds behind.
+    d.pipeline.input_switch(&mut d.ctx);
+    let later: Vec<Duration> = times.iter().map(|t| *t + Duration::from_secs(1)).collect();
+    d.feed(&data, &later, 7, &mut run);
+    assert!(
+        run.out[before..]
+            .iter()
+            .all(|p| !TsPacket::new(p).discontinuity()),
+        "nothing flagged"
+    );
+    // The PCR never goes backwards over the switch.
+    let pcrs: Vec<u64> = run
+        .out
+        .iter()
+        .filter_map(|p| TsPacket::new(p).pcr())
+        .map(|p| p.to_27mhz())
+        .collect();
+    assert!(pcrs.windows(2).all(|w| w[1] > w[0]), "PCR went backwards");
     check_clean(&run);
 }
 

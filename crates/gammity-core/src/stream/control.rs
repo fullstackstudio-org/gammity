@@ -108,6 +108,31 @@ pub struct StreamEvent {
     pub reason: String,
     /// When, Unix milliseconds.
     pub at_ms: u64,
+    /// For an input switch: how it went.
+    pub switch: Option<SwitchMetrics>,
+}
+
+/// How an input switch went, as the stream task measured it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SwitchMetrics {
+    /// `start`, `failover`, `return`, `manual` or `recovered`.
+    pub cause: &'static str,
+    /// Time between the last packet of the old input and the first packet of the new one in
+    /// the output, in microseconds (`None` for the first input of the stream). For an input
+    /// that died it includes the time until the failure was detected.
+    pub gap_us: Option<u64>,
+    /// The new input started at a random access point (keyframe), every elementary stream at
+    /// a PES start.
+    pub keyframe_aligned: bool,
+    /// Milliseconds from the decision to switch until the cut (warming up the new input).
+    pub wait_ms: u64,
+}
+
+impl SwitchMetrics {
+    /// The gap in whole milliseconds, rounded up (0 only for a gap below 1 µs).
+    pub fn gap_ms(&self) -> Option<u64> {
+        self.gap_us.map(|us| us.div_ceil(1000))
+    }
 }
 
 /// Process-wide bus of [`StreamEvent`]s. Cheap to clone.
@@ -170,6 +195,9 @@ pub struct SwitchRecord {
     pub reason: String,
     /// When, Unix milliseconds.
     pub at_ms: u64,
+    /// How the switch went (`None` while the input on air is still being tried after every
+    /// input failed).
+    pub metrics: Option<SwitchMetrics>,
 }
 
 /// Published state of a stream's failover controller.
@@ -181,8 +209,8 @@ pub struct BackupStatus {
     pub manual: Option<String>,
     /// The input the controller chose.
     pub active: Option<String>,
-    /// The input the pipeline is fed from (on air). Differs from `active` while a switch waits
-    /// for the PAT/PMT of the new input.
+    /// The input the pipeline is fed from (on air). Differs from `active` while the new input
+    /// warms up (until it is ready and its keyframe arrives; see [`crate::stream::splice`]).
     pub on_air: Option<String>,
     /// Every input has failed.
     pub all_failed: bool,

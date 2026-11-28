@@ -9,7 +9,9 @@
 //! when its source is rebuilt, which Prometheus treats as an ordinary counter reset.
 //!
 //! The failover counter needs memory: [`Metrics`] counts the `input_switch` events of every
-//! stream (not the first input a stream starts on) from the moment the API starts.
+//! stream (not the first input a stream starts on) from the moment the API starts, per cause
+//! (`gammity_input_switches_total`), and keeps the histogram of the measured output gap of
+//! those switches (`gammity_input_switch_gap_seconds`).
 
 use std::collections::HashMap;
 use std::fmt::{Display, Write};
@@ -25,10 +27,54 @@ use crate::snapshot::{self, Snapshot};
 /// `Content-Type` of the exposition.
 pub const CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 
+/// Upper bounds (seconds) of the buckets of `gammity_input_switch_gap_seconds`.
+pub const SWITCH_GAP_BUCKETS_S: [f64; 11] = [
+    0.001, 0.005, 0.01, 0.02, 0.04, 0.1, 0.25, 0.5, 1.0, 5.0, 30.0,
+];
+
+/// Input switches of one stream since the API started.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SwitchCounts {
+    /// Switches per cause (`failover`, `return`, `manual`, `recovered`).
+    pub by_cause: Vec<(&'static str, u64)>,
+    /// Gap histogram: switches per bucket of [`SWITCH_GAP_BUCKETS_S`] (not cumulative; the
+    /// last entry counts the gaps above the last bound).
+    pub gap_buckets: [u64; 12],
+    /// Sum of the gaps, seconds.
+    pub gap_sum_s: f64,
+    /// Switches with a measured gap.
+    pub gap_count: u64,
+}
+
+impl SwitchCounts {
+    fn record(&mut self, cause: &'static str, gap_us: Option<u64>) {
+        match self.by_cause.iter_mut().find(|(c, _)| *c == cause) {
+            Some((_, n)) => *n += 1,
+            None => self.by_cause.push((cause, 1)),
+        }
+        if let Some(us) = gap_us {
+            #[allow(clippy::cast_precision_loss)]
+            let s = us as f64 / 1_000_000.0;
+            let k = SWITCH_GAP_BUCKETS_S
+                .iter()
+                .position(|&b| s <= b)
+                .unwrap_or(SWITCH_GAP_BUCKETS_S.len());
+            self.gap_buckets[k] += 1;
+            self.gap_sum_s += s;
+            self.gap_count += 1;
+        }
+    }
+
+    /// All switches.
+    pub fn total(&self) -> u64 {
+        self.by_cause.iter().map(|(_, n)| n).sum()
+    }
+}
+
 /// State the metrics need beyond the live counters.
 #[derive(Debug, Clone, Default)]
 pub struct Metrics {
-    failovers: Arc<Mutex<HashMap<String, u64>>>,
+    switches: Arc<Mutex<HashMap<String, SwitchCounts>>>,
 }
 
 impl Metrics {
@@ -38,7 +84,7 @@ impl Metrics {
         events: &gammity_core::StreamEvents,
         cancel: tokio_util::sync::CancellationToken,
     ) {
-        let counts = Arc::clone(&self.failovers);
+        let counts = Arc::clone(&self.switches);
         let mut rx = events.subscribe();
         tokio::spawn(async move {
             loop {
@@ -49,11 +95,14 @@ impl Metrics {
                 match event {
                     // The first input a stream starts on is not a failover.
                     Ok(e) if e.kind == StreamEventKind::InputSwitch && e.from.is_some() => {
-                        *counts
+                        let (cause, gap) =
+                            e.switch.map_or(("failover", None), |m| (m.cause, m.gap_us));
+                        counts
                             .lock()
                             .unwrap_or_else(PoisonError::into_inner)
                             .entry(e.stream.to_string())
-                            .or_default() += 1;
+                            .or_default()
+                            .record(cause, gap);
                     }
                     Ok(_) | Err(RecvError::Lagged(_)) => {}
                     Err(RecvError::Closed) => return,
@@ -62,13 +111,13 @@ impl Metrics {
         });
     }
 
-    pub(crate) fn failovers(&self, stream: &str) -> u64 {
-        self.failovers
+    pub(crate) fn switches(&self, stream: &str) -> SwitchCounts {
+        self.switches
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(stream)
-            .copied()
-            .unwrap_or(0)
+            .cloned()
+            .unwrap_or_default()
     }
 }
 
@@ -553,6 +602,14 @@ pub fn render_snapshot(snap: &Snapshot) -> String {
         "gammity_stream_failovers_total",
         "Input switches of the stream since gammity started.",
     );
+    let mut switches = counter(
+        "gammity_input_switches_total",
+        "Input switches of the stream since gammity started, per cause (failover, return, manual, recovered).",
+    );
+    let mut switch_gap = histogram(
+        "gammity_input_switch_gap_seconds",
+        "Time between the last packet of the old input and the first packet of the new one in the output, per input switch.",
+    );
     let mut restarts = counter(
         "gammity_stream_restarts_total",
         "Restarts of the stream task after a failure.",
@@ -600,6 +657,28 @@ pub fn render_snapshot(snap: &Snapshot) -> String {
         in_bps.add(&l, s.input_bps);
         out_bps.add(&l, s.output_bps);
         failovers.add(&l, s.failovers);
+        for (cause, n) in &s.switches.by_cause {
+            switches.add(&[("stream", id), ("reason", cause)], n);
+        }
+        if s.switches.gap_count > 0 {
+            let mut cumulative = 0u64;
+            for (k, b) in SWITCH_GAP_BUCKETS_S.iter().enumerate() {
+                cumulative += s.switches.gap_buckets[k];
+                let le = format!("{b}");
+                switch_gap.add_suffixed(
+                    "_bucket",
+                    &[("stream", id), ("le", le.as_str())],
+                    cumulative,
+                );
+            }
+            switch_gap.add_suffixed(
+                "_bucket",
+                &[("stream", id), ("le", "+Inf")],
+                s.switches.gap_count,
+            );
+            switch_gap.add_suffixed("_sum", &l, s.switches.gap_sum_s);
+            switch_gap.add_suffixed("_count", &l, s.switches.gap_count);
+        }
         if let Some(e) = s.errors {
             cc.add(&l, e.cc);
             pes.add(&l, e.pes);
@@ -735,6 +814,8 @@ pub fn render_snapshot(snap: &Snapshot) -> String {
         &stream_sessions,
         &active_priority,
         &failovers,
+        &switches,
+        &switch_gap,
         &restarts,
         &input_up,
         &input_bps,
@@ -979,5 +1060,25 @@ mod tests {
         let mut out = String::new();
         f.render(&mut out);
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn switch_counts_per_cause_and_gap_buckets() {
+        let mut c = SwitchCounts::default();
+        c.record("failover", Some(2_000_000));
+        c.record("return", Some(300));
+        c.record("return", Some(15_000));
+        c.record("manual", None);
+        assert_eq!(c.total(), 4);
+        assert_eq!(
+            c.by_cause,
+            vec![("failover", 1), ("return", 2), ("manual", 1)]
+        );
+        assert_eq!(c.gap_count, 3);
+        // 0.3 ms <= 1 ms, 15 ms <= 20 ms, 2 s <= 5 s.
+        assert_eq!(c.gap_buckets[0], 1);
+        assert_eq!(c.gap_buckets[3], 1);
+        assert_eq!(c.gap_buckets[9], 1);
+        assert!((c.gap_sum_s - 2.0153).abs() < 1e-9);
     }
 }

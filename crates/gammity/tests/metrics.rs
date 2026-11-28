@@ -39,7 +39,7 @@ fn parse(text: &str) -> HashMap<String, f64> {
         } else if let Some(rest) = line.strip_prefix("# TYPE ") {
             let (name, kind) = rest.split_once(' ').expect("TYPE has a type");
             assert!(helped.contains(name), "TYPE of {name} without HELP above");
-            assert!(matches!(kind, "gauge" | "counter"), "{kind}");
+            assert!(matches!(kind, "gauge" | "counter" | "histogram"), "{kind}");
             if kind == "counter" {
                 assert!(
                     name.ends_with("_total"),
@@ -51,8 +51,15 @@ fn parse(text: &str) -> HashMap<String, f64> {
             assert!(!line.starts_with('#'), "{line}");
             let (series, value) = line.rsplit_once(' ').expect("a value");
             let name = series.split('{').next().unwrap();
+            let family = ["_bucket", "_sum", "_count"]
+                .iter()
+                .find_map(|suffix| {
+                    name.strip_suffix(suffix)
+                        .filter(|f| types.get(*f).is_some_and(|k| k == "histogram"))
+                })
+                .unwrap_or(name);
             assert!(
-                types.contains_key(name),
+                types.contains_key(family),
                 "sample of undeclared family: {line}"
             );
             assert!(
@@ -78,7 +85,11 @@ fn parse(text: &str) -> HashMap<String, f64> {
                     );
                     // Bounded labels only: no PIDs, no addresses.
                     assert!(
-                        ["stream", "input", "output", "protocol", "state", "version"].contains(&k),
+                        [
+                            "stream", "input", "output", "protocol", "state", "version", "reason",
+                            "le"
+                        ]
+                        .contains(&k),
                         "unexpected label {k}"
                     );
                 }
@@ -286,4 +297,7 @@ async fn input_switches_are_counted_as_failovers() {
         m["gammity_input_health{stream=\"fo\",input=\"bad\",state=\"unhealthy\"}"],
         1.0
     );
+    assert!(m["gammity_input_switches_total{stream=\"fo\",reason=\"failover\"}"] >= 1.0);
+    // The first input never delivered a packet: no gap to measure.
+    assert!(!m.contains_key("gammity_input_switch_gap_seconds_count{stream=\"fo\"}"));
 }

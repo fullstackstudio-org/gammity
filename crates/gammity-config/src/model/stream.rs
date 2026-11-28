@@ -148,6 +148,9 @@ pub enum FailOn {
     Scrambled,
     /// At least 10 continuity counter errors per second.
     CcErrors,
+    /// The bitrate over the last second stayed below `low_bitrate_percent` % of the average
+    /// of the last half minute for `low_bitrate_s`.
+    LowBitrate,
 }
 
 /// Per-stream overrides of `settings.failover`: every field is optional and falls back to the
@@ -184,6 +187,31 @@ pub struct Backup {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
     pub fail_on: Option<Vec<FailOn>>,
+    /// Start the standby input already while the active input is degraded (continuity
+    /// errors or a low bitrate), without switching.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warm_on_degraded: Option<bool>,
+    /// Seconds a standby input started for a degraded input keeps running after it recovered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warm_grace_s: Option<u32>,
+    /// `low_bitrate`: the share of the recent average bitrate, in percent, below which an
+    /// input counts as degraded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 99))]
+    pub low_bitrate_percent: Option<u8>,
+    /// `low_bitrate`: seconds the bitrate must stay below that share.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub low_bitrate_s: Option<u32>,
+    /// Milliseconds the new input must deliver data before it may go on air.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 10000))]
+    pub switch_settle_ms: Option<u32>,
+    /// Seconds after which a switch happens anyway, also when the new input never delivered
+    /// a keyframe.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 60))]
+    pub switch_max_wait_s: Option<u32>,
 }
 
 /// Failover defaults for every stream (`settings.failover`); `streams[].backup` overrides any
@@ -222,6 +250,38 @@ pub struct Failover {
     #[schemars(transform = d::fail_on::schema)]
     #[schemars(length(min = 1))]
     pub fail_on: Vec<FailOn>,
+    /// Start the standby input already while the active input is degraded (continuity
+    /// errors or a low bitrate), without switching, so a failure that follows is switched
+    /// seamlessly. Costs the bandwidth and CPU of one more input while it runs.
+    #[serde(skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub warm_on_degraded: bool,
+    /// Seconds a standby input started for a degraded input keeps running after it recovered.
+    #[serde(skip_serializing_if = "d::failover_warm_grace_s::is")]
+    #[schemars(transform = d::failover_warm_grace_s::schema)]
+    pub warm_grace_s: u32,
+    /// `low_bitrate`: the share of the recent average bitrate, in percent, below which an
+    /// input counts as degraded.
+    #[serde(skip_serializing_if = "d::failover_low_bitrate_percent::is")]
+    #[schemars(transform = d::failover_low_bitrate_percent::schema)]
+    #[schemars(range(min = 1, max = 99))]
+    pub low_bitrate_percent: u8,
+    /// `low_bitrate`: seconds the bitrate must stay below that share.
+    #[serde(skip_serializing_if = "d::failover_low_bitrate_s::is")]
+    #[schemars(transform = d::failover_low_bitrate_s::schema)]
+    #[schemars(range(min = 1))]
+    pub low_bitrate_s: u32,
+    /// Milliseconds the new input must deliver data before it may go on air.
+    #[serde(skip_serializing_if = "d::failover_switch_settle_ms::is")]
+    #[schemars(transform = d::failover_switch_settle_ms::schema)]
+    #[schemars(range(max = 10000))]
+    pub switch_settle_ms: u32,
+    /// Seconds after which a switch happens anyway, also when the new input never delivered
+    /// a keyframe.
+    #[serde(skip_serializing_if = "d::failover_switch_max_wait_s::is")]
+    #[schemars(transform = d::failover_switch_max_wait_s::schema)]
+    #[schemars(range(min = 1, max = 60))]
+    pub switch_max_wait_s: u32,
 }
 
 impl Default for Failover {
@@ -234,6 +294,12 @@ impl Default for Failover {
             on_all_failed: OnAllFailed::default(),
             warm_standby: false,
             fail_on: d::fail_on::get(),
+            warm_on_degraded: true,
+            warm_grace_s: d::failover_warm_grace_s::get(),
+            low_bitrate_percent: d::failover_low_bitrate_percent::get(),
+            low_bitrate_s: d::failover_low_bitrate_s::get(),
+            switch_settle_ms: d::failover_switch_settle_ms::get(),
+            switch_max_wait_s: d::failover_switch_max_wait_s::get(),
         }
     }
 }
@@ -265,6 +331,14 @@ impl Backup {
                     .fail_on
                     .clone()
                     .unwrap_or_else(|| global.fail_on.clone()),
+                warm_on_degraded: self.warm_on_degraded.unwrap_or(global.warm_on_degraded),
+                warm_grace_s: self.warm_grace_s.unwrap_or(global.warm_grace_s),
+                low_bitrate_percent: self
+                    .low_bitrate_percent
+                    .unwrap_or(global.low_bitrate_percent),
+                low_bitrate_s: self.low_bitrate_s.unwrap_or(global.low_bitrate_s),
+                switch_settle_ms: self.switch_settle_ms.unwrap_or(global.switch_settle_ms),
+                switch_max_wait_s: self.switch_max_wait_s.unwrap_or(global.switch_max_wait_s),
             },
         }
     }
@@ -491,6 +565,24 @@ pub struct Processing {
     /// manual cue insertion (`POST /api/v1/streams/{id}/scte35`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scte35: Option<Scte35>,
+    /// Output timestamps across input switches: `continuous` rebases PCR, PTS and DTS on a
+    /// switch so the timeline runs on without a jump (players and HLS see no discontinuity);
+    /// `passthrough` keeps every input's own clock and flags a switch with the
+    /// `discontinuity_indicator`.
+    #[serde(skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<Timestamps>)]
+    pub timestamps: Timestamps,
+}
+
+/// Output timestamps across input switches (`processing.timestamps`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Timestamps {
+    /// Rebase PCR, PTS and DTS on a switch so the output timeline continues.
+    #[default]
+    Continuous,
+    /// Keep every input's own clock; a switch is a signalled discontinuity.
+    Passthrough,
 }
 
 /// SCTE-35 cue insertion (`processing.scte35`).

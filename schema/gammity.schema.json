@@ -805,6 +805,25 @@
             "null"
           ]
         },
+        "low_bitrate_percent": {
+          "description": "`low_bitrate`: the share of the recent average bitrate, in percent, below which an\ninput counts as degraded.",
+          "format": "uint8",
+          "maximum": 99,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "low_bitrate_s": {
+          "description": "`low_bitrate`: seconds the bitrate must stay below that share.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "mode": {
           "anyOf": [
             {
@@ -842,6 +861,42 @@
           "minimum": 0,
           "type": [
             "integer",
+            "null"
+          ]
+        },
+        "switch_max_wait_s": {
+          "description": "Seconds after which a switch happens anyway, also when the new input never delivered\na keyframe.",
+          "format": "uint32",
+          "maximum": 60,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "switch_settle_ms": {
+          "description": "Milliseconds the new input must deliver data before it may go on air.",
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "warm_grace_s": {
+          "description": "Seconds a standby input started for a degraded input keeps running after it recovered.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "warm_on_degraded": {
+          "description": "Start the standby input already while the active input is degraded (continuity\nerrors or a low bitrate), without switching.",
+          "type": [
+            "boolean",
             "null"
           ]
         },
@@ -2356,6 +2411,11 @@
           "const": "cc_errors",
           "description": "At least 10 continuity counter errors per second.",
           "type": "string"
+        },
+        {
+          "const": "low_bitrate",
+          "description": "The bitrate over the last second stayed below `low_bitrate_percent` % of the average\nof the last half minute for `low_bitrate_s`.",
+          "type": "string"
         }
       ]
     },
@@ -2391,6 +2451,21 @@
             "null"
           ]
         },
+        "low_bitrate_percent": {
+          "default": 50,
+          "description": "`low_bitrate`: the share of the recent average bitrate, in percent, below which an\ninput counts as degraded.",
+          "format": "uint8",
+          "maximum": 99,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "low_bitrate_s": {
+          "default": 3,
+          "description": "`low_bitrate`: seconds the bitrate must stay below that share.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
         "on_all_failed": {
           "$ref": "#/$defs/OnAllFailed",
           "default": "keep_last",
@@ -2409,6 +2484,34 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "switch_max_wait_s": {
+          "default": 10,
+          "description": "Seconds after which a switch happens anyway, also when the new input never delivered\na keyframe.",
+          "format": "uint32",
+          "maximum": 60,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "switch_settle_ms": {
+          "default": 300,
+          "description": "Milliseconds the new input must deliver data before it may go on air.",
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "warm_grace_s": {
+          "default": 10,
+          "description": "Seconds a standby input started for a degraded input keeps running after it recovered.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "warm_on_degraded": {
+          "default": true,
+          "description": "Start the standby input already while the active input is degraded (continuity\nerrors or a low bitrate), without switching, so a failure that follows is switched\nseamlessly. Costs the bandwidth and CPU of one more input while it runs.",
+          "type": "boolean"
         },
         "warm_standby": {
           "description": "Keep every input running and analyzed, so a switch is instant.",
@@ -5881,6 +5984,11 @@
             "integer",
             "null"
           ]
+        },
+        "timestamps": {
+          "$ref": "#/$defs/Timestamps",
+          "default": "continuous",
+          "description": "Output timestamps across input switches: `continuous` rebases PCR, PTS and DTS on a\nswitch so the timeline runs on without a jump (players and HLS see no discontinuity);\n`passthrough` keeps every input's own clock and flags a switch with the\n`discontinuity_indicator`."
         }
       },
       "type": "object"
@@ -7391,6 +7499,21 @@
         {
           "const": "qam256",
           "description": "256-QAM (DVB-T2 only).",
+          "type": "string"
+        }
+      ]
+    },
+    "Timestamps": {
+      "description": "Output timestamps across input switches (`processing.timestamps`).",
+      "oneOf": [
+        {
+          "const": "continuous",
+          "description": "Rebase PCR, PTS and DTS on a switch so the output timeline continues.",
+          "type": "string"
+        },
+        {
+          "const": "passthrough",
+          "description": "Keep every input's own clock; a switch is a signalled discontinuity.",
           "type": "string"
         }
       ]

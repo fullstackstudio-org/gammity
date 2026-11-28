@@ -575,7 +575,8 @@
               {/if}
               {#if detail.backup.all_failed}<span class="bad">All inputs failed.</span>{/if}
               {#if detail.backup.last_switch}
-                Last switch to {detail.backup.last_switch.to}: {detail.backup.last_switch.reason} ({dateTime(detail.backup.last_switch.at_ms)}).
+                {@const m = detail.backup.last_switch.measured}
+                Last switch to {detail.backup.last_switch.to}: {detail.backup.last_switch.reason} ({dateTime(detail.backup.last_switch.at_ms)}{#if m?.gap_ms != null}; gap {m.gap_ms} ms{m.keyframe_aligned ? ', at a keyframe' : ', not at a keyframe'}{/if}).
               {/if}
             </span>
           </section>

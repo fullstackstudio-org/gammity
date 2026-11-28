@@ -74,6 +74,10 @@ Paths:
 - UDP -> UDP, UDP -> HTTP-TS, HTTP-TS -> UDP (local test server), file -> HTTP-TS, file -> UDP.
 - SRT -> UDP with gammity as listener and as caller, with our own `gammity-srt` as peer.
 - SRT interop with ffmpeg and `srt-live-transmit` in both modes (`tests/external_peers.rs`).
+- Failover (`tests/failover.rs`, passthrough timestamps: discontinuity flags and `#EXT-X-DISCONTINUITY`) and
+  seamless switching (`tests/seamless.rs`): 20 manual, return and failover switches between two files and an
+  HTTP source that dies; UDP and HLS must decode without errors, keep a continuous timeline and have no CC
+  error; see [failover.md](failover.md).
 - RTSP -> HTTP-TS and HLS against MediaMTX (`tests/rtsp.rs`): H.264 + AAC over interleaved TCP, over UDP with
   Digest authentication, and H.265 video only; the capture must be clean for the own analyzer and TSDuck, and
   ffprobe must find the codecs, increasing video DTS and decodable frames. MPEG-TS passthrough, redirects, exact
@@ -328,9 +332,10 @@ Deviations found on a specific box go in this section, with the box model and fi
 4. Check: playback starts within about two segment durations, picture and sound are in sync, the
    latency stays around three segments, and the hls.js log shows no errors while it reloads the playlist
    for a few minutes.
-5. Switch the stream's input (for example stop the primary source so the backup takes over): playback
-   continues after a short hiccup; the playlist shows `#EXT-X-DISCONTINUITY` before the first segment of the
-   new input.
+5. Switch the stream's input (for example select the backup by hand): with the default continuous
+   timestamps playback continues without a hiccup and the playlist needs no `#EXT-X-DISCONTINUITY`; with
+   `processing.timestamps: "passthrough"` it shows `#EXT-X-DISCONTINUITY` before the first segment of the new
+   input.
 6. The viewer appears in the dashboard's session list with protocol `hls`, the browser's user agent and
    growing bytes; after closing the tab it disappears within three segment durations. Closing the session
    from the dashboard makes the player stop with HTTP 403 errors.

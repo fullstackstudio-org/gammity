@@ -2661,6 +2661,8 @@ export interface StreamEventInfo {
   scte35?: Scte35CueInfo | null;
   /** Stream id. */
   stream: string;
+  /** For an `input_switch`: how it went. */
+  switch?: SwitchMeasured | null;
 }
 
 /** A new preview picture exists (`stream.preview`, topic `streams`). Fetch it from
@@ -2892,10 +2894,26 @@ export interface SwitchInfo {
   at_ms: number;
   /** Previous input. */
   from?: string | null;
+  /** How the switch went (absent while inputs are being tried after all of them failed). */
+  measured?: SwitchMeasured | null;
   /** Why, for people. */
   reason: string;
   /** New input. */
   to: string;
+}
+
+/** How an input switch went, as measured by the stream. */
+export interface SwitchMeasured {
+  /** `start`, `failover`, `return`, `manual` or `recovered`. */
+  cause: string;
+  /** Milliseconds between the last packet of the old input and the first packet of the new
+   * one in the output (rounded up); absent for the first input of the stream. For an input
+   * that died it includes the time until the failure was detected. */
+  gap_ms?: number | null;
+  /** The new input started at a keyframe, every elementary stream at a PES start. */
+  keyframe_aligned: boolean;
+  /** Milliseconds from the decision to switch until the switch (warming up the new input). */
+  wait_ms: number;
 }
 
 /** `GET /system`. */

@@ -10,6 +10,7 @@ pub mod backup;
 pub mod control;
 pub mod health;
 pub mod on_demand;
+pub mod splice;
 pub mod stages;
 pub(crate) mod task;
 
@@ -173,6 +174,9 @@ pub struct StageCtx {
     /// During [`Pipeline::input_switch`] only: the PAT/PMT already known of the new input, so
     /// the selector can switch to its program plan without waiting for the next PMT.
     pub input_psi: Option<Arc<crate::analyzer::PsiSnapshot>>,
+    /// During [`Pipeline::input_switch`] only: where the new input was spliced in (its first
+    /// picture's timestamps and PCR), for the timestamp stage. `None` for a hard cut.
+    pub splice: Option<splice::SpliceInfo>,
     /// Program number to select from the input on air (`None`: the spec's `pnr`, or the first
     /// program of the PAT).
     pub input_pnr: Option<u16>,
@@ -189,6 +193,7 @@ impl StageCtx {
             now,
             input,
             input_psi: None,
+            splice: None,
             input_pnr: None,
             program: None,
         }
@@ -266,6 +271,13 @@ pub trait PacketStage: Send {
     /// Called when the pipeline stops (also when the stream task panics or is aborted);
     /// saves what the next pipeline of the same stream needs.
     fn suspend(&mut self, _carry: &mut CarryState) {}
+
+    /// Whether this stage trims the new input's audio after a switch so it continues where
+    /// the old input's audio ended (the timestamp stage); the switch then lets the new audio
+    /// start early (see [`crate::stream::splice`]).
+    fn trims_audio_on_switch(&self) -> bool {
+        false
+    }
 }
 
 /// Selector that forwards every packet.
@@ -302,6 +314,16 @@ impl Pipeline {
         self.selector.on_input_switch(ctx);
         for stage in &mut self.stages {
             stage.on_input_switch(ctx);
+        }
+    }
+
+    /// How far (90 kHz) before the cut the new input's audio may start on a switch: 1.5 s
+    /// when a stage trims it to where the old audio ended, else 0.
+    pub fn audio_lead(&self) -> u64 {
+        if self.stages.iter().any(|s| s.trims_audio_on_switch()) {
+            135_000
+        } else {
+            0
         }
     }
 

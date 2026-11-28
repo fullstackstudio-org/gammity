@@ -252,6 +252,11 @@ export interface Backup {
   /** Seconds after an input starts before it may count as unavailable. Default per input
    * type: udp, srt and file 5, http and hls 10, dvb 120. */
   initial_delay_s?: number | null;
+  /** `low_bitrate`: the share of the recent average bitrate, in percent, below which an
+   * input counts as degraded. */
+  low_bitrate_percent?: number | null;
+  /** `low_bitrate`: seconds the bitrate must stay below that share. */
+  low_bitrate_s?: number | null;
   /** How the active input is chosen. Default: `active`. */
   mode?: BackupMode | null;
   /** Behaviour when every input has failed. */
@@ -261,6 +266,16 @@ export interface Backup {
   return_after_s?: number | null;
   /** Seconds the active input must be unavailable before standby inputs are started. */
   start_delay_s?: number | null;
+  /** Seconds after which a switch happens anyway, also when the new input never delivered
+   * a keyframe. */
+  switch_max_wait_s?: number | null;
+  /** Milliseconds the new input must deliver data before it may go on air. */
+  switch_settle_ms?: number | null;
+  /** Seconds a standby input started for a degraded input keeps running after it recovered. */
+  warm_grace_s?: number | null;
+  /** Start the standby input already while the active input is degraded (continuity
+   * errors or a low bitrate), without switching. */
+  warm_on_degraded?: boolean | null;
   /** Keep every input running and analyzed, so a switch is instant. */
   warm_standby?: boolean | null;
 }
@@ -681,7 +696,7 @@ export type Exporter = {
 };
 
 /** A condition that makes an input count as failed. */
-export type FailOn = "no_data" | "no_psi" | "scrambled" | "cc_errors";
+export type FailOn = "no_data" | "no_psi" | "scrambled" | "cc_errors" | "low_bitrate";
 
 /** Failover defaults for every stream (`settings.failover`); `streams[].backup` overrides any
  * of them per stream. Changes apply to running streams without a restart. */
@@ -694,6 +709,11 @@ export interface Failover {
   /** Seconds after an input starts before it may count as unavailable. Default per input
    * type: udp, srt and file 5, http and hls 10, dvb 120. */
   initial_delay_s?: number | null;
+  /** `low_bitrate`: the share of the recent average bitrate, in percent, below which an
+   * input counts as degraded. */
+  low_bitrate_percent?: number;
+  /** `low_bitrate`: seconds the bitrate must stay below that share. */
+  low_bitrate_s?: number;
   /** Behaviour when every input has failed. */
   on_all_failed?: OnAllFailed;
   /** Seconds a higher priority input must be healthy without a break before the stream
@@ -701,6 +721,17 @@ export interface Failover {
   return_after_s?: number;
   /** Seconds the active input must be unavailable before standby inputs are started. */
   start_delay_s?: number;
+  /** Seconds after which a switch happens anyway, also when the new input never delivered
+   * a keyframe. */
+  switch_max_wait_s?: number;
+  /** Milliseconds the new input must deliver data before it may go on air. */
+  switch_settle_ms?: number;
+  /** Seconds a standby input started for a degraded input keeps running after it recovered. */
+  warm_grace_s?: number;
+  /** Start the standby input already while the active input is degraded (continuity
+   * errors or a low bitrate), without switching, so a failure that follows is switched
+   * seamlessly. Costs the bandwidth and CPU of one more input while it runs. */
+  warm_on_degraded?: boolean;
   /** Keep every input running and analyzed, so a switch is instant. */
   warm_standby?: boolean;
 }
@@ -1631,6 +1662,11 @@ export interface Processing {
   set_pnr?: number | null;
   /** Output transport stream id. */
   set_tsid?: number | null;
+  /** Output timestamps across input switches: `continuous` rebases PCR, PTS and DTS on a
+   * switch so the timeline runs on without a jump (players and HLS see no discontinuity);
+   * `passthrough` keeps every input's own clock and flags a switch with the
+   * `discontinuity_indicator`. */
+  timestamps?: Timestamps;
 }
 
 /** Where a refused HTTP client is redirected (HTTP status 302). Exactly one of `stream` and
@@ -2086,6 +2122,9 @@ export type TdtMode = "pass" | "drop" | "generate";
 
 /** Modulation of a terrestrial channel. */
 export type TerrModulation = "auto" | "qpsk" | "qam16" | "qam64" | "qam256";
+
+/** Output timestamps across input switches (`processing.timestamps`). */
+export type Timestamps = "continuous" | "passthrough";
 
 /** TLS material for a listener (PEM files). */
 export interface Tls {

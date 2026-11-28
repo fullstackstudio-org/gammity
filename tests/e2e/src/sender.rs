@@ -170,6 +170,7 @@ pub fn udp_sender(port: u16, mut stream: LoopingStream) -> Sender {
 }
 
 /// A tiny HTTP server that streams the looping fixture to every client (a live TS source).
+/// Dropping it stops serving at once, also for connected clients (an abrupt source failure).
 #[derive(Debug)]
 pub struct HttpTsServer {
     /// `host:port` of the server.
@@ -180,17 +181,24 @@ pub struct HttpTsServer {
 impl HttpTsServer {
     /// Starts serving on a free loopback port.
     pub async fn start(stream: LoopingStream) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind http");
+        Self::start_on("127.0.0.1:0".parse().expect("addr"), stream).await
+    }
+
+    /// Starts serving on `addr` (for example the address of a server that was stopped, so an
+    /// input pointing at it comes back).
+    pub async fn start_on(addr: SocketAddr, stream: LoopingStream) -> Self {
+        let listener = TcpListener::bind(addr).await.expect("bind http");
         let addr = listener.local_addr().expect("addr");
         let task = tokio::spawn(async move {
-            let mut clients: Vec<JoinHandle<()>> = Vec::new();
+            // Dropping the server aborts this task and with it every client connection.
+            let mut clients: Vec<AbortOnDrop> = Vec::new();
             loop {
                 let Ok((conn, _)) = listener.accept().await else {
                     break;
                 };
                 let stream = stream.clone();
-                clients.push(tokio::spawn(serve_client(conn, stream)));
-                clients.retain(|c| !c.is_finished());
+                clients.push(AbortOnDrop(tokio::spawn(serve_client(conn, stream))));
+                clients.retain(|c| !c.0.is_finished());
             }
         });
         Self { addr, task }
@@ -205,6 +213,15 @@ impl HttpTsServer {
 impl Drop for HttpTsServer {
     fn drop(&mut self) {
         self.task.abort();
+    }
+}
+
+/// Aborts the task when dropped.
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 

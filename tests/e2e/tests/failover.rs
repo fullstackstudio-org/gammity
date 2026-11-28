@@ -1,7 +1,9 @@
 //! Redundancy end to end: a stream with a primary and a backup UDP input. The primary sender
 //! stops; the backup must be on air within `down_after_s` + 1 s, the output must stay free of
 //! continuity errors (only the signalled discontinuity), and once the primary is back the
-//! stream returns to it (strictly higher priority) after `return_after_s`.
+//! stream returns to it (strictly higher priority) after `return_after_s`. The stream uses
+//! `processing.timestamps: passthrough`, so every switch is flagged with a discontinuity;
+//! the continuous default is covered by `tests/seamless.rs`.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -89,7 +91,11 @@ async fn udp_primary_fails_over_to_the_backup_and_returns() {
             { "type": "udp", "id": "backup", "address": "127.0.0.1", "port": p2, "priority": 2 }
         ],
         "backup": { "down_after_s": DOWN_AFTER_S, "return_after_s": RETURN_AFTER_S },
-        "outputs": [udp_output(rx.port)]
+        "processing": { "timestamps": "passthrough" },
+        "outputs": [
+            udp_output(rx.port),
+            { "type": "hls", "id": "hls", "segment_s": 1, "window": 30 }
+        ]
     }]));
     let primary = udp_sender(p1, LoopingStream::fixture(FX));
     let _backup = udp_sender(p2, LoopingStream::fixture(FX));
@@ -133,6 +139,26 @@ async fn udp_primary_fails_over_to_the_backup_and_returns() {
         |s| s["summary"]["status"] == "onair",
     )
     .await;
+    // With passthrough timestamps HLS marks the switch with #EXT-X-DISCONTINUITY.
+    let start = Instant::now();
+    loop {
+        let r = gammity_e2e::hls::get(g.http_port, "/hls/s1/index.m3u8", "gammity-e2e").await;
+        if let Ok(r) = r
+            && r.status == 200
+            && gammity_e2e::hls::parse_playlist(&String::from_utf8_lossy(&r.body))
+                .segments
+                .iter()
+                .any(|s| s.discontinuity)
+        {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "no #EXT-X-DISCONTINUITY after the switch\n{}",
+            g.log()
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
 
     // The primary comes back: the stream returns after return_after_s.
     tokio::time::sleep(Duration::from_secs(1)).await;
