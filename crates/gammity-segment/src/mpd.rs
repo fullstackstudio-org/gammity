@@ -1,0 +1,268 @@
+//! The dynamic DASH manifest (MPD) for the segments of a [`CmafStore`](crate::cmaf::CmafStore).
+//!
+//! - `type="dynamic"` with `availabilityStartTime` (wall clock of timeline 0), `publishTime`,
+//!   `minimumUpdatePeriod` (one segment), `timeShiftBufferDepth` (the window) and
+//!   `suggestedPresentationDelay` (three segments, at most the window).
+//! - One `Period` per [`Period`](crate::cmaf::Period) that still has segments in the window,
+//!   with `start` on the timeline.
+//! - One `AdaptationSet` per track: the video track, and every audio track on its own
+//!   (audio tracks differ in language or codec, so they are not switchable
+//!   representations of each other). Language from the PMT.
+//! - `SegmentTemplate` with `$RepresentationID$/init.mp4` and `$RepresentationID$/$Number$.m4s`
+//!   (the representation id is the track key) and a `SegmentTimeline` per track, in the
+//!   track's timescale; `presentationTimeOffset` is the period start in that timescale.
+//! - `UTCTiming` with `urn:mpeg:dash:utc:direct:2014`: the server time is in the manifest
+//!   itself (the manifest is never cached).
+//!
+//! URIs are relative, so the manifest works behind any path prefix; a query string (a
+//! token) can be appended to every URI.
+
+use std::fmt::Write as _;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::cmaf::{CmafSegment, Period, TrackInfo, TrackKind};
+
+/// Inputs of [`render`] besides the segments.
+#[derive(Debug, Clone, Copy)]
+pub struct MpdOptions<'a> {
+    /// Target segment duration in seconds.
+    pub segment_s: u32,
+    /// Segments in the window.
+    pub window: usize,
+    /// Current time (`publishTime`, `UTCTiming`).
+    pub now: SystemTime,
+    /// Appended to every segment URI as is (for example `?token=abc`; empty for none).
+    pub uri_suffix: &'a str,
+}
+
+/// Formats a time as `xs:dateTime` in UTC with milliseconds (`2026-11-28T12:00:00.000Z`).
+pub fn xs_datetime(t: SystemTime) -> String {
+    let d = t.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let secs = d.as_secs() as i64;
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    // Civil from days (Howard Hinnant).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60,
+        d.subsec_millis()
+    )
+}
+
+/// Formats seconds as an `xs:duration` (`PT4S`, `PT12.5S`).
+pub fn xs_duration(secs: f64) -> String {
+    let ms = (secs.max(0.0) * 1000.0).round() as u64;
+    if ms.is_multiple_of(1000) {
+        format!("PT{}S", ms / 1000)
+    } else {
+        let s = format!("{}.{:03}", ms / 1000, ms % 1000);
+        format!("PT{}S", s.trim_end_matches('0'))
+    }
+}
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn gcd(a: u64, b: u64) -> u64 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+/// Peak bit rate of a track over the segments that have it.
+fn bandwidth(track: usize, timescale: u32, segments: &[&Arc<CmafSegment>]) -> u64 {
+    segments
+        .iter()
+        .filter_map(|s| s.fragments.get(track))
+        .filter(|f| f.duration > 0)
+        .map(|f| f.data.len() as u64 * 8 * u64::from(timescale) / f.duration)
+        .max()
+        .unwrap_or(0)
+        .max(1000)
+}
+
+/// The `SegmentTimeline` entries (`t`, `d`, `r`) of a track.
+fn timeline(track: usize, segments: &[&Arc<CmafSegment>]) -> Vec<(u64, u64, u32)> {
+    let mut out: Vec<(u64, u64, u32)> = Vec::new();
+    let mut next = None;
+    for f in segments.iter().filter_map(|s| s.fragments.get(track)) {
+        match out.last_mut() {
+            Some((_, d, r)) if next == Some(f.base_time) && *d == f.duration => *r += 1,
+            _ => out.push((f.base_time, f.duration, 0)),
+        }
+        next = Some(f.end());
+    }
+    out
+}
+
+fn adaptation_set(
+    out: &mut String,
+    id: usize,
+    index: usize,
+    track: &TrackInfo,
+    period: &Period,
+    segments: &[&Arc<CmafSegment>],
+    suffix: &str,
+) {
+    let kind = track.kind.as_str();
+    let _ = write!(
+        out,
+        "    <AdaptationSet id=\"{id}\" contentType=\"{kind}\" mimeType=\"{kind}/mp4\" \
+         segmentAlignment=\"true\""
+    );
+    if let Some(lang) = &track.language {
+        let _ = write!(out, " lang=\"{}\"", escape(lang));
+    }
+    out.push_str(">\n");
+    let _ = write!(
+        out,
+        "      <Representation id=\"{}\" codecs=\"{}\" bandwidth=\"{}\"",
+        escape(&track.key),
+        escape(&track.codecs),
+        bandwidth(index, track.timescale, segments)
+    );
+    match track.kind {
+        TrackKind::Video => {
+            if let Some((w, h)) = track.entry.dimensions() {
+                let _ = write!(out, " width=\"{w}\" height=\"{h}\"");
+            }
+            if let Some((sw, sh)) = track.entry.sar() {
+                let _ = write!(out, " sar=\"{sw}:{sh}\"");
+            }
+            if track.frame_duration > 0 {
+                let num = u64::from(track.timescale);
+                let den = u64::from(track.frame_duration);
+                let g = gcd(num, den).max(1);
+                if den / g == 1 {
+                    let _ = write!(out, " frameRate=\"{}\"", num / g);
+                } else {
+                    let _ = write!(out, " frameRate=\"{}/{}\"", num / g, den / g);
+                }
+            }
+            out.push_str(">\n");
+        }
+        TrackKind::Audio => {
+            if let Some(rate) = track.sample_rate() {
+                let _ = write!(out, " audioSamplingRate=\"{rate}\"");
+            }
+            out.push_str(">\n");
+            if let Some(ch) = track.channels() {
+                let _ = writeln!(
+                    out,
+                    "        <AudioChannelConfiguration schemeIdUri=\
+                     \"urn:mpeg:dash:23003:3:audio_channel_configuration:2011\" value=\"{ch}\"/>"
+                );
+            }
+        }
+    }
+    let start_number = segments.first().map_or(0, |s| s.sequence);
+    let suffix = escape(suffix);
+    let _ = writeln!(
+        out,
+        "        <SegmentTemplate timescale=\"{}\" presentationTimeOffset=\"{}\" \
+         startNumber=\"{start_number}\" initialization=\"$RepresentationID$/init.mp4{suffix}\" \
+         media=\"$RepresentationID$/$Number$.m4s{suffix}\">",
+        track.timescale,
+        period.start_in(track.timescale)
+    );
+    out.push_str("          <SegmentTimeline>\n");
+    for (t, d, r) in timeline(index, segments) {
+        if r > 0 {
+            let _ = writeln!(out, "            <S t=\"{t}\" d=\"{d}\" r=\"{r}\"/>");
+        } else {
+            let _ = writeln!(out, "            <S t=\"{t}\" d=\"{d}\"/>");
+        }
+    }
+    out.push_str("          </SegmentTimeline>\n        </SegmentTemplate>\n");
+    out.push_str("      </Representation>\n    </AdaptationSet>\n");
+}
+
+/// Renders the manifest for `segments` (oldest first, as returned by
+/// [`CmafStore::playlist_segments`](crate::cmaf::CmafStore::playlist_segments)).
+pub fn render(segments: &[Arc<CmafSegment>], opts: &MpdOptions<'_>) -> String {
+    let mut out = String::with_capacity(2048 + segments.len() * 200);
+    let ast = segments.last().map_or(opts.now, |s| s.availability_start);
+    let segment_s = f64::from(opts.segment_s.max(1));
+    let depth = segment_s * opts.window.max(1) as f64;
+    let delay = (segment_s * 3.0).min(depth);
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    let _ = writeln!(
+        out,
+        "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" \
+         profiles=\"urn:mpeg:dash:profile:isoff-live:2011\" type=\"dynamic\" \
+         availabilityStartTime=\"{}\" publishTime=\"{}\" minimumUpdatePeriod=\"{}\" \
+         minBufferTime=\"{}\" timeShiftBufferDepth=\"{}\" suggestedPresentationDelay=\"{}\">",
+        xs_datetime(ast),
+        xs_datetime(opts.now),
+        xs_duration(segment_s),
+        xs_duration(segment_s),
+        xs_duration(depth),
+        xs_duration(delay),
+    );
+    let mut i = 0;
+    while i < segments.len() {
+        let period = &segments[i].period;
+        let group: Vec<&Arc<CmafSegment>> = segments[i..]
+            .iter()
+            .take_while(|s| Arc::ptr_eq(&s.period, period))
+            .collect();
+        i += group.len();
+        let _ = writeln!(
+            out,
+            "  <Period id=\"p{}\" start=\"{}\">",
+            period.id,
+            xs_duration(period.start_secs())
+        );
+        for (index, track) in period.tracks.iter().enumerate() {
+            adaptation_set(
+                &mut out,
+                index + 1,
+                index,
+                track,
+                period,
+                &group,
+                opts.uri_suffix,
+            );
+        }
+        out.push_str("  </Period>\n");
+    }
+    let _ = writeln!(
+        out,
+        "  <UTCTiming schemeIdUri=\"urn:mpeg:dash:utc:direct:2014\" value=\"{}\"/>",
+        xs_datetime(opts.now)
+    );
+    out.push_str("</MPD>\n");
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn formats_times() {
+        let t = UNIX_EPOCH + Duration::from_millis(1_764_331_200_123);
+        assert_eq!(xs_datetime(t), "2025-11-28T12:00:00.123Z");
+        assert_eq!(xs_datetime(UNIX_EPOCH), "1970-01-01T00:00:00.000Z");
+        let leap = UNIX_EPOCH + Duration::from_secs(951_782_400); // 2000-02-29
+        assert_eq!(xs_datetime(leap), "2000-02-29T00:00:00.000Z");
+        assert_eq!(xs_duration(4.0), "PT4S");
+        assert_eq!(xs_duration(12.5), "PT12.5S");
+        assert_eq!(xs_duration(0.04), "PT0.04S");
+    }
+}

@@ -44,7 +44,7 @@ Only `cargo` is required. The rest adds extra validation and is skipped with a v
 
 | Tool | Used for | Skipped when missing |
 | --- | --- | --- |
-| `ffprobe` (ffmpeg) | Compare the programs and streams of each capture with those of the fixture | yes |
+| `ffprobe` (ffmpeg) | Compare the programs and streams of each capture with those of the fixture; read DASH manifests (needs an ffmpeg built with libxml2, which Homebrew's is not) | yes |
 | `ffmpeg` with libsrt | SRT interop: ffmpeg as SRT sender and receiver | yes |
 | `srt-live-transmit` (libsrt) | SRT interop with a second libsrt peer | yes |
 | `tsp` (TSDuck) | `-P continuity` over each capture; no messages allowed | yes |
@@ -112,6 +112,25 @@ last frame) must match the `#EXTINF` within one frame. The file wrap gives a seg
 following segment with `#EXT-X-DISCONTINUITY`. Finally ffprobe opens the playlist URL itself and the
 downloads must show up in `/api/v1/sessions` with protocol `hls` and their user agent.
 
+### DASH and HLS-fMP4 (CMAF remux)
+
+`crates/gammity-segment/src/cmaf/tests.rs` runs the fixtures through the cutter and the CMAF packager as if
+in real time and checks every init and media segment with an independent box parser
+(`gammity_segment::mp4check`: box sizes, `ftyp`/`moov`/`mvex`/`trex`, `moof`/`tfdt`/`trun`/`mdat`, `trun` data
+offset and sample sizes against the `mdat`, complete length-prefixed NAL units per video sample), the
+timeline per track (each fragment starts where the previous one ended; audio may skip less than one frame)
+and the codecs strings. It covers H.264 + AAC, HEVC (with B-frames: composition offsets) + AC-3 + E-AC-3 with
+languages, MPEG-2 video (`Unsupported`), a PTS wrap, a codec change (new period) and broken input (no
+panic). The A/V test plays the H.264 fixture 300 times with continuous timestamps (10 minutes) and requires
+that every segment's audio and video start times keep the distance they had in the source within 20 ms; a
+second test does the same over the discontinuities of a plainly repeated file.
+
+`crates/gammity-output/src/dash_tests.rs` and `hls_tests.rs` test the endpoints (manifest, init and media
+segments, sessions with protocol `dash`, `unsupported_codec` for MPEG-2 video and recovery after a switch to
+H.264, the multivariant and media playlists of `container: "fmp4"`). `crates/gammity-api/tests/play_dash.rs`
+serves both over HTTP and runs ffprobe on the MPD (H.264 + AAC and HEVC + AC-3 + E-AC-3; the first audio and
+video timestamps must be close) and on the HLS-fMP4 playlist.
+
 ### HLS input (`crates/gammity-input/tests/hls.rs`, `crates/gammity/tests/hls_loop.rs`)
 
 `hls.rs` runs the HLS input against a small local HTTP server (hand-written responses) that serves
@@ -174,8 +193,8 @@ Other ffmpeg versions give other bytes. After regenerating, `cargo test -p gammi
 
 ## Manual smoke tests per release
 
-Players need a human: play `/play/<id>` in VLC and the HLS output in hls.js (and, once available, the DASH
-output in dash.js and Shaka). Check picture, sound and that switching between streams gives no error messages.
+Players need a human: play `/play/<id>` in VLC, the HLS output in hls.js and the DASH output in dash.js and
+Shaka. Check picture, sound and that switching between streams gives no error messages.
 
 ### HLS in hls.js
 
@@ -198,3 +217,30 @@ output in dash.js and Shaka). Check picture, sound and that switching between st
 6. The viewer appears in the dashboard's session list with protocol `hls`, the browser's user agent and
    growing bytes; after closing the tab it disappears within three segment durations. Closing the session
    from the dashboard makes the player stop with HTTP 403 errors.
+
+### DASH in dash.js and Shaka Player
+
+1. Run gammity with a stream that has a DASH output, for example
+   `{ "type": "dash", "id": "dash", "segment_s": 4, "window": 5 }` (manifest at `/dash/<stream>/manifest.mpd`),
+   and, for comparison, an HLS output with `"container": "fmp4"`.
+2. Check from the command line first:
+   `curl -i http://<host>:8000/dash/<stream>/manifest.mpd` gives `200` with
+   `Content-Type: application/dash+xml`, `Cache-Control: no-cache` and `Access-Control-Allow-Origin: *`
+   (`503` with `Retry-After`: fewer than two segments yet; `503` with `unsupported codec: ...`: the stream has
+   MPEG-2 video and the output status is `unsupported_codec`). `ffprobe http://<host>:8000/dash/<stream>/manifest.mpd`
+   lists the video and audio streams (ffmpeg needs libxml2 for DASH).
+3. Open the dash.js reference player (`https://reference.dashif.org/dash.js/latest/samples/dash-if-reference-player/index.html`)
+   and the Shaka Player demo (`https://shaka-player-demo.appspot.com/`, custom content), and enter the manifest
+   URL. As for HLS, serve the test page over HTTP when gammity runs on plain HTTP.
+4. Check in both: playback starts within about two segment durations, picture and sound are in sync, the
+   latency stays near `suggestedPresentationDelay` (three segments), the player log shows no errors while it
+   reloads the manifest for a few minutes, and every audio language of the stream can be selected.
+5. Switch the stream's input to a source with the same codecs: playback continues after a short hiccup in the
+   same period. Switch to a source with other codec parameters (another encoder): the manifest gets a new
+   `Period`, and both players move into it.
+6. The viewer appears in the session list with protocol `dash`; closing the session makes the player stop
+   with HTTP 403 errors.
+7. Player support caveats: MPEG-1/2 layer II audio (`mp4a.6B`, typical for DVB radio and SD channels) plays
+   in Chrome and Firefox but not in Safari, and some smart-TV players refuse it; AC-3/E-AC-3 (`ac-3`,
+   `ec-3`) only play where the platform has a decoder (Safari, Edge, most TVs; not Chrome or Firefox on
+   desktop). HEVC needs hardware or platform support.

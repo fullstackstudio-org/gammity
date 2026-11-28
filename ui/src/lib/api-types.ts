@@ -639,7 +639,7 @@ export interface OutputInfo {
 }
 
 /** State of an output. */
-export type OutputState = "idle" | "starting" | "running" | "failed" | "stopped" | "unavailable" | "disabled";
+export type OutputState = "idle" | "starting" | "running" | "failed" | "stopped" | "unavailable" | "unsupported_codec" | "disabled";
 
 /** The PAT. */
 export interface PatInfo {

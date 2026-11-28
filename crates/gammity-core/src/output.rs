@@ -58,6 +58,13 @@ pub enum OutputStatus {
         /// Human-readable reason.
         reason: String,
     },
+    /// The stream's codecs cannot be delivered by this output (for example MPEG-2 video on a
+    /// DASH output). The output keeps running and recovers when the codecs change; the
+    /// rest of the stream is not affected.
+    UnsupportedCodec {
+        /// Human-readable reason.
+        reason: String,
+    },
 }
 
 /// Error from an output attempt. Any error makes the supervisor restart it with backoff.

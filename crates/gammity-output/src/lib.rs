@@ -14,17 +14,23 @@
 //!   [`PlayRegistry`].
 //! - [`HlsFactory`]: HLS with TS segments kept in memory; registers its base path in the
 //!   [`HlsRegistry`] of the [`PlayRegistry`] (playlist and segments are served by the play
-//!   router), with one session per HLS client.
+//!   router), with one session per HLS client; with `container: "fmp4"` the segments are
+//!   remuxed to CMAF like for DASH.
+//! - [`DashFactory`]: DASH with CMAF (fragmented MP4) segments remuxed from the stream and
+//!   kept in memory; registers its base path in the [`DashRegistry`] of the
+//!   [`PlayRegistry`], with one session per DASH client.
 //!
 //! Linux is the only target platform. The code compiles on other Unix systems (so development
 //! on macOS works) but the socket behaviour that matters in production is only tested on Linux.
 
+pub mod dash;
 pub mod hls;
 pub mod http_ts;
 #[allow(unsafe_code)] // Interface lookups (`getifaddrs`, `if_nametoindex`) need libc; see `net`.
 mod net;
 pub mod preview;
 mod rtp;
+mod segmented;
 mod srt;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
@@ -35,6 +41,9 @@ use std::sync::Arc;
 use gammity_config::model::Output;
 use gammity_core::OutputFactory;
 
+pub use dash::{
+    DashClient, DashEndpoint, DashFactory, DashRegistry, DashReply, DashResource, MANIFEST_NAME,
+};
 pub use hls::{
     HlsAdmission, HlsClient, HlsEndpoint, HlsFactory, HlsRegistry, HlsReply, HlsResource,
     PLAYLIST_NAME,
@@ -48,6 +57,7 @@ pub use preview::{
 };
 #[cfg(any(test, feature = "test-util"))]
 pub use rtp::{RtpHeader, parse_rtp};
+pub use segmented::{SegmentAdmission, SegmentClient};
 pub use srt::{SrtOutputFactory, SrtOutputStats};
 pub use udp::{UdpOutputFactory, UdpOutputStats};
 
@@ -64,9 +74,10 @@ pub enum OutputBuildError {
 
 /// Builds the output factory for one configured output of stream `stream_id`.
 ///
-/// Supports `udp` (including RTP), `http_ts`, `hls` (TS container), `srt` and `preview`; other output types return
-/// [`OutputBuildError::Unsupported`]. HTTP-TS outputs register their path in `play`; SRT
-/// listener callers are recorded in the session registry of `play`.
+/// Supports every output type: `udp` (including RTP), `http_ts`, `hls` (TS and fMP4), `dash`,
+/// `srt` and `preview`. HTTP outputs register their path in `play`; SRT listener callers are
+/// recorded in the session registry of `play`. [`OutputBuildError::Unsupported`] is kept for
+/// options a build does not implement.
 pub fn factory_for(
     stream_id: &str,
     output: &Output,
@@ -76,6 +87,7 @@ pub fn factory_for(
         Output::Udp(o) => Ok(Arc::new(UdpOutputFactory::new(o)?)),
         Output::HttpTs(o) => Ok(Arc::new(HttpTsFactory::new(stream_id, o, play.clone())?)),
         Output::Hls(o) => Ok(Arc::new(HlsFactory::new(stream_id, o, play.clone())?)),
+        Output::Dash(o) => Ok(Arc::new(DashFactory::new(stream_id, o, play.clone())?)),
         Output::Preview(o) => Ok(Arc::new(PreviewFactory::new(
             stream_id,
             o,
@@ -86,6 +98,5 @@ pub fn factory_for(
             o,
             play.sessions().clone(),
         )?)),
-        other => Err(OutputBuildError::Unsupported(other.kind())),
     }
 }

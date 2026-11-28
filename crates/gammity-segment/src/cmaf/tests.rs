@@ -1,0 +1,531 @@
+//! Tests of the CMAF packager with the ffmpeg fixtures: MP4 structure (independent box
+//! parser), timeline continuity, A/V sync over ten minutes, PTS wrap, periods and broken
+//! input.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime};
+
+use bytes::Bytes;
+use gammity_ts::pes::encode_timestamp;
+
+use super::*;
+use crate::mp4check::{check_fragment, check_init, check_length_prefixed};
+use crate::{Cutter, CutterConfig};
+
+fn fixture(name: &str) -> Vec<u8> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures")
+        .join(name);
+    std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// Plays a TS file in a loop: every pass is shifted by `period_90k` (PTS, DTS and PCR) and
+/// the continuity counters continue, so the result is one continuous stream. A `wrap_at`
+/// start value lets the timestamps cross 2^33.
+struct Looper {
+    data: Vec<u8>,
+    period_90k: u64,
+    start_90k: u64,
+    cc: HashMap<u16, u8>,
+}
+
+impl Looper {
+    fn new(data: Vec<u8>, period_90k: u64, start_90k: u64) -> Self {
+        Self {
+            data,
+            period_90k,
+            start_90k,
+            cc: HashMap::new(),
+        }
+    }
+
+    fn pass(&mut self, n: u64) -> Vec<u8> {
+        let shift = self.start_90k + n * self.period_90k;
+        let mut out = self.data.clone();
+        for p in out.chunks_mut(188) {
+            let pid = (u16::from(p[1] & 0x1F) << 8) | u16::from(p[2]);
+            let afc = (p[3] >> 4) & 3;
+            if afc & 1 != 0 && pid != 0x1FFF {
+                let cc = self.cc.entry(pid).or_insert(p[3] & 0x0F);
+                if n > 0 || *cc != p[3] & 0x0F {
+                    *cc = (*cc + 1) & 0x0F;
+                }
+                p[3] = (p[3] & 0xF0) | *cc;
+            }
+            let mut payload = 4;
+            if afc & 2 != 0 {
+                let len = usize::from(p[4]);
+                if len >= 7 && p[5] & 0x10 != 0 {
+                    let base = (u64::from(p[6]) << 25)
+                        | (u64::from(p[7]) << 17)
+                        | (u64::from(p[8]) << 9)
+                        | (u64::from(p[9]) << 1)
+                        | u64::from(p[10] >> 7);
+                    let base = (base + shift) & ((1 << 33) - 1);
+                    p[6] = (base >> 25) as u8;
+                    p[7] = (base >> 17) as u8;
+                    p[8] = (base >> 9) as u8;
+                    p[9] = (base >> 1) as u8;
+                    p[10] = (p[10] & 0x7F) | (((base & 1) as u8) << 7);
+                }
+                payload = 5 + len;
+            }
+            if p[1] & 0x40 != 0 && afc & 1 != 0 && payload + 14 <= 188 {
+                let pes = &mut p[payload..];
+                if pes[..3] == [0, 0, 1] && pes[3] >= 0xBD && pes[6] & 0xC0 == 0x80 {
+                    let flags = pes[7] >> 6;
+                    let read = |b: &[u8]| {
+                        (u64::from(b[0] >> 1 & 7) << 30)
+                            | (u64::from(b[1]) << 22)
+                            | (u64::from(b[2] >> 1) << 15)
+                            | (u64::from(b[3]) << 7)
+                            | u64::from(b[4] >> 1)
+                    };
+                    if flags & 2 != 0 {
+                        let pts = (read(&pes[9..14]) + shift) & ((1 << 33) - 1);
+                        let prefix = if flags == 3 { 3 } else { 2 };
+                        pes[9..14].copy_from_slice(&encode_timestamp(prefix, pts));
+                    }
+                    if flags == 3 {
+                        let dts = (read(&pes[14..19]) + shift) & ((1 << 33) - 1);
+                        pes[14..19].copy_from_slice(&encode_timestamp(1, dts));
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Feeds `passes` of the looper (each `pass_secs` of wall-clock time) through a cutter and
+/// a packager, as if in real time.
+fn run_timed(looper: Looper, passes: u64, target_s: u64, pass_secs: f64) -> Vec<Packaged> {
+    run_with_outage(looper, passes, target_s, pass_secs, None)
+}
+
+/// [`run_timed`] with the source away for `outage.1` seconds before pass `outage.0`.
+fn run_with_outage(
+    mut looper: Looper,
+    passes: u64,
+    target_s: u64,
+    pass_secs: f64,
+    outage: Option<(u64, f64)>,
+) -> Vec<Packaged> {
+    let mut cutter = Cutter::new(CutterConfig::new(Duration::from_secs(target_s)));
+    let mut packager = Packager::new(PackagerConfig {
+        target: Duration::from_secs(target_s),
+    });
+    let start = Instant::now();
+    let wall = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let mut out = Vec::new();
+    let mut finished = Vec::new();
+    let mut sequence = 1000;
+    let mut elapsed = 0.0;
+    for n in 0..passes {
+        if let Some((at, secs)) = outage
+            && at == n
+        {
+            elapsed += secs;
+        }
+        let data = looper.pass(n);
+        let chunks = data.len().div_ceil(1316);
+        for chunk in data.chunks(1316) {
+            elapsed += pass_secs / chunks as f64;
+            let offset = Duration::from_secs_f64(elapsed);
+            cutter.push(
+                &Bytes::copy_from_slice(chunk),
+                start + offset,
+                &mut finished,
+            );
+            for segment in finished.drain(..) {
+                out.push(packager.push(&segment, sequence, wall + offset));
+                sequence += 1;
+            }
+        }
+    }
+    out
+}
+
+fn segments(results: Vec<Packaged>) -> Vec<CmafSegment> {
+    results
+        .into_iter()
+        .filter_map(|r| match r {
+            Packaged::Segment(s) => Some(s),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Validates every init and media segment and the timeline of every track.
+fn validate(segs: &[CmafSegment]) {
+    assert!(!segs.is_empty());
+    let mut checked_inits = std::collections::HashSet::new();
+    let mut ends: HashMap<String, (u64, u32, u64)> = HashMap::new();
+    for s in segs {
+        assert_eq!(s.fragments.len(), s.period.tracks.len());
+        for (t, f) in s.period.tracks.iter().zip(&s.fragments) {
+            if checked_inits.insert(t.key.clone()) {
+                let init = check_init(&t.init).unwrap_or_else(|e| panic!("{}: {e}", t.key));
+                assert_eq!(init.timescale, t.timescale);
+                assert_eq!(
+                    init.handler,
+                    if t.kind == TrackKind::Video {
+                        "vide"
+                    } else {
+                        "soun"
+                    }
+                );
+            }
+            let info =
+                check_fragment(&f.data).unwrap_or_else(|e| panic!("{} {}: {e}", t.key, s.sequence));
+            assert_eq!(u64::from(info.sequence), s.sequence & 0xFFFF_FFFF);
+            assert_eq!(info.base_time, f.base_time);
+            assert_eq!(info.duration(), f.duration);
+            assert_eq!(info.durations.len(), f.samples as usize);
+            assert!(
+                info.durations.iter().all(|d| *d > 0),
+                "zero duration in {}",
+                t.key
+            );
+            if t.kind == TrackKind::Video {
+                assert_eq!(
+                    info.flags[0],
+                    boxes::FLAGS_SYNC,
+                    "video segment must start with a sync sample"
+                );
+                assert!(
+                    info.cts.iter().all(|c| *c >= 0),
+                    "composition offsets are not negative"
+                );
+                // Every sample is a sequence of complete NAL units.
+                let boxes = crate::mp4check::parse_boxes(&f.data, 0).unwrap();
+                let mdat = boxes.iter().find(|b| b.kind == "mdat").unwrap();
+                let mut at = 0;
+                for size in &info.sizes {
+                    check_length_prefixed(&mdat.payload[at..at + *size as usize]).unwrap();
+                    at += *size as usize;
+                }
+            }
+            // Continuity: each fragment starts where the previous one of the same logical
+            // track ended (audio may skip less than one frame).
+            // A new period may start with a gap (the first audio frame of another encoder need
+            // not start with its first picture, or the timeline jumped to the wall clock).
+            if let Some((end, ts, period)) = ends.get(&t.name)
+                && *ts == t.timescale
+            {
+                let gap = f.base_time as i64 - *end as i64;
+                let frame = i64::from(info.durations[0]);
+                let allowed = if *period == s.period.id {
+                    frame
+                } else {
+                    i64::MAX
+                };
+                assert!(gap >= 0, "{} seq {}: overlap of {gap}", t.name, s.sequence);
+                assert!(
+                    gap <= allowed,
+                    "{} seq {}: gap of {gap} (frame {frame})",
+                    t.name,
+                    s.sequence
+                );
+            }
+            ends.insert(t.name.clone(), (f.end(), t.timescale, s.period.id));
+        }
+    }
+}
+
+const PASS_90K: u64 = 50 * 3600; // the fixtures are 50 pictures at 25 Hz
+
+#[test]
+fn h264_aac_remux_is_valid_and_continuous() {
+    let results = run_timed(
+        Looper::new(fixture("h264_aac_spts.ts"), PASS_90K, 0),
+        8,
+        1,
+        2.0,
+    );
+    let segs = segments(results);
+    assert!(segs.len() >= 12, "{} segments", segs.len());
+    validate(&segs);
+    let p = &segs[0].period;
+    assert!(segs.iter().all(|s| Arc::ptr_eq(&s.period, p)), "one period");
+    let names: Vec<&str> = p.tracks.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["video", "audio0"]);
+    assert!(
+        p.tracks[0].codecs.starts_with("avc1.42"),
+        "{}",
+        p.tracks[0].codecs
+    );
+    assert_eq!(p.tracks[1].codecs, "mp4a.40.2");
+    assert_eq!(p.tracks[0].entry.dimensions(), Some((160, 90)));
+    assert_eq!(p.tracks[1].timescale, 48000);
+    assert_eq!(check_init(&p.tracks[0].init).unwrap().sample_entry, "avc1");
+    assert_eq!(check_init(&p.tracks[1].init).unwrap().sample_entry, "mp4a");
+    assert_eq!(p.tracks[0].frame_duration, 3600);
+    // Segments of one second (25 pictures).
+    for s in &segs {
+        assert_eq!(s.fragments[0].samples, 25, "seq {}", s.sequence);
+        assert_eq!(s.fragments[0].duration, 90_000);
+    }
+}
+
+#[test]
+fn hevc_ac3_eac3_remux_has_two_audio_tracks_and_composition_offsets() {
+    let segs = segments(run_timed(
+        Looper::new(fixture("hevc_ac3_spts.ts"), PASS_90K, 0),
+        6,
+        1,
+        2.0,
+    ));
+    validate(&segs);
+    let p = &segs[0].period;
+    let summary: Vec<(&str, &str, Option<&str>)> = p
+        .tracks
+        .iter()
+        .map(|t| (t.name.as_str(), t.codecs.as_str(), t.language.as_deref()))
+        .collect();
+    assert_eq!(summary[1], ("audio0", "ac-3", Some("eng")));
+    assert_eq!(summary[2], ("audio1", "ec-3", Some("deu")));
+    assert!(summary[0].1.starts_with("hvc1.1."), "{}", summary[0].1);
+    assert_eq!(check_init(&p.tracks[0].init).unwrap().sample_entry, "hvc1");
+    assert_eq!(check_init(&p.tracks[1].init).unwrap().sample_entry, "ac-3");
+    assert_eq!(check_init(&p.tracks[2].init).unwrap().sample_entry, "ec-3");
+    // B-frames: some composition offsets are not zero.
+    let info = check_fragment(&segs[1].fragments[0].data).unwrap();
+    assert!(info.cts.iter().any(|c| *c != 0), "{:?}", info.cts);
+}
+
+#[test]
+fn mpeg2_video_is_unsupported() {
+    let results = run_timed(
+        Looper::new(fixture("mpeg2_mp2_spts.ts"), PASS_90K, 0),
+        3,
+        1,
+        2.0,
+    );
+    assert!(!results.is_empty());
+    for r in &results {
+        match r {
+            Packaged::Unsupported(reason) => assert!(reason.contains("MPEG-2 video"), "{reason}"),
+            other => panic!("expected unsupported, got {other:?}"),
+        }
+    }
+}
+
+/// Maximum A/V error of the remuxed timeline against the source: for every segment the
+/// distance between the first audio and the first video sample must be what it was in
+/// the source.
+fn av_error_ms(segs: &[CmafSegment]) -> f64 {
+    let mut worst: f64 = 0.0;
+    for s in segs {
+        let v = &s.fragments[0];
+        let vt = &s.period.tracks[0];
+        for (t, a) in s.period.tracks.iter().zip(&s.fragments).skip(1) {
+            let out = a.base_time as f64 / f64::from(t.timescale)
+                - v.base_time as f64 / f64::from(vt.timescale);
+            let d = a.source_dts.wrapping_sub(v.source_dts) & ((1 << 33) - 1);
+            let d = if d >= 1 << 32 {
+                d as i64 - (1 << 33)
+            } else {
+                d as i64
+            };
+            let src = d as f64 / 90_000.0;
+            worst = worst.max((out - src).abs() * 1000.0);
+        }
+    }
+    worst
+}
+
+#[test]
+fn av_sync_stays_within_20ms_over_ten_minutes() {
+    // 300 passes of 2 s, continuous timestamps (the audio of a pass overlaps the next pass
+    // by a frame, which the packager drops).
+    let segs = segments(run_timed(
+        Looper::new(fixture("h264_aac_spts.ts"), PASS_90K, 0),
+        300,
+        2,
+        2.0,
+    ));
+    assert!(segs.len() >= 290, "{}", segs.len());
+    validate(&segs);
+    let err = av_error_ms(&segs);
+    assert!(err <= 20.0, "A/V error {err:.1} ms");
+    // Ten minutes of media, no drift between the tracks at the end.
+    let last = segs.last().unwrap();
+    let v_end = last.fragments[0].end() as f64 / 90_000.0;
+    let a_end = last.fragments[1].end() as f64 / 48_000.0;
+    assert!(v_end - segs[0].fragments[0].base_time as f64 / 90_000.0 >= 590.0);
+    assert!(
+        (v_end - a_end).abs() < 0.05,
+        "video ends {v_end}, audio {a_end}"
+    );
+}
+
+#[test]
+fn av_sync_over_discontinuities_of_a_looping_file() {
+    // The plain file repeated: every pass is a discontinuity (timestamps jump back).
+    for (name, passes) in [("h264_aac_spts.ts", 60), ("hevc_ac3_spts.ts", 30)] {
+        let data = fixture(name);
+        let segs = segments(run_timed(Looper::new(data, 0, 0), passes, 1, 2.0));
+        validate(&segs);
+        let periods: std::collections::HashSet<u64> = segs.iter().map(|s| s.period.id).collect();
+        assert_eq!(
+            periods.len(),
+            1,
+            "{name}: discontinuities without codec change keep the period"
+        );
+        let err = av_error_ms(&segs);
+        assert!(err <= 20.0, "{name}: A/V error {err:.1} ms");
+    }
+}
+
+#[test]
+fn timeline_is_continuous_across_the_pts_wrap() {
+    // Start 3 s before the 33-bit wrap.
+    let start = (1u64 << 33) - 3 * 90_000;
+    let segs = segments(run_timed(
+        Looper::new(fixture("h264_aac_spts.ts"), PASS_90K, start),
+        5,
+        1,
+        2.0,
+    ));
+    validate(&segs);
+    assert!(segs.iter().all(|s| s.period.id == segs[0].period.id));
+    let first = segs[0].fragments[0].base_time;
+    let last = segs.last().unwrap().fragments[0].end();
+    assert!(last - first >= 8 * 90_000, "{first} -> {last}");
+}
+
+#[test]
+fn codec_change_starts_a_new_period() {
+    let mut data = fixture("h264_aac_spts.ts");
+    data.extend(fixture("h264_aac_spts.ts"));
+    data.extend(fixture("hevc_ac3_spts.ts"));
+    data.extend(fixture("hevc_ac3_spts.ts"));
+    let segs = segments(run_timed(Looper::new(data, 0, 0), 1, 1, 8.0));
+    validate(&segs);
+    let mut periods: Vec<&Arc<Period>> = Vec::new();
+    for s in &segs {
+        if periods.last().is_none_or(|p| !Arc::ptr_eq(p, &s.period)) {
+            periods.push(&s.period);
+        }
+    }
+    assert_eq!(periods.len(), 2, "{periods:?}");
+    assert!(periods[1].tracks[0].codecs.starts_with("hvc1"));
+    assert!(periods[1].start_90k >= periods[0].start_90k + 3 * 90_000);
+    assert_eq!(periods[1].ordinal, 1);
+    assert!(
+        periods[1].tracks[0]
+            .key
+            .ends_with(&format!("_{}", periods[1].id))
+    );
+}
+
+#[test]
+fn long_outage_jumps_to_the_wall_clock_in_a_new_period() {
+    // The plain file repeated (a discontinuity per pass), with the source away for 30 s
+    // before the fourth pass: the timeline follows the wall clock again.
+    let segs = segments(run_with_outage(
+        Looper::new(fixture("h264_aac_spts.ts"), 0, 0),
+        6,
+        1,
+        2.0,
+        Some((3, 30.0)),
+    ));
+    validate(&segs);
+    let ids: Vec<u64> = segs.iter().map(|s| s.period.id).collect();
+    let periods: std::collections::BTreeSet<u64> = ids.iter().copied().collect();
+    assert_eq!(periods.len(), 2, "{ids:?}");
+    let second = segs
+        .iter()
+        .find(|s| s.period.id != segs[0].period.id)
+        .unwrap();
+    let before = segs
+        .iter()
+        .rfind(|s| s.period.id == segs[0].period.id)
+        .unwrap();
+    let jump = second.start_90k as f64 - (before.start_90k + before.duration_90k) as f64;
+    assert!(jump >= 25.0 * 90_000.0, "jump of {} s", jump / 90_000.0);
+    // The last segment ends about when it was made (wall clock since the first one).
+    let last = segs.last().unwrap();
+    let media = (last.start_90k + last.duration_90k) as f64 / 90_000.0;
+    let wall = 6.0 * 2.0 + 30.0 + 10.0; // passes + outage + timeline start
+    assert!((media - wall).abs() < 3.0, "media {media} s, wall {wall} s");
+}
+
+#[test]
+fn broken_input_never_panics() {
+    let mut data = fixture("hevc_ac3_spts.ts");
+    data.extend(fixture("h264_aac_spts.ts"));
+    let mut seed = 0x9E37_79B9u32;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    // Flip bytes everywhere except the sync bytes, drop and duplicate packets.
+    for round in 0..4 {
+        let mut broken = Vec::with_capacity(data.len());
+        for p in data.chunks(188) {
+            let r = next();
+            if r % 50 == 0 {
+                continue;
+            }
+            let mut p = p.to_vec();
+            for _ in 0..(r % (3 + round)) {
+                let at = 1 + (next() as usize % 187);
+                p[at] = next() as u8;
+            }
+            broken.extend_from_slice(&p);
+            if r % 97 == 0 {
+                broken.extend_from_slice(&p);
+            }
+        }
+        let _ = run_timed(Looper::new(broken, 0, 0), 2, 1, 4.0);
+    }
+}
+
+#[test]
+#[ignore = "writes files for manual inspection (CMAF_DUMP=<dir>, optional CMAF_INPUT=<ts file>)"]
+fn dump_for_inspection() {
+    let dir = std::env::var("CMAF_DUMP").unwrap();
+    // A recording of a real source (validated like the fixtures), or the fixtures.
+    let inputs: Vec<(Vec<u8>, String, u64, u64)> = match std::env::var("CMAF_INPUT") {
+        Ok(path) => vec![(std::fs::read(path).unwrap(), "input".into(), 0, 1)],
+        Err(_) => vec![
+            (fixture("h264_aac_spts.ts"), "h264".into(), PASS_90K, 5),
+            (fixture("hevc_ac3_spts.ts"), "hevc".into(), PASS_90K, 5),
+        ],
+    };
+    for (data, label, period, passes) in inputs {
+        // About 8 Mbit/s for a recording; the fixtures last 2 s.
+        let secs = if period == 0 {
+            data.len() as f64 * 8.0 / 8e6
+        } else {
+            2.0
+        };
+        let segs = segments(run_timed(Looper::new(data, period, 0), passes, 4, secs));
+        validate(&segs);
+        println!(
+            "{label}: {} segments, A/V error {:.2} ms, tracks {:?}",
+            segs.len(),
+            av_error_ms(&segs),
+            segs[0]
+                .period
+                .tracks
+                .iter()
+                .map(|t| (&t.name, &t.codecs))
+                .collect::<Vec<_>>()
+        );
+        for (i, t) in segs[0].period.tracks.iter().enumerate() {
+            let mut file = t.init.to_vec();
+            for s in segs.iter().filter(|s| s.period.id == segs[0].period.id) {
+                file.extend_from_slice(&s.fragments[i].data);
+            }
+            std::fs::write(format!("{dir}/{label}_{}.mp4", t.name), file).unwrap();
+        }
+    }
+}

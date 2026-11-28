@@ -1,4 +1,5 @@
-//! HLS output: TS segments cut from the stream and kept in memory (AD-5).
+//! HLS output: TS segments cut from the stream and kept in memory (AD-5), or CMAF
+//! (fragmented MP4) segments with `container: "fmp4"` (AD-6).
 //!
 //! The output task subscribes to the stream bus, feeds a [`Cutter`] and keeps the finished
 //! segments in a [`SegmentStore`] (`window` + 2 segments). Like HTTP-TS it does not listen
@@ -6,9 +7,25 @@
 //! (`/hls/{id}` by default) in the [`HlsRegistry`] of the shared [`PlayRegistry`], and the play
 //! router of `gammity-api` serves `{base}/index.m3u8` and `{base}/{sequence}.ts` from it.
 //!
+//! With `container: "fmp4"` the segments are remuxed to CMAF exactly as for DASH (same
+//! cut points, same files: one fragmented MP4 per track) and kept in a [`CmafStore`]:
+//!
+//! - `{base}/index.m3u8` is a multivariant playlist (protocol version 7) with one variant:
+//!   the video track, with every audio track as an `#EXT-X-MEDIA` rendition of the audio
+//!   group (radio: the first audio track is the variant);
+//! - `{base}/{name}.m3u8` is the media playlist of a track (`video.m3u8`, `audio0.m3u8`, ...),
+//!   with `#EXT-X-MAP` pointing at the init segment; a new period (other codecs after an
+//!   input switch) is an `#EXT-X-DISCONTINUITY` with a new `#EXT-X-MAP`;
+//! - `{base}/{track}/init.mp4` and `{base}/{track}/{sequence}.m4s` are the init and media
+//!   segments (the same files a DASH output serves).
+//!
+//! Separate renditions per track (rather than one muxed file) is the CMAF way and what
+//! HLS needs to offer several audio languages. MPEG-2 video cannot be remuxed: the output
+//! then has the status `unsupported_codec` (see [`crate::dash`]).
+//!
 //! HLS has no connection per viewer, so sessions are kept per client key: the `token` query
 //! parameter when present, else the client address plus its `User-Agent`. A session appears
-//! in the [`SessionRegistry`] with protocol `hls` at the first request and ends when the
+//! in the [`SessionRegistry`](gammity_core::SessionRegistry) with protocol `hls` at the first request and ends when the
 //! client made no request for three segment durations. The bytes of every segment served
 //! are added to the session. A session closed by an administrator is refused (403) until
 //! the client stays away for [`CLOSED_LINGER`].
@@ -18,24 +35,28 @@
 //! long, immutable cache lifetime of segments safe).
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, PoisonError, RwLock};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use bytes::Bytes;
 use gammity_config::model::{HlsContainer, HlsOutput};
-use gammity_core::access::{AccessRequest, Decision, supervise};
-use gammity_core::session::REASON_STREAM_STOPPED;
-use gammity_core::stats::OutputStats;
 use gammity_core::{
-    NewSession, Output, OutputCtx, OutputError, OutputFactory, OutputId, OutputStatus, RecvError,
-    SessionGuard, SessionProtocol, SessionRegistry, StreamId,
+    Output, OutputCtx, OutputError, OutputFactory, OutputId, OutputStatus, RecvError,
+    SessionProtocol, StreamId,
 };
-use gammity_segment::{Cutter, CutterConfig, SegmentStore, StoreConfig, hls_playlist};
+use gammity_segment::{
+    CmafStore, CmafStoreConfig, Cutter, CutterConfig, SegmentStore, StoreConfig, hls_playlist,
+};
 use tokio_util::sync::CancellationToken;
 
+use crate::segmented::{
+    ClientSessions, CmafPipeline, SegmentAdmission, SegmentClient, base_path, first_sequence,
+    parse_sequence, ready_segments, valid_track_key,
+};
 use crate::{OutputBuildError, PlayRegistry};
+
+pub use crate::segmented::CLOSED_LINGER;
 
 /// Default base path template; `{id}` is the stream id.
 pub const DEFAULT_PATH: &str = "/hls/{id}";
@@ -43,20 +64,22 @@ pub const DEFAULT_PATH: &str = "/hls/{id}";
 pub const PLAYLIST_NAME: &str = "index.m3u8";
 /// The playlist is only served once this many segments exist (a player needs some to start).
 pub const MIN_SEGMENTS: usize = 2;
-/// How long a session closed by an administrator stays refused after its last request.
-pub const CLOSED_LINGER: Duration = Duration::from_secs(30);
-/// Sessions expire after this many segment durations without a request.
-const EXPIRE_SEGMENTS: u32 = 3;
 /// How often idle sessions are looked for.
 const SWEEP_INTERVAL: Duration = Duration::from_secs(1);
 
 /// What a client asks for below the base path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HlsResource {
-    /// `index.m3u8`.
+    /// `index.m3u8`: the media playlist (TS) or the multivariant playlist (fMP4).
     Playlist,
-    /// `{sequence}.ts`.
+    /// `{sequence}.ts` (TS).
     Segment(u64),
+    /// `{name}.m3u8`: the media playlist of a track (fMP4).
+    MediaPlaylist(String),
+    /// `{track}/init.mp4` (fMP4).
+    Init(String),
+    /// `{track}/{sequence}.m4s` (fMP4).
+    Fragment(String, u64),
 }
 
 impl HlsResource {
@@ -66,93 +89,69 @@ impl HlsResource {
         if name == PLAYLIST_NAME {
             return Some(Self::Playlist);
         }
-        let digits = name.strip_suffix(".ts")?;
-        if digits.is_empty() || digits.len() > 20 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        if let Some(track) = name.strip_suffix(".m3u8") {
+            // Logical track names: `video`, `audio0`, `audio1`, ...
+            let valid = track == "video"
+                || track.strip_prefix("audio").is_some_and(|n| {
+                    !n.is_empty() && n.len() <= 2 && n.bytes().all(|b| b.is_ascii_digit())
+                });
+            return valid.then(|| Self::MediaPlaylist(track.to_owned()));
+        }
+        parse_sequence(name, ".ts").map(Self::Segment)
+    }
+
+    /// Parses the last two path elements of an fMP4 file (`{track}/init.mp4`,
+    /// `{track}/{sequence}.m4s`).
+    #[must_use]
+    pub fn parse_nested(track: &str, name: &str) -> Option<Self> {
+        if !valid_track_key(track) {
             return None;
         }
-        digits.parse().ok().map(Self::Segment)
+        if name == "init.mp4" {
+            return Some(Self::Init(track.to_owned()));
+        }
+        parse_sequence(name, ".m4s").map(|n| Self::Fragment(track.to_owned(), n))
     }
 }
 
 /// An admitted request: what was asked and what the access policy answered.
-#[derive(Clone)]
-pub struct HlsAdmission {
-    /// The access request of the client (re-sent, marked as a re-check, on every re-check).
-    pub request: AccessRequest,
-    /// The decision that admitted it.
-    pub decision: Decision,
-}
-
-impl std::fmt::Debug for HlsAdmission {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // The request may hold credentials; show only the decision.
-        f.debug_struct("HlsAdmission")
-            .field("decision", &self.decision)
-            .finish_non_exhaustive()
-    }
-}
+pub type HlsAdmission = SegmentAdmission;
 
 /// What the router knows about the client of one request.
-#[derive(Debug, Clone, Default)]
-pub struct HlsClient {
-    /// Client address, after proxy handling.
-    pub remote: Option<SocketAddr>,
-    /// `User-Agent` header.
-    pub user_agent: Option<String>,
-    /// The authenticated user, if the access policy knows one.
-    pub user: Option<String>,
-    /// The admission of this request (the request and the decider's answer). When the
-    /// request opens a session, the session is supervised with it: `max_duration` closes it
-    /// and the backend's `recheck` interval re-asks the decider (a refusal closes the
-    /// session with `access_revoked`).
-    pub admission: Option<HlsAdmission>,
-    /// The raw `token` query parameter, if any (session key; never displayed).
-    pub token: Option<String>,
-    /// Query parameters, already sanitised (see `gammity_core::session::sanitize_query`).
-    pub query: Vec<(String, String)>,
-    /// The raw query string, appended to the segment URIs of the playlist so a token travels
-    /// along to the segment requests.
-    pub raw_query: Option<String>,
-}
+pub type HlsClient = SegmentClient;
 
 /// The answer to one request, without HTTP details (the router adds headers).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HlsReply {
-    /// The media playlist.
+    /// A playlist (media or multivariant).
     Playlist(String),
-    /// A segment: its parts (zero-copy) and total length.
+    /// A TS segment: its parts (zero-copy) and total length.
     Segment {
         /// Data, in order.
         parts: Vec<Bytes>,
         /// Total length in bytes.
         len: usize,
     },
+    /// An fMP4 init or media segment.
+    Mp4(Bytes),
     /// Fewer than [`MIN_SEGMENTS`] segments exist yet; retry after this many seconds.
     NotReady {
         /// Seconds to wait.
         retry_after_s: u32,
     },
+    /// The stream's codecs cannot be remuxed to fMP4; the reason.
+    Unsupported(String),
     /// The segment does not exist (any more).
     NotFound,
     /// The client's session was closed by an administrator.
     SessionClosed,
 }
 
-/// Session key of an HLS client.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum ClientKey {
-    Token(String),
-    Address(Option<IpAddr>, Option<String>),
-}
-
+/// The fMP4 state of an endpoint.
 #[derive(Debug)]
-enum Entry {
-    Live {
-        guard: SessionGuard,
-        last_seen: Instant,
-    },
-    /// Closed by an administrator; refused until `last_seen + CLOSED_LINGER`.
-    Closed { last_seen: Instant },
+struct Fmp4 {
+    store: Arc<CmafStore>,
+    unsupported: Arc<RwLock<Option<String>>>,
 }
 
 /// The HLS resources of one running output.
@@ -162,11 +161,10 @@ pub struct HlsEndpoint {
     stream: StreamId,
     output: OutputId,
     store: Arc<SegmentStore>,
+    fmp4: Option<Fmp4>,
     segment_s: u32,
     cancel: CancellationToken,
-    stats: Arc<OutputStats>,
-    sessions: SessionRegistry,
-    clients: Mutex<HashMap<ClientKey, Entry>>,
+    clients: ClientSessions,
 }
 
 impl HlsEndpoint {
@@ -185,9 +183,14 @@ impl HlsEndpoint {
         &self.output
     }
 
-    /// The segments.
+    /// The TS segments (empty with `container: "fmp4"`, see [`Self::cmaf_store`]).
     pub fn store(&self) -> &Arc<SegmentStore> {
         &self.store
+    }
+
+    /// The fMP4 segments, with `container: "fmp4"`.
+    pub fn cmaf_store(&self) -> Option<&Arc<CmafStore>> {
+        self.fmp4.as_ref().map(|f| &f.store)
     }
 
     /// Target segment duration in seconds.
@@ -197,15 +200,13 @@ impl HlsEndpoint {
 
     /// Number of client sessions (live or refused).
     pub fn client_count(&self) -> usize {
-        self.lock().len()
+        self.clients.len()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<ClientKey, Entry>> {
-        self.clients.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn expire_after(&self) -> Duration {
-        Duration::from_secs(u64::from(self.segment_s) * u64::from(EXPIRE_SEGMENTS))
+    fn not_ready(&self) -> HlsReply {
+        HlsReply::NotReady {
+            retry_after_s: self.segment_s.max(1),
+        }
     }
 
     /// Answers one request. `head` requests get the same answer but count no bytes.
@@ -213,21 +214,37 @@ impl HlsEndpoint {
         if self.cancel.is_cancelled() {
             return HlsReply::NotFound;
         }
-        let reply = match resource {
+        let reply = match &self.fmp4 {
+            None => self.serve_ts(&resource, &client),
+            Some(fmp4) => self.serve_fmp4(fmp4, resource, &client),
+        };
+        if !matches!(
+            reply,
+            HlsReply::Playlist(_) | HlsReply::Segment { .. } | HlsReply::Mp4(_)
+        ) {
+            return reply;
+        }
+        let Some(session) = self.clients.touch(client) else {
+            return HlsReply::SessionClosed;
+        };
+        if !head {
+            match &reply {
+                HlsReply::Segment { len, .. } => self.clients.sent(&session, *len),
+                HlsReply::Mp4(data) => self.clients.sent(&session, data.len()),
+                _ => {}
+            }
+        }
+        reply
+    }
+
+    fn serve_ts(&self, resource: &HlsResource, client: &HlsClient) -> HlsReply {
+        match *resource {
             HlsResource::Playlist => {
                 let segments = self.store.playlist_segments();
                 if segments.len() < MIN_SEGMENTS {
-                    HlsReply::NotReady {
-                        retry_after_s: self.segment_s.max(1),
-                    }
+                    self.not_ready()
                 } else {
-                    let suffix = client
-                        .raw_query
-                        .as_deref()
-                        .filter(|q| !q.is_empty())
-                        .map(|q| format!("?{q}"))
-                        .unwrap_or_default();
-                    HlsReply::Playlist(hls_playlist::render(&segments, &suffix))
+                    HlsReply::Playlist(hls_playlist::render(&segments, &client.uri_suffix()))
                 }
             }
             HlsResource::Segment(sequence) => match self.store.get(sequence) {
@@ -235,110 +252,65 @@ impl HlsEndpoint {
                     parts: segment.parts().to_vec(),
                     len: segment.len(),
                 },
-                None => return HlsReply::NotFound,
+                None => HlsReply::NotFound,
             },
-        };
-        let session = match self.touch(client) {
-            Some(s) => s,
-            None => return HlsReply::SessionClosed,
-        };
-        if let HlsReply::Segment { len, .. } = &reply
-            && !head
-        {
-            session.bytes_sent.add(*len as u64);
-            session.chunks_sent.inc();
-            self.stats.bytes.add(*len as u64);
-            self.stats.chunks.inc();
+            _ => HlsReply::NotFound,
         }
-        reply
     }
 
-    /// Finds or opens the session of `client` and marks it as seen. `None` when the session
-    /// was closed by an administrator.
-    fn touch(&self, client: HlsClient) -> Option<Arc<gammity_core::Session>> {
-        let key = match &client.token {
-            Some(token) if !token.is_empty() => ClientKey::Token(token.clone()),
-            _ => ClientKey::Address(client.remote.map(|a| a.ip()), client.user_agent.clone()),
-        };
-        let now = Instant::now();
-        let admission = client.admission.clone();
-        let mut clients = self.lock();
-        match clients.get_mut(&key) {
-            Some(Entry::Live { guard, last_seen }) => {
-                if guard.session().is_closed() {
-                    clients.insert(key, Entry::Closed { last_seen: now });
-                    return None;
-                }
-                *last_seen = now;
-                return Some(Arc::clone(guard.session()));
-            }
-            Some(Entry::Closed { last_seen }) => {
-                *last_seen = now;
-                return None;
-            }
-            None => {}
-        }
-        let guard = self
-            .sessions
-            .open(
-                NewSession {
-                    stream: self.stream.clone(),
-                    output: self.output.clone(),
-                    remote: client.remote,
-                    user_agent: client.user_agent,
-                    protocol: SessionProtocol::Hls,
-                    peer_info: None,
-                    user: client.user,
-                    query: client.query,
-                    parent_cancel: self.cancel.clone(),
-                },
-                None,
-            )
-            .ok()?;
-        let session = Arc::clone(guard.session());
-        if let Some(HlsAdmission { request, decision }) = &admission {
-            supervise(self.sessions.access(), request, decision, &session);
-        }
-        clients.insert(
-            key,
-            Entry::Live {
-                guard,
-                last_seen: now,
-            },
+    fn serve_fmp4(&self, fmp4: &Fmp4, resource: HlsResource, client: &HlsClient) -> HlsReply {
+        let playlist = matches!(
+            resource,
+            HlsResource::Playlist | HlsResource::MediaPlaylist(_)
         );
-        Some(session)
+        if playlist
+            && let Some(reason) = fmp4
+                .unsupported
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        {
+            return HlsReply::Unsupported(reason);
+        }
+        match resource {
+            HlsResource::Playlist => match ready_segments(&fmp4.store, MIN_SEGMENTS) {
+                Some(segments) => match segments.last() {
+                    Some(latest) => HlsReply::Playlist(hls_playlist::render_cmaf_master(
+                        latest,
+                        &client.uri_suffix(),
+                    )),
+                    None => self.not_ready(),
+                },
+                None => self.not_ready(),
+            },
+            HlsResource::MediaPlaylist(name) => match ready_segments(&fmp4.store, MIN_SEGMENTS) {
+                Some(segments) => {
+                    hls_playlist::render_cmaf_media(&segments, &name, &client.uri_suffix())
+                        .map_or(HlsReply::NotFound, HlsReply::Playlist)
+                }
+                None => self.not_ready(),
+            },
+            HlsResource::Init(track) => fmp4
+                .store
+                .init(&track)
+                .map_or(HlsReply::NotFound, HlsReply::Mp4),
+            HlsResource::Fragment(track, sequence) => fmp4
+                .store
+                .fragment(&track, sequence)
+                .map_or(HlsReply::NotFound, HlsReply::Mp4),
+            HlsResource::Segment(_) => HlsReply::NotFound,
+        }
     }
 
     /// Ends the sessions of clients that made no request for three segment durations, and
     /// forgets refused clients after [`CLOSED_LINGER`].
     pub fn expire_sessions(&self, now: Instant) {
-        let expire = self.expire_after();
-        let mut clients = self.lock();
-        clients.retain(|_, entry| match entry {
-            Entry::Live { guard, last_seen } => {
-                if guard.session().is_closed() {
-                    *entry = Entry::Closed {
-                        last_seen: *last_seen,
-                    };
-                    return true;
-                }
-                now.saturating_duration_since(*last_seen) < expire
-            }
-            Entry::Closed { last_seen } => {
-                now.saturating_duration_since(*last_seen) < CLOSED_LINGER
-            }
-        });
+        self.clients.expire(now);
     }
 
     /// Ends every session (the output stops).
     fn close_all(&self) {
-        let mut clients = self.lock();
-        for entry in clients.values() {
-            if let Entry::Live { guard, .. } = entry {
-                guard.session().close(REASON_STREAM_STOPPED);
-            }
-        }
-        clients.clear();
+        self.clients.close_all();
     }
 }
 
@@ -352,17 +324,18 @@ pub struct HlsRegistry {
 }
 
 impl HlsRegistry {
-    /// Finds the endpoint and resource for a request path such as `/hls/tv1/index.m3u8`.
+    /// Finds the endpoint and resource for a request path such as `/hls/tv1/index.m3u8`
+    /// (or `/hls/tv1/video_1764300000/init.mp4` for fMP4).
     pub fn lookup(&self, path: &str) -> Option<(Arc<HlsEndpoint>, HlsResource)> {
-        let (base, name) = path.rsplit_once('/')?;
-        let resource = HlsResource::parse(name)?;
-        let endpoint = self
-            .endpoints
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(base)
-            .cloned()?;
-        Some((endpoint, resource))
+        let (head, name) = path.rsplit_once('/')?;
+        if let Some(endpoint) = self.endpoint(head)
+            && let Some(resource) = HlsResource::parse(name)
+        {
+            return Some((endpoint, resource));
+        }
+        let (base, track) = head.rsplit_once('/')?;
+        let resource = HlsResource::parse_nested(track, name)?;
+        Some((self.endpoint(base)?, resource))
     }
 
     /// The endpoint registered at exactly this base path.
@@ -436,6 +409,7 @@ pub struct HlsFactory {
     base: String,
     segment_s: u32,
     window: usize,
+    container: HlsContainer,
     registry: PlayRegistry,
 }
 
@@ -446,25 +420,7 @@ impl HlsFactory {
         cfg: &HlsOutput,
         registry: PlayRegistry,
     ) -> Result<Self, OutputBuildError> {
-        if cfg.container != HlsContainer::Ts {
-            return Err(OutputBuildError::Unsupported("hls.container=fmp4"));
-        }
-        let base = cfg
-            .path
-            .as_deref()
-            .unwrap_or(DEFAULT_PATH)
-            .replace("{id}", stream_id);
-        let base = base.trim_end_matches('/').to_owned();
-        if !base.starts_with('/') || base.contains(['?', '#']) || base.contains("//") {
-            return Err(OutputBuildError::Invalid(format!(
-                "invalid HLS path `{base}`: it must start with `/` and contain no `?`, `#` or `//`"
-            )));
-        }
-        if base.is_empty() || base == "/api" || base.starts_with("/api/") {
-            return Err(OutputBuildError::Invalid(format!(
-                "HLS path `{base}` is reserved"
-            )));
-        }
+        let base = base_path(cfg.path.as_deref(), DEFAULT_PATH, stream_id, "HLS")?;
         if cfg.segment_s == 0 || cfg.window == 0 {
             return Err(OutputBuildError::Invalid(
                 "segment_s and window must be at least 1".into(),
@@ -476,6 +432,7 @@ impl HlsFactory {
             base,
             segment_s: cfg.segment_s,
             window: cfg.window as usize,
+            container: cfg.container,
             registry,
         })
     }
@@ -499,13 +456,6 @@ struct HlsTask {
     factory: HlsFactory,
 }
 
-/// First sequence number: the Unix time in seconds (see the module documentation).
-fn first_sequence() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
 #[async_trait]
 impl Output for HlsTask {
     async fn run(self: Box<Self>, ctx: OutputCtx) -> Result<(), OutputError> {
@@ -521,16 +471,34 @@ impl Output for HlsTask {
             f.window,
             first_sequence(),
         )));
+        let fmp4 = (f.container == HlsContainer::Fmp4).then(|| Fmp4 {
+            store: Arc::new(CmafStore::new(CmafStoreConfig::new(f.window))),
+            unsupported: Arc::new(RwLock::new(None)),
+        });
+        let mut pipeline = fmp4.as_ref().map(|m| {
+            CmafPipeline::new(
+                f.segment_s,
+                Arc::clone(&m.store),
+                Arc::clone(&m.unsupported),
+            )
+        });
         let endpoint = Arc::new(HlsEndpoint {
             base: f.base.clone(),
             stream: f.stream.clone(),
             output: f.output.clone(),
             store: Arc::clone(&store),
+            fmp4,
             segment_s: f.segment_s,
             cancel: cancel.clone(),
-            stats: Arc::clone(&stats),
-            sessions: f.registry.sessions().clone(),
-            clients: Mutex::default(),
+            clients: ClientSessions::new(
+                f.stream.clone(),
+                f.output.clone(),
+                SessionProtocol::Hls,
+                f.segment_s,
+                cancel.clone(),
+                Arc::clone(&stats),
+                f.registry.sessions().clone(),
+            ),
         });
         let _registration = f
             .registry
@@ -550,18 +518,27 @@ impl Output for HlsTask {
                 biased;
                 () = cancel.cancelled() => break,
                 _ = sweep.tick() => endpoint.expire_sessions(Instant::now()),
-                received = bus.recv() => match received {
-                    Ok(chunk) => cutter.push(chunk.data(), chunk.recv(), &mut finished),
-                    Err(RecvError::Lagged(n)) => {
+                received = bus.recv() => match (received, pipeline.as_mut()) {
+                    (Ok(chunk), Some(p)) => p.push(chunk.data(), chunk.recv()),
+                    (Ok(chunk), None) => cutter.push(chunk.data(), chunk.recv(), &mut finished),
+                    (Err(RecvError::Lagged(n)), p) => {
                         stats.lag_events.inc();
                         stats.dropped_chunks.add(n);
-                        cutter.discontinuity(&mut finished);
+                        match p {
+                            Some(p) => p.lagged(),
+                            None => cutter.discontinuity(&mut finished),
+                        }
                     }
-                    Err(RecvError::Closed) => break,
+                    (Err(RecvError::Closed), _) => break,
                 },
             }
-            for segment in finished.drain(..) {
-                store.push(segment);
+            match pipeline.as_mut() {
+                Some(p) => p.drain(&status),
+                None => {
+                    for segment in finished.drain(..) {
+                        store.push(segment);
+                    }
+                }
             }
         }
         endpoint.close_all();

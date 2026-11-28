@@ -2038,6 +2038,11 @@
           "type": "string"
         },
         {
+          "const": "unsupported_codec",
+          "description": "The stream's codecs cannot be delivered by this output (MPEG-2 video on DASH); the\noutput waits for other codecs and the rest of the stream runs.",
+          "type": "string"
+        },
+        {
           "const": "disabled",
           "description": "Disabled in the config.",
           "type": "string"

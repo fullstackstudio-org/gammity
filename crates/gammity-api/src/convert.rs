@@ -294,6 +294,9 @@ pub fn output_state(status: &OutputStatus) -> (OutputState, Option<String>) {
         OutputStatus::Failed { reason } => (OutputState::Failed, Some(reason.clone())),
         OutputStatus::Stopped => (OutputState::Stopped, None),
         OutputStatus::Unavailable { reason } => (OutputState::Unavailable, Some(reason.clone())),
+        OutputStatus::UnsupportedCodec { reason } => {
+            (OutputState::UnsupportedCodec, Some(reason.clone()))
+        }
         _ => (OutputState::Idle, None),
     }
 }

@@ -590,6 +590,7 @@ dependencies = [
  "gammity-core",
  "gammity-epg",
  "gammity-output",
+ "gammity-segment",
  "gammity-ts",
  "getrandom 0.4.3",
  "http-body-util",
