@@ -16,6 +16,19 @@ interface Stream {
   outputs?: { type: string; id: string }[];
 }
 
+interface Multiplex {
+  id: string;
+  name?: string;
+  tsid: number;
+  onid: number;
+  bitrate_kbps: number;
+  services: { stream: string; service_id: number; lcn?: number }[];
+}
+
+function multiplexesInFile(): Multiplex[] {
+  return (JSON.parse(readFileSync(CONFIG, 'utf8')) as { multiplexes?: Multiplex[] }).multiplexes ?? [];
+}
+
 function streamsInFile(): Stream[] {
   return (JSON.parse(readFileSync(CONFIG, 'utf8')) as { streams?: Stream[] }).streams ?? [];
 }
@@ -71,6 +84,60 @@ test('create a stream with a UDP input and an HLS output through the form', asyn
   expect(created?.name).toBe('E2E stream');
   expect(created?.inputs[0]).toMatchObject({ type: 'udp', address: '127.0.0.1', port: 15000 });
   expect(created?.outputs?.some((o) => o.type === 'hls')).toBe(true);
+});
+
+test('create a multiplex from two streams, see it run and remove a service', async ({ page }) => {
+  await login(page, 'admin');
+  await page.getByRole('link', { name: 'Multiplexes', exact: true }).click();
+  await expect(page.getByText('No multiplexes yet.')).toBeVisible();
+  await page.getByRole('link', { name: 'Add multiplex' }).click();
+  await page.getByLabel(/^ID/).first().fill('e2e-mux');
+  await page.getByLabel('Name', { exact: true }).fill('E2E multiplex');
+  await page.getByLabel(/^TSID/).fill('1001');
+  await page.getByLabel(/^ONID/).fill('8720');
+
+  // The NIT needs a network.
+  await page.getByRole('tab', { name: 'NIT and time' }).click();
+  await page.getByLabel('Network ID').fill('8720');
+  await page.getByLabel('Network name').fill('E2E net');
+
+  await page.getByRole('tab', { name: 'Services' }).click();
+  await page.getByRole('button', { name: 'Add service' }).click();
+  await page.getByRole('button', { name: 'Add service' }).click();
+  await page.locator('#svc-0-stream').selectOption('demo');
+  await page.locator('#svc-1-stream').selectOption('second');
+  // Two services cannot share a channel number: the form says so before anything is sent.
+  await page.getByLabel('Channel number (LCN)').nth(1).fill('1');
+  await expect(page.getByText('Channel number 1 is already used by service 1.')).toBeVisible();
+  await page.getByLabel('Channel number (LCN)').nth(1).fill('2');
+  await expect(page.getByText('is already used')).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Create multiplex' }).click();
+  await expect(page.getByText('Multiplex e2e-mux created.')).toBeVisible();
+  await expect(page).toHaveURL(/#\/multiplexes\/e2e-mux$/);
+  const created = multiplexesInFile().find((m) => m.id === 'e2e-mux');
+  expect(created, 'the multiplex is in the config file').toBeTruthy();
+  expect(created?.services.map((s) => s.stream)).toEqual(['demo', 'second']);
+  expect(created?.services.map((s) => s.lcn)).toEqual([1, 2]);
+
+  // It runs: both services come on air.
+  await expect(page.getByRole('heading', { name: 'E2E multiplex' })).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'On air' })).toHaveCount(2, { timeout: 30_000 });
+  await page.goto('/#/multiplexes');
+  await expect(page.getByRole('row').filter({ hasText: 'E2E multiplex' })).toContainText('2 of 2 on air');
+
+  // Remove the second service: the multiplex keeps running with one.
+  await page.goto('/#/multiplexes/e2e-mux/edit');
+  await page.getByRole('tab', { name: 'Services' }).click();
+  await page.getByRole('button', { name: 'Remove service 2' }).click();
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.getByText('Multiplex e2e-mux saved.')).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'On air' })).toHaveCount(1, { timeout: 30_000 });
+  expect(multiplexesInFile().find((m) => m.id === 'e2e-mux')?.services).toHaveLength(1);
+
+  // The stream shows where it is used.
+  await page.goto('/#/streams/demo');
+  await expect(page.getByText('Used in multiplex')).toBeVisible();
 });
 
 test('secrets stay hidden and are kept when the form is saved without touching them', async ({ page }) => {
@@ -191,6 +258,9 @@ test('an observer sees no editing controls', async ({ page }) => {
   await page.goto('/#/streams');
   await expect(page.getByRole('link', { name: 'Add stream' })).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Users', exact: true })).toHaveCount(0);
+  await page.goto('/#/multiplexes');
+  await expect(page.getByRole('link', { name: 'Add multiplex' })).toHaveCount(0);
+  await page.goto('/#/streams');
   await page.goto('/#/streams/demo');
   await expect(page.getByRole('heading', { name: /Edited in the JSON editor|Renamed by the first|Demo channel/ })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Edit', exact: true })).toHaveCount(0);

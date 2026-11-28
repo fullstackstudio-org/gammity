@@ -12,6 +12,10 @@
 //! - `stream.detail` (topic `stream:<id>`) is "latest wins" too; `stream.psi` is sent when a
 //!   tree revision differs from the one the client last received, so a dropped tree is sent
 //!   again on the next tick.
+//! - `multiplexes.update` follows the same rules as `streams.update` (a dropped update is
+//!   followed by a full `multiplexes.snapshot`); `multiplex.detail` (topic `multiplex:<id>`)
+//!   is "latest wins" and `multiplex.psi` is sent when the tree revision differs from the one
+//!   the client last received.
 //! - a client whose queue stays full for [`WsLimits::stall_limit`], or whose socket accepts
 //!   nothing for [`WsLimits::write_timeout`], is disconnected. A browser that stopped reading
 //!   therefore costs a bounded amount of memory and never slows the hub or other clients.
@@ -27,7 +31,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::ApiState;
 use crate::dto::{
-    ClientMessage, ConfigChanged, ConfigInvalid, Hello, LogBatch, LogLine, ServerMessage,
+    ClientMessage, ConfigChanged, ConfigInvalid, Hello, LogBatch, LogLine, MuxPsi, ServerMessage,
     StreamDetail, StreamPreview, StreamPsi, UserRole, WsError,
 };
 use crate::logs::LogFilter;
@@ -39,8 +43,12 @@ pub const MAX_CLIENT_MESSAGE: usize = 16 * 1024;
 const LOG_BACKLOG: usize = 500;
 /// Prefix of the per-stream detail topic (`stream:<id>`).
 const STREAM_TOPIC: &str = "stream:";
+/// Prefix of the per-multiplex detail topic (`multiplex:<id>`).
+const MUX_TOPIC: &str = "multiplex:";
 /// Most `stream:<id>` topics one connection may hold.
 const MAX_DETAIL_TOPICS: usize = 4;
+/// Most `multiplex:<id>` topics one connection may hold.
+const MAX_MUX_TOPICS: usize = 4;
 
 /// Tunables of a connection.
 #[derive(Debug, Clone, Copy)]
@@ -97,9 +105,18 @@ struct DetailTopic {
     sent: Vec<(Option<String>, u64)>,
 }
 
+/// One `multiplex:<id>` subscription.
+#[derive(Debug)]
+struct MuxDetailTopic {
+    mux: String,
+    /// Tree revision the client last received (0: none).
+    sent_rev: u64,
+}
+
 #[derive(Debug, Default)]
 struct Topics {
     streams: bool,
+    multiplexes: bool,
     system: bool,
     sessions: bool,
     logs: bool,
@@ -117,6 +134,10 @@ struct Conn<'a> {
     streams_seq: u64,
     /// The next `streams.*` message must be a full snapshot.
     streams_resync: bool,
+    /// Frames up to this sequence number are covered by the last `multiplexes.snapshot`.
+    muxes_seq: u64,
+    /// The next `multiplexes.*` message must be a full snapshot.
+    muxes_resync: bool,
     /// Frames up to this sequence number are covered by the last `sessions.snapshot`.
     sessions_seq: u64,
     /// The next `sessions.*` message must be a full snapshot.
@@ -128,6 +149,8 @@ struct Conn<'a> {
     full_since: Option<Instant>,
     /// `stream:<id>` subscriptions.
     details: Vec<DetailTopic>,
+    /// `multiplex:<id>` subscriptions.
+    mux_details: Vec<MuxDetailTopic>,
 }
 
 impl Conn<'_> {
@@ -188,6 +211,89 @@ impl Conn<'_> {
         } else {
             self.streams_resync = true;
         }
+    }
+
+    fn send_mux_snapshot(&mut self) {
+        let snapshot = self.api.hub().mux_snapshot();
+        let seq = snapshot.seq;
+        if self.send(&ServerMessage::MuxesSnapshot(snapshot)) {
+            self.muxes_seq = seq;
+            self.muxes_resync = false;
+        } else {
+            self.muxes_resync = true;
+        }
+    }
+
+    /// Sends `multiplex.detail` for subscription `i`; false when the multiplex left the
+    /// config.
+    fn send_mux_detail(&mut self, i: usize) -> bool {
+        let Some(mux) = self.mux_details.get(i).map(|d| d.mux.clone()) else {
+            return false;
+        };
+        let Some(detail) = self.api.hub().mux_detail(&mux) else {
+            return false;
+        };
+        // Latest wins: a dropped detail is replaced by the next one.
+        self.send(&ServerMessage::MuxDetail(Box::new(detail)));
+        true
+    }
+
+    /// Sends `multiplex.psi` for subscription `i` when its tree revision differs from the one
+    /// the client has.
+    fn sync_mux_psi(&mut self, i: usize) {
+        let Some(topic) = self.mux_details.get(i) else {
+            return;
+        };
+        let (mux, known) = (topic.mux.clone(), topic.sent_rev);
+        let tree = self.api.hub().mux_tree(&mux);
+        let revision = tree.as_ref().map_or(0, |t| t.revision);
+        if revision == known {
+            return;
+        }
+        let message = MuxPsi {
+            multiplex: mux,
+            tree: tree.map(|t| (*t).clone()),
+        };
+        if self.send(&ServerMessage::MuxPsi(Box::new(message)))
+            && let Some(topic) = self.mux_details.get_mut(i)
+        {
+            topic.sent_rev = revision;
+        }
+    }
+
+    fn subscribe_mux_detail(&mut self, mux: &str) {
+        if self.api.config().config().multiplex(mux).is_none() {
+            self.error(
+                "unknown_multiplex",
+                format!("multiplex '{mux}' does not exist"),
+            );
+            return;
+        }
+        let i = match self.mux_details.iter().position(|d| d.mux == mux) {
+            Some(i) => {
+                // Subscribing again sends everything again.
+                if let Some(d) = self.mux_details.get_mut(i) {
+                    d.sent_rev = 0;
+                }
+                i
+            }
+            None if self.mux_details.len() >= MAX_MUX_TOPICS => {
+                self.error(
+                    "too_many_topics",
+                    format!("at most {MAX_MUX_TOPICS} multiplex topics per connection"),
+                );
+                return;
+            }
+            None => {
+                self.mux_details.push(MuxDetailTopic {
+                    mux: mux.to_owned(),
+                    sent_rev: 0,
+                });
+                self.mux_details.len() - 1
+            }
+        };
+        self.send_mux_detail(i);
+        self.sync_mux_psi(i);
     }
 
     fn send_sessions_snapshot(&mut self) {
@@ -308,10 +414,18 @@ impl Conn<'_> {
                 self.subscribe_detail(stream);
                 continue;
             }
+            if let Some(mux) = topic.strip_prefix(MUX_TOPIC) {
+                self.subscribe_mux_detail(mux);
+                continue;
+            }
             match topic.as_str() {
                 "streams" => {
                     self.topics.streams = true;
                     self.send_snapshot();
+                }
+                "multiplexes" => {
+                    self.topics.multiplexes = true;
+                    self.send_mux_snapshot();
                 }
                 "system" => {
                     self.topics.system = true;
@@ -348,8 +462,13 @@ impl Conn<'_> {
                 self.details.retain(|d| d.stream != stream);
                 continue;
             }
+            if let Some(mux) = topic.strip_prefix(MUX_TOPIC) {
+                self.mux_details.retain(|d| d.mux != mux);
+                continue;
+            }
             match topic.as_str() {
                 "streams" => self.topics.streams = false,
+                "multiplexes" => self.topics.multiplexes = false,
                 "system" => self.topics.system = false,
                 "sessions" => self.topics.sessions = false,
                 "history" => self.topics.history = false,
@@ -386,6 +505,16 @@ impl Conn<'_> {
                 self.streams_resync = true;
             }
         }
+        if self.topics.multiplexes && frame.seq > self.muxes_seq {
+            if self.muxes_resync {
+                self.send_mux_snapshot();
+            } else if self.send_text(frame.muxes.clone()) {
+                self.muxes_seq = frame.seq;
+            } else {
+                // A delta was lost: the next frame carries a full snapshot instead.
+                self.muxes_resync = true;
+            }
+        }
         if self.topics.sessions && frame.seq > self.sessions_seq {
             if self.sessions_resync {
                 self.send_sessions_snapshot();
@@ -414,6 +543,19 @@ impl Conn<'_> {
             } else {
                 let gone = self.details.remove(i).stream;
                 self.error("unknown_stream", format!("stream '{gone}' was removed"));
+            }
+        }
+        let mut i = 0;
+        while i < self.mux_details.len() {
+            if self.send_mux_detail(i) {
+                self.sync_mux_psi(i);
+                i += 1;
+            } else {
+                let gone = self.mux_details.remove(i).mux;
+                self.error(
+                    "unknown_multiplex",
+                    format!("multiplex '{gone}' was removed"),
+                );
             }
         }
     }
@@ -454,6 +596,7 @@ impl Conn<'_> {
                 revision: revision.short().to_owned(),
                 source: source.as_str().to_owned(),
                 streams: diff.changed_streams().map(|s| s.id.clone()).collect(),
+                multiplexes: diff.changed_multiplexes().map(|m| m.id.clone()).collect(),
             }),
             ConfigEvent::Invalid { revision, problems } => {
                 ServerMessage::ConfigInvalid(ConfigInvalid {
@@ -562,6 +705,8 @@ where
         topics: Topics::default(),
         streams_seq: 0,
         streams_resync: false,
+        muxes_seq: 0,
+        muxes_resync: false,
         sessions_seq: 0,
         sessions_resync: false,
         log_floor: 0,
@@ -569,6 +714,7 @@ where
         dropped_logs: 0,
         full_since: None,
         details: Vec::new(),
+        mux_details: Vec::new(),
     };
     conn.hello();
 
@@ -592,6 +738,7 @@ where
                 Ok(frame) => conn.on_frame(&frame),
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     conn.streams_resync = true;
+                    conn.muxes_resync = true;
                     conn.sessions_resync = true;
                 }
                 Err(broadcast::error::RecvError::Closed) => {}

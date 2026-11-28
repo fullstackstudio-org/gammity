@@ -34,10 +34,10 @@ Roles (one matrix in `crates/gammity-api/src/auth/roles.rs`; unknown reads need 
 |---|:-:|:-:|:-:|:-:|
 | `GET` anything (config with secrets as `***`, streams, sessions, logs, system, EPG, EPG exports, WebSocket) except users | yes | yes | yes | no |
 | `POST /auth/password` (own password, dashboard sessions only) | yes | yes | yes | no |
-| `POST /streams/{id}/restart`, `POST /streams/{id}/input`, `POST /streams/{id}/enable`, `POST /streams/{id}/disable`, `DELETE /sessions/{id}`, `POST /epg/sources/{id}/refresh` | yes | yes | no | no |
-| `GET /users`, `POST /config/validate`, `POST /config/reload` and every other mutation (`PUT /config`, stream create/replace/patch/delete, user changes) | yes | no | no | no |
+| `POST /streams/{id}/restart`, `POST /streams/{id}/input`, `POST /streams/{id}/enable`, `POST /streams/{id}/disable`, `POST /multiplexes/{id}/restart`, `POST /multiplexes/{id}/enable`, `POST /multiplexes/{id}/disable`, `DELETE /sessions/{id}`, `POST /epg/sources/{id}/refresh` | yes | yes | no | no |
+| `GET /users`, `POST /config/validate`, `POST /config/reload` and every other mutation (`PUT /config`, stream and multiplex create/replace/patch/delete, user changes) | yes | no | no | no |
 
-Enable/disable write `enabled` back to the file but count as stream actions, like restart. Validation is
+Enable/disable write `enabled` back to the file but count as stream (or multiplex) actions, like restart. Validation is
 admin-only: only admins can change the config, so only they need to check a draft.
 
 The WebSocket authenticates with the session cookie (or a Bearer token); `hello.role` names the role, and the
@@ -83,6 +83,17 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `PATCH /streams/{id}` | change a stream with a JSON merge patch (RFC 7396: `null` removes a key, lists are replaced) |
 | `DELETE /streams/{id}` | remove a stream |
 | `POST /streams/{id}/enable`, `/disable` | write `enabled` (operator allowed); applied live, other streams are not touched |
+| `GET /multiplexes` | all multiplexes from the config with status, bitrate split (payload, tables, null), services on air, outputs and sessions |
+| `POST /multiplexes` | add a multiplex (body: a multiplex object with `id`; appended to the list) |
+| `GET /multiplexes/{id}` | the configuration of one multiplex (secrets as `***`) |
+| `PUT /multiplexes/{id}` | replace a multiplex (same position; the `id` cannot change: 400 `id_mismatch`) |
+| `PATCH /multiplexes/{id}` | change a multiplex with a JSON merge patch (lists such as `services` are replaced as a whole) |
+| `DELETE /multiplexes/{id}` | remove a multiplex |
+| `POST /multiplexes/{id}/enable`, `/disable` | write `enabled` (operator allowed); applied live, other multiplexes are not touched |
+| `GET /multiplexes/{id}/status` | everything about one multiplex, see [Multiplexes](#multiplexes) |
+| `GET /multiplexes/{id}/psi`, `/pids` | PSI/SI tree and PID table of the outgoing stream |
+| `GET /multiplexes/{id}/sessions` | the clients of one multiplex |
+| `POST /multiplexes/{id}/restart` | restart the multiplexer task (bus, outputs, sessions and continuity counters stay; writes nothing) |
 | `GET /users` | users without their hashes: `name`, `role`, `enabled`, `allow` |
 | `POST /users` | `{ "name", "password", "role", "enabled"?, "allow"? }`; the password is hashed server-side (argon2id) |
 | `PUT /users/{name}` | change `role`, `enabled`, `allow` and/or `password` (all optional) |
@@ -127,7 +138,8 @@ Every change from the API is written back to the config file (AD-11); the file s
   `config.changed` with `source: "api"` over the WebSocket.
 - **Validation errors**: 422 `config_invalid` with one detail per problem, `path` in config notation, for example
   `streams[2].outputs[0].port` (stream routes use the full path too; a stream keeps its index, a new one is
-  appended). Request errors have their own codes: `stream_not_found`, `stream_exists`, `id_mismatch`,
+  appended). Request errors have their own codes: `stream_not_found`, `stream_exists`, `multiplex_not_found`, `multiplex_exists`, `multiplex_disabled` (409, restart of
+  a disabled multiplex), `id_mismatch`,
   `user_not_found`, `user_exists`, `last_admin` (409: when users remain, at least one enabled admin must stay),
   `wrong_password`, `bad_json`, `bad_request`.
 - **Read-only.** With `settings.config_writable: false` or `gammity run --read-only-config` every config mutation
@@ -150,12 +162,55 @@ Every change from the API is written back to the config file (AD-11); the file s
 
 ## WebSocket `/api/v1/ws`
 
-Client to server: `{"type":"subscribe","topics":["streams","system","sessions","logs","history"]}`, `unsubscribe`, `ping`.
+Client to server: `{"type":"subscribe","topics":["streams","multiplexes","system","sessions","logs","history"]}`, `unsubscribe`, `ping`.
+Besides these topics, `stream:<id>` brings the detail of one stream and `multiplex:<id>` the detail of one multiplex
+(at most four of each per connection).
 Server to client: `hello`, `streams.snapshot`, `streams.update` (1 Hz, full rows of changed streams plus
 `removed`), `sessions.snapshot` and `sessions.update` (topic `sessions`, see below), `stream.event` (topic `streams`: `input_switch` with `from`, `input` and `reason`, `input_down`,
 `input_up`, `all_failed`, `stopped`, `manual`), `system.stats` (1 Hz), `log` (batched, max 10 Hz, with `dropped`),
 `stream.preview` (topic `streams`, a new preview picture: `stream`, `etag`, `time_ms`),
-`history.tick` (1 per minute, only with topic `history`), `config.changed`, `config.invalid`, `error`, `pong`.
+`history.tick` (1 per minute, only with topic `history`), `multiplexes.snapshot` and `multiplexes.update` (topic
+`multiplexes`), `multiplex.detail` and `multiplex.psi` (topic `multiplex:<id>`), `config.changed` (with
+`streams` and `multiplexes`: the ids whose config changed), `config.invalid`, `error`, `pong`.
+
+## Multiplexes
+
+A multiplex (`multiplexes[]` in the config, see the design in `.claude/plans/gammity-mvp.md`) combines several streams
+into one constant-bitrate MPTS with generated DVB SI. Its id shares the namespace of the stream ids, so
+`/play/{id}`, sessions and the `sessions` topic treat it like a stream. The mutation routes work exactly like the
+stream ones (`If-Match`, 409, 422 with `multiplexes[n]...` paths, applied live through the diff: only the changed
+multiplex restarts, and only when its bitrate, delay or PID settings change).
+
+`GET /multiplexes` and the `multiplexes` topic carry one `MuxRow` per multiplex: `status` (`onair` when at least one
+service is on air, `starting`, `error` with an `issue`, `off`), `tsid`, `onid`, `network_id`, `network_name`,
+`target_bitrate_bps` (the configured constant bitrate), `bitrate_bps` (measured on the outgoing stream) and the split
+of the last second: `payload_bps` (service packets), `si_bps` (PAT, PMT, SDT, NIT, TDT, TOT), `eit_bps` and `null_bps`
+(what is left of the bitrate). Further the number of services in total, on air, waiting and with a problem, outputs,
+`sessions` and `cc_errors`. A `multiplexes.snapshot` follows subscribing (and a lost update, as with `streams`); then
+a `multiplexes.update` every second with the full rows that changed, `removed` ids and `order` when the set or the
+order changed.
+
+`GET /multiplexes/{id}/status` (and `multiplex.detail` every second for `multiplex:<id>`, followed by
+`multiplex.psi` when the PSI/SI tree of the outgoing stream changes) returns a `MuxStatus`:
+
+- `summary` (the row), `warnings`, `delay_ms` and `pids` (mode, start, block);
+- `services`, in config order: `service_id`, `stream` with its name and state, `pnr`, `name` (the configured one, else
+  the one the multiplex sends in its SDT, else the stream name), `lcn`, `visible`, `eit`, `state` (`running`,
+  `waiting` for its stream, `pid_conflict`, `overflow`), the PID block (`pid_base`, `pid_end`), `bitrate_bps`, the
+  clock model (`clock_offset_ppm`, `queue_time_ms`, `queue_packets`) and the counters `late_packets`,
+  `overflow_dropped`, `clock_resync`, `input_lagged`, `pid_block_exhausted`;
+- `outputs` (as for a stream), `analyzer` (numbers and PID table of the outgoing stream, no PSI model), `si` (the
+  versions and sizes of PAT, SDT and NIT, the services with an EIT, the TOT and the stream time, as the analyzer reads
+  them from the outgoing stream), `counters` (slots, payload, SI, EIT and null packets, skipped slots, EIT sections
+  delayed or dropped, task starts, restarts, planned restarts, panics) and `sessions`.
+
+The counters of the multiplexer start again at zero when its task restarts; rates are differences between two
+ticks, so a restart shows as one second without rates. A multiplex that was added since the last tick answers the
+detail routes at once (its numbers fill in with the next tick). The file inputs of the demo configs loop, which
+shows as continuity errors of the source: they pass through the multiplex, as for a stream.
+
+Metrics (see [operations.md](operations.md)) cover the multiplexes too. The event messages of the plan
+(`multiplex.event`) are not sent yet.
 
 ## Previews
 

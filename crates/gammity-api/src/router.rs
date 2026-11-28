@@ -138,6 +138,36 @@ pub fn router_with_api(
                 .route("/streams/{id}/enable", post(routes::streams::enable))
                 .route("/streams/{id}/disable", post(routes::streams::disable))
                 .route(
+                    "/multiplexes",
+                    get(routes::multiplexes::list).post(routes::multiplexes::create),
+                )
+                .route(
+                    "/multiplexes/{id}",
+                    get(routes::multiplexes::get)
+                        .put(routes::multiplexes::replace)
+                        .patch(routes::multiplexes::patch)
+                        .delete(routes::multiplexes::delete),
+                )
+                .route("/multiplexes/{id}/status", get(routes::multiplexes::status))
+                .route("/multiplexes/{id}/psi", get(routes::multiplexes::psi))
+                .route("/multiplexes/{id}/pids", get(routes::multiplexes::pids))
+                .route(
+                    "/multiplexes/{id}/sessions",
+                    get(routes::multiplexes::sessions),
+                )
+                .route(
+                    "/multiplexes/{id}/restart",
+                    post(routes::multiplexes::restart),
+                )
+                .route(
+                    "/multiplexes/{id}/enable",
+                    post(routes::multiplexes::enable),
+                )
+                .route(
+                    "/multiplexes/{id}/disable",
+                    post(routes::multiplexes::disable),
+                )
+                .route(
                     "/users",
                     get(routes::users::list).post(routes::users::create),
                 )

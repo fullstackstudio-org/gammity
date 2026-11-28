@@ -6,6 +6,7 @@
   const paths: Record<string, string> = {
     overview: 'M4 4h7v7H4zM13 4h7v4h-7zM13 11h7v9h-7zM4 14h7v6H4z',
     streams: 'M3 6h18v12H3zM10 9.5v5l4.5-2.5z',
+    multiplex: 'M3 5h6M3 12h6M3 19h6M9 5h4l3 7M9 12h7M9 19h4l3-7M16 12h5',
     sessions: 'M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3 19c0-3 2.7-5 6-5s6 2 6 5M16.5 6a3 3 0 0 1 0 5.6M18 14.4c2 .6 3 2.2 3 4.6',
     epg: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4',
     system: 'M7 7h10v10H7zM9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4',

@@ -8,7 +8,8 @@
   import { auth } from '../lib/auth.svelte';
   import { bitrate, bytes, capital, dateTime, duration, hex, int } from '../lib/format';
   import { DETAIL_KEEP, live, OUT_SIDE } from '../lib/live.svelte';
-  import { editHref, newStreamHref, streamHref, streamTabs, type StreamTab } from '../lib/router.svelte';
+  import { editHref, muxHref, newStreamHref, streamHref, streamTabs, type StreamTab } from '../lib/router.svelte';
+  import { usedIn } from '../lib/muxcfg';
   import { deleteStream, setStreamEnabled, switchReason } from '../lib/streamactions';
   import { kindLabel } from '../lib/streamcfg';
   import { toasts } from '../lib/toast.svelte';
@@ -42,6 +43,8 @@
   let outputRates = $state<Record<string, number>>({});
 
   const row = $derived(live.rows[id] ?? detail?.summary ?? null);
+  /** The multiplexes that carry a service of this stream. */
+  const used = $derived(usedIn(live.muxConfig, id));
   const cfg = $derived(live.streamConfig[id]);
   /** The guide channel of the stream (its `epg` section), for the now/next block. */
   const guide = $derived.by(() => {
@@ -239,6 +242,14 @@
       {#each row.tags as t (t)}<span class="tag">{t}</span>{/each}
       {#if row.description}<span class="t-small">{row.description}</span>{/if}
     </div>
+    {#if used.length > 0}
+      <div class="usedin t-small">
+        Used in {used.length === 1 ? 'multiplex' : 'multiplexes'}
+        {#each used as u, i (`${u.id}-${u.serviceId}`)}
+          <a href={muxHref(u.id)}>{u.name}</a> <span class="num">(service {u.serviceId})</span>{i < used.length - 1 ? ', ' : ''}
+        {/each}
+      </div>
+    {/if}
     {#if guide}<NowNext source={guide.source} channel={guide.channel} />{/if}
     {#if auth.canOperate}
       <div class="edits" role="group" aria-label="Edit this stream">
@@ -664,6 +675,9 @@
     align-items: center;
     gap: 8px;
     margin-right: 6px;
+  }
+  .usedin {
+    margin-top: 3px;
   }
   .idline {
     display: flex;

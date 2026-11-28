@@ -179,6 +179,10 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
                     // The requester may have given up waiting; that is fine.
                     let _ = reply.send(result);
                 }
+                gammity_api::ControlCommand::RestartMux { id, reply } => {
+                    let result = engine.restart_mux(&id).await;
+                    let _ = reply.send(result);
+                }
             },
         }
     }

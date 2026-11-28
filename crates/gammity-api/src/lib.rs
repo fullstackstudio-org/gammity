@@ -66,6 +66,14 @@ pub enum ControlCommand {
         /// Answer; `Err` carries a message for people.
         reply: oneshot::Sender<Result<(), String>>,
     },
+    /// Restart the multiplexer task of a multiplex (its bus, outputs and continuity
+    /// counters stay); nothing is written to the config.
+    RestartMux {
+        /// Multiplex id.
+        id: String,
+        /// Answer; `Err` carries a message for people.
+        reply: oneshot::Sender<Result<(), String>>,
+    },
 }
 
 /// Capacity of the command channel.

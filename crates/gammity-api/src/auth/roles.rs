@@ -65,6 +65,11 @@ const MATRIX: &[(On, &str, Level)] = &[
     (On::Post, "/streams/*/input", Level::Operate),
     (On::Post, "/streams/*/enable", Level::Operate),
     (On::Post, "/streams/*/disable", Level::Operate),
+    // Multiplex actions, like the stream ones. Creating, replacing, patching and deleting a
+    // multiplex is admin through the default for mutating methods.
+    (On::Post, "/multiplexes/*/restart", Level::Operate),
+    (On::Post, "/multiplexes/*/enable", Level::Operate),
+    (On::Post, "/multiplexes/*/disable", Level::Operate),
     (On::Delete, "/sessions/*", Level::Operate),
     (On::Post, "/epg/sources/*/refresh", Level::Operate),
     // Config and users. Validation is admin-only as well: only admins edit the config.
@@ -147,6 +152,21 @@ mod tests {
         assert_eq!(required(&Method::POST, "/streams/a/enable"), Level::Operate);
         assert_eq!(
             required(&Method::POST, "/streams/a/disable"),
+            Level::Operate
+        );
+        // Multiplexes (task 6.2g).
+        assert_eq!(required(&Method::GET, "/multiplexes"), Level::Read);
+        assert_eq!(required(&Method::GET, "/multiplexes/m/status"), Level::Read);
+        assert_eq!(required(&Method::POST, "/multiplexes"), Level::Admin);
+        assert_eq!(required(&Method::PUT, "/multiplexes/m"), Level::Admin);
+        assert_eq!(required(&Method::PATCH, "/multiplexes/m"), Level::Admin);
+        assert_eq!(required(&Method::DELETE, "/multiplexes/m"), Level::Admin);
+        assert_eq!(
+            required(&Method::POST, "/multiplexes/m/restart"),
+            Level::Operate
+        );
+        assert_eq!(
+            required(&Method::POST, "/multiplexes/m/enable"),
             Level::Operate
         );
         assert_eq!(required(&Method::GET, "/users"), Level::Admin);

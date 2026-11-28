@@ -20,6 +20,8 @@ export const PRIMARY: Record<string, string[]> = {
   StreamEpg: ['source', 'channel', 'xmltv_id'],
   PlayPolicy: ['require', 'allow', 'deny', 'backend'],
   Psi: ['mode', 'cat', 'nit', 'eit', 'tdt'],
+  MuxNit: ['mode', 'scope', 'lcn', 'descriptors'],
+  MuxPids: ['mode', 'start', 'block'],
   Backup: ['mode', 'on_all_failed', 'fail_on', 'down_after_s', 'return_after_s'],
 };
 

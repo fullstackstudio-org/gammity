@@ -21,6 +21,7 @@
     inline = false,
     skip = [],
     locked = false,
+    offer,
   }: {
     node: Node;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -36,6 +37,8 @@
     skip?: string[];
     /** The value cannot be changed (the id of an existing stream). */
     locked?: boolean;
+    /** Lists of tagged unions: the types that may be added, instead of the default menu. */
+    offer?: string[];
   } = $props();
 
   const ctx = getContext<FormContext>(FORM);
@@ -147,7 +150,7 @@
     value = (value as unknown[]).filter((_, n) => n !== i);
   }
   let adding = $state('');
-  const offered = $derived(shape.item ? (OFFERED[ctx.model.shape(shape.item).ref ?? ''] ?? []) : []);
+  const offered = $derived(offer ?? (shape.item ? (OFFERED[ctx.model.shape(shape.item).ref ?? ''] ?? []) : []));
   $effect.pre(() => {
     if (adding === '' && offered.length > 0) adding = offered[0];
   });
@@ -416,7 +419,7 @@
           <label class="sr-only" for="{uid}-t{i}">Type of {singular} {i + 1}</label>
           <select id="{uid}-t{i}" class="field typesel" disabled={off} onchange={(e) => retype(i, e.currentTarget.value)}>
             {#each itemShape.variants ?? [] as v (v.tag)}
-              {#if (OFFERED[itemShape.ref ?? ''] ?? []).includes(v.tag) || v.tag === item?.type}
+              {#if offered.includes(v.tag) || v.tag === item?.type}
                 <option value={v.tag} selected={item?.type === v.tag}>{TYPE_LABEL[v.tag] ?? v.tag}</option>
               {/if}
             {/each}

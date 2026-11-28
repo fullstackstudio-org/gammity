@@ -45,7 +45,7 @@ scrape_configs:
     scheme: https
 ```
 
-Labels are bounded by the config: `stream`, `input` and `output` ids, `protocol` (`http_ts`, `hls`, `dash`,
+Labels are bounded by the config: `stream`, `input`, `output`, `mux` and `service` ids, `protocol` (`http_ts`, `hls`, `dash`,
 `srt`) and `state`. There are no PID, client or user labels.
 
 | Metric | Type | Labels | Meaning |
@@ -68,6 +68,16 @@ Labels are bounded by the config: `stream`, `input` and `output` ids, `protocol`
 | `gammity_input_health` | gauge | `stream`, `input`, `state` | one series per state (`stopped`, `starting`, `healthy`, `unhealthy`), 1 for the current one |
 | `gammity_output_status` | gauge | `stream`, `output`, `state` | one series per state, 1 for the current one |
 | `gammity_output_bytes_total`, `gammity_output_dropped_chunks_total`, `gammity_output_failures_total` | counter | `stream`, `output` | delivered bytes, chunks dropped for a slow receiver, restarts |
+| `gammity_mux_onair` | gauge | `mux` | 1 when at least one service is on air |
+| `gammity_mux_target_bitrate_bps`, `gammity_mux_output_bitrate_bps`, `gammity_mux_payload_bitrate_bps` | gauge | `mux` | configured constant bitrate, measured bitrate, service packets |
+| `gammity_mux_null_fill_percent` | gauge | `mux` | share of the slots that carried null packets |
+| `gammity_mux_cc_errors_total`, `gammity_mux_slot_skips_total`, `gammity_mux_eit_deferred_total`, `gammity_mux_restarts_total` | counter | `mux` | continuity errors in the outgoing stream, skipped slots, EIT sections delayed by the budget, restarts of the mux task |
+| `gammity_mux_sessions` | gauge | `mux` | client sessions |
+| `gammity_mux_service_state` | gauge | `mux`, `service`, `state` | one series per state (`waiting`, `running`, `pid_conflict`, `overflow`), 1 for the current one; `service` is the `service_id` |
+| `gammity_mux_service_bitrate_bps`, `gammity_mux_service_queue_time_seconds`, `gammity_mux_service_clock_offset_ppm` | gauge | `mux`, `service` | bitrate of the last second, time the last PCR packet waited in the multiplexer, offset of the clock model |
+| `gammity_mux_service_late_packets_total`, `_overflow_dropped_total`, `_clock_resync_total`, `_input_lagged_total` | counter | `mux`, `service` | packets that missed their due time, dropped packets, re-anchors of the clock, packets lost on the stream bus |
+| `gammity_mux_output_status` | gauge | `mux`, `output`, `state` | one series per state, 1 for the current one |
+| `gammity_mux_output_bytes_total`, `_output_dropped_chunks_total`, `_output_failures_total` | counter | `mux`, `output` | as for the outputs of a stream |
 | `process_cpu_seconds_total`, `process_resident_memory_bytes`, `process_threads`, `process_open_fds` | | | the process (Linux only) |
 
 The error counters of a stream come from the *outgoing* stream, so an input switch does not make them jump back;

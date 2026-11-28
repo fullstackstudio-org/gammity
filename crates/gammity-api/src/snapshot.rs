@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use gammity_core::{SessionProtocol, StreamId};
 
-use crate::dto::{InputHealth, OutputState, StreamState};
+use crate::dto::{InputHealth, MuxServiceState, MuxState, OutputState, StreamState};
 use crate::{ApiState, convert, sys};
 
 /// Delivery protocols, in the order they are reported.
@@ -101,6 +101,64 @@ impl StreamSample {
     }
 }
 
+/// One service of a multiplex.
+#[derive(Debug, Clone)]
+pub struct MuxServiceSample {
+    /// `service_id` in the multiplex.
+    pub service_id: u16,
+    /// Stream that supplies it.
+    pub stream: String,
+    /// State.
+    pub state: MuxServiceState,
+    /// Bits per second sent over the last second.
+    pub bitrate_bps: u64,
+    /// Time the last PCR packet waited in the multiplexer, seconds.
+    pub queue_time_s: f64,
+    /// Offset of the service's clock model, parts per million.
+    pub clock_offset_ppm: f64,
+    /// Packets that missed their due time.
+    pub late_packets: u64,
+    /// Packets dropped (too late or queue full).
+    pub overflow_dropped: u64,
+    /// Re-anchors of the clock model.
+    pub clock_resync: u64,
+    /// Packets lost on the stream bus.
+    pub input_lagged: u64,
+}
+
+/// One multiplex.
+#[derive(Debug, Clone)]
+pub struct MuxSample {
+    /// Multiplex id.
+    pub id: String,
+    /// Overall state.
+    pub status: MuxState,
+    /// Configured constant bitrate, bits per second.
+    pub target_bps: u64,
+    /// Measured bitrate of the outgoing stream.
+    pub bitrate_bps: u64,
+    /// Bits per second of service packets.
+    pub payload_bps: u64,
+    /// Bits per second of null packets.
+    pub null_bps: u64,
+    /// Share of the slots that carried null packets, percent.
+    pub null_fill_percent: f64,
+    /// Continuity errors in the outgoing stream.
+    pub cc_errors: u64,
+    /// Client sessions.
+    pub sessions: usize,
+    /// Times the multiplexer skipped slots.
+    pub slot_skips: u64,
+    /// EIT sections delayed by the EIT budget.
+    pub eit_deferred: u64,
+    /// Restarts of the mux task after a failure.
+    pub restarts: u64,
+    /// Services in config order.
+    pub services: Vec<MuxServiceSample>,
+    /// Outputs in config order.
+    pub outputs: Vec<OutputSample>,
+}
+
 /// The process and the fleet.
 #[derive(Debug, Clone)]
 pub struct SystemSample {
@@ -133,6 +191,8 @@ pub struct Snapshot {
     pub system: SystemSample,
     /// Streams in config order.
     pub streams: Vec<StreamSample>,
+    /// Multiplexes in config order.
+    pub muxes: Vec<MuxSample>,
 }
 
 /// Reads the current state.
@@ -249,6 +309,13 @@ pub fn collect(api: &ApiState) -> Snapshot {
         })
         .collect();
 
+    let muxes: Vec<MuxSample> = config
+        .multiplexes
+        .iter()
+        .filter_map(|m| hub.mux_status(&m.id))
+        .map(|status| mux_sample(&status))
+        .collect();
+
     let stats = hub.system_stats();
     let gauges = sys::read_instant();
     Snapshot {
@@ -265,5 +332,55 @@ pub fn collect(api: &ApiState) -> Snapshot {
             open_fds: sys::open_fds(),
         },
         streams,
+        muxes,
+    }
+}
+
+fn mux_sample(status: &crate::dto::MuxStatus) -> MuxSample {
+    let row = &status.summary;
+    let busy = row.payload_bps + row.si_bps + row.eit_bps + row.null_bps;
+    MuxSample {
+        id: row.id.clone(),
+        status: row.status,
+        target_bps: row.target_bitrate_bps,
+        bitrate_bps: row.bitrate_bps,
+        payload_bps: row.payload_bps,
+        null_bps: row.null_bps,
+        null_fill_percent: if busy == 0 {
+            0.0
+        } else {
+            row.null_bps as f64 * 100.0 / busy as f64
+        },
+        cc_errors: row.cc_errors,
+        sessions: row.sessions as usize,
+        slot_skips: status.counters.slot_skips,
+        eit_deferred: status.counters.eit_deferred,
+        restarts: status.counters.restarts,
+        services: status
+            .services
+            .iter()
+            .map(|s| MuxServiceSample {
+                service_id: s.service_id,
+                stream: s.stream.clone(),
+                state: s.state,
+                bitrate_bps: s.bitrate_bps,
+                queue_time_s: s.queue_time_ms / 1000.0,
+                clock_offset_ppm: s.clock_offset_ppm,
+                late_packets: s.late_packets,
+                overflow_dropped: s.overflow_dropped,
+                clock_resync: s.clock_resync,
+                input_lagged: s.input_lagged,
+            })
+            .collect(),
+        outputs: status
+            .outputs
+            .iter()
+            .map(|o| OutputSample {
+                id: o.id.clone(),
+                state: o.state,
+                counters: (o.state != OutputState::Disabled && o.state != OutputState::Idle)
+                    .then_some((o.bytes, o.dropped_chunks, o.failures)),
+            })
+            .collect(),
     }
 }

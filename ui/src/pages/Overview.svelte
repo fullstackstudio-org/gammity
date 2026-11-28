@@ -5,6 +5,9 @@
   import { prefs } from '../lib/prefs.svelte';
   import Chart, { type ChartSeries } from '../lib/components/Chart.svelte';
   import Heatmap from '../lib/components/Heatmap.svelte';
+  import MuxFill from '../lib/components/MuxFill.svelte';
+  import StatusMark from '../lib/components/StatusMark.svelte';
+  import { muxHref } from '../lib/router.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
   import Sparkline from '../lib/components/Sparkline.svelte';
 
@@ -145,6 +148,26 @@
       </div>
     </div>
   </section>
+
+  {#if live.muxes.length > 0}
+    <section class="panel" aria-label="Multiplexes">
+      <div class="panel-head">
+        Multiplexes
+        <a class="t-small sub" href="#/multiplexes">All multiplexes</a>
+      </div>
+      <ul class="muxes">
+        {#each live.muxes as m (m.id)}
+          <li class="st-{m.status}">
+            <a class="mname display" href={muxHref(m.id)}>{m.name}</a>
+            <span class="mstate"><StatusMark status={m.status} /></span>
+            <span class="mfill"><MuxFill payload={m.payload_bps} si={m.si_bps} eit={m.eit_bps} nulls={m.null_bps} target={m.target_bitrate_bps} height={8} /></span>
+            <span class="mnum num">{m.status === 'off' ? '-' : bitrate(m.bitrate_bps)} <span class="t-small">of {bitrate(m.target_bitrate_bps)}</span></span>
+            <span class="mnum num">{int(m.services_running)} of {int(m.services_total)} <span class="t-small">services</span></span>
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
 
   <section class="charts">
     <div class="panel">
@@ -311,6 +334,56 @@
   .sub {
     margin-left: auto;
     font-weight: 400;
+  }
+  .muxes {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .muxes li {
+    display: grid;
+    grid-template-columns: minmax(10rem, 1.2fr) 7rem minmax(8rem, 2fr) minmax(9rem, 1fr) minmax(8rem, 0.8fr);
+    align-items: center;
+    gap: 6px 16px;
+    padding: 9px 16px;
+    border-top: 1px solid var(--line);
+    box-shadow: inset 3px 0 0 var(--idle);
+  }
+  .muxes li:first-child {
+    border-top: 0;
+  }
+  .muxes li.st-onair {
+    box-shadow: inset 3px 0 0 var(--onair);
+  }
+  .muxes li.st-starting {
+    box-shadow: inset 3px 0 0 var(--caution);
+  }
+  .muxes li.st-error {
+    box-shadow: inset 3px 0 0 var(--alarm);
+  }
+  .mname {
+    font-size: 17px;
+    font-weight: 600;
+    color: var(--ink);
+    text-decoration: none;
+  }
+  .mname:hover,
+  .mname:focus-visible {
+    color: var(--accent);
+  }
+  .mstate {
+    font-size: 13.5px;
+  }
+  .mnum {
+    font-size: 14px;
+  }
+  @media (max-width: 900px) {
+    .muxes li {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+    .mfill {
+      grid-column: 1 / -1;
+    }
   }
   @media (max-width: 1100px) {
     .fleet {
