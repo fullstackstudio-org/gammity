@@ -1,5 +1,5 @@
 // Tiny hash router: the route is the part after "#/". `#/streams/<id>` is the page of a stream,
-// `#/streams/<id>/<tab>` one of its tabs.
+// `#/streams/<id>/<tab>` one of its tabs; `#/multiplexes/<id>` is the page of a multiplex.
 
 export interface Route {
   path: string;
@@ -12,6 +12,7 @@ export interface Route {
 export const routes: Route[] = [
   { path: '/overview', label: 'Overview', icon: 'overview' },
   { path: '/streams', label: 'Streams', icon: 'streams' },
+  { path: '/multiplexes', label: 'Multiplexes', icon: 'multiplex' },
   { path: '/sessions', label: 'Sessions', icon: 'sessions' },
   { path: '/epg', label: 'EPG', icon: 'epg' },
   { path: '/system', label: 'System', icon: 'system' },
@@ -34,6 +35,7 @@ export const streamTabs: { key: StreamTab; label: string }[] = [
 
 const fallback = routes[0];
 const STREAM_PREFIX = '/streams/';
+const MUX_PREFIX = '/multiplexes/';
 
 /** The stream editor: a new stream (optionally a copy of `from`) or an existing one. */
 export type Editor = { mode: 'new'; from: string | null } | { mode: 'edit' } | null;
@@ -44,32 +46,42 @@ interface Location {
   streamId: string | null;
   tab: StreamTab;
   editor: Editor;
+  /** Multiplex id on the multiplex page. */
+  muxId: string | null;
+  muxEditor: Editor;
 }
 
-/** Marks the "new stream" page; `+` cannot appear in a stream id. */
+/** Marks the "new stream" or "new multiplex" page; `+` cannot appear in an id. */
 const NEW = '+new';
 
 function current(): Location {
   const raw = window.location.hash.replace(/^#/, '');
   const path = raw.startsWith('/') ? raw.split('?')[0] : '';
+  const base: Location = { path: fallback.path, streamId: null, tab: 'overview', editor: null, muxId: null, muxEditor: null };
   if (path.startsWith(STREAM_PREFIX) && path.length > STREAM_PREFIX.length) {
     const [id, tab] = path.slice(STREAM_PREFIX.length).split('/');
     if (id === NEW) {
       const from = tab ? decodeURIComponent(tab) : null;
-      return { path: '/streams', streamId: null, tab: 'overview', editor: { mode: 'new', from } };
+      return { ...base, path: '/streams', editor: { mode: 'new', from } };
     }
     if (tab === 'edit') {
-      return { path: '/streams', streamId: decodeURIComponent(id), tab: 'overview', editor: { mode: 'edit' } };
+      return { ...base, path: '/streams', streamId: decodeURIComponent(id), editor: { mode: 'edit' } };
     }
     const known = streamTabs.find((t) => t.key === tab);
-    return { path: '/streams', streamId: decodeURIComponent(id), tab: known ? known.key : 'overview', editor: null };
+    return { ...base, path: '/streams', streamId: decodeURIComponent(id), tab: known ? known.key : 'overview' };
   }
-  return {
-    path: routes.some((r) => r.path === path) ? path : fallback.path,
-    streamId: null,
-    tab: 'overview',
-    editor: null,
-  };
+  if (path.startsWith(MUX_PREFIX) && path.length > MUX_PREFIX.length) {
+    const [id, rest] = path.slice(MUX_PREFIX.length).split('/');
+    if (id === NEW) {
+      const from = rest ? decodeURIComponent(rest) : null;
+      return { ...base, path: '/multiplexes', muxEditor: { mode: 'new', from } };
+    }
+    if (rest === 'edit') {
+      return { ...base, path: '/multiplexes', muxId: decodeURIComponent(id), muxEditor: { mode: 'edit' } };
+    }
+    return { ...base, path: '/multiplexes', muxId: decodeURIComponent(id) };
+  }
+  return { ...base, path: routes.some((r) => r.path === path) ? path : fallback.path };
 }
 
 class RouterState {
@@ -77,6 +89,8 @@ class RouterState {
   streamId = $state<string | null>(current().streamId);
   tab = $state<StreamTab>(current().tab);
   editor = $state<Editor>(current().editor);
+  muxId = $state<string | null>(current().muxId);
+  muxEditor = $state<Editor>(current().muxEditor);
 
   constructor() {
     window.addEventListener('hashchange', () => {
@@ -85,6 +99,8 @@ class RouterState {
       this.streamId = here.streamId;
       this.tab = here.tab;
       this.editor = here.editor;
+      this.muxId = here.muxId;
+      this.muxEditor = here.muxEditor;
     });
   }
 
@@ -108,4 +124,19 @@ export function editHref(id: string): string {
 /** The editor for a new stream, optionally starting from a copy of another one. */
 export function newStreamHref(from?: string): string {
   return `#${STREAM_PREFIX}${NEW}${from ? `/${encodeURIComponent(from)}` : ''}`;
+}
+
+/** The page of a multiplex. */
+export function muxHref(id: string): string {
+  return `#${MUX_PREFIX}${encodeURIComponent(id)}`;
+}
+
+/** The editor for an existing multiplex. */
+export function muxEditHref(id: string): string {
+  return `#${MUX_PREFIX}${encodeURIComponent(id)}/edit`;
+}
+
+/** The editor for a new multiplex, optionally starting from a copy of another one. */
+export function newMuxHref(from?: string): string {
+  return `#${MUX_PREFIX}${NEW}${from ? `/${encodeURIComponent(from)}` : ''}`;
 }

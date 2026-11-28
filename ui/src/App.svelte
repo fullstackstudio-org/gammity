@@ -10,6 +10,7 @@
   import Config from './pages/Config.svelte';
   import Epg from './pages/Epg.svelte';
   import Logs from './pages/Logs.svelte';
+  import Multiplexes from './pages/Multiplexes.svelte';
   import Overview from './pages/Overview.svelte';
   import Sessions from './pages/Sessions.svelte';
   import StreamDetail from './pages/StreamDetail.svelte';
@@ -54,6 +55,27 @@
           {/key}
         {:else}
           <Streams />
+        {/if}
+      {:else if router.path === '/multiplexes'}
+        {#if router.muxEditor}
+          {@const ed = router.muxEditor}
+          {#await import('./pages/MuxEditor.svelte')}
+            <div class="loading" aria-busy="true">Loading the editor.</div>
+          {:then editor}
+            {#key `${ed.mode}:${router.muxId ?? ''}:${ed.mode === 'new' ? (ed.from ?? '') : ''}`}
+              <editor.default mode={ed.mode} id={router.muxId} from={ed.mode === 'new' ? ed.from : null} />
+            {/key}
+          {/await}
+        {:else if router.muxId}
+          {#await import('./pages/MuxDetail.svelte')}
+            <div class="loading" aria-busy="true">Loading the multiplex.</div>
+          {:then detail}
+            {#key router.muxId}
+              <detail.default id={router.muxId} />
+            {/key}
+          {/await}
+        {:else}
+          <Multiplexes />
         {/if}
       {:else if router.path === '/sessions'}
         <Sessions />

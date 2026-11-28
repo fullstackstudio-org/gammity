@@ -1,5 +1,5 @@
 // Starts a real `gammity run` for the end-to-end tests, on a temporary config with three users and
-// one file stream. Playwright runs this as its web server; it stays in the foreground until it
+// two file streams. Playwright runs this as its web server; it stays in the foreground until it
 // is stopped, then removes the temporary files.
 //
 // The directory of the temporary files is ui/e2e/.run (ignored by git): `config.json` is the file
@@ -43,6 +43,12 @@ const config = {
       name: 'Demo channel',
       tags: ['e2e'],
       inputs: [{ type: 'file', id: 'main', path: join(root, 'tests', 'fixtures', 'h264_aac_spts.ts') }],
+      outputs: [{ type: 'http_ts', id: 'ts' }],
+    },
+    {
+      id: 'second',
+      name: 'Second channel',
+      inputs: [{ type: 'file', id: 'main', path: join(root, 'tests', 'fixtures', 'mpeg2_mp2_spts.ts') }],
       outputs: [{ type: 'http_ts', id: 'ts' }],
     },
   ],

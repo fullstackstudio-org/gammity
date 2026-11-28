@@ -19,7 +19,7 @@ use gammity_core::StreamEventKind;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::ApiState;
-use crate::dto::{InputHealth, OutputState, StreamState};
+use crate::dto::{InputHealth, MuxServiceState, MuxState, OutputState, StreamState};
 use crate::snapshot::{self, Snapshot};
 
 /// `Content-Type` of the exposition.
@@ -162,6 +162,13 @@ const OUTPUT_STATES: [(OutputState, &str); 7] = [
     (OutputState::Stopped, "stopped"),
     (OutputState::Unavailable, "unavailable"),
     (OutputState::Disabled, "disabled"),
+];
+
+const MUX_SERVICE_STATES: [(MuxServiceState, &str); 4] = [
+    (MuxServiceState::Waiting, "waiting"),
+    (MuxServiceState::Running, "running"),
+    (MuxServiceState::PidConflict, "pid_conflict"),
+    (MuxServiceState::Overflow, "overflow"),
 ];
 
 fn gauge(name: &'static str, help: &'static str) -> Family {
@@ -334,6 +341,11 @@ pub fn render_snapshot(snap: &Snapshot) -> String {
         }
     }
 
+    let mut m = MuxFamilies::new();
+    for mux in &snap.muxes {
+        m.add(mux);
+    }
+
     // Process numbers. Missing values (no /proc) are left out rather than reported as zero.
     let mut cpu = counter(
         "process_cpu_seconds_total",
@@ -387,14 +399,210 @@ pub fn render_snapshot(snap: &Snapshot) -> String {
         &output_bytes,
         &output_drops,
         &output_failures,
-        &cpu,
-        &rss,
-        &threads,
-        &fds,
     ] {
         family.render(&mut out);
     }
+    for family in m.all() {
+        family.render(&mut out);
+    }
+    for family in [&cpu, &rss, &threads, &fds] {
+        family.render(&mut out);
+    }
     out
+}
+
+/// The metric families of the multiplexes. Labels: `mux`, plus `service` (the `service_id`),
+/// `output` and `state` where they apply; all bounded by the config.
+struct MuxFamilies {
+    onair: Family,
+    target: Family,
+    bitrate: Family,
+    payload: Family,
+    null_fill: Family,
+    cc: Family,
+    sessions: Family,
+    slot_skips: Family,
+    eit_deferred: Family,
+    restarts: Family,
+    service_state: Family,
+    service_bps: Family,
+    queue_time: Family,
+    clock_offset: Family,
+    late: Family,
+    overflow: Family,
+    resync: Family,
+    lagged: Family,
+    output_status: Family,
+    output_bytes: Family,
+    output_drops: Family,
+    output_failures: Family,
+}
+
+impl MuxFamilies {
+    fn new() -> Self {
+        Self {
+            onair: gauge(
+                "gammity_mux_onair",
+                "1 when at least one service of the multiplex is on air.",
+            ),
+            target: gauge(
+                "gammity_mux_target_bitrate_bps",
+                "Configured constant bitrate of the multiplex, bits per second.",
+            ),
+            bitrate: gauge(
+                "gammity_mux_output_bitrate_bps",
+                "Measured bitrate of the outgoing multiplex, bits per second.",
+            ),
+            payload: gauge(
+                "gammity_mux_payload_bitrate_bps",
+                "Bits per second of service packets in the multiplex.",
+            ),
+            null_fill: gauge(
+                "gammity_mux_null_fill_percent",
+                "Share of the multiplex slots that carried null packets, percent.",
+            ),
+            cc: counter(
+                "gammity_mux_cc_errors_total",
+                "Continuity counter errors in the outgoing multiplex.",
+            ),
+            sessions: gauge("gammity_mux_sessions", "Client sessions of the multiplex."),
+            slot_skips: counter(
+                "gammity_mux_slot_skips_total",
+                "Times the multiplexer fell more than a second behind and skipped slots.",
+            ),
+            eit_deferred: counter(
+                "gammity_mux_eit_deferred_total",
+                "EIT sections that waited for the EIT bitrate budget.",
+            ),
+            restarts: counter(
+                "gammity_mux_restarts_total",
+                "Restarts of the mux task after a failure.",
+            ),
+            service_state: gauge(
+                "gammity_mux_service_state",
+                "State of the service in the multiplex (one series per state).",
+            ),
+            service_bps: gauge(
+                "gammity_mux_service_bitrate_bps",
+                "Bitrate the service sent over the last second, bits per second.",
+            ),
+            queue_time: gauge(
+                "gammity_mux_service_queue_time_seconds",
+                "Time the last PCR packet of the service waited in the multiplexer.",
+            ),
+            clock_offset: gauge(
+                "gammity_mux_service_clock_offset_ppm",
+                "Offset of the clock model of the service, parts per million.",
+            ),
+            late: counter(
+                "gammity_mux_service_late_packets_total",
+                "Packets that missed their due time and went into the next free slot.",
+            ),
+            overflow: counter(
+                "gammity_mux_service_overflow_dropped_total",
+                "Packets dropped because they were too late or the queue was full.",
+            ),
+            resync: counter(
+                "gammity_mux_service_clock_resync_total",
+                "Times the clock model of the service was re-anchored.",
+            ),
+            lagged: counter(
+                "gammity_mux_service_input_lagged_total",
+                "Packets lost on the stream bus because the multiplexer could not keep up.",
+            ),
+            output_status: gauge(
+                "gammity_mux_output_status",
+                "State of the output of the multiplex (one series per state).",
+            ),
+            output_bytes: counter(
+                "gammity_mux_output_bytes_total",
+                "Bytes the output of the multiplex delivered.",
+            ),
+            output_drops: counter(
+                "gammity_mux_output_dropped_chunks_total",
+                "Chunks the output of the multiplex dropped because it could not keep up.",
+            ),
+            output_failures: counter(
+                "gammity_mux_output_failures_total",
+                "Times the output of the multiplex failed and was restarted.",
+            ),
+        }
+    }
+
+    fn add(&mut self, mux: &snapshot::MuxSample) {
+        let id = mux.id.as_str();
+        let l = [("mux", id)];
+        self.onair.add(&l, flag(mux.status == MuxState::Onair));
+        self.target.add(&l, mux.target_bps);
+        self.bitrate.add(&l, mux.bitrate_bps);
+        self.payload.add(&l, mux.payload_bps);
+        self.null_fill
+            .add(&l, format!("{:.2}", mux.null_fill_percent));
+        self.cc.add(&l, mux.cc_errors);
+        self.sessions.add(&l, mux.sessions);
+        self.slot_skips.add(&l, mux.slot_skips);
+        self.eit_deferred.add(&l, mux.eit_deferred);
+        self.restarts.add(&l, mux.restarts);
+        for s in &mux.services {
+            let service = s.service_id.to_string();
+            let sl = [("mux", id), ("service", service.as_str())];
+            for (state, name) in MUX_SERVICE_STATES {
+                self.service_state.add(
+                    &[("mux", id), ("service", service.as_str()), ("state", name)],
+                    flag(state == s.state),
+                );
+            }
+            self.service_bps.add(&sl, s.bitrate_bps);
+            self.queue_time.add(&sl, format!("{:.6}", s.queue_time_s));
+            self.clock_offset
+                .add(&sl, format!("{:.3}", s.clock_offset_ppm));
+            self.late.add(&sl, s.late_packets);
+            self.overflow.add(&sl, s.overflow_dropped);
+            self.resync.add(&sl, s.clock_resync);
+            self.lagged.add(&sl, s.input_lagged);
+        }
+        for o in &mux.outputs {
+            let ol = [("mux", id), ("output", o.id.as_str())];
+            for (state, name) in OUTPUT_STATES {
+                self.output_status.add(
+                    &[("mux", id), ("output", o.id.as_str()), ("state", name)],
+                    flag(state == o.state),
+                );
+            }
+            if let Some((bytes, dropped, failed)) = o.counters {
+                self.output_bytes.add(&ol, bytes);
+                self.output_drops.add(&ol, dropped);
+                self.output_failures.add(&ol, failed);
+            }
+        }
+    }
+
+    fn all(&self) -> [&Family; 22] {
+        [
+            &self.onair,
+            &self.target,
+            &self.bitrate,
+            &self.payload,
+            &self.null_fill,
+            &self.cc,
+            &self.sessions,
+            &self.slot_skips,
+            &self.eit_deferred,
+            &self.restarts,
+            &self.service_state,
+            &self.service_bps,
+            &self.queue_time,
+            &self.clock_offset,
+            &self.late,
+            &self.overflow,
+            &self.resync,
+            &self.lagged,
+            &self.output_status,
+            &self.output_bytes,
+            &self.output_drops,
+            &self.output_failures,
+        ]
+    }
 }
 
 #[cfg(test)]

@@ -8,6 +8,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+mod mux;
+pub use mux::*;
+
 /// Overall state of a stream, as shown in the dashboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -1192,6 +1195,9 @@ pub struct ConfigChanged {
     pub source: String,
     /// Streams whose config changed.
     pub streams: Vec<String>,
+    /// Multiplexes whose config changed.
+    #[serde(default)]
+    pub multiplexes: Vec<String>,
 }
 
 /// The config file was rejected (`config.invalid`).
@@ -1259,6 +1265,18 @@ pub enum ServerMessage {
     /// The PSI/SI tree of one side of a stream changed (topic `stream:<id>`).
     #[serde(rename = "stream.psi")]
     StreamPsi(Box<StreamPsi>),
+    /// All multiplexes; sent after subscribing to `multiplexes` and after a resync.
+    #[serde(rename = "multiplexes.snapshot")]
+    MuxesSnapshot(MuxesSnapshot),
+    /// Changed multiplexes, once per second.
+    #[serde(rename = "multiplexes.update")]
+    MuxesUpdate(MuxesUpdate),
+    /// Numbers of one multiplex, once per second (topic `multiplex:<id>`).
+    #[serde(rename = "multiplex.detail")]
+    MuxDetail(Box<MuxDetail>),
+    /// The PSI/SI tree of a multiplex changed (topic `multiplex:<id>`).
+    #[serde(rename = "multiplex.psi")]
+    MuxPsi(Box<MuxPsi>),
     /// A minute of history was closed, once per minute (topic `history`).
     #[serde(rename = "history.tick")]
     HistoryTick(HistoryBucket),
@@ -1334,9 +1352,10 @@ pub struct HistoryResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type")]
 pub enum ClientMessage {
-    /// Start receiving topics: `streams`, `system`, `sessions`, `logs`, `history`, or
-    /// `stream:<id>` for the detail of one stream (`stream.detail` every second and
-    /// `stream.psi` when a PSI/SI tree changes).
+    /// Start receiving topics: `streams`, `multiplexes`, `system`, `sessions`, `logs`,
+    /// `history`, `stream:<id>` for the detail of one stream (`stream.detail` every second and
+    /// `stream.psi` when a PSI/SI tree changes), or `multiplex:<id>` for one multiplex
+    /// (`multiplex.detail` and `multiplex.psi`).
     #[serde(rename = "subscribe")]
     Subscribe {
         /// The topics.
@@ -2096,6 +2115,11 @@ struct ApiTypes {
     adapter_services: AdapterServicesInfo,
     adapter_device: AdapterDevice,
     adapter_write: AdapterWrite,
+    mux_row: MuxRow,
+    mux_status: MuxStatus,
+    mux_psi: MuxPsiResponse,
+    mux_pids: MuxPidsResponse,
+    mux_write: MuxWrite,
     write_result: WriteResult,
     validation: ValidationResult,
 }

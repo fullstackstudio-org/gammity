@@ -25,13 +25,16 @@ use tokio_util::sync::CancellationToken;
 use crate::convert;
 use crate::dto::PidKind;
 use crate::dto::{
-    HistoryResponse, InputHealth, InputInfo, InputRef, OutputInfo, OutputState, PreviewInfo,
-    PreviewMode, PreviewState, ServerMessage, SessionInfo, SessionsSnapshot, SessionsUpdate,
-    StreamCounters, StreamRow, StreamState, StreamStatus, StreamsSnapshot, StreamsUpdate,
-    SystemInfo, SystemStats,
+    HistoryResponse, InputHealth, InputInfo, InputRef, MuxesUpdate, OutputInfo, OutputState,
+    PreviewInfo, PreviewMode, PreviewState, PsiDetail, ServerMessage, SessionInfo,
+    SessionsSnapshot, SessionsUpdate, StreamCounters, StreamRow, StreamState, StreamStatus,
+    StreamsSnapshot, StreamsUpdate, SystemInfo, SystemStats,
 };
 use crate::history::{BUCKET_SECONDS, FleetSecond, History, StreamSecond};
 use crate::sys;
+
+mod mux;
+use mux::MuxHubState;
 
 /// Interval between two collections.
 pub const TICK: Duration = Duration::from_secs(1);
@@ -56,10 +59,14 @@ pub struct HubFrame {
     /// `sessions.update` message, only in a frame where a session was added, changed or
     /// removed.
     pub sessions: Option<Utf8Bytes>,
+    /// `multiplexes.update` message (every tick, like `streams.update`).
+    pub muxes: Utf8Bytes,
 }
 
 #[derive(Debug, Default)]
 struct HubState {
+    /// The multiplex rows and rates.
+    mux: MuxHubState,
     seq: u64,
     order: Vec<String>,
     rows: HashMap<String, StreamRow>,
@@ -90,6 +97,8 @@ struct Inner {
     rates: Mutex<sys::Rates>,
     /// The preview outputs, once the server has set them up.
     previews: OnceLock<PreviewRegistry>,
+    /// Decoded PSI/SI trees of the multiplexes, by id, with the revision they were made from.
+    mux_trees: Mutex<HashMap<String, (u64, Arc<PsiDetail>)>>,
 }
 
 /// Collects and publishes statistics. Cheap to clone; clones share state.
@@ -113,6 +122,7 @@ impl StatsHub {
                 state: RwLock::new(HubState::default()),
                 rates: Mutex::new(sys::Rates::new()),
                 previews: OnceLock::new(),
+                mux_trees: Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -193,6 +203,16 @@ impl StatsHub {
         StreamsSnapshot {
             seq: state.seq,
             streams,
+        }
+    }
+
+    /// All multiplexes in config order.
+    #[must_use]
+    pub fn mux_snapshot(&self) -> crate::dto::MuxesSnapshot {
+        let multiplexes = self.mux_rows();
+        crate::dto::MuxesSnapshot {
+            seq: self.seq(),
+            multiplexes,
         }
     }
 
@@ -402,6 +422,8 @@ impl StatsHub {
         let session_update = diff_sessions(&state.sessions, &live_infos);
         state.sessions = live_infos;
 
+        let mux_tick = state.mux.collect(&config, &runtime, &session_counts, now);
+
         let in_bps: u64 = state.rows.values().map(|r| r.input_bitrate_bps).sum();
         let out_bps = out_bytes_delta.saturating_mul(8);
         let system = SystemStats {
@@ -475,6 +497,12 @@ impl StatsHub {
             system: to_text(&ServerMessage::SystemStats(system)),
             history: closed.map(|b| to_text(&ServerMessage::HistoryTick((*b).clone()))),
             sessions: session_message,
+            muxes: to_text(&ServerMessage::MuxesUpdate(MuxesUpdate {
+                seq,
+                changed: mux_tick.changed,
+                removed: mux_tick.removed,
+                order: mux_tick.order,
+            })),
         });
         // No receivers is the normal case without open dashboards.
         let _ = self.inner.tx.send(Arc::clone(&frame));

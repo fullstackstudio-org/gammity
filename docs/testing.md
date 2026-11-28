@@ -226,11 +226,13 @@ npm run test:e2e                  # builds the UI, then runs the tests
 ```
 
 `e2e/serve.mjs` is Playwright's web server: it builds `gammity`, writes a temporary config in `ui/e2e/.run/`
-(users `admin`, `operator` and `observer` with one known test password, and one file stream from
+(users `admin`, `operator` and `observer` with one known test password, and two file streams from
 `tests/fixtures`) and runs `gammity run` on `127.0.0.1:18080` (`GAMMITY_E2E_PORT` changes the port). The tests
 read `ui/e2e/.run/config.json` back to check what the dashboard saved. They cover: login, the stream table and
 the stream page, creating a stream with a UDP input and an HLS output through the form (and finding it in the
-JSON file), server problems at their field, secrets that stay hidden and are kept, two browsers editing one stream
+JSON file), creating a multiplex from two streams through the form (the form refuses a clashing channel number
+before sending, the multiplex comes on air with both services, a service is removed again and the stream page links
+back), server problems at their field, secrets that stay hidden and are kept, two browsers editing one stream
 (the second gets the conflict message, re-applies and both changes end up in the file), the JSON editor with its
 review step, user management and an observer without editing controls. Everything is local; no real stream
 addresses and no mail are involved.

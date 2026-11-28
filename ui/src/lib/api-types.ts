@@ -364,6 +364,8 @@ export type ClientMessage = {
 
 /** A new config is running (`config.changed`). */
 export interface ConfigChanged {
+  /** Multiplexes whose config changed. */
+  multiplexes?: string[];
   /** The new revision. */
   revision: string;
   /** `file` for a change of the config file. */
@@ -877,6 +879,266 @@ export interface MeInfo {
   user?: string | null;
 }
 
+/** Counters of the multiplexer. */
+export interface MuxCounters {
+  /** EIT sections that waited for the `eit.max_kbps` budget. */
+  eit_deferred: number;
+  /** Passed EIT sections dropped because the EIT queue was full. */
+  eit_dropped: number;
+  /** Slots that carried an EIT packet. */
+  eit_packets: number;
+  /** Panics of ingest tasks. */
+  ingest_panics: number;
+  /** Slots that carried a null packet. */
+  null_packets: number;
+  /** Panics of the mux task. */
+  panics: number;
+  /** Slots that carried a service packet. */
+  payload_packets: number;
+  /** Restarts because bitrate, delay or PID settings changed, or one was asked for. */
+  planned_restarts: number;
+  /** Restarts after a failure. */
+  restarts: number;
+  /** Slots that carried PAT, PMT, SDT, NIT, TDT or TOT. */
+  si_packets: number;
+  /** Times the multiplexer fell more than a second behind and skipped slots. */
+  slot_skips: number;
+  /** Packets sent (CBR slots filled); restarts of the mux task begin again at zero. */
+  slots: number;
+  /** Times the mux task was started. */
+  starts: number;
+}
+
+/** `multiplex.detail`: the numbers of one multiplex, once per second to clients subscribed
+ * to `multiplex:<id>`. */
+export interface MuxDetail {
+  /** Multiplex id. */
+  multiplex: string;
+  /** Everything about the multiplex, as `GET /multiplexes/{id}/status` returns it. */
+  status: MuxStatus;
+  /** Server time, Unix milliseconds. */
+  time_ms: number;
+}
+
+/** PID assignment of a multiplex. */
+export interface MuxPidsInfo {
+  /** PIDs per block. */
+  block: number;
+  /** `auto` or `preserve`. */
+  mode: string;
+  /** First PID of the first block. */
+  start: number;
+}
+
+/** `GET /multiplexes/{id}/pids`. */
+export interface MuxPidsResponse {
+  /** Numbers and per-PID table of the outgoing stream. */
+  analyzer: AnalyzerInfo;
+  /** Multiplex id. */
+  multiplex: string;
+}
+
+/** `multiplex.psi`: the PSI/SI tree of the outgoing stream changed (or was first sent after
+ * subscribing to `multiplex:<id>`). */
+export interface MuxPsi {
+  /** Multiplex id. */
+  multiplex: string;
+  /** The tree; absent when it was cleared. */
+  tree?: PsiDetail | null;
+}
+
+/** `GET /multiplexes/{id}/psi`. */
+export interface MuxPsiResponse {
+  /** Multiplex id. */
+  multiplex: string;
+  /** The tree of the outgoing stream; absent until a table was received. */
+  tree?: PsiDetail | null;
+}
+
+/** One row of the multiplex table. */
+export interface MuxRow {
+  /** The measured bitrate of the outgoing transport stream, bits per second. */
+  bitrate_bps: number;
+  /** Continuity errors in the outgoing stream (should stay 0). */
+  cc_errors: number;
+  /** Free-form description from the config. */
+  description?: string | null;
+  /** Bits per second of EIT packets. */
+  eit_bps: number;
+  /** Whether the multiplex is enabled in the config. */
+  enabled: boolean;
+  /** Multiplex id. */
+  id: string;
+  /** Short reason when the state is `error`. */
+  issue?: string | null;
+  /** Display name (the id when the config has no name). */
+  name: string;
+  /** `network_id` of the NIT, when set. */
+  network_id?: number | null;
+  /** Network name of the NIT, when set. */
+  network_name?: string | null;
+  /** Bits per second of null packets (the unused part of the bitrate). */
+  null_bps: number;
+  /** `original_network_id`. */
+  onid: number;
+  /** Outputs that run. */
+  outputs_running: number;
+  /** Configured outputs that are enabled. */
+  outputs_total: number;
+  /** Bits per second of service packets over the last second. */
+  payload_bps: number;
+  /** Services with a PID conflict or an overflow. */
+  services_problem: number;
+  /** Services on air. */
+  services_running: number;
+  /** Configured services. */
+  services_total: number;
+  /** Services that wait for their stream. */
+  services_waiting: number;
+  /** Client sessions of the multiplex. */
+  sessions: number;
+  /** Bits per second of PAT, PMT, SDT, NIT, TDT and TOT packets. */
+  si_bps: number;
+  /** Overall state. */
+  status: MuxState;
+  /** Tags from the config. */
+  tags: string[];
+  /** The configured constant bitrate, bits per second. */
+  target_bitrate_bps: number;
+  /** `transport_stream_id`. */
+  tsid: number;
+}
+
+/** One service of a multiplex. */
+export interface MuxServiceInfo {
+  /** Bits per second the service sent over the last second. */
+  bitrate_bps: number;
+  /** Offset of the service's clock model against the local clock, parts per million. */
+  clock_offset_ppm: number;
+  /** Times the clock model was re-anchored (PCR jump, discontinuity, input switch). */
+  clock_resync: number;
+  /** How its EIT is produced: `auto`, `pass` or `off`. */
+  eit: string;
+  /** Packets lost on the stream bus (the multiplexer could not keep up). */
+  input_lagged: number;
+  /** Packets that missed their due time and went into the next free slot. */
+  late_packets: number;
+  /** Logical channel number. */
+  lcn?: number | null;
+  /** The service name in the SDT: the configured name, else the name in the SDT the
+   * multiplex sends, else the stream name. */
+  name: string;
+  /** Packets dropped: more than `delay_ms` late, or the queue was full. */
+  overflow_dropped: number;
+  /** First PID of the service's block (auto PID mode). */
+  pid_base?: number | null;
+  /** Elementary streams left out because their group in the PID block was full. */
+  pid_block_exhausted: number;
+  /** Last PID of the service's block. */
+  pid_end?: number | null;
+  /** Program taken from the stream, when set. */
+  pnr?: number | null;
+  /** Packets waiting in the queue. */
+  queue_packets: number;
+  /** Time the last PCR packet waited in the multiplexer, milliseconds. */
+  queue_time_ms: number;
+  /** `service_id` in the multiplex. */
+  service_id: number;
+  /** DVB service type, when configured. */
+  service_type?: number | null;
+  /** State. */
+  state: MuxServiceState;
+  /** Id of the stream that supplies the service. */
+  stream: string;
+  /** Name of that stream (its id when it has no name or does not exist). */
+  stream_name: string;
+  /** The state of that stream; absent when the config has no such stream. */
+  stream_status?: StreamState | null;
+  /** `visible_service_flag`. */
+  visible: boolean;
+}
+
+/** State of one service of a multiplex. */
+export type MuxServiceState = "waiting" | "running" | "pid_conflict" | "overflow";
+
+/** What the outgoing transport stream says about its own SI tables, read by the analyzer
+ * of the multiplex. */
+export interface MuxSiInfo {
+  /** Services with an EIT present/following. */
+  eit_services: number;
+  /** Number of transport streams in the NIT actual. */
+  nit_transport_streams: number;
+  /** Version of the NIT actual. */
+  nit_version?: number | null;
+  /** Number of programs in the PAT. */
+  pat_programs: number;
+  /** Version of the PAT. */
+  pat_version?: number | null;
+  /** Number of services in the SDT actual. */
+  sdt_services: number;
+  /** Version of the SDT actual. */
+  sdt_version?: number | null;
+  /** Time from the TDT/TOT of the multiplex, Unix milliseconds. */
+  time_ms?: number | null;
+  /** The TOT is present. */
+  tot: boolean;
+}
+
+/** Overall state of a multiplex. */
+export type MuxState = "onair" | "error" | "off" | "starting";
+
+/** Everything about one multiplex (`GET /multiplexes/{id}/status`, `multiplex.detail`). */
+export interface MuxStatus {
+  /** Numbers of the outgoing transport stream (without the PSI model). */
+  analyzer: AnalyzerInfo;
+  /** Counters of the multiplexer. */
+  counters: MuxCounters;
+  /** `delay_ms` of the config. */
+  delay_ms: number;
+  /** All outputs. */
+  outputs: OutputInfo[];
+  /** PID assignment of the config. */
+  pids: MuxPidsInfo;
+  /** The services, in config order. */
+  services: MuxServiceInfo[];
+  /** Client sessions of this multiplex. */
+  sessions: SessionInfo[];
+  /** The SI tables of the outgoing stream. */
+  si: MuxSiInfo;
+  /** The table row of this multiplex. */
+  summary: MuxRow;
+  /** Problems found while building the multiplex. */
+  warnings: string[];
+}
+
+/** Data of a successful multiplex mutation. */
+export interface MuxWrite {
+  /** The multiplex id. */
+  id: string;
+  /** The new short revision. */
+  revision: string;
+}
+
+/** All multiplexes (`multiplexes.snapshot`). */
+export interface MuxesSnapshot {
+  /** All multiplexes in config order. */
+  multiplexes: MuxRow[];
+  /** Sequence number; updates with a lower or equal number are already included. */
+  seq: number;
+}
+
+/** Changed multiplexes (`multiplexes.update`, once per second). */
+export interface MuxesUpdate {
+  /** Full rows of the multiplexes that changed. */
+  changed: MuxRow[];
+  /** All multiplex ids in config order, only when the order or the set changed. */
+  order?: string[] | null;
+  /** Ids of multiplexes that no longer exist. */
+  removed: string[];
+  /** Sequence number. */
+  seq: number;
+}
+
 /** Network interface rates. */
 export interface NetRate {
   /** Interface name. */
@@ -1237,6 +1499,14 @@ export type ServerMessage = (Hello & {
   type: "stream.detail";
 }) | (StreamPsi & {
   type: "stream.psi";
+}) | (MuxesSnapshot & {
+  type: "multiplexes.snapshot";
+}) | (MuxesUpdate & {
+  type: "multiplexes.update";
+}) | (MuxDetail & {
+  type: "multiplex.detail";
+}) | (MuxPsi & {
+  type: "multiplex.psi";
 }) | (HistoryBucket & {
   type: "history.tick";
 }) | (AdaptersSnapshot & {

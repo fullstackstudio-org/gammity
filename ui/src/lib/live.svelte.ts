@@ -7,6 +7,8 @@ import type {
   HistoryBucket,
   HistoryResponse,
   LogLine,
+  MuxRow,
+  MuxStatus,
   PsiDetail,
   ServerMessage,
   SessionInfo,
@@ -18,6 +20,7 @@ import type {
 import { auth } from './auth.svelte';
 import { api } from './api';
 import { shortRevision } from './format';
+import { muxesOf, type CfgMux } from './muxcfg';
 import { streamsOf, type CfgStream } from './streamcfg';
 import { toasts } from './toast.svelte';
 
@@ -100,16 +103,28 @@ class LiveState {
   previews = $state.raw<Record<string, { etag: string; time_ms: number }>>({});
   /** Per-stream settings of the running config. */
   streamConfig = $state.raw<Record<string, CfgStream>>({});
+  /** Multiplex ids in config order. */
+  muxOrder = $state<string[]>([]);
+  muxRows = $state<Record<string, MuxRow>>({});
+  /** True once the first multiplex snapshot arrived. */
+  muxLoaded = $state(false);
+  /** Per-multiplex settings of the running config. */
+  muxConfig = $state.raw<Record<string, CfgMux>>({});
+  /** Latest `multiplex.detail` per watched multiplex. */
+  muxDetails = $state.raw<Record<string, MuxStatus>>({});
+  /** The PSI/SI tree of the outgoing stream per watched multiplex; null once cleared. */
+  muxPsi = $state.raw<Record<string, PsiDetail | null>>({});
   /** The running config as the server sent it (secrets redacted). */
   configRaw = $state.raw<unknown>(null);
   /** Whether the API may write the config file (`GET /config`); false in read-only mode. */
   configWritable = $state(true);
   /** The latest `config.changed` message: editors compare its `seq` and revision with what they loaded. */
-  configChange = $state<{ seq: number; revision: string; source: string; streams: string[] }>({
+  configChange = $state<{ seq: number; revision: string; source: string; streams: string[]; multiplexes: string[] }>({
     seq: 0,
     revision: '',
     source: '',
     streams: [],
+    multiplexes: [],
   });
   /** True once the first snapshot arrived. */
   loaded = $state(false);
@@ -138,6 +153,8 @@ class LiveState {
   private lastRevision = '';
   /** Streams with an open detail page, with how many pages watch them. */
   private watched = new Map<string, number>();
+  /** Multiplexes with an open detail page, with how many pages watch them. */
+  private watchedMux = new Map<string, number>();
 
   /** Config changes are possible: an admin, and the server may write the file. */
   get canEditConfig(): boolean {
@@ -147,6 +164,11 @@ class LiveState {
   /** The streams in config order. */
   get streams(): StreamRow[] {
     return this.order.map((id) => this.rows[id]).filter((r): r is StreamRow => r !== undefined);
+  }
+
+  /** The multiplexes in config order. */
+  get muxes(): MuxRow[] {
+    return this.muxOrder.map((id) => this.muxRows[id]).filter((r): r is MuxRow => r !== undefined);
   }
 
   /** The numbers on screen are not current: disconnected, or the server went quiet. */
@@ -195,6 +217,30 @@ class LiveState {
     } else {
       this.watched.set(id, n - 1);
     }
+  }
+
+  /** Starts the per-second detail of a multiplex (`multiplex:<id>`); pair with `unwatchMux`. */
+  watchMux(id: string) {
+    const n = this.watchedMux.get(id) ?? 0;
+    this.watchedMux.set(id, n + 1);
+    if (n === 0) this.sendTopics('subscribe', [`multiplex:${id}`]);
+  }
+
+  /** Stops the detail of a multiplex when no page watches it any more. */
+  unwatchMux(id: string) {
+    const n = this.watchedMux.get(id) ?? 0;
+    if (n <= 1) {
+      this.watchedMux.delete(id);
+      this.sendTopics('unsubscribe', [`multiplex:${id}`]);
+    } else {
+      this.watchedMux.set(id, n - 1);
+    }
+  }
+
+  /** Seeds the detail of a multiplex from the first REST load, until the socket delivers. */
+  seedMuxDetail(id: string, status: MuxStatus) {
+    if (this.muxDetails[id]) return;
+    this.muxDetails = { ...this.muxDetails, [id]: status };
   }
 
   /** Seeds the detail of a stream from the first REST load, until the socket delivers. */
@@ -274,6 +320,7 @@ class LiveState {
       this.configRaw = view.config;
       this.configWritable = view.writable;
       this.streamConfig = streamsOf(view.config);
+      this.muxConfig = muxesOf(view.config);
     } catch {
       // The stream table works without the extra columns.
     }
@@ -289,9 +336,12 @@ class LiveState {
       this.attempt = 0;
       this.conn = 'open';
       this.lastMessageAt = Date.now();
-      ws.send(JSON.stringify({ type: 'subscribe', topics: ['streams', 'system', 'sessions', 'logs', 'history'] }));
-      const streams = [...this.watched.keys()].map((id) => `stream:${id}`);
-      if (streams.length > 0) ws.send(JSON.stringify({ type: 'subscribe', topics: streams }));
+      ws.send(JSON.stringify({ type: 'subscribe', topics: ['streams', 'multiplexes', 'system', 'sessions', 'logs', 'history'] }));
+      const details = [
+        ...[...this.watched.keys()].map((id) => `stream:${id}`),
+        ...[...this.watchedMux.keys()].map((id) => `multiplex:${id}`),
+      ];
+      if (details.length > 0) ws.send(JSON.stringify({ type: 'subscribe', topics: details }));
       void this.loadHistory();
       void this.loadConfig();
     };
@@ -360,6 +410,27 @@ class LiveState {
         this.spark = spark;
         break;
       }
+      case 'multiplexes.snapshot': {
+        const rows: Record<string, MuxRow> = {};
+        for (const r of m.multiplexes) rows[r.id] = r;
+        this.muxRows = rows;
+        this.muxOrder = m.multiplexes.map((r) => r.id);
+        this.muxLoaded = true;
+        break;
+      }
+      case 'multiplexes.update': {
+        for (const id of m.removed) delete this.muxRows[id];
+        for (const r of m.changed) this.muxRows[r.id] = r;
+        if (m.order) this.muxOrder = m.order;
+        else if (m.removed.length > 0) this.muxOrder = this.muxOrder.filter((id) => !m.removed.includes(id));
+        break;
+      }
+      case 'multiplex.detail':
+        if (this.watchedMux.has(m.multiplex)) this.muxDetails = { ...this.muxDetails, [m.multiplex]: m.status };
+        break;
+      case 'multiplex.psi':
+        this.muxPsi = { ...this.muxPsi, [m.multiplex]: m.tree ?? null };
+        break;
       case 'stream.detail':
         if (this.watched.has(m.stream)) this.onDetail(m.stream, m.status);
         break;
@@ -417,11 +488,13 @@ class LiveState {
           revision: m.revision,
           source: m.source,
           streams: m.streams,
+          multiplexes: m.multiplexes ?? [],
         };
         void this.loadConfig();
         if (m.revision !== this.lastRevision) {
           this.lastRevision = m.revision;
-          const streams = m.streams.length > 0 ? `: ${m.streams.join(', ')}` : '';
+          const changed = [...m.streams, ...(m.multiplexes ?? [])];
+          const streams = changed.length > 0 ? `: ${changed.join(', ')}` : '';
           toasts.show('ok', `Config reloaded (${shortRevision(m.revision)})${streams}`);
         }
         break;

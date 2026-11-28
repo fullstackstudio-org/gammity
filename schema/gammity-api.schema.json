@@ -1124,7 +1124,7 @@
       "description": "Messages from the client to the server.",
       "oneOf": [
         {
-          "description": "Start receiving topics: `streams`, `system`, `sessions`, `logs`, `history`, or\n`stream:<id>` for the detail of one stream (`stream.detail` every second and\n`stream.psi` when a PSI/SI tree changes).",
+          "description": "Start receiving topics: `streams`, `multiplexes`, `system`, `sessions`, `logs`,\n`history`, `stream:<id>` for the detail of one stream (`stream.detail` every second and\n`stream.psi` when a PSI/SI tree changes), or `multiplex:<id>` for one multiplex\n(`multiplex.detail` and `multiplex.psi`).",
           "properties": {
             "topics": {
               "description": "The topics.",
@@ -1183,6 +1183,14 @@
     "ConfigChanged": {
       "description": "A new config is running (`config.changed`).",
       "properties": {
+        "multiplexes": {
+          "default": [],
+          "description": "Multiplexes whose config changed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "revision": {
           "description": "The new revision.",
           "type": "string"
@@ -2768,6 +2776,857 @@
       ],
       "type": "object"
     },
+    "MuxCounters": {
+      "description": "Counters of the multiplexer.",
+      "properties": {
+        "eit_deferred": {
+          "description": "EIT sections that waited for the `eit.max_kbps` budget.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "eit_dropped": {
+          "description": "Passed EIT sections dropped because the EIT queue was full.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "eit_packets": {
+          "description": "Slots that carried an EIT packet.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ingest_panics": {
+          "description": "Panics of ingest tasks.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "null_packets": {
+          "description": "Slots that carried a null packet.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "panics": {
+          "description": "Panics of the mux task.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "payload_packets": {
+          "description": "Slots that carried a service packet.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "planned_restarts": {
+          "description": "Restarts because bitrate, delay or PID settings changed, or one was asked for.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "restarts": {
+          "description": "Restarts after a failure.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "si_packets": {
+          "description": "Slots that carried PAT, PMT, SDT, NIT, TDT or TOT.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "slot_skips": {
+          "description": "Times the multiplexer fell more than a second behind and skipped slots.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "slots": {
+          "description": "Packets sent (CBR slots filled); restarts of the mux task begin again at zero.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "starts": {
+          "description": "Times the mux task was started.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "slots",
+        "payload_packets",
+        "si_packets",
+        "eit_packets",
+        "null_packets",
+        "slot_skips",
+        "eit_deferred",
+        "eit_dropped",
+        "starts",
+        "restarts",
+        "planned_restarts",
+        "panics",
+        "ingest_panics"
+      ],
+      "type": "object"
+    },
+    "MuxDetail": {
+      "description": "`multiplex.detail`: the numbers of one multiplex, once per second to clients subscribed\nto `multiplex:<id>`.",
+      "properties": {
+        "multiplex": {
+          "description": "Multiplex id.",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/MuxStatus",
+          "description": "Everything about the multiplex, as `GET /multiplexes/{id}/status` returns it."
+        },
+        "time_ms": {
+          "description": "Server time, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "multiplex",
+        "time_ms",
+        "status"
+      ],
+      "type": "object"
+    },
+    "MuxPidsInfo": {
+      "description": "PID assignment of a multiplex.",
+      "properties": {
+        "block": {
+          "description": "PIDs per block.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mode": {
+          "description": "`auto` or `preserve`.",
+          "type": "string"
+        },
+        "start": {
+          "description": "First PID of the first block.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "mode",
+        "start",
+        "block"
+      ],
+      "type": "object"
+    },
+    "MuxPidsResponse": {
+      "description": "`GET /multiplexes/{id}/pids`.",
+      "properties": {
+        "analyzer": {
+          "$ref": "#/$defs/AnalyzerInfo",
+          "description": "Numbers and per-PID table of the outgoing stream."
+        },
+        "multiplex": {
+          "description": "Multiplex id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "multiplex",
+        "analyzer"
+      ],
+      "type": "object"
+    },
+    "MuxPsi": {
+      "description": "`multiplex.psi`: the PSI/SI tree of the outgoing stream changed (or was first sent after\nsubscribing to `multiplex:<id>`).",
+      "properties": {
+        "multiplex": {
+          "description": "Multiplex id.",
+          "type": "string"
+        },
+        "tree": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PsiDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The tree; absent when it was cleared."
+        }
+      },
+      "required": [
+        "multiplex"
+      ],
+      "type": "object"
+    },
+    "MuxPsiResponse": {
+      "description": "`GET /multiplexes/{id}/psi`.",
+      "properties": {
+        "multiplex": {
+          "description": "Multiplex id.",
+          "type": "string"
+        },
+        "tree": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PsiDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The tree of the outgoing stream; absent until a table was received."
+        }
+      },
+      "required": [
+        "multiplex"
+      ],
+      "type": "object"
+    },
+    "MuxRow": {
+      "description": "One row of the multiplex table.",
+      "properties": {
+        "bitrate_bps": {
+          "description": "The measured bitrate of the outgoing transport stream, bits per second.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cc_errors": {
+          "description": "Continuity errors in the outgoing stream (should stay 0).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "description": {
+          "description": "Free-form description from the config.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "eit_bps": {
+          "description": "Bits per second of EIT packets.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "enabled": {
+          "description": "Whether the multiplex is enabled in the config.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "Multiplex id.",
+          "type": "string"
+        },
+        "issue": {
+          "description": "Short reason when the state is `error`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Display name (the id when the config has no name).",
+          "type": "string"
+        },
+        "network_id": {
+          "description": "`network_id` of the NIT, when set.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "network_name": {
+          "description": "Network name of the NIT, when set.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "null_bps": {
+          "description": "Bits per second of null packets (the unused part of the bitrate).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "onid": {
+          "description": "`original_network_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "outputs_running": {
+          "description": "Outputs that run.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "outputs_total": {
+          "description": "Configured outputs that are enabled.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "payload_bps": {
+          "description": "Bits per second of service packets over the last second.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "services_problem": {
+          "description": "Services with a PID conflict or an overflow.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "services_running": {
+          "description": "Services on air.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "services_total": {
+          "description": "Configured services.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "services_waiting": {
+          "description": "Services that wait for their stream.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessions": {
+          "description": "Client sessions of the multiplex.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "si_bps": {
+          "description": "Bits per second of PAT, PMT, SDT, NIT, TDT and TOT packets.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/$defs/MuxState",
+          "description": "Overall state."
+        },
+        "tags": {
+          "description": "Tags from the config.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "target_bitrate_bps": {
+          "description": "The configured constant bitrate, bits per second.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tsid": {
+          "description": "`transport_stream_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "tags",
+        "enabled",
+        "status",
+        "tsid",
+        "onid",
+        "target_bitrate_bps",
+        "bitrate_bps",
+        "payload_bps",
+        "si_bps",
+        "eit_bps",
+        "null_bps",
+        "services_total",
+        "services_running",
+        "services_waiting",
+        "services_problem",
+        "outputs_total",
+        "outputs_running",
+        "sessions",
+        "cc_errors"
+      ],
+      "type": "object"
+    },
+    "MuxServiceInfo": {
+      "description": "One service of a multiplex.",
+      "properties": {
+        "bitrate_bps": {
+          "description": "Bits per second the service sent over the last second.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "clock_offset_ppm": {
+          "description": "Offset of the service's clock model against the local clock, parts per million.",
+          "format": "double",
+          "type": "number"
+        },
+        "clock_resync": {
+          "description": "Times the clock model was re-anchored (PCR jump, discontinuity, input switch).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "eit": {
+          "description": "How its EIT is produced: `auto`, `pass` or `off`.",
+          "type": "string"
+        },
+        "input_lagged": {
+          "description": "Packets lost on the stream bus (the multiplexer could not keep up).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "late_packets": {
+          "description": "Packets that missed their due time and went into the next free slot.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lcn": {
+          "description": "Logical channel number.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The service name in the SDT: the configured name, else the name in the SDT the\nmultiplex sends, else the stream name.",
+          "type": "string"
+        },
+        "overflow_dropped": {
+          "description": "Packets dropped: more than `delay_ms` late, or the queue was full.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pid_base": {
+          "description": "First PID of the service's block (auto PID mode).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pid_block_exhausted": {
+          "description": "Elementary streams left out because their group in the PID block was full.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pid_end": {
+          "description": "Last PID of the service's block.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pnr": {
+          "description": "Program taken from the stream, when set.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "queue_packets": {
+          "description": "Packets waiting in the queue.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "queue_time_ms": {
+          "description": "Time the last PCR packet waited in the multiplexer, milliseconds.",
+          "format": "double",
+          "type": "number"
+        },
+        "service_id": {
+          "description": "`service_id` in the multiplex.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "service_type": {
+          "description": "DVB service type, when configured.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/MuxServiceState",
+          "description": "State."
+        },
+        "stream": {
+          "description": "Id of the stream that supplies the service.",
+          "type": "string"
+        },
+        "stream_name": {
+          "description": "Name of that stream (its id when it has no name or does not exist).",
+          "type": "string"
+        },
+        "stream_status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StreamState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The state of that stream; absent when the config has no such stream."
+        },
+        "visible": {
+          "description": "`visible_service_flag`.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "service_id",
+        "stream",
+        "stream_name",
+        "name",
+        "visible",
+        "eit",
+        "state",
+        "bitrate_bps",
+        "clock_offset_ppm",
+        "queue_time_ms",
+        "queue_packets",
+        "late_packets",
+        "overflow_dropped",
+        "clock_resync",
+        "input_lagged",
+        "pid_block_exhausted"
+      ],
+      "type": "object"
+    },
+    "MuxServiceState": {
+      "description": "State of one service of a multiplex.",
+      "oneOf": [
+        {
+          "const": "waiting",
+          "description": "No PMT yet, or the stream does not deliver (it is off or stalled).",
+          "type": "string"
+        },
+        {
+          "const": "running",
+          "description": "On air.",
+          "type": "string"
+        },
+        {
+          "const": "pid_conflict",
+          "description": "Its PIDs clash with another service, or no PID block was free.",
+          "type": "string"
+        },
+        {
+          "const": "overflow",
+          "description": "Packets were dropped in the last second (more than `delay_ms` late, or the queue was\nfull).",
+          "type": "string"
+        }
+      ]
+    },
+    "MuxSiInfo": {
+      "description": "What the outgoing transport stream says about its own SI tables, read by the analyzer\nof the multiplex.",
+      "properties": {
+        "eit_services": {
+          "description": "Services with an EIT present/following.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nit_transport_streams": {
+          "description": "Number of transport streams in the NIT actual.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nit_version": {
+          "description": "Version of the NIT actual.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pat_programs": {
+          "description": "Number of programs in the PAT.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pat_version": {
+          "description": "Version of the PAT.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sdt_services": {
+          "description": "Number of services in the SDT actual.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sdt_version": {
+          "description": "Version of the SDT actual.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "time_ms": {
+          "description": "Time from the TDT/TOT of the multiplex, Unix milliseconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tot": {
+          "description": "The TOT is present.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "pat_programs",
+        "sdt_services",
+        "nit_transport_streams",
+        "eit_services",
+        "tot"
+      ],
+      "type": "object"
+    },
+    "MuxState": {
+      "description": "Overall state of a multiplex.",
+      "oneOf": [
+        {
+          "const": "onair",
+          "description": "At least one service is on air.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "Enabled and running, but no service is on air.",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "Disabled in the config.",
+          "type": "string"
+        },
+        {
+          "const": "starting",
+          "description": "Just started or applied; no service on air yet.",
+          "type": "string"
+        }
+      ]
+    },
+    "MuxStatus": {
+      "description": "Everything about one multiplex (`GET /multiplexes/{id}/status`, `multiplex.detail`).",
+      "properties": {
+        "analyzer": {
+          "$ref": "#/$defs/AnalyzerInfo",
+          "description": "Numbers of the outgoing transport stream (without the PSI model)."
+        },
+        "counters": {
+          "$ref": "#/$defs/MuxCounters",
+          "description": "Counters of the multiplexer."
+        },
+        "delay_ms": {
+          "description": "`delay_ms` of the config.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "outputs": {
+          "description": "All outputs.",
+          "items": {
+            "$ref": "#/$defs/OutputInfo"
+          },
+          "type": "array"
+        },
+        "pids": {
+          "$ref": "#/$defs/MuxPidsInfo",
+          "description": "PID assignment of the config."
+        },
+        "services": {
+          "description": "The services, in config order.",
+          "items": {
+            "$ref": "#/$defs/MuxServiceInfo"
+          },
+          "type": "array"
+        },
+        "sessions": {
+          "description": "Client sessions of this multiplex.",
+          "items": {
+            "$ref": "#/$defs/SessionInfo"
+          },
+          "type": "array"
+        },
+        "si": {
+          "$ref": "#/$defs/MuxSiInfo",
+          "description": "The SI tables of the outgoing stream."
+        },
+        "summary": {
+          "$ref": "#/$defs/MuxRow",
+          "description": "The table row of this multiplex."
+        },
+        "warnings": {
+          "description": "Problems found while building the multiplex.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "summary",
+        "warnings",
+        "delay_ms",
+        "pids",
+        "services",
+        "outputs",
+        "analyzer",
+        "si",
+        "counters",
+        "sessions"
+      ],
+      "type": "object"
+    },
+    "MuxWrite": {
+      "description": "Data of a successful multiplex mutation.",
+      "properties": {
+        "id": {
+          "description": "The multiplex id.",
+          "type": "string"
+        },
+        "revision": {
+          "description": "The new short revision.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "revision"
+      ],
+      "type": "object"
+    },
+    "MuxesSnapshot": {
+      "description": "All multiplexes (`multiplexes.snapshot`).",
+      "properties": {
+        "multiplexes": {
+          "description": "All multiplexes in config order.",
+          "items": {
+            "$ref": "#/$defs/MuxRow"
+          },
+          "type": "array"
+        },
+        "seq": {
+          "description": "Sequence number; updates with a lower or equal number are already included.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq",
+        "multiplexes"
+      ],
+      "type": "object"
+    },
+    "MuxesUpdate": {
+      "description": "Changed multiplexes (`multiplexes.update`, once per second).",
+      "properties": {
+        "changed": {
+          "description": "Full rows of the multiplexes that changed.",
+          "items": {
+            "$ref": "#/$defs/MuxRow"
+          },
+          "type": "array"
+        },
+        "order": {
+          "description": "All multiplex ids in config order, only when the order or the set changed.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "removed": {
+          "description": "Ids of multiplexes that no longer exist.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "seq": {
+          "description": "Sequence number.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq",
+        "changed",
+        "removed"
+      ],
+      "type": "object"
+    },
     "NetRate": {
       "description": "Network interface rates.",
       "properties": {
@@ -4149,6 +5008,62 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/MuxesSnapshot",
+          "description": "All multiplexes; sent after subscribing to `multiplexes` and after a resync.",
+          "properties": {
+            "type": {
+              "const": "multiplexes.snapshot",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/MuxesUpdate",
+          "description": "Changed multiplexes, once per second.",
+          "properties": {
+            "type": {
+              "const": "multiplexes.update",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/MuxDetail",
+          "description": "Numbers of one multiplex, once per second (topic `multiplex:<id>`).",
+          "properties": {
+            "type": {
+              "const": "multiplex.detail",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/MuxPsi",
+          "description": "The PSI/SI tree of a multiplex changed (topic `multiplex:<id>`).",
+          "properties": {
+            "type": {
+              "const": "multiplex.psi",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/HistoryBucket",
           "description": "A minute of history was closed, once per minute (topic `history`).",
           "properties": {
@@ -5452,6 +6367,21 @@
     "me": {
       "$ref": "#/$defs/MeInfo"
     },
+    "mux_pids": {
+      "$ref": "#/$defs/MuxPidsResponse"
+    },
+    "mux_psi": {
+      "$ref": "#/$defs/MuxPsiResponse"
+    },
+    "mux_row": {
+      "$ref": "#/$defs/MuxRow"
+    },
+    "mux_status": {
+      "$ref": "#/$defs/MuxStatus"
+    },
+    "mux_write": {
+      "$ref": "#/$defs/MuxWrite"
+    },
     "pids": {
       "$ref": "#/$defs/PidsResponse"
     },
@@ -5535,6 +6465,11 @@
     "adapter_services",
     "adapter_device",
     "adapter_write",
+    "mux_row",
+    "mux_status",
+    "mux_psi",
+    "mux_pids",
+    "mux_write",
     "write_result",
     "validation"
   ],

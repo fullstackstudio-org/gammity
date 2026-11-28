@@ -3,6 +3,7 @@
 pub(crate) mod adapters;
 pub(crate) mod config;
 pub(crate) mod epg;
+pub(crate) mod multiplexes;
 pub(crate) mod mutate;
 pub(crate) mod preview;
 pub(crate) mod streams;
