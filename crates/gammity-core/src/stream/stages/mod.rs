@@ -12,10 +12,16 @@
 //!   their interval.
 //! - [`CcFix`] keeps continuity counters continuous across input switches.
 //!
+//! Two stage slots ([`StageSlot`]) let a caller add its own stages without core knowing what
+//! they do: right after `select` (the descrambler of CAS sits there and sees the ECM/EMM PIDs
+//! of [`ProgramPlan::ca`]) and right after `filter_remap`. Without registered stages the
+//! pipeline is exactly the four stages above. CA data handling is described in [`ca`].
+//!
 //! [`ProcessingSpec`] is the core-side description of `processing` in the config; PID
 //! selectors stay symbolic ([`PidRef`]) and are resolved against every new PMT
 //! ([`layout::resolve`]). [`ProcessorFactory`] turns a spec into a [`Pipeline`].
 
+pub mod ca;
 pub mod carousel;
 pub mod cc_fix;
 pub mod eit_feed;
@@ -34,6 +40,7 @@ use gammity_ts::{Pat, Pmt};
 use crate::analyzer::{AnalyzerHandle, AnalyzerStage};
 use crate::stream::{PacketStage, Pipeline, PipelineFactory, StageCtx, StreamId};
 
+pub use ca::{CaMode, CaPlan, CaSelect, EcmStream, EmmStream, is_scrambled_program};
 pub use carousel::{Carousel, CarouselError, PsiCarousel, PsiVersionStore, TableKey, TablePart};
 pub use cc_fix::CcFix;
 pub use eit_feed::{EitFeed, LiveEit, SiPart, SiTable};
@@ -164,6 +171,25 @@ pub struct ProcessingSpec {
     pub pmt_interval: Duration,
     /// SDT repetition interval.
     pub sdt_interval: Duration,
+    /// Handling of CA descriptors, ECM, EMM and CAT (`processing.ca`).
+    pub ca: CaMode,
+    /// Per input slot (index of [`StageCtx::input`]): what the input needs from the CA data
+    /// because it descrambles; `None` (or a missing entry) for an input that does not.
+    pub ca_select: Vec<Option<CaSelect>>,
+}
+
+impl ProcessingSpec {
+    /// The CA selection of input slot `input`, if it descrambles.
+    #[must_use]
+    pub fn ca_select_for(&self, input: usize) -> Option<&CaSelect> {
+        self.ca_select.get(input).and_then(Option::as_ref)
+    }
+
+    /// The CA mode in force while input slot `input` is on air (`Strip` or `Pass`).
+    #[must_use]
+    pub fn ca_mode_for(&self, input: usize) -> CaMode {
+        self.ca.effective(self.ca_select_for(input).is_some())
+    }
 }
 
 impl Default for ProcessingSpec {
@@ -183,6 +209,8 @@ impl Default for ProcessingSpec {
             pat_interval: DEFAULT_PSI_INTERVAL,
             pmt_interval: DEFAULT_PSI_INTERVAL,
             sdt_interval: DEFAULT_SDT_INTERVAL,
+            ca: CaMode::Auto,
+            ca_select: Vec::new(),
         }
     }
 }
@@ -226,6 +254,23 @@ pub struct ProgramPlan {
     pub pcr_pid: Option<u16>,
     /// What the input SDT actual says about the selected service, once seen.
     pub input_service: Option<InputService>,
+    /// CA mode in force for the input on air (`Strip` or `Pass`).
+    pub ca_mode: CaMode,
+    /// ECM/EMM streams of the program, when the input on air descrambles
+    /// ([`ProcessingSpec::ca_select`]) and its PMT is known.
+    pub ca: Option<CaPlan>,
+    /// PIDs the selector copies into the batch even when the table drops them (ECM, and with
+    /// EMM the CAT and the EMM PIDs), sorted. `filter_remap` removes them again unless they pass.
+    pub ca_pids: Vec<u16>,
+}
+
+impl ProgramPlan {
+    /// Whether the selector copies `pid` into the batch for a stage although the table may
+    /// drop it.
+    #[inline]
+    pub fn copies_for_ca(&self, pid: u16) -> bool {
+        !self.ca_pids.is_empty() && self.ca_pids.binary_search(&pid).is_ok()
+    }
 }
 
 impl fmt::Debug for ProgramPlan {
@@ -237,12 +282,31 @@ impl fmt::Debug for ProgramPlan {
             .field("output", &self.output)
             .field("pcr_pid", &self.pcr_pid)
             .field("input_service", &self.input_service)
+            .field("ca_mode", &self.ca_mode)
+            .field("ca", &self.ca)
             .finish_non_exhaustive()
     }
 }
 
+/// Where an extra stage goes in the processor pipeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StageSlot {
+    /// Between `select` and `filter_remap`: sees input PIDs, including the ECM/EMM PIDs the
+    /// selector copies for [`ProgramPlan::ca`].
+    AfterSelect,
+    /// Between `filter_remap` and `psi_carousel`: sees output PIDs.
+    AfterFilter,
+}
+
+/// Builds one extra stage for every new pipeline (every (re)start of the stream task).
+pub trait StageFactory: Send + Sync + fmt::Debug + 'static {
+    /// Builds the stage.
+    fn build(&self) -> Box<dyn PacketStage>;
+}
+
 /// Builds the processor pipeline (`select -> filter_remap -> psi_carousel -> cc_fix`, plus an
-/// optional output analyzer) from a [`ProcessingSpec`].
+/// optional output analyzer and the extra stages of [`ProcessorFactory::with_stage`]) from a
+/// [`ProcessingSpec`].
 #[derive(Debug, Clone)]
 pub struct ProcessorFactory {
     spec: Arc<ProcessingSpec>,
@@ -251,6 +315,7 @@ pub struct ProcessorFactory {
     service: LiveService,
     eit: Option<LiveEit>,
     hooks: Arc<[Arc<dyn PmtHook>]>,
+    stages: Arc<[(StageSlot, Arc<dyn StageFactory>)]>,
 }
 
 impl ProcessorFactory {
@@ -263,7 +328,23 @@ impl ProcessorFactory {
             service: LiveService::default(),
             eit: None,
             hooks: Arc::from(Vec::new()),
+            stages: Arc::from(Vec::new()),
         }
+    }
+
+    /// Adds a stage in `slot`. Stages of one slot run in the order they were added.
+    #[must_use]
+    pub fn with_stage(mut self, slot: StageSlot, factory: Arc<dyn StageFactory>) -> Self {
+        let mut stages: Vec<(StageSlot, Arc<dyn StageFactory>)> =
+            self.stages.iter().cloned().collect();
+        stages.push((slot, factory));
+        self.stages = Arc::from(stages);
+        self
+    }
+
+    /// Number of extra stages added with [`ProcessorFactory::with_stage`].
+    pub fn extra_stages(&self) -> usize {
+        self.stages.len()
     }
 
     /// Keeps PSI version numbers of this stream in `store`, so they never jump back when the
@@ -332,11 +413,18 @@ impl PipelineFactory for ProcessorFactory {
         if let Some(eit) = &self.eit {
             carousel = carousel.with_eit(eit.clone());
         }
-        let mut stages: Vec<Box<dyn PacketStage>> = vec![
-            Box::new(FilterRemap::new()),
-            Box::new(carousel),
-            Box::new(CcFix::new()),
-        ];
+        let extra = |slot: StageSlot| {
+            self.stages
+                .iter()
+                .filter(move |(s, _)| *s == slot)
+                .map(|(_, f)| f.build())
+        };
+        let mut stages: Vec<Box<dyn PacketStage>> = Vec::with_capacity(4 + self.stages.len());
+        stages.extend(extra(StageSlot::AfterSelect));
+        stages.push(Box::new(FilterRemap::new()));
+        stages.extend(extra(StageSlot::AfterFilter));
+        stages.push(Box::new(carousel));
+        stages.push(Box::new(CcFix::new()));
         if let Some(h) = &self.analyzer {
             stages.push(Box::new(AnalyzerStage::new(h.clone())));
         }

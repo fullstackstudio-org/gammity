@@ -21,6 +21,7 @@ use crate::{
 };
 
 mod adapters;
+mod cas;
 
 /// How serious an [`Issue`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,6 +165,8 @@ impl Validator {
         self.monitoring(c);
         self.epg(c);
         self.adapters(c);
+        self.adapter_descrambles(c);
+        self.softcams(c);
         self.streams(c);
         self.multiplexes(c);
         self.outputs_across_streams(c);
@@ -905,6 +908,7 @@ impl Validator {
                 self.min(&format!("{ibase}.priority"), p, 1);
             }
             self.input(&ibase, input);
+            self.input_descramble(c, &ibase, input, s);
         }
 
         if let Some(t) = s.backup.down_after_s {
@@ -1173,6 +1177,14 @@ impl Validator {
                     );
                 }
             }
+        }
+        let scramble = match output {
+            Output::Udp(o) => o.scramble.as_ref(),
+            Output::Srt(o) => o.scramble.as_ref(),
+            _ => None,
+        };
+        if let Some(scramble) = scramble {
+            self.output_scramble(base, scramble);
         }
         if let Some(path) = output.http_path(stream_id)
             && let Some(problem) = http_path_problem(&path)
@@ -1456,13 +1468,11 @@ impl Validator {
     }
 
     fn reserved(&mut self, c: &Config) {
-        for (name, len) in [("softcam", c.softcam.len()), ("cas", c.cas.len())] {
-            if len > 0 {
-                self.error(
-                    name,
-                    format!("section {name:?} is {NOT_SUPPORTED}: leave the list empty"),
-                );
-            }
+        if !c.cas.is_empty() {
+            self.error(
+                "cas",
+                format!("section \"cas\" is {NOT_SUPPORTED}: leave the list empty"),
+            );
         }
     }
 }

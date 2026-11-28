@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     auth::PlayPolicy,
+    cas::OutputScramble,
     defaults::{self as d, is_default, is_false},
     input::SrtMode,
 };
@@ -159,6 +160,9 @@ pub struct UdpOutput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 0, max = 63))]
     pub dscp: Option<u8>,
+    /// Scramble the output with BISS. Not supported yet by the runtime: validation rejects it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scramble: Option<OutputScramble>,
 }
 
 impl UdpOutput {
@@ -393,6 +397,9 @@ pub struct SrtOutput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub statsout_s: Option<u32>,
+    /// Scramble the output with BISS. Not supported yet by the runtime: validation rejects it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scramble: Option<OutputScramble>,
 }
 
 /// When preview images are produced.

@@ -336,6 +336,7 @@ impl TapTask {
         let demand = Demand {
             programs: Some(std::collections::BTreeSet::new()),
             pids: Some([SDT_PID, EIT_PID].into_iter().collect()),
+            ..Demand::default()
         };
         let mut filter = SectionFilter::new();
         while !self.cancel.is_cancelled() {

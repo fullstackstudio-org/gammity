@@ -96,6 +96,11 @@ default_value!(hls_live_edge_segments: u32 = 3);
 default_value!(srt_latency_ms: u32 = 120);
 default_value!(srt_connect_timeout_s: u32 = 5);
 
+// softcam
+default_value!(softcam_timeout_s: u32 = 8);
+default_value!(softcam_ecm_timeout_ms: u32 = 3000);
+default_value!(softcam_reconnect_delay_s: u32 = 5);
+
 // outputs
 default_value!(udp_ttl: u8 = 32);
 default_value!(udp_packets_per_datagram: u8 = 7);

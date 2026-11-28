@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 gammity-api.workspace = true
+gammity-cas.workspace = true
 anyhow.workspace = true
 arc-swap.workspace = true
 clap.workspace = true

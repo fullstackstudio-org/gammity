@@ -12,20 +12,23 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::Duration;
 
+use gammity_cas::{DescrambleFactory, DescrambleStats, InputDescramble};
 use gammity_config::model::{
-    BackupMode as ConfigBackupMode, FailOn as ConfigFailOn, Failover, OnAllFailed, Output,
-    PassDrop, PidLayout as ConfigPidLayout, PidSelector, Processing, PsiMode as ConfigPsiMode,
-    Settings, Stream, TdtMode, default_initial_delay_s,
+    Adapter, BackupMode as ConfigBackupMode, CaMode as ConfigCaMode, Descramble,
+    FailOn as ConfigFailOn, Failover, Input, OnAllFailed, Output, PassDrop,
+    PidLayout as ConfigPidLayout, PidSelector, Processing, PsiMode as ConfigPsiMode, Settings,
+    Softcam, Stream, TdtMode, default_initial_delay_s,
 };
 use gammity_core::stream::backup::{AllFailed, BackupMode, BackupPolicy, FailOn};
 use gammity_core::stream::stages::{
-    EitPolicy, Lang, Languages, LiveEit, LiveService, PidLayout, PidRef, ServiceSpec, SiPolicy,
-    SiTables, TdtPolicy, codec_by_name,
+    CaMode, EitPolicy, Lang, Languages, LiveEit, LiveService, PidLayout, PidRef, ServiceSpec,
+    SiPolicy, SiTables, TdtPolicy, codec_by_name,
 };
 use gammity_core::{
-    AnalyzerHandle, BackupHandle, Demand, InputRuntime, InputSlotSpec, OutputId, OutputProblem,
-    OutputSpec, PidMapping, ProcessingSpec, ProcessorFactory, PsiMode, PsiVersionStore, SourceKey,
-    StreamEvents, StreamId, StreamMeta, StreamRuntime, StreamSettings, StreamSpec, StreamStatus,
+    AnalyzerHandle, BackupHandle, CaSelect, Demand, HealthSignal, InputRuntime, InputSlotSpec,
+    OutputId, OutputProblem, OutputSpec, PidMapping, ProcessingSpec, ProcessorFactory, PsiMode,
+    PsiVersionStore, SourceKey, StageSlot, StreamEvents, StreamId, StreamMeta, StreamRuntime,
+    StreamSettings, StreamSpec, StreamStatus,
 };
 use gammity_output::PlayRegistry;
 
@@ -40,6 +43,10 @@ pub struct WiringCtx<'a> {
     pub settings: StreamSettings,
     /// Global failover defaults (`settings.failover`).
     pub failover: &'a Failover,
+    /// The config's adapters (their `descramble` is the default of their dvb inputs).
+    pub adapters: &'a [Adapter],
+    /// The config's softcams.
+    pub softcams: &'a [Softcam],
 }
 
 /// Live handles of a stream, kept by the caller across restarts so counters do not reset on a
@@ -60,6 +67,9 @@ pub struct StreamAnalyzers {
     /// Analyzers of the raw TS per input id, with the key of the source they analyze (a new
     /// source starts with fresh counters).
     pub inputs: HashMap<String, (SourceKey, AnalyzerHandle)>,
+    /// Descrambling counters and post-descrambler health signal per input id, for inputs that
+    /// descramble.
+    pub descramble: HashMap<String, (Arc<DescrambleStats>, HealthSignal)>,
 }
 
 impl StreamAnalyzers {
@@ -82,6 +92,24 @@ impl StreamAnalyzers {
                 h
             }
         }
+    }
+}
+
+/// The `descramble` in force for `input`: its own, else for a dvb input its adapter's.
+#[must_use]
+pub fn effective_descramble<'a>(
+    input: &'a Input,
+    adapters: &'a [Adapter],
+) -> Option<&'a Descramble> {
+    if let Some(own) = input.descramble() {
+        return Some(own);
+    }
+    match input {
+        Input::Dvb(dvb) => adapters
+            .iter()
+            .find(|a| a.id == dvb.adapter)
+            .and_then(|a| a.descramble.as_ref()),
+        _ => None,
     }
 }
 
@@ -135,6 +163,8 @@ pub fn build_stream(
 
     let mut inputs = Vec::new();
     let mut slots: Vec<InputSlotSpec> = Vec::new();
+    let mut descramble: Vec<Option<InputDescramble>> = Vec::new();
+    let mut ca_select: Vec<Option<CaSelect>> = Vec::new();
     for (position, input) in stream.inputs.iter().enumerate() {
         let priority = input
             .priority()
@@ -160,7 +190,39 @@ pub fn build_stream(
                     rt.factory = Some(Arc::clone(&factory));
                     rt.slot = Some(slots.len());
                     rt.analyzer = Some(analyzer.clone());
+                    let mut health = None;
+                    match effective_descramble(input, ctx.adapters) {
+                        Some(d) => {
+                            let (stats, signal) = analyzers
+                                .descramble
+                                .entry(input.id().to_owned())
+                                .or_insert_with(|| {
+                                    (Arc::new(DescrambleStats::new()), HealthSignal::new())
+                                })
+                                .clone();
+                            let built = gammity_cas::descramble::from_config(
+                                d,
+                                ctx.softcams,
+                                stats,
+                                signal,
+                            );
+                            if let Some(w) = built.warning {
+                                warnings.push(format!(
+                                    "{base}.inputs[id={}].descramble: {w}",
+                                    input.id()
+                                ));
+                            }
+                            health = Some(built.input.signal.clone());
+                            descramble.push(Some(built.input));
+                            ca_select.push(Some(built.select));
+                        }
+                        None => {
+                            descramble.push(None);
+                            ca_select.push(None);
+                        }
+                    }
                     slots.push(InputSlotSpec {
+                        health,
                         id: input.id().to_owned(),
                         source: factory,
                         demand: input
@@ -182,6 +244,12 @@ pub fn build_stream(
     analyzers
         .inputs
         .retain(|input_id, _| slots.iter().any(|s| &s.id == input_id));
+    analyzers.descramble.retain(|input_id, _| {
+        slots
+            .iter()
+            .zip(&descramble)
+            .any(|(s, d)| &s.id == input_id && d.is_some())
+    });
     // A manual selection of an input that is gone ends; the stream is automatic again.
     if analyzers
         .backup
@@ -207,13 +275,15 @@ pub fn build_stream(
     };
 
     // The selector follows the program number of the input on air (each slot carries its own).
-    let processing = processing_spec(
+    let mut processing = processing_spec(
         &stream.processing,
         None,
         stream.epg.is_some(),
         &base,
         &mut warnings,
     );
+    let descrambles = descramble.iter().any(Option::is_some);
+    processing.ca_select = ca_select;
     unsupported_stream_fields(stream, &base, &mut warnings);
     analyzers.service.set(service_spec(stream));
     analyzers
@@ -226,6 +296,13 @@ pub fn build_stream(
         .with_service(analyzers.service.clone());
     if generate_eit {
         pipeline = pipeline.with_eit(analyzers.eit.clone());
+    }
+    // A stream without descrambling gets no extra stage.
+    if descrambles {
+        pipeline = pipeline.with_stage(
+            StageSlot::AfterSelect,
+            Arc::new(DescrambleFactory::new(descramble)),
+        );
     }
 
     let mut outputs = Vec::new();
@@ -427,6 +504,12 @@ pub fn processing_spec(
         pat_interval: Duration::from_millis(u64::from(p.psi.pat_interval_ms)),
         pmt_interval: Duration::from_millis(u64::from(p.psi.pmt_interval_ms)),
         sdt_interval: Duration::from_millis(u64::from(p.psi.sdt_interval_ms)),
+        ca: match p.ca {
+            ConfigCaMode::Auto => CaMode::Auto,
+            ConfigCaMode::Strip => CaMode::Strip,
+            ConfigCaMode::Pass => CaMode::Pass,
+        },
+        ca_select: Vec::new(),
     }
 }
 
@@ -541,6 +624,8 @@ mod tests {
             versions: &versions,
             settings: StreamSettings::default(),
             failover: &failover,
+            adapters: &[],
+            softcams: &[],
         };
         let mut analyzers = StreamAnalyzers::default();
         let a = stream(
@@ -566,6 +651,8 @@ mod tests {
             versions: &versions,
             settings: StreamSettings::default(),
             failover: &failover,
+            adapters: &[],
+            softcams: &[],
         };
         let s = stream(
             r#"{ "id": "a",
@@ -659,6 +746,8 @@ mod tests {
             versions: &versions,
             settings: StreamSettings::default(),
             failover: &global,
+            adapters: &[],
+            softcams: &[],
         };
         let mut analyzers = StreamAnalyzers::default();
         let _ = build_stream(&over, ctx, &mut analyzers);

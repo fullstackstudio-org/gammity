@@ -4,6 +4,10 @@
 export interface Adapter {
   /** Number N of `/dev/dvb/adapterN`. Default: 0. */
   adapter?: number;
+  /** Default descrambling for the `dvb` inputs of this adapter that have no `descramble` of
+   * their own. Type `cam` is not allowed here. Descrambling is only lawful for content you
+   * hold the rights to or have the provider's permission for; see docs/cas.md. */
+  descramble?: Descramble | null;
   /** Stable sysfs path of the card (from the devices listing). When set, it decides the
    * `adapter` number at start-up: USB cards change number between boots. It is only
    * compared with sysfs, never opened. */
@@ -154,11 +158,20 @@ export interface Backup {
 /** How the active input is chosen. */
 export type BackupMode = "active" | "passive" | "disabled";
 
+/** How the checksum bytes of a BISS session word are treated. */
+export type BissChecksum = "auto" | "none";
+
+/** What to do with the CA signalling (CA descriptors, ECM, EMM, CAT) of a stream. */
+export type CaMode = "auto" | "strip" | "pass";
+
 /** Modulation of a cable channel. */
 export type CableModulation = "auto" | "qam16" | "qam32" | "qam64" | "qam128" | "qam256";
 
 /** Cable modulation. */
 export type CableModulation2 = "qam16" | "qam32" | "qam64" | "qam128" | "qam256";
+
+/** Conditional access system id: exactly four hex digits, for example `0B00`. */
+export type Caid = string;
 
 /** An IP network in CIDR notation, for example `10.0.0.0/8`. A bare address means a single host. */
 export type Cidr = string;
@@ -231,6 +244,44 @@ export type Delivery = {
   /** Transmission mode. Default: `8k`. */
   transmission_mode?: TransmissionMode2;
   type: "dvb_t";
+};
+
+/** How an input is descrambled. The `type` key selects the variant.
+ * 
+ * Descrambling is only lawful for content you hold the rights to or have the provider's
+ * permission for; see docs/cas.md. */
+export type Descramble = {
+  /** Checksum handling. Default: `auto`. */
+  checksum?: BissChecksum;
+  /** The session word: 12 hex digits (the checksum is added) or 16 hex digits. */
+  key: Secret;
+  /** What to do with packets that cannot be descrambled. Default: `drop`. */
+  on_missing_key?: OnMissingKey;
+  type: "biss";
+} | {
+  /** The encrypted session word (ESW): 16 hex digits. */
+  esw: Secret;
+  /** The injected identifier: 14 or 16 hex digits. */
+  id: Secret;
+  /** What to do with packets that cannot be descrambled. Default: `drop`. */
+  on_missing_key?: OnMissingKey;
+  type: "biss_e";
+} | {
+  /** Only use ECMs of this CAID. Default: the first CAID the softcams accept. */
+  caid?: Caid | null;
+  /** Ids of the softcams (`softcam[].id`) to ask, in order of preference. */
+  cams: string[];
+  /** Use the ECMs on this PID. Default: the PID found in the PMT. */
+  ecm_pid?: number | null;
+  /** What to do with packets that cannot be descrambled. Default: `drop`. */
+  on_missing_key?: OnMissingKey;
+  /** Override the softcam's `shift_ms`. */
+  shift_ms?: number | null;
+  /** Override the softcam's `skip_ecm`. */
+  skip_ecm?: number | null;
+  type: "cam";
+} | {
+  type: "ci";
 };
 
 /** DiSEqC switches in front of the LNB. */
@@ -523,6 +574,9 @@ export type InfluxApi = "v2" | "v1";
 export type Input = {
   /** Multicast group or unicast address to receive on. */
   address: string;
+  /** Descramble this input. Descrambling is only lawful for content you hold the rights to
+   * or have the provider's permission for; see docs/cas.md. */
+  descramble?: Descramble | null;
   /** Disabled inputs are ignored. */
   enabled?: boolean;
   /** Input id, unique within the stream. */
@@ -551,6 +605,9 @@ export type Input = {
 } | {
   /** Connection timeout in seconds. */
   connect_timeout_s?: number;
+  /** Descramble this input. Descrambling is only lawful for content you hold the rights to
+   * or have the provider's permission for; see docs/cas.md. */
+  descramble?: Descramble | null;
   /** Disabled inputs are ignored. */
   enabled?: boolean;
   /** Extra request headers. Values may be secrets. */
@@ -573,6 +630,9 @@ export type Input = {
   /** Value of the `User-Agent` header. */
   user_agent?: string | null;
 } | {
+  /** Descramble this input. Descrambling is only lawful for content you hold the rights to
+   * or have the provider's permission for; see docs/cas.md. */
+  descramble?: Descramble | null;
   /** Disabled inputs are ignored. */
   enabled?: boolean;
   /** Extra request headers. Values may be secrets. */
@@ -599,6 +659,9 @@ export type Input = {
 } | {
   /** Connection timeout in seconds. */
   connect_timeout_s?: number;
+  /** Descramble this input. Descrambling is only lawful for content you hold the rights to
+   * or have the provider's permission for; see docs/cas.md. */
+  descramble?: Descramble | null;
   /** Disabled inputs are ignored. */
   enabled?: boolean;
   /** Remote host (caller) or local address to bind (listener). */
@@ -638,6 +701,9 @@ export type Input = {
   /** Address shorthand with Astra-style options after `#`, for example `udp://eth0@239.1.1.1:1234#src=10.0.0.1` or `srt://host:9000#latency=200`. Fields set explicitly win over the URL. See docs/config-urls.md. */
   url?: string;
 } | {
+  /** Descramble this input. Descrambling is only lawful for content you hold the rights to
+   * or have the provider's permission for; see docs/cas.md. */
+  descramble?: Descramble | null;
   /** Disabled inputs are ignored. */
   enabled?: boolean;
   /** Input id, unique within the stream. */
@@ -659,6 +725,9 @@ export type Input = {
   /** Id of the adapter (`adapters[].id`) to receive from. Without `pnr` the whole
    * transponder is taken as a multi-program stream. */
   adapter: string;
+  /** Descramble this input. Descrambling is only lawful for content you hold the rights to
+   * or have the provider's permission for; see docs/cas.md. */
+  descramble?: Descramble | null;
   /** Disabled inputs are ignored. */
   enabled?: boolean;
   /** Input id, unique within the stream. */
@@ -671,6 +740,9 @@ export type Input = {
   timeout_s?: number | null;
   type: "dvb";
 } | {
+  /** Descramble this input. Descrambling is only lawful for content you hold the rights to
+   * or have the provider's permission for; see docs/cas.md. */
+  descramble?: Descramble | null;
   /** Disabled inputs are ignored. */
   enabled?: boolean;
   /** Input id, unique within the stream. */
@@ -936,6 +1008,9 @@ export interface OnDemand {
   idle_timeout_s?: number;
 }
 
+/** What to do with the data of an encrypted packet when no control word is available. */
+export type OnMissingKey = "drop" | "pass";
+
 /** One output of a stream. The `type` key selects the variant. */
 export type Output = {
   /** Destination address (unicast or multicast). */
@@ -969,6 +1044,8 @@ export type Output = {
   /** Announce the stream with SAP/SDP (RFC 2974) on 224.2.127.254:9875 (IPv4) or
    * `ff0e::2:7ffe` (IPv6), with the stream name as session name. Multicast only. */
   sap?: boolean;
+  /** Scramble the output with BISS. Not supported yet by the runtime: validation rejects it. */
+  scramble?: OutputScramble | null;
   /** Socket send buffer in KiB. */
   socket_buffer_kb?: number | null;
   /** Bytes per TS packet on the wire: 188, or 204 (each packet followed by 16 zero bytes,
@@ -1056,6 +1133,8 @@ export type Output = {
   play?: PlayPolicy | null;
   /** Remote port (caller) or local port (listener). */
   port: number;
+  /** Scramble the output with BISS. Not supported yet by the runtime: validation rejects it. */
+  scramble?: OutputScramble | null;
   /** Log the libsrt statistics of every connection every this many seconds as one JSON
    * line (log target `gammity::srt::stats`). */
   statsout_s?: number | null;
@@ -1080,6 +1159,17 @@ export type Output = {
   type: "preview";
   /** Image width in pixels. */
   width?: number;
+};
+
+/** How an output is scrambled. The `type` key selects the variant. */
+export type OutputScramble = {
+  /** Checksum handling. Default: `auto`. */
+  checksum?: BissChecksum;
+  /** The session word: 12 hex digits (the checksum is added) or 16 hex digits. */
+  key: Secret;
+  /** Which PIDs to scramble. Default: `av`. */
+  pids?: ScramblePids;
+  type: "biss";
 };
 
 /** Pass or drop a table. */
@@ -1167,6 +1257,10 @@ export type PreviewMode = "disabled" | "on_demand" | "enabled";
 
 /** Processing of the transport stream. */
 export interface Processing {
+  /** CA signalling: `auto` strips it when the input on air has `descramble` and passes it
+   * otherwise; `strip` removes the CA descriptors and the ECM, EMM and CAT data; `pass`
+   * forwards the CA descriptors, the ECM PIDs, the CAT and the EMM PIDs. */
+  ca?: CaMode;
   /** PIDs or selectors to remove. Cannot be combined with `keep_pids`. */
   drop_pids?: PidSelector[];
   /** PIDs or selectors to keep; everything else is removed. */
@@ -1231,6 +1325,9 @@ export type SatModulation = "auto" | "qpsk" | "8psk" | "16apsk" | "32apsk";
 /** Satellite modulation. */
 export type SatModulation2 = "auto" | "qpsk" | "8psk" | "16qam";
 
+/** Which PIDs of the output are scrambled. */
+export type ScramblePids = "av" | "all";
+
 /** A secret value. Either a literal or a reference `${env:NAME}` to an environment variable that is resolved when the value is used. */
 export type Secret = string;
 
@@ -1267,6 +1364,50 @@ export interface Settings {
   /** Number of tokio worker threads. Default: the number of CPU cores. */
   threads?: number | null;
 }
+
+/** A softcam server that supplies control words for descrambling.
+ * 
+ * Descrambling is only lawful for content you hold the rights to or have the provider's
+ * permission for; see docs/cas.md. */
+export interface Softcam {
+  /** Only use this CAID. Default: any. */
+  caid?: Caid | null;
+  /** The 14-byte DES key of the connection: 28 hex digits. There is no default key. */
+  des_key: Secret;
+  /** How long to wait for an answer to an ECM request, in milliseconds. Default: 3000. */
+  ecm_timeout_ms?: number;
+  /** Also forward EMMs to the server. */
+  emm?: boolean;
+  /** Disabled softcams are not connected to. */
+  enabled?: boolean;
+  /** Server host name or IP address. */
+  host: string;
+  /** Softcam id, unique in the config; `descramble.cams` refers to it. */
+  id: string;
+  /** Free-form display name. */
+  name?: string | null;
+  /** Password. */
+  password: Secret;
+  /** Server TCP port. */
+  port: number;
+  /** Seconds to wait before reconnecting after the connection was lost. Default: 5. */
+  reconnect_delay_s?: number;
+  /** Shift in milliseconds applied to the control word switch time. Default: 0. */
+  shift_ms?: number;
+  /** Number of ECMs to skip between two requests to the server. Default: 0. */
+  skip_ecm?: number;
+  /** The server splits the control word over two answers ("split cam"). */
+  split_cam?: boolean;
+  /** Connection and login timeout in seconds. Default: 8. */
+  timeout_s?: number;
+  /** Server protocol; only `newcamd` exists. */
+  type: SoftcamType;
+  /** User name. */
+  user: string;
+}
+
+/** The kind of softcam server. */
+export type SoftcamType = "newcamd";
 
 /** SRT connection mode. */
 export type SrtMode = "caller" | "listener";

@@ -165,6 +165,11 @@ impl StreamCore {
         self.ctx.input_pnr = pnr;
     }
 
+    /// Sets the slot of the first input on air (before any packet; not a switch).
+    pub(crate) fn set_first_input(&mut self, input: usize) {
+        self.ctx.input = input;
+    }
+
     /// Tells the pipeline that input `input` is on air from now on; `psi` is what is already
     /// known of its PAT/PMT.
     pub(crate) fn switch_input(
@@ -427,7 +432,11 @@ impl Failover {
                 continue;
             }
             if let Some(probe) = &mut self.probes[i] {
-                let sample = HealthSample::read(&self.inputs[i].analyzer, self.inputs[i].pnr);
+                let slot = &self.inputs[i];
+                let mut sample = HealthSample::read(&slot.analyzer, slot.pnr);
+                if let Some(signal) = &slot.health {
+                    sample = sample.with_signal(signal, self.on_air == Some(i));
+                }
                 let cond = probe.update(sample, wall);
                 let since = probe.no_data_since(wall).filter(|_| cond.no_data);
                 self.ctl.report_since(i, cond, since.unwrap_or(wall), wall);
@@ -517,6 +526,10 @@ impl Failover {
         if self.had_input {
             core.flush_pending();
             core.switch_input(t, psi, now);
+        } else {
+            // The first input on air is not a switch, but the stages must know which slot it
+            // is (per-input settings such as descrambling).
+            core.set_first_input(t);
         }
         let from = self.on_air.map(|i| self.input_id(i));
         let to = self.input_id(t);

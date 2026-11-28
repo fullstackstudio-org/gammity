@@ -160,6 +160,9 @@ pub struct Demand {
     pub programs: Option<BTreeSet<u16>>,
     /// PIDs wanted, or `None` for all PIDs.
     pub pids: Option<BTreeSet<u16>>,
+    /// CA system ids whose EMM PIDs (from the CAT) are wanted as well, for a softcam that
+    /// forwards EMMs. Empty: nothing extra. Sources that deliver everything ignore it.
+    pub emm_caids: BTreeSet<u16>,
 }
 
 impl Demand {
@@ -173,6 +176,7 @@ impl Demand {
         Self {
             programs: Some(programs.into_iter().collect()),
             pids: None,
+            emm_caids: BTreeSet::new(),
         }
     }
 
@@ -187,6 +191,7 @@ impl Demand {
         Demand {
             programs: merge(&self.programs, &other.programs),
             pids: merge(&self.pids, &other.pids),
+            emm_caids: self.emm_caids.union(&other.emm_caids).copied().collect(),
         }
     }
 }

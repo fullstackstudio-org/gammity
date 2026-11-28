@@ -12,6 +12,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "descramble": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Descramble"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Default descrambling for the `dvb` inputs of this adapter that have no `descramble` of\ntheir own. Type `cam` is not allowed here. Descrambling is only lawful for content you\nhold the rights to or have the provider's permission for; see docs/cas.md."
+        },
         "device_path": {
           "description": "Stable sysfs path of the card (from the devices listing). When set, it decides the\n`adapter` number at start-up: USB cards change number between boots. It is only\ncompared with sysfs, never opened.",
           "type": [
@@ -512,6 +523,41 @@
         }
       ]
     },
+    "BissChecksum": {
+      "description": "How the checksum bytes of a BISS session word are treated.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "A 12-digit key gets its checksum bytes computed; a 16-digit key is used as written.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "The key is used as written.",
+          "type": "string"
+        }
+      ]
+    },
+    "CaMode": {
+      "description": "What to do with the CA signalling (CA descriptors, ECM, EMM, CAT) of a stream.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "`strip` when the input on air has `descramble`, otherwise `pass`.",
+          "type": "string"
+        },
+        {
+          "const": "strip",
+          "description": "Remove the CA descriptors from the PMT and drop the ECM and EMM PIDs and the CAT.",
+          "type": "string"
+        },
+        {
+          "const": "pass",
+          "description": "Forward the CA descriptors, the ECM PIDs, the CAT and the EMM PIDs.",
+          "type": "string"
+        }
+      ]
+    },
     "CableModulation": {
       "description": "Modulation of a cable channel.",
       "oneOf": [
@@ -576,6 +622,11 @@
           "type": "string"
         }
       ]
+    },
+    "Caid": {
+      "description": "Conditional access system id: exactly four hex digits, for example `0B00`.",
+      "pattern": "^[0-9A-Fa-f]{4}$",
+      "type": "string"
     },
     "Cidr": {
       "description": "An IP network in CIDR notation, for example `10.0.0.0/8`. A bare address means a single host.",
@@ -852,6 +903,152 @@
             "type",
             "frequency_khz",
             "bandwidth_mhz"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Descramble": {
+      "description": "How an input is descrambled. The `type` key selects the variant.\n\nDescrambling is only lawful for content you hold the rights to or have the provider's\npermission for; see docs/cas.md.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "BISS with a fixed session word.",
+          "properties": {
+            "checksum": {
+              "$ref": "#/$defs/BissChecksum",
+              "default": "auto",
+              "description": "Checksum handling. Default: `auto`."
+            },
+            "key": {
+              "$ref": "#/$defs/Secret",
+              "description": "The session word: 12 hex digits (the checksum is added) or 16 hex digits."
+            },
+            "on_missing_key": {
+              "$ref": "#/$defs/OnMissingKey",
+              "default": "drop",
+              "description": "What to do with packets that cannot be descrambled. Default: `drop`."
+            },
+            "type": {
+              "const": "biss",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "key"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "BISS mode E (EBU Tech 3292); not verified against hardware.",
+          "properties": {
+            "esw": {
+              "$ref": "#/$defs/Secret",
+              "description": "The encrypted session word (ESW): 16 hex digits."
+            },
+            "id": {
+              "$ref": "#/$defs/Secret",
+              "description": "The injected identifier: 14 or 16 hex digits."
+            },
+            "on_missing_key": {
+              "$ref": "#/$defs/OnMissingKey",
+              "default": "drop",
+              "description": "What to do with packets that cannot be descrambled. Default: `drop`."
+            },
+            "type": {
+              "const": "biss_e",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "esw",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Control words from softcam servers.",
+          "properties": {
+            "caid": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Caid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only use ECMs of this CAID. Default: the first CAID the softcams accept."
+            },
+            "cams": {
+              "description": "Ids of the softcams (`softcam[].id`) to ask, in order of preference.",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "ecm_pid": {
+              "description": "Use the ECMs on this PID. Default: the PID found in the PMT.",
+              "format": "uint16",
+              "maximum": 8190,
+              "minimum": 32,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "on_missing_key": {
+              "$ref": "#/$defs/OnMissingKey",
+              "default": "drop",
+              "description": "What to do with packets that cannot be descrambled. Default: `drop`."
+            },
+            "shift_ms": {
+              "description": "Override the softcam's `shift_ms`.",
+              "format": "uint32",
+              "maximum": 10000,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "skip_ecm": {
+              "description": "Override the softcam's `skip_ecm`.",
+              "format": "uint32",
+              "maximum": 100,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "cam",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "cams"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The CI module of a DVB adapter.",
+          "properties": {
+            "type": {
+              "const": "ci",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
           ],
           "type": "object"
         }
@@ -2000,6 +2197,17 @@
               "format": "ip",
               "type": "string"
             },
+            "descramble": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Descramble"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Descramble this input. Descrambling is only lawful for content you hold the rights to\nor have the provider's permission for; see docs/cas.md."
+            },
             "enabled": {
               "default": true,
               "description": "Disabled inputs are ignored.",
@@ -2110,6 +2318,17 @@
               "minimum": 1,
               "type": "integer"
             },
+            "descramble": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Descramble"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Descramble this input. Descrambling is only lawful for content you hold the rights to\nor have the provider's permission for; see docs/cas.md."
+            },
             "enabled": {
               "default": true,
               "description": "Disabled inputs are ignored.",
@@ -2193,6 +2412,17 @@
           "additionalProperties": false,
           "description": "HLS playlist.",
           "properties": {
+            "descramble": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Descramble"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Descramble this input. Descrambling is only lawful for content you hold the rights to\nor have the provider's permission for; see docs/cas.md."
+            },
             "enabled": {
               "default": true,
               "description": "Disabled inputs are ignored.",
@@ -2289,6 +2519,17 @@
               "format": "uint32",
               "minimum": 1,
               "type": "integer"
+            },
+            "descramble": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Descramble"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Descramble this input. Descrambling is only lawful for content you hold the rights to\nor have the provider's permission for; see docs/cas.md."
             },
             "enabled": {
               "default": true,
@@ -2435,6 +2676,17 @@
           "additionalProperties": false,
           "description": "A local TS file.",
           "properties": {
+            "descramble": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Descramble"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Descramble this input. Descrambling is only lawful for content you hold the rights to\nor have the provider's permission for; see docs/cas.md."
+            },
             "enabled": {
               "default": true,
               "description": "Disabled inputs are ignored.",
@@ -2506,6 +2758,17 @@
               "description": "Id of the adapter (`adapters[].id`) to receive from. Without `pnr` the whole\ntransponder is taken as a multi-program stream.",
               "type": "string"
             },
+            "descramble": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Descramble"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Descramble this input. Descrambling is only lawful for content you hold the rights to\nor have the provider's permission for; see docs/cas.md."
+            },
             "enabled": {
               "default": true,
               "description": "Disabled inputs are ignored.",
@@ -2559,6 +2822,17 @@
           "additionalProperties": false,
           "description": "The output of another stream. Reserved for a later phase.",
           "properties": {
+            "descramble": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Descramble"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Descramble this input. Descrambling is only lawful for content you hold the rights to\nor have the provider's permission for; see docs/cas.md."
+            },
             "enabled": {
               "default": true,
               "description": "Disabled inputs are ignored.",
@@ -3441,6 +3715,21 @@
       },
       "type": "object"
     },
+    "OnMissingKey": {
+      "description": "What to do with the data of an encrypted packet when no control word is available.",
+      "oneOf": [
+        {
+          "const": "drop",
+          "description": "Drop the packet (no garbage reaches the outputs).",
+          "type": "string"
+        },
+        {
+          "const": "pass",
+          "description": "Pass the scrambled packet on.",
+          "type": "string"
+        }
+      ]
+    },
     "Output": {
       "description": "One output of a stream. The `type` key selects the variant.",
       "oneOf": [
@@ -3532,6 +3821,17 @@
             "sap": {
               "description": "Announce the stream with SAP/SDP (RFC 2974) on 224.2.127.254:9875 (IPv4) or\n`ff0e::2:7ffe` (IPv6), with the stream name as session name. Multicast only.",
               "type": "boolean"
+            },
+            "scramble": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputScramble"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Scramble the output with BISS. Not supported yet by the runtime: validation rejects it."
             },
             "socket_buffer_kb": {
               "description": "Socket send buffer in KiB.",
@@ -3854,6 +4154,17 @@
               "minimum": 0,
               "type": "integer"
             },
+            "scramble": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputScramble"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Scramble the output with BISS. Not supported yet by the runtime: validation rejects it."
+            },
             "statsout_s": {
               "description": "Log the libsrt statistics of every connection every this many seconds as one JSON\nline (log target `gammity::srt::stats`).",
               "format": "uint32",
@@ -3946,6 +4257,40 @@
           "required": [
             "type",
             "id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "OutputScramble": {
+      "description": "How an output is scrambled. The `type` key selects the variant.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "BISS with a fixed session word.",
+          "properties": {
+            "checksum": {
+              "$ref": "#/$defs/BissChecksum",
+              "default": "auto",
+              "description": "Checksum handling. Default: `auto`."
+            },
+            "key": {
+              "$ref": "#/$defs/Secret",
+              "description": "The session word: 12 hex digits (the checksum is added) or 16 hex digits."
+            },
+            "pids": {
+              "$ref": "#/$defs/ScramblePids",
+              "default": "av",
+              "description": "Which PIDs to scramble. Default: `av`."
+            },
+            "type": {
+              "const": "biss",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "key"
           ],
           "type": "object"
         }
@@ -4293,6 +4638,11 @@
       "additionalProperties": false,
       "description": "Processing of the transport stream.",
       "properties": {
+        "ca": {
+          "$ref": "#/$defs/CaMode",
+          "default": "auto",
+          "description": "CA signalling: `auto` strips it when the input on air has `descramble` and passes it\notherwise; `strip` removes the CA descriptors and the ECM, EMM and CAT data; `pass`\nforwards the CA descriptors, the ECM PIDs, the CAT and the EMM PIDs."
+        },
         "drop_pids": {
           "description": "PIDs or selectors to remove. Cannot be combined with `keep_pids`.",
           "items": {
@@ -4582,6 +4932,21 @@
         }
       ]
     },
+    "ScramblePids": {
+      "description": "Which PIDs of the output are scrambled.",
+      "oneOf": [
+        {
+          "const": "av",
+          "description": "The audio and video elementary streams of the PMT.",
+          "type": "string"
+        },
+        {
+          "const": "all",
+          "description": "Every elementary stream of the PMT.",
+          "type": "string"
+        }
+      ]
+    },
     "Secret": {
       "description": "A secret value. Either a literal or a reference `${env:NAME}` to an environment variable that is resolved when the value is used.",
       "type": "string"
@@ -4698,6 +5063,131 @@
         }
       },
       "type": "object"
+    },
+    "Softcam": {
+      "additionalProperties": false,
+      "description": "A softcam server that supplies control words for descrambling.\n\nDescrambling is only lawful for content you hold the rights to or have the provider's\npermission for; see docs/cas.md.",
+      "properties": {
+        "caid": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Caid"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only use this CAID. Default: any."
+        },
+        "des_key": {
+          "$ref": "#/$defs/Secret",
+          "description": "The 14-byte DES key of the connection: 28 hex digits. There is no default key."
+        },
+        "ecm_timeout_ms": {
+          "default": 3000,
+          "description": "How long to wait for an answer to an ECM request, in milliseconds. Default: 3000.",
+          "format": "uint32",
+          "minimum": 100,
+          "type": "integer"
+        },
+        "emm": {
+          "description": "Also forward EMMs to the server.",
+          "type": "boolean"
+        },
+        "enabled": {
+          "default": true,
+          "description": "Disabled softcams are not connected to.",
+          "type": "boolean"
+        },
+        "host": {
+          "description": "Server host name or IP address.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Softcam id, unique in the config; `descramble.cams` refers to it.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Free-form display name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "password": {
+          "$ref": "#/$defs/Secret",
+          "description": "Password."
+        },
+        "port": {
+          "description": "Server TCP port.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "reconnect_delay_s": {
+          "default": 5,
+          "description": "Seconds to wait before reconnecting after the connection was lost. Default: 5.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "shift_ms": {
+          "default": 0,
+          "description": "Shift in milliseconds applied to the control word switch time. Default: 0.",
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skip_ecm": {
+          "default": 0,
+          "description": "Number of ECMs to skip between two requests to the server. Default: 0.",
+          "format": "uint32",
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "split_cam": {
+          "description": "The server splits the control word over two answers (\"split cam\").",
+          "type": "boolean"
+        },
+        "timeout_s": {
+          "default": 8,
+          "description": "Connection and login timeout in seconds. Default: 8.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "type": {
+          "$ref": "#/$defs/SoftcamType",
+          "description": "Server protocol; only `newcamd` exists."
+        },
+        "user": {
+          "description": "User name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "host",
+        "port",
+        "user",
+        "password",
+        "des_key"
+      ],
+      "type": "object"
+    },
+    "SoftcamType": {
+      "description": "The kind of softcam server.",
+      "oneOf": [
+        {
+          "const": "newcamd",
+          "description": "A newcamd server.",
+          "type": "string"
+        }
+      ]
     },
     "SrtMode": {
       "description": "SRT connection mode.",
@@ -5711,9 +6201,10 @@
       "description": "Process-wide settings."
     },
     "softcam": {
-      "description": "Softcam definitions. Reserved: must be empty.",
-      "items": true,
-      "maxItems": 0,
+      "description": "Softcam servers that supply control words to `descramble` of type `cam`. Descrambling\nis only lawful for content you hold the rights to or have the provider's permission\nfor; see docs/cas.md.",
+      "items": {
+        "$ref": "#/$defs/Softcam"
+      },
       "type": "array"
     },
     "streams": {

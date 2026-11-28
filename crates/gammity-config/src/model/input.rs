@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     auth::PlayPolicy,
+    cas::Descramble,
     defaults::{self as d, is_default},
     net::RtpMode,
 };
@@ -89,6 +90,21 @@ impl Input {
         }
     }
 
+    /// The input's own descrambling, if configured. For a `dvb` input the default of its
+    /// adapter is not included; see `Config::input_descramble`.
+    #[must_use]
+    pub fn descramble(&self) -> Option<&Descramble> {
+        match self {
+            Self::Udp(i) => i.descramble.as_ref(),
+            Self::Http(i) => i.descramble.as_ref(),
+            Self::Hls(i) => i.descramble.as_ref(),
+            Self::Srt(i) => i.descramble.as_ref(),
+            Self::File(i) => i.descramble.as_ref(),
+            Self::Dvb(i) => i.descramble.as_ref(),
+            Self::Stream(i) => i.descramble.as_ref(),
+        }
+    }
+
     /// The configured failover priority, if set (1 = highest).
     #[must_use]
     pub fn priority(&self) -> Option<u32> {
@@ -165,6 +181,10 @@ pub struct UdpInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub igmp_renew_s: Option<u32>,
+    /// Descramble this input. Descrambling is only lawful for content you hold the rights to
+    /// or have the provider's permission for; see docs/cas.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub descramble: Option<Descramble>,
 }
 
 /// MPEG-TS over HTTP(S).
@@ -216,6 +236,10 @@ pub struct HttpInput {
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub tls_verify: bool,
+    /// Descramble this input. Descrambling is only lawful for content you hold the rights to
+    /// or have the provider's permission for; see docs/cas.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub descramble: Option<Descramble>,
 }
 
 /// Named HLS variant choices.
@@ -314,6 +338,10 @@ pub struct HlsInput {
     #[schemars(transform = d::hls_live_edge_segments::schema)]
     #[schemars(range(min = 1))]
     pub live_edge_segments: u32,
+    /// Descramble this input. Descrambling is only lawful for content you hold the rights to
+    /// or have the provider's permission for; see docs/cas.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub descramble: Option<Descramble>,
 }
 
 /// SRT connection mode.
@@ -397,6 +425,10 @@ pub struct SrtInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub statsout_s: Option<u32>,
+    /// Descramble this input. Descrambling is only lawful for content you hold the rights to
+    /// or have the provider's permission for; see docs/cas.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub descramble: Option<Descramble>,
 }
 
 /// Pacing of a file input.
@@ -444,6 +476,10 @@ pub struct FileInput {
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<FilePace>)]
     pub pace: FilePace,
+    /// Descramble this input. Descrambling is only lawful for content you hold the rights to
+    /// or have the provider's permission for; see docs/cas.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub descramble: Option<Descramble>,
 }
 
 /// A DVB adapter input: a program of the transponder an adapter is tuned to.
@@ -471,6 +507,10 @@ pub struct DvbInput {
     /// Id of the adapter (`adapters[].id`) to receive from. Without `pnr` the whole
     /// transponder is taken as a multi-program stream.
     pub adapter: String,
+    /// Descramble this input. Descrambling is only lawful for content you hold the rights to
+    /// or have the provider's permission for; see docs/cas.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub descramble: Option<Descramble>,
 }
 
 /// The output of another stream as input. Reserved: validation rejects it for now.
@@ -497,4 +537,8 @@ pub struct StreamInput {
     pub timeout_s: Option<u32>,
     /// Id of the stream to take as input. Reserved.
     pub stream: String,
+    /// Descramble this input. Descrambling is only lawful for content you hold the rights to
+    /// or have the provider's permission for; see docs/cas.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub descramble: Option<Descramble>,
 }

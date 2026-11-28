@@ -10,6 +10,7 @@
 //! input. It is pure: the caller passes the time, so it is tested without a runtime.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio_util::sync::CancellationToken;
@@ -29,6 +30,46 @@ pub const CC_ERRORS_PER_S: u64 = 10;
 
 /// Wait before an input monitor subscribes again after its source bus closed.
 const MONITOR_RETRY: Duration = Duration::from_secs(1);
+
+/// The `scrambled` judgement of an input as seen after a processing stage (CAS-AD-7): a
+/// descrambler writes whether packets stayed scrambled; the failover controller reads it
+/// instead of the raw analyzer's flag for an input that has one.
+///
+/// It only means something while the input is on air (only then does the stage see its
+/// packets). For an input that is not on air the judgement is unknown and never counts as
+/// unhealthy. Lock-free; cloning shares the value.
+#[derive(Debug, Clone, Default)]
+pub struct HealthSignal(Arc<AtomicU8>);
+
+const SIGNAL_UNKNOWN: u8 = 0;
+const SIGNAL_CLEAR: u8 = 1;
+const SIGNAL_SCRAMBLED: u8 = 2;
+
+impl HealthSignal {
+    /// A signal with an unknown judgement.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the judgement: `Some(true)` scrambled, `Some(false)` clear, `None` unknown.
+    pub fn set_scrambled(&self, scrambled: Option<bool>) {
+        let v = match scrambled {
+            None => SIGNAL_UNKNOWN,
+            Some(false) => SIGNAL_CLEAR,
+            Some(true) => SIGNAL_SCRAMBLED,
+        };
+        self.0.store(v, Ordering::Relaxed);
+    }
+
+    /// The judgement: `Some(true)` scrambled, `Some(false)` clear, `None` unknown.
+    pub fn scrambled(&self) -> Option<bool> {
+        match self.0.load(Ordering::Relaxed) {
+            SIGNAL_CLEAR => Some(false),
+            SIGNAL_SCRAMBLED => Some(true),
+            _ => None,
+        }
+    }
+}
 
 /// What a [`HealthProbe`] reads from an analyzer handle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -55,6 +96,14 @@ impl HealthSample {
             scrambled: handle.scrambled(),
             psi: handle.psi().is_some_and(|psi| program_known(&psi, pnr)),
         }
+    }
+
+    /// Takes the `scrambled` judgement from `signal` instead of the raw analyzer (CAS-AD-7):
+    /// scrambled only while the input is on air and the signal says so.
+    #[must_use]
+    pub fn with_signal(mut self, signal: &HealthSignal, on_air: bool) -> Self {
+        self.scrambled = on_air && signal.scrambled() == Some(true);
+        self
     }
 }
 
@@ -263,6 +312,39 @@ mod tests {
         p.update(sample(300, 150, 0, true), at(t0, 1300));
         assert!(p.update(sample(400, 150, 0, true), at(t0, 2300)).no_data);
         assert!(!p.update(sample(500, 160, 0, true), at(t0, 2400)).no_data);
+    }
+
+    #[test]
+    fn scrambled_follows_the_stage_signal_when_there_is_one() {
+        let t0 = Instant::now();
+        let raw = HealthSample {
+            scrambled: true,
+            ..sample(100, 80, 0, true)
+        };
+        let signal = HealthSignal::new();
+        // Unknown (no window judged yet) does not count as scrambled, raw flag or not.
+        assert!(!raw.with_signal(&signal, true).scrambled);
+        signal.set_scrambled(Some(false));
+        assert!(
+            !raw.with_signal(&signal, true).scrambled,
+            "descrambled fine"
+        );
+        signal.set_scrambled(Some(true));
+        let mut p = HealthProbe::new(sample(0, 0, 0, true), t0);
+        assert!(
+            p.update(raw.with_signal(&signal, true), at(t0, 100))
+                .scrambled
+        );
+        // A standby input is not descrambled: its judgement is unknown, never unhealthy.
+        assert!(!raw.with_signal(&signal, false).scrambled);
+        let clear = HealthSample {
+            scrambled: false,
+            ..raw
+        };
+        assert!(
+            clear.with_signal(&signal, true).scrambled,
+            "stayed scrambled after the stage"
+        );
     }
 
     #[test]

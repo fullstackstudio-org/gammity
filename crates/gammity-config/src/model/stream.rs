@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     auth::PlayPolicy,
+    cas::CaMode,
     defaults::{self as d, is_default, is_false},
     epg::StreamEpg,
     input::Input,
@@ -458,4 +459,10 @@ pub struct Processing {
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<Languages>)]
     pub languages: Languages,
+    /// CA signalling: `auto` strips it when the input on air has `descramble` and passes it
+    /// otherwise; `strip` removes the CA descriptors and the ECM, EMM and CAT data; `pass`
+    /// forwards the CA descriptors, the ECM PIDs, the CAT and the EMM PIDs.
+    #[serde(skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<CaMode>)]
+    pub ca: CaMode,
 }

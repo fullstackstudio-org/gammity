@@ -22,9 +22,14 @@ use gammity_ts::descriptor::ServiceDescriptor;
 use gammity_ts::packet::{PID_CAT, PID_NULL};
 use gammity_ts::psi::{PID_EIT, PID_NIT, PID_SDT, PID_TDT};
 use gammity_ts::text::{Charset, DvbString, encode_bounded};
-use gammity_ts::{KnownDescriptor, Pat, PatEntry, Pmt, PmtStream, Sdt, SdtService, StreamKind};
+use gammity_ts::{
+    Cat, KnownDescriptor, Pat, PatEntry, Pmt, PmtStream, Sdt, SdtService, StreamKind,
+};
 
 use crate::analyzer::psi::PidSet;
+use crate::stream::stages::ca::{
+    CaMode, ecm_pids, is_scrambled_program, remap_ca_descriptors, strip_ca_descriptors,
+};
 use crate::stream::stages::eit_feed::EitFeed;
 use crate::stream::stages::filter_remap::{PidAction, PidTable};
 use crate::stream::stages::layout::{Layout, resolve};
@@ -46,6 +51,32 @@ fn usable_out_pid(pid: u16) -> bool {
     (0x0010..PID_NULL).contains(&pid)
 }
 
+/// CA data the PSI builder needs besides the spec: the CA mode in force for the input on air
+/// and the input CAT (for the EMM PIDs).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CaContext<'a> {
+    /// `Strip` or `Pass` (an unresolved `Auto` counts as `Pass`).
+    pub mode: CaMode,
+    /// The CAT of the input, if known.
+    pub cat: Option<&'a Cat>,
+}
+
+/// First PID tried for an ECM PID that has to move (MUX-AD-6 keeps 0x1F00..0x1FFE for ECM/EMM).
+const CA_PID_RANGE_START: u16 = 0x1F00;
+
+/// [`build_output_with`] for an input that does not descramble and an unknown CAT.
+pub fn build_output(
+    spec: &ProcessingSpec,
+    input: &InputProgram,
+    hooks: &[Arc<dyn PmtHook>],
+) -> (PidTable, OutputPsi, Option<u16>) {
+    let ca = CaContext {
+        mode: spec.ca.effective(false),
+        cat: None,
+    };
+    build_output_with(spec, input, hooks, ca)
+}
+
 /// Builds the PID table and the regenerated PAT/PMT for `input` (regenerate mode).
 ///
 /// Selectors, languages and the PID layout are resolved by [`resolve`]. An output PID that
@@ -53,10 +84,16 @@ fn usable_out_pid(pid: u16) -> bool {
 /// SI that passes (`cat`, `nit`, `tdt` set to `pass`) is forwarded unchanged on its own PID;
 /// SDT and EIT are never forwarded as they are (the SDT is regenerated, the EIT rewritten by
 /// the selector). Returns the table, the output PSI and the output PCR PID.
-pub fn build_output(
+///
+/// For a program with CA descriptors `ca.mode` decides (see [`super::ca`]): `Strip` removes
+/// the CA descriptors and drops the CAT; `Pass` forwards every ECM PID the descriptors name (an
+/// ECM PID that collides with an output PID moves to a free PID from 0x1F00, and the
+/// descriptors follow), the CAT and the EMM PIDs it names.
+pub fn build_output_with(
     spec: &ProcessingSpec,
     input: &InputProgram,
     hooks: &[Arc<dyn PmtHook>],
+    ca: CaContext<'_>,
 ) -> (PidTable, OutputPsi, Option<u16>) {
     build_output_with_layout(spec, input, &resolve(spec, input), hooks)
 }
@@ -172,6 +209,37 @@ pub fn build_output_with_layout(
         }
     };
 
+    let scrambled = is_scrambled_program(pmt);
+    let strip = ca.mode == CaMode::Strip;
+    let mut ecm_out: Vec<(u16, u16)> = Vec::new();
+    if scrambled && strip {
+        table.set(PID_CAT, PidAction::Drop);
+    } else if scrambled {
+        for ecm in ecm_pids(pmt) {
+            let out = if usable_out_pid(ecm) && !used.contains(ecm) {
+                Some(ecm)
+            } else {
+                (CA_PID_RANGE_START..PID_NULL).find(|p| !used.contains(*p))
+            };
+            match out {
+                Some(out) => {
+                    used.insert(out);
+                    table.set(ecm, PidAction::Forward(out));
+                    ecm_out.push((ecm, out));
+                }
+                None => tracing::warn!(pid = ecm, "no free PID for an ECM stream; dropped"),
+            }
+        }
+        table.set(PID_CAT, PidAction::Forward(PID_CAT));
+        for d in ca.cat.map(Cat::ca_descriptors).unwrap_or_default() {
+            let emm = d.ca_pid;
+            if usable_out_pid(emm) && !used.contains(emm) {
+                used.insert(emm);
+                table.set(emm, PidAction::Forward(emm));
+            }
+        }
+    }
+
     let program_number = spec.set_pnr.unwrap_or(pmt.program_number);
     let transport_stream_id = spec.set_tsid.unwrap_or(input.transport_stream_id);
     let mut out_pmt = Pmt {
@@ -184,6 +252,13 @@ pub fn build_output_with_layout(
         program_descriptors: pmt.program_descriptors.clone(),
         streams,
     };
+    if scrambled && strip {
+        strip_ca_descriptors(&mut out_pmt);
+    } else if scrambled {
+        remap_ca_descriptors(&mut out_pmt, |pid| {
+            ecm_out.iter().find(|(i, _)| *i == pid).map(|&(_, o)| o)
+        });
+    }
     for hook in hooks {
         let before: Vec<u16> = out_pmt.streams.iter().map(|s| s.pid).collect();
         let (number, pcr) = (out_pmt.program_number, out_pmt.pcr_pid);
