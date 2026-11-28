@@ -724,7 +724,7 @@ fn adapters_roundtrip() {
         a["tune"]["fec"] = json!("2/3");
     }))
     .unwrap();
-    assert!(matches!(&config.adapters[0].tune, Tune::Dvbs2(t) if t.fec == Fec::R2_3));
+    assert!(matches!(&config.adapters[0].tune, Some(Tune::Dvbs2(t)) if t.fec == Fec::R2_3));
     let text = config.to_canonical_json();
     assert!(text.contains("\"2/3\""));
     assert_eq!(serde_json::from_str::<Config>(&text).unwrap(), config);
@@ -919,4 +919,131 @@ fn validation_errors_in_bulk_do_not_hide_each_other() {
     c["adapters"][0]["lnb"] = json!({ "type": "single" });
     let found = errors(&c);
     assert!(found.len() >= 3, "{found:?}");
+}
+
+fn ci_config() -> serde_json::Value {
+    let mut c = support::base();
+    c["multiplexes"] = serde_json::json!([{
+        "id": "m1", "tsid": 1, "onid": 1, "bitrate_kbps": 38000, "network_id": 1, "network_name": "Test",
+        "services": [{ "stream": "a", "service_id": 101 }]
+    }]);
+    c["adapters"] = serde_json::json!([{
+        "id": "ci1", "type": "ci", "adapter": 2, "multiplex": "m1", "bitrate_mbps": 72,
+        "ci": { "device": 0, "max_services": 3, "ca_delay_s": 1, "ts_node": "sec" }
+    }]);
+    c
+}
+
+#[test]
+fn a_ci_adapter_reads_a_multiplex_and_needs_no_tuning() {
+    let c = ci_config();
+    support::assert_valid(&c);
+    let config = parse_value(&c).unwrap();
+    let a = &config.adapters[0];
+    assert_eq!(a.kind, gammity_config::model::AdapterType::Ci);
+    assert!(a.tune.is_none());
+    // Its dvb inputs descramble with CI unless they say otherwise.
+    assert!(matches!(
+        a.default_descramble(),
+        Some(gammity_config::model::Descramble::Ci(_))
+    ));
+}
+
+#[test]
+fn ci_adapter_errors() {
+    type Edit = fn(&mut serde_json::Value);
+    let rows: &[(&str, Edit, &str, &str)] = &[
+        (
+            "mux too fast",
+            |c| c["adapters"][0]["bitrate_mbps"] = serde_json::json!(30),
+            "adapters[0].bitrate_mbps",
+            "above the 30 Mbit/s",
+        ),
+        (
+            "no multiplex",
+            |c| {
+                c["adapters"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("multiplex");
+            },
+            "adapters[0].multiplex",
+            "is required",
+        ),
+        (
+            "unknown multiplex",
+            |c| c["adapters"][0]["multiplex"] = serde_json::json!("nope"),
+            "adapters[0].multiplex",
+            "does not exist",
+        ),
+        (
+            "tune on a ci adapter",
+            |c| {
+                c["adapters"][0]["tune"] = serde_json::json!({ "system": "dvbt2", "frequency_mhz": 498, "bandwidth_mhz": 8 });
+            },
+            "adapters[0].tune",
+            "not allowed on a ci adapter",
+        ),
+        (
+            "linux without tune",
+            |c| {
+                c["adapters"] = serde_json::json!([{ "id": "a1" }]);
+            },
+            "adapters[0].tune",
+            "is required",
+        ),
+        (
+            "multiplex on a linux adapter",
+            |c| {
+                c["adapters"] = serde_json::json!([{ "id": "a1", "multiplex": "m1",
+                    "tune": { "system": "dvbt2", "frequency_mhz": 498, "bandwidth_mhz": 8 } }]);
+            },
+            "adapters[0].multiplex",
+            "only allowed on a ci adapter",
+        ),
+        (
+            "ts_node on a linux adapter",
+            |c| {
+                c["adapters"] = serde_json::json!([{ "id": "a1", "ci": { "ts_node": "ci" },
+                    "tune": { "system": "dvbt2", "frequency_mhz": 498, "bandwidth_mhz": 8 } }]);
+            },
+            "adapters[0].ci.ts_node",
+            "only allowed on a ci adapter",
+        ),
+        (
+            "max_services range",
+            |c| c["adapters"][0]["ci"]["max_services"] = serde_json::json!(0),
+            "adapters[0].ci.max_services",
+            "between 1 and 64",
+        ),
+        (
+            "two ci adapters on one card",
+            |c| {
+                let mut other = c["adapters"][0].clone();
+                other["id"] = serde_json::json!("ci2");
+                c["adapters"].as_array_mut().unwrap().push(other);
+            },
+            "adapters[1].ci.device",
+            "already used",
+        ),
+    ];
+    for (name, edit, path, needle) in rows {
+        let mut c = ci_config();
+        edit(&mut c);
+        let found = support::errors(&c);
+        assert!(
+            found
+                .iter()
+                .any(|i| i.path == *path && i.message.contains(needle)),
+            "{name}: expected {path}: {needle}, got {}",
+            support::render(&found)
+        );
+    }
+    // No bitrate limit: a warning.
+    let mut c = ci_config();
+    c["adapters"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("bitrate_mbps");
+    support::assert_warning(&c, "adapters[0].bitrate_mbps", "is not set");
 }

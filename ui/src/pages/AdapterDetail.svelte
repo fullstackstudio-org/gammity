@@ -170,6 +170,18 @@
     return 'No stream reads from this adapter, so nothing is filtered or read.';
   });
   const pids = $derived(detail?.filters.pids ?? []);
+  const CI_STATE: Record<string, string> = {
+    no_module: 'No module',
+    resetting: 'Resetting',
+    initialising: 'Starting up',
+    ready: 'Ready',
+    error: 'Error',
+  };
+  const CI_PROGRAM: Record<string, string> = {
+    waiting: 'Waiting',
+    descrambling: 'Descrambling',
+    ci_limit: 'Over max_services',
+  };
   const cfg = $derived((detail?.config ?? {}) as { pid_filter?: string });
 </script>
 
@@ -283,6 +295,42 @@
           </dl>
         </div>
       </section>
+
+      {#if status.ci}
+        {@const ci = status.ci}
+        <section class="panel" aria-label="CI module">
+          <div class="panel-head">
+            CI module
+            <span class="tag" class:ok={ci.state === 'ready'} class:bad={ci.state === 'error'}>{CI_STATE[ci.state]}</span>
+          </div>
+          <div class="state-body">
+            {#if ci.error}<p class="err">{ci.error}</p>{/if}
+            <dl class="facts">
+              <div><dt>Module</dt><dd>{ci.module ?? '-'}</dd></div>
+              <div><dt>CA systems</dt><dd class="mono">{ci.caids.length ? ci.caids.join(', ') : '-'}</dd></div>
+              <div><dt>ca_pmt sent</dt><dd class="num">{int(ci.ca_pmts)}</dd></div>
+              <div><dt>Slot resets</dt><dd class="num" class:warn={ci.resets > 0}>{int(ci.resets)}</dd></div>
+              <div><dt>Date-time answers</dt><dd class="num">{int(ci.date_times)}</dd></div>
+              <div><dt>Menus closed</dt><dd class="num">{int(ci.mmi_closed)}</dd></div>
+            </dl>
+            {#if ci.programs.length === 0}
+              <p class="t-small">No running stream wants a program of this adapter descrambled by the module.</p>
+            {:else}
+              <table class="tbl">
+                <thead><tr><th>Program</th><th>State</th></tr></thead>
+                <tbody>
+                  {#each ci.programs as p (p.pnr)}
+                    <tr>
+                      <td class="num">{p.pnr}</td>
+                      <td><span class="tag" class:ok={p.state === 'descrambling'} class:bad={p.state === 'ci_limit'}>{CI_PROGRAM[p.state]}</span></td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            {/if}
+          </div>
+        </section>
+      {/if}
 
       <div class="charts">
         <section class="panel chart" aria-label="SNR, last five minutes">

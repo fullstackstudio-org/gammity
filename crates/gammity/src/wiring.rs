@@ -118,7 +118,7 @@ pub fn effective_descramble<'a>(
         Input::Dvb(dvb) => adapters
             .iter()
             .find(|a| a.id == dvb.adapter)
-            .and_then(|a| a.descramble.as_ref()),
+            .and_then(Adapter::default_descramble),
         _ => None,
     }
 }
@@ -198,6 +198,7 @@ pub fn build_stream(
     let mut slots: Vec<InputSlotSpec> = Vec::new();
     let mut descramble: Vec<Option<InputDescramble>> = Vec::new();
     let mut ca_select: Vec<Option<CaSelect>> = Vec::new();
+    let mut ci_inputs: Vec<String> = Vec::new();
     let mut cas = Vec::new();
     for (position, input) in stream.inputs.iter().enumerate() {
         let priority = input
@@ -238,6 +239,34 @@ pub fn build_stream(
                     let mut health = None;
                     let mut emm_caids = std::collections::BTreeSet::new();
                     match effective_descramble(input, ctx.adapters) {
+                        // DVB-CI: the CAM descrambles before the demux; no stage (CAS-AD-12).
+                        // The CI service writes the state into the input's counters.
+                        Some(Descramble::Ci(_)) => {
+                            let (stats, _) = analyzers
+                                .descramble
+                                .entry(input.id().to_owned())
+                                .or_insert_with(|| {
+                                    (Arc::new(DescrambleStats::new()), HealthSignal::new())
+                                })
+                                .clone();
+                            if input.pnr().is_none() {
+                                warnings.push(format!(
+                                    "{base}.inputs[id={}].descramble: ci needs a pnr: the CAM \
+                                     gets no ca_pmt for a whole transponder",
+                                    input.id()
+                                ));
+                            }
+                            ci_inputs.push(input.id().to_owned());
+                            cas.push(gammity_cas::InputCas {
+                                input: input.id().to_owned(),
+                                mode: gammity_cas::DescrambleMode::Ci,
+                                stats,
+                                cam: None,
+                                cams: Vec::new(),
+                            });
+                            descramble.push(None);
+                            ca_select.push(None);
+                        }
                         Some(d) => {
                             let (stats, signal) = analyzers
                                 .descramble
@@ -313,10 +342,11 @@ pub fn build_stream(
         .inputs
         .retain(|input_id, _| slots.iter().any(|s| &s.id == input_id));
     analyzers.descramble.retain(|input_id, _| {
-        slots
-            .iter()
-            .zip(&descramble)
-            .any(|(s, d)| &s.id == input_id && d.is_some())
+        ci_inputs.contains(input_id)
+            || slots
+                .iter()
+                .zip(&descramble)
+                .any(|(s, d)| &s.id == input_id && d.is_some())
     });
     // A manual selection of an input that is gone ends; the stream is automatic again.
     if analyzers

@@ -124,6 +124,95 @@ pub struct AdapterStatus {
     pub restarts: u64,
     /// Times the kernel DVR buffer overflowed.
     pub dvr_overflows: u64,
+    /// The CI module, for adapters with an enabled `ci` section.
+    pub ci: Option<CiStatus>,
+}
+
+/// The state of the CI slot of an adapter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CiState {
+    /// No module in the slot.
+    #[default]
+    NoModule,
+    /// The slot is being reset, or the module starts up.
+    Resetting,
+    /// Transport connection and sessions are being set up.
+    Initialising,
+    /// The module answered `ca_info`: it takes `ca_pmt`.
+    Ready,
+    /// The CA device cannot be used.
+    Error,
+}
+
+impl CiState {
+    /// Stable lowercase name, for the API.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NoModule => "no_module",
+            Self::Resetting => "resetting",
+            Self::Initialising => "initialising",
+            Self::Ready => "ready",
+            Self::Error => "error",
+        }
+    }
+}
+
+/// What happens to one wanted program in the module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CiProgramState {
+    /// Waiting for the module, its PMT or `ca_delay_s`.
+    Waiting,
+    /// In the module's `ca_pmt` list with `ok_descrambling`.
+    Descrambling,
+    /// Beyond `max_services`: not sent to the module.
+    Limit,
+}
+
+impl CiProgramState {
+    /// Stable lowercase name, for the API.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Descrambling => "descrambling",
+            Self::Limit => "ci_limit",
+        }
+    }
+}
+
+/// One program that a stream wants descrambled by the module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CiProgram {
+    /// `program_number`.
+    pub pnr: u16,
+    /// What happens to it.
+    pub state: CiProgramState,
+}
+
+/// The CI module of an adapter. Only names, ids and counters (CAS-AD-10).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CiStatus {
+    /// The slot state.
+    pub state: CiState,
+    /// Why, for `error` (and the last problem otherwise).
+    pub error: Option<String>,
+    /// The application name of the module (`application_info`), printable ASCII only.
+    pub module: Option<String>,
+    /// `application_manufacturer` and `manufacturer_code`.
+    pub manufacturer: Option<(u16, u16)>,
+    /// The CA system ids of `ca_info`.
+    pub caids: Vec<u16>,
+    /// The wanted programs.
+    pub programs: Vec<CiProgram>,
+    /// Slot resets (module reset, removal and reinsertion, timeouts).
+    pub resets: u64,
+    /// `ca_pmt` objects sent.
+    pub ca_pmts: u64,
+    /// Date-time answers sent.
+    pub date_times: u64,
+    /// MMI menus and messages that were closed.
+    pub mmi_closed: u64,
 }
 
 impl AdapterStatus {
@@ -143,6 +232,7 @@ impl AdapterStatus {
             retunes: 0,
             restarts: 0,
             dvr_overflows: 0,
+            ci: None,
         }
     }
 }

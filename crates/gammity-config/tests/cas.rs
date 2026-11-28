@@ -317,13 +317,13 @@ fn validation_warnings() {
             "is disabled",
         ),
         (
-            "ci is not supported yet",
+            "ci default without a ci section",
             |c| {
                 c["adapters"] = json!([{ "id": "a1", "descramble": { "type": "ci" },
                     "tune": { "system": "dvbt2", "frequency_mhz": 498, "bandwidth_mhz": 8 } }]);
             },
             "adapters[0].descramble.type",
-            "ci descrambling is not supported yet",
+            "no enabled ci section",
         ),
         (
             "descramble with psi passthrough",
@@ -382,7 +382,15 @@ fn ci_is_accepted_on_a_dvb_input() {
     assert_warning(
         &c,
         "streams[0].inputs[0].descramble.type",
-        "not supported yet",
+        "no enabled ci section",
+    );
+    // With a ci section nothing is left to warn about.
+    c["adapters"][0]["ci"] = json!({ "max_services": 2, "ca_delay_s": 3 });
+    assert_valid(&c);
+    let found = support::warnings(&c);
+    assert!(
+        !found.iter().any(|p| p.path.contains("descramble")),
+        "{found:?}"
     );
 }
 

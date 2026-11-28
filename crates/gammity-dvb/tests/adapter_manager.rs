@@ -70,6 +70,7 @@ fn options() -> ManagerOptions {
 
 fn one_device(t: TransponderScript) -> FakeBackend {
     FakeBackend::new(Scenario {
+        cams: Vec::new(),
         devices: vec![DeviceScript::new(0, 0).with_transponder(t)],
     })
 }
@@ -372,6 +373,7 @@ async fn the_watchdog_restarts_a_locked_adapter_without_data() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_retune_from_the_diff_keeps_the_source_running() {
     let backend = FakeBackend::new(Scenario {
+        cams: Vec::new(),
         devices: vec![
             DeviceScript::new(0, 0)
                 .with_transponder(transponder(11778.0, mpts(40_000)))
@@ -455,7 +457,10 @@ async fn sixteen_adapters_start_and_stop_without_hanging_threads() {
     let devices = (0..16)
         .map(|n| DeviceScript::new(n, 0).with_transponder(transponder(11778.0, mpts(4000))))
         .collect();
-    let backend = FakeBackend::new(Scenario { devices });
+    let backend = FakeBackend::new(Scenario {
+        cams: Vec::new(),
+        devices,
+    });
     let manager = AdapterManager::new(Arc::new(backend.clone()), options());
     let adapters: Vec<Adapter> = (0..16)
         .map(|n| adapter(&format!("a{n}"), n, 11778, "v"))
@@ -494,6 +499,7 @@ async fn refused_and_too_many_filters_fall_back_to_the_whole_ts() {
     let mut device = DeviceScript::new(0, 0).with_transponder(transponder(11778.0, mpts(40_000)));
     device.max_filters = Some(4);
     let backend = FakeBackend::new(Scenario {
+        cams: Vec::new(),
         devices: vec![device],
     });
     let manager = AdapterManager::new(Arc::new(backend.clone()), options());

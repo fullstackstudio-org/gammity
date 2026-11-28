@@ -32,8 +32,10 @@ pub enum DescrambleStateInfo {
     Descrambling,
     /// The key does not descramble the stream.
     BadKey,
-    /// This build cannot descramble with this mode yet.
+    /// This build cannot descramble with this mode.
     NotSupported,
+    /// DVB-CI: the program does not fit `max_services` of the module.
+    CiLimit,
 }
 
 /// Trust in the key of the packets last seen scrambled.

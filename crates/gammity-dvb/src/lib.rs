@@ -27,6 +27,7 @@
 
 mod adapter;
 pub mod backend;
+mod ci_adapter;
 pub mod detect;
 pub mod diseqc;
 pub mod manager;
@@ -45,10 +46,11 @@ pub mod tune;
 pub mod uapi;
 
 pub use backend::{
-    DeviceInfo, DeviceRef, FeStatus, FilterOutcome, FilterPlan, FrontendInfo, SecStep,
-    SignalReading, TsReader, TsSource, Tuner, TunerBackend, Voltage, WHOLE_TS_PID,
-    backend_from_spec, system_backend,
+    CaDevice, CaSlotInfo, CiTsPipe, DeviceInfo, DeviceRef, FeStatus, FilterOutcome, FilterPlan,
+    FrontendInfo, SecStep, SignalReading, TsReader, TsSink, TsSource, Tuner, TunerBackend, Voltage,
+    WHOLE_TS_PID, backend_from_spec, backend_from_spec_with, system_backend,
 };
+pub use ci_adapter::MuxFeeds;
 pub use diseqc::{SecOutcome, sec_sequence, timeline};
 pub use manager::{AdapterManager, DeviceUse, ManagerError, ManagerOptions, ShutdownReport};
 pub use params::{DeliverySystem, DtvProp, ParamError, Prepared, SatSetup, TuneProps, prepare};
@@ -56,9 +58,12 @@ pub use scan::{
     Band, ScanError, ScanMode, ScanProgress, ScanRequest, ScanService, ScanState, ScanTransponder,
     TransponderOrigin,
 };
-pub use si::{AdapterServices, CaHook, NoCaHook, ServiceInfo};
+pub use si::{
+    AdapterServices, CaHook, CaHookContext, CaHookFactory, CiStatusSink, NoCaHook, ServiceInfo,
+};
 pub use source::{DvbSource, DvbSourceFactory, source_key, source_status};
 pub use status::{
-    AdapterEvent, AdapterEventKind, AdapterState, AdapterStatus, FilterMode, SignalStatus,
+    AdapterEvent, AdapterEventKind, AdapterState, AdapterStatus, CiProgram, CiProgramState,
+    CiState, CiStatus, FilterMode, SignalStatus,
 };
 pub use time::{Clock, ManualClock, Sleeper, SystemClock};

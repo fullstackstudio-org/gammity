@@ -1,5 +1,117 @@
 {
   "$defs": {
+    "AdapterCi": {
+      "description": "The CI module of an adapter (DVB-CI). Only names, ids and counters.",
+      "properties": {
+        "ca_pmts": {
+          "description": "`ca_pmt` objects sent.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "caids": {
+          "description": "The CA system ids the module reports, as four hex digits.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "date_times": {
+          "description": "Date-time answers sent.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "error": {
+          "description": "Why, for `error` (or the last problem).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "manufacturer": {
+          "description": "`application_manufacturer` of the module.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "manufacturer_code": {
+          "description": "`manufacturer_code` of the module.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "mmi_closed": {
+          "description": "MMI menus and messages that were closed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "module": {
+          "description": "The application name the module reports.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "programs": {
+          "description": "The programs that streams want descrambled by this module.",
+          "items": {
+            "$ref": "#/$defs/AdapterCiProgram"
+          },
+          "type": "array"
+        },
+        "resets": {
+          "description": "Slot resets (module reset, removal, timeouts).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/CiSlotState",
+          "description": "The slot state."
+        }
+      },
+      "required": [
+        "state",
+        "caids",
+        "programs",
+        "resets",
+        "ca_pmts",
+        "date_times",
+        "mmi_closed"
+      ],
+      "type": "object"
+    },
+    "AdapterCiProgram": {
+      "description": "One program a `ci` input wants descrambled.",
+      "properties": {
+        "pnr": {
+          "description": "`program_number`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/CiProgramStateInfo",
+          "description": "What happens to it."
+        }
+      },
+      "required": [
+        "pnr",
+        "state"
+      ],
+      "type": "object"
+    },
     "AdapterDetail": {
       "description": "Everything about one adapter (`GET /adapters/{id}` and the `adapter.detail` message).",
       "properties": {
@@ -773,6 +885,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "ci": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdapterCi"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The CI module, for adapters with an enabled `ci` section and `ci` adapters."
+        },
         "dvr_overflows": {
           "description": "Times the kernel buffer of the device overflowed.",
           "format": "uint64",
@@ -1432,6 +1555,56 @@
       ],
       "type": "object"
     },
+    "CiProgramStateInfo": {
+      "description": "What happens to one program in the CI module.",
+      "oneOf": [
+        {
+          "const": "waiting",
+          "description": "Waiting for the module, the PMT or `ca_delay_s`.",
+          "type": "string"
+        },
+        {
+          "const": "descrambling",
+          "description": "Sent to the module with `ok_descrambling`.",
+          "type": "string"
+        },
+        {
+          "const": "ci_limit",
+          "description": "Beyond `max_services`: not sent.",
+          "type": "string"
+        }
+      ]
+    },
+    "CiSlotState": {
+      "description": "The state of a CI slot.",
+      "oneOf": [
+        {
+          "const": "no_module",
+          "description": "No module in the slot.",
+          "type": "string"
+        },
+        {
+          "const": "resetting",
+          "description": "The slot is reset or the module starts up.",
+          "type": "string"
+        },
+        {
+          "const": "initialising",
+          "description": "Transport connection and sessions are being set up.",
+          "type": "string"
+        },
+        {
+          "const": "ready",
+          "description": "The module takes `ca_pmt`.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "The CA device cannot be used.",
+          "type": "string"
+        }
+      ]
+    },
     "Cidr": {
       "description": "An IP network in CIDR notation, for example `10.0.0.0/8`. A bare address means a single host.",
       "examples": [
@@ -2027,7 +2200,12 @@
         },
         {
           "const": "not_supported",
-          "description": "This build cannot descramble with this mode yet.",
+          "description": "This build cannot descramble with this mode.",
+          "type": "string"
+        },
+        {
+          "const": "ci_limit",
+          "description": "DVB-CI: the program does not fit `max_services` of the module.",
           "type": "string"
         }
       ]

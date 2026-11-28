@@ -254,6 +254,9 @@ pub enum ParamError {
     /// An unusable bandwidth.
     #[error("invalid bandwidth {0} MHz")]
     Bandwidth(f64),
+    /// The adapter has no tuning (a `ci` adapter).
+    #[error("the adapter has no tuning")]
+    NoTune,
 }
 
 /// Builds the properties and the SEC setup for `adapter`.
@@ -262,10 +265,11 @@ pub enum ParamError {
 ///
 /// Returns a [`ParamError`] for values a validated config cannot contain.
 pub fn prepare(adapter: &Adapter) -> Result<Prepared, ParamError> {
-    let system = DeliverySystem::of(&adapter.tune);
-    let transponder_khz = to_u32(adapter.tune.frequency_mhz() * 1000.0)
-        .ok_or(ParamError::Frequency(adapter.tune.frequency_mhz()))?;
-    let (props, sat, diseqc) = match &adapter.tune {
+    let tune = adapter.tune.as_ref().ok_or(ParamError::NoTune)?;
+    let system = DeliverySystem::of(tune);
+    let transponder_khz =
+        to_u32(tune.frequency_mhz() * 1000.0).ok_or(ParamError::Frequency(tune.frequency_mhz()))?;
+    let (props, sat, diseqc) = match tune {
         Tune::Dvbs(t) => {
             let lnb = adapter.lnb_or_default();
             let sat = sat_setup(t.frequency_mhz, t.polarization, &lnb)?;
@@ -289,7 +293,7 @@ pub fn prepare(adapter: &Adapter) -> Result<Prepared, ParamError> {
             system,
             props,
             transponder_khz,
-            polarization: adapter.tune.polarization(),
+            polarization: tune.polarization(),
         },
         sat,
         diseqc,

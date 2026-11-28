@@ -46,17 +46,38 @@ impl Validator {
                 );
             }
             self.adapter(&base, a);
-            if a.enabled && a.kind == AdapterType::Linux {
+            self.adapter_ci(&base, c, a);
+            if a.enabled {
                 self.adapter_conflict(&base, c, i);
             }
         }
     }
 
-    /// Two enabled linux adapters must not use the same frontend or the same card.
+    /// Two enabled adapters of the same type must not use the same frontend (CI card) or
+    /// the same card.
     fn adapter_conflict(&mut self, base: &str, c: &Config, i: usize) {
         let a = &c.adapters[i];
         for (j, other) in c.adapters[..i].iter().enumerate() {
-            if !other.enabled || other.kind != AdapterType::Linux {
+            if !other.enabled || other.kind != a.kind {
+                continue;
+            }
+            if a.kind == AdapterType::Ci {
+                let (x, y) = (
+                    a.ci.clone().unwrap_or_default(),
+                    other.ci.clone().unwrap_or_default(),
+                );
+                if a.adapter == other.adapter
+                    && x.device == y.device
+                    && a.device_path == other.device_path
+                {
+                    self.error(
+                        &format!("{base}.ci.device"),
+                        format!(
+                            "CI card adapter {} device {} is already used by adapters[{j}]",
+                            a.adapter, x.device
+                        ),
+                    );
+                }
                 continue;
             }
             match (&a.device_path, &other.device_path) {
@@ -127,12 +148,20 @@ impl Validator {
         }
 
         let tbase = format!("{base}.tune");
-        match &a.tune {
-            Tune::Dvbs(t) => self.dvbs_tune(&tbase, a, t),
-            Tune::Dvbs2(t) => self.dvbs2_tune(&tbase, a, t),
-            Tune::Dvbt(t) => self.dvbt_tune(&tbase, t),
-            Tune::Dvbt2(t) => self.dvbt2_tune(&tbase, t),
-            Tune::Dvbc(t) => self.dvbc_tune(&tbase, t),
+        match (&a.tune, a.kind) {
+            (Some(_), AdapterType::Ci) => {
+                self.error(
+                    &tbase,
+                    "is not allowed on a ci adapter (it reads a multiplex)",
+                );
+            }
+            (None, AdapterType::Linux) => self.error(&tbase, "is required"),
+            (None, AdapterType::Ci) => {}
+            (Some(Tune::Dvbs(t)), _) => self.dvbs_tune(&tbase, a, t),
+            (Some(Tune::Dvbs2(t)), _) => self.dvbs2_tune(&tbase, a, t),
+            (Some(Tune::Dvbt(t)), _) => self.dvbt_tune(&tbase, t),
+            (Some(Tune::Dvbt2(t)), _) => self.dvbt2_tune(&tbase, t),
+            (Some(Tune::Dvbc(t)), _) => self.dvbc_tune(&tbase, t),
         }
 
         if a.is_satellite() {
@@ -146,13 +175,96 @@ impl Validator {
                 if present {
                     self.error(
                         &format!("{base}.{name}"),
-                        format!(
-                            "is only allowed with dvbs and dvbs2, not {}",
-                            a.tune.system()
-                        ),
+                        match &a.tune {
+                            Some(t) => {
+                                format!("is only allowed with dvbs and dvbs2, not {}", t.system())
+                            }
+                            None => "is only allowed with dvbs and dvbs2".to_owned(),
+                        },
                     );
                 }
             }
+        }
+    }
+
+    /// The `ci` section, and what a `ci` adapter needs (multiplex, bitrate).
+    fn adapter_ci(&mut self, base: &str, c: &Config, a: &Adapter) {
+        if let Some(ci) = &a.ci {
+            let cbase = format!("{base}.ci");
+            self.range(&format!("{cbase}.device"), ci.device.into(), 0, 15);
+            if let Some(max) = ci.max_services {
+                self.range(&format!("{cbase}.max_services"), max.into(), 1, 64);
+            }
+            self.range(&format!("{cbase}.ca_delay_s"), ci.ca_delay_s.into(), 0, 60);
+            if ci.ts_node.is_some() && a.kind != AdapterType::Ci {
+                self.error(
+                    &format!("{cbase}.ts_node"),
+                    "is only allowed on a ci adapter",
+                );
+            }
+        }
+        if a.kind == AdapterType::Linux {
+            for (name, present) in [
+                ("multiplex", a.multiplex.is_some()),
+                ("bitrate_mbps", a.bitrate_mbps.is_some()),
+            ] {
+                if present {
+                    self.error(&format!("{base}.{name}"), "is only allowed on a ci adapter");
+                }
+            }
+            return;
+        }
+        for (name, present) in [("lnb", a.lnb.is_some()), ("diseqc", a.diseqc.is_some())] {
+            if present {
+                self.error(&format!("{base}.{name}"), "is not allowed on a ci adapter");
+            }
+        }
+        if a.ci.as_ref().is_some_and(|ci| !ci.enabled) {
+            self.warn(
+                &format!("{base}.ci.enabled"),
+                "is false: the multiplex goes through the card but no ca_pmt is sent",
+            );
+        }
+        let bitrate = a.bitrate_mbps;
+        if let Some(b) = bitrate
+            && (!b.is_finite() || !(1.0..=1000.0).contains(&b))
+        {
+            self.error(
+                &format!("{base}.bitrate_mbps"),
+                "must be between 1 and 1000",
+            );
+        }
+        let Some(id) = &a.multiplex else {
+            self.error(&format!("{base}.multiplex"), "is required on a ci adapter");
+            return;
+        };
+        let Some(mux) = c.multiplexes.iter().find(|m| &m.id == id) else {
+            self.error(
+                &format!("{base}.multiplex"),
+                format!("multiplex {id:?} does not exist in multiplexes"),
+            );
+            return;
+        };
+        if !mux.enabled {
+            self.warn(
+                &format!("{base}.multiplex"),
+                format!("multiplex {id:?} is disabled: the CI card receives nothing"),
+            );
+        }
+        match bitrate {
+            Some(limit) if f64::from(mux.bitrate_kbps) / 1000.0 > limit => self.error(
+                &format!("{base}.bitrate_mbps"),
+                format!(
+                    "multiplex {id:?} runs at {} Mbit/s, above the {} Mbit/s of the CI card",
+                    mhz(f64::from(mux.bitrate_kbps) / 1000.0),
+                    mhz(limit)
+                ),
+            ),
+            Some(_) => {}
+            None => self.warn(
+                &format!("{base}.bitrate_mbps"),
+                "is not set: nothing checks that the multiplex fits the CI card",
+            ),
         }
     }
 

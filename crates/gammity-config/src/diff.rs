@@ -373,6 +373,9 @@ pub fn adapter_change(old: &Adapter, new: &Adapter) -> Option<AdapterChange> {
         || old.device_path != new.device_path
         || old.pid_filter != new.pid_filter
         || old.dvr_buffer_kb != new.dvr_buffer_kb
+        || old.multiplex != new.multiplex
+        || old.ci.as_ref().map(|c| (c.device, c.ts_node))
+            != new.ci.as_ref().map(|c| (c.device, c.ts_node))
     {
         Some(AdapterChange::Restart)
     } else if old.tune != new.tune

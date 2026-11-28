@@ -20,6 +20,7 @@ getrandom.workspace = true
 gammity-config.workspace = true
 gammity-core.workspace = true
 gammity-csa.workspace = true
+gammity-dvb.workspace = true
 gammity-ts.workspace = true
 md-5 = "=0.11.0"
 serde.workspace = true
@@ -35,6 +36,7 @@ zeroize.workspace = true
 camd = { version = "=0.2.1", features = ["test-server"] }
 gammity-cas = { path = ".", features = ["test-util"] }
 proptest.workspace = true
+serde_json.workspace = true
 tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "time", "macros", "test-util"] }
 
 [lints]

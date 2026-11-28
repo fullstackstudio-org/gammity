@@ -12,6 +12,27 @@
           "minimum": 0,
           "type": "integer"
         },
+        "bitrate_mbps": {
+          "description": "`ci` adapters: the most the CI card takes, in Mbit/s; the multiplex must stay below it.",
+          "format": "double",
+          "maximum": 1000.0,
+          "minimum": 1.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "ci": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdapterCi"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The common interface: a CAM in the CI slot of this card (`linux`), or the CI card of\na `ci` adapter. Without it the CA device is never opened. CI Plus is not supported."
+        },
         "descramble": {
           "anyOf": [
             {
@@ -93,6 +114,13 @@
           "minimum": 1,
           "type": "integer"
         },
+        "multiplex": {
+          "description": "`ci` adapters: the multiplex whose transport stream goes through the CI card.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "name": {
           "description": "Free-form display name.",
           "type": [
@@ -122,8 +150,15 @@
           "type": "integer"
         },
         "tune": {
-          "$ref": "#/$defs/Tune",
-          "description": "What to tune to."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Tune"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What to tune to. Required for `linux` adapters; not allowed on `ci` adapters."
         },
         "type": {
           "$ref": "#/$defs/AdapterType",
@@ -132,9 +167,57 @@
         }
       },
       "required": [
-        "id",
-        "tune"
+        "id"
       ],
+      "type": "object"
+    },
+    "AdapterCi": {
+      "additionalProperties": false,
+      "description": "The common interface of an adapter (DVB-CI, EN 50221).",
+      "properties": {
+        "ca_delay_s": {
+          "default": 0,
+          "description": "Seconds to wait after the module was detected before the first `ca_pmt` (some modules\nignore an early one). Default: 0.",
+          "format": "uint32",
+          "maximum": 60,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "device": {
+          "default": 0,
+          "description": "Number M of the CA device `/dev/dvb/adapterN/caM` (and of the TS device of a `ci`\nadapter). Default: 0.",
+          "format": "uint32",
+          "maximum": 15,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "enabled": {
+          "default": true,
+          "description": "Use the CI slot. Default: true.",
+          "type": "boolean"
+        },
+        "max_services": {
+          "description": "Most programs the module descrambles at once; programs beyond it get the status\n`ci_limit`. Default: no limit.",
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "ts_node": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CiTsNode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`ci` adapters: the device node the transport stream is written to and read back from,\n`/dev/dvb/adapterN/<ts_node>M`. The name depends on the driver and has to be confirmed\non the card (see docs/cas.md). Default: `ci`."
+        }
+      },
       "type": "object"
     },
     "AdapterType": {
@@ -143,6 +226,11 @@
         {
           "const": "linux",
           "description": "A frontend of the Linux DVB API (`/dev/dvb`).",
+          "type": "string"
+        },
+        {
+          "const": "ci",
+          "description": "An external CI card: a multiplex is written through it and read back descrambled\n(Astra's \"external CI\"). Needs `multiplex`, has no `tune`.",
           "type": "string"
         }
       ]
@@ -935,6 +1023,21 @@
         {
           "const": "open",
           "description": "Send in clear until the ECM generator has answered once.",
+          "type": "string"
+        }
+      ]
+    },
+    "CiTsNode": {
+      "description": "The TS device node of a CI card (driver dependent, unconfirmed without hardware).",
+      "oneOf": [
+        {
+          "const": "ci",
+          "description": "`/dev/dvb/adapterN/ciM`.",
+          "type": "string"
+        },
+        {
+          "const": "sec",
+          "description": "`/dev/dvb/adapterN/secM` (older drivers).",
           "type": "string"
         }
       ]

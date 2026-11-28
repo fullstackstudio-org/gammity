@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <sys/ioctl.h>
+#include <linux/dvb/ca.h>
 #include <linux/dvb/dmx.h>
 #include <linux/dvb/frontend.h>
 
@@ -49,6 +50,13 @@ int main(void)
     FACT("DMX_STOP", DMX_STOP);
     FACT("DMX_SET_PES_FILTER", DMX_SET_PES_FILTER);
     FACT("DMX_SET_BUFFER_SIZE", DMX_SET_BUFFER_SIZE);
+    FACT("CA_RESET", CA_RESET);
+    FACT("CA_GET_SLOT_INFO", CA_GET_SLOT_INFO);
+    FACT("CA_CI_LINK", CA_CI_LINK);
+    FACT("CA_CI_MODULE_PRESENT", CA_CI_MODULE_PRESENT);
+    FACT("CA_CI_MODULE_READY", CA_CI_MODULE_READY);
+    FACT("sizeof_ca_slot_info", sizeof(struct ca_slot_info));
+    FACT("offsetof_ca_slot_info_flags", offsetof(struct ca_slot_info, flags));
 
     FACT("DTV_TUNE", DTV_TUNE);
     FACT("DTV_CLEAR", DTV_CLEAR);

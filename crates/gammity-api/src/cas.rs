@@ -65,6 +65,7 @@ fn state_info(state: DescrambleState) -> DescrambleStateInfo {
         DescrambleState::Descrambling => DescrambleStateInfo::Descrambling,
         DescrambleState::BadKey => DescrambleStateInfo::BadKey,
         DescrambleState::NotSupported => DescrambleStateInfo::NotSupported,
+        DescrambleState::CiLimit => DescrambleStateInfo::CiLimit,
     }
 }
 

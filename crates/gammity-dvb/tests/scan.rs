@@ -162,6 +162,7 @@ fn three_transponders() -> FakeBackend {
     let mut no_lock = TransponderScript::new(498.0);
     no_lock.no_lock = true;
     FakeBackend::new(Scenario {
+        cams: Vec::new(),
         devices: vec![
             DeviceScript::new(0, 0)
                 .with_transponder(transponder(474.0, mpts(1, Some(network()), 40_000)))
@@ -370,6 +371,7 @@ async fn a_current_scan_leaves_the_streams_alone() {
 async fn interrupting_scans_need_permission_and_pause_the_bus() {
     // 482 has no NIT: the scan waits there for the table timeout, long enough to watch.
     let backend = FakeBackend::new(Scenario {
+        cams: Vec::new(),
         devices: vec![
             DeviceScript::new(0, 0)
                 .with_transponder(transponder(474.0, mpts(1, Some(network()), 40_000)))
@@ -477,6 +479,7 @@ async fn frequencies_without_lock_are_skipped() {
 async fn a_cancelled_scan_tunes_back() {
     // Transponder 482 has no NIT and a long table timeout: the scan waits there.
     let backend = FakeBackend::new(Scenario {
+        cams: Vec::new(),
         devices: vec![
             DeviceScript::new(0, 0)
                 .with_transponder(transponder(474.0, mpts(1, Some(network()), 40_000)))
@@ -515,6 +518,7 @@ async fn a_cancelled_scan_tunes_back() {
 async fn incomplete_tables_end_at_the_timeout() {
     // Transponder 482 has PAT, PMTs and SDT but no NIT.
     let backend = FakeBackend::new(Scenario {
+        cams: Vec::new(),
         devices: vec![
             DeviceScript::new(0, 0)
                 .with_transponder(transponder(474.0, mpts(1, None, 40_000)))

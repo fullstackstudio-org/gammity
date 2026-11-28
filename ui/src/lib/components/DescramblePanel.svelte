@@ -20,6 +20,7 @@
     descrambling: 'Descrambling',
     bad_key: 'Wrong key',
     not_supported: 'Not supported in this build',
+    ci_limit: 'Over max_services of the CI module',
   };
   const keyText: Record<KeyStateInfo, string> = {
     missing: 'No key',
@@ -34,6 +35,13 @@
         ? 'The control words do not descramble this input. gammity asks the softcam again; check that the card has the rights for this service.'
         : 'The key does not descramble this input. Check the key in the stream config.';
     }
+    if (d.state === 'ci_limit') {
+      return 'The CI module already descrambles as many programs as max_services allows. Raise it in the adapter config if the module can take more.';
+    }
+    if (d.state === 'waiting_key' && d.mode === 'ci') {
+      return 'Waiting for the CI module (inserted, started up, ca_delay_s passed). See the adapter page.';
+    }
+    if (d.mode === 'ci' && d.state === 'descrambling') return null;
     if (d.state === 'waiting_key' && d.mode === 'cam') {
       return 'No control words yet. Check the softcam on the Softcams page.';
     }
@@ -41,7 +49,7 @@
     return null;
   });
   const tone = $derived(
-    d.state === 'descrambling' ? 'ok' : d.state === 'bad_key' ? 'bad' : d.state === 'off' ? 'muted' : 'warn',
+    d.state === 'descrambling' ? 'ok' : d.state === 'bad_key' || d.state === 'ci_limit' ? 'bad' : d.state === 'off' ? 'muted' : 'warn',
   );
   const missingShare = $derived(
     d.scrambled_packets > 0 ? Math.round((d.missing_key_packets / d.scrambled_packets) * 1000) / 10 : 0,

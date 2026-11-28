@@ -19,9 +19,9 @@ use crate::modulator::digital_devices::uapi::{
     DVB_MOD_CHANNEL_SET, DVB_MOD_SET, DvbModChannelParams, DvbModParams,
 };
 use crate::uapi::{
-    DMX_SET_BUFFER_SIZE, DMX_SET_PES_FILTER, DTV_IOCTL_MAX_MSGS, DmxPesFilterParams, DtvProperties,
-    DtvProperty, DvbDiseqcMasterCmd, DvbFrontendInfo, FE_DISEQC_SEND_MASTER_CMD, FE_GET_INFO,
-    FE_GET_PROPERTY, FE_READ_STATUS, FE_SET_PROPERTY,
+    CA_GET_SLOT_INFO, CaSlotInfo, DMX_SET_BUFFER_SIZE, DMX_SET_PES_FILTER, DTV_IOCTL_MAX_MSGS,
+    DmxPesFilterParams, DtvProperties, DtvProperty, DvbDiseqcMasterCmd, DvbFrontendInfo,
+    FE_DISEQC_SEND_MASTER_CMD, FE_GET_INFO, FE_GET_PROPERTY, FE_READ_STATUS, FE_SET_PROPERTY,
 };
 
 /// The request type of `libc::ioctl`: `c_ulong` on glibc, `c_int` on musl.
@@ -102,8 +102,8 @@ pub fn register_readable(fd: OwnedFd) -> io::Result<tokio::io::unix::AsyncFd<Own
 /// The `errno` of the ioctl.
 pub fn ioctl_value(fd: BorrowedFd<'_>, nr: u32, value: libc::c_ulong) -> io::Result<()> {
     // SAFETY: the `_IO` requests used here (FE_SET_TONE, FE_SET_VOLTAGE, FE_DISEQC_SEND_BURST,
-    // FE_ENABLE_HIGH_LNB_VOLTAGE, DMX_SET_BUFFER_SIZE, DMX_START, DMX_STOP) take their argument
-    // by value and never dereference it.
+    // FE_ENABLE_HIGH_LNB_VOLTAGE, DMX_SET_BUFFER_SIZE, DMX_START, DMX_STOP, CA_RESET) take
+    // their argument by value and never dereference it.
     check(unsafe { libc::ioctl(fd.as_raw_fd(), request(nr), value) }).map(|_| ())
 }
 
@@ -309,6 +309,66 @@ pub fn dmx_set_buffer_size(fd: BorrowedFd<'_>, bytes: usize) -> io::Result<()> {
         DMX_SET_BUFFER_SIZE,
         libc::c_ulong::try_from(bytes).unwrap_or(libc::c_ulong::MAX),
     )
+}
+
+/// `CA_GET_SLOT_INFO` of slot `slot`.
+///
+/// # Errors
+///
+/// The `errno` of the ioctl.
+pub fn ca_get_slot_info(fd: BorrowedFd<'_>, slot: i32) -> io::Result<CaSlotInfo> {
+    let mut info = CaSlotInfo {
+        num: slot,
+        ..CaSlotInfo::default()
+    };
+    // SAFETY: `info` is a properly sized and aligned `struct ca_slot_info` (three 4-byte
+    // integers, no padding) that the kernel reads `num` from and writes back; it outlives the
+    // call.
+    check(unsafe {
+        libc::ioctl(
+            fd.as_raw_fd(),
+            request(CA_GET_SLOT_INFO),
+            std::ptr::from_mut(&mut info),
+        )
+    })?;
+    Ok(info)
+}
+
+/// Waits until `fd` is readable (`POLLIN`) or writable (`POLLOUT`, `write = true`), at most
+/// `timeout_ms`; returns whether it is.
+///
+/// # Errors
+///
+/// The `errno` of `poll` (`EINTR` counts as "not ready").
+pub fn poll_one(fd: BorrowedFd<'_>, write: bool, timeout_ms: i32) -> io::Result<bool> {
+    let mut pfd = libc::pollfd {
+        fd: fd.as_raw_fd(),
+        events: if write { libc::POLLOUT } else { libc::POLLIN },
+        revents: 0,
+    };
+    // SAFETY: `pfd` is one valid `struct pollfd` that outlives the call; the count is 1.
+    let n = unsafe { libc::poll(std::ptr::from_mut(&mut pfd), 1, timeout_ms) };
+    if n < 0 {
+        let err = io::Error::last_os_error();
+        return if err.kind() == io::ErrorKind::Interrupted {
+            Ok(false)
+        } else {
+            Err(err)
+        };
+    }
+    if pfd.revents & (libc::POLLERR | libc::POLLNVAL) != 0 {
+        return Err(io::Error::other("the device reported an error"));
+    }
+    Ok(n > 0 && pfd.revents & (libc::POLLIN | libc::POLLOUT | libc::POLLHUP) != 0)
+}
+
+/// `dup(2)`: a second descriptor of the same open file.
+///
+/// # Errors
+///
+/// The `errno` of `fcntl`.
+pub fn dup(fd: BorrowedFd<'_>) -> io::Result<OwnedFd> {
+    fd.try_clone_to_owned()
 }
 
 #[cfg(test)]

@@ -62,6 +62,8 @@ pub struct Engine {
     simulcrypt: Option<gammity_cas::scramble::SimulcryptService>,
     /// Descrambling handles and the softcam service, for the API.
     cas: gammity_cas::CasRegistry,
+    /// DVB-CI: the CA hooks of the adapters and the programs of the `ci` inputs.
+    ci: gammity_cas::ci::CiService,
     /// Counters of the scrambled services per multiplex, kept over config applies.
     mux_ca: HashMap<String, crate::mux::MuxCaStats>,
     cancel: CancellationToken,
@@ -92,6 +94,8 @@ impl Engine {
             },
         );
         let supervisor = Supervisor::new(registry.clone(), SupervisorConfig::default());
+        let ci = gammity_cas::ci::CiService::new();
+        let mux_buses = crate::dvb::MuxBuses(supervisor.view().mux_directory().clone());
         let versions = PsiVersionStore::new();
         let muxes = MuxManager::new(
             supervisor.view(),
@@ -115,7 +119,15 @@ impl Engine {
             play,
             versions,
             runtime,
-            dvb: Dvb::new(backend),
+            dvb: Dvb::with_options(
+                backend,
+                gammity_dvb::ManagerOptions {
+                    ca_hooks: Arc::new(ci.clone()),
+                    mux_feeds: Some(Arc::new(mux_buses)),
+                    ..gammity_dvb::ManagerOptions::default()
+                },
+            ),
+            ci,
             boot: boot.clone(),
             applied: Arc::new(empty_config()),
             extras: HashMap::new(),
@@ -236,6 +248,35 @@ impl Engine {
         }
     }
 
+    /// Hands the CI service the programs of the enabled `ci` inputs (with a `pnr`) per
+    /// adapter, with the descrambling counters the API shows for them.
+    fn apply_ci(&self, config: &Config) {
+        use gammity_config::model::{Descramble, Input};
+        let mut programs: HashMap<String, Vec<gammity_cas::ci::CiProgramSpec>> = HashMap::new();
+        for stream in config.streams.iter().filter(|s| s.enabled) {
+            let Some(handles) = self.cas.stream(&stream.id) else {
+                continue;
+            };
+            for input in stream.inputs.iter().filter(|i| i.enabled()) {
+                let Input::Dvb(dvb) = input else { continue };
+                let (Some(pnr), Some(Descramble::Ci(_))) =
+                    (dvb.pnr, config.input_descramble(input))
+                else {
+                    continue;
+                };
+                if let Some(h) = handles.iter().find(|h| h.input == input.id()) {
+                    programs.entry(dvb.adapter.clone()).or_default().push(
+                        gammity_cas::ci::CiProgramSpec {
+                            pnr,
+                            stats: Arc::clone(&h.stats),
+                        },
+                    );
+                }
+            }
+        }
+        self.ci.set_programs(programs);
+    }
+
     /// The Simulcrypt service, if the config has (or had) CA systems.
     pub fn simulcrypt(&self) -> Option<&gammity_cas::scramble::SimulcryptService> {
         self.simulcrypt.as_ref()
@@ -342,6 +383,7 @@ impl Engine {
                 self.cas.remove_stream(&stream);
             }
         }
+        self.apply_ci(&config);
         self.applied = config;
         diff
     }
