@@ -28,7 +28,7 @@ use crate::dto::{
     HistoryResponse, InputHealth, InputInfo, InputRef, MuxesUpdate, OutputInfo, OutputState,
     PreviewInfo, PreviewMode, PreviewState, PsiDetail, ServerMessage, SessionInfo,
     SessionsSnapshot, SessionsUpdate, StreamCounters, StreamRow, StreamState, StreamStatus,
-    StreamsSnapshot, StreamsUpdate, SystemInfo, SystemStats,
+    StreamsSnapshot, StreamsUpdate, SystemInfo, SystemStats, UpdateStatus,
 };
 use crate::history::{BUCKET_SECONDS, FleetSecond, History, StreamSecond};
 use crate::sys;
@@ -101,6 +101,8 @@ struct Inner {
     cas: OnceLock<crate::CasHub>,
     /// Decoded PSI/SI trees of the multiplexes, by id, with the revision they were made from.
     mux_trees: Mutex<HashMap<String, (u64, Arc<PsiDetail>)>>,
+    /// The result of the background update check (`settings.update_check`).
+    update: Mutex<Option<UpdateStatus>>,
 }
 
 /// Collects and publishes statistics. Cheap to clone; clones share state.
@@ -126,6 +128,7 @@ impl StatsHub {
                 previews: OnceLock::new(),
                 cas: OnceLock::new(),
                 mux_trees: Mutex::new(HashMap::new()),
+                update: Mutex::new(None),
             }),
         }
     }
@@ -140,6 +143,32 @@ impl StatsHub {
     /// the first hub set counts.
     pub fn set_cas(&self, cas: crate::CasHub) {
         let _ = self.inner.cas.set(cas);
+    }
+
+    /// Records the result of the background update check; the `system.stats` frames carry its
+    /// notice from the next tick on.
+    pub fn set_update_status(&self, status: UpdateStatus) {
+        *self
+            .inner
+            .update
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(status);
+    }
+
+    /// `GET /system/update`. Before the first check it says whether checking is on.
+    #[must_use]
+    pub fn update_status(&self) -> UpdateStatus {
+        let enabled = self.inner.config.config().settings.update_check;
+        let stored = self
+            .inner
+            .update
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mut status = stored.unwrap_or_else(|| UpdateStatus::initial(enabled));
+        // Switching the check off hides the notice at once.
+        status.enabled = enabled;
+        status
     }
 
     /// The registry set with [`StatsHub::set_previews`].
@@ -466,6 +495,7 @@ impl StatsHub {
             sessions: count(sessions.len()),
             in_bps,
             out_bps,
+            update: self.update_status().notice(),
         };
         state.seq += 1;
         let seq = state.seq;
@@ -846,6 +876,7 @@ fn empty_system() -> SystemStats {
         sessions: 0,
         in_bps: 0,
         out_bps: 0,
+        update: None,
     }
 }
 

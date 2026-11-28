@@ -8,4 +8,5 @@ pub mod http;
 pub mod logging;
 pub mod mux;
 pub mod run;
+pub mod update_check;
 pub mod wiring;

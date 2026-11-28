@@ -1713,6 +1713,13 @@ export interface Settings {
    * milliseconds (one `sendmmsg` call on Linux); chunks arriving in between wait for the
    * end of the window. `0` sends every chunk at once. Applies live. */
   udp_flush_ms?: number;
+  /** Check GitHub for a newer gammity release (once at start-up after a minute, then every
+   * 12 hours) and show an "update available" notice in the dashboard and in
+   * `GET /api/v1/system/update`. Nothing is ever installed automatically: updating stays a
+   * manual `gammity update`. The check only queries the GitHub releases API and sends
+   * nothing about this server. Set to `false` to turn it off (for example on hosts without
+   * internet access). Applies live. */
+  update_check?: boolean;
 }
 
 /** A softcam server that supplies control words for descrambling.

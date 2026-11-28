@@ -8629,6 +8629,17 @@
             "null"
           ]
         },
+        "update": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UpdateNotice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A newer gammity release, when the update check (`settings.update_check`) found one."
+        },
         "uptime_s": {
           "description": "Seconds since gammity started.",
           "format": "uint64",
@@ -9037,6 +9048,82 @@
       ],
       "type": "object"
     },
+    "UpdateNotice": {
+      "description": "A newer gammity release than the running one (the dashboard's \"update available\" notice).",
+      "properties": {
+        "latest": {
+          "description": "Tag of the newer release, `vX.Y.Z`.",
+          "type": "string"
+        },
+        "url": {
+          "description": "Web page of the release (release notes).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "latest",
+        "url"
+      ],
+      "type": "object"
+    },
+    "UpdateStatus": {
+      "description": "`GET /system/update`: the result of the background update check. Nothing is ever installed\nautomatically; updating is `gammity update` on the host.",
+      "properties": {
+        "checked_at_ms": {
+          "description": "Time of the last successful check, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "command": {
+          "description": "The command that installs the update on the host.",
+          "type": "string"
+        },
+        "current": {
+          "description": "Running version.",
+          "type": "string"
+        },
+        "enabled": {
+          "description": "Whether the check is on (`settings.update_check`).",
+          "type": "boolean"
+        },
+        "error": {
+          "description": "Why the last check failed, when it did.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latest": {
+          "description": "Newest published release, `vX.Y.Z`, once a check succeeded.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "update_available": {
+          "description": "Whether `latest` is newer than `current`.",
+          "type": "boolean"
+        },
+        "url": {
+          "description": "Web page of `latest`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "enabled",
+        "current",
+        "update_available",
+        "command"
+      ],
+      "type": "object"
+    },
     "UpdateUserRequest": {
       "additionalProperties": false,
       "description": "`PUT /users/{name}` request body: every field is optional.",
@@ -9355,6 +9442,9 @@
     "ui_server": {
       "$ref": "#/$defs/UiServerInfo"
     },
+    "update_status": {
+      "$ref": "#/$defs/UpdateStatus"
+    },
     "update_user": {
       "$ref": "#/$defs/UpdateUserRequest"
     },
@@ -9378,6 +9468,7 @@
     "pids",
     "session",
     "system",
+    "update_status",
     "log_line",
     "config_view",
     "config_status",

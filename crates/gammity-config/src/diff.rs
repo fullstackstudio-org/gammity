@@ -607,6 +607,11 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
         &mut live,
     );
     field(old.failover != new.failover, "failover", &mut live);
+    field(
+        old.update_check != new.update_check,
+        "update_check",
+        &mut live,
+    );
     for (action, fields) in [
         (SectionAction::ProcessRestartRequired, process),
         (SectionAction::RestartStreams, streams),

@@ -49,6 +49,14 @@ cargo deny check          # licences and advisories
 For UI development run `npm run dev` in `ui/`; the dev server proxies `/api` to
 `127.0.0.1:8000`.
 
+## Updating
+
+`gammity update --check` reports whether a newer release exists; `sudo gammity update` downloads it, verifies the
+minisign signature (release key in [`packaging/minisign.pub`](packaging/minisign.pub)) and the checksum, and
+replaces the binary atomically (`gammity update --rollback` undoes it). The dashboard shows a notice when an
+update is available; it never installs anything itself and can be turned off with `settings.update_check:
+false`. See [docs/operations.md](docs/operations.md#updating).
+
 ## Conditional access
 
 gammity can descramble (BISS, newcamd softcams) and scramble (BISS outputs, DVB Simulcrypt on streams and
@@ -67,9 +75,11 @@ gammity ships no keys, card data or server addresses, and you are responsible fo
 - [docs/modulators.md](docs/modulators.md): DVB modulator outputs (experimental).
 - [docs/epg.md](docs/epg.md): the program guide.
 - [docs/multiplex.md](docs/multiplex.md): multiplexes.
-- [docs/operations.md](docs/operations.md): TLS, metrics, playlists, "no signal" slates, radio, the mosaic, several servers in one dashboard, logging.
+- [docs/operations.md](docs/operations.md): installing and updating, TLS, metrics, playlists, "no signal" slates, radio, the mosaic, several servers in one dashboard, logging.
 - [docs/astra-migration.md](docs/astra-migration.md): moving from Cesbo Astra: concepts, config options and API commands mapped to gammity.
 - [docs/testing.md](docs/testing.md): tests and the manual checks per release.
+- [docs/releasing.md](docs/releasing.md): cutting a release (changelog, tag, signing).
+- [CHANGELOG.md](CHANGELOG.md): what changed per release.
 
 ## License
 

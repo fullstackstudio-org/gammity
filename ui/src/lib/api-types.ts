@@ -2480,6 +2480,8 @@ export interface SystemStats {
   streams_total: number;
   /** Threads of the process. */
   threads?: number | null;
+  /** A newer gammity release, when the update check (`settings.update_check`) found one. */
+  update?: UpdateNotice | null;
   /** Seconds since gammity started. */
   uptime_s: number;
 }
@@ -2585,6 +2587,35 @@ export interface UiServerInfo {
   token?: string | null;
   /** Base URL of its API (no trailing slash). */
   url: string;
+}
+
+/** A newer gammity release than the running one (the dashboard's "update available" notice). */
+export interface UpdateNotice {
+  /** Tag of the newer release, `vX.Y.Z`. */
+  latest: string;
+  /** Web page of the release (release notes). */
+  url: string;
+}
+
+/** `GET /system/update`: the result of the background update check. Nothing is ever installed
+ * automatically; updating is `gammity update` on the host. */
+export interface UpdateStatus {
+  /** Time of the last successful check, Unix milliseconds. */
+  checked_at_ms?: number | null;
+  /** The command that installs the update on the host. */
+  command: string;
+  /** Running version. */
+  current: string;
+  /** Whether the check is on (`settings.update_check`). */
+  enabled: boolean;
+  /** Why the last check failed, when it did. */
+  error?: string | null;
+  /** Newest published release, `vX.Y.Z`, once a check succeeded. */
+  latest?: string | null;
+  /** Whether `latest` is newer than `current`. */
+  update_available: boolean;
+  /** Web page of `latest`. */
+  url?: string | null;
 }
 
 /** `PUT /users/{name}` request body: every field is optional. */

@@ -1,4 +1,4 @@
-# Operations: installation, TLS, metrics, on-demand streams, playlists, slates, radio, mosaic, several servers, monitoring export, logging, batching
+# Operations: installation, updating, TLS, metrics, on-demand streams, playlists, slates, radio, mosaic, several servers, monitoring export, logging, batching
 
 This page covers what you need to run gammity in production: installing it as a service, HTTPS on the
 listeners, the Prometheus endpoint, streams that only run while somebody watches, M3U playlists, pushing metrics
@@ -10,11 +10,13 @@ the config file (see `schema/gammity.schema.json`); all of them apply on a confi
 Releases are built by `.github/workflows/release.yml` when a tag `vX.Y.Z` is pushed: one static (musl) binary
 for `x86_64` and one for `aarch64`, with the dashboard embedded. Each release has
 `gammity-<version>-<arch>-linux-musl.tar.gz` (binary, `gammity.service`, licences, README), the bare binary
-`gammity-<arch>-linux-musl` and `SHA256SUMS`. The binary has no runtime dependencies besides a Linux kernel;
-`ffmpeg` is only needed for previews.
+`gammity-<arch>-linux-musl`, `SHA256SUMS` and its minisign signature `SHA256SUMS.minisig`. The binary has no
+runtime dependencies besides a Linux kernel; `ffmpeg` is only needed for previews. The release signing public key
+is [`packaging/minisign.pub`](../packaging/minisign.pub) (key id `1E578F6EED39E21A`).
 
 ```sh
-# Download the archive for your architecture and SHA256SUMS from the release page, then:
+# Download the archive for your architecture, SHA256SUMS and SHA256SUMS.minisig from the release page, then:
+minisign -Vm SHA256SUMS -P RWQa4jntbo9XHh4Q5HpBBLIaB3T06TXwkgE7TTxAstR0p7GMjqSIZy4U
 sha256sum -c --ignore-missing SHA256SUMS
 tar xzf gammity-<version>-x86_64-linux-musl.tar.gz
 cd gammity-<version>-x86_64-linux-musl
@@ -59,6 +61,58 @@ net.core.wmem_max = 16777216
 EOF
 sysctl --system
 ```
+
+## Updating
+
+gammity updates itself from its GitHub releases with `gammity update` (Linux x86_64 and aarch64 builds; on other
+platforms it answers "unsupported platform"). It needs write access to the directory of the binary, so run it as
+root for an install in `/usr/local/bin`.
+
+```sh
+gammity update --check          # exit code 0: up to date, 10: update available, 1: error
+sudo gammity update             # asks, then downloads, verifies, installs and restarts the service
+sudo gammity update --yes       # without asking (scripts, configuration management)
+sudo gammity update --version v0.2.0   # a specific release (also a downgrade)
+sudo gammity update --pre       # consider pre-releases too
+sudo gammity update --rollback  # put the previous binary back
+```
+
+What `gammity update` does, and refuses to continue on any mismatch:
+
+1. looks up the release with the GitHub API (`releases/latest`, or `releases/tags/<tag>` with `--version`) over
+   HTTPS (rustls) and compares it with the running version (semantic versioning);
+2. downloads `SHA256SUMS.minisig` and `SHA256SUMS` and verifies the minisign signature with the release public key
+   that is embedded in the binary (`packaging/minisign.pub`). The signed trusted comment must name the release tag,
+   so a validly signed checksum file of another release is refused;
+3. downloads `gammity-<version>-<arch>-linux-musl.tar.gz` and checks its SHA-256 against `SHA256SUMS`;
+4. takes the binary out of the tarball, writes it next to the current one, flushes it to disk and runs
+   `<new binary> version`, which must print the expected version;
+5. hard-links the current binary to `<path>.old` and renames the new one over `<path>`. The path never
+   disappears, so a service restart at any moment starts either the old or the new binary;
+6. restarts the systemd unit `gammity` when it is active and its `ExecStart` runs this binary (`--restart`
+   forces it, `--no-restart` skips it); otherwise it prints how to restart.
+
+`--rollback` renames `<path>.old` back to `<path>` (after checking that it runs) and restarts the unit the same
+way. Only one previous version is kept: the next update replaces `<path>.old`.
+
+`GITHUB_TOKEN` (optional) is sent to the GitHub API only, for a higher rate limit. `GAMMITY_UPDATE_REPO` (or
+`--repo owner/name`) takes releases from another repository, for testing; such releases must still be signed with
+the embedded key.
+
+### The update notice in the dashboard
+
+With `settings.update_check` on (the default) the server asks the GitHub releases API for the latest release a
+minute after start-up and then every 12 hours (an hour after a failed attempt). When a newer release exists the
+top bar shows "Update vX.Y.Z" with the command to run, `GET /api/v1/system/update` reports the details and the
+`system.stats` WebSocket frames carry `update`. The check never downloads or installs anything, sends nothing but
+the API request (no telemetry), and failures are logged once as a warning and then at debug level; streaming is
+never affected. Turn it off on hosts without internet access, or if you prefer not to contact GitHub at all:
+
+```json
+{ "settings": { "update_check": false } }
+```
+
+The setting applies on a config reload.
 
 ## HTTPS on a listener
 

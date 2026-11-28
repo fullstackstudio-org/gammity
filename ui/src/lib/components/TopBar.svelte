@@ -11,6 +11,7 @@
   import Icon from './Icon.svelte';
   import Brand from './Brand.svelte';
   import PasswordDialog from './PasswordDialog.svelte';
+  import UpdateNotice from './UpdateNotice.svelte';
 
   let menuOpen = $state(false);
   let passwordOpen = $state(false);
@@ -67,6 +68,7 @@
       {link.text}
     </span>
     {#if live.serverVersion}<span class="ver num">v{live.serverVersion}</span>{/if}
+    <UpdateNotice />
     {#if auth.enabled && auth.user}
       <span class="who" title={`Signed in as ${auth.user} (${auth.role})`}>
         <span class="user">{auth.user}</span>
