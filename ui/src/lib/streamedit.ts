@@ -1,0 +1,83 @@
+// Helpers of the stream editor that need no component: copying, the merge after a conflict,
+// and which tab a config path belongs to.
+
+export type StreamTabKey = 'general' | 'inputs' | 'failover' | 'processing' | 'epg' | 'outputs' | 'access';
+
+export const STREAM_TABS: { key: StreamTabKey; label: string; prefix: string[] }[] = [
+  { key: 'general', label: 'General', prefix: [] },
+  { key: 'inputs', label: 'Inputs', prefix: ['inputs'] },
+  { key: 'failover', label: 'Failover', prefix: ['backup'] },
+  { key: 'processing', label: 'Processing', prefix: ['processing'] },
+  { key: 'epg', label: 'EPG', prefix: ['epg'] },
+  { key: 'outputs', label: 'Outputs', prefix: ['outputs'] },
+  { key: 'access', label: 'Access', prefix: ['play'] },
+];
+
+/** The tab that shows the setting at `path`. */
+export function tabOf(path: string): StreamTabKey {
+  const head = path.split(/[.[]/)[0];
+  return STREAM_TABS.find((t) => t.prefix.includes(head))?.key ?? 'general';
+}
+
+export function clone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+/** Placeholder the server shows instead of a stored secret. */
+const SENTINEL = '***';
+
+/**
+ * A copy for a new stream cannot carry stored secrets: the server finds the stored value by the
+ * path of the stream, and a new stream has none. They are cleared, so the form asks for them.
+ */
+export function clearStoredSecrets(value: unknown): unknown {
+  if (value === SENTINEL) return '';
+  if (typeof value === 'string') return value.replace('//***@', '//');
+  if (Array.isArray(value)) return value.map(clearStoredSecrets);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, clearStoredSecrets(v)]));
+  }
+  return value;
+}
+
+type Obj = Record<string, unknown>;
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+export interface Merged {
+  value: Obj;
+  /** Settings changed here and not by anyone else: kept. */
+  mine: string[];
+  /** Settings changed by someone else only: taken. */
+  theirs: string[];
+  /** Settings changed in both places differently: yours were kept. */
+  clashes: string[];
+}
+
+/**
+ * Three-way merge per top-level setting of a stream: `base` is what the form was opened with,
+ * `mine` the edited form and `theirs` the latest stored version.
+ */
+export function mergeStream(base: Obj, mine: Obj, theirs: Obj): Merged {
+  const out: Obj = {};
+  const result: Merged = { value: out, mine: [], theirs: [], clashes: [] };
+  const keys = new Set([...Object.keys(base), ...Object.keys(mine), ...Object.keys(theirs)]);
+  for (const key of keys) {
+    const b = base[key];
+    const m = mine[key];
+    const t = theirs[key];
+    let pick: unknown;
+    if (same(m, b)) {
+      pick = t;
+      if (!same(t, b)) result.theirs.push(key);
+    } else if (same(t, b) || same(t, m)) {
+      pick = m;
+      result.mine.push(key);
+    } else {
+      pick = m;
+      result.clashes.push(key);
+    }
+    if (pick !== undefined) out[key] = pick;
+  }
+  return result;
+}

@@ -24,7 +24,7 @@
   .stack {
     position: fixed;
     right: 20px;
-    bottom: 20px;
+    bottom: var(--toast-bottom, 20px);
     z-index: 60;
     display: flex;
     flex-direction: column;

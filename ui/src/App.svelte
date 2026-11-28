@@ -39,7 +39,16 @@
       {#if router.path === '/overview'}
         <Overview />
       {:else if router.path === '/streams'}
-        {#if router.streamId}
+        {#if router.editor}
+          {@const ed = router.editor}
+          {#await import('./pages/StreamEditor.svelte')}
+            <div class="loading" aria-busy="true">Loading the editor.</div>
+          {:then editor}
+            {#key `${ed.mode}:${router.streamId ?? ''}:${ed.mode === 'new' ? (ed.from ?? '') : ''}`}
+              <editor.default mode={ed.mode} id={router.streamId} from={ed.mode === 'new' ? ed.from : null} />
+            {/key}
+          {/await}
+        {:else if router.streamId}
           {#key router.streamId}
             <StreamDetail id={router.streamId} tab={router.tab} />
           {/key}
@@ -56,6 +65,12 @@
         <Logs />
       {:else if router.path === '/config'}
         <Config />
+      {:else if router.path === '/users'}
+        {#await import('./pages/Users.svelte')}
+          <div class="loading" aria-busy="true">Loading users.</div>
+        {:then users}
+          <users.default />
+        {/await}
       {/if}
   </main>
 </div>
@@ -78,6 +93,10 @@
   .checking {
     min-height: 100vh;
     background: var(--paper);
+  }
+  .loading {
+    padding: 24px 28px;
+    color: var(--muted);
   }
   main {
     flex: 1;

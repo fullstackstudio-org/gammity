@@ -250,6 +250,34 @@
       ],
       "type": "object"
     },
+    "ChangePasswordRequest": {
+      "additionalProperties": false,
+      "description": "`POST /auth/password` request body.",
+      "properties": {
+        "current_password": {
+          "description": "The current password.",
+          "type": "string"
+        },
+        "new_password": {
+          "description": "The new password.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "current_password",
+        "new_password"
+      ],
+      "type": "object"
+    },
+    "Cidr": {
+      "description": "An IP network in CIDR notation, for example `10.0.0.0/8`. A bare address means a single host.",
+      "examples": [
+        "10.0.0.0/8",
+        "2001:db8::/32",
+        "192.168.1.10"
+      ],
+      "type": "string"
+    },
     "ClientMessage": {
       "description": "Messages from the client to the server.",
       "oneOf": [
@@ -359,6 +387,42 @@
       ],
       "type": "object"
     },
+    "ConfigIssue": {
+      "description": "One problem found in a config.",
+      "properties": {
+        "column": {
+          "description": "Column in the file, when known.",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "line": {
+          "description": "Line in the file, when known.",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "message": {
+          "description": "What is wrong.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Config path, for example `streams[2].outputs[0].port`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "message"
+      ],
+      "type": "object"
+    },
     "ConfigProblem": {
       "description": "A problem found in the config file.",
       "properties": {
@@ -463,6 +527,47 @@
         "writable",
         "restart_required",
         "warnings"
+      ],
+      "type": "object"
+    },
+    "CreateUserRequest": {
+      "additionalProperties": false,
+      "description": "`POST /users` request body. The password is hashed on the server.",
+      "properties": {
+        "allow": {
+          "description": "Networks the user may log in from. Default: anywhere.",
+          "items": {
+            "$ref": "#/$defs/Cidr"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "Default `true`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "User name (1 to 128 characters).",
+          "type": "string"
+        },
+        "password": {
+          "description": "Plain password; hashed with argon2id, never stored.",
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/Role",
+          "description": "Role."
+        }
+      },
+      "required": [
+        "name",
+        "password",
+        "role"
       ],
       "type": "object"
     },
@@ -2830,6 +2935,31 @@
         }
       ]
     },
+    "Role": {
+      "description": "Role of a user or API token.",
+      "oneOf": [
+        {
+          "const": "admin",
+          "description": "Full access.",
+          "type": "string"
+        },
+        {
+          "const": "operator",
+          "description": "Read access plus stream actions (restart, switch input, close sessions, refresh EPG);\nno config or user changes.",
+          "type": "string"
+        },
+        {
+          "const": "observer",
+          "description": "Read-only access; secrets are redacted.",
+          "type": "string"
+        },
+        {
+          "const": "stream",
+          "description": "Access to stream delivery only (play routes with `require: \"user\"`); no API.",
+          "type": "string"
+        }
+      ]
+    },
     "SdtInfo": {
       "description": "An SDT (actual or other).",
       "properties": {
@@ -3389,6 +3519,20 @@
       ],
       "type": "object"
     },
+    "SetPasswordRequest": {
+      "additionalProperties": false,
+      "description": "`POST /users/{name}/password` request body.",
+      "properties": {
+        "password": {
+          "description": "New plain password.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "password"
+      ],
+      "type": "object"
+    },
     "StreamCounters": {
       "description": "Datapath counters of a stream.",
       "properties": {
@@ -3824,6 +3968,24 @@
       ],
       "type": "object"
     },
+    "StreamWrite": {
+      "description": "Data of a successful stream mutation.",
+      "properties": {
+        "id": {
+          "description": "The stream id.",
+          "type": "string"
+        },
+        "revision": {
+          "description": "The new short revision.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "revision"
+      ],
+      "type": "object"
+    },
     "StreamsSnapshot": {
       "description": "Snapshot of all streams (`streams.snapshot`).",
       "properties": {
@@ -4138,6 +4300,79 @@
       ],
       "type": "object"
     },
+    "UpdateUserRequest": {
+      "additionalProperties": false,
+      "description": "`PUT /users/{name}` request body: every field is optional.",
+      "properties": {
+        "allow": {
+          "description": "Replace the allowed networks.",
+          "items": {
+            "$ref": "#/$defs/Cidr"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "Enable or disable the user.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "password": {
+          "description": "New plain password.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Role"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "New role."
+        }
+      },
+      "type": "object"
+    },
+    "UserInfo": {
+      "description": "A dashboard user as `GET /users` shows it (never the password hash).",
+      "properties": {
+        "allow": {
+          "description": "Client networks the user may log in from; empty means anywhere.",
+          "items": {
+            "$ref": "#/$defs/Cidr"
+          },
+          "type": "array"
+        },
+        "enabled": {
+          "description": "Disabled users cannot log in.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "User name.",
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/Role",
+          "description": "Role."
+        }
+      },
+      "required": [
+        "name",
+        "role",
+        "enabled",
+        "allow"
+      ],
+      "type": "object"
+    },
     "UserRole": {
       "description": "Role of a dashboard user or API token.",
       "oneOf": [
@@ -4163,6 +4398,66 @@
         }
       ]
     },
+    "UserWrite": {
+      "description": "Data of a successful user mutation.",
+      "properties": {
+        "name": {
+          "description": "The user name.",
+          "type": "string"
+        },
+        "revision": {
+          "description": "The new short revision.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "revision"
+      ],
+      "type": "object"
+    },
+    "ValidationResult": {
+      "description": "Result of `POST /config/validate`.",
+      "properties": {
+        "problems": {
+          "description": "Errors (empty when valid), with config paths.",
+          "items": {
+            "$ref": "#/$defs/ConfigIssue"
+          },
+          "type": "array"
+        },
+        "valid": {
+          "description": "True when the config could be applied.",
+          "type": "boolean"
+        },
+        "warnings": {
+          "description": "Warnings.",
+          "items": {
+            "$ref": "#/$defs/ConfigIssue"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "valid",
+        "problems",
+        "warnings"
+      ],
+      "type": "object"
+    },
+    "WriteResult": {
+      "description": "Data of a successful `PUT /config`.",
+      "properties": {
+        "revision": {
+          "description": "The new short revision.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "revision"
+      ],
+      "type": "object"
+    },
     "WsError": {
       "description": "A protocol error (`error`).",
       "properties": {
@@ -4185,6 +4480,9 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "All API types in one struct, only to bundle their schemas ([`api_schema`]).",
   "properties": {
+    "change_password": {
+      "$ref": "#/$defs/ChangePasswordRequest"
+    },
     "client_message": {
       "$ref": "#/$defs/ClientMessage"
     },
@@ -4193,6 +4491,9 @@
     },
     "config_view": {
       "$ref": "#/$defs/ConfigView"
+    },
+    "create_user": {
+      "$ref": "#/$defs/CreateUserRequest"
     },
     "epg_channel": {
       "$ref": "#/$defs/EpgChannelInfo"
@@ -4239,14 +4540,35 @@
     "session": {
       "$ref": "#/$defs/SessionInfo"
     },
+    "set_password": {
+      "$ref": "#/$defs/SetPasswordRequest"
+    },
     "stream_row": {
       "$ref": "#/$defs/StreamRow"
     },
     "stream_status": {
       "$ref": "#/$defs/StreamStatus"
     },
+    "stream_write": {
+      "$ref": "#/$defs/StreamWrite"
+    },
     "system": {
       "$ref": "#/$defs/SystemInfo"
+    },
+    "update_user": {
+      "$ref": "#/$defs/UpdateUserRequest"
+    },
+    "user_info": {
+      "$ref": "#/$defs/UserInfo"
+    },
+    "user_write": {
+      "$ref": "#/$defs/UserWrite"
+    },
+    "validation": {
+      "$ref": "#/$defs/ValidationResult"
+    },
+    "write_result": {
+      "$ref": "#/$defs/WriteResult"
     }
   },
   "required": [
@@ -4270,7 +4592,16 @@
     "epg_export",
     "select_input",
     "login_request",
-    "me"
+    "me",
+    "user_info",
+    "create_user",
+    "update_user",
+    "set_password",
+    "change_password",
+    "user_write",
+    "stream_write",
+    "write_result",
+    "validation"
   ],
   "title": "gammity API",
   "type": "object"

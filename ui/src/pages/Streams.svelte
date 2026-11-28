@@ -7,9 +7,10 @@
   import { bitrate, capital, duration, int } from '../lib/format';
   import { live } from '../lib/live.svelte';
   import { prefs, type StreamFilter, type TileSize } from '../lib/prefs.svelte';
-  import { streamHref } from '../lib/router.svelte';
+  import { newStreamHref, streamHref } from '../lib/router.svelte';
   import { kindLabel, processingLines, targetOf } from '../lib/streamcfg';
   import { toasts } from '../lib/toast.svelte';
+  import { setStreamEnabled, switchReason } from '../lib/streamactions';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
   import Icon from '../lib/components/Icon.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
@@ -21,7 +22,6 @@
 
   type SortKey = 'config' | 'name' | 'bitrate' | 'sessions';
 
-  const SWITCH_REASON = 'Turning streams on and off comes with config editing (phase 3)';
 
   let search = $state('');
   let sortKey = $state<SortKey>('config');
@@ -174,6 +174,10 @@
     }
   }
 
+  async function setEnabled(id: string, name: string, next: boolean) {
+    await setStreamEnabled(id, name, next);
+  }
+
   function open(id: string) {
     window.location.hash = streamHref(id);
   }
@@ -207,7 +211,15 @@
   );
 </script>
 
-<PageHeader title="Streams" context="Every channel with its source, processing and outputs." />
+<PageHeader title="Streams" context="Every channel with its source, processing and outputs.">
+  {#snippet actions()}
+    {#if live.canEditConfig}
+      <a class="btn primary" href={newStreamHref()}><Icon name="plus" size={15} /> Add stream</a>
+    {:else if auth.canAdmin}
+      <span class="t-small" role="note">The configuration is read-only on this server, so streams cannot be added or edited here.</span>
+    {/if}
+  {/snippet}
+</PageHeader>
 
 <div class="pg" class:stale={live.stale}>
   <div class="bar">
@@ -402,7 +414,12 @@
                 </div>
               </td>
               <td class="r sw">
-                <Switch checked={s.enabled} label="Turn {s.name} on or off" disabledReason={SWITCH_REASON} />
+                <Switch
+                  checked={s.enabled}
+                  label="Turn {s.name} {s.enabled ? 'off' : 'on'}"
+                  disabledReason={switchReason()}
+                  onchange={(next) => void setEnabled(s.id, s.name, next)}
+                />
               </td>
             </tr>
           {:else}

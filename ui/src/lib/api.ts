@@ -7,12 +7,15 @@ export class ApiFailure extends Error {
   readonly status: number;
   readonly code: string;
   readonly details: NonNullable<ApiError['details']>;
+  /** The running revision, when the server names it (a 409 conflict does). */
+  readonly revision: string | null;
 
-  constructor(status: number, error: ApiError) {
+  constructor(status: number, error: ApiError, revision: string | null = null) {
     super(error.message);
     this.status = status;
     this.code = error.code;
     this.details = error.details ?? [];
+    this.revision = revision;
   }
 }
 
@@ -29,10 +32,17 @@ export function setUnauthorizedHandler(handler: () => void) {
   onUnauthorized = handler;
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+/** A successful response with the revision of the running config. */
+export interface Reply<T> {
+  data: T;
+  revision: string;
+}
+
+async function request<T>(method: string, path: string, body?: unknown, ifMatch?: string): Promise<Reply<T>> {
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (method !== 'GET' && csrfToken) headers['X-CSRF-Token'] = csrfToken;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (ifMatch !== undefined) headers['If-Match'] = ifMatch;
   let response: Response;
   try {
     response = await fetch(`/api/v1${path}`, {
@@ -50,10 +60,10 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   } catch {
     // Not JSON (a proxy error page, for example); handled below.
   }
-  const envelope = parsed as { ok?: boolean; data?: T; error?: ApiError } | null;
-  if (envelope?.ok === true) return envelope.data as T;
+  const envelope = parsed as { ok?: boolean; data?: T; error?: ApiError; revision?: string } | null;
+  if (envelope?.ok === true) return { data: envelope.data as T, revision: envelope.revision ?? '' };
   if (response.status === 401 && !path.startsWith('/auth/')) onUnauthorized?.();
-  if (envelope?.error) throw new ApiFailure(response.status, envelope.error);
+  if (envelope?.error) throw new ApiFailure(response.status, envelope.error, envelope.revision ?? null);
   throw new ApiFailure(response.status, {
     code: 'http',
     message: `Unexpected response from the server (HTTP ${response.status}).`,
@@ -61,9 +71,17 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 }
 
 export const api = {
-  get: <T>(path: string) => request<T>('GET', path),
-  post: <T>(path: string, body?: unknown) => request<T>('POST', path, body),
-  delete: <T>(path: string) => request<T>('DELETE', path),
+  get: async <T>(path: string) => (await request<T>('GET', path)).data,
+  post: async <T>(path: string, body?: unknown) => (await request<T>('POST', path, body)).data,
+  delete: async <T>(path: string) => (await request<T>('DELETE', path)).data,
+  /** GET that also returns the revision of the running config. */
+  read: <T>(path: string) => request<T>('GET', path),
+  /**
+   * A change of the config: `revision` goes in `If-Match`. Returns the data and the new revision;
+   * a 409 throws an ApiFailure with the running revision in `revision`.
+   */
+  change: <T>(method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, revision: string, body?: unknown) =>
+    request<T>(method, path, body, revision),
 };
 
 /** A message for people from any thrown value. */

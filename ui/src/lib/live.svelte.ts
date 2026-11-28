@@ -102,6 +102,15 @@ class LiveState {
   streamConfig = $state.raw<Record<string, CfgStream>>({});
   /** The running config as the server sent it (secrets redacted). */
   configRaw = $state.raw<unknown>(null);
+  /** Whether the API may write the config file (`GET /config`); false in read-only mode. */
+  configWritable = $state(true);
+  /** The latest `config.changed` message: editors compare its `seq` and revision with what they loaded. */
+  configChange = $state<{ seq: number; revision: string; source: string; streams: string[] }>({
+    seq: 0,
+    revision: '',
+    source: '',
+    streams: [],
+  });
   /** True once the first snapshot arrived. */
   loaded = $state(false);
   /** All client sessions, oldest first; replaced as a whole when something changes. */
@@ -129,6 +138,11 @@ class LiveState {
   private lastRevision = '';
   /** Streams with an open detail page, with how many pages watch them. */
   private watched = new Map<string, number>();
+
+  /** Config changes are possible: an admin, and the server may write the file. */
+  get canEditConfig(): boolean {
+    return auth.canAdmin && this.configWritable;
+  }
 
   /** The streams in config order. */
   get streams(): StreamRow[] {
@@ -258,6 +272,7 @@ class LiveState {
     try {
       const view = await api.get<ConfigView>('/config');
       this.configRaw = view.config;
+      this.configWritable = view.writable;
       this.streamConfig = streamsOf(view.config);
     } catch {
       // The stream table works without the extra columns.
@@ -397,6 +412,12 @@ class LiveState {
         break;
       case 'config.changed': {
         this.config = { valid: true, revision: m.revision, problems: [], rejected_revision: null };
+        this.configChange = {
+          seq: this.configChange.seq + 1,
+          revision: m.revision,
+          source: m.source,
+          streams: m.streams,
+        };
         void this.loadConfig();
         if (m.revision !== this.lastRevision) {
           this.lastRevision = m.revision;

@@ -160,6 +160,28 @@ source rewrites them after the first pass. To be safe, most file scenarios captu
 one pass (80 %); `file_loop_is_signalled_on_the_pcr_and_continuous` and
 `file_loop_of_program_102_is_continuous` loop 2.5 times and require 0 CC errors.
 
+## Dashboard end-to-end tests (Playwright)
+
+`ui/e2e/dashboard.spec.ts` drives the real dashboard in a browser against a real `gammity run`. It is opt-in
+(CI does not install browsers):
+
+```sh
+cd ui
+npm ci
+npx playwright install chromium   # once; the tests use the Chromium that matches @playwright/test 1.63
+npm run test:e2e                  # builds the UI, then runs the tests
+```
+
+`e2e/serve.mjs` is Playwright's web server: it builds `gammity`, writes a temporary config in `ui/e2e/.run/`
+(users `admin`, `operator` and `observer` with one known test password, and one file stream from
+`tests/fixtures`) and runs `gammity run` on `127.0.0.1:18080` (`GAMMITY_E2E_PORT` changes the port). The tests
+read `ui/e2e/.run/config.json` back to check what the dashboard saved. They cover: login, the stream table and
+the stream page, creating a stream with a UDP input and an HLS output through the form (and finding it in the
+JSON file), server problems at their field, secrets that stay hidden and are kept, two browsers editing one stream
+(the second gets the conflict message, re-applies and both changes end up in the file), the JSON editor with its
+review step, user management and an observer without editing controls. Everything is local; no real stream
+addresses and no mail are involved.
+
 ## Fixtures
 
 The fixtures in `tests/fixtures` are small and synthetic (see `tests/fixtures/README.md`). Regenerate

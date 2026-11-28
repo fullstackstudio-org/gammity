@@ -7,3 +7,6 @@
 # UI
 /ui/node_modules/
 /ui/dist/
+/ui/e2e/.run/
+/ui/test-results/
+/ui/playwright-report/

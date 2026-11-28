@@ -16,13 +16,16 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
-use gammity_config::model::{Cidr, Config, Role, User};
+use gammity_config::model::{Config, Role, User};
 use gammity_config::{MutationError, Revision};
-use serde::{Deserialize, Serialize};
 
 use super::mutate;
 use crate::ApiState;
 use crate::auth::{Principal, Via, password};
+use crate::dto::{
+    ChangePasswordRequest, CreateUserRequest, SetPasswordRequest, UpdateUserRequest, UserInfo,
+    UserWrite,
+};
 use crate::router::{fail, ok};
 
 /// Longest accepted password (bytes); longer ones only cost hashing time.
@@ -30,13 +33,11 @@ const MAX_PASSWORD: usize = 1024;
 /// Longest accepted user name.
 const MAX_NAME: usize = 128;
 
-/// A user as the API shows it (never the hash).
-#[derive(Debug, Serialize)]
-struct UserInfo {
-    name: String,
-    role: Role,
-    enabled: bool,
-    allow: Vec<Cidr>,
+fn user_write(name: String) -> impl FnOnce(&Revision) -> UserWrite {
+    move |revision| UserWrite {
+        name,
+        revision: revision.short().to_owned(),
+    }
 }
 
 impl From<&User> for UserInfo {
@@ -47,57 +48,6 @@ impl From<&User> for UserInfo {
             enabled: u.enabled,
             allow: u.allow.clone(),
         }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CreateUser {
-    name: String,
-    password: String,
-    role: Role,
-    #[serde(default)]
-    enabled: Option<bool>,
-    #[serde(default)]
-    allow: Option<Vec<Cidr>>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct UpdateUser {
-    #[serde(default)]
-    role: Option<Role>,
-    #[serde(default)]
-    enabled: Option<bool>,
-    #[serde(default)]
-    allow: Option<Vec<Cidr>>,
-    #[serde(default)]
-    password: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SetPassword {
-    password: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ChangeOwnPassword {
-    current_password: String,
-    new_password: String,
-}
-
-#[derive(Debug, Serialize)]
-struct UserWrite {
-    name: String,
-    revision: String,
-}
-
-fn user_write(name: String) -> impl FnOnce(&Revision) -> UserWrite {
-    move |revision| UserWrite {
-        name,
-        revision: revision.short().to_owned(),
     }
 }
 
@@ -196,7 +146,7 @@ pub(crate) async fn create(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (req, revision) = match parse_with_revision::<CreateUser>(&headers, &body) {
+    let (req, revision) = match parse_with_revision::<CreateUserRequest>(&headers, &body) {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -243,7 +193,7 @@ pub(crate) async fn update(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (req, revision) = match parse_with_revision::<UpdateUser>(&headers, &body) {
+    let (req, revision) = match parse_with_revision::<UpdateUserRequest>(&headers, &body) {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -323,7 +273,7 @@ pub(crate) async fn set_password(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (req, revision) = match parse_with_revision::<SetPassword>(&headers, &body) {
+    let (req, revision) = match parse_with_revision::<SetPasswordRequest>(&headers, &body) {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -369,7 +319,7 @@ pub(crate) async fn change_own(
             );
         }
     };
-    let (req, revision) = match parse::<ChangeOwnPassword>(&headers, &body) {
+    let (req, revision) = match parse::<ChangePasswordRequest>(&headers, &body) {
         Ok((req, revision)) => (req, revision.ok()),
         Err(r) => return r,
     };

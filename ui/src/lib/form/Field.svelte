@@ -1,0 +1,734 @@
+<script lang="ts">
+  // One setting of the config, drawn from its schema node: the control, its label, a hint from the
+  // schema description and the problems found at its path. Objects, lists and tagged unions
+  // (inputs, outputs) draw their children with this same component.
+  import { getContext } from 'svelte';
+  import Field from './Field.svelte';
+  import SecretInput from './SecretInput.svelte';
+  import TagList from './TagList.svelte';
+  import Icon from '../components/Icon.svelte';
+  import { FORM, type FormContext } from './context.svelte';
+  import { OFFERED, PRIMARY, SINGULAR, TYPE_LABEL, newItem } from './layout';
+  import { hintOf, labelOf, type Node } from '../schema';
+
+  let {
+    node,
+    value = $bindable(),
+    path,
+    label,
+    required = false,
+    bare = false,
+    inline = false,
+    skip = [],
+    locked = false,
+  }: {
+    node: Node;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    value: any;
+    path: string;
+    label?: string;
+    required?: boolean;
+    /** Objects and unions: draw the fields without a frame or a legend. */
+    bare?: boolean;
+    /** Objects in a list row: fields side by side in one line. */
+    inline?: boolean;
+    /** Keys not to draw (the caller draws them itself). */
+    skip?: string[];
+    /** The value cannot be changed (the id of an existing stream). */
+    locked?: boolean;
+  } = $props();
+
+  const ctx = getContext<FormContext>(FORM);
+  const uid = $props.id();
+
+  const shape = $derived(ctx.model.shape(node));
+  const def = $derived(shape.node.default);
+  const messages = $derived(ctx.at(path));
+  const invalid = $derived(messages.length > 0);
+  const hint = $derived(hintOf(shape.node.description));
+  const keyName = $derived(path.replace(/\[\d+\]/g, '').split('.').pop() ?? '');
+  const text = $derived(label ?? labelOf(keyName));
+  const describedby = $derived(invalid || hint ? `${uid}-m` : undefined);
+  const off = $derived(ctx.readonly || locked);
+
+  const join = (key: string) => (path === '' ? key : `${path}.${key}`);
+
+  // Objects and the variants of unions: which keys, in which order.
+  const body = $derived.by(() => {
+    let props: Record<string, Node> | undefined;
+    let req: string[] = [];
+    let layout = shape.ref ?? '';
+    if (shape.kind === 'object') {
+      props = shape.node.properties;
+      req = shape.node.required ?? [];
+    } else if (shape.kind === 'union') {
+      const v = shape.variants?.find((x) => x.tag === value?.type)?.node;
+      props = v?.properties;
+      req = v?.required ?? [];
+      layout = `${shape.ref}:${value?.type}`;
+    } else return null;
+    if (!props) return null;
+    const hidden = new Set([...(shape.kind === 'union' ? ['type', 'enabled'] : []), ...skip]);
+    const all = Object.keys(props).filter((k) => !hidden.has(k));
+    const first = (PRIMARY[layout] ?? []).filter((k) => all.includes(k));
+    const main = PRIMARY[layout] ? first : all;
+    const more = all.filter((k) => !main.includes(k));
+    return { props, req, main, more };
+  });
+
+  // Keep an object ready to bind into: absent non-nullable objects start empty.
+  $effect.pre(() => {
+    if (shape.kind === 'object' && !shape.nullable && (value === undefined || value === null)) value = {};
+  });
+
+  const moreOpen = $derived.by(() => {
+    if (!body) return false;
+    return body.more.some((k) => ctx.under(join(k)) > 0 || (value && value[k] !== undefined && value[k] !== null));
+  });
+
+  const itemShape = $derived(shape.item ? ctx.model.shape(shape.item) : null);
+
+  // The suggestion list of a PID selector field.
+  const PID_WORDS = ['pmt', 'pcr', 'video', 'audio', 'audio#0', 'subtitle', 'teletext', 'codec:h264', 'codec:hevc', 'codec:aac', 'codec:ac3'];
+  const pidList = $derived([...PID_WORDS, ...(ctx.lists.pids ?? [])]);
+  const wantsPids = $derived(shape.kind === 'pid' || (shape.kind === 'array' && itemShape?.kind === 'pid'));
+
+  function pidInput(e: Event) {
+    const v = (e.currentTarget as HTMLInputElement).value.trim();
+    value = v === '' ? undefined : /^\d+$/.test(v) ? Number(v) : v;
+  }
+
+  function numberInput(e: Event) {
+    const v = (e.currentTarget as HTMLInputElement).value;
+    value = v === '' ? undefined : Number(v);
+  }
+
+  function stringInput(e: Event) {
+    const v = (e.currentTarget as HTMLInputElement).value;
+    value = v === '' && shape.nullable ? undefined : v;
+  }
+
+  function enumChange(e: Event) {
+    const v = (e.currentTarget as HTMLSelectElement).value;
+    value = v === '' ? undefined : v;
+  }
+
+  // Booleans that may be unset (inherit) are a three-way choice.
+  function triChange(e: Event) {
+    const v = (e.currentTarget as HTMLSelectElement).value;
+    value = v === '' ? undefined : v === 'yes';
+  }
+
+  function rtpChange(e: Event) {
+    const v = (e.currentTarget as HTMLSelectElement).value;
+    value = v === 'true' ? true : v === 'false' ? false : v === 'auto' ? undefined : v;
+  }
+
+  const variantKind = $derived(
+    value === 'highest' || value === 'lowest' ? value : value && typeof value === 'object' ? Object.keys(value)[0] : 'highest',
+  );
+  function variantChange(e: Event) {
+    const v = (e.currentTarget as HTMLSelectElement).value;
+    value = v === 'highest' || v === 'lowest' ? v : { [v]: v === 'index' ? 0 : 1_000_000 };
+  }
+  function variantNumber(e: Event) {
+    const n = Number((e.currentTarget as HTMLInputElement).value);
+    value = { [variantKind]: Number.isFinite(n) ? n : 0 };
+  }
+
+  // Lists.
+  function move(i: number, by: -1 | 1) {
+    const list = value as unknown[];
+    const j = i + by;
+    if (j < 0 || j >= list.length) return;
+    [list[i], list[j]] = [list[j], list[i]];
+  }
+  function removeAt(i: number) {
+    value = (value as unknown[]).filter((_, n) => n !== i);
+  }
+  let adding = $state('');
+  const offered = $derived(shape.item ? (OFFERED[ctx.model.shape(shape.item).ref ?? ''] ?? []) : []);
+  $effect.pre(() => {
+    if (adding === '' && offered.length > 0) adding = offered[0];
+  });
+  function addItem() {
+    const list = [...((value as Record<string, unknown>[] | undefined) ?? [])];
+    const taken = list.map((x) => String(x?.id ?? ''));
+    if (itemShape?.kind === 'union') list.push(newItem(ctx.model, shape.item as Node, adding, taken));
+    else list.push({});
+    value = list;
+  }
+  function retype(i: number, tag: string) {
+    const list = value as Record<string, unknown>[];
+    const taken = list.filter((_, n) => n !== i).map((x) => String(x?.id ?? ''));
+    const previous = list[i];
+    const keepId = previous?.id;
+    const next = newItem(ctx.model, shape.item as Node, tag, taken, previous);
+    if (keepId !== undefined) next.id = keepId;
+    if (previous?.enabled === false) next.enabled = false;
+    list[i] = next;
+  }
+  const singular = $derived(SINGULAR[keyName] ?? text.toLowerCase());
+
+  // Maps of secrets (request headers).
+  let rows = $state<{ key: string; val: string }[]>([]);
+  let rowsReady = false;
+  $effect.pre(() => {
+    if (shape.kind === 'map' && !rowsReady) {
+      rowsReady = true;
+      rows = Object.entries((value ?? {}) as Record<string, string>).map(([key, val]) => ({ key, val }));
+    }
+  });
+  $effect(() => {
+    if (shape.kind !== 'map' || !rowsReady) return;
+    const next = Object.fromEntries(rows.filter((r) => r.key !== '').map((r) => [r.key, r.val]));
+    if (JSON.stringify(next) !== JSON.stringify(value ?? {})) value = next;
+  });
+</script>
+
+{#snippet message()}
+  {#if invalid}
+    <p class="err" id="{uid}-m">{messages.join(' ')}</p>
+  {:else if hint}
+    <p class="hint" id="{uid}-m">{hint}</p>
+  {/if}
+{/snippet}
+
+{#snippet caption()}
+  <label for={uid}>{text}{#if required}<span class="req" title="Required" aria-label="(required)">*</span>{/if}</label>
+{/snippet}
+
+{#snippet fields(wide: boolean)}
+  {#if body}
+    <div class="fgrid" class:inline class:wide>
+      {#each body.main as key (key)}
+        <Field
+          node={body.props[key]}
+          bind:value={value[key]}
+          path={join(key)}
+          required={body.req.includes(key)}
+        />
+      {/each}
+    </div>
+    {#if body.more.length > 0}
+      <details class="more" open={moreOpen}>
+        <summary>More options</summary>
+        <div class="fgrid">
+          {#each body.more as key (key)}
+            <Field node={body.props[key]} bind:value={value[key]} path={join(key)} required={body.req.includes(key)} />
+          {/each}
+        </div>
+      </details>
+    {/if}
+  {/if}
+{/snippet}
+
+{#if wantsPids}
+  <datalist id="{uid}-dl">
+    {#each pidList as opt (opt)}<option value={opt}></option>{/each}
+  </datalist>
+{/if}
+
+{#if shape.kind === 'boolean' && !shape.nullable}
+  <div class="f check">
+    <label class="inl">
+      <input
+        id={uid}
+        type="checkbox"
+        checked={value ?? def ?? false}
+        disabled={off}
+        aria-describedby={describedby}
+        onchange={(e) => (value = e.currentTarget.checked)}
+      />
+      {text}
+    </label>
+    {@render message()}
+  </div>
+{:else if shape.kind === 'boolean'}
+  <div class="f">
+    {@render caption()}
+    <select id={uid} class="field" disabled={off} aria-describedby={describedby} onchange={triChange}>
+      <option value="" selected={value === undefined || value === null}>Inherit</option>
+      <option value="yes" selected={value === true}>Yes</option>
+      <option value="no" selected={value === false}>No</option>
+    </select>
+    {@render message()}
+  </div>
+{:else if shape.kind === 'string' || shape.kind === 'integer' || shape.kind === 'number'}
+  {@const dataList = keyName === 'source' && path.startsWith('epg') ? 'epg-sources' : keyName === 'channel' && path.startsWith('epg') ? 'epg-channels' : keyName === 'backend' ? 'auth-backends' : undefined}
+  <div class="f">
+    {@render caption()}
+    {#if shape.kind === 'string'}
+      <input
+        id={uid}
+        class="field"
+        type="text"
+        value={value ?? ''}
+        disabled={off}
+        placeholder={def !== undefined ? String(def) : shape.node.examples?.[0] !== undefined ? String(shape.node.examples[0]) : undefined}
+        list={dataList}
+        autocomplete="off"
+        spellcheck="false"
+        aria-invalid={invalid}
+        aria-describedby={describedby}
+        oninput={stringInput}
+        onfocus={() => dataList && ctx.onWant?.(dataList, String(value ?? ''))}
+      />
+    {:else}
+      <input
+        id={uid}
+        class="field num"
+        type="number"
+        step={shape.kind === 'integer' ? 1 : 'any'}
+        min={shape.node.minimum}
+        max={shape.node.maximum}
+        value={value ?? ''}
+        disabled={off}
+        placeholder={def !== undefined ? String(def) : undefined}
+        aria-invalid={invalid}
+        aria-describedby={describedby}
+        oninput={numberInput}
+      />
+    {/if}
+    {@render message()}
+  </div>
+{:else if shape.kind === 'secret'}
+  <div class="f">
+    {@render caption()}
+    <SecretInput bind:value id={uid} label={text} {invalid} {describedby} disabled={off} />
+    {@render message()}
+  </div>
+{:else if shape.kind === 'enum'}
+  <div class="f">
+    {@render caption()}
+    <select id={uid} class="field" disabled={off} aria-invalid={invalid} aria-describedby={describedby} onchange={enumChange}>
+      {#if !required && def === undefined}<option value="" selected={value === undefined || value === null}>Not set</option>{/if}
+      {#each shape.options ?? [] as opt (opt.value)}
+        <option value={opt.value} title={opt.description} selected={(value ?? def) === opt.value}>
+          {opt.value}{def === opt.value ? ' (default)' : ''}
+        </option>
+      {/each}
+    </select>
+    {@render message()}
+  </div>
+{:else if shape.kind === 'pid'}
+  <div class="f">
+    {@render caption()}
+    <input
+      id={uid}
+      class="field mono"
+      type="text"
+      list="{uid}-dl"
+      value={value ?? ''}
+      disabled={off}
+      autocomplete="off"
+      aria-invalid={invalid}
+      aria-describedby={describedby}
+      oninput={pidInput}
+    />
+    {@render message()}
+  </div>
+{:else if shape.kind === 'rtp'}
+  <div class="f">
+    {@render caption()}
+    <select id={uid} class="field" disabled={off} aria-describedby={describedby} onchange={rtpChange}>
+      <option value="auto" selected={value === undefined || value === 'auto'}>Detect automatically</option>
+      <option value="true" selected={value === true}>Always RTP</option>
+      <option value="false" selected={value === false}>Never RTP</option>
+    </select>
+    {@render message()}
+  </div>
+{:else if shape.kind === 'hls_variant'}
+  <div class="f">
+    {@render caption()}
+    <div class="pair">
+      <select id={uid} class="field" disabled={off} aria-describedby={describedby} onchange={variantChange}>
+        <option value="highest" selected={variantKind === 'highest'}>Highest quality</option>
+        <option value="lowest" selected={variantKind === 'lowest'}>Lowest quality</option>
+        <option value="max_bandwidth" selected={variantKind === 'max_bandwidth'}>Best under a bandwidth</option>
+        <option value="index" selected={variantKind === 'index'}>Variant number</option>
+      </select>
+      {#if variantKind === 'max_bandwidth' || variantKind === 'index'}
+        <input
+          class="field num"
+          type="number"
+          min="0"
+          aria-label={variantKind === 'index' ? 'Variant number' : 'Bandwidth in bits per second'}
+          value={value?.[variantKind] ?? 0}
+          disabled={off}
+          oninput={variantNumber}
+        />
+      {/if}
+    </div>
+    {@render message()}
+  </div>
+{:else if shape.kind === 'array' && itemShape && (itemShape.kind === 'string' || itemShape.kind === 'pid')}
+  <div class="f wide">
+    {@render caption()}
+    <TagList
+      bind:items={value}
+      id={uid}
+      label={text}
+      numeric={itemShape.kind === 'pid'}
+      suggestions={itemShape.kind === 'pid' ? `${uid}-dl` : undefined}
+      placeholder={itemShape.kind === 'pid' ? 'Add a PID or selector' : 'Add a value'}
+      {invalid}
+      {describedby}
+      disabled={off}
+    />
+    {@render message()}
+  </div>
+{:else if shape.kind === 'array' && itemShape?.kind === 'enum'}
+  <fieldset class="f wide group">
+    <legend>{text}</legend>
+    <div class="checks">
+      {#each itemShape.options ?? [] as opt (opt.value)}
+        <label class="inl" title={opt.description}>
+          <input
+            type="checkbox"
+            disabled={off}
+            checked={(value ?? []).includes(opt.value)}
+            onchange={(e) => {
+              const set = new Set<string>(value ?? []);
+              if (e.currentTarget.checked) set.add(opt.value);
+              else set.delete(opt.value);
+              value = [...set];
+            }}
+          />
+          {opt.value}
+        </label>
+      {/each}
+    </div>
+    {@render message()}
+  </fieldset>
+{:else if shape.kind === 'array' && itemShape?.kind === 'union'}
+  <div class="f wide" role="group" aria-label={text}>
+    <div class="listhead">
+      <span class="lt">{text}{#if required}<span class="req" aria-label="(required)">*</span>{/if}</span>
+    </div>
+    {@render message()}
+    {#each value ?? [] as item, i (i)}
+      {@const itemPath = `${path}[${i}]`}
+      {@const count = ctx.under(itemPath)}
+      <section class="card" class:bad={count > 0} aria-label="{singular} {i + 1}">
+        <header>
+          <span class="idx num" aria-hidden="true">{i + 1}</span>
+          <label class="sr-only" for="{uid}-t{i}">Type of {singular} {i + 1}</label>
+          <select id="{uid}-t{i}" class="field typesel" disabled={off} onchange={(e) => retype(i, e.currentTarget.value)}>
+            {#each itemShape.variants ?? [] as v (v.tag)}
+              {#if (OFFERED[itemShape.ref ?? ''] ?? []).includes(v.tag) || v.tag === item?.type}
+                <option value={v.tag} selected={item?.type === v.tag}>{TYPE_LABEL[v.tag] ?? v.tag}</option>
+              {/if}
+            {/each}
+          </select>
+          <label class="inl">
+            <input
+              type="checkbox"
+              disabled={off}
+              checked={item?.enabled ?? true}
+              onchange={(e) => (value[i].enabled = e.currentTarget.checked ? undefined : false)}
+            />
+            Enabled
+          </label>
+          {#if count > 0}<span class="badge" role="status">{count} {count === 1 ? 'problem' : 'problems'}</span>{/if}
+          <span class="sp"></span>
+          <button type="button" class="ib" disabled={off || i === 0} aria-label="Move {singular} {i + 1} up" onclick={() => move(i, -1)}>
+            <Icon name="up" size={16} />
+          </button>
+          <button type="button" class="ib" disabled={off || i === value.length - 1} aria-label="Move {singular} {i + 1} down" onclick={() => move(i, 1)}>
+            <Icon name="down" size={16} />
+          </button>
+          <button type="button" class="ib danger" disabled={off} aria-label="Remove {singular} {i + 1}" onclick={() => removeAt(i)}>
+            <Icon name="close" size={16} />
+          </button>
+        </header>
+        <Field node={shape.item as Node} bind:value={value[i]} path={itemPath} bare />
+      </section>
+    {/each}
+    <div class="addrow">
+      {#if offered.length > 1}
+        <label class="sr-only" for="{uid}-add">Type of the new {singular}</label>
+        <select id="{uid}-add" class="field" bind:value={adding} disabled={off}>
+          {#each offered as tag (tag)}<option value={tag}>{TYPE_LABEL[tag] ?? tag}</option>{/each}
+        </select>
+      {/if}
+      <button type="button" class="btn" disabled={off} onclick={addItem}>
+        <Icon name="plus" size={15} /> Add {singular}
+      </button>
+    </div>
+  </div>
+{:else if shape.kind === 'array' && itemShape?.kind === 'object'}
+  <div class="f wide" role="group" aria-label={text}>
+    <div class="listhead"><span class="lt">{text}</span></div>
+    {@render message()}
+    {#each value ?? [] as _item, i (i)}
+      <div class="rowitem">
+        <Field node={shape.item as Node} bind:value={value[i]} path={`${path}[${i}]`} bare inline />
+        <button type="button" class="ib danger" disabled={off} aria-label="Remove {text} entry {i + 1}" onclick={() => removeAt(i)}>
+          <Icon name="close" size={16} />
+        </button>
+      </div>
+    {/each}
+    <div class="addrow">
+      <button type="button" class="btn small" disabled={off} onclick={addItem}><Icon name="plus" size={14} /> Add entry</button>
+    </div>
+  </div>
+{:else if shape.kind === 'map'}
+  <div class="f wide" role="group" aria-label={text}>
+    <div class="listhead"><span class="lt">{text}</span></div>
+    {@render message()}
+    {#each rows as row, i (i)}
+      <div class="rowitem">
+        <input class="field mono keyf" type="text" aria-label="{text} name {i + 1}" placeholder="Name" disabled={off} bind:value={row.key} />
+        <div class="grow"><SecretInput bind:value={row.val} id="{uid}-v{i}" label="{text} value {i + 1}" disabled={off} /></div>
+        <button type="button" class="ib danger" disabled={off} aria-label="Remove {text} entry {i + 1}" onclick={() => (rows = rows.filter((_, n) => n !== i))}>
+          <Icon name="close" size={16} />
+        </button>
+      </div>
+    {/each}
+    <div class="addrow">
+      <button type="button" class="btn small" disabled={off} onclick={() => (rows = [...rows, { key: '', val: '' }])}>
+        <Icon name="plus" size={14} /> Add entry
+      </button>
+    </div>
+  </div>
+{:else if shape.kind === 'object' && bare}
+  {@render fields(false)}
+{:else if shape.kind === 'union' && bare}
+  {@render fields(false)}
+{:else if shape.kind === 'object' && shape.nullable}
+  <fieldset class="f wide fset">
+    <legend>
+      <label class="inl">
+        <input
+          type="checkbox"
+          disabled={off}
+          checked={value !== undefined && value !== null}
+          onchange={(e) => (value = e.currentTarget.checked ? {} : undefined)}
+        />
+        {text}
+      </label>
+    </legend>
+    {#if invalid}<p class="err">{messages.join(' ')}</p>{:else if hint && !(value !== undefined && value !== null)}<p class="hint">{hint}</p>{/if}
+    {#if value !== undefined && value !== null}{@render fields(true)}{/if}
+  </fieldset>
+{:else if shape.kind === 'object'}
+  <fieldset class="f wide fset">
+    <legend>{text}</legend>
+    {#if invalid}<p class="err">{messages.join(' ')}</p>{/if}
+    {@render fields(true)}
+  </fieldset>
+{:else}
+  <div class="f wide">
+    <span class="t-label">{text}</span>
+    <p class="hint">This setting is only available in the JSON editor on the Config page.</p>
+  </div>
+{/if}
+
+<style>
+  .fgrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+    gap: 14px 18px;
+    align-items: start;
+  }
+  .fgrid.inline {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    flex: 1;
+  }
+  .fgrid.inline :global(.f) {
+    min-width: 180px;
+    flex: 1;
+  }
+  .f {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .f.wide {
+    grid-column: 1 / -1;
+  }
+  .f > label:not(.inl),
+  .group legend,
+  .lt {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--muted);
+    padding: 0;
+  }
+  .f.check {
+    justify-content: center;
+    min-height: 54px;
+  }
+  .inl {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 14px;
+    color: var(--ink);
+    cursor: pointer;
+  }
+  .req {
+    color: var(--alarm);
+    margin-left: 3px;
+  }
+  .hint,
+  .err {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.35;
+  }
+  .hint {
+    color: var(--muted);
+  }
+  .err {
+    color: var(--alarm);
+    font-weight: 500;
+  }
+  select[aria-invalid='true'],
+  input[aria-invalid='true'] {
+    border-color: var(--alarm);
+  }
+  .pair {
+    display: flex;
+    gap: 8px;
+  }
+  .pair .num {
+    width: 130px;
+  }
+  .checks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+  }
+  .fset {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 10px 14px 14px;
+    gap: 12px;
+  }
+  .fset > legend {
+    padding: 0 6px;
+    font-size: 13.5px;
+    font-weight: 600;
+  }
+  .more {
+    margin-top: 12px;
+  }
+  .more summary {
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--accent);
+    padding: 3px 0;
+    width: fit-content;
+  }
+  .more .fgrid {
+    margin-top: 12px;
+  }
+  .card {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface);
+    margin-top: 8px;
+  }
+  .card.bad {
+    border-color: color-mix(in srgb, var(--alarm) 60%, var(--line));
+  }
+  .card header {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    padding: 8px 10px 8px 12px;
+    background: var(--surface-2);
+    border-bottom: 1px solid var(--line);
+    border-radius: 8px 8px 0 0;
+  }
+  .card > :global(.fgrid),
+  .card > :global(.more) {
+    margin: 14px 14px 0;
+  }
+  .card > :global(.more:last-child),
+  .card > :global(.fgrid:last-child) {
+    margin-bottom: 14px;
+  }
+  .card > :global(.fgrid + .more) {
+    margin-top: 12px;
+  }
+  .idx {
+    display: inline-grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: var(--ink);
+    color: var(--surface);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .typesel {
+    min-height: 30px;
+    padding: 2px 8px;
+  }
+  .sp {
+    flex: 1;
+  }
+  .badge {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--alarm);
+  }
+  .ib {
+    display: inline-grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .ib:hover:not(:disabled) {
+    background: var(--surface);
+    border-color: var(--line);
+    color: var(--ink);
+  }
+  .ib.danger:hover:not(:disabled) {
+    color: var(--alarm);
+  }
+  .ib:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+  .addrow {
+    display: flex;
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .rowitem {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .rowitem .keyf {
+    width: 200px;
+  }
+  .grow {
+    flex: 1;
+    min-width: 0;
+  }
+  .listhead {
+    display: flex;
+    justify-content: space-between;
+  }
+</style>
