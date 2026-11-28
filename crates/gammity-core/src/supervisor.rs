@@ -446,7 +446,9 @@ impl StreamRunner {
         while !self.cancel.is_cancelled() {
             self.stats.starts.inc();
             let ctx = StreamTaskCtx {
+                id: self.spec.id.clone(),
                 inputs: self.spec.inputs.clone(),
+                backup: self.spec.backup.clone(),
                 pipeline: self.spec.pipeline.build(),
                 settings: self.spec.settings,
                 registry: self.registry.clone(),

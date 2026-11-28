@@ -644,3 +644,24 @@ fn all_errors_are_reported_at_once() {
     let found = errors(&c);
     assert!(found.len() >= 3, "{found:?}");
 }
+
+#[test]
+fn failover_values_are_checked() {
+    let mut c = base();
+    stream(&mut c, 0)["inputs"][0]["priority"] = json!(0);
+    assert_error(&c, "streams[0].inputs[0].priority", "");
+    let mut c = base();
+    stream(&mut c, 0)["backup"] = json!({ "down_after_s": 0 });
+    assert_error(&c, "streams[0].backup.down_after_s", "");
+    let mut c = base();
+    stream(&mut c, 0)["backup"] = json!({ "fail_on": [] });
+    assert_error(&c, "streams[0].backup.fail_on", "at least one");
+    let mut c = base();
+    c["settings"] = json!({ "failover": { "fail_on": ["no_data", "no_data"] } });
+    assert_error(&c, "settings.failover.fail_on[1]", "duplicate");
+    let mut c = base();
+    c["settings"] = json!({ "failover": { "down_after_s": 1, "warm_standby": true } });
+    stream(&mut c, 0)["backup"] = json!({ "mode": "passive", "return_after_s": 0 });
+    stream(&mut c, 0)["inputs"][0]["priority"] = json!(3);
+    assert_valid(&c);
+}

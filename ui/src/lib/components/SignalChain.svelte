@@ -22,14 +22,32 @@
     spark: number[];
   } = $props();
 
+  const reasonText: Record<string, string> = {
+    no_data: 'no data',
+    no_psi: 'no PAT/PMT',
+    scrambled: 'scrambled',
+    cc_errors: 'CC errors',
+  };
+
   function inputState(i: InputInfo): { word: string; shape: 'dot' | 'ring' | 'square' | 'dash'; color: string } {
     if (!i.enabled) return { word: 'Off', shape: 'dash', color: 'var(--muted)' };
     if (i.error) return { word: 'Error', shape: 'square', color: 'var(--alarm)' };
-    if (i.active && i.signal) return { word: 'Active', shape: 'dot', color: 'var(--onair)' };
-    if (i.active) return { word: 'Active, no signal', shape: 'square', color: 'var(--alarm)' };
-    if (i.signal) return { word: 'Standby with signal', shape: 'ring', color: 'var(--onair)' };
-    return { word: 'No signal', shape: 'square', color: 'var(--alarm)' };
+    const why = i.health_reason ? `, ${reasonText[i.health_reason] ?? i.health_reason}` : '';
+    if (i.active && i.signal) return { word: 'On air', shape: 'dot', color: 'var(--onair)' };
+    if (i.active) return { word: `On air, no signal${why}`, shape: 'square', color: 'var(--alarm)' };
+    if (i.health === 'healthy') return { word: 'Standby, healthy', shape: 'ring', color: 'var(--onair)' };
+    if (i.health === 'starting') return { word: 'Starting', shape: 'ring', color: 'var(--caution)' };
+    if (i.health === 'unhealthy') return { word: `Unavailable${why}`, shape: 'square', color: 'var(--alarm)' };
+    return { word: 'Standby, not running', shape: 'dash', color: 'var(--muted)' };
   }
+
+  /** Inputs by priority (1 first), ties in config order. */
+  const byPriority = $derived(
+    detail.inputs
+      .map((input, index) => ({ input, index }))
+      .sort((a, b) => a.input.priority - b.input.priority || a.index - b.index)
+      .map((x) => x.input),
+  );
 
   function outputState(o: OutputInfo): { word: string; shape: 'dot' | 'ring' | 'square' | 'dash'; color: string } {
     switch (o.state) {
@@ -79,7 +97,12 @@
 <div class="chain" aria-label="Signal chain of {row.name}">
   <div class="col">
     <div class="col-title">Inputs</div>
-    {#each detail.inputs as input, index (input.id)}
+    {#if detail.backup.last_switch}
+      <div class="t-small switch-note" title={detail.backup.last_switch.reason}>
+        Switched to {detail.backup.last_switch.to}: {detail.backup.last_switch.reason}{#if !detail.backup.automatic}, manual selection{/if}
+      </div>
+    {/if}
+    {#each byPriority as input (input.id)}
       {@const st = inputState(input)}
       {@const target = input.target}
       <div class="lane">
@@ -87,7 +110,7 @@
           <div class="top">
             <span class="tag kind">{input.kind}</span>
             <span class="idname">{input.id}</span>
-            <span class="prio t-small">Priority {index + 1}</span>
+            <span class="prio t-small">Priority {input.priority}</span>
           </div>
           {#if target}<div class="addr mono" title={target}>{target}</div>{/if}
           <div class="state" style:color={st.color}>
@@ -178,6 +201,11 @@
     font-size: 13px;
     font-weight: 500;
     color: var(--muted);
+  }
+  .switch-note {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .lane {
     display: flex;

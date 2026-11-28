@@ -51,12 +51,19 @@ pub use output::{
 pub use psi_snapshot::PsiSnapshot;
 pub use registry::{RegistryConfig, RegistryError, SourceRegistry, SourceSubscription};
 pub use restart::{Backoff, RestartPolicy};
-pub use runtime::{InputRuntime, OutputProblem, RuntimeRegistry, StreamRuntime, StreamStatus};
+pub use runtime::{
+    InputRuntime, OutputProblem, RuntimeRegistry, SelectInputError, StreamRuntime, StreamStatus,
+};
 pub use session::{
     NewSession, Session, SessionError, SessionGuard, SessionId, SessionProtocol, SessionRegistry,
     SessionSnapshot,
 };
 pub use source::{Demand, Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus};
+pub use stream::backup::{BackupMode, BackupPolicy, Health};
+pub use stream::control::{
+    BackupHandle, BackupStatus, InputBackupStatus, StreamEvent, StreamEventKind, StreamEvents,
+    SwitchRecord,
+};
 pub use stream::stages::{PidMapping, ProcessingSpec, ProcessorFactory, PsiMode, PsiVersionStore};
 pub use stream::{
     CarryState, InputSlotSpec, PacketStage, PassAll, PassthroughPipeline, Pipeline,

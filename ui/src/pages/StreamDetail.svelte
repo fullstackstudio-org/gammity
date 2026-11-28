@@ -17,6 +17,7 @@
   import SessionsTable from '../lib/components/SessionsTable.svelte';
   import SignalChain from '../lib/components/SignalChain.svelte';
   import StatusMark from '../lib/components/StatusMark.svelte';
+  import Switch from '../lib/components/Switch.svelte';
   import Tabs from '../lib/components/Tabs.svelte';
 
   let { id, tab }: { id: string; tab: StreamTab } = $props();
@@ -84,6 +85,28 @@
     }
   }
 
+  let switching = $state<string | null>(null);
+
+  /** Puts `input` on air by hand, or returns to automatic selection (`null`). */
+  async function selectInput(input: string | null) {
+    switching = input ?? 'auto';
+    try {
+      await api.post(`/streams/${encodeURIComponent(id)}/input`, input === null ? { auto: true } : { input });
+      toasts.show('ok', input === null ? 'Automatic input selection is on.' : `Switching to input ${input}.`);
+    } catch (e) {
+      toasts.show('bad', `Input not switched: ${errorText(e)}`);
+    } finally {
+      switching = null;
+    }
+  }
+
+  const healthText: Record<string, string> = {
+    stopped: 'Not running',
+    starting: 'Starting',
+    healthy: 'Healthy',
+    unhealthy: 'Unavailable',
+  };
+
   // The 60 second bit rate chart, from the per-second samples the socket keeps.
   const sparkValues = $derived(live.spark[id] ?? []);
   const chartTimes = $derived(sparkValues.map((_, i) => live.now - (sparkValues.length - 1 - i) * 1000));
@@ -145,8 +168,8 @@
   const priority = $derived.by(() => {
     if (!detail || !row?.active_input) return null;
     const activeId = row.active_input.id;
-    const index = detail.inputs.findIndex((i) => i.id === activeId);
-    return index < 0 ? null : { index, total: detail.inputs.length };
+    const input = detail.inputs.find((i) => i.id === activeId);
+    return input ? { index: input.priority - 1, total: detail.inputs.length } : null;
   });
 
   const configText = $derived(cfg ? JSON.stringify(cfg, null, 2) : '');
@@ -334,24 +357,56 @@
     {:else if !detail}
       <div class="panel gone muted">{failure ? 'Details are not available.' : 'Loading details.'}</div>
     {:else if tab === 'inputs'}
+      <div class="panel failover">
+        <Switch
+          checked={detail.backup.automatic}
+          label="Automatic input selection"
+          disabledReason={detail.backup.automatic ? 'Automatic selection is on; switch to an input to select it by hand' : undefined}
+          onchange={(next) => {
+            if (next) selectInput(null);
+          }}
+        />
+        <span>Automatic</span>
+        <span class="t-small">
+          {#if detail.backup.automatic}
+            Mode {detail.backup.mode ?? 'active'}: the stream fails over by priority{detail.backup.mode === 'active' || !detail.backup.mode ? ' and returns to a higher priority input' : ''}.
+          {:else}
+            Input {detail.backup.manual} was selected by hand; it stays on air until you turn automatic selection back on.
+          {/if}
+          {#if detail.backup.all_failed}<span class="bad">All inputs failed.</span>{/if}
+          {#if detail.backup.last_switch}
+            Last switch to {detail.backup.last_switch.to}: {detail.backup.last_switch.reason} ({dateTime(detail.backup.last_switch.at_ms)}).
+          {/if}
+        </span>
+      </div>
       <div class="panel scroll">
         <table class="tbl">
           <thead>
             <tr>
-              <th>Input</th><th>Type</th><th>Address</th><th>Signal</th><th class="r">Bit rate</th>
-              <th class="r">CC errors</th><th class="r">Packets</th>
+              <th>Input</th><th>Type</th><th>Address</th><th>Health</th><th>Signal</th><th class="r">Bit rate</th>
+              <th class="r">CC errors</th><th class="r">Packets</th><th></th>
             </tr>
           </thead>
           <tbody>
-            {#each detail.inputs as input, i (input.id)}
+            {#each detail.inputs as input (input.id)}
               <tr class:dim={!input.enabled}>
                 <td>
                   <strong>{input.id}</strong>
-                  <span class="t-small">Priority {i + 1}</span>
-                  {#if input.active}<span class="badge">Active</span>{/if}
+                  <span class="t-small">Priority {input.priority}</span>
+                  {#if input.active}<span class="badge">On air</span>{/if}
                 </td>
                 <td><span class="tag kind">{input.kind}</span></td>
                 <td class="addr mono" title={input.target ?? ''}>{input.target ?? '-'}</td>
+                <td>
+                  <span
+                    class:ok={input.health === 'healthy'}
+                    class:bad={input.health === 'unhealthy'}
+                    class:muted={input.health === 'stopped' || input.health === 'starting'}
+                  >{healthText[input.health]}{input.health_reason ? ` (${input.health_reason.replace('_', ' ')})` : ''}</span>
+                  {#if input.health_since_s != null && input.health !== 'stopped'}
+                    <span class="t-small num">for {duration(input.health_since_s)}</span>
+                  {/if}
+                </td>
                 <td>
                   {#if !input.enabled}
                     <span class="muted">Off</span>
@@ -366,9 +421,20 @@
                 <td class="r num">{input.analyzer ? bitrate(input.analyzer.bitrate_bps) : '-'}</td>
                 <td class="r num" class:bad={(input.analyzer?.cc_errors ?? 0) > 0}>{int(input.analyzer?.cc_errors ?? 0)}</td>
                 <td class="r num muted">{int(input.analyzer?.packets ?? 0)}</td>
+                <td class="r">
+                  {#if input.enabled && !input.error && !(input.active && !detail.backup.automatic)}
+                    <button
+                      type="button"
+                      class="btn small"
+                      disabled={switching !== null || (input.active && detail.backup.automatic === false)}
+                      onclick={() => selectInput(input.id)}
+                      title="Put this input on air by hand; automatic selection stops until you turn it back on"
+                    >Switch to this input</button>
+                  {/if}
+                </td>
               </tr>
             {:else}
-              <tr><td colspan="7" class="empty">This stream has no inputs. Add one in the config file.</td></tr>
+              <tr><td colspan="9" class="empty">This stream has no inputs. Add one in the config file.</td></tr>
             {/each}
           </tbody>
         </table>
@@ -602,6 +668,16 @@
   }
   .dim {
     opacity: 0.55;
+  }
+  .failover {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 10px;
+    margin-bottom: 12px;
+  }
+  .failover .t-small {
+    flex: 1 1 260px;
   }
   .badge {
     margin-left: 6px;

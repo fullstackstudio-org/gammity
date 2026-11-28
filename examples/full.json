@@ -33,9 +33,9 @@
           "source": "10.20.0.5", "pnr": 1010 },
         { "id": "srt-backup", "type": "srt", "mode": "caller", "host": "backup.example.net", "port": 9000,
           "latency_ms": 200, "passphrase": "${env:NPO1_SRT_PASS}", "streamid": "npo1" },
-        { "id": "hls-backup", "type": "hls", "url": "https://cdn.example.net/npo1/index.m3u8", "variant": "highest" }
+        { "id": "hls-backup", "type": "hls", "priority": 2, "url": "https://cdn.example.net/npo1/index.m3u8", "variant": "highest" }
       ],
-      "backup": { "mode": "active", "return_delay_s": 15, "on_all_failed": "keep_last" },
+      "backup": { "return_after_s": 15 },
       "processing": {
         "pid_layout": "normalize",
         "set_pnr": 1, "set_tsid": 100, "set_onid": 8720,

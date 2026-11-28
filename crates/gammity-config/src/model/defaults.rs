@@ -70,8 +70,9 @@ default_value!(epg_write_interval_s: u32 = 60);
 
 // stream
 default_value!(on_demand_idle_s: u32 = 30);
-default_value!(backup_start_delay_s: u32 = 5);
-default_value!(backup_return_delay_s: u32 = 10);
+default_value!(failover_down_after_s: u32 = 5);
+default_value!(failover_return_after_s: u32 = 10);
+default_value!(failover_start_delay_s: u32 = 5);
 default_value!(fail_on: Vec<FailOn> = vec![FailOn::NoData, FailOn::NoPsi]);
 
 // inputs

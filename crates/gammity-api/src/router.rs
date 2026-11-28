@@ -33,7 +33,8 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use crate::dto::{
-    ConfigView, ErrorDetail, LogLevel, LogLine, ReloadResponse, ReloadResult, SessionInfo,
+    ConfigView, ErrorDetail, LogLevel, LogLine, ReloadResponse, ReloadResult, SelectInputRequest,
+    SessionInfo,
 };
 use crate::logs::LogFilter;
 use crate::{ApiState, ControlCommand, convert, play, routes, ui, ws};
@@ -115,6 +116,7 @@ pub fn router_with_api(
                 .route("/streams", get(list_streams))
                 .route("/streams/{id}/status", get(stream_status))
                 .route("/streams/{id}/restart", post(restart_stream))
+                .route("/streams/{id}/input", post(select_input))
                 .route("/sessions", get(list_sessions))
                 .route("/sessions/{id}", delete(close_session))
                 .route("/epg/sources", get(routes::epg::list_sources))
@@ -456,6 +458,72 @@ async fn restart_stream(State(api): State<ApiState>, Path(id): Path<String>) -> 
             StatusCode::GATEWAY_TIMEOUT,
             "timeout",
             "the engine did not answer in time",
+            &[],
+        ),
+    }
+}
+
+/// `POST /streams/{id}/input`: manual input selection or back to automatic. Runtime state
+/// only; nothing is written to the config.
+async fn select_input(
+    State(api): State<ApiState>,
+    Path(id): Path<String>,
+    body: Result<Json<SelectInputRequest>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let Ok(Json(body)) = body else {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "expected { \"input\": \"<input id>\" }, { \"input\": null } or { \"auto\": true }",
+            &[],
+        );
+    };
+    let auto = body.auto == Some(true);
+    if auto && body.input.is_some() {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "give either an input or \"auto\": true, not both",
+            &[],
+        );
+    }
+    let input = if auto { None } else { body.input };
+    let config = api.config().config();
+    let Some(stream) = config.stream(&id) else {
+        return stream_not_found(&id);
+    };
+    if !stream.enabled {
+        return fail(
+            StatusCode::CONFLICT,
+            "stream_disabled",
+            "the stream is disabled",
+            &[],
+        );
+    }
+    let sid = gammity_core::StreamId::new(&id);
+    match api.runtime().select_input(&sid, input.as_deref()) {
+        Ok(()) => {
+            match &input {
+                Some(i) => {
+                    tracing::info!(stream = %id, input = %i, "manual input selection requested")
+                }
+                None => tracing::info!(stream = %id, "automatic input selection requested"),
+            }
+            ok(
+                &api,
+                &json!({ "automatic": input.is_none(), "input": input }),
+            )
+        }
+        Err(gammity_core::SelectInputError::UnknownInput(input)) => fail(
+            StatusCode::NOT_FOUND,
+            "input_not_found",
+            &format!("stream '{id}' has no usable input '{input}'"),
+            &[],
+        ),
+        Err(gammity_core::SelectInputError::UnknownStream(_)) => fail(
+            StatusCode::CONFLICT,
+            "stream_not_running",
+            "the stream is not running",
             &[],
         ),
     }

@@ -136,10 +136,8 @@ pub fn stream_spec(id: &str, source: &MockSourceFactory, outputs: Vec<OutputSpec
         meta: StreamMeta {
             name: id.to_owned(),
         },
-        inputs: vec![InputSlotSpec {
-            source: source.as_factory(),
-            demand: Demand::all(),
-        }],
+        inputs: vec![InputSlotSpec::new("in", source.as_factory(), Demand::all())],
+        backup: Default::default(),
         pipeline: std::sync::Arc::new(PassthroughPipeline),
         outputs,
         settings: StreamSettings::default(),

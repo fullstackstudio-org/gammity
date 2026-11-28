@@ -556,6 +556,126 @@ async fn api_envelopes_carry_the_short_revision() {
     assert!(full.matches(body["revision"].as_str().unwrap()));
 }
 
+impl Harness {
+    /// A POST with a JSON body from loopback.
+    async fn post_json(&self, uri: &str, body: &Value) -> (StatusCode, Value) {
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        request.extensions_mut().insert(ConnectInfo(
+            "127.0.0.1:50000".parse::<SocketAddr>().unwrap(),
+        ));
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn manual_input_selection_and_back_to_automatic() {
+    // Two inputs with different PID layouts; the second has priority 2 by position.
+    let text = config_text(&[format!(
+        r#"{{ "id": "r", "inputs": [
+              {{ "type": "file", "id": "main", "path": "{}" }},
+              {{ "type": "file", "id": "spare", "path": "{}" }} ],
+             "backup": {{ "return_after_s": 1 }},
+             "outputs": [{{ "type": "http_ts", "id": "http" }}] }}"#,
+        fixture("h264_aac_spts.ts"),
+        fixture("mpeg2_mp2_spts.ts")
+    )]);
+    let h = Harness::start("select", &text).await;
+    let mut ws = connect(h.addr).await;
+    send(
+        &mut ws,
+        &json!({ "type": "subscribe", "topics": ["streams"] }),
+    )
+    .await;
+
+    let status = async |h: &Harness| h.get("/api/v1/streams/r/status").await.1["data"].clone();
+    h.wait_until("main on air", async |h| {
+        let s = status(h).await;
+        s["backup"]["on_air"] == "main" && s["summary"]["status"] == "onair"
+    })
+    .await;
+    let s = status(&h).await;
+    assert_eq!(s["inputs"][0]["priority"], 1);
+    assert_eq!(s["inputs"][1]["priority"], 2);
+    assert_eq!(s["inputs"][0]["health"], "healthy");
+    // Cold standby: the spare does not run while the main input is healthy.
+    assert_eq!(s["inputs"][1]["running"], false);
+    assert_eq!(s["backup"]["automatic"], true);
+    assert_eq!(s["backup"]["mode"], "active");
+
+    // Unknown input and malformed bodies are refused.
+    let (code, _) = h
+        .post_json("/api/v1/streams/r/input", &json!({ "input": "nope" }))
+        .await;
+    assert_eq!(code, StatusCode::NOT_FOUND);
+    let (code, _) = h
+        .post_json(
+            "/api/v1/streams/r/input",
+            &json!({ "input": "spare", "auto": true }),
+        )
+        .await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    let (code, _) = h
+        .post_json("/api/v1/streams/missing/input", &json!({ "input": "x" }))
+        .await;
+    assert_eq!(code, StatusCode::NOT_FOUND);
+
+    // Manual switch to the spare.
+    let (code, body) = h
+        .post_json("/api/v1/streams/r/input", &json!({ "input": "spare" }))
+        .await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["automatic"], false);
+    h.wait_until("spare on air", async |h| {
+        let s = status(h).await;
+        s["backup"]["on_air"] == "spare" && s["inputs"][1]["active"] == true
+    })
+    .await;
+    let s = status(&h).await;
+    assert_eq!(s["backup"]["manual"], "spare");
+    assert_eq!(s["backup"]["automatic"], false);
+    assert_eq!(s["backup"]["last_switch"]["to"], "spare");
+    assert_eq!(s["backup"]["last_switch"]["reason"], "manual switch");
+    let event = next_until(
+        &mut ws,
+        |m| matches!(m, ServerMessage::StreamEvent(e) if e.kind == "input_switch"),
+    )
+    .await;
+    let ServerMessage::StreamEvent(event) = event else {
+        unreachable!()
+    };
+    assert_eq!(event.stream, "r");
+    assert_eq!(event.input.as_deref(), Some("spare"));
+    assert_eq!(event.from.as_deref(), Some("main"));
+    // The output stays on air on the other PID layout.
+    h.wait_until("on air from the spare", async |h| {
+        status(h).await["summary"]["status"] == "onair"
+    })
+    .await;
+
+    // Back to automatic: the higher priority input returns after return_after_s.
+    let (code, body) = h
+        .post_json("/api/v1/streams/r/input", &json!({ "auto": true }))
+        .await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    h.wait_until("main back on air", async |h| {
+        let s = status(h).await;
+        s["backup"]["on_air"] == "main" && s["backup"]["automatic"] == true
+    })
+    .await;
+    assert_eq!(status(&h).await["backup"]["last_switch"]["to"], "main");
+}
+
 // ---- WebSocket -------------------------------------------------------------------------
 
 type Client =

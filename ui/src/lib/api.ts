@@ -16,10 +16,16 @@ export class ApiFailure extends Error {
   }
 }
 
-async function request<T>(method: string, path: string): Promise<T> {
+async function request<T>(method: string, path: string, payload?: unknown): Promise<T> {
   let response: Response;
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (payload !== undefined) headers['Content-Type'] = 'application/json';
   try {
-    response = await fetch(`/api/v1${path}`, { method, headers: { Accept: 'application/json' } });
+    response = await fetch(`/api/v1${path}`, {
+      method,
+      headers,
+      body: payload === undefined ? undefined : JSON.stringify(payload),
+    });
   } catch {
     throw new ApiFailure(0, { code: 'network', message: 'Cannot reach the server. Check that gammity is running.' });
   }
@@ -40,7 +46,7 @@ async function request<T>(method: string, path: string): Promise<T> {
 
 export const api = {
   get: <T>(path: string) => request<T>('GET', path),
-  post: <T>(path: string) => request<T>('POST', path),
+  post: <T>(path: string, body?: unknown) => request<T>('POST', path, body),
   delete: <T>(path: string) => request<T>('DELETE', path),
 };
 

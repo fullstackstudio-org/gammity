@@ -19,8 +19,9 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `GET /config/schema` | JSON Schema of the config |
 | `POST /config/reload` | re-read the file; 422 `config_invalid` with the problems if it is invalid |
 | `GET /streams` | all streams from the config with status, active input, bitrate, errors, sessions |
-| `GET /streams/{id}/status` | inputs, outputs, analyzer numbers, PID table, PAT/PMT model, sessions |
+| `GET /streams/{id}/status` | inputs (priority, health, on air), failover state, outputs, analyzer numbers, PID table, PAT/PMT model, sessions |
 | `POST /streams/{id}/restart` | restart a stream (writes nothing) |
+| `POST /streams/{id}/input` | `{"input": "<id>"}` puts an input on air by hand; `{"input": null}` or `{"auto": true}` returns to automatic selection (runtime only, writes nothing) |
 | `GET /sessions`, `DELETE /sessions/{id}` | list and close sessions (the dashboard uses the `sessions` topic instead of polling this) |
 | `GET /system` | version, uptime, CPU, memory, threads, load, network, ffmpeg present |
 | `GET /history?minutes=60` | per-minute history of the last hour (1 to 60 minutes), see below |
@@ -32,8 +33,21 @@ CPU, memory, threads, load and network come from `/proc` and are missing outside
 
 Client to server: `{"type":"subscribe","topics":["streams","system","sessions","logs","history"]}`, `unsubscribe`, `ping`.
 Server to client: `hello`, `streams.snapshot`, `streams.update` (1 Hz, full rows of changed streams plus
-`removed`), `sessions.snapshot` and `sessions.update` (topic `sessions`, see below), `system.stats` (1 Hz), `log` (batched, max 10 Hz, with `dropped`), `history.tick` (1 per minute, only with
-topic `history`), `config.changed`, `config.invalid`, `error`, `pong`.
+`removed`), `sessions.snapshot` and `sessions.update` (topic `sessions`, see below), `stream.event` (topic `streams`: `input_switch` with `from`, `input` and `reason`, `input_down`,
+`input_up`, `all_failed`, `stopped`, `manual`), `system.stats` (1 Hz), `log` (batched, max 10 Hz, with `dropped`),
+`history.tick` (1 per minute, only with topic `history`), `config.changed`, `config.invalid`, `error`, `pong`.
+
+## Redundancy
+
+Every input has a `priority` (1 = highest; default: its position in the list). The stream fails over when the input
+on air has been unavailable (`fail_on`, default `no_data` and `no_psi`) for `down_after_s` without a break, to the
+healthy input with the highest priority (ties: list order). It returns only to an input with a strictly higher
+priority, once that input has been healthy for `return_after_s`; inputs with the same priority never switch back by
+themselves. Inputs with a higher priority than the one on air keep running for the return; the others start only
+when the input on air has been unavailable for `start_delay_s` (or always with `warm_standby`). A switch happens once
+the new input's PAT/PMT are known: continuity counters continue, the PCR PID gets a discontinuity flag, and the PMT
+gets a new version only if the composition differs. Defaults live in `settings.failover`; `streams[].backup`
+overrides any of them per stream. Both apply to running streams without a restart.
 
 Each connection has a bounded queue. Numbers are "last one wins": when the queue is full a `streams.update` is
 dropped and a full `streams.snapshot` follows later. Log lines that do not fit are counted in `dropped`. A client
