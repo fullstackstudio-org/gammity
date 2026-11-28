@@ -19,8 +19,8 @@ pub mod watch;
 pub mod write;
 
 pub use diff::{
-    ConfigDiff, MuxChange, MuxDiff, Section, SectionAction, SectionDiff, ServiceChange,
-    ServiceDiff, StreamChange, StreamDiff, diff,
+    AdapterChange, AdapterDiff, ConfigDiff, MuxChange, MuxDiff, Section, SectionAction,
+    SectionDiff, ServiceChange, ServiceDiff, StreamChange, StreamDiff, diff,
 };
 pub use load::{ConfigError, Loaded, load_file, load_str, load_value, parse_str, parse_value};
 pub use model::Config;

@@ -26,7 +26,7 @@ pub enum Input {
     Srt(SrtInput),
     /// A local TS file.
     File(FileInput),
-    /// A DVB adapter. Reserved for a later phase.
+    /// A DVB adapter.
     Dvb(DvbInput),
     /// The output of another stream. Reserved for a later phase.
     Stream(StreamInput),
@@ -446,7 +446,7 @@ pub struct FileInput {
     pub pace: FilePace,
 }
 
-/// A DVB adapter input. Reserved: the schema knows it, validation rejects it until phase 7.
+/// A DVB adapter input: a program of the transponder an adapter is tuned to.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DvbInput {
@@ -468,8 +468,9 @@ pub struct DvbInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub timeout_s: Option<u32>,
-    /// Adapter number. Reserved.
-    pub adapter: u32,
+    /// Id of the adapter (`adapters[].id`) to receive from. Without `pnr` the whole
+    /// transponder is taken as a multi-program stream.
+    pub adapter: String,
 }
 
 /// The output of another stream as input. Reserved: validation rejects it for now.

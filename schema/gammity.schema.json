@@ -1,11 +1,167 @@
 {
   "$defs": {
+    "Adapter": {
+      "additionalProperties": false,
+      "description": "One DVB adapter: a frontend that stays tuned to one transponder.",
+      "properties": {
+        "adapter": {
+          "default": 0,
+          "description": "Number N of `/dev/dvb/adapterN`. Default: 0.",
+          "format": "uint32",
+          "maximum": 63,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "device_path": {
+          "description": "Stable sysfs path of the card (from the devices listing). When set, it decides the\n`adapter` number at start-up: USB cards change number between boots. It is only\ncompared with sysfs, never opened.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "diseqc": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Diseqc"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "DiSEqC switches, satellite systems only."
+        },
+        "dvr_buffer_kb": {
+          "default": 4096,
+          "description": "Size of the kernel DVR buffer in KiB. Default: 4096.",
+          "format": "uint32",
+          "maximum": 65536,
+          "minimum": 64,
+          "type": "integer"
+        },
+        "enabled": {
+          "default": true,
+          "description": "Disabled adapters are ignored (and streams referring to them get a warning).",
+          "type": "boolean"
+        },
+        "frontend": {
+          "default": 0,
+          "description": "Number M of `/dev/dvb/adapterN/frontendM`. Default: 0.",
+          "format": "uint32",
+          "maximum": 63,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "description": "Adapter id, unique in the config; streams refer to it from their `dvb` inputs.",
+          "type": "string"
+        },
+        "lnb": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Lnb"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The LNB, satellite systems only. Default: a universal LNB."
+        },
+        "lock_timeout_s": {
+          "default": 10,
+          "description": "Seconds to wait for lock after a tune before the adapter counts as not locked. Default: 10.",
+          "format": "uint32",
+          "maximum": 600,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_filters": {
+          "default": 64,
+          "description": "Most PID filters to open before falling back to the whole TS. Default: 64.",
+          "format": "uint32",
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "name": {
+          "description": "Free-form display name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "no_data_restart_s": {
+          "default": 10,
+          "description": "Seconds without data from a locked, filtered adapter before it is restarted. Default: 10.",
+          "format": "uint32",
+          "maximum": 3600,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "pid_filter": {
+          "$ref": "#/$defs/PidFilterMode",
+          "default": "auto",
+          "description": "Hardware PID filtering: `auto` filters per PID and falls back to the whole TS,\n`on` is like `auto` but logs the fallback as a warning, `off` always takes the whole TS\n(budget mode)."
+        },
+        "relock_grace_s": {
+          "default": 5,
+          "description": "Seconds to wait after lock is lost before a full retune (the frontend searches by\nitself meanwhile). Default: 5.",
+          "format": "uint32",
+          "maximum": 600,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tune": {
+          "$ref": "#/$defs/Tune",
+          "description": "What to tune to."
+        },
+        "type": {
+          "$ref": "#/$defs/AdapterType",
+          "default": "linux",
+          "description": "Backend kind. Default: `linux` (the DVB API of the Linux kernel)."
+        }
+      },
+      "required": [
+        "id",
+        "tune"
+      ],
+      "type": "object"
+    },
+    "AdapterType": {
+      "description": "The backend that provides the adapter.",
+      "oneOf": [
+        {
+          "const": "linux",
+          "description": "A frontend of the Linux DVB API (`/dev/dvb`).",
+          "type": "string"
+        }
+      ]
+    },
     "AllKeyword": {
       "description": "The keyword `all`, used where either a list or everything can be given.",
       "oneOf": [
         {
           "const": "all",
           "description": "Everything.",
+          "type": "string"
+        }
+      ]
+    },
+    "Annex": {
+      "description": "ITU-T J.83 annex of a cable channel.",
+      "oneOf": [
+        {
+          "const": "a",
+          "description": "Annex A (Europe).",
+          "type": "string"
+        },
+        {
+          "const": "b",
+          "description": "Annex B (North America).",
+          "type": "string"
+        },
+        {
+          "const": "c",
+          "description": "Annex C (Japan).",
           "type": "string"
         }
       ]
@@ -357,6 +513,41 @@
       ]
     },
     "CableModulation": {
+      "description": "Modulation of a cable channel.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Detect automatically.",
+          "type": "string"
+        },
+        {
+          "const": "qam16",
+          "description": "16-QAM.",
+          "type": "string"
+        },
+        {
+          "const": "qam32",
+          "description": "32-QAM.",
+          "type": "string"
+        },
+        {
+          "const": "qam64",
+          "description": "64-QAM.",
+          "type": "string"
+        },
+        {
+          "const": "qam128",
+          "description": "128-QAM.",
+          "type": "string"
+        },
+        {
+          "const": "qam256",
+          "description": "256-QAM.",
+          "type": "string"
+        }
+      ]
+    },
+    "CableModulation2": {
       "description": "Cable modulation.",
       "oneOf": [
         {
@@ -465,7 +656,7 @@
               "type": "integer"
             },
             "modulation": {
-              "$ref": "#/$defs/CableModulation",
+              "$ref": "#/$defs/CableModulation2",
               "default": "qam256",
               "description": "Modulation. Default: `qam256`."
             },
@@ -505,7 +696,7 @@
               "type": "integer"
             },
             "modulation": {
-              "$ref": "#/$defs/SatModulation",
+              "$ref": "#/$defs/SatModulation2",
               "default": "qpsk",
               "description": "Modulation. Default: `qpsk`."
             },
@@ -517,7 +708,7 @@
               "type": "number"
             },
             "polarization": {
-              "$ref": "#/$defs/Polarization",
+              "$ref": "#/$defs/Polarization2",
               "default": "horizontal",
               "description": "Polarization. Default: `horizontal`."
             },
@@ -568,7 +759,7 @@
               "type": "integer"
             },
             "modulation": {
-              "$ref": "#/$defs/SatModulation",
+              "$ref": "#/$defs/SatModulation2",
               "default": "qpsk",
               "description": "Modulation. Default: `qpsk`."
             },
@@ -580,7 +771,7 @@
               "type": "number"
             },
             "polarization": {
-              "$ref": "#/$defs/Polarization",
+              "$ref": "#/$defs/Polarization2",
               "default": "horizontal",
               "description": "Polarization. Default: `horizontal`."
             },
@@ -643,12 +834,12 @@
               "type": "integer"
             },
             "guard_interval": {
-              "$ref": "#/$defs/GuardInterval",
+              "$ref": "#/$defs/GuardInterval2",
               "default": "1/8",
               "description": "Guard interval. Default: `1/8`."
             },
             "transmission_mode": {
-              "$ref": "#/$defs/TransmissionMode",
+              "$ref": "#/$defs/TransmissionMode2",
               "default": "8k",
               "description": "Transmission mode. Default: `8k`."
             },
@@ -663,6 +854,79 @@
             "bandwidth_mhz"
           ],
           "type": "object"
+        }
+      ]
+    },
+    "Diseqc": {
+      "additionalProperties": false,
+      "description": "DiSEqC switches in front of the LNB.",
+      "properties": {
+        "committed": {
+          "description": "Port of a committed (DiSEqC 1.0) switch, 1-4.",
+          "format": "uint8",
+          "maximum": 4,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "order": {
+          "$ref": "#/$defs/DiseqcOrder",
+          "default": "uncommitted_first",
+          "description": "Which switch is addressed first in a cascade. Default: `uncommitted_first`."
+        },
+        "raw": {
+          "description": "Raw commands as hex strings of 3 to 6 bytes (for example `\"E0 10 38 F0\"`), sent as\ngiven instead of the computed `committed`/`uncommitted` commands.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "repeats": {
+          "default": 0,
+          "description": "Times each computed command is repeated. Default: 0.",
+          "format": "uint8",
+          "maximum": 3,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tone_burst": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToneBurst"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Tone burst (mini-DiSEqC) satellite position."
+        },
+        "uncommitted": {
+          "description": "Port of an uncommitted (DiSEqC 1.1) switch, 1-16.",
+          "format": "uint8",
+          "maximum": 16,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "DiseqcOrder": {
+      "description": "The order of the committed and uncommitted switch.",
+      "oneOf": [
+        {
+          "const": "uncommitted_first",
+          "description": "The uncommitted (1.1) switch first, then the committed (1.0) one.",
+          "type": "string"
+        },
+        {
+          "const": "committed_first",
+          "description": "The committed switch first.",
+          "type": "string"
         }
       ]
     },
@@ -1348,6 +1612,81 @@
       },
       "type": "object"
     },
+    "Fec": {
+      "description": "Inner FEC / code rate.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Detect automatically.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "No FEC.",
+          "type": "string"
+        },
+        {
+          "const": "1/2",
+          "description": "1/2.",
+          "type": "string"
+        },
+        {
+          "const": "1/3",
+          "description": "1/3 (DVB-S2).",
+          "type": "string"
+        },
+        {
+          "const": "1/4",
+          "description": "1/4 (DVB-S2).",
+          "type": "string"
+        },
+        {
+          "const": "2/3",
+          "description": "2/3.",
+          "type": "string"
+        },
+        {
+          "const": "2/5",
+          "description": "2/5 (DVB-S2).",
+          "type": "string"
+        },
+        {
+          "const": "3/4",
+          "description": "3/4.",
+          "type": "string"
+        },
+        {
+          "const": "3/5",
+          "description": "3/5 (DVB-S2, DVB-T2).",
+          "type": "string"
+        },
+        {
+          "const": "4/5",
+          "description": "4/5 (DVB-S2, DVB-T2).",
+          "type": "string"
+        },
+        {
+          "const": "5/6",
+          "description": "5/6.",
+          "type": "string"
+        },
+        {
+          "const": "7/8",
+          "description": "7/8.",
+          "type": "string"
+        },
+        {
+          "const": "8/9",
+          "description": "8/9 (DVB-S2).",
+          "type": "string"
+        },
+        {
+          "const": "9/10",
+          "description": "9/10 (DVB-S2).",
+          "type": "string"
+        }
+      ]
+    },
     "FecInner": {
       "description": "Inner forward error correction (`FEC_inner`).",
       "oneOf": [
@@ -1419,6 +1758,51 @@
       ]
     },
     "GuardInterval": {
+      "description": "OFDM guard interval.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Detect automatically.",
+          "type": "string"
+        },
+        {
+          "const": "1/32",
+          "description": "1/32.",
+          "type": "string"
+        },
+        {
+          "const": "1/16",
+          "description": "1/16.",
+          "type": "string"
+        },
+        {
+          "const": "1/8",
+          "description": "1/8.",
+          "type": "string"
+        },
+        {
+          "const": "1/4",
+          "description": "1/4.",
+          "type": "string"
+        },
+        {
+          "const": "1/128",
+          "description": "1/128 (DVB-T2).",
+          "type": "string"
+        },
+        {
+          "const": "19/128",
+          "description": "19/128 (DVB-T2).",
+          "type": "string"
+        },
+        {
+          "const": "19/256",
+          "description": "19/256 (DVB-T2).",
+          "type": "string"
+        }
+      ]
+    },
+    "GuardInterval2": {
       "description": "Terrestrial guard interval.",
       "oneOf": [
         {
@@ -1439,6 +1823,36 @@
         {
           "const": "1/4",
           "description": "1/4.",
+          "type": "string"
+        }
+      ]
+    },
+    "Hierarchy": {
+      "description": "OFDM hierarchy.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Detect automatically.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "No hierarchy.",
+          "type": "string"
+        },
+        {
+          "const": "1",
+          "description": "Alpha 1.",
+          "type": "string"
+        },
+        {
+          "const": "2",
+          "description": "Alpha 2.",
+          "type": "string"
+        },
+        {
+          "const": "4",
+          "description": "Alpha 4.",
           "type": "string"
         }
       ]
@@ -2086,13 +2500,11 @@
         },
         {
           "additionalProperties": false,
-          "description": "A DVB adapter. Reserved for a later phase.",
+          "description": "A DVB adapter.",
           "properties": {
             "adapter": {
-              "description": "Adapter number. Reserved.",
-              "format": "uint32",
-              "minimum": 0,
-              "type": "integer"
+              "description": "Id of the adapter (`adapters[].id`) to receive from. Without `pnr` the whole\ntransponder is taken as a multi-program stream.",
+              "type": "string"
             },
             "enabled": {
               "default": true,
@@ -2302,6 +2714,121 @@
         {
           "const": "play",
           "description": "Stream delivery (HTTP-TS, HLS, DASH, preview).",
+          "type": "string"
+        }
+      ]
+    },
+    "Lnb": {
+      "additionalProperties": false,
+      "description": "The LNB of a satellite adapter.\n\nA `universal` LNB (9750/10600 MHz, switching at 11700 MHz) is the default; `lof1`, `lof2`\nand `slof` override the values of the type. High band starts at `slof`.",
+      "properties": {
+        "high_voltage": {
+          "description": "Add 1 V to the supply voltage, to compensate losses on long cables.",
+          "type": "boolean"
+        },
+        "lof1": {
+          "description": "Low band local oscillator frequency in MHz (required for `single`).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "lof2": {
+          "description": "High band local oscillator frequency in MHz.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "slof": {
+          "description": "Frequency in MHz where the high band starts. Needs `lof2`.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "tone": {
+          "$ref": "#/$defs/LnbTone",
+          "default": "auto",
+          "description": "22 kHz tone. Default: `auto` (on in the high band)."
+        },
+        "type": {
+          "$ref": "#/$defs/LnbType",
+          "default": "universal",
+          "description": "LNB type. Default: `universal`."
+        },
+        "voltage": {
+          "$ref": "#/$defs/LnbVoltage",
+          "default": "auto",
+          "description": "LNB supply voltage. Default: `auto` (13 V for V and R, 18 V for H and L). `off` is for\na multiswitch or a shared LNB."
+        }
+      },
+      "type": "object"
+    },
+    "LnbTone": {
+      "description": "The 22 kHz tone.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "On in the high band.",
+          "type": "string"
+        },
+        {
+          "const": "on",
+          "description": "Always on.",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "Always off.",
+          "type": "string"
+        }
+      ]
+    },
+    "LnbType": {
+      "description": "The kind of LNB.",
+      "oneOf": [
+        {
+          "const": "universal",
+          "description": "Universal Ku-band LNB: 9750 / 10600 MHz, switching at 11700 MHz.",
+          "type": "string"
+        },
+        {
+          "const": "c_band",
+          "description": "C-band LNB: 5150 MHz, inverted spectrum.",
+          "type": "string"
+        },
+        {
+          "const": "single",
+          "description": "A single local oscillator: set `lof1`.",
+          "type": "string"
+        }
+      ]
+    },
+    "LnbVoltage": {
+      "description": "LNB supply voltage.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "13 V for V and R, 18 V for H and L.",
+          "type": "string"
+        },
+        {
+          "const": "13",
+          "description": "Always 13 V.",
+          "type": "string"
+        },
+        {
+          "const": "18",
+          "description": "Always 18 V.",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "No supply voltage.",
           "type": "string"
         }
       ]
@@ -3439,6 +3966,26 @@
         }
       ]
     },
+    "PidFilterMode": {
+      "description": "How hardware PID filters are used.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Filter per PID; the whole TS when needed.",
+          "type": "string"
+        },
+        {
+          "const": "on",
+          "description": "Filter per PID; the fallback to the whole TS is logged as a warning.",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "Always the whole TS (budget mode).",
+          "type": "string"
+        }
+      ]
+    },
     "PidLayout": {
       "description": "PID layout of the output.",
       "oneOf": [
@@ -3504,6 +4051,26 @@
         }
       ],
       "description": "A PID number (0..=8190) or a selector: `pmt`, `pcr`, `video`, `audio`, `audio:<lang>`, `audio#<n>` (counted from 0), `subtitle`, `subtitle:<lang>`, `teletext`, `codec:<name>` (mpeg1video, mpeg2video, mpeg4video, h264, hevc, mp1, mp2, aac, aac_latm, ac3, eac3, dts, dvb_subtitle, teletext). Languages are ISO 639-2 codes in lowercase."
+    },
+    "Pilot": {
+      "description": "Pilot symbols.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Detect automatically.",
+          "type": "string"
+        },
+        {
+          "const": "on",
+          "description": "Pilots present.",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "No pilots.",
+          "type": "string"
+        }
+      ]
     },
     "PlayPolicy": {
       "additionalProperties": false,
@@ -3615,7 +4182,69 @@
         }
       ]
     },
+    "Pls": {
+      "additionalProperties": false,
+      "description": "Physical layer scrambling of a DVB-S2 transponder.",
+      "properties": {
+        "code": {
+          "description": "The code, 0-262143.",
+          "format": "uint32",
+          "maximum": 262143,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mode": {
+          "$ref": "#/$defs/PlsMode",
+          "description": "Whether `code` is a root or a gold code."
+        }
+      },
+      "required": [
+        "mode",
+        "code"
+      ],
+      "type": "object"
+    },
+    "PlsMode": {
+      "description": "How a PLS code is expressed.",
+      "oneOf": [
+        {
+          "const": "root",
+          "description": "A root code (converted to the gold code the kernel wants).",
+          "type": "string"
+        },
+        {
+          "const": "gold",
+          "description": "A gold code.",
+          "type": "string"
+        }
+      ]
+    },
     "Polarization": {
+      "description": "Polarization of a satellite signal.",
+      "oneOf": [
+        {
+          "const": "h",
+          "description": "Horizontal.",
+          "type": "string"
+        },
+        {
+          "const": "v",
+          "description": "Vertical.",
+          "type": "string"
+        },
+        {
+          "const": "l",
+          "description": "Circular left.",
+          "type": "string"
+        },
+        {
+          "const": "r",
+          "description": "Circular right.",
+          "type": "string"
+        }
+      ]
+    },
+    "Polarization2": {
       "description": "Satellite polarization.",
       "oneOf": [
         {
@@ -3860,6 +4489,31 @@
         }
       ]
     },
+    "Rolloff": {
+      "description": "Roll-off factor.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Detect automatically.",
+          "type": "string"
+        },
+        {
+          "const": "35",
+          "description": "0.35.",
+          "type": "string"
+        },
+        {
+          "const": "25",
+          "description": "0.25.",
+          "type": "string"
+        },
+        {
+          "const": "20",
+          "description": "0.20.",
+          "type": "string"
+        }
+      ]
+    },
     "RtpMode": {
       "anyOf": [
         {
@@ -3874,6 +4528,36 @@
       "description": "`\"auto\"` detects RTP, `true` always expects RTP, `false` never."
     },
     "SatModulation": {
+      "description": "Modulation of a DVB-S2 transponder.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Detect automatically.",
+          "type": "string"
+        },
+        {
+          "const": "qpsk",
+          "description": "QPSK.",
+          "type": "string"
+        },
+        {
+          "const": "8psk",
+          "description": "8PSK.",
+          "type": "string"
+        },
+        {
+          "const": "16apsk",
+          "description": "16APSK.",
+          "type": "string"
+        },
+        {
+          "const": "32apsk",
+          "description": "32APSK.",
+          "type": "string"
+        }
+      ]
+    },
+    "SatModulation2": {
       "description": "Satellite modulation.",
       "oneOf": [
         {
@@ -4469,6 +5153,36 @@
         }
       ]
     },
+    "TerrModulation": {
+      "description": "Modulation of a terrestrial channel.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Detect automatically.",
+          "type": "string"
+        },
+        {
+          "const": "qpsk",
+          "description": "QPSK.",
+          "type": "string"
+        },
+        {
+          "const": "qam16",
+          "description": "16-QAM.",
+          "type": "string"
+        },
+        {
+          "const": "qam64",
+          "description": "64-QAM.",
+          "type": "string"
+        },
+        {
+          "const": "qam256",
+          "description": "256-QAM (DVB-T2 only).",
+          "type": "string"
+        }
+      ]
+    },
     "Tls": {
       "additionalProperties": false,
       "description": "TLS material for a listener (PEM files).",
@@ -4488,7 +5202,62 @@
       ],
       "type": "object"
     },
+    "ToneBurst": {
+      "description": "Tone burst position.",
+      "oneOf": [
+        {
+          "const": "a",
+          "description": "Satellite A (unmodulated burst).",
+          "type": "string"
+        },
+        {
+          "const": "b",
+          "description": "Satellite B (modulated burst).",
+          "type": "string"
+        }
+      ]
+    },
     "TransmissionMode": {
+      "description": "OFDM transmission mode.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Detect automatically.",
+          "type": "string"
+        },
+        {
+          "const": "1k",
+          "description": "1k (DVB-T2).",
+          "type": "string"
+        },
+        {
+          "const": "2k",
+          "description": "2k.",
+          "type": "string"
+        },
+        {
+          "const": "4k",
+          "description": "4k (DVB-T).",
+          "type": "string"
+        },
+        {
+          "const": "8k",
+          "description": "8k.",
+          "type": "string"
+        },
+        {
+          "const": "16k",
+          "description": "16k (DVB-T2).",
+          "type": "string"
+        },
+        {
+          "const": "32k",
+          "description": "32k (DVB-T2).",
+          "type": "string"
+        }
+      ]
+    },
+    "TransmissionMode2": {
       "description": "Terrestrial transmission mode.",
       "oneOf": [
         {
@@ -4505,6 +5274,279 @@
           "const": "4k",
           "description": "4k.",
           "type": "string"
+        }
+      ]
+    },
+    "Tune": {
+      "description": "What an adapter tunes to. The `system` key selects the variant.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "DVB-S.",
+          "properties": {
+            "fec": {
+              "$ref": "#/$defs/Fec",
+              "default": "auto",
+              "description": "Inner FEC. Default: `auto`."
+            },
+            "frequency_mhz": {
+              "description": "Transponder downlink frequency in MHz.",
+              "format": "double",
+              "type": "number"
+            },
+            "polarization": {
+              "$ref": "#/$defs/Polarization",
+              "description": "Polarization: `h`, `v`, `l` or `r`."
+            },
+            "symbol_rate": {
+              "description": "Symbol rate in kSym/s (1000-72000).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "system": {
+              "const": "dvbs",
+              "type": "string"
+            }
+          },
+          "required": [
+            "system",
+            "frequency_mhz",
+            "polarization",
+            "symbol_rate"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "DVB-S2 (also tunes DVB-S transponders).",
+          "properties": {
+            "fec": {
+              "$ref": "#/$defs/Fec",
+              "default": "auto",
+              "description": "Inner FEC. Default: `auto`."
+            },
+            "frequency_mhz": {
+              "description": "Transponder downlink frequency in MHz.",
+              "format": "double",
+              "type": "number"
+            },
+            "modulation": {
+              "$ref": "#/$defs/SatModulation",
+              "default": "auto",
+              "description": "Modulation. Default: `auto`."
+            },
+            "pilot": {
+              "$ref": "#/$defs/Pilot",
+              "default": "auto",
+              "description": "Pilot symbols. Default: `auto`."
+            },
+            "pls": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Pls"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Physical layer scrambling."
+            },
+            "polarization": {
+              "$ref": "#/$defs/Polarization",
+              "description": "Polarization: `h`, `v`, `l` or `r`."
+            },
+            "rolloff": {
+              "$ref": "#/$defs/Rolloff",
+              "default": "auto",
+              "description": "Roll-off. Default: `auto`."
+            },
+            "stream_id": {
+              "description": "Input stream id (multistream, 0-255).",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "symbol_rate": {
+              "description": "Symbol rate in kSym/s (1000-72000).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "system": {
+              "const": "dvbs2",
+              "type": "string"
+            }
+          },
+          "required": [
+            "system",
+            "frequency_mhz",
+            "polarization",
+            "symbol_rate"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "DVB-T.",
+          "properties": {
+            "bandwidth_mhz": {
+              "description": "Channel bandwidth in MHz: 5, 6, 7 or 8. Omit for automatic.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "fec": {
+              "$ref": "#/$defs/Fec",
+              "default": "auto",
+              "description": "Code rate (high priority stream). Default: `auto`."
+            },
+            "frequency_mhz": {
+              "description": "Channel centre frequency in MHz (42-870).",
+              "format": "double",
+              "type": "number"
+            },
+            "guard_interval": {
+              "$ref": "#/$defs/GuardInterval",
+              "default": "auto",
+              "description": "Guard interval. Default: `auto`."
+            },
+            "hierarchy": {
+              "$ref": "#/$defs/Hierarchy",
+              "default": "auto",
+              "description": "Hierarchy. Default: `auto`."
+            },
+            "modulation": {
+              "$ref": "#/$defs/TerrModulation",
+              "default": "auto",
+              "description": "Modulation. Default: `auto`."
+            },
+            "system": {
+              "const": "dvbt",
+              "type": "string"
+            },
+            "transmission_mode": {
+              "$ref": "#/$defs/TransmissionMode",
+              "default": "auto",
+              "description": "Transmission mode. Default: `auto`."
+            }
+          },
+          "required": [
+            "system",
+            "frequency_mhz"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "DVB-T2.",
+          "properties": {
+            "bandwidth_mhz": {
+              "description": "Channel bandwidth in MHz: 1.7, 5, 6, 7, 8 or 10. Omit for automatic.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "fec": {
+              "$ref": "#/$defs/Fec",
+              "default": "auto",
+              "description": "Code rate. Default: `auto`."
+            },
+            "frequency_mhz": {
+              "description": "Channel centre frequency in MHz (42-870).",
+              "format": "double",
+              "type": "number"
+            },
+            "guard_interval": {
+              "$ref": "#/$defs/GuardInterval",
+              "default": "auto",
+              "description": "Guard interval. Default: `auto`."
+            },
+            "hierarchy": {
+              "$ref": "#/$defs/Hierarchy",
+              "default": "auto",
+              "description": "Hierarchy. Default: `auto`."
+            },
+            "modulation": {
+              "$ref": "#/$defs/TerrModulation",
+              "default": "auto",
+              "description": "Modulation. Default: `auto`."
+            },
+            "plp_id": {
+              "description": "Physical layer pipe id (0-255).",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "system": {
+              "const": "dvbt2",
+              "type": "string"
+            },
+            "transmission_mode": {
+              "$ref": "#/$defs/TransmissionMode",
+              "default": "auto",
+              "description": "Transmission mode. Default: `auto`."
+            }
+          },
+          "required": [
+            "system",
+            "frequency_mhz"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "DVB-C.",
+          "properties": {
+            "annex": {
+              "$ref": "#/$defs/Annex",
+              "default": "a",
+              "description": "ITU-T J.83 annex. Default: `a`."
+            },
+            "fec": {
+              "$ref": "#/$defs/Fec",
+              "default": "auto",
+              "description": "Inner FEC: `auto` or `none`. Default: `auto`."
+            },
+            "frequency_mhz": {
+              "description": "Channel frequency in MHz (42-1002).",
+              "format": "double",
+              "type": "number"
+            },
+            "modulation": {
+              "$ref": "#/$defs/CableModulation",
+              "default": "auto",
+              "description": "Modulation. Default: `auto`."
+            },
+            "symbol_rate": {
+              "description": "Symbol rate in kSym/s (870-7200).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "system": {
+              "const": "dvbc",
+              "type": "string"
+            }
+          },
+          "required": [
+            "system",
+            "frequency_mhz",
+            "symbol_rate"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -4612,9 +5654,10 @@
       ]
     },
     "adapters": {
-      "description": "DVB adapters. Reserved: must be empty.",
-      "items": true,
-      "maxItems": 0,
+      "description": "DVB adapters.",
+      "items": {
+        "$ref": "#/$defs/Adapter"
+      },
       "type": "array"
     },
     "api_tokens": {

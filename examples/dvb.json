@@ -1,0 +1,55 @@
+{
+  "$schema": "../schema/gammity.schema.json",
+  "version": 1,
+  "http": {
+    "listeners": [
+      { "bind": "127.0.0.1:8000" }
+    ]
+  },
+  "adapters": [
+    {
+      "id": "a1",
+      "name": "Astra 19.2E 11778 V",
+      "adapter": 0,
+      "tune": { "system": "dvbs2", "frequency_mhz": 11778, "polarization": "v", "symbol_rate": 27500 },
+      "lnb": { "type": "universal" },
+      "diseqc": { "committed": 1 }
+    },
+    {
+      "id": "t1",
+      "name": "Terrestrial mux",
+      "adapter": 1,
+      "tune": { "system": "dvbt2", "frequency_mhz": 498, "bandwidth_mhz": 8, "plp_id": 0 }
+    },
+    {
+      "id": "c1",
+      "name": "Cable 346 MHz",
+      "adapter": 2,
+      "enabled": false,
+      "tune": { "system": "dvbc", "frequency_mhz": 346, "symbol_rate": 6875, "modulation": "qam64" },
+      "pid_filter": "off"
+    }
+  ],
+  "streams": [
+    {
+      "id": "ch101",
+      "name": "Channel 101",
+      "inputs": [
+        { "id": "sat", "type": "dvb", "adapter": "a1", "pnr": 101 }
+      ],
+      "outputs": [
+        { "id": "udp", "type": "udp", "address": "239.255.0.10", "port": 1234 }
+      ]
+    },
+    {
+      "id": "transponder",
+      "name": "Whole transponder",
+      "inputs": [
+        { "id": "terrestrial", "type": "dvb", "adapter": "t1" }
+      ],
+      "outputs": [
+        { "id": "http", "type": "http_ts" }
+      ]
+    }
+  ]
+}

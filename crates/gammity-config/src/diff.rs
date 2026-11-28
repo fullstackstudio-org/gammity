@@ -22,10 +22,13 @@
 //! datapath tunable); `settings.failover` is applied live (the failover controllers of the
 //! running streams get the new values); `settings.threads` and the bus sizes need a process
 //! restart.
+//!
+//! Adapters (matched on `id`; a disabled adapter counts as absent) are reconciled one by one,
+//! see [`AdapterChange`]: they are started before and stopped after the streams that use them.
 
 use std::fmt;
 
-use crate::model::{Config, Settings, Stream};
+use crate::model::{Adapter, Config, Settings, Stream};
 
 mod mux;
 
@@ -78,6 +81,55 @@ pub struct StreamDiff {
     pub change: StreamChange,
 }
 
+/// What happens to one DVB adapter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AdapterChange {
+    /// A new (or newly enabled) adapter: start it.
+    Added,
+    /// The adapter is gone (or disabled): stop it. Validation guarantees no stream refers to
+    /// a removed adapter.
+    Removed,
+    /// Only descriptive fields (`name`) or demux planning limits (`max_filters`) changed;
+    /// nothing is retuned.
+    Live,
+    /// The tuning or its monitoring changed (`tune`, `lnb`, `diseqc`, `lock_timeout_s`,
+    /// `relock_grace_s`, `no_data_restart_s`): retune in place. Streams do not restart; they
+    /// see new PSI or `no_data`.
+    Retune,
+    /// The device handling changed (`type`, `adapter`, `frontend`, `device_path`, `pid_filter`,
+    /// `dvr_buffer_kb`): the adapter closes all its descriptors and opens them again.
+    Restart,
+}
+
+impl AdapterChange {
+    /// Stable lowercase name, for logs and the API.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Added => "added",
+            Self::Removed => "removed",
+            Self::Live => "live",
+            Self::Retune => "retune",
+            Self::Restart => "restart",
+        }
+    }
+}
+
+impl fmt::Display for AdapterChange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The change of one adapter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdapterDiff {
+    /// Adapter id.
+    pub id: String,
+    /// What happens to it.
+    pub change: AdapterChange,
+}
+
 /// A global section of the config.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Section {
@@ -97,6 +149,8 @@ pub enum Section {
     Epg,
     /// `monitoring`.
     Monitoring,
+    /// `adapters`; the per-adapter changes are in [`ConfigDiff::adapters`].
+    Adapters,
 }
 
 impl Section {
@@ -112,6 +166,7 @@ impl Section {
             Self::Logging => "logging",
             Self::Epg => "epg",
             Self::Monitoring => "monitoring",
+            Self::Adapters => "adapters",
         }
     }
 }
@@ -127,6 +182,9 @@ pub enum SectionAction {
     RestartStreams,
     /// Only takes effect after a restart of the process (`settings.threads`, bus sizes).
     ProcessRestartRequired,
+    /// Adapters are started, stopped, retuned or restarted one by one
+    /// ([`ConfigDiff::adapters`]).
+    ReconcileAdapters,
 }
 
 /// One changed global section.
@@ -146,6 +204,9 @@ pub struct ConfigDiff {
     /// Per stream (removals first, then in the order of the new config). Streams that are
     /// disabled in both configs are left out.
     pub streams: Vec<StreamDiff>,
+    /// The adapters that change (removals first, then in the order of the new config);
+    /// unchanged adapters are not listed. Apply before the stream changes, except removals.
+    pub adapters: Vec<AdapterDiff>,
     /// Changed global sections; a section can appear more than once with different actions.
     pub sections: Vec<SectionDiff>,
     /// Per multiplex (removals first, then in the order of the new config). Multiplexes that
@@ -185,6 +246,12 @@ impl ConfigDiff {
     #[must_use]
     pub fn stream(&self, id: &str) -> Option<StreamChange> {
         self.streams.iter().find(|s| s.id == id).map(|s| s.change)
+    }
+
+    /// The change of adapter `id`, if it changes.
+    #[must_use]
+    pub fn adapter(&self, id: &str) -> Option<AdapterChange> {
+        self.adapters.iter().find(|a| a.id == id).map(|a| a.change)
     }
 
     /// The streams that change (everything except [`StreamChange::Unchanged`]).
@@ -237,8 +304,62 @@ pub fn diff(old: &Config, new: &Config) -> ConfigDiff {
     }
     ConfigDiff {
         streams,
+        adapters: adapter_diffs(old, new),
         sections,
         multiplexes: mux::multiplexes(old, new),
+    }
+}
+
+/// The per-adapter changes: removals first, then additions and changes in the new order.
+fn adapter_diffs(old: &Config, new: &Config) -> Vec<AdapterDiff> {
+    let mut out = Vec::new();
+    for o in old.adapters.iter().filter(|a| a.enabled) {
+        if !new.adapters.iter().any(|n| n.id == o.id && n.enabled) {
+            out.push(AdapterDiff {
+                id: o.id.clone(),
+                change: AdapterChange::Removed,
+            });
+        }
+    }
+    for n in new.adapters.iter().filter(|a| a.enabled) {
+        let change = match old.adapters.iter().find(|o| o.id == n.id && o.enabled) {
+            None => Some(AdapterChange::Added),
+            Some(o) => adapter_change(o, n),
+        };
+        if let Some(change) = change {
+            out.push(AdapterDiff {
+                id: n.id.clone(),
+                change,
+            });
+        }
+    }
+    out
+}
+
+/// How adapter `old` becomes `new` (same id, both enabled); `None` when identical.
+#[must_use]
+pub fn adapter_change(old: &Adapter, new: &Adapter) -> Option<AdapterChange> {
+    if old == new {
+        return None;
+    }
+    if old.kind != new.kind
+        || old.adapter != new.adapter
+        || old.frontend != new.frontend
+        || old.device_path != new.device_path
+        || old.pid_filter != new.pid_filter
+        || old.dvr_buffer_kb != new.dvr_buffer_kb
+    {
+        Some(AdapterChange::Restart)
+    } else if old.tune != new.tune
+        || old.lnb != new.lnb
+        || old.diseqc != new.diseqc
+        || old.lock_timeout_s != new.lock_timeout_s
+        || old.relock_grace_s != new.relock_grace_s
+        || old.no_data_restart_s != new.no_data_restart_s
+    {
+        Some(AdapterChange::Retune)
+    } else {
+        Some(AdapterChange::Live)
     }
 }
 
@@ -332,6 +453,17 @@ fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
         old.monitoring != new.monitoring,
         SectionAction::Live,
     );
+    let adapters = adapter_diffs(old, new);
+    if !adapters.is_empty() {
+        out.push(SectionDiff {
+            section: Section::Adapters,
+            action: SectionAction::ReconcileAdapters,
+            fields: adapters
+                .into_iter()
+                .map(|a| format!("adapters[{}]", a.id))
+                .collect(),
+        });
+    }
     out
 }
 

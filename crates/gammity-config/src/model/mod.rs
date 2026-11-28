@@ -1,6 +1,7 @@
 //! The configuration model: plain serde types with `deny_unknown_fields`, defaults and a JSON
 //! schema. Everything is `Clone + PartialEq` so two configs can be diffed.
 
+mod adapter;
 mod auth;
 mod defaults;
 mod epg;
@@ -16,6 +17,13 @@ mod stream;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub use adapter::{
+    Adapter, AdapterType, Annex, BandChoice, CableModulation, Diseqc, DiseqcOrder, DvbcTune,
+    Dvbs2Tune, DvbsTune, Dvbt2Tune, DvbtTune, Fec, GuardInterval, Hierarchy, IF_MAX_MHZ,
+    IF_MIN_MHZ, Lnb, LnbBands, LnbTone, LnbType, LnbVoltage, PLS_CODE_MAX, PidFilterMode, Pilot,
+    Pls, PlsMode, Polarization, Rolloff, SatModulation, TerrModulation, ToneBurst,
+    TransmissionMode, Tune, parse_hex_command,
+};
 pub use auth::{
     ApiToken, Auth, AuthBackend, AuthFormat, AuthMethod, AuthOnError, HttpAuthBackend, PlayPolicy,
     PlayRequire, Role, StaticAuthBackend, StaticToken, StaticUser, User,
@@ -32,10 +40,11 @@ pub use monitoring::{
     Exporter, InfluxApi, InfluxExporter, Monitoring, WebhookEvent, WebhookExporter, ZabbixExporter,
 };
 pub use multiplex::{
-    CableDelivery, CableModulation, CodeRate, Constellation, Delivery, FecInner, GuardInterval,
-    LcnMode, Multiplex, MuxEit, MuxNit, MuxPids, MuxService, MuxSi, MuxTime, MuxTot, NitMode,
-    NitScope, PidMode, Polarization, RollOff, SatModulation, SatelliteDelivery, ServiceEit,
-    TerrestrialDelivery, TransmissionMode, WestEast,
+    CableDelivery, CableModulation as MuxCableModulation, CodeRate, Constellation, Delivery,
+    FecInner, GuardInterval as MuxGuardInterval, LcnMode, Multiplex, MuxEit, MuxNit, MuxPids,
+    MuxService, MuxSi, MuxTime, MuxTot, NitMode, NitScope, PidMode,
+    Polarization as MuxPolarization, RollOff, SatModulation as MuxSatModulation, SatelliteDelivery,
+    ServiceEit, TerrestrialDelivery, TransmissionMode as MuxTransmissionMode, WestEast,
 };
 pub use net::{Cidr, RtpMode};
 pub use output::{
@@ -98,10 +107,9 @@ pub struct Config {
     /// The streams.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub streams: Vec<Stream>,
-    /// DVB adapters. Reserved: must be empty.
+    /// DVB adapters.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(length(max = 0))]
-    pub adapters: Vec<serde_json::Value>,
+    pub adapters: Vec<Adapter>,
     /// Softcam definitions. Reserved: must be empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 0))]

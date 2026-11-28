@@ -1,0 +1,24 @@
+[package]
+name = "gammity-dvb"
+description = "DVB adapters for gammity: tuning model, LNB and DiSEqC, tuner backends (including a fake one for tests)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+gammity-config.workspace = true
+gammity-ts.workspace = true
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["time", "sync", "rt", "macros"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["time", "sync", "rt", "macros", "test-util"] }
+
+[lints]
+workspace = true

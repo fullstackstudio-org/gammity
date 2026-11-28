@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use crate::model::{
-    Config, Delivery, LcnMode, Multiplex, MuxService, NitMode, NitScope, Output, PidMode, PsiMode,
-    RollOff, SatModulation, SatelliteDelivery, ServiceEit,
+    Config, Delivery, LcnMode, Multiplex, MuxSatModulation as SatModulation, MuxService, NitMode,
+    NitScope, Output, PidMode, PsiMode, RollOff, SatelliteDelivery, ServiceEit,
 };
 
 use super::{ID_RULE, Validator, valid_id};
@@ -153,7 +153,7 @@ impl Validator {
                 );
             }
             Delivery::DvbS(x) => {
-                self.satellite(base, x);
+                self.mux_satellite(base, x);
                 if !matches!(x.modulation, SatModulation::Auto | SatModulation::Qpsk) {
                     self.error(
                         &format!("{base}.modulation"),
@@ -168,7 +168,7 @@ impl Validator {
                 }
             }
             Delivery::DvbS2(x) => {
-                self.satellite(base, x);
+                self.mux_satellite(base, x);
                 if x.modulation == SatModulation::Qam16 {
                     self.error(
                         &format!("{base}.modulation"),
@@ -193,7 +193,7 @@ impl Validator {
         }
     }
 
-    fn satellite(&mut self, base: &str, x: &SatelliteDelivery) {
+    fn mux_satellite(&mut self, base: &str, x: &SatelliteDelivery) {
         self.range(
             &format!("{base}.frequency_khz"),
             x.frequency_khz.into(),
