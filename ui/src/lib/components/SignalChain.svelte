@@ -63,6 +63,8 @@
         return { word: 'Stopped', shape: 'dash', color: 'var(--muted)' };
       case 'unavailable':
         return { word: 'Not available', shape: 'ring', color: 'var(--caution)' };
+      case 'unsupported_codec':
+        return { word: 'Unsupported codec', shape: 'square', color: 'var(--caution)' };
       default:
         return { word: 'Idle, no viewers', shape: 'dash', color: 'var(--muted)' };
     }

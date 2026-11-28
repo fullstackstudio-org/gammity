@@ -155,6 +155,12 @@ impl PsiTracker {
         self.program.as_ref()
     }
 
+    /// The PMT of the segmented program (the first one of the PAT), once known.
+    #[must_use]
+    pub fn pmt(&self) -> Option<&Pmt> {
+        self.pmts.first().and_then(|s| s.pmt.as_ref())
+    }
+
     /// The latest PAT packets followed by the latest packets of every known PMT. Empty until
     /// both the PAT and the PMT of the segmented program are known.
     #[must_use]

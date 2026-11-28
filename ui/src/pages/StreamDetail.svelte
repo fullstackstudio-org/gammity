@@ -205,6 +205,7 @@
     idle: 'Idle, no viewers',
     stopped: 'Stopped',
     unavailable: 'Not available',
+    unsupported_codec: 'Unsupported codec',
     disabled: 'Off',
   } as const;
 

@@ -6,21 +6,30 @@
 //!   PID only) for the JPEG preview, however long the GOP is.
 //! - [`SegmentStore`]: the sliding window of finished segments (`window` + 2 margin), shared
 //!   between the output task and the HTTP handlers.
-//! - [`hls_playlist`]: renders the HLS media playlist for the window.
+//! - [`hls_playlist`]: renders the HLS media playlist for the window (TS and fMP4).
+//! - [`Packager`] ([`cmaf`]): remuxes the TS segments to CMAF (fragmented MP4, one track
+//!   per file) for DASH and HLS-fMP4 (AD-6), kept in a [`CmafStore`]; [`mpd`] renders the
+//!   dynamic DASH manifest.
 //!
 //! No I/O and no disk: segments are zero-copy slices (`Bytes`) of the stream bus chunks.
-//! Reuse: the DASH packager (phase 5) remuxes the same [`Segment`]s (same cut points, same
-//! discontinuity flags).
+//! The CMAF packager remuxes the same [`Segment`]s (same cut points, same discontinuity
+//! flags), so DASH and HLS segments line up.
 #![forbid(unsafe_code)]
 
+pub mod cmaf;
 pub mod cutter;
+pub mod demux;
 pub mod grab;
 pub mod hls_playlist;
+#[cfg(any(test, feature = "test-util"))]
+pub mod mp4check;
+pub mod mpd;
 pub mod psi;
 pub mod store;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
 
+pub use cmaf::{CmafSegment, CmafStore, CmafStoreConfig, Packaged, Packager, PackagerConfig};
 pub use cutter::{Cutter, CutterConfig, PTS_HZ, Segment};
 pub use grab::KeyframeGrabber;
 pub use psi::{ProgramInfo, PsiTracker};

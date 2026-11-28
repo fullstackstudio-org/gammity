@@ -29,6 +29,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::OutputBuildError;
+use crate::dash::DashRegistry;
 use crate::hls::HlsRegistry;
 use crate::preview::PreviewRegistry;
 
@@ -341,6 +342,7 @@ pub enum PlayRegistryError {
 pub struct PlayRegistry {
     endpoints: Arc<RwLock<HashMap<String, Arc<PlayEndpoint>>>>,
     hls: HlsRegistry,
+    dash: DashRegistry,
     previews: PreviewRegistry,
     sessions: SessionRegistry,
 }
@@ -351,6 +353,7 @@ impl PlayRegistry {
         Self {
             endpoints: Arc::default(),
             hls: HlsRegistry::default(),
+            dash: DashRegistry::default(),
             previews: PreviewRegistry::default(),
             sessions,
         }
@@ -359,6 +362,11 @@ impl PlayRegistry {
     /// The base paths of the running HLS outputs.
     pub fn hls(&self) -> &HlsRegistry {
         &self.hls
+    }
+
+    /// The base paths of the running DASH outputs.
+    pub fn dash(&self) -> &DashRegistry {
+        &self.dash
     }
 
     /// The paths of the running preview outputs and the preview decoder.

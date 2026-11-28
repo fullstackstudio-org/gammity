@@ -1067,7 +1067,7 @@
         },
         {
           "const": "fmp4",
-          "description": "Fragmented MP4 (CMAF) segments. Available from phase 5.",
+          "description": "Fragmented MP4 (CMAF) segments, one file per track: the same files a DASH output\nserves, with a multivariant playlist.",
           "type": "string"
         }
       ]

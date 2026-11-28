@@ -120,7 +120,8 @@ pub async fn probe_codecs(url: String, timeout: Duration) -> Option<Vec<String>>
     .ok()??;
     let mut codecs: Vec<String> = out
         .lines()
-        .map(|l| l.trim().to_owned())
+        // Streams with tags (a language) get a trailing empty csv field.
+        .map(|l| l.trim().trim_end_matches(',').to_owned())
         .filter(|l| !l.is_empty())
         .collect();
     codecs.sort();

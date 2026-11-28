@@ -1,5 +1,6 @@
-//! The play router: serves the HTTP-TS outputs (`/play/{id}` by default) and the HLS outputs
-//! (`/hls/{id}/index.m3u8` and `/hls/{id}/{n}.ts` by default, see [`hls`]).
+//! The play router: serves the HTTP-TS outputs (`/play/{id}` by default), the HLS outputs
+//! (`/hls/{id}/index.m3u8` and `/hls/{id}/{n}.ts` by default, see [`hls`]) and the DASH
+//! outputs (`/dash/{id}/manifest.mpd` by default, see [`dash`]).
 //!
 //! HTTP-TS outputs register their URL path in a [`PlayRegistry`] while they run; this module
 //! looks the request path up there, finds the stream's bus through the [`SupervisorView`] and
@@ -35,6 +36,8 @@ use gammity_output::{ClientRequest, ClientStream, PlayRegistry};
 
 use crate::auth::AuthState;
 
+#[path = "play_dash.rs"]
+mod dash;
 #[path = "play_epg.rs"]
 mod epg;
 #[path = "play_hls.rs"]
@@ -57,7 +60,7 @@ pub struct PlayState {
     exports: Option<gammity_epg::ExportManager>,
     /// `http.trusted_proxies`; shared by all clones, so a config reload reaches every listener.
     trusted_proxies: Arc<ArcSwap<Vec<Cidr>>>,
-    /// `Access-Control-Allow-Origin` of HLS responses (`None`: no CORS header).
+    /// `Access-Control-Allow-Origin` of HLS and DASH responses (`None`: no CORS header).
     cors_origin: Arc<arc_swap::ArcSwapOption<HeaderValue>>,
 }
 
@@ -78,7 +81,7 @@ impl PlayState {
         }
     }
 
-    /// Sets the `Access-Control-Allow-Origin` value of HLS responses (default `*`, so
+    /// Sets the `Access-Control-Allow-Origin` value of HLS and DASH responses (default `*`, so
     /// browser players on any site can play); `None` sends no CORS header. A value that is
     /// not a valid header value is ignored. Takes effect at once, on all clones.
     pub fn set_cors_origin(&self, origin: Option<&str>) {
@@ -138,6 +141,9 @@ pub(crate) async fn serve(
             return Some(response);
         }
         if let Some(response) = hls::serve(state, method, uri, headers, peer).await {
+            return Some(response);
+        }
+        if let Some(response) = dash::serve(state, method, uri, headers, peer).await {
             return Some(response);
         }
         return path

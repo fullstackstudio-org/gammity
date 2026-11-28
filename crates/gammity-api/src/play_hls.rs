@@ -1,12 +1,15 @@
 //! HLS routes of the play router: `{base}/index.m3u8` and `{base}/{sequence}.ts` of the
-//! running HLS outputs (base `/hls/{id}` by default).
+//! running HLS outputs (base `/hls/{id}` by default); with `container: "fmp4"` also the
+//! media playlists `{base}/{name}.m3u8` and the CMAF files `{base}/{track}/init.mp4` and
+//! `{base}/{track}/{sequence}.m4s`.
 //!
 //! Every request (playlist and segments) goes through the same access gate as HTTP-TS
 //! (`SessionRegistry::access`, protocol `hls`); a play token signs the stream id, so the
 //! token of the playlist URL, which is appended to every segment URI, works for all of them.
 //! Responses carry the cache headers a CDN or player needs: the playlist must be re-read
 //! (`no-cache`), a segment never changes (its name is a sequence number that is never
-//! reused, so it gets a long `max-age` and `immutable`). Browsers (hls.js) need CORS: every
+//! reused, so it gets a long `max-age` and `immutable`; so do the fMP4 init segments, whose
+//! track names are unique too). Browsers (hls.js) need CORS: every
 //! HLS response carries `Access-Control-Allow-Origin` (`*` unless configured otherwise with
 //! [`PlayState::set_cors_origin`]) and `OPTIONS` preflights are answered.
 
@@ -20,7 +23,8 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use gammity_core::access::{AccessProtocol, AccessRequest, DenyKind};
 use gammity_core::session::sanitize_query;
-use gammity_output::{HlsAdmission, HlsClient, HlsReply};
+use gammity_core::{OutputId, StreamId};
+use gammity_output::{HlsReply, SegmentAdmission, SegmentClient};
 
 use super::{MAX_USER_AGENT, PlayState, forwarded_client, raw_query};
 
@@ -29,7 +33,7 @@ const HLS_PREFIX: &str = "/hls/";
 /// `Cache-Control` of the playlist.
 const PLAYLIST_CACHE: &str = "no-cache";
 /// `Cache-Control` of a segment.
-const SEGMENT_CACHE: &str = "max-age=86400, immutable";
+pub(super) const SEGMENT_CACHE: &str = "max-age=86400, immutable";
 
 /// Serves `uri` if it is an HLS path. Returns `None` when it is not.
 pub(super) async fn serve(
@@ -75,52 +79,19 @@ pub(super) async fn serve(
         return Some(with_cors(state, r));
     }
 
-    let remote = forwarded_client(peer, headers, &state.trusted_proxies.load());
-    let ip = remote.map(|a| a.ip().to_canonical());
-    let user_agent = headers
-        .get(header::USER_AGENT)
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.chars().take(MAX_USER_AGENT).collect::<String>());
-    let token = uri.query().and_then(token_of);
-    let mut access = AccessRequest::new(
-        endpoint.stream().clone(),
-        endpoint.output().clone(),
+    let client = match admit(
+        state,
+        uri,
+        headers,
+        peer,
+        endpoint.stream(),
+        endpoint.output(),
         AccessProtocol::Hls,
-    );
-    access.ip = ip;
-    access.user_agent.clone_from(&user_agent);
-    access.query = raw_query(uri.query());
-    access.token.clone_from(&token);
-    access.user = state
-        .auth
-        .as_ref()
-        .and_then(|auth| auth.identify(headers, ip).ok().flatten())
-        .and_then(|p| p.user);
-    let decision = state.registry.sessions().access().decide(&access).await;
-    if !decision.allow {
-        let status = match decision.deny {
-            DenyKind::Unauthorized => StatusCode::UNAUTHORIZED,
-            DenyKind::Forbidden => StatusCode::FORBIDDEN,
-        };
-        let reason = decision.reason.as_deref().unwrap_or("access denied");
-        tracing::debug!(stream = %endpoint.stream(), client = ?ip, %reason, "hls client refused");
-        return Some(with_cors(
-            state,
-            (status, format!("{reason}\n")).into_response(),
-        ));
-    }
-
-    let client = HlsClient {
-        remote,
-        user_agent,
-        user: decision.user.clone(),
-        admission: Some(HlsAdmission {
-            request: access,
-            decision,
-        }),
-        token,
-        query: uri.query().map(sanitize_query).unwrap_or_default(),
-        raw_query: uri.query().map(str::to_owned),
+    )
+    .await
+    {
+        Ok(client) => client,
+        Err(response) => return Some(with_cors(state, *response)),
     };
     let response = match endpoint.serve(resource, client, head) {
         HlsReply::Playlist(text) => {
@@ -159,6 +130,8 @@ pub(super) async fn serve(
             h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
             r
         }
+        HlsReply::Mp4(data) => mp4_response(data, "video/mp4", head),
+        HlsReply::Unsupported(reason) => unsupported(&reason),
         HlsReply::NotReady { retry_after_s } => {
             let mut r = (StatusCode::SERVICE_UNAVAILABLE, "stream is starting\n").into_response();
             let h = r.headers_mut();
@@ -177,6 +150,89 @@ pub(super) async fn serve(
     Some(with_cors(state, response))
 }
 
+/// Runs the access gate for a segmented-output request (HLS or DASH) and describes the
+/// admitted client. The refusal is the response to send.
+pub(super) async fn admit(
+    state: &PlayState,
+    uri: &Uri,
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+    stream: &StreamId,
+    output: &OutputId,
+    protocol: AccessProtocol,
+) -> Result<SegmentClient, Box<Response>> {
+    let remote = forwarded_client(peer, headers, &state.trusted_proxies.load());
+    let ip = remote.map(|a| a.ip().to_canonical());
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.chars().take(MAX_USER_AGENT).collect::<String>());
+    let token = uri.query().and_then(token_of);
+    let mut access = AccessRequest::new(stream.clone(), output.clone(), protocol);
+    access.ip = ip;
+    access.user_agent.clone_from(&user_agent);
+    access.query = raw_query(uri.query());
+    access.token.clone_from(&token);
+    access.user = state
+        .auth
+        .as_ref()
+        .and_then(|auth| auth.identify(headers, ip).ok().flatten())
+        .and_then(|p| p.user);
+    let decision = state.registry.sessions().access().decide(&access).await;
+    if !decision.allow {
+        let status = match decision.deny {
+            DenyKind::Unauthorized => StatusCode::UNAUTHORIZED,
+            DenyKind::Forbidden => StatusCode::FORBIDDEN,
+        };
+        let reason = decision.reason.as_deref().unwrap_or("access denied");
+        tracing::debug!(%stream, client = ?ip, protocol = protocol.as_str(), %reason, "segmented client refused");
+        return Err(Box::new((status, format!("{reason}\n")).into_response()));
+    }
+    Ok(SegmentClient {
+        remote,
+        user_agent,
+        user: decision.user.clone(),
+        admission: Some(SegmentAdmission {
+            request: access,
+            decision,
+        }),
+        token,
+        query: uri.query().map(sanitize_query).unwrap_or_default(),
+        raw_query: uri.query().map(str::to_owned),
+    })
+}
+
+/// An fMP4 file (init or media segment): never changes, so it is cached for long.
+pub(super) fn mp4_response(data: Bytes, content_type: &'static str, head: bool) -> Response {
+    let len = data.len();
+    let body = if head {
+        Body::empty()
+    } else {
+        Body::from(data)
+    };
+    let mut r = Response::new(body);
+    let h = r.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(SEGMENT_CACHE),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    r
+}
+
+/// The stream's codecs cannot be remuxed (the output status is `unsupported_codec`).
+pub(super) fn unsupported(reason: &str) -> Response {
+    let mut r = (
+        StatusCode::SERVICE_UNAVAILABLE,
+        format!("unsupported codec: {reason}\n"),
+    )
+        .into_response();
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
 /// The raw value of the first `token` query parameter.
 fn token_of(query: &str) -> Option<String> {
     query
@@ -187,7 +243,7 @@ fn token_of(query: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-fn with_cors(state: &PlayState, mut response: Response) -> Response {
+pub(super) fn with_cors(state: &PlayState, mut response: Response) -> Response {
     if let Some(origin) = state.cors_origin.load_full() {
         response
             .headers_mut()

@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use gammity_core::access::{AccessRequest, Decision};
 use gammity_core::mock::wait_until;
 use gammity_core::session::REASON_ADMIN;
+use gammity_core::stats::OutputStats;
 use gammity_core::{StreamBusTx, TsChunk};
 use gammity_segment::testing::{Synth, chunks};
 use tokio::sync::watch;
@@ -64,10 +65,7 @@ fn base_path_defaults_and_validation() {
             "{bad}"
         );
     }
-    assert!(matches!(
-        HlsFactory::new("tv1", &cfg(serde_json::json!({"container": "fmp4"})), reg),
-        Err(OutputBuildError::Unsupported(_))
-    ));
+    assert!(HlsFactory::new("tv1", &cfg(serde_json::json!({"container": "fmp4"})), reg).is_ok());
 }
 
 struct Running {
@@ -405,6 +403,82 @@ async fn recheck_refusal_closes_the_session_as_access_revoked() {
     assert_eq!(
         ep.serve(HlsResource::Playlist, admitted, false),
         HlsReply::SessionClosed
+    );
+    out.stop().await;
+}
+
+#[test]
+fn fmp4_resources_parse() {
+    assert_eq!(
+        HlsResource::parse("video.m3u8"),
+        Some(HlsResource::MediaPlaylist("video".into()))
+    );
+    assert_eq!(
+        HlsResource::parse_nested("audio0_5", "init.mp4"),
+        Some(HlsResource::Init("audio0_5".into()))
+    );
+    assert_eq!(
+        HlsResource::parse_nested("video_5", "12.m4s"),
+        Some(HlsResource::Fragment("video_5".into(), 12))
+    );
+    assert_eq!(HlsResource::parse_nested("..", "init.mp4"), None);
+    assert_eq!(HlsResource::parse("../x.m3u8"), None);
+}
+
+#[tokio::test]
+async fn fmp4_container_serves_multivariant_and_media_playlists() {
+    use gammity_segment::mp4check::{check_fragment, check_init};
+    let out =
+        Running::start(serde_json::json!({ "segment_s": 1, "window": 3, "container": "fmp4" }))
+            .await;
+    let ep = out.endpoint();
+    let data = crate::testing::read_fixture("hevc_ac3_spts.ts");
+    for _ in 0..4 {
+        out.send(&data).await;
+    }
+    let store = ep.cmaf_store().unwrap().clone();
+    assert!(wait_until(Duration::from_secs(5), || store.len() >= 4).await);
+    assert!(ep.store().is_empty(), "no TS segments in fMP4 mode");
+
+    let HlsReply::Playlist(master) =
+        ep.serve(HlsResource::Playlist, client("10.0.0.1", "a"), false)
+    else {
+        panic!("no playlist");
+    };
+    assert!(master.contains("#EXT-X-VERSION:7"), "{master}");
+    assert!(
+        master.contains("TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"eng\",LANGUAGE=\"eng\",DEFAULT=YES"),
+        "{master}"
+    );
+    assert!(master.contains("LANGUAGE=\"deu\",DEFAULT=NO"), "{master}");
+    assert!(master.contains("URI=\"audio1.m3u8\""), "{master}");
+    assert!(master.contains(",AUDIO=\"aud\"\nvideo.m3u8\n"), "{master}");
+    assert!(master.contains("CODECS=\"hvc1.1."), "{master}");
+
+    let (_, r) = out.play.hls().lookup("/hls/s1/video.m3u8").unwrap();
+    let HlsReply::Playlist(media) = ep.serve(r, client("10.0.0.1", "a"), false) else {
+        panic!("no media playlist");
+    };
+    assert!(media.contains("#EXT-X-VERSION:7\n"), "{media}");
+    let map = media
+        .lines()
+        .find_map(|l| l.strip_prefix("#EXT-X-MAP:URI=\""))
+        .and_then(|l| l.strip_suffix('"'))
+        .unwrap();
+    let (_, r) = out.play.hls().lookup(&format!("/hls/s1/{map}")).unwrap();
+    let HlsReply::Mp4(init) = ep.serve(r, client("10.0.0.1", "a"), false) else {
+        panic!("no init");
+    };
+    assert_eq!(check_init(&init).unwrap().sample_entry, "hvc1");
+    let uri = media.lines().rfind(|l| l.ends_with(".m4s")).unwrap();
+    let (_, r) = out.play.hls().lookup(&format!("/hls/s1/{uri}")).unwrap();
+    let HlsReply::Mp4(seg) = ep.serve(r, client("10.0.0.1", "a"), false) else {
+        panic!("no segment");
+    };
+    check_fragment(&seg).unwrap();
+    assert_eq!(
+        ep.serve(HlsResource::Segment(1), client("10.0.0.1", "a"), false),
+        HlsReply::NotFound
     );
     out.stop().await;
 }

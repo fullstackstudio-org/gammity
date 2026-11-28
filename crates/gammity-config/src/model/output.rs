@@ -162,7 +162,8 @@ pub enum HlsContainer {
     /// MPEG-TS segments.
     #[default]
     Ts,
-    /// Fragmented MP4 (CMAF) segments. Available from phase 5.
+    /// Fragmented MP4 (CMAF) segments, one file per track: the same files a DASH output
+    /// serves, with a multivariant playlist.
     Fmp4,
 }
 

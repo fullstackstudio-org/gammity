@@ -21,6 +21,7 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
+use crate::cmaf::{CmafSegment, TrackKind};
 use crate::cutter::PTS_HZ;
 use crate::store::StoredSegment;
 
@@ -74,6 +75,140 @@ pub fn render(segments: &[Arc<StoredSegment>], uri_suffix: &str) -> String {
         let _ = writeln!(out, "{}{uri_suffix}", segment_uri(s.sequence));
     }
     out
+}
+
+/// Name of the HLS media playlist of a CMAF track (`{name}.m3u8`).
+#[must_use]
+pub fn cmaf_playlist_name(track_name: &str) -> String {
+    format!("{track_name}.m3u8")
+}
+
+/// Renders the multivariant playlist of an HLS-fMP4 output from the tracks of `latest`
+/// (the newest segment). One variant: the video track (or, for radio, the first audio
+/// track); every audio track is an `#EXT-X-MEDIA` rendition of the group `aud`, the first
+/// one the default. `uri_suffix` is appended to every URI.
+#[must_use]
+pub fn render_cmaf_master(latest: &CmafSegment, uri_suffix: &str) -> String {
+    let period = &latest.period;
+    let mut out = String::from("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n");
+    let bandwidth = |i: usize| -> u64 {
+        let t = &period.tracks[i];
+        latest
+            .fragments
+            .get(i)
+            .filter(|f| f.duration > 0)
+            .map_or(0, |f| {
+                f.data.len() as u64 * 8 * u64::from(t.timescale) / f.duration
+            })
+            .max(1000)
+    };
+    let video = period.track_named("video").map(|(i, _)| i);
+    let audio: Vec<usize> = period
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.kind == TrackKind::Audio)
+        .map(|(i, _)| i)
+        .collect();
+    let Some(main) = video.or_else(|| audio.first().copied()) else {
+        return out;
+    };
+    let with_audio_group = video.is_some() && !audio.is_empty();
+    if with_audio_group {
+        for (n, &i) in audio.iter().enumerate() {
+            let t = &period.tracks[i];
+            let name = t.language.clone().unwrap_or_else(|| t.name.clone());
+            let _ = write!(
+                out,
+                "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"{name}\""
+            );
+            if let Some(lang) = &t.language {
+                let _ = write!(out, ",LANGUAGE=\"{lang}\"");
+            }
+            let default = if n == 0 { "YES" } else { "NO" };
+            let _ = write!(out, ",DEFAULT={default},AUTOSELECT=YES");
+            if let Some(ch) = t.channels() {
+                let _ = write!(out, ",CHANNELS=\"{ch}\"");
+            }
+            let _ = writeln!(out, ",URI=\"{}{uri_suffix}\"", cmaf_playlist_name(&t.name));
+        }
+    }
+    let m = &period.tracks[main];
+    let mut codecs = vec![m.codecs.clone()];
+    let mut total = bandwidth(main);
+    if with_audio_group {
+        codecs.push(period.tracks[audio[0]].codecs.clone());
+        total += audio.iter().map(|&i| bandwidth(i)).max().unwrap_or(0);
+    }
+    let _ = write!(
+        out,
+        "#EXT-X-STREAM-INF:BANDWIDTH={total},CODECS=\"{}\"",
+        codecs.join(",")
+    );
+    if let Some((w, h)) = m.entry.dimensions() {
+        let _ = write!(out, ",RESOLUTION={w}x{h}");
+    }
+    if with_audio_group {
+        out.push_str(",AUDIO=\"aud\"");
+    }
+    let _ = writeln!(out, "\n{}{uri_suffix}", cmaf_playlist_name(&m.name));
+    out
+}
+
+/// Renders the media playlist (version 7, fMP4) of the track with logical name
+/// `track_name` (`video`, `audio0`, ...) for `segments` (oldest first). A new period
+/// starts with `#EXT-X-DISCONTINUITY` and its own `#EXT-X-MAP`; segments of periods
+/// without the track are left out. `None` when no listed segment has the track.
+#[must_use]
+pub fn render_cmaf_media(
+    segments: &[Arc<CmafSegment>],
+    track_name: &str,
+    uri_suffix: &str,
+) -> Option<String> {
+    let listed: Vec<(
+        &Arc<CmafSegment>,
+        &crate::cmaf::TrackInfo,
+        &crate::cmaf::TrackFragment,
+    )> = segments
+        .iter()
+        .filter_map(|s| {
+            let (i, t) = s.period.track_named(track_name)?;
+            Some((s, t, s.fragments.get(i)?))
+        })
+        .collect();
+    let (first, _, _) = listed.first()?;
+    let ms = |t: &crate::cmaf::TrackInfo, f: &crate::cmaf::TrackFragment| {
+        (f.duration * 1000 + u64::from(t.timescale) / 2) / u64::from(t.timescale.max(1))
+    };
+    let target = listed
+        .iter()
+        .map(|(_, t, f)| ms(t, f).div_ceil(1000))
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let mut out = String::with_capacity(200 + listed.len() * 80);
+    out.push_str("#EXTM3U\n#EXT-X-VERSION:7\n");
+    let _ = writeln!(out, "#EXT-X-TARGETDURATION:{target}");
+    let _ = writeln!(out, "#EXT-X-MEDIA-SEQUENCE:{}", first.sequence);
+    let _ = writeln!(
+        out,
+        "#EXT-X-DISCONTINUITY-SEQUENCE:{}",
+        first.period.ordinal
+    );
+    let mut current: Option<u64> = None;
+    for (s, t, f) in &listed {
+        if current != Some(s.period.id) {
+            if current.is_some() {
+                out.push_str("#EXT-X-DISCONTINUITY\n");
+            }
+            let _ = writeln!(out, "#EXT-X-MAP:URI=\"{}/init.mp4{uri_suffix}\"", t.key);
+            current = Some(s.period.id);
+        }
+        let d = ms(t, f);
+        let _ = writeln!(out, "#EXTINF:{}.{:03},", d / 1000, d % 1000);
+        let _ = writeln!(out, "{}/{}.m4s{uri_suffix}", t.key, s.sequence);
+    }
+    Some(out)
 }
 
 #[cfg(test)]

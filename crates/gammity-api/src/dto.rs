@@ -775,6 +775,9 @@ pub enum OutputState {
     Stopped,
     /// Cannot work here (a preview output without ffmpeg); the rest of the stream runs.
     Unavailable,
+    /// The stream's codecs cannot be delivered by this output (MPEG-2 video on DASH); the
+    /// output waits for other codecs and the rest of the stream runs.
+    UnsupportedCodec,
     /// Disabled in the config.
     Disabled,
 }
