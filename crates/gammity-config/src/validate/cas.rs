@@ -196,6 +196,5 @@ impl Validator {
         match scramble {
             OutputScramble::Biss(b) => self.hex_secret(&format!("{base}.key"), &b.key, &[12, 16]),
         }
-        self.error(&base, "BISS output scrambling is not supported yet");
     }
 }

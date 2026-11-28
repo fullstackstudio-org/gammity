@@ -308,6 +308,8 @@ pub struct ServiceSpec {
     /// Name used when neither the config nor the input SDT names the service (the stream's
     /// display name).
     pub fallback_name: String,
+    /// The stream scrambles its output itself (Simulcrypt): `free_CA_mode` is set in the SDT.
+    pub scrambled: bool,
 }
 
 /// Shared, live [`ServiceSpec`] of one stream. The owner keeps one handle per stream across
@@ -457,7 +459,7 @@ pub fn build_sdt(
             eit_schedule,
             eit_present_following,
             running_status: 4,
-            free_ca_mode: input.is_some_and(|i| i.free_ca_mode),
+            free_ca_mode: live.scrambled || input.is_some_and(|i| i.free_ca_mode),
             descriptors: descriptor.into_iter().collect(),
         }],
     }
@@ -649,6 +651,14 @@ mod tests {
         // Roundtrip through the wire format.
         let parsed = Sdt::parse(&sdt.to_section().unwrap()).unwrap();
         assert_eq!(parsed.services[0].name().as_deref(), Some("Mine"));
+        assert!(!s.free_ca_mode);
+        // A stream that scrambles itself sets free_CA_mode.
+        let scrambled = ServiceSpec {
+            scrambled: true,
+            ..live
+        };
+        let sdt = build_sdt(&spec, &scrambled, Some(&input_service), &out, None);
+        assert!(sdt.services[0].free_ca_mode);
 
         let none = ServiceSpec {
             fallback_name: "Fallback".into(),

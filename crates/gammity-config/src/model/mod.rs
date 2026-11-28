@@ -30,8 +30,10 @@ pub use auth::{
     PlayRequire, Role, StaticAuthBackend, StaticToken, StaticUser, User,
 };
 pub use cas::{
-    BissChecksum, BissDescramble, BissEDescramble, BissScramble, CaMode, Caid, CamDescramble,
-    CiDescramble, Descramble, OnMissingKey, OutputScramble, ScramblePids, Softcam, SoftcamType,
+    BissChecksum, BissDescramble, BissEDescramble, BissScramble, CaMode, Caid, CamDescramble, Cas,
+    CasFail, CiDescramble, Descramble, Ecmg, Emmg, EmmgProtocol, OnMissingKey, OutputScramble,
+    Scramble, ScrambleAlgorithm, ScrambleCas, ScramblePids, Softcam, SoftcamType, SuperCasId,
+    hex_bytes,
 };
 pub use epg::{
     AllKeyword, EpgChannels, EpgCharset, EpgConfig, EpgDefaults, EpgExport, EpgResolved,
@@ -121,10 +123,9 @@ pub struct Config {
     /// for; see docs/cas.md.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub softcam: Vec<Softcam>,
-    /// Conditional access definitions. Reserved: must be empty.
+    /// Conditional access systems for DVB Simulcrypt scrambling (`scramble` of a stream).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(length(max = 0))]
-    pub cas: Vec<serde_json::Value>,
+    pub cas: Vec<Cas>,
     /// Multiplexes: several streams combined into one constant-bitrate MPTS.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub multiplexes: Vec<Multiplex>,
@@ -180,6 +181,12 @@ impl Config {
     #[must_use]
     pub fn softcam(&self, id: &str) -> Option<&Softcam> {
         self.softcam.iter().find(|s| s.id == id)
+    }
+
+    /// Find a CA system by id.
+    #[must_use]
+    pub fn cas_system(&self, id: &str) -> Option<&Cas> {
+        self.cas.iter().find(|c| c.id == id)
     }
 
     /// Find a multiplex by id.

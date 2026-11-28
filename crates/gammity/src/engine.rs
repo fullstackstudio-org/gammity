@@ -58,6 +58,8 @@ pub struct Engine {
     extras: HashMap<StreamId, StreamExtras>,
     /// The softcam service, started when a config first has `softcam[]` entries.
     cam: Option<gammity_cas::CamService>,
+    /// The Simulcrypt service, started when a config first has `cas[]` entries.
+    simulcrypt: Option<gammity_cas::scramble::SimulcryptService>,
     /// Descrambling handles and the softcam service, for the API.
     cas: gammity_cas::CasRegistry,
     cancel: CancellationToken,
@@ -116,6 +118,7 @@ impl Engine {
             applied: Arc::new(empty_config()),
             extras: HashMap::new(),
             cam: None,
+            simulcrypt: None,
             cas: gammity_cas::CasRegistry::new(),
             cancel: CancellationToken::new(),
             wake_rx,
@@ -214,6 +217,27 @@ impl Engine {
         }
     }
 
+    /// Starts the Simulcrypt service for the first CA systems, or hands it a changed `cas[]`
+    /// (only the changed ECMG channels and EMMG listeners are set up again; streams keep
+    /// running and extend their crypto period meanwhile).
+    async fn apply_simulcrypt(&mut self, config: &Config) {
+        match &self.simulcrypt {
+            None if !config.cas.is_empty() => {
+                let service = gammity_cas::scramble::SimulcryptService::new();
+                service.apply(&config.cas).await;
+                self.cas.set_simulcrypt(Some(service.clone()));
+                self.simulcrypt = Some(service);
+            }
+            Some(service) if config.cas != self.applied.cas => service.apply(&config.cas).await,
+            _ => {}
+        }
+    }
+
+    /// The Simulcrypt service, if the config has (or had) CA systems.
+    pub fn simulcrypt(&self) -> Option<&gammity_cas::scramble::SimulcryptService> {
+        self.simulcrypt.as_ref()
+    }
+
     /// The config applied last.
     pub fn applied(&self) -> &Arc<Config> {
         &self.applied
@@ -225,6 +249,7 @@ impl Engine {
         // Adapters that appear or change first: a stream finds its adapter running.
         self.dvb.apply_before_streams(&diff, &config).await;
         self.apply_cam(&config);
+        self.apply_simulcrypt(&config).await;
         // `settings.ffmpeg_path` and `settings.preview_concurrency` apply live; the preview
         // outputs follow the runtime (available or unavailable) without a restart.
         self.play.previews().runtime().configure(
@@ -294,14 +319,20 @@ impl Engine {
                 continue;
             }
             if let Some(extras) = self.extras.get(&id) {
-                extras
-                    .analyzers
-                    .backup
-                    .set_policy(wiring::backup_policy(stream, &config.settings.failover));
+                extras.analyzers.backup.set_policy(wiring::backup_policy(
+                    stream,
+                    &config.settings.failover,
+                    &config.adapters,
+                ));
             }
         }
         self.apply_muxes(&config).await;
         for (stream, _) in self.cas.all() {
+            if !self.extras.contains_key(&StreamId::new(&stream)) {
+                self.cas.remove_stream(&stream);
+            }
+        }
+        for stream in self.cas.scrambled_streams() {
             if !self.extras.contains_key(&StreamId::new(&stream)) {
                 self.cas.remove_stream(&stream);
             }
@@ -375,9 +406,11 @@ impl Engine {
             softcams: &config.softcam,
             dvb: Some(&self.dvb),
             cam: self.cam.as_ref(),
+            simulcrypt: self.simulcrypt.as_ref(),
         };
         let b = wiring::build_stream(stream, ctx, &mut extras.analyzers);
         self.cas.set_stream(&stream.id, b.cas);
+        self.cas.set_scramble(&stream.id, b.scramble);
         for w in &b.runtime.warnings {
             tracing::warn!(stream = %id, "{w}");
         }
@@ -431,6 +464,10 @@ impl Engine {
             cam.shutdown();
         }
         self.cas.set_service(None);
+        if let Some(s) = self.simulcrypt.take() {
+            s.stop();
+        }
+        self.cas.set_simulcrypt(None);
         self.registry.shutdown().await;
         self.dvb.shutdown().await;
         for id in ids {

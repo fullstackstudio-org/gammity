@@ -318,3 +318,253 @@ pub enum CaMode {
     /// Forward the CA descriptors, the ECM PIDs, the CAT and the EMM PIDs.
     Pass,
 }
+
+/// A Simulcrypt `super_CAS_id`: eight hex digits, the `CA_system_id` (first four) followed by
+/// the `CA_subsystem_id`.
+///
+/// Serialized as exactly eight uppercase hex digits; parsing accepts either case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SuperCasId(pub u32);
+
+impl SuperCasId {
+    /// The numeric value.
+    #[must_use]
+    pub const fn value(self) -> u32 {
+        self.0
+    }
+
+    /// The `CA_system_id` (the CAID in the CA descriptors).
+    #[must_use]
+    pub const fn ca_system_id(self) -> u16 {
+        (self.0 >> 16) as u16
+    }
+
+    /// Parse exactly eight hex digits (either case).
+    pub fn parse(text: &str) -> Result<Self, String> {
+        if text.len() == 8 && text.bytes().all(|b| b.is_ascii_hexdigit()) {
+            u32::from_str_radix(text, 16)
+                .map(Self)
+                .map_err(|e| e.to_string())
+        } else {
+            Err(format!(
+                "{text:?} is not a super_cas_id: use exactly eight hex digits, for example 7F010000"
+            ))
+        }
+    }
+}
+
+impl std::fmt::Display for SuperCasId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:08X}", self.0)
+    }
+}
+
+impl Serialize for SuperCasId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for SuperCasId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Self::parse(&text).map_err(de::Error::custom)
+    }
+}
+
+impl JsonSchema for SuperCasId {
+    fn schema_name() -> Cow<'static, str> {
+        "SuperCasId".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "string",
+            "pattern": "^[0-9A-Fa-f]{8}$",
+            "description": "Simulcrypt super_CAS_id: exactly eight hex digits (CA_system_id and CA_subsystem_id), for example `7F010000`."
+        })
+    }
+}
+
+/// What a Simulcrypt service does when no ECM can be had (CAS-AD-9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CasFail {
+    /// Scramble anyway with a control word nobody knows: viewers see nothing, nothing leaks.
+    #[default]
+    Closed,
+    /// Send in clear until the ECM generator has answered once.
+    Open,
+}
+
+/// The connection to the ECM generator (ECMG) of a CA system: ETSI TS 103 197 ECMG <=> SCS.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Ecmg {
+    /// ECMG host name or IP address.
+    pub host: String,
+    /// ECMG TCP port.
+    #[schemars(range(min = 1))]
+    pub port: u16,
+    /// `ECM_channel_id` of the channel gammity opens.
+    pub channel_id: u16,
+    /// `ECM_stream_id` of the first scrambled service (0 or 1); the next services count up.
+    /// Default: 0.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(range(min = 0, max = 1), transform = d::default_schema::<u16>)]
+    pub first_stream_id: u16,
+    /// Crypto period in seconds (at least the ECMG's `min_CP_duration`). Default: 10.
+    #[serde(default = "d::cas_cp_s::get", skip_serializing_if = "d::cas_cp_s::is")]
+    #[schemars(transform = d::cas_cp_s::schema)]
+    #[schemars(range(min = 1, max = 3600))]
+    pub cp_s: u32,
+    /// Protocol version (2 or 3). Default: 3.
+    #[serde(
+        default = "d::cas_protocol_version::get",
+        skip_serializing_if = "d::cas_protocol_version::is"
+    )]
+    #[schemars(transform = d::cas_protocol_version::schema)]
+    #[schemars(range(min = 2, max = 3))]
+    pub protocol_version: u8,
+    /// Timeout of connecting and of every answer, in seconds. Default: 5.
+    #[serde(
+        default = "d::cas_timeout_s::get",
+        skip_serializing_if = "d::cas_timeout_s::is"
+    )]
+    #[schemars(transform = d::cas_timeout_s::schema)]
+    #[schemars(range(min = 1))]
+    pub timeout_s: u32,
+}
+
+/// How an EMM generator delivers its `data_provision` messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EmmgProtocol {
+    /// Over the TCP connection of the channel.
+    #[default]
+    Tcp,
+    /// As UDP datagrams to the same address and port.
+    Udp,
+}
+
+/// Where gammity accepts the EMM generator (EMMG/PDG) of a CA system: ETSI TS 103 197
+/// EMMG/PDG <=> MUX. The protocol has no authentication: keep it on a trusted network.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Emmg {
+    /// Address and port to listen on, for example `10.0.0.5:4001`. There is no default.
+    pub listen: String,
+    /// Delivery of `data_provision`. Default: `tcp`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<EmmgProtocol>)]
+    pub protocol: EmmgProtocol,
+    /// Networks EMM generators may connect from. Empty: only loopback.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<super::Cidr>,
+    /// EMM PID in the output. Default: one from the range 0x1F00..=0x1FFE.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 32, max = 8190))]
+    pub pid: Option<u16>,
+    /// Private data of the CA descriptor in the CAT, as hex. Default: none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub private_data: String,
+    /// Most EMM bitrate taken from this generator, in kbit/s. Default: 100.
+    #[serde(
+        default = "d::cas_emm_max_kbps::get",
+        skip_serializing_if = "d::cas_emm_max_kbps::is"
+    )]
+    #[schemars(transform = d::cas_emm_max_kbps::schema)]
+    #[schemars(range(min = 1))]
+    pub max_kbps: u32,
+}
+
+/// A conditional access system for DVB Simulcrypt scrambling: its ECM generator and,
+/// optionally, its EMM generator.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Cas {
+    /// CA system id, unique in the config; `scramble.cas[].id` refers to it.
+    pub id: String,
+    /// Free-form display name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Disabled CA systems are not connected to; services that name one get no ECMs from it
+    /// (and stay scrambled: fail-closed, or clear with `fail: "open"`).
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// `super_CAS_id`: eight hex digits.
+    pub super_cas_id: SuperCasId,
+    /// Without ECMs: `closed` (default) scrambles with an unknown control word, `open` sends in
+    /// clear.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<CasFail>)]
+    pub fail: CasFail,
+    /// The ECM generator.
+    pub ecmg: Ecmg,
+    /// The EMM generator. Default: no EMMs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emmg: Option<Emmg>,
+}
+
+/// The scrambling algorithm of a Simulcrypt service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ScrambleAlgorithm {
+    /// DVB-CSA2.
+    #[default]
+    Csa,
+}
+
+/// One CA system of a Simulcrypt service.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ScrambleCas {
+    /// Id of the CA system (`cas[].id`).
+    pub id: String,
+    /// ECM PID in the output. Default: one from the range 0x1F00..=0x1FFE.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 32, max = 8190))]
+    pub ecm_pid: Option<u16>,
+    /// Access criteria passed to the ECMG with every control word, as hex. Default: none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub access_criteria: String,
+    /// Private data of the CA descriptor in the PMT, as hex. Default: none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ecm_private_data: String,
+}
+
+/// DVB Simulcrypt scrambling of everything a stream (or a multiplex service) sends: CSA with
+/// control words that change every crypto period, ECMs from the ECM generator of every CA
+/// system, CA descriptors in the PMT and, with `emm`, EMMs and a CAT.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Scramble {
+    /// Algorithm. Default: `csa` (the only value).
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<ScrambleAlgorithm>)]
+    pub algorithm: ScrambleAlgorithm,
+    /// Which elementary streams are scrambled. Default: `av`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<ScramblePids>)]
+    pub pids: ScramblePids,
+    /// Also send the EMMs of the CA systems that have an EMM generator, with a CAT.
+    #[serde(default, skip_serializing_if = "d::is_false")]
+    pub emm: bool,
+    /// The CA systems (Simulcrypt: every one gets the same control words and its own ECM
+    /// PID).
+    #[schemars(length(min = 1))]
+    pub cas: Vec<ScrambleCas>,
+}
+
+/// Parses a hex string of whole bytes (either case); `None` when it is not one.
+#[must_use]
+pub fn hex_bytes(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
+        .collect()
+}

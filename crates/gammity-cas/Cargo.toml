@@ -13,6 +13,8 @@ test-util = []
 
 [dependencies]
 arc-swap.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
 des = "=0.9.0"
 getrandom.workspace = true
 gammity-config.workspace = true
@@ -25,9 +27,9 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["time", "net", "io-util", "sync", "rt", "macros"] }
 tokio-util.workspace = true
 tracing.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
-bytes.workspace = true
 # Cross-check of the newcamd codec against an independent MIT implementation (never in the
 # binary; CAS-AD-2).
 camd = { version = "=0.2.1", features = ["test-server"] }

@@ -23,6 +23,7 @@ use crate::{
 
 mod adapters;
 mod cas;
+mod simulcrypt;
 
 /// How serious an [`Issue`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,7 +172,8 @@ impl Validator {
         self.streams(c);
         self.multiplexes(c);
         self.outputs_across_streams(c);
-        self.reserved(c);
+        self.cas_systems(c);
+        self.scrambles(c);
     }
 
     fn settings(&mut self, c: &Config) {
@@ -1533,15 +1535,6 @@ impl Validator {
             for name in conflicts {
                 self.error(&format!("{base}.{name}"), msg);
             }
-        }
-    }
-
-    fn reserved(&mut self, c: &Config) {
-        if !c.cas.is_empty() {
-            self.error(
-                "cas",
-                format!("section \"cas\" is {NOT_SUPPORTED}: leave the list empty"),
-            );
         }
     }
 }

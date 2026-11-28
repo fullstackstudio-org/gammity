@@ -1,0 +1,57 @@
+{
+  "$schema": "../schema/gammity.schema.json",
+  "version": 1,
+  "http": {
+    "listeners": [
+      { "bind": "127.0.0.1:8000" }
+    ]
+  },
+  "cas": [
+    {
+      "id": "cas1",
+      "name": "Example CA system",
+      "super_cas_id": "7F010000",
+      "ecmg": { "host": "ecmg.example.net", "port": 4000, "channel_id": 1, "cp_s": 10 },
+      "emmg": { "listen": "127.0.0.1:4001", "max_kbps": 50 }
+    },
+    {
+      "id": "cas2",
+      "name": "Second CA system (Simulcrypt)",
+      "super_cas_id": "7F020000",
+      "ecmg": { "host": "ecmg2.example.net", "port": 4000, "channel_id": 7 }
+    }
+  ],
+  "streams": [
+    {
+      "id": "channel-1",
+      "name": "Scrambled channel",
+      "inputs": [
+        { "id": "primary", "type": "udp", "address": "232.10.3.1", "port": 5000 }
+      ],
+      "scramble": {
+        "emm": true,
+        "cas": [
+          { "id": "cas1", "ecm_pid": 7937, "access_criteria": "0102" },
+          { "id": "cas2" }
+        ]
+      },
+      "outputs": [
+        { "id": "out", "type": "udp", "address": "239.255.0.30", "port": 1234 }
+      ]
+    },
+    {
+      "id": "channel-2",
+      "name": "Clear channel with a BISS output",
+      "inputs": [
+        { "id": "primary", "type": "udp", "address": "232.10.3.2", "port": 5000 }
+      ],
+      "outputs": [
+        { "id": "clear", "type": "http_ts" },
+        {
+          "id": "biss", "type": "udp", "address": "239.255.0.31", "port": 1234,
+          "scramble": { "type": "biss", "key": "${env:OUT_BISS}" }
+        }
+      ]
+    }
+  ]
+}

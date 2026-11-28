@@ -628,6 +628,73 @@
       "pattern": "^[0-9A-Fa-f]{4}$",
       "type": "string"
     },
+    "Cas": {
+      "additionalProperties": false,
+      "description": "A conditional access system for DVB Simulcrypt scrambling: its ECM generator and,\noptionally, its EMM generator.",
+      "properties": {
+        "ecmg": {
+          "$ref": "#/$defs/Ecmg",
+          "description": "The ECM generator."
+        },
+        "emmg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Emmg"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The EMM generator. Default: no EMMs."
+        },
+        "enabled": {
+          "default": true,
+          "description": "Disabled CA systems are not connected to; services that name one get no ECMs from it\n(and stay scrambled: fail-closed, or clear with `fail: \"open\"`).",
+          "type": "boolean"
+        },
+        "fail": {
+          "$ref": "#/$defs/CasFail",
+          "default": "closed",
+          "description": "Without ECMs: `closed` (default) scrambles with an unknown control word, `open` sends in\nclear."
+        },
+        "id": {
+          "description": "CA system id, unique in the config; `scramble.cas[].id` refers to it.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Free-form display name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "super_cas_id": {
+          "$ref": "#/$defs/SuperCasId",
+          "description": "`super_CAS_id`: eight hex digits."
+        }
+      },
+      "required": [
+        "id",
+        "super_cas_id",
+        "ecmg"
+      ],
+      "type": "object"
+    },
+    "CasFail": {
+      "description": "What a Simulcrypt service does when no ECM can be had (CAS-AD-9).",
+      "oneOf": [
+        {
+          "const": "closed",
+          "description": "Scramble anyway with a control word nobody knows: viewers see nothing, nothing leaks.",
+          "type": "string"
+        },
+        {
+          "const": "open",
+          "description": "Send in clear until the ECM generator has answered once.",
+          "type": "string"
+        }
+      ]
+    },
     "Cidr": {
       "description": "An IP network in CIDR notation, for example `10.0.0.0/8`. A bare address means a single host.",
       "examples": [
@@ -1123,6 +1190,129 @@
         {
           "const": "committed_first",
           "description": "The committed switch first.",
+          "type": "string"
+        }
+      ]
+    },
+    "Ecmg": {
+      "additionalProperties": false,
+      "description": "The connection to the ECM generator (ECMG) of a CA system: ETSI TS 103 197 ECMG <=> SCS.",
+      "properties": {
+        "channel_id": {
+          "description": "`ECM_channel_id` of the channel gammity opens.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cp_s": {
+          "default": 10,
+          "description": "Crypto period in seconds (at least the ECMG's `min_CP_duration`). Default: 10.",
+          "format": "uint32",
+          "maximum": 3600,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "first_stream_id": {
+          "default": 0,
+          "description": "`ECM_stream_id` of the first scrambled service (0 or 1); the next services count up.\nDefault: 0.",
+          "format": "uint16",
+          "maximum": 1,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "host": {
+          "description": "ECMG host name or IP address.",
+          "type": "string"
+        },
+        "port": {
+          "description": "ECMG TCP port.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "protocol_version": {
+          "default": 3,
+          "description": "Protocol version (2 or 3). Default: 3.",
+          "format": "uint8",
+          "maximum": 3,
+          "minimum": 2,
+          "type": "integer"
+        },
+        "timeout_s": {
+          "default": 5,
+          "description": "Timeout of connecting and of every answer, in seconds. Default: 5.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "host",
+        "port",
+        "channel_id"
+      ],
+      "type": "object"
+    },
+    "Emmg": {
+      "additionalProperties": false,
+      "description": "Where gammity accepts the EMM generator (EMMG/PDG) of a CA system: ETSI TS 103 197\nEMMG/PDG <=> MUX. The protocol has no authentication: keep it on a trusted network.",
+      "properties": {
+        "allow": {
+          "description": "Networks EMM generators may connect from. Empty: only loopback.",
+          "items": {
+            "$ref": "#/$defs/Cidr"
+          },
+          "type": "array"
+        },
+        "listen": {
+          "description": "Address and port to listen on, for example `10.0.0.5:4001`. There is no default.",
+          "type": "string"
+        },
+        "max_kbps": {
+          "default": 100,
+          "description": "Most EMM bitrate taken from this generator, in kbit/s. Default: 100.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "pid": {
+          "description": "EMM PID in the output. Default: one from the range 0x1F00..=0x1FFE.",
+          "format": "uint16",
+          "maximum": 8190,
+          "minimum": 32,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "private_data": {
+          "description": "Private data of the CA descriptor in the CAT, as hex. Default: none.",
+          "type": "string"
+        },
+        "protocol": {
+          "$ref": "#/$defs/EmmgProtocol",
+          "default": "tcp",
+          "description": "Delivery of `data_provision`. Default: `tcp`."
+        }
+      },
+      "required": [
+        "listen"
+      ],
+      "type": "object"
+    },
+    "EmmgProtocol": {
+      "description": "How an EMM generator delivers its `data_provision` messages.",
+      "oneOf": [
+        {
+          "const": "tcp",
+          "description": "Over the TCP connection of the channel.",
+          "type": "string"
+        },
+        {
+          "const": "udp",
+          "description": "As UDP datagrams to the same address and port.",
           "type": "string"
         }
       ]
@@ -3663,6 +3853,17 @@
             "null"
           ]
         },
+        "scramble": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Scramble"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "DVB Simulcrypt scrambling of this service in the multiplex."
+        },
         "service_id": {
           "description": "`service_id` in this multiplex; unique within it.",
           "format": "uint16",
@@ -5096,6 +5297,80 @@
         }
       ]
     },
+    "Scramble": {
+      "additionalProperties": false,
+      "description": "DVB Simulcrypt scrambling of everything a stream (or a multiplex service) sends: CSA with\ncontrol words that change every crypto period, ECMs from the ECM generator of every CA\nsystem, CA descriptors in the PMT and, with `emm`, EMMs and a CAT.",
+      "properties": {
+        "algorithm": {
+          "$ref": "#/$defs/ScrambleAlgorithm",
+          "default": "csa",
+          "description": "Algorithm. Default: `csa` (the only value)."
+        },
+        "cas": {
+          "description": "The CA systems (Simulcrypt: every one gets the same control words and its own ECM\nPID).",
+          "items": {
+            "$ref": "#/$defs/ScrambleCas"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "emm": {
+          "description": "Also send the EMMs of the CA systems that have an EMM generator, with a CAT.",
+          "type": "boolean"
+        },
+        "pids": {
+          "$ref": "#/$defs/ScramblePids",
+          "default": "av",
+          "description": "Which elementary streams are scrambled. Default: `av`."
+        }
+      },
+      "required": [
+        "cas"
+      ],
+      "type": "object"
+    },
+    "ScrambleAlgorithm": {
+      "description": "The scrambling algorithm of a Simulcrypt service.",
+      "oneOf": [
+        {
+          "const": "csa",
+          "description": "DVB-CSA2.",
+          "type": "string"
+        }
+      ]
+    },
+    "ScrambleCas": {
+      "additionalProperties": false,
+      "description": "One CA system of a Simulcrypt service.",
+      "properties": {
+        "access_criteria": {
+          "description": "Access criteria passed to the ECMG with every control word, as hex. Default: none.",
+          "type": "string"
+        },
+        "ecm_pid": {
+          "description": "ECM PID in the output. Default: one from the range 0x1F00..=0x1FFE.",
+          "format": "uint16",
+          "maximum": 8190,
+          "minimum": 32,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "ecm_private_data": {
+          "description": "Private data of the CA descriptor in the PMT, as hex. Default: none.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Id of the CA system (`cas[].id`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
     "ScramblePids": {
       "description": "Which PIDs of the output are scrambled.",
       "oneOf": [
@@ -5560,6 +5835,17 @@
           "default": {},
           "description": "Processing of the transport stream."
         },
+        "scramble": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Scramble"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "DVB Simulcrypt scrambling of everything this stream sends (every output is\nscrambled; `hls`, `dash` and `preview` outputs are not possible then)."
+        },
         "tags": {
           "description": "Free-form tags for grouping and filtering.",
           "items": {
@@ -5657,6 +5943,11 @@
         "channel"
       ],
       "type": "object"
+    },
+    "SuperCasId": {
+      "description": "Simulcrypt super_CAS_id: exactly eight hex digits (CA_system_id and CA_subsystem_id), for example `7F010000`.",
+      "pattern": "^[0-9A-Fa-f]{8}$",
+      "type": "string"
     },
     "Syslog": {
       "additionalProperties": false,
@@ -6327,9 +6618,10 @@
       "description": "Authentication and default stream access."
     },
     "cas": {
-      "description": "Conditional access definitions. Reserved: must be empty.",
-      "items": true,
-      "maxItems": 0,
+      "description": "Conditional access systems for DVB Simulcrypt scrambling (`scramble` of a stream).",
+      "items": {
+        "$ref": "#/$defs/Cas"
+      },
       "type": "array"
     },
     "epg": {

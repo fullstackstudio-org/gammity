@@ -12,7 +12,7 @@ use gammity_config::{
     redact::{self, REDACTED},
 };
 use serde_json::{Value, json};
-use support::{assert_error, assert_valid, assert_warning, base, errors, warnings};
+use support::{assert_valid, assert_warning, base, errors, warnings};
 
 const KEY12: &str = "0123456789AB";
 const KEY16: &str = "0123456789ABCDEF";
@@ -50,6 +50,12 @@ fn valid_cas_config_has_no_errors() {
         .unwrap()
         .push(json!({ "id": "e", "type": "file", "path": "/y.ts",
             "descramble": { "type": "biss_e", "esw": KEY16, "id": "01234567890123" } }));
+    c["streams"][0]["outputs"] = json!([
+        { "id": "u", "type": "udp", "address": "239.1.2.3", "port": 5000,
+          "scramble": { "type": "biss", "key": KEY12 } },
+        { "id": "s", "type": "srt", "mode": "listener", "port": 9000,
+          "scramble": { "type": "biss", "key": KEY16, "checksum": "none", "pids": "all" } }
+    ]);
     assert_valid(&c);
 }
 
@@ -278,16 +284,6 @@ fn validation_errors() {
             "hex digits",
         ),
         (
-            "output scramble is not supported yet",
-            |c| {
-                c["streams"][0]["outputs"] = json!([{ "id": "u", "type": "udp",
-                    "address": "239.1.2.3", "port": 5000,
-                    "scramble": { "type": "biss", "key": KEY12 } }]);
-            },
-            "streams[0].outputs[0].scramble",
-            "BISS output scrambling is not supported yet",
-        ),
-        (
             "output scramble key is still validated",
             |c| {
                 c["streams"][0]["outputs"] = json!([{ "id": "s", "type": "srt", "mode": "listener",
@@ -388,13 +384,6 @@ fn ci_is_accepted_on_a_dvb_input() {
         "streams[0].inputs[0].descramble.type",
         "not supported yet",
     );
-}
-
-#[test]
-fn cas_is_still_reserved() {
-    let mut c = base();
-    c["cas"] = json!([{ "anything": true }]);
-    assert_error(&c, "cas", "not supported yet");
 }
 
 #[test]

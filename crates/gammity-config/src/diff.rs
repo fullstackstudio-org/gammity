@@ -23,6 +23,9 @@
 //! running streams get the new values); `settings.threads` and the bus sizes need a process
 //! restart.
 //!
+//! `cas` entries work the same way with [`SectionAction::ReconnectCas`] (`cas[cas1]`); a
+//! changed `scramble` of a stream restarts that stream.
+//!
 //! `softcam` entries are matched on `id`: any added, removed or changed entry is one
 //! [`SectionAction::ReconnectCam`] section naming them (`softcam[cam1]`); streams do not
 //! restart for it. A changed `descramble` of an input or `processing.ca` restarts the stream
@@ -160,6 +163,8 @@ pub enum Section {
     Adapters,
     /// `softcam`; the changed entries are named in [`SectionDiff::fields`].
     Softcam,
+    /// `cas`; the changed entries are named in [`SectionDiff::fields`].
+    Cas,
 }
 
 impl Section {
@@ -177,6 +182,7 @@ impl Section {
             Self::Monitoring => "monitoring",
             Self::Adapters => "adapters",
             Self::Softcam => "softcam",
+            Self::Cas => "cas",
         }
     }
 }
@@ -198,6 +204,10 @@ pub enum SectionAction {
     /// Softcam connections are added, dropped or reconnected with the new settings; streams
     /// do not restart.
     ReconnectCam,
+    /// The ECMG channel and EMMG listener of the changed CA systems are set up again; the
+    /// scrambled services extend their crypto period until the channel is back and do not
+    /// restart.
+    ReconnectCas,
 }
 
 /// One changed global section.
@@ -476,6 +486,14 @@ fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
             fields: cams,
         });
     }
+    let cas = cas_fields(old, new);
+    if !cas.is_empty() {
+        out.push(SectionDiff {
+            section: Section::Cas,
+            action: SectionAction::ReconnectCas,
+            fields: cas,
+        });
+    }
     let adapters = adapter_diffs(old, new);
     if !adapters.is_empty() {
         out.push(SectionDiff {
@@ -486,6 +504,23 @@ fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
                 .map(|a| format!("adapters[{}]", a.id))
                 .collect(),
         });
+    }
+    out
+}
+
+/// The CA systems that were added, removed or changed, as `cas[<id>]` (removed ones first,
+/// then the new order).
+fn cas_fields(old: &Config, new: &Config) -> Vec<String> {
+    let mut out = Vec::new();
+    for o in &old.cas {
+        if !new.cas.iter().any(|n| n.id == o.id) {
+            out.push(format!("cas[{}]", o.id));
+        }
+    }
+    for n in &new.cas {
+        if old.cas.iter().find(|o| o.id == n.id) != Some(n) {
+            out.push(format!("cas[{}]", n.id));
+        }
     }
     out
 }
