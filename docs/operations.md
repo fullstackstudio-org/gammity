@@ -1,0 +1,241 @@
+# Operations: TLS, metrics, on-demand streams, playlists, monitoring export, logging
+
+This page covers what you need to run gammity in production: HTTPS on the listeners, the Prometheus endpoint,
+streams that only run while somebody watches, M3U playlists, pushing metrics and events to other systems, and
+where the logs go. The settings are part of the config file (see `schema/gammity.schema.json`); all of them
+apply on a config reload, except where noted.
+
+## HTTPS on a listener
+
+```json
+"http": { "listeners": [
+  { "bind": "0.0.0.0:8443", "roles": ["api", "ui", "play"],
+    "tls": { "cert": "/etc/gammity/fullchain.pem", "key": "/etc/gammity/privkey.pem" } } ] }
+```
+
+- `cert` is the certificate chain (leaf first) and `key` the private key, both PEM. RSA and ECDSA keys work.
+- A pair that cannot be read or does not match makes that listener not start; the reason is logged and shown in
+  the startup error. Other listeners keep working.
+- **The certificate is reloaded when the files change.** gammity looks at both files (modification time and
+  size, symlinks followed, so the symlink swap of certbot and cert-manager counts) every 5 seconds. New
+  connections use the new certificate at once; open connections keep theirs. A new pair that is broken is refused
+  and the old certificate stays in use (one warning in the log); fixing the files makes the next check succeed.
+- Only HTTP/1.1 is offered (ALPN `http/1.1`). HTTP/2 is not offered on purpose: the dashboard's WebSocket and
+  long-lived media responses rely on HTTP/1.1.
+- The session cookie of the dashboard gets the `Secure` flag on a TLS listener (behind a TLS-terminating proxy
+  the same happens when the proxy is in `http.trusted_proxies` and sends `X-Forwarded-Proto: https`).
+- Changing a listener's `tls` section rebinds that listener. Replacing the files does not need that.
+
+## Prometheus metrics: `GET /metrics`
+
+`/metrics` serves the text exposition format (0.0.4). Who may read it:
+
+- On a listener with the `api` role: like the API itself. Any dashboard role (admin, operator, observer) or an
+  API token works (`Authorization: Bearer ...`); the `stream` role does not. While no users are configured only
+  localhost may read it.
+- On a listener with only the `play` role: not at all, unless `http.metrics_public` is `true` (default
+  `false`). Then it is served **without authentication**; use it only on a listener that is not reachable from
+  the internet.
+
+```yaml
+scrape_configs:
+  - job_name: gammity
+    authorization: { credentials: "<api token with role observer>" }
+    static_configs: [{ targets: ["gammity.example.net:8443"] }]
+    scheme: https
+```
+
+Labels are bounded by the config: `stream`, `input` and `output` ids, `protocol` (`http_ts`, `hls`, `dash`,
+`srt`) and `state`. There are no PID, client or user labels.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `gammity_build_info` | gauge | `version` | always 1 |
+| `gammity_uptime_seconds` | gauge | | since start |
+| `gammity_streams`, `gammity_streams_onair` | gauge | | configured / on air |
+| `gammity_sessions` | gauge | | client sessions right now |
+| `gammity_stream_onair` | gauge | `stream` | 1 when on air |
+| `gammity_stream_idle` | gauge | `stream` | 1 when an on-demand stream is stopped |
+| `gammity_stream_input_bitrate_bps`, `gammity_stream_output_bitrate_bps` | gauge | `stream` | bitrate of the active input / of the outgoing stream |
+| `gammity_stream_cc_errors_total`, `_pes_errors_total`, `_pcr_errors_total` | counter | `stream` | errors in the outgoing stream |
+| `gammity_stream_scrambled` | gauge | `stream` | 1 when scrambled packets are seen |
+| `gammity_stream_sessions` | gauge | `stream`, `protocol` | sessions per delivery protocol |
+| `gammity_stream_active_input_priority` | gauge | `stream` | priority of the input on air (1 = highest) |
+| `gammity_stream_failovers_total` | counter | `stream` | input switches since start (not the first input) |
+| `gammity_stream_restarts_total` | counter | `stream` | restarts of the stream task after a failure |
+| `gammity_input_up`, `gammity_input_bitrate_bps` | gauge | `stream`, `input` | data arrives / bitrate |
+| `gammity_input_cc_errors_total`, `_pes_errors_total`, `_pcr_errors_total` | counter | `stream`, `input` | errors on the input |
+| `gammity_input_health` | gauge | `stream`, `input`, `state` | one series per state (`stopped`, `starting`, `healthy`, `unhealthy`), 1 for the current one |
+| `gammity_output_status` | gauge | `stream`, `output`, `state` | one series per state, 1 for the current one |
+| `gammity_output_bytes_total`, `gammity_output_dropped_chunks_total`, `gammity_output_failures_total` | counter | `stream`, `output` | delivered bytes, chunks dropped for a slow receiver, restarts |
+| `process_cpu_seconds_total`, `process_resident_memory_bytes`, `process_threads`, `process_open_fds` | | | the process (Linux only) |
+
+The error counters of a stream come from the *outgoing* stream, so an input switch does not make them jump back;
+the counters of an input restart from zero when its source is rebuilt, which Prometheus handles as a counter
+reset.
+
+## On-demand streams
+
+```json
+{ "id": "tv1", "on_demand": { "idle_timeout_s": 30 },
+  "inputs": [ ... ], "outputs": [ { "type": "http_ts", "id": "ts" }, { "type": "hls", "id": "hls" } ] }
+```
+
+An on-demand stream does not use its inputs while nobody watches. Its outputs and play paths exist all the time.
+
+- The first client of any play protocol (HTTP-TS, HLS, DASH, SRT listener output, a JPEG preview request) starts
+  the stream. The request waits until the stream is on air, at most 10 seconds; after that the client is served
+  like a client of any stream without signal.
+- A stream counts as watched while it has client sessions. A request that opens no session (a preview picture)
+  refreshes the idle timer too. After `idle_timeout_s` (default 30) without either, the stream stops and its
+  source is released.
+- A stopped stream has the status `idle` in the API (`StreamState`) and shows as "Idle (on demand)" in the
+  dashboard. It is not an error and does not count in `streams_error`.
+- Outputs that push data to a destination (`udp`, `srt` in `caller` mode) cannot be combined with `on_demand`:
+  the config is rejected, because such an output would need the stream to run for nobody. Disable or remove
+  them. Playlist requests never start a stream.
+- `POST /streams/{id}/restart` on an idle stream keeps it idle. Changing `on_demand` restarts the stream task;
+  a stream that was idle stays idle.
+
+## M3U playlists
+
+```json
+"http": { "playlist": { "enabled": true, "default_output": "hls", "include_disabled": false } },
+"streams": [ { "id": "news", "name": "News", "category": "News", "logo": "https://img.example.net/news.png",
+               "tvg_id": "news.nl", ... } ]
+```
+
+`GET /playlist.m3u8` (or `/playlist.m3u`) on a listener with the `play` role lists the streams the requester may
+play. The playlist is **off by default**, because it lists stream names to everybody the access policy admits.
+
+```
+#EXTM3U
+#EXTINF:-1 tvg-id="news.nl" tvg-name="News" tvg-logo="https://img.example.net/news.png" group-title="News",News
+https://tv.example.net/hls/news/index.m3u8?token=...
+```
+
+- **Access**: for every stream the access policy (`auth.play`, `streams[].play`, CIDR rules, tokens, users and
+  access backends) is asked as for a play request, with the requester's address, `?token=` and logged-in user
+  (session cookie or API token). Streams that would be refused are left out. Disabled streams are left out
+  unless `include_disabled` is set.
+- **URL per stream**: its HLS output or its HTTP-TS output. `?type=hls|ts` picks one for this request, otherwise
+  `default_output` decides; a stream without that output uses the other one, a stream with neither is left out.
+  Paths follow the outputs' `path` setting.
+- **Attributes**: `tvg-id` is `streams[].tvg_id`, else `epg.xmltv_id`, else the stream id; `tvg-name` is the
+  stream name; `tvg-logo` is `logo`; `group-title` is `category` (the attribute is omitted when not set).
+- **Token passthrough**: `token` and `expires` of the playlist request are appended to every URL
+  (`?token=..&expires=..`), so a player given a playlist URL with a token can play the entries. A signed token is
+  valid for one stream, so this suits per-user tokens from an access backend or IP-restricted setups better
+  than the HMAC tokens of `auth.play`.
+- The URLs use the `Host` of the request (and `https` on a TLS listener or behind a trusted proxy that sends
+  `X-Forwarded-Proto: https`); without a `Host` header they are relative.
+- A playlist never starts an on-demand stream.
+
+## Monitoring export
+
+`monitoring.exporters[]` pushes numbers and events to other systems. Each exporter is independent; they read
+the same counters as `/metrics` and never touch the datapath. Queues are bounded, network calls have timeouts,
+and an unreachable server is logged once when it starts failing and once when it recovers. An exporter whose
+definition did not change keeps running across reloads. Secrets (`token`, `password`, header values) can be
+written as `${env:NAME}`.
+
+### InfluxDB
+
+```json
+{ "type": "influxdb", "id": "influx", "url": "http://influx.example.net:8086",
+  "org": "tv", "bucket": "gammity", "token": "${env:INFLUX_TOKEN}", "interval_s": 10,
+  "tags": { "site": "headend-1" } }
+```
+
+Line protocol is posted every `interval_s` (default 10) to `/api/v2/write?org=..&bucket=..&precision=ns`
+(`"api": "v1"` uses `/write?db=..`, with `database`, and optional `username` and `password`). Measurements:
+`gammity_system`, `gammity_stream` (tag `stream`), `gammity_stream_sessions` (tags `stream`, `protocol`),
+`gammity_input` (tags `stream`, `input`) and `gammity_output` (tags `stream`, `output`). Counters are integer
+fields (`cc_errors`, `bytes`, ...), states are strings (`health`, `state`, `status`). Every point has the same
+nanosecond timestamp per push; `tags` are added to every point.
+
+### Webhook
+
+```json
+{ "type": "webhook", "id": "ops", "url": "https://hooks.example.net/gammity",
+  "headers": { "Authorization": "Bearer ${env:HOOK_TOKEN}" },
+  "events": ["stream_offair", "stream_onair", "input_switch"], "errors_threshold": 100,
+  "retries": 5, "queue": 1000 }
+```
+
+One JSON object per event is posted (`Content-Type: application/json`):
+
+```json
+{ "source": "gammity", "version": "0.1.0", "event": "input_switch", "stream": "news",
+  "time_ms": 1795865696789, "time": "2026-11-28T11:34:56.789Z", "host": "edge1",
+  "input": "backup", "from": "main", "reason": "no data" }
+```
+
+| `event` | When | Extra fields |
+|---|---|---|
+| `stream_onair`, `stream_offair` | a stream starts or stops delivering (checked once a second; a stream that is starting, off or idle keeps its last state) | `reason` (what is wrong) |
+| `input_switch` | the input on air changed | `input`, `from`, `reason` |
+| `input_down`, `input_up` | an input became unavailable or available | `input`, `reason` |
+| `all_failed` | every input of a stream failed | `reason` |
+| `errors_high` | a stream's continuity errors over the last minute reached `errors_threshold` (once per episode; needs the threshold) | `value`, `reason` |
+
+`events` selects what is sent (default: all). A failed delivery (connection error or a non-2xx answer) is retried
+`retries` times (default 5) with exponential backoff, 1 s doubling up to 60 s, then the event is dropped with a
+warning. At most `queue` events (default 1000) wait for delivery; when the receiver is too slow the oldest are
+dropped. Events are sent in order, one at a time.
+
+### Zabbix
+
+```json
+{ "type": "zabbix", "id": "zbx", "address": "zabbix.example.net:10051", "host": "gammity-1",
+  "interval_s": 60 }
+```
+
+The Zabbix sender protocol is spoken to the trapper port (10051 when omitted). The host `host` in Zabbix needs
+*Zabbix trapper* items with these keys (or a template using the discovery keys, which are pushed as well):
+
+- `gammity.uptime`, `gammity.sessions`, `gammity.streams`, `gammity.streams.onair`, `gammity.in_bps`,
+  `gammity.out_bps`, `gammity.process.cpu_seconds`, `gammity.process.rss_bytes`, `gammity.process.threads`,
+  `gammity.process.open_fds`
+- per stream `gammity.stream.<item>[<stream>]`: `onair`, `status`, `input_bps`, `output_bps`, `cc_errors`,
+  `pes_errors`, `pcr_errors`, `sessions`, `failovers`
+- per input `gammity.input.<item>[<stream>,<input>]`: `up`, `bitrate_bps`, `health`, `cc_errors`
+- per output `gammity.output.<item>[<stream>,<output>]`: `state`, `bytes`, `dropped_chunks`
+- discovery (JSON for low-level discovery rules): `gammity.streams.discovery` (`{#STREAM}`),
+  `gammity.inputs.discovery` (`{#STREAM}`, `{#INPUT}`), `gammity.outputs.discovery` (`{#STREAM}`, `{#OUTPUT}`)
+
+Items the server does not know are counted as failed by Zabbix (visible in its answer, which gammity logs at
+debug level); they do not stop the push. Encrypted (PSK or certificate) trapper connections are not supported.
+
+## Logging
+
+```json
+"logging": {
+  "level": "info", "format": "json", "stdout": false,
+  "file": { "path": "/var/log/gammity/gammity.log", "max_size_mb": 50, "keep": 5 },
+  "syslog": { "address": "udp://127.0.0.1:514", "facility": "daemon" } }
+```
+
+- `level`: `error`, `warn`, `info` (default), `debug`, `trace`. The environment variable `RUST_LOG`, when set,
+  takes precedence over it.
+- `format`: `text` (default) or `json`, one object per line with `timestamp`, `level`, `target` and the event's
+  fields (`message` and structured fields such as `stream`) at the top level. The format applies to standard
+  output, the file and syslog alike. Colours are only used when standard output is a terminal and is the only
+  destination.
+- `stdout`: log to standard output (default `true`; set `false` under systemd when you only want the file or
+  syslog).
+- `file`: the file is created (with its directory) when missing and appended to. When a write would take it
+  past `max_size_mb` (default 50) it is renamed to `<path>.1`, an existing `.1` becomes `.2`, and so on up to
+  `<path>.<keep>` (default 5); the oldest is deleted. With `keep: 0` the file is emptied instead. A file that
+  cannot be opened is reported and logging goes on to the other destinations. gammity rotates the file
+  itself; if an external tool rotates it as well, use `copytruncate` (a tool that renames the file away leaves
+  gammity writing to the renamed file until the next restart).
+- `syslog`: RFC 5424 messages, one per datagram. `address` is `udp://host:port`, `unix:///dev/log` or a bare
+  socket path; `facility` is one of `kern`, `user`, `mail`, `daemon` (default), `auth`, `syslog`, `lpr`,
+  `news`, `uucp`, `cron`, `authpriv`, `ftp`, `local0` .. `local7`; `app_name` (default `gammity`) is the
+  `APP-NAME` field. Severities follow the log level (error 3, warn 4, info 6, debug and trace 7). Sending never
+  blocks; a message that cannot be sent is dropped, and a Unix socket is reconnected when the receiver restarted.
+  TCP and TLS syslog are not supported.
+- `ring_size`: lines kept in memory for the dashboard and `GET /logs`.
+
+Changing `level`, `format`, `stdout`, `file` or `syslog` takes effect on a reload, without a restart.

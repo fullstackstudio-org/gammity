@@ -15,13 +15,14 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gammity_config::model::{Settings, Stream};
 use gammity_config::{Config, ConfigDiff, StreamChange};
 use gammity_core::{
     ApplyPlan, LiveEit, PsiVersionStore, RegistryConfig, RuntimeRegistry, SessionRegistry,
     SourceRegistry, StreamId, StreamRuntime, StreamSettings, Supervisor, SupervisorConfig,
-    SupervisorView, TaskTracker,
+    SupervisorView, TaskTracker, Wake,
 };
 use gammity_output::PlayRegistry;
 use tokio_util::sync::CancellationToken;
@@ -50,6 +51,7 @@ pub struct Engine {
     applied: Arc<Config>,
     extras: HashMap<StreamId, StreamExtras>,
     cancel: CancellationToken,
+    wake_rx: Option<tokio::sync::mpsc::Receiver<Wake>>,
 }
 
 impl Engine {
@@ -69,6 +71,11 @@ impl Engine {
         let sessions = SessionRegistry::new();
         let play = PlayRegistry::new(sessions.clone());
         let runtime = RuntimeRegistry::new(supervisor.view(), sessions.clone());
+        // Every admitted play client of an on-demand stream starts it (see `OnDemand`).
+        sessions
+            .access()
+            .set_demand_hook(Arc::new(runtime.on_demand().clone()));
+        let wake_rx = runtime.on_demand().take_wake_receiver();
         Self {
             supervisor,
             registry,
@@ -80,6 +87,36 @@ impl Engine {
             applied: Arc::new(empty_config()),
             extras: HashMap::new(),
             cancel: CancellationToken::new(),
+            wake_rx,
+        }
+    }
+
+    /// The channel on which play clients ask for on-demand streams to start; the caller
+    /// answers with [`Engine::wake`]. Only the first call returns it.
+    pub fn take_wake_receiver(&mut self) -> Option<tokio::sync::mpsc::Receiver<Wake>> {
+        self.wake_rx.take()
+    }
+
+    /// Starts the stream task of an on-demand stream that a client asked for.
+    pub fn wake(&mut self, wake: &Wake) {
+        let Wake(id) = wake;
+        if self.supervisor.start_stream(id) {
+            tracing::info!(stream = %id, "on-demand stream started: a client asked for it");
+        }
+        self.runtime.on_demand().set_running(id, true);
+    }
+
+    /// Stops the on-demand streams that had no viewer for their idle timeout. Call about
+    /// once per second.
+    pub async fn on_demand_tick(&mut self) {
+        for id in self.runtime.on_demand().sweep() {
+            if self.supervisor.stop_stream(&id).await {
+                tracing::info!(stream = %id, "on-demand stream stopped: no viewers");
+                // The stopped task cannot publish that its inputs stopped.
+                if let Some(extras) = self.extras.get(&id) {
+                    extras.analyzers.backup.reset_status();
+                }
+            }
         }
     }
 
@@ -149,7 +186,27 @@ impl Engine {
             built.push(runtime);
         }
         tracing::debug!(plans = plans.len(), "applying config");
+        let on_demand: Vec<(StreamId, Duration)> = config
+            .streams
+            .iter()
+            .filter(|s| s.enabled)
+            .filter_map(|s| {
+                s.on_demand.as_ref().map(|od| {
+                    (
+                        StreamId::new(&s.id),
+                        Duration::from_secs(u64::from(od.idle_timeout_s)),
+                    )
+                })
+            })
+            .collect();
+        self.supervisor
+            .set_on_demand(on_demand.iter().map(|(id, _)| id.clone()).collect());
         self.supervisor.apply_all(plans).await;
+        self.runtime.on_demand().configure(
+            on_demand
+                .iter()
+                .map(|(id, idle)| (id.clone(), *idle, self.supervisor.is_started(id))),
+        );
 
         for id in removed {
             self.extras.remove(&id);

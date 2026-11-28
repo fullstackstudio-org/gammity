@@ -293,11 +293,21 @@ impl AccessDecider for AllowAll {
     }
 }
 
+/// Called after a client was admitted, before it is served: lets an on-demand stream start.
+/// See [`crate::stream::on_demand`].
+#[async_trait]
+pub trait DemandHook: Send + Sync + fmt::Debug + 'static {
+    /// The client of `request` was admitted. May wait (a stream that is starting); the client
+    /// is served after this returns.
+    async fn admitted(&self, request: &AccessRequest);
+}
+
 /// The replaceable decider shared by every admission point. Cheap to clone; clones share the
 /// same slot, so [`AccessGate::set`] reaches all of them.
 #[derive(Clone)]
 pub struct AccessGate {
     slot: Arc<ArcSwap<Arc<dyn AccessDecider>>>,
+    demand: Arc<ArcSwap<Option<Arc<dyn DemandHook>>>>,
 }
 
 impl Default for AccessGate {
@@ -320,7 +330,13 @@ impl AccessGate {
     pub fn new(decider: Arc<dyn AccessDecider>) -> Self {
         Self {
             slot: Arc::new(ArcSwap::from_pointee(decider)),
+            demand: Arc::new(ArcSwap::from_pointee(None)),
         }
+    }
+
+    /// Installs the hook that starts on-demand streams for admitted clients.
+    pub fn set_demand_hook(&self, hook: Arc<dyn DemandHook>) {
+        self.demand.store(Arc::new(Some(hook)));
     }
 
     /// Replaces the decider for every later decision.
@@ -334,10 +350,25 @@ impl AccessGate {
         Arc::clone(&self.slot.load())
     }
 
-    /// Asks the current decider.
+    /// Asks the current decider. An admitted client of a play protocol then goes through the
+    /// demand hook (on-demand streams start and the call returns once they are on air).
+    /// Re-checks of running sessions, SRT publishers and EPG fetches do not wake anything.
     pub async fn decide(&self, request: &AccessRequest) -> Decision {
-        let decider = self.decider();
-        decider.decide(request).await
+        let decision = self.decider().decide(request).await;
+        if decision.allow
+            && !request.recheck
+            && matches!(
+                request.protocol,
+                AccessProtocol::HttpTs
+                    | AccessProtocol::Hls
+                    | AccessProtocol::Dash
+                    | AccessProtocol::Srt
+            )
+            && let Some(hook) = (**self.demand.load()).clone()
+        {
+            hook.admitted(request).await;
+        }
+        decision
     }
 }
 

@@ -37,11 +37,11 @@
     if (!selecting) selected = {};
   }
 
-  const rank: Record<StreamState, number> = { error: 0, starting: 1, onair: 2, off: 3 };
+  const rank: Record<StreamState, number> = { error: 0, starting: 1, onair: 2, idle: 3, off: 4 };
   const filter = $derived(prefs.streamFilter);
 
   const counts = $derived.by(() => {
-    const c = { all: 0, onair: 0, error: 0, starting: 0, off: 0 };
+    const c = { all: 0, onair: 0, error: 0, starting: 0, idle: 0, off: 0 };
     for (const s of live.streams) {
       c.all += 1;
       c[s.status] += 1;
@@ -53,6 +53,7 @@
     { key: 'onair', label: 'Online' },
     { key: 'starting', label: 'Waiting' },
     { key: 'error', label: 'Error' },
+    { key: 'idle', label: 'Idle' },
     { key: 'off', label: 'Off' },
     { key: 'all', label: 'All' },
   ];

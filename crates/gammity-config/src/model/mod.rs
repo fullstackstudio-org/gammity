@@ -5,6 +5,7 @@ mod auth;
 mod defaults;
 mod epg;
 mod input;
+mod monitoring;
 mod net;
 mod output;
 mod pid;
@@ -26,6 +27,9 @@ pub use input::{
     DvbInput, FileInput, FilePace, HlsIndex, HlsInput, HlsMaxBandwidth, HlsVariant, HlsVariantName,
     HttpInput, Input, SrtInput, SrtMode, StreamInput, UdpInput,
 };
+pub use monitoring::{
+    Exporter, InfluxApi, InfluxExporter, Monitoring, WebhookEvent, WebhookExporter, ZabbixExporter,
+};
 pub use net::{Cidr, RtpMode};
 pub use output::{
     DashOutput, HlsContainer, HlsOutput, HttpTsOutput, Output, PreviewMode, PreviewOutput,
@@ -33,7 +37,8 @@ pub use output::{
 };
 pub use pid::{CODEC_NAMES, MAX_PID, PidSelector};
 pub use settings::{
-    HttpConfig, Listener, ListenerRole, LogFile, LogFormat, LogLevel, Logging, Settings, Tls,
+    HttpConfig, Listener, ListenerRole, LogFile, LogFormat, LogLevel, Logging, Playlist,
+    PlaylistOutput, Settings, Syslog, SyslogFacility, SyslogTarget, Tls,
 };
 pub use stream::{
     Backup, BackupMode, EffectiveFailover, FailOn, Failover, Languages, OnAllFailed, OnDemand,
@@ -79,6 +84,10 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "defaults::is_default")]
     #[schemars(transform = defaults::default_schema::<EpgConfig>)]
     pub epg: EpgConfig,
+    /// Export of metrics and events to monitoring systems.
+    #[serde(default, skip_serializing_if = "defaults::is_default")]
+    #[schemars(transform = defaults::default_schema::<Monitoring>)]
+    pub monitoring: Monitoring,
     /// The streams.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub streams: Vec<Stream>,
@@ -112,6 +121,7 @@ impl Default for Config {
             api_tokens: Vec::new(),
             logging: Logging::default(),
             epg: EpgConfig::default(),
+            monitoring: Monitoring::default(),
             streams: Vec::new(),
             adapters: Vec::new(),
             softcam: Vec::new(),

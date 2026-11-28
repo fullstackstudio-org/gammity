@@ -40,7 +40,9 @@
       ? 'No signal'
       : row.status === 'off'
         ? 'Off'
-        : row.status === 'starting'
+        : row.status === 'idle'
+          ? 'Idle (on demand)'
+          : row.status === 'starting'
           ? 'Waiting for signal'
           : (row.video_codec ?? 'No video'),
   );

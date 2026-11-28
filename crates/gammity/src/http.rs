@@ -101,16 +101,27 @@ impl Listeners {
             if self.running.iter().any(|r| r.config == l) {
                 continue;
             }
-            if l.tls.is_some() {
-                let reason = "TLS is not supported yet; listener not started".to_owned();
-                tracing::error!(bind = %l.bind, "{reason}");
-                failed.push((l.bind, reason));
-                continue;
-            }
+            // The certificate is read before binding, so a bad pair is reported as the reason
+            // this listener did not start.
+            let tls = match &l.tls {
+                Some(t) => match gammity_api::tls::TlsServer::load(&t.cert, &t.key) {
+                    Ok(server) => Some(server),
+                    Err(e) => {
+                        let reason = format!("TLS: {e}");
+                        tracing::error!(bind = %l.bind, "{reason}");
+                        failed.push((l.bind, reason));
+                        continue;
+                    }
+                },
+                None => None,
+            };
             match tokio::net::TcpListener::bind(l.bind).await {
                 Ok(socket) => {
                     let r = roles(&l);
-                    tracing::info!(bind = %l.bind, api = r.api, ui = r.ui, play = r.play, "listening");
+                    tracing::info!(
+                        bind = %l.bind, api = r.api, ui = r.ui, play = r.play, tls = tls.is_some(),
+                        "listening"
+                    );
                     if (r.api || r.ui) && !l.bind.ip().to_canonical().is_loopback() {
                         warn_non_loopback(l.bind, users);
                     }
@@ -120,7 +131,13 @@ impl Listeners {
                     let token = cancel.clone();
                     let bind = l.bind;
                     let join = tokio::spawn(async move {
-                        if let Err(e) = gammity_api::serve_router(socket, token, router).await {
+                        let result = match tls {
+                            Some(tls) => {
+                                gammity_api::tls::serve_tls(socket, token, router, tls).await
+                            }
+                            None => gammity_api::serve_router(socket, token, router).await,
+                        };
+                        if let Err(e) = result {
                             tracing::error!(%bind, "HTTP server failed: {e}");
                         }
                     });

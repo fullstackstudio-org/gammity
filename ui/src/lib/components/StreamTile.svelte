@@ -16,6 +16,7 @@
     starting: 'var(--caution)',
     error: 'var(--alarm)',
     off: 'var(--idle)',
+    idle: 'var(--idle)',
   };
 </script>
 
@@ -24,7 +25,7 @@
   class:wall
   class:error={row.status === 'error'}
   href={streamHref(row.id)}
-  aria-label="{row.name}, {row.status === 'onair' ? 'online' : row.status === 'error' ? 'error' : row.status === 'off' ? 'off' : 'waiting'}"
+  aria-label="{row.name}, {row.status === 'onair' ? 'online' : row.status === 'error' ? 'error' : row.status === 'off' ? 'off' : row.status === 'idle' ? 'idle, starts on demand' : 'waiting'}"
 >
   <span class="edge" style:background={edge[row.status]} aria-hidden="true"></span>
   <div class="body">

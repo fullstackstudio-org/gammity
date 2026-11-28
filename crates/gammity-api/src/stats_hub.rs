@@ -826,20 +826,25 @@ fn build_row(
             .count()
     });
 
-    let (status, issue) = stream_state(
-        cfg.enabled,
-        rt.as_deref(),
-        info.as_ref(),
-        out_snap.as_ref().is_some_and(|s| s.onair),
-        in_snap.as_ref().is_some_and(|s| s.onair),
-        active.is_some(),
-        age,
-    );
+    let (status, issue) = if cfg.enabled && runtime.on_demand().is_idle(&sid) {
+        (StreamState::Idle, None)
+    } else {
+        stream_state(
+            cfg.enabled,
+            rt.as_deref(),
+            info.as_ref(),
+            out_snap.as_ref().is_some_and(|s| s.onair),
+            in_snap.as_ref().is_some_and(|s| s.onair),
+            active.is_some(),
+            age,
+        )
+    };
 
     let cc_total = in_snap
         .as_ref()
         .or(out_snap.as_ref())
         .map_or(0, |s| s.cc_errors);
+    let idle = status == StreamState::Idle;
     let row = StreamRow {
         id: cfg.id.clone(),
         name: cfg.name.clone().unwrap_or_else(|| cfg.id.clone()),
@@ -856,8 +861,15 @@ fn build_row(
         inputs_up: count(inputs_up),
         outputs_total: count(outputs_enabled),
         outputs_running: count(outputs_running),
-        bitrate_bps: out_snap.as_ref().map_or(0, |s| s.bitrate_bps),
-        input_bitrate_bps: in_snap.as_ref().map_or(0, |s| s.bitrate_bps),
+        // The analyzers of a stopped stream still hold the numbers of its last second.
+        bitrate_bps: out_snap
+            .as_ref()
+            .filter(|_| !idle)
+            .map_or(0, |s| s.bitrate_bps),
+        input_bitrate_bps: in_snap
+            .as_ref()
+            .filter(|_| !idle)
+            .map_or(0, |s| s.bitrate_bps),
         cc_errors: cc_total,
         cc_errors_1m: 0,
         scrambled: in_snap

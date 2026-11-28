@@ -4,5 +4,6 @@
 pub mod engine;
 pub mod epg;
 pub mod http;
+pub mod logging;
 pub mod run;
 pub mod wiring;

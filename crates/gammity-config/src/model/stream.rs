@@ -28,6 +28,16 @@ pub struct Stream {
     /// Free-form tags for grouping and filtering.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// Category (group) of the stream in M3U playlists (`group-title`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// URL of the stream's logo, for M3U playlists (`tvg-logo`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo: Option<String>,
+    /// Channel id of the stream in M3U playlists (`tvg-id`). Default: `epg.xmltv_id`, else
+    /// the stream id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tvg_id: Option<String>,
     /// Disabled streams are not started.
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]

@@ -7,7 +7,8 @@
       { "bind": "127.0.0.1:8000", "roles": ["api", "ui"] },
       { "bind": "0.0.0.0:8080", "roles": ["play"] }
     ],
-    "trusted_proxies": ["10.0.0.0/8"]
+    "trusted_proxies": ["10.0.0.0/8"],
+    "playlist": { "default_output": "ts" }
   },
   "auth": {
     "session_ttl_s": 43200,
@@ -17,7 +18,21 @@
     { "name": "admin", "password_hash": "$argon2id$v=19$m=19456,t=2,p=1$d0ZwXkR2fwK3m8bHB6UJxg$DxdZ98jucdLps3iiwYEbI8dfqu3rYpg/94DrKVP2D5M", "role": "admin" },
     { "name": "noc", "password_hash": "$argon2id$v=19$m=19456,t=2,p=1$dKdnVjnsiWsG+5ftfWsMQQ$3U0Fo811YOkrKb4XtNHLc6IwMxrQcSWFJEeayQFVAcU", "role": "observer" }
   ],
-  "logging": { "level": "info", "format": "text", "stdout": true, "ring_size": 2000 },
+  "logging": {
+    "level": "info", "format": "text", "stdout": true, "ring_size": 2000,
+    "file": { "path": "/var/log/gammity/gammity.log", "max_size_mb": 50, "keep": 5 },
+    "syslog": { "address": "udp://127.0.0.1:514", "facility": "daemon" }
+  },
+  "monitoring": {
+    "exporters": [
+      { "type": "influxdb", "id": "influx", "url": "http://influx.example.net:8086",
+        "org": "tv", "bucket": "gammity", "token": "${env:INFLUX_TOKEN}", "interval_s": 10,
+        "tags": { "site": "headend-1" } },
+      { "type": "webhook", "id": "ops", "url": "https://hooks.example.net/gammity",
+        "events": ["stream_onair", "stream_offair", "input_switch"], "errors_threshold": 100 },
+      { "type": "zabbix", "id": "zabbix", "address": "zabbix.example.net:10051", "host": "gammity-1" }
+    ]
+  },
   "epg": {
     "sources": [
       { "id": "nl", "url": "https://epg.example.net/nl.xml.gz", "refresh_s": 21600, "timezone": "Europe/Amsterdam" }
@@ -28,6 +43,8 @@
       "id": "npo1",
       "name": "NPO 1 HD",
       "tags": ["nl", "hd"],
+      "category": "National",
+      "logo": "https://img.example.net/npo1.png",
       "inputs": [
         { "id": "main", "type": "udp", "address": "232.10.1.1", "port": 5000, "interface": "eth1",
           "source": "10.20.0.5", "pnr": 1010 },
@@ -56,6 +73,7 @@
     {
       "id": "test",
       "name": "Test card",
+      "on_demand": { "idle_timeout_s": 60 },
       "inputs": [{ "id": "f", "type": "file", "path": "/var/lib/gammity/test.ts", "loop": true }],
       "outputs": [{ "id": "ts", "type": "http_ts" }]
     }

@@ -14,13 +14,18 @@ pub mod dto;
 mod epg_http;
 pub mod history;
 pub mod logs;
+pub mod metrics;
+pub mod monitoring;
 pub mod play;
+mod playlist;
 mod preview_http;
 mod psi_detail;
 mod router;
 mod routes;
+pub mod snapshot;
 pub mod stats_hub;
 mod sys;
+pub mod tls;
 mod ui;
 pub mod ws;
 
@@ -78,6 +83,7 @@ struct ApiInner {
     epg: Option<EpgManager>,
     previews: Option<PreviewRegistry>,
     auth: AuthState,
+    metrics: metrics::Metrics,
 }
 
 /// Everything the API handlers read and control. Cheap to clone; clones share state.
@@ -111,6 +117,7 @@ impl ApiState {
                 epg: None,
                 previews: None,
                 auth,
+                metrics: metrics::Metrics::default(),
             }),
         };
         (state, rx)
@@ -132,6 +139,7 @@ impl ApiState {
                 epg: inner.epg.clone(),
                 previews: inner.previews.clone(),
                 auth: inner.auth.clone(),
+                metrics: inner.metrics.clone(),
             }),
         }
     }
@@ -152,6 +160,7 @@ impl ApiState {
                 epg: Some(epg),
                 previews: inner.previews.clone(),
                 auth: inner.auth.clone(),
+                metrics: inner.metrics.clone(),
             }),
         }
     }
@@ -174,6 +183,7 @@ impl ApiState {
                 epg: inner.epg.clone(),
                 previews: Some(previews),
                 auth: inner.auth.clone(),
+                metrics: inner.metrics.clone(),
             }),
         }
     }
@@ -192,7 +202,16 @@ impl ApiState {
 
     /// Starts the stats hub task; it ends with the state's cancellation token.
     pub fn start(&self) -> tokio::task::JoinHandle<()> {
+        self.inner
+            .metrics
+            .spawn(self.inner.runtime.events(), self.inner.cancel.clone());
         self.inner.hub.spawn(self.inner.cancel.clone())
+    }
+
+    /// Counters that need memory (for `/metrics`).
+    #[must_use]
+    pub fn metrics(&self) -> &metrics::Metrics {
+        &self.inner.metrics
     }
 
     /// Login sessions, API tokens and the login rate limit.
@@ -289,8 +308,16 @@ pub async fn serve_router(
         axum::serve(listener.tap_io(tune_connection), service).with_graceful_shutdown(async move {
             shutdown.cancelled().await;
         });
+    drain(server, &cancel).await
+}
+
+/// Runs `server` until it ends, or until [`SHUTDOWN_GRACE`] after `cancel` fired.
+async fn drain(
+    server: impl std::future::IntoFuture<Output = io::Result<()>>,
+    cancel: &CancellationToken,
+) -> io::Result<()> {
     tokio::select! {
-        res = server => res,
+        res = server.into_future() => res,
         () = async {
             cancel.cancelled().await;
             tokio::time::sleep(SHUTDOWN_GRACE).await;

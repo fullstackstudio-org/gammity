@@ -69,6 +69,9 @@ struct AppState {
     play: Option<play::PlayState>,
     ui: bool,
     api: Option<ApiState>,
+    /// The API state whatever the roles are: the playlist and the public `/metrics` of a
+    /// play listener read the config and the runtime through it.
+    shared: Option<ApiState>,
 }
 
 /// How long a restart request waits for the engine.
@@ -108,8 +111,10 @@ pub fn router_with_api(
         play: if roles.play { play } else { None },
         ui: roles.ui,
         api: api.clone().filter(|_| roles.ui || roles.api),
+        shared: api.clone(),
     };
     let mut router = Router::new();
+    let api_for_metrics = api.clone().filter(|_| roles.api);
     if roles.api {
         let routes: Router<AppState> = match api {
             Some(api) => Router::new()
@@ -167,8 +172,35 @@ pub fn router_with_api(
             None => Router::new().route("/health", get(health)),
         };
         router = router.nest("/api/v1", routes.fallback(api_not_found));
+        if let Some(api) = api_for_metrics {
+            // Prometheus scrapes `/metrics` at the root, with the same login rules as the API
+            // (any dashboard role or API token; localhost while no users exist).
+            let metrics: Router<AppState> = Router::new()
+                .route("/metrics", get(metrics_get))
+                .layer(middleware::from_fn_with_state(api.clone(), guard))
+                .with_state(api);
+            router = router.merge(metrics);
+        }
     }
     router.fallback(fallback).with_state(state)
+}
+
+/// `GET /metrics`: the Prometheus exposition.
+async fn metrics_get(State(api): State<ApiState>) -> Response {
+    metrics_response(&api)
+}
+
+fn metrics_response(api: &ApiState) -> Response {
+    let mut r = Response::new(axum::body::Body::from(crate::metrics::render(api)));
+    r.headers_mut().insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static(crate::metrics::CONTENT_TYPE),
+    );
+    r.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    r
 }
 
 async fn health() -> Json<Value> {
@@ -808,10 +840,34 @@ async fn fallback(State(state): State<AppState>, request: Request) -> Response {
         .api
         .as_ref()
         .and_then(|api| host_violation(api, &request));
+    let is_tls = request
+        .extensions()
+        .get::<crate::tls::ListenerTls>()
+        .is_some();
     let (parts, _body) = request.into_parts();
     let path = parts.uri.path();
     if path == "/api" || path.starts_with("/api/") {
         return api_not_found().await;
+    }
+    if state.play.is_some()
+        && let Some(api) = &state.shared
+    {
+        let peer = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|c| c.0);
+        // Prometheus on a play listener, only when the config makes it public.
+        if path == "/metrics" && api.config().config().http.metrics_public {
+            return metrics_response(api);
+        }
+        if matches!(path, "/playlist.m3u8" | "/playlist.m3u") {
+            return if api.config().config().http.playlist.enabled {
+                crate::playlist::serve(api, &parts.method, &parts.uri, &parts.headers, peer, is_tls)
+                    .await
+            } else {
+                (StatusCode::NOT_FOUND, "playlists are not enabled\n").into_response()
+            };
+        }
     }
     if let Some(play) = &state.play {
         let peer = parts

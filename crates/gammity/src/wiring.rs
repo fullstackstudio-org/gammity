@@ -2,7 +2,7 @@
 //!
 //! Pure functions, no tasks: [`build_stream`] turns one [`Stream`] of the config into a
 //! [`StreamSpec`] for the supervisor plus the [`StreamRuntime`] record for the API. Parts of
-//! the config that this build does not implement yet (on demand, ...) are ignored with a
+//! the config that this build does not implement yet are ignored with a
 //! warning instead of failing the stream; problems that make an input or output unusable are
 //! recorded in the runtime record.
 
@@ -431,11 +431,6 @@ pub fn processing_spec(
 }
 
 fn unsupported_stream_fields(stream: &Stream, base: &str, warnings: &mut Vec<String>) {
-    if stream.on_demand.is_some() {
-        warnings.push(format!(
-            "{base}.on_demand: is not supported yet; the stream always runs"
-        ));
-    }
     if stream.epg.is_some() && stream.processing.psi.mode == ConfigPsiMode::Passthrough {
         warnings.push(format!(
             "{base}.epg: EIT is only generated with processing.psi.mode \"regenerate\""
