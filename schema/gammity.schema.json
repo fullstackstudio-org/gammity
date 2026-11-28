@@ -6078,6 +6078,14 @@
             "integer",
             "null"
           ]
+        },
+        "udp_flush_ms": {
+          "default": 4,
+          "description": "UDP outputs without `cbr_kbps` send at most one batch of datagrams per this many\nmilliseconds (one `sendmmsg` call on Linux); chunks arriving in between wait for the\nend of the window. `0` sends every chunk at once. Applies live.",
+          "format": "uint32",
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "type": "object"

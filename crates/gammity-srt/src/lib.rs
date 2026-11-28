@@ -63,6 +63,8 @@ const MAX_BW_KBPS: u64 = 10_000_000;
 const RECV_ROOM: usize = 1500;
 /// Size of a receive slab: one allocation per this many bytes, not per message.
 const RECV_SLAB: usize = 64 * 1024;
+/// Messages one [`SrtConnection::recv_batch`] takes at most.
+pub const MAX_BATCH_MESSAGES: usize = 32;
 /// After the peer closed, data still in the latency buffer is read out for at most this
 /// long (libsrt only hands it out once its delivery time has come).
 const DRAIN_LIMIT: Duration = Duration::from_secs(2);
@@ -829,19 +831,42 @@ impl SrtConnection {
     /// Cancel-safe: a message is only taken from libsrt when it is returned. Messages are
     /// zero-copy slices of a 64 KiB receive slab.
     pub async fn recv(&mut self) -> Option<Bytes> {
-        poll_fn(|cx| self.poll_recv(cx)).await
+        poll_fn(|cx| self.poll_recv(cx, 1)).await
     }
 
-    fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<Bytes>> {
-        if self.buf.capacity() - self.buf.len() < RECV_ROOM {
-            self.buf.reserve(RECV_SLAB);
+    /// Like [`SrtConnection::recv`], but takes every message that is ready (at most
+    /// [`MAX_BATCH_MESSAGES`]) and returns them back to back as one buffer. Waits only when
+    /// none is ready. Live-mode messages are a byte stream of TS packets, so the
+    /// concatenation is what a reader would have seen message by message. Cancel-safe.
+    pub async fn recv_batch(&mut self) -> Option<Bytes> {
+        poll_fn(|cx| self.poll_recv(cx, MAX_BATCH_MESSAGES)).await
+    }
+
+    fn poll_recv(&mut self, cx: &mut Context<'_>, max_messages: usize) -> Poll<Option<Bytes>> {
+        // Room for the whole batch up front, so the messages stay contiguous in one slab.
+        let room = RECV_ROOM * max_messages.max(1);
+        if self.buf.capacity() - self.buf.len() < room {
+            self.buf.reserve(RECV_SLAB.max(room));
         }
         // Register before trying, so that a wake-up between the try and the wait is not lost.
         self.conn.register_reader(cx.waker());
         loop {
             match self.conn.sock().recv_into(&mut self.buf) {
                 Ok(0) => return Poll::Pending,
-                Ok(n) => return Poll::Ready(Some(self.buf.split_to(n).freeze())),
+                Ok(mut total) => {
+                    // More messages that are ready now; a failure here (nothing left, or the
+                    // connection broke) ends the batch and shows up on the next call.
+                    for _ in 1..max_messages {
+                        if self.buf.capacity() - self.buf.len() < RECV_ROOM {
+                            break;
+                        }
+                        match self.conn.sock().recv_into(&mut self.buf) {
+                            Ok(n) if n > 0 => total += n,
+                            _ => break,
+                        }
+                    }
+                    return Poll::Ready(Some(self.buf.split_to(total).freeze()));
+                }
                 Err(e) if e.code == ffi::SRT_EASYNCRCV && !self.conn.is_broken() => {
                     return Poll::Pending;
                 }

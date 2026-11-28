@@ -14,8 +14,14 @@
 //!   disconnected; the listener keeps waiting. With re-checks (`recheck_s` of the backend) a
 //!   refusal later disconnects the sender with the reason `access revoked`.
 //!
-//! The transport hands out SRT messages as zero-copy slices of a 64 KiB receive slab; the
-//! aligner publishes zero-copy slices of those messages.
+//! Every wake-up takes all messages that are ready ([`SrtConnection::recv_batch`]); libsrt
+//! releases them in bursts (its delivery thread), so a channel costs one wake-up per burst
+//! rather than per 1316-byte message. The transport hands out a batch as one zero-copy slice
+//! of its receive slab; it is published as zero-copy slices of at most 7 packets, so the
+//! source bus (sized in chunks) holds as much data as before.
+//!
+//! Waiting a few milliseconds between reads to make the bursts larger was measured and
+//! dropped: libsrt signals its delivery thread on every message read, so it saved nothing.
 
 use std::hash::{Hash, Hasher};
 use std::net::IpAddr;
@@ -49,6 +55,8 @@ const MAX_BACKOFF: Duration = Duration::from_secs(30);
 const DEFAULT_STALL_S: u32 = 5;
 /// How often the link statistics are copied into [`SrtStats`].
 const STATS_INTERVAL: Duration = Duration::from_secs(1);
+/// Largest chunk published on the source bus: 7 packets, one SRT message.
+const BUS_CHUNK: usize = 7 * gammity_ts::packet::TS_PACKET_SIZE;
 
 /// Counters of an SRT source; they survive restarts and reconnects of the source.
 ///
@@ -471,7 +479,7 @@ impl SrtSource {
                 biased;
                 () = ctx.cancel.cancelled() => break Ended::Cancelled,
                 () = cancelled(revoked) => break Ended::Lost { reason: "access ended by the access policy".into(), got_data },
-                data = conn.recv() => match data {
+                data = conn.recv_batch() => match data {
                     Some(payload) => {
                         got_data = true;
                         deadline = Instant::now() + self.stall;
@@ -525,7 +533,13 @@ impl SrtSource {
                 // Straddles two messages (a sender that does not send whole packets).
                 Aligned::Carried(bytes) => Bytes::copy_from_slice(bytes),
             };
-            ctx.publish(TsChunk::new_unchecked(data, now));
+            // Bus-sized chunks (zero-copy slices): the source bus counts chunks, so larger
+            // ones would make its ring hold (and keep in memory) far more data.
+            let mut rest = data;
+            while rest.len() > BUS_CHUNK {
+                ctx.publish(TsChunk::new_unchecked(rest.split_to(BUS_CHUNK), now));
+            }
+            ctx.publish(TsChunk::new_unchecked(rest, now));
         });
         self.aligner_sync.sync(&self.aligner, &self.stats.align);
     }

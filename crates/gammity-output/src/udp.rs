@@ -2,7 +2,13 @@
 //!
 //! Without `cbr_kbps`, one bus chunk (at most 7 packets, 1316 bytes) becomes one datagram.
 //! With `packets_per_datagram` below 7 a chunk is split; a chunk is never merged with the next
-//! one, so the latency stays at the stream's `flush_ms`.
+//! one. Datagrams are sent in batches: when a chunk arrives the output takes every chunk that
+//! is ready and sends them all with as few system calls as possible (`sendmmsg`, up to 64
+//! datagrams per call, on Linux; one `send` per datagram elsewhere). After a batch it does not
+//! look at the bus again for `settings.udp_flush_ms` (default 4 ms, read live from
+//! [`gammity_core::tuning`]): a chunk arriving within that window waits for its end, so a busy
+//! output sends at most one batch per window, while a slow one sends every chunk at once. A
+//! full send buffer waits for room, as a single send did. `udp_flush_ms: 0` never waits.
 //!
 //! With `cbr_kbps` the output hands its packets to the shared CBR pacer (see
 //! [`crate::pacer`]), which sends them at a constant bitrate with null padding and restamped
@@ -36,6 +42,7 @@ use tokio::net::UdpSocket;
 
 use crate::OutputBuildError;
 use crate::net;
+use crate::pacer::sys::MAX_BATCH;
 use crate::pacer::{self, CbrStats, ClockMode, FlowConfig, PacedSink, Pacer, SendReport, Shaping};
 use crate::rtp::{RTP_HEADER_LEN, RtpState};
 use crate::sap;
@@ -279,7 +286,9 @@ impl Output for UdpOutputTask {
             None => Path::Direct(Sender {
                 socket: UdpSocket::from_std(socket)?,
                 rtp: p.rtp.then(RtpState::new),
+                // Grows to the largest batch seen; a low-bitrate output stays small.
                 buf: Vec::with_capacity(RTP_HEADER_LEN + 7 * 204),
+                ends: Vec::new(),
                 per_datagram: p.packets_per_datagram * TS_PACKET_SIZE,
                 ts_204: p.ts_size == 204,
                 stats: &self.stats,
@@ -292,11 +301,36 @@ impl Output for UdpOutputTask {
             .reload
             .map(|(h, m)| Box::pin(tokio::time::sleep(until_reload(h, m))));
         let mut sap_tick = tokio::time::interval(sap::SAP_INTERVAL);
+        // Direct path: datagrams are waiting until this instant (the bus is not read
+        // meanwhile; its ring holds what arrives).
+        let mut hold: Option<tokio::time::Instant> = None;
+        // When the direct path last sent a batch.
+        let mut last_send: Option<tokio::time::Instant> = None;
+        let cancel = ctx.cancel.clone();
         let cancelled = loop {
             tokio::select! {
-                event = ctx.next() => match event {
+                event = ctx.next(), if hold.is_none() => match event {
                     OutputEvent::Chunk(chunk) => match &mut path {
-                        Path::Direct(sender) => sender.send_chunk(&chunk).await,
+                        Path::Direct(sender) => {
+                            sender.push(&chunk);
+                            let now = tokio::time::Instant::now();
+                            // Hold only while the last batch is less than a window old: a
+                            // slow stream sends at once (one wake-up per chunk, as before),
+                            // a busy one sends at most once per window.
+                            let due = last_send
+                                .map(|t| t + gammity_core::tuning::udp_flush())
+                                .filter(|&due| due > now);
+                            if let Some(due) = due {
+                                hold = Some(due);
+                            } else {
+                                last_send = Some(now);
+                                match sender.drain(&mut ctx).await {
+                                    Drained::Empty => {}
+                                    Drained::More => hold = Some(now),
+                                    Drained::Closed => break false,
+                                }
+                            }
+                        }
                         Path::Paced(flow) => {
                             flow.push(chunk.data());
                         }
@@ -306,6 +340,23 @@ impl Output for UdpOutputTask {
                     OutputEvent::Closed => break false,
                     OutputEvent::Cancelled => break true,
                 },
+                () = sleep_until(hold), if hold.is_some() => {
+                    hold = None;
+                    if let Path::Direct(sender) = &mut path {
+                        last_send = Some(tokio::time::Instant::now());
+                        match sender.drain(&mut ctx).await {
+                            Drained::Empty => {}
+                            Drained::More => hold = Some(tokio::time::Instant::now()),
+                            Drained::Closed => break false,
+                        }
+                    }
+                }
+                () = cancel.cancelled(), if hold.is_some() => {
+                    if let Path::Direct(sender) = &mut path {
+                        sender.flush().await;
+                    }
+                    break true;
+                }
                 () = wait_reload(&mut reload) => {
                     let socket = open_socket(p)?;
                     match &mut path {
@@ -455,6 +506,14 @@ mod handover {
     }
 }
 
+/// Resolves at `at`; never without one.
+async fn sleep_until(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
 /// Resolves when the reload timer fires; never when there is none.
 async fn wait_reload(reload: &mut Option<Pin<Box<tokio::time::Sleep>>>) {
     match reload {
@@ -495,11 +554,27 @@ fn next_reload(
     None
 }
 
+/// Chunks taken by one [`Sender::drain`] at most before it lets other tasks run.
+const MAX_DRAIN_CHUNKS: usize = 1024;
+
+/// What [`Sender::drain`] left behind.
+enum Drained {
+    /// Everything ready was sent.
+    Empty,
+    /// It stopped at [`MAX_DRAIN_CHUNKS`]; more chunks are ready.
+    More,
+    /// The bus closed (what was taken is sent).
+    Closed,
+}
+
+/// The direct (non-CBR) path: collects datagrams and sends them in batches.
 struct Sender<'a> {
     socket: UdpSocket,
     rtp: Option<RtpState>,
-    /// Scratch buffer for RTP and 204-byte datagrams.
+    /// The waiting datagrams, back to back.
     buf: Vec<u8>,
+    /// End offset in `buf` of each waiting datagram.
+    ends: Vec<usize>,
     per_datagram: usize,
     ts_204: bool,
     stats: &'a UdpOutputStats,
@@ -507,28 +582,87 @@ struct Sender<'a> {
 }
 
 impl Sender<'_> {
-    async fn send_chunk(&mut self, chunk: &TsChunk) {
+    /// Turns `chunk` into waiting datagrams (RTP header and 204-byte padding included).
+    fn push(&mut self, chunk: &TsChunk) {
         for payload in chunk.data().chunks(self.per_datagram) {
-            let result = if self.rtp.is_none() && !self.ts_204 {
-                self.socket.send(payload).await
+            if let Some(rtp) = &mut self.rtp {
+                self.buf.extend_from_slice(&rtp.next_header(chunk.recv()));
+            }
+            if self.ts_204 {
+                for packet in payload.chunks(TS_PACKET_SIZE) {
+                    self.buf.extend_from_slice(packet);
+                    self.buf.extend_from_slice(&ZEROS_204);
+                }
             } else {
-                self.buf.clear();
-                if let Some(rtp) = &mut self.rtp {
-                    self.buf.extend_from_slice(&rtp.next_header(chunk.recv()));
+                self.buf.extend_from_slice(payload);
+            }
+            self.ends.push(self.buf.len());
+        }
+    }
+
+    /// Takes every chunk that is ready on the bus and sends all waiting datagrams.
+    async fn drain(&mut self, ctx: &mut OutputCtx) -> Drained {
+        let mut taken = 0usize;
+        let outcome = loop {
+            if self.ends.len() >= MAX_BATCH {
+                self.flush().await;
+            }
+            if taken == MAX_DRAIN_CHUNKS {
+                break Drained::More;
+            }
+            match ctx.try_next() {
+                Some(OutputEvent::Chunk(chunk)) => {
+                    self.push(&chunk);
+                    taken += 1;
                 }
-                if self.ts_204 {
-                    for packet in payload.chunks(TS_PACKET_SIZE) {
-                        self.buf.extend_from_slice(packet);
-                        self.buf.extend_from_slice(&ZEROS_204);
-                    }
-                } else {
-                    self.buf.extend_from_slice(payload);
+                // Counted by the context; nothing to repair on UDP.
+                Some(OutputEvent::Lagged(_)) => {}
+                Some(OutputEvent::Closed) => break Drained::Closed,
+                Some(OutputEvent::Cancelled) | None => break Drained::Empty,
+            }
+        };
+        self.flush().await;
+        outcome
+    }
+
+    /// Sends every waiting datagram, in order. A full send buffer waits for room (no loss);
+    /// other errors are counted and the datagram is skipped.
+    async fn flush(&mut self) {
+        let mut next = 0usize;
+        while next < self.ends.len() {
+            let mut batch: [&[u8]; MAX_BATCH] = [&[]; MAX_BATCH];
+            let mut n = 0;
+            let mut start = if next == 0 { 0 } else { self.ends[next - 1] };
+            for &end in &self.ends[next..] {
+                if n == MAX_BATCH {
+                    break;
                 }
-                self.socket.send(&self.buf).await
+                batch[n] = &self.buf[start..end];
+                start = end;
+                n += 1;
+            }
+            let batch = &batch[..n];
+            let result = loop {
+                if let Err(e) = self.socket.writable().await {
+                    break Err(e);
+                }
+                match self.socket.try_io(tokio::io::Interest::WRITABLE, || {
+                    pacer::sys::send_some(&self.socket, batch)
+                }) {
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    other => break other,
+                }
             };
             match result {
-                Ok(_) => self.stats.datagrams.inc(),
-                Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => self.stats.refused.inc(),
+                Ok(sent) => {
+                    self.stats.datagrams.add(sent as u64);
+                    next += sent.max(1);
+                }
+                Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
+                    self.stats.refused.inc();
+                    next += 1;
+                }
                 Err(e) => {
                     self.stats.send_errors.inc();
                     // Log the first error and then one in a thousand, so a dead interface
@@ -537,9 +671,12 @@ impl Sender<'_> {
                         tracing::warn!("UDP send failed: {e}");
                     }
                     self.errors_logged += 1;
+                    next += 1;
                 }
             }
         }
+        self.buf.clear();
+        self.ends.clear();
     }
 }
 

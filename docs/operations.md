@@ -1,9 +1,64 @@
-# Operations: TLS, metrics, on-demand streams, playlists, slates, radio, mosaic, several servers, monitoring export, logging
+# Operations: installation, TLS, metrics, on-demand streams, playlists, slates, radio, mosaic, several servers, monitoring export, logging, batching
 
-This page covers what you need to run gammity in production: HTTPS on the listeners, the Prometheus endpoint,
-streams that only run while somebody watches, M3U playlists, pushing metrics and events to other systems, and
-where the logs go. The settings are part of the config file (see `schema/gammity.schema.json`); all of them
-apply on a config reload, except where noted.
+This page covers what you need to run gammity in production: installing it as a service, HTTPS on the
+listeners, the Prometheus endpoint, streams that only run while somebody watches, M3U playlists, pushing metrics
+and events to other systems, where the logs go and the batching knobs of the datapath. The settings are part of
+the config file (see `schema/gammity.schema.json`); all of them apply on a config reload, except where noted.
+
+## Installing as a service
+
+Releases are built by `.github/workflows/release.yml` when a tag `vX.Y.Z` is pushed: one static (musl) binary
+for `x86_64` and one for `aarch64`, with the dashboard embedded. Each release has
+`gammity-<version>-<arch>-linux-musl.tar.gz` (binary, `gammity.service`, licences, README), the bare binary
+`gammity-<arch>-linux-musl` and `SHA256SUMS`. The binary has no runtime dependencies besides a Linux kernel;
+`ffmpeg` is only needed for previews.
+
+```sh
+# Download the archive for your architecture and SHA256SUMS from the release page, then:
+sha256sum -c --ignore-missing SHA256SUMS
+tar xzf gammity-<version>-x86_64-linux-musl.tar.gz
+cd gammity-<version>-x86_64-linux-musl
+
+install -m 0755 gammity /usr/local/bin/gammity
+useradd --system --home-dir /var/lib/gammity --shell /usr/sbin/nologin gammity
+install -d -o gammity -g gammity -m 0750 /etc/gammity
+sudo -u gammity gammity init /etc/gammity/gammity.json   # starter config; edit it
+gammity check /etc/gammity/gammity.json
+
+install -m 0644 gammity.service /etc/systemd/system/gammity.service
+systemctl daemon-reload
+systemctl enable --now gammity
+journalctl -u gammity -f
+```
+
+What the unit (`packaging/gammity.service`) does:
+
+- runs `gammity run -c /etc/gammity/gammity.json` as the dedicated user `gammity`; `/etc/gammity` stays
+  writable because the API writes config changes back (atomically, via a file in the same directory). For a
+  read-only config, set `settings.config_writable: false` (or add `--read-only-config`) and remove
+  `ReadWritePaths=/etc/gammity`.
+- `systemctl reload gammity` sends `SIGHUP`, which reloads the config like the file watcher does: only what
+  changed restarts.
+- `StateDirectory=gammity` creates `/var/lib/gammity`; point `settings.data_dir` there (stream pictures).
+  `LogsDirectory=gammity` creates `/var/log/gammity` for `logging.file`; standard output goes to the journal.
+- `LimitNOFILE=1048576`: every input, output, HTTP client and HLS segment needs descriptors.
+- `SupplementaryGroups=video` gives access to `/dev/dvb/adapter*` (check the group with `ls -l /dev/dvb/*`).
+- capabilities: `CAP_NET_BIND_SERVICE` for HTTP ports below 1024 and `CAP_SYS_NICE` (with
+  `LimitRTPRIO=10`) so the CBR pacer can use `SCHED_FIFO`; it works without both if you drop them.
+- hardening: `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, kernel and cgroup protection, a
+  `@system-service` system call filter and the address families `AF_INET`, `AF_INET6`, `AF_UNIX` and
+  `AF_NETLINK`. Multicast (sending, `join`, IGMP/MLD membership of inputs) needs nothing more. Devices are not
+  hidden (`PrivateDevices` is off) because DVB adapters live in `/dev`.
+
+For high bitrates raise the socket buffer limits, which cap `socket_buffer_kb` and the SRT/UDP receive buffers:
+
+```sh
+cat > /etc/sysctl.d/90-gammity.conf <<'EOF'
+net.core.rmem_max = 16777216
+net.core.wmem_max = 16777216
+EOF
+sysctl --system
+```
 
 ## HTTPS on a listener
 

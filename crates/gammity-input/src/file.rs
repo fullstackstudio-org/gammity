@@ -4,9 +4,12 @@
 //!
 //! The file is split into segments that each end on a packet carrying the PCR of the (first
 //! seen) PCR PID. A segment lasts as long as the PCR difference to the previous segment, and its
-//! packets are spread evenly over that time, in chunks of at most 7 packets. Time is scheduled
-//! from the end of the previous segment (not from "now"), so sleeping jitter does not
-//! accumulate; only when the task fell more than 250 ms behind is the clock reset.
+//! packets are spread evenly over that time. The source wakes at most once per
+//! [`PACE_QUANTUM`] and then publishes every packet that is due at once (in chunks of 7
+//! packets), so a high-bitrate file costs one wake-up per few milliseconds rather than one per
+//! 7 packets. Time is scheduled from the end of the previous segment (not
+//! from "now"), so sleeping jitter does not accumulate; only when the task fell more than
+//! 250 ms behind is the clock reset.
 //!
 //! PCR steps that are zero-length or longer than one second (a splice, a wrap that is not
 //! one) count as a jump: the segment then lasts a nominal 40 ms and `pcr_jumps` is incremented.
@@ -50,8 +53,10 @@ use tokio::time::Instant;
 
 use crate::{AlignStats, AlignerSync, InputError, SLAB_SIZE};
 
-/// Packets per published chunk (matches the stream bus limit).
+/// Chunks are cut in multiples of this many packets where possible (one stream bus chunk).
 const PACKETS_PER_CHUNK: usize = 7;
+/// The source wakes at most once per this long to publish what is due.
+const PACE_QUANTUM: Duration = Duration::from_millis(4);
 /// A PCR step longer than this is a jump rather than a real interval.
 const MAX_PCR_STEP: Duration = Duration::from_secs(1);
 /// Duration assumed for a segment after a PCR jump.
@@ -123,6 +128,7 @@ impl SourceFactory for FileFactory {
             looped: self.looped,
             stats: Arc::clone(&self.stats),
             sched_end: Instant::now(),
+            last_publish: None,
             last_pcr: None,
             pcr_pid: None,
             looping: LoopFixer::new(),
@@ -136,6 +142,8 @@ struct FileSource {
     stats: Arc<FileStats>,
     /// When the segment that was scheduled last ends.
     sched_end: Instant,
+    /// When the last chunk was published (wake-ups are at least [`PACE_QUANTUM`] apart).
+    last_publish: Option<Instant>,
     last_pcr: Option<Pcr>,
     pcr_pid: Option<u16>,
     /// Per-pass rewriting of continuity counters and PCR discontinuity flags.
@@ -372,7 +380,9 @@ impl FileSource {
         self.emit(pending, n, start, span, ctx).await
     }
 
-    /// Publishes `n` packets spread evenly over `span` starting at `start`. False on cancel.
+    /// Publishes `n` packets spread evenly over `span` starting at `start`: wakes when the
+    /// next packet is due (but not sooner than [`PACE_QUANTUM`] after the last publication)
+    /// and publishes everything due by then. False on cancel.
     async fn emit(
         &mut self,
         pending: &mut BytesMut,
@@ -383,29 +393,53 @@ impl FileSource {
     ) -> bool {
         let mut sent = 0usize;
         while sent < n {
-            let count = (n - sent).min(PACKETS_PER_CHUNK);
-            sent += count;
+            let mut upto = n;
             if !span.is_zero() {
-                // Nanosecond counts of a sub-second span fit in u64 comfortably.
-                let offset = span.as_nanos() * sent as u128 / n as u128;
-                let due = start + Duration::from_nanos(u64::try_from(offset).unwrap_or(u64::MAX));
-                if due > Instant::now() + SLEEP_FLOOR {
+                let wake = due_at(start, span, sent + 1, n)
+                    .max(self.last_publish.map_or(start, |t| t + PACE_QUANTUM));
+                if wake > Instant::now() + SLEEP_FLOOR {
                     tokio::select! {
                         biased;
                         () = ctx.cancel.cancelled() => return false,
-                        () = tokio::time::sleep_until(due) => {}
+                        () = tokio::time::sleep_until(wake) => {}
                     }
                 }
+                upto = due_by(start, span, n, Instant::now() + SLEEP_FLOOR);
+                // At least one packet; whole groups of 7 where the segment allows.
+                let count = upto.saturating_sub(sent).max(1);
+                upto = (sent + count.div_ceil(PACKETS_PER_CHUNK) * PACKETS_PER_CHUNK).min(n);
             }
-            let mut data = pending.split_to(count * TS_PACKET_SIZE);
+            let mut data = pending.split_to((upto - sent) * TS_PACKET_SIZE);
             for packet in data.as_chunks_mut::<TS_PACKET_SIZE>().0 {
                 self.looping.process(packet);
             }
-            let data = data.freeze();
-            ctx.publish(TsChunk::new_unchecked(data, std::time::Instant::now()));
+            // Published as bus-sized chunks (zero-copy slices), in one go.
+            let mut rest = data.freeze();
+            let recv = std::time::Instant::now();
+            while rest.len() > PACKETS_PER_CHUNK * TS_PACKET_SIZE {
+                let head = rest.split_to(PACKETS_PER_CHUNK * TS_PACKET_SIZE);
+                ctx.publish(TsChunk::new_unchecked(head, recv));
+            }
+            ctx.publish(TsChunk::new_unchecked(rest, recv));
+            self.last_publish = Some(Instant::now());
+            sent = upto;
         }
         !ctx.cancel.is_cancelled()
     }
+}
+
+/// When packet number `k` (1-based) of `n` spread over `span` from `start` is due.
+fn due_at(start: Instant, span: Duration, k: usize, n: usize) -> Instant {
+    // Nanosecond counts of a sub-second span fit in u64 comfortably.
+    let offset = span.as_nanos() * k as u128 / n.max(1) as u128;
+    start + Duration::from_nanos(u64::try_from(offset).unwrap_or(u64::MAX))
+}
+
+/// How many of the `n` packets spread over `span` from `start` are due at `now`.
+fn due_by(start: Instant, span: Duration, n: usize, now: Instant) -> usize {
+    let elapsed = now.saturating_duration_since(start).as_nanos();
+    let due = elapsed * n as u128 / span.as_nanos().max(1);
+    usize::try_from(due).unwrap_or(usize::MAX).min(n)
 }
 
 #[cfg(test)]

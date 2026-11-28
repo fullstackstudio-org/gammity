@@ -586,6 +586,11 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
     );
     field(old.flush_ms != new.flush_ms, "flush_ms", &mut streams);
     field(
+        old.udp_flush_ms != new.udp_flush_ms,
+        "udp_flush_ms",
+        &mut live,
+    );
+    field(
         old.config_writable != new.config_writable,
         "config_writable",
         &mut live,

@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use crate::bus::{RecvError, StreamBusRx};
+use crate::bus::{RecvError, StreamBusRx, TryRecvError};
 use crate::chunk::TsChunk;
 use crate::stats::OutputStats;
 use crate::stream::StreamId;
@@ -128,6 +128,26 @@ impl OutputCtx {
                 OutputEvent::Lagged(n)
             }
             Err(RecvError::Closed) => OutputEvent::Closed,
+        }
+    }
+
+    /// Takes the next event if one is ready, without waiting: a chunk, a lag notice or the
+    /// closure of the bus. `None` when nothing is ready. Does not look at cancellation; a
+    /// batching output drains with this after [`OutputCtx::next`] and checks `cancel` itself.
+    pub fn try_next(&mut self) -> Option<OutputEvent> {
+        match self.bus.try_recv() {
+            Ok(chunk) => {
+                self.stats.chunks.inc();
+                self.stats.bytes.add(chunk.len() as u64);
+                Some(OutputEvent::Chunk(chunk))
+            }
+            Err(TryRecvError::Lagged(n)) => {
+                self.stats.lag_events.inc();
+                self.stats.dropped_chunks.add(n);
+                Some(OutputEvent::Lagged(n))
+            }
+            Err(TryRecvError::Closed) => Some(OutputEvent::Closed),
+            Err(TryRecvError::Empty) => None,
         }
     }
 

@@ -259,6 +259,8 @@ impl Engine {
             config.settings.ffmpeg_path.as_deref(),
             config.settings.preview_concurrency,
         );
+        // Batching window of UDP outputs: read on every batch, so live.
+        gammity_core::tuning::set_udp_flush_ms(config.settings.udp_flush_ms);
         let settings = wiring::stream_settings(&self.boot, &config.settings);
         let mut plans = Vec::new();
         let mut removed = Vec::new();
