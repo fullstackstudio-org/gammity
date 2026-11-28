@@ -20,6 +20,8 @@
 //! - [`session`]: registry of client sessions (HTTP-TS viewers and the like).
 //! - [`psi_snapshot`]: the latest PAT/PMT of a stream, for clients that join late.
 //! - [`runtime`]: per stream how the config was resolved (inputs, analyzers, problems).
+//! - [`mux`]: the MPTS multiplexer (pure core, SI, EIT) and its runtime ([`mux::MuxManager`]).
+//! - [`publisher`]: the running multiplexes as publishers next to the streams.
 #![forbid(unsafe_code)]
 
 pub mod access;
@@ -29,7 +31,9 @@ pub mod bus;
 pub mod chunk;
 pub mod mux;
 pub mod output;
+pub(crate) mod outputs;
 pub mod psi_snapshot;
+pub mod publisher;
 pub mod registry;
 pub mod restart;
 pub mod runtime;
@@ -58,6 +62,7 @@ pub use output::{
     Output, OutputCtx, OutputError, OutputEvent, OutputFactory, OutputId, OutputSpec, OutputStatus,
 };
 pub use psi_snapshot::PsiSnapshot;
+pub use publisher::{MuxInfo, Publisher, PublisherDirectory};
 pub use registry::{RegistryConfig, RegistryError, SourceRegistry, SourceSubscription};
 pub use restart::{Backoff, RestartPolicy};
 pub use runtime::{

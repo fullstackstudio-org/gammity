@@ -24,12 +24,12 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::bus::StreamBusTx;
-use crate::output::{OutputCtx, OutputId, OutputSpec, OutputStatus};
+use crate::output::{OutputId, OutputSpec, OutputStatus};
+use crate::outputs::{OutputEnv, OutputSet, supervise_attempt};
 use crate::psi_snapshot::PsiSnapshot;
+use crate::publisher::{MuxInfo, Publisher, PublisherDirectory};
 use crate::registry::SourceRegistry;
-use crate::restart::{
-    Backoff, Exit, RestartPolicy, STOP_TIMEOUT, TaskHandle, classify, sleep_or_cancel,
-};
+use crate::restart::{Backoff, Exit, RestartPolicy, STOP_TIMEOUT, TaskHandle, sleep_or_cancel};
 use crate::stats::{BusStats, OutputStats, StreamStats};
 use crate::stream::task::{StreamTaskCtx, run_stream};
 use crate::stream::{StreamCarry, StreamId, StreamMeta, StreamSpec};
@@ -101,10 +101,11 @@ pub struct StreamInfo {
     pub outputs: Vec<OutputInfo>,
 }
 
-/// Cheap, cloneable, lock-free view on the running streams.
+/// Cheap, cloneable, lock-free view on the running streams and multiplexes.
 #[derive(Debug, Clone)]
 pub struct SupervisorView {
     streams: Arc<ArcSwap<HashMap<StreamId, StreamInfo>>>,
+    muxes: PublisherDirectory,
 }
 
 impl SupervisorView {
@@ -117,14 +118,40 @@ impl SupervisorView {
     pub fn stream(&self, id: &StreamId) -> Option<StreamInfo> {
         self.streams.load().get(id).cloned()
     }
-}
 
-#[derive(Debug)]
-struct OutputSlot {
-    fingerprint: u64,
-    handle: TaskHandle,
-    stats: Arc<OutputStats>,
-    status: watch::Receiver<OutputStatus>,
+    /// Snapshot of all running multiplexes.
+    pub fn muxes(&self) -> Arc<HashMap<StreamId, Arc<MuxInfo>>> {
+        self.muxes.snapshot()
+    }
+
+    /// Snapshot of one multiplex.
+    pub fn mux(&self, id: &StreamId) -> Option<Arc<MuxInfo>> {
+        self.muxes.get(id)
+    }
+
+    /// The publisher (stream or multiplex; they share one id space, MUX-AD-2) with id `id`:
+    /// its bus and PSI snapshot, for play routes and other ad-hoc subscribers.
+    pub fn publisher(&self, id: &StreamId) -> Option<Publisher> {
+        if let Some(s) = self.streams.load().get(id) {
+            return Some(Publisher {
+                id: id.clone(),
+                bus: s.bus.clone(),
+                psi: Arc::clone(&s.psi),
+                mux: false,
+            });
+        }
+        self.muxes.get(id).map(|m| Publisher {
+            id: id.clone(),
+            bus: m.bus.clone(),
+            psi: Arc::clone(&m.psi),
+            mux: true,
+        })
+    }
+
+    /// The directory the multiplexes publish into.
+    pub fn mux_directory(&self) -> &PublisherDirectory {
+        &self.muxes
+    }
 }
 
 #[derive(Debug)]
@@ -137,13 +164,25 @@ struct StreamSlot {
     carry: StreamCarry,
     cancel: CancellationToken,
     runner: Option<TaskHandle>,
-    outputs: HashMap<OutputId, OutputSlot>,
+    outputs: OutputSet,
 }
 
 impl StreamSlot {
     /// Whether the stream task is supposed to run.
     fn started(&self) -> bool {
         self.runner.is_some()
+    }
+
+    /// How the outputs of this stream run.
+    fn output_env(&self, tracker: &TaskTracker, config: &SupervisorConfig) -> OutputEnv {
+        OutputEnv {
+            publisher: self.spec.id.clone(),
+            bus: self.bus.clone(),
+            cancel: self.cancel.clone(),
+            tracker: tracker.clone(),
+            restart: config.restart,
+            stop_timeout: config.stop_timeout,
+        }
     }
 }
 
@@ -172,6 +211,7 @@ impl Supervisor {
             streams: HashMap::new(),
             view: SupervisorView {
                 streams: Arc::new(ArcSwap::from_pointee(HashMap::new())),
+                muxes: PublisherDirectory::new(),
             },
             on_demand: std::collections::HashSet::new(),
         }
@@ -311,16 +351,14 @@ impl Supervisor {
             carry: StreamCarry::new(),
             cancel,
             runner: None,
-            outputs: HashMap::new(),
+            outputs: OutputSet::new(),
             spec,
         };
         if !self.on_demand.contains(&slot.spec.id) {
             slot.runner = Some(self.spawn_stream_runner(&slot));
         }
-        for out in slot.spec.outputs.clone() {
-            let o = Self::spawn_output(&self.tracker, &self.config, &slot, out.clone());
-            slot.outputs.insert(out.id, o);
-        }
+        let env = slot.output_env(&self.tracker, &self.config);
+        slot.outputs.start(&env, &slot.spec.outputs);
         self.streams.insert(slot.spec.id.clone(), slot);
     }
 
@@ -351,9 +389,7 @@ impl Supervisor {
         let timeout = self.config.stop_timeout;
         // Cancel everything of this stream at once, then wait for each task.
         slot.cancel.cancel();
-        for (_, out) in slot.outputs.drain() {
-            out.handle.stop(timeout).await;
-        }
+        slot.outputs.stop_all(timeout).await;
         if let Some(runner) = slot.runner.take() {
             runner.stop(timeout).await;
         }
@@ -365,29 +401,8 @@ impl Supervisor {
         slot: &mut StreamSlot,
         wanted: &[OutputSpec],
     ) {
-        let timeout = config.stop_timeout;
-        let stale: Vec<OutputId> = slot
-            .outputs
-            .iter()
-            .filter(|(id, o)| {
-                !wanted
-                    .iter()
-                    .any(|w| &w.id == *id && w.fingerprint == o.fingerprint)
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in stale {
-            if let Some(out) = slot.outputs.remove(&id) {
-                tracing::info!(stream = %slot.spec.id, output = %id, "stopping output");
-                out.handle.stop(timeout).await;
-            }
-        }
-        for w in wanted {
-            if !slot.outputs.contains_key(&w.id) {
-                let o = Self::spawn_output(tracker, config, slot, w.clone());
-                slot.outputs.insert(w.id.clone(), o);
-            }
-        }
+        let env = slot.output_env(tracker, config);
+        slot.outputs.reconcile(&env, wanted).await;
     }
 
     fn spawn_stream_runner(&self, slot: &StreamSlot) -> TaskHandle {
@@ -410,54 +425,12 @@ impl Supervisor {
         }
     }
 
-    fn spawn_output(
-        tracker: &TaskTracker,
-        config: &SupervisorConfig,
-        slot: &StreamSlot,
-        spec: OutputSpec,
-    ) -> OutputSlot {
-        tracing::info!(stream = %slot.spec.id, output = %spec.id, "starting output");
-        let cancel = slot.cancel.child_token();
-        let stats = Arc::new(OutputStats::default());
-        let (status_tx, status_rx) = watch::channel(OutputStatus::Idle);
-        let fingerprint = spec.fingerprint;
-        let runner = OutputRunner {
-            stream_id: slot.spec.id.clone(),
-            spec,
-            tracker: tracker.clone(),
-            bus: slot.bus.clone(),
-            stats: Arc::clone(&stats),
-            status: status_tx,
-            restart: config.restart,
-            stop_timeout: config.stop_timeout,
-            cancel: cancel.clone(),
-        };
-        OutputSlot {
-            fingerprint,
-            handle: TaskHandle {
-                cancel,
-                join: tracker.spawn(runner.run()),
-            },
-            stats,
-            status: status_rx,
-        }
-    }
-
     fn publish_view(&self) {
         let map: HashMap<StreamId, StreamInfo> = self
             .streams
             .iter()
             .map(|(id, slot)| {
-                let mut outputs: Vec<OutputInfo> = slot
-                    .outputs
-                    .iter()
-                    .map(|(oid, o)| OutputInfo {
-                        id: oid.clone(),
-                        stats: Arc::clone(&o.stats),
-                        status: o.status.clone(),
-                    })
-                    .collect();
-                outputs.sort_by(|a, b| a.id.cmp(&b.id));
+                let outputs = slot.outputs.infos();
                 let info = StreamInfo {
                     id: id.clone(),
                     meta: slot.spec.meta.clone(),
@@ -471,29 +444,6 @@ impl Supervisor {
             })
             .collect();
         self.view.streams.store(Arc::new(map));
-    }
-}
-
-/// Waits for an attempt; on cancellation stops it within `stop_timeout`. Returns `None`
-/// when cancelled, otherwise how the attempt ended.
-async fn supervise_attempt<E: std::fmt::Display>(
-    mut handle: tokio::task::JoinHandle<Result<(), E>>,
-    cancel: &CancellationToken,
-    stop_timeout: Duration,
-) -> Option<Exit> {
-    tokio::select! {
-        result = &mut handle => {
-            if cancel.is_cancelled() { None } else { Some(classify(result)) }
-        }
-        _ = cancel.cancelled() => {
-            // The attempt's token is a child of `cancel`, so it is already cancelled.
-            if tokio::time::timeout(stop_timeout, &mut handle).await.is_err() {
-                tracing::warn!("task did not stop within {stop_timeout:?}, aborting");
-                handle.abort();
-                let _ = handle.await;
-            }
-            None
-        }
     }
 }
 
@@ -531,7 +481,7 @@ impl StreamRunner {
             };
             let started = Instant::now();
             let handle = self.tracker.spawn(run_stream(ctx));
-            let Some(exit) = supervise_attempt(handle, &self.cancel, self.stop_timeout).await
+            let Some((exit, _)) = supervise_attempt(handle, &self.cancel, self.stop_timeout).await
             else {
                 break;
             };
@@ -550,59 +500,5 @@ impl StreamRunner {
             }
             self.stats.restarts.inc();
         }
-    }
-}
-
-/// Background task that keeps one output running.
-struct OutputRunner {
-    stream_id: StreamId,
-    spec: OutputSpec,
-    tracker: TaskTracker,
-    bus: StreamBusTx,
-    stats: Arc<OutputStats>,
-    status: watch::Sender<OutputStatus>,
-    restart: RestartPolicy,
-    stop_timeout: Duration,
-    cancel: CancellationToken,
-}
-
-impl OutputRunner {
-    async fn run(self) {
-        let mut backoff = Backoff::new(self.restart);
-        while !self.cancel.is_cancelled() {
-            self.stats.starts.inc();
-            self.status.send_replace(OutputStatus::Starting);
-            let ctx = OutputCtx {
-                stream_id: self.stream_id.clone(),
-                output_id: self.spec.id.clone(),
-                bus: self.bus.subscribe(),
-                status: self.status.clone(),
-                cancel: self.cancel.child_token(),
-                stats: Arc::clone(&self.stats),
-            };
-            let factory = Arc::clone(&self.spec.factory);
-            let started = Instant::now();
-            let handle = self.tracker.spawn(async move {
-                let output = factory.create()?;
-                output.run(ctx).await
-            });
-            let Some(exit) = supervise_attempt(handle, &self.cancel, self.stop_timeout).await
-            else {
-                break;
-            };
-            let reason = match exit {
-                Exit::Ok => "output ended".to_owned(),
-                Exit::Failed(e) => e,
-                Exit::Panicked(p) => format!("output panicked: {p}"),
-            };
-            self.stats.failures.inc();
-            let delay = backoff.next_delay(started.elapsed());
-            tracing::warn!(stream = %self.stream_id, output = %self.spec.id, %reason, retry_in = ?delay, "output stopped, restarting");
-            self.status.send_replace(OutputStatus::Failed { reason });
-            if !sleep_or_cancel(delay, &self.cancel).await {
-                break;
-            }
-        }
-        self.status.send_replace(OutputStatus::Stopped);
     }
 }

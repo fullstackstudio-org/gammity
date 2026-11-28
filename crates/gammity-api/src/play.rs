@@ -190,7 +190,8 @@ pub(crate) async fn serve(
         return Some((status, format!("{reason}\n")).into_response());
     }
 
-    let Some(info) = state.view.stream(endpoint.stream()) else {
+    // A stream or a multiplex: they share the id space (MUX-AD-2).
+    let Some(info) = state.view.publisher(endpoint.stream()) else {
         return Some(unavailable("stream not available"));
     };
     if head {

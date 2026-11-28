@@ -216,3 +216,32 @@ pub fn tsp_continuity(path: &Path) -> Vec<String> {
         .map(str::to_owned)
         .collect()
 }
+
+/// Runs `tsp -P pcrverify` over a capture with the constant `bitrate` (bit/s) and a jitter
+/// limit of `max_ticks` (27 MHz) and returns the PCRs it reported as out of bounds. With a
+/// given bitrate pcrverify compares every PCR with the one the byte position predicts, which
+/// is exact for a CBR multiplex; PCRs with the discontinuity indicator start over.
+pub fn tsp_pcrverify(path: &Path, bitrate: u64, max_ticks: u64) -> Vec<String> {
+    let out = Command::new("tsp")
+        .args(["-I", "file"])
+        .arg(path)
+        .args(["-P", "pcrverify", "--absolute", "--jitter-max"])
+        .arg(max_ticks.to_string())
+        .args(["--bitrate"])
+        .arg(bitrate.to_string())
+        .args(["-O", "drop"])
+        .output()
+        .expect("run tsp");
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    text.lines()
+        .filter(|l| {
+            let l = l.to_ascii_lowercase();
+            l.contains("pcrverify:") && l.contains("jitter") && !l.contains(", 0 with jitter")
+        })
+        .map(str::to_owned)
+        .collect()
+}

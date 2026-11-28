@@ -18,17 +18,23 @@
 //! - [`core`]: [`MuxCore`] itself, slot priority (MUX-AD-5) and continuity (MUX-AD-7).
 //! - [`service`]: the per-service state (ingest and queue).
 //! - [`si`]: [`MuxSi`], the SI source (PAT, PMT, SDT, NIT with LCN, TDT/TOT; 6.2d).
+//! - [`eit`]: [`MuxEit`], the merged EIT on PID 0x0012 (6.2e).
+//! - [`task`] and [`manager`]: the runtime ([`MuxManager`]; ingest and mux tasks, outputs,
+//!   hot reload; 6.2f).
 //!
 //! SI tables are not built here: the core asks a [`SiSource`] for an SI packet in every slot
-//! ([`MuxSi`] for PAT/PMT/SDT/NIT/TDT/TOT, task 6.2e fills the EIT one) and tells
+//! ([`MuxSi`] for PAT/PMT/SDT/NIT/TDT/TOT, [`MuxEit`] for the EIT) and tells
 //! it about every change of the services through [`MuxView`].
 
 pub mod clock;
 pub mod core;
+pub mod eit;
+pub mod manager;
 pub mod pids;
 pub mod sched;
 pub mod service;
 pub mod si;
+pub mod task;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering};
@@ -45,11 +51,14 @@ pub use self::clock::{
     ticks_from_duration,
 };
 pub use self::core::{MuxApplyError, MuxCarry, MuxCore};
+pub use self::eit::{EitFeeds, MuxEit};
+pub use self::manager::{MuxManager, MuxManagerConfig, MuxRunSpec};
 pub use self::pids::{AUX_PID_START, FIRST_SERVICE_PID, PidBlock, PidOwners, StickyMap};
 pub use self::sched::SlotGrid;
 pub use self::si::{
-    EitFlags, LcnMode, MuxNitSpec, MuxSi, MuxSiSpec, MuxTimeSpec, MuxTot, NetworkDirectory,
-    NetworkMux, NetworkService, NitMode, NitScope, SiCarry, SiIntervals, TimeSource,
+    DEFAULT_EIT_MAX_BPS, EitFlags, LcnMode, MuxNitSpec, MuxSi, MuxSiSpec, MuxTimeSpec, MuxTot,
+    NetworkDirectory, NetworkMux, NetworkService, NitMode, NitScope, SiCarry, SiIntervals,
+    TimeSource,
 };
 
 /// Default `delay_ms`.
@@ -320,6 +329,10 @@ pub struct MuxStats {
     pub null_packets: AtomicU64,
     /// Times the mux fell more than a second behind and skipped slots.
     pub slot_skips: AtomicU64,
+    /// EIT sections that had to wait for the `eit.max_kbps` budget.
+    pub eit_deferred: AtomicU64,
+    /// Passed EIT sections dropped because the EIT queue was full.
+    pub eit_dropped: AtomicU64,
     services: ArcSwap<Vec<Arc<ServiceStats>>>,
 }
 
@@ -332,6 +345,8 @@ impl Default for MuxStats {
             eit_packets: AtomicU64::new(0),
             null_packets: AtomicU64::new(0),
             slot_skips: AtomicU64::new(0),
+            eit_deferred: AtomicU64::new(0),
+            eit_dropped: AtomicU64::new(0),
             services: ArcSwap::from_pointee(Vec::new()),
         }
     }
@@ -400,6 +415,10 @@ pub trait SiSource: Send + std::fmt::Debug {
     /// Fills `packet` with the next packet that is due at slot time `now`. Returns false when
     /// nothing is due (the slot goes to the next priority).
     fn next_packet(&mut self, now: Ticks, packet: &mut [u8; TS_PACKET_SIZE]) -> bool;
+
+    /// One input packet on the EIT PID (0x0012) of service `service_id`, received at `now`
+    /// (for `services[].eit = pass`). Called by [`MuxCore::push`]; the default ignores it.
+    fn input_packet(&mut self, _service_id: u16, _packet: &[u8; TS_PACKET_SIZE], _now: Ticks) {}
 
     /// What to keep over a restart of the mux task (versions, continuity counters), taken by
     /// [`MuxCore::suspend`]. The default keeps nothing.

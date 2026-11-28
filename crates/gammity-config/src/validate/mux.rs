@@ -21,12 +21,6 @@ const MIN_KBPS_PER_SERVICE: u64 = 2000;
 
 impl Validator {
     pub(super) fn multiplexes(&mut self, c: &Config) {
-        if !c.multiplexes.is_empty() {
-            self.warn(
-                "multiplexes",
-                "multiplexes are validated but not started yet: this build does not run them",
-            );
-        }
         let mut seen: HashMap<&str, usize> = HashMap::new();
         for (i, m) in c.multiplexes.iter().enumerate() {
             let base = format!("multiplexes[{i}]");
