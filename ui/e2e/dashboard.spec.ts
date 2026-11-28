@@ -1,0 +1,198 @@
+import { expect, test, type Browser, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const CONFIG = join(here, '.run', 'config.json');
+// The password serve.mjs gives the three test users.
+const PASSWORD = 'e2e-password-1';
+
+interface Stream {
+  id: string;
+  name?: string;
+  description?: string;
+  inputs: { type: string; id: string; address?: string; port?: number }[];
+  outputs?: { type: string; id: string }[];
+}
+
+function streamsInFile(): Stream[] {
+  return (JSON.parse(readFileSync(CONFIG, 'utf8')) as { streams?: Stream[] }).streams ?? [];
+}
+
+async function login(page: Page, user: string) {
+  await page.goto('/');
+  await page.getByLabel('User name').fill(user);
+  await page.getByLabel('Password').fill(PASSWORD);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('navigation', { name: 'Main menu' })).toBeVisible();
+}
+
+async function signedIn(browser: Browser, user: string) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await login(page, user);
+  return page;
+}
+
+test('login, stream table and stream detail', async ({ page }) => {
+  await login(page, 'admin');
+  await page.getByRole('link', { name: 'Streams', exact: true }).first().click();
+  const row = page.getByRole('row').filter({ hasText: 'Demo channel' });
+  await expect(row).toBeVisible();
+  await row.click();
+  await expect(page.getByRole('heading', { name: 'Demo channel' })).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Stream sections' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Edit', exact: true })).toBeVisible();
+});
+
+test('create a stream with a UDP input and an HLS output through the form', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/streams');
+  await page.getByRole('link', { name: 'Add stream' }).click();
+  await page.getByLabel(/^ID/).first().fill('e2e-new');
+  await page.getByLabel('Name', { exact: true }).fill('E2E stream');
+
+  await page.getByRole('tab', { name: 'Inputs' }).click();
+  await page.getByLabel(/^Address/).fill('127.0.0.1');
+  await page.getByLabel(/^Port/).fill('15000');
+
+  await page.getByRole('tab', { name: 'Outputs' }).click();
+  await page.getByLabel('Type of the new output').selectOption('hls');
+  await page.getByRole('button', { name: 'Add output' }).click();
+  await expect(page.getByRole('region', { name: 'output 1' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Create stream' }).click();
+  await expect(page.getByText('Stream e2e-new created.')).toBeVisible();
+  await expect(page).toHaveURL(/#\/streams\/e2e-new$/);
+
+  const created = streamsInFile().find((s) => s.id === 'e2e-new');
+  expect(created, 'the stream is in the config file').toBeTruthy();
+  expect(created?.name).toBe('E2E stream');
+  expect(created?.inputs[0]).toMatchObject({ type: 'udp', address: '127.0.0.1', port: 15000 });
+  expect(created?.outputs?.some((o) => o.type === 'hls')).toBe(true);
+});
+
+test('secrets stay hidden and are kept when the form is saved without touching them', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/streams/+new');
+  await page.getByLabel(/^ID/).first().fill('e2e-secret');
+  await page.getByRole('tab', { name: 'Inputs' }).click();
+  await page.getByLabel('Type of input 1').selectOption('srt');
+  await page.getByLabel(/^Mode/).selectOption('caller');
+  await page.getByLabel('Host', { exact: true }).fill('127.0.0.1');
+  await page.getByLabel(/^Port/).fill('19000');
+  await page.getByLabel('Passphrase').fill('secret-passphrase-123');
+  await page.getByRole('button', { name: 'Create stream' }).click();
+  await expect(page.getByText('Stream e2e-secret created.')).toBeVisible();
+
+  await page.goto('/#/streams/e2e-secret/edit');
+  await page.getByRole('tab', { name: 'Inputs' }).click();
+  await expect(page.getByText('Stored. Kept unless you change it.')).toBeVisible();
+  await expect(page.locator('input[type="password"]')).toHaveCount(0);
+  await page.getByRole('tab', { name: 'General' }).click();
+  await page.getByLabel('Name', { exact: true }).fill('Secret keeper');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.getByText('Stream e2e-secret saved.')).toBeVisible();
+  const saved = streamsInFile().find((s) => s.id === 'e2e-secret') as unknown as { inputs: { passphrase?: string }[] };
+  expect(saved.inputs[0].passphrase).toBe('secret-passphrase-123');
+});
+
+test('server problems show at the field', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/streams/+new');
+  await page.getByLabel(/^ID/).first().fill('demo');
+  await page.getByRole('tab', { name: 'Inputs' }).click();
+  await page.getByLabel(/^Address/).fill('127.0.0.1');
+  await page.getByRole('button', { name: 'Create stream' }).click();
+  await page.getByRole('tab', { name: 'General' }).click();
+  await expect(page.getByText('A stream with this id already exists.').first()).toBeVisible();
+});
+
+test('two browsers editing one stream: the second gets the conflict message and can re-apply', async ({ browser }) => {
+  const first = await signedIn(browser, 'admin');
+  const second = await signedIn(browser, 'admin');
+  await first.goto('/#/streams/demo/edit');
+  await second.goto('/#/streams/demo/edit');
+  await expect(first.getByLabel('Name', { exact: true })).toHaveValue('Demo channel');
+  await expect(second.getByLabel('Name', { exact: true })).toHaveValue('Demo channel');
+
+  await first.getByLabel('Name', { exact: true }).fill('Renamed by the first');
+  await first.getByRole('button', { name: 'Save changes' }).click();
+  await expect(first.getByText('Stream demo saved.')).toBeVisible();
+
+  // The second browser is told that the config changed, without blocking the form.
+  await expect(second.getByText('The configuration changed.')).toBeVisible();
+  await second.bringToFront();
+  await second.getByLabel('Description', { exact: true }).fill('Written by the second');
+  await second.getByRole('button', { name: 'Save changes' }).click();
+  await expect(second.getByText('The configuration changed since you opened this form')).toBeVisible();
+  expect(streamsInFile().find((s) => s.id === 'demo')?.description).toBeUndefined();
+
+  await second.getByRole('button', { name: 'Reload and re-apply' }).click();
+  await expect(second.getByLabel('Name', { exact: true })).toHaveValue('Renamed by the first');
+  await expect(second.getByLabel('Description', { exact: true })).toHaveValue('Written by the second');
+  await second.getByRole('button', { name: 'Save changes' }).click();
+  await expect(second.getByText('Stream demo saved.')).toBeVisible();
+
+  const demo = streamsInFile().find((s) => s.id === 'demo');
+  expect(demo?.name).toBe('Renamed by the first');
+  expect(demo?.description).toBe('Written by the second');
+  await first.context().close();
+  await second.context().close();
+});
+
+test('the JSON editor validates and saves with a diff', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/config');
+  await expect(page.locator('.cm-content')).toBeVisible();
+  await page.getByRole('button', { name: 'Validate' }).click();
+  await expect(page.getByText('The server accepts this config.')).toBeVisible();
+
+  // Break the JSON: the page says so and offers no save.
+  await page.locator('.cm-content').click();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.press('Meta+End');
+  await page.keyboard.type('}');
+  await expect(page.getByText(/Not valid JSON/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Review and save' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Revert edits' }).click();
+  await expect(page.getByText(/Not valid JSON/)).toHaveCount(0);
+
+  // Change a value: the review shows the line that changes, saving writes the file.
+  const text = await page.locator('.cm-content').innerText();
+  const current = streamsInFile().find((s) => s.id === 'demo')?.name ?? '';
+  expect(text).toContain(current);
+  await page.locator('.cm-content').fill(text.replace(current, 'Edited in the JSON editor'));
+  await page.getByRole('button', { name: 'Review and save' }).click();
+  await expect(page.getByRole('group', { name: 'Changes to the config' })).toContainText('Edited in the JSON editor');
+  await page.getByRole('button', { name: 'Save config' }).click();
+  await expect(page.getByText(/Config saved/)).toBeVisible();
+  expect(streamsInFile().find((s) => s.id === 'demo')?.name).toBe('Edited in the JSON editor');
+});
+
+test('users: add, turn off and delete a user', async ({ page }) => {
+  await login(page, 'admin');
+  await page.getByRole('link', { name: 'Users', exact: true }).click();
+  await page.getByRole('button', { name: 'Add user' }).first().click();
+  await page.getByLabel('User name').fill('e2e-temp');
+  await page.getByLabel('Password', { exact: true }).fill('temporary-pass-1');
+  await page.getByRole('button', { name: 'Add user' }).last().click();
+  const row = page.getByRole('row').filter({ hasText: 'e2e-temp' });
+  await expect(row).toBeVisible();
+  await row.getByRole('button', { name: 'Delete' }).click();
+  await row.getByRole('button', { name: 'Yes' }).click();
+  await expect(page.getByText('User e2e-temp deleted.')).toBeVisible();
+  await expect(page.getByRole('row').filter({ hasText: 'e2e-temp' })).toHaveCount(0);
+});
+
+test('an observer sees no editing controls', async ({ page }) => {
+  await login(page, 'observer');
+  await page.goto('/#/streams');
+  await expect(page.getByRole('link', { name: 'Add stream' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Users', exact: true })).toHaveCount(0);
+  await page.goto('/#/streams/demo');
+  await expect(page.getByRole('heading', { name: /Edited in the JSON editor|Renamed by the first|Demo channel/ })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Edit', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Delete' })).toHaveCount(0);
+});

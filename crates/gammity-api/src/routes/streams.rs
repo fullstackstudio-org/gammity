@@ -19,21 +19,12 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use gammity_config::{MutationError, redact};
-use serde::Serialize;
 use serde_json::{Map, Value};
 
 use super::mutate::{self, edit_json, merge_patch};
 use crate::ApiState;
+use crate::dto::StreamWrite;
 use crate::router::{fail, ok};
-
-/// Data of a successful stream mutation.
-#[derive(Debug, Serialize)]
-struct StreamWrite {
-    /// The stream id.
-    id: String,
-    /// The new short revision.
-    revision: String,
-}
 
 fn not_found(id: &str) -> MutationError {
     MutationError::rejected(

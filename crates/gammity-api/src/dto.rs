@@ -1627,6 +1627,124 @@ pub struct MeInfo {
     pub auth_enabled: bool,
 }
 
+/// A dashboard user as `GET /users` shows it (never the password hash).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct UserInfo {
+    /// User name.
+    pub name: String,
+    /// Role.
+    pub role: gammity_config::model::Role,
+    /// Disabled users cannot log in.
+    pub enabled: bool,
+    /// Client networks the user may log in from; empty means anywhere.
+    pub allow: Vec<gammity_config::model::Cidr>,
+}
+
+/// `POST /users` request body. The password is hashed on the server.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateUserRequest {
+    /// User name (1 to 128 characters).
+    pub name: String,
+    /// Plain password; hashed with argon2id, never stored.
+    pub password: String,
+    /// Role.
+    pub role: gammity_config::model::Role,
+    /// Default `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Networks the user may log in from. Default: anywhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow: Option<Vec<gammity_config::model::Cidr>>,
+}
+
+/// `PUT /users/{name}` request body: every field is optional.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateUserRequest {
+    /// New role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<gammity_config::model::Role>,
+    /// Enable or disable the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Replace the allowed networks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow: Option<Vec<gammity_config::model::Cidr>>,
+    /// New plain password.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+}
+
+/// `POST /users/{name}/password` request body.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetPasswordRequest {
+    /// New plain password.
+    pub password: String,
+}
+
+/// `POST /auth/password` request body.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChangePasswordRequest {
+    /// The current password.
+    pub current_password: String,
+    /// The new password.
+    pub new_password: String,
+}
+
+/// Data of a successful user mutation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct UserWrite {
+    /// The user name.
+    pub name: String,
+    /// The new short revision.
+    pub revision: String,
+}
+
+/// Data of a successful stream mutation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct StreamWrite {
+    /// The stream id.
+    pub id: String,
+    /// The new short revision.
+    pub revision: String,
+}
+
+/// Data of a successful `PUT /config`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct WriteResult {
+    /// The new short revision.
+    pub revision: String,
+}
+
+/// One problem found in a config.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ConfigIssue {
+    /// Config path, for example `streams[2].outputs[0].port`.
+    pub path: String,
+    /// What is wrong.
+    pub message: String,
+    /// Line in the file, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    /// Column in the file, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column: Option<usize>,
+}
+
+/// Result of `POST /config/validate`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ValidationResult {
+    /// True when the config could be applied.
+    pub valid: bool,
+    /// Errors (empty when valid), with config paths.
+    pub problems: Vec<ConfigIssue>,
+    /// Warnings.
+    pub warnings: Vec<ConfigIssue>,
+}
+
 /// All API types in one struct, only to bundle their schemas ([`api_schema`]).
 #[derive(Debug, Serialize, JsonSchema)]
 #[allow(dead_code)]
@@ -1652,6 +1770,15 @@ struct ApiTypes {
     select_input: SelectInputRequest,
     login_request: LoginRequest,
     me: MeInfo,
+    user_info: UserInfo,
+    create_user: CreateUserRequest,
+    update_user: UpdateUserRequest,
+    set_password: SetPasswordRequest,
+    change_password: ChangePasswordRequest,
+    user_write: UserWrite,
+    stream_write: StreamWrite,
+    write_result: WriteResult,
+    validation: ValidationResult,
 }
 
 /// The JSON schema of all API types (REST data and WebSocket messages).

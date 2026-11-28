@@ -7,8 +7,10 @@
   import { theme } from '../theme.svelte';
   import Icon from './Icon.svelte';
   import Brand from './Brand.svelte';
+  import PasswordDialog from './PasswordDialog.svelte';
 
   let menuOpen = $state(false);
+  let passwordOpen = $state(false);
 
   const link = $derived(
     live.conn === 'open' && !live.stale
@@ -32,7 +34,7 @@
   </a>
 
   <nav class="pages" class:open={menuOpen} aria-label="Main menu">
-    {#each routes as route (route.path)}
+    {#each routes.filter((r) => !r.admin || auth.canAdmin) as route (route.path)}
       {@const active = router.path === route.path}
       <a
         href={'#' + route.path}
@@ -64,6 +66,7 @@
         <span class="user">{auth.user}</span>
         <span class="role">{auth.role}</span>
       </span>
+      <button type="button" class="btn small" onclick={() => (passwordOpen = true)}>Change password</button>
       <button type="button" class="btn small" onclick={() => void auth.logout()}>Sign out</button>
     {/if}
     <button
@@ -86,6 +89,8 @@
     </button>
   </div>
 </div>
+
+<PasswordDialog bind:open={passwordOpen} />
 
 <style>
   .top {

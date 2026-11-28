@@ -1,36 +1,121 @@
 <script lang="ts">
-  // The running config, read-only (secrets are redacted by the server), with its revision and a
-  // button to read the file again.
-  import type { ConfigView, ReloadResponse } from '../lib/api-types';
+  // The config as JSON. Everyone can read it (secrets are hidden by the server). Administrators can
+  // edit it here when the server may write the file: the text is checked against the config
+  // schema while typing, the server can validate it without saving, and saving first shows
+  // what changes. Saving names the revision the text was loaded at (If-Match); when the config
+  // moved on, the page says so and offers to re-base on the latest version or to overwrite.
+  import type { ConfigView, ReloadResponse, ValidationResult, WriteResult } from '../lib/api-types';
   import { api, ApiFailure, errorText } from '../lib/api';
   import { auth } from '../lib/auth.svelte';
   import { shortRevision } from '../lib/format';
   import { live } from '../lib/live.svelte';
+  import { loadSchema, validate, type Issue, type SchemaModel } from '../lib/schema';
   import { toasts } from '../lib/toast.svelte';
+  import ConfirmButton from '../lib/components/ConfirmButton.svelte';
+  import DiffView from '../lib/components/DiffView.svelte';
   import Icon from '../lib/components/Icon.svelte';
+  import JsonEditor from '../lib/components/JsonEditor.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
+  import ReadOnlyNote from '../lib/components/ReadOnlyNote.svelte';
 
   let view = $state<ConfigView | null>(null);
   let revision = $state('');
   let failure = $state<string | null>(null);
   let reloading = $state(false);
 
-  async function load() {
+  /** The text as loaded: what "changed" is measured against and what the diff starts from. */
+  let baseText = $state('');
+  let text = $state('');
+  let seqAtLoad = $state(0);
+  let model = $state.raw<SchemaModel | null>(null);
+  let editor: { reveal: (path: string) => void } | undefined = $state();
+
+  let serverIssues = $state.raw<Issue[]>([]);
+  let serverWarnings = $state.raw<Issue[]>([]);
+  let validating = $state(false);
+  let validated = $state<'valid' | 'invalid' | null>(null);
+  let reviewing = $state(false);
+  let saving = $state(false);
+  let general = $state<string | null>(null);
+  let conflict = $state<{ revision: string | null } | null>(null);
+
+  const editable = $derived(live.canEditConfig);
+  const dirty = $derived(text !== baseText);
+
+  // The server sends keys sorted alphabetically; show the identifying keys first.
+  const FIRST = ['$schema', 'version', 'id', 'name', 'description', 'tags', 'enabled', 'type'];
+  const LATER = ['settings', 'http', 'auth', 'users', 'api_tokens', 'logging', 'epg', 'streams', 'inputs', 'outputs'];
+  function weight(key: string): number {
+    const first = FIRST.indexOf(key);
+    if (first >= 0) return first;
+    const later = LATER.indexOf(key);
+    return later >= 0 ? 1000 + later : 500;
+  }
+  function ordered(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(ordered);
+    if (value && typeof value === 'object') {
+      return Object.fromEntries(
+        Object.entries(value as Record<string, unknown>)
+          .sort(([a], [b]) => weight(a) - weight(b) || a.localeCompare(b))
+          .map(([k, v]) => [k, ordered(v)]),
+      );
+    }
+    return value;
+  }
+
+  async function load(keepEdits = false) {
     try {
-      view = await api.get<ConfigView>('/config');
+      const reply = await api.read<ConfigView>('/config');
+      view = reply.data;
       revision = view.status.revision;
+      const next = JSON.stringify(ordered(view.config), null, 2);
+      const edits = keepEdits ? text : next;
+      baseText = next;
+      text = edits;
+      seqAtLoad = live.configChange.seq;
       failure = null;
+      serverIssues = [];
+      serverWarnings = [];
+      validated = null;
+      reviewing = false;
+      general = null;
     } catch (e) {
       failure = errorText(e);
     }
   }
 
-  // Load on entry and again whenever the server reports a new revision.
   $effect(() => {
-    void live.config?.revision;
-    void live.config?.valid;
     void load();
+    loadSchema()
+      .then((m) => (model = m))
+      .catch(() => undefined);
   });
+
+  // ---- checks ------------------------------------------------------------------------------
+
+  const parsed = $derived.by((): { value: unknown } | { error: string } => {
+    try {
+      return { value: JSON.parse(text) };
+    } catch (e) {
+      return { error: e instanceof Error ? e.message : 'Not valid JSON.' };
+    }
+  });
+  const syntaxError = $derived('error' in parsed ? parsed.error : null);
+  const clientIssues = $derived<Issue[]>(model && 'value' in parsed ? validate(model, model.root, parsed.value) : []);
+  const allIssues = $derived<Issue[]>([...clientIssues, ...serverIssues]);
+  const editorIssues = $derived([
+    ...clientIssues.map((i) => ({ ...i, severity: 'error' as const })),
+    ...serverIssues.map((i) => ({ ...i, severity: 'error' as const })),
+    ...serverWarnings.map((i) => ({ ...i, severity: 'warning' as const })),
+  ]);
+
+  const changedElsewhere = $derived(
+    live.configChange.seq > seqAtLoad &&
+      live.configChange.revision !== revision &&
+      ['file', 'api'].includes(live.configChange.source),
+  );
+
+  // ---- actions -----------------------------------------------------------------------------
 
   async function reload() {
     reloading = true;
@@ -59,44 +144,145 @@
     }
   }
 
-  // The server sends keys sorted alphabetically; show the identifying keys first.
-  const FIRST = ['$schema', 'version', 'id', 'name', 'description', 'tags', 'enabled', 'type'];
-  const LATER = ['settings', 'http', 'auth', 'users', 'api_tokens', 'logging', 'epg', 'streams', 'inputs', 'outputs'];
-  function weight(key: string): number {
-    const first = FIRST.indexOf(key);
-    if (first >= 0) return first;
-    const later = LATER.indexOf(key);
-    return later >= 0 ? 1000 + later : 500;
-  }
-  function ordered(value: unknown): unknown {
-    if (Array.isArray(value)) return value.map(ordered);
-    if (value && typeof value === 'object') {
-      return Object.fromEntries(
-        Object.entries(value as Record<string, unknown>)
-          .sort(([a], [b]) => weight(a) - weight(b) || a.localeCompare(b))
-          .map(([k, v]) => [k, ordered(v)]),
-      );
+  async function checkWithServer() {
+    if (!('value' in parsed)) return;
+    validating = true;
+    general = null;
+    try {
+      const result = await api.post<ValidationResult>('/config/validate', parsed.value);
+      serverIssues = result.problems.map((p) => ({ path: p.path, message: p.message }));
+      serverWarnings = result.warnings.map((p) => ({ path: p.path, message: p.message }));
+      validated = result.valid ? 'valid' : 'invalid';
+      if (result.valid) {
+        toasts.show('ok', result.warnings.length > 0 ? 'The config is valid, with warnings.' : 'The config is valid.');
+      }
+    } catch (e) {
+      general = `Could not validate: ${errorText(e)}`;
+    } finally {
+      validating = false;
     }
-    return value;
   }
-  const text = $derived(view ? JSON.stringify(ordered(view.config), null, 2) : '');
+
+  function startReview() {
+    if (syntaxError || clientIssues.length > 0) {
+      toasts.show('warn', 'Fix the problems in the text before saving.');
+      return;
+    }
+    reviewing = true;
+  }
+
+  async function save(overwrite = false) {
+    if (!('value' in parsed)) return;
+    saving = true;
+    general = null;
+    serverIssues = [];
+    try {
+      const rev = overwrite ? (await api.read('/config')).revision : revision;
+      const reply = await api.change<WriteResult>('PUT', '/config', rev, parsed.value);
+      toasts.show('ok', `Config saved (${shortRevision(reply.data.revision)}).`);
+      conflict = null;
+      await load();
+    } catch (e) {
+      reviewing = false;
+      if (e instanceof ApiFailure) {
+        if (e.status === 409 && e.code === 'revision_conflict') conflict = { revision: e.revision };
+        else if (e.code === 'config_invalid' || e.status === 422) {
+          serverIssues = e.details.map((d) => ({ path: d.path, message: d.message }));
+          validated = 'invalid';
+          if (serverIssues.length === 0) general = e.message;
+        } else if (e.code === 'config_read_only') general = 'The configuration is read-only on this server. Nothing was saved.';
+        else general = e.message;
+      } else general = errorText(e);
+    } finally {
+      saving = false;
+    }
+  }
+
+  /** Re-bases on the latest config and keeps the edited text, so the diff shows what saving would change. */
+  async function rebase() {
+    await load(true);
+    conflict = null;
+    reviewing = true;
+    toasts.show('info', `Loaded revision ${shortRevision(revision)}. Review what saving would change.`);
+  }
+
+  function revert() {
+    text = baseText;
+    serverIssues = [];
+    serverWarnings = [];
+    validated = null;
+    reviewing = false;
+  }
+
+  function jump(path: string) {
+    editor?.reveal(path);
+  }
 </script>
 
-<PageHeader title="Config" context="The running config file." />
+<PageHeader title="Config" context="The config as JSON. The file on disk stays the source of truth." />
 
 <div class="pg">
   <div class="top">
-    <p class="t-small intro">The running config, read-only. Edit the file on disk and reload it here.</p>
+    <p class="t-small intro">
+      {#if editable}
+        Edit the JSON and save it to the config file. Secrets show as <code class="mono">***</code>; leave them as they are to keep the stored value.
+      {:else}
+        The running config with secrets hidden.
+      {/if}
+    </p>
     {#if auth.canAdmin}
-      <button type="button" class="btn primary" disabled={reloading} onclick={reload}>
-        <Icon name="restart" size={16} />
-        {reloading ? 'Reloading' : 'Reload config'}
-      </button>
+      {#if dirty}
+        <ConfirmButton label="Reload from file" confirmText="Discard your edits and reload the file?" busy={reloading} onconfirm={reload}>
+          {#snippet icon()}<Icon name="restart" size={15} />{/snippet}
+        </ConfirmButton>
+      {:else}
+        <button type="button" class="btn" disabled={reloading} onclick={reload}>
+          <Icon name="restart" size={15} />
+          {reloading ? 'Reloading' : 'Reload from file'}
+        </button>
+      {/if}
     {/if}
   </div>
 
+  <ReadOnlyNote />
+
   {#if failure}
     <div class="panel alert">Could not load the config: {failure}</div>
+  {/if}
+
+  {#if changedElsewhere && !conflict}
+    <div class="banner" role="status">
+      <Icon name="warn" size={16} />
+      <span><strong>The configuration changed.</strong> Reload to see the latest version.</span>
+      {#if dirty}
+        <ConfirmButton small label="Reload" confirmText="Discard your edits and reload?" onconfirm={() => void load()} />
+      {:else}
+        <button type="button" class="btn small" onclick={() => void load()}>Reload</button>
+      {/if}
+    </div>
+  {/if}
+
+  {#if conflict}
+    <div class="panel conflict" role="alert">
+      <h2>The configuration changed since you loaded it</h2>
+      <p>
+        Someone else saved a change{conflict.revision ? ` (revision ${shortRevision(conflict.revision)})` : ''}, or the file was edited on disk. Nothing was saved.
+      </p>
+      <div class="acts">
+        <button type="button" class="btn primary" onclick={rebase}>Reload and re-apply</button>
+        <ConfirmButton
+          label="Overwrite anyway"
+          confirmText="Replace the latest config with your text?"
+          danger
+          busy={saving}
+          onconfirm={() => save(true)}
+        />
+        <button type="button" class="btn" onclick={() => (conflict = null)}>Keep editing</button>
+      </div>
+      <p class="t-small">
+        Reload and re-apply loads the latest config as the starting point, keeps your text and shows what saving would change. Overwrite anyway saves your text as it is.
+      </p>
+    </div>
   {/if}
 
   {#if view}
@@ -124,12 +310,65 @@
 
     <div class="panel">
       <div class="panel-head">
-        <span>Running config, secrets hidden</span>
-        <button type="button" class="btn small copy" onclick={() => void navigator.clipboard?.writeText(text)}>
+        <span>{editable ? 'Edit config' : 'Running config, secrets hidden'}</span>
+        {#if dirty}<span class="t-small">Unsaved changes</span>{/if}
+        <span class="sp"></span>
+        <button type="button" class="btn small" onclick={() => void navigator.clipboard?.writeText(text)}>
           <Icon name="copy" size={14} /> Copy
         </button>
       </div>
-      <pre>{text}</pre>
+      <div class="ed">
+        <JsonEditor bind:this={editor} bind:text issues={editorIssues} readonly={!editable || saving} label="Config JSON" />
+      </div>
+
+      {#if syntaxError || allIssues.length > 0 || serverWarnings.length > 0 || validated === 'valid'}
+        <div class="issues" role="status">
+          {#if syntaxError}
+            <p class="line bad"><Icon name="warn" size={15} /> Not valid JSON: {syntaxError}</p>
+          {:else if allIssues.length === 0 && validated === 'valid'}
+            <p class="line ok"><strong>The server accepts this config.</strong></p>
+          {/if}
+          {#if allIssues.length > 0}
+            <p class="line bad"><strong>{allIssues.length} {allIssues.length === 1 ? 'problem' : 'problems'}</strong></p>
+            <ul>
+              {#each allIssues.slice(0, 12) as issue, i (i)}
+                <li>
+                  <button type="button" class="link" onclick={() => jump(issue.path)}><code class="mono">{issue.path || 'config'}</code></button>
+                  {issue.message}
+                </li>
+              {/each}
+              {#if allIssues.length > 12}<li class="t-small">and {allIssues.length - 12} more.</li>{/if}
+            </ul>
+          {/if}
+          {#each serverWarnings as w, i (i)}
+            <p class="line warn">Warning: {w.path ? `${w.path}: ` : ''}{w.message}</p>
+          {/each}
+        </div>
+      {/if}
+
+      {#if general}<p class="issues bad" role="alert">{general}</p>{/if}
+
+      {#if reviewing}
+        <div class="review">
+          <h2>Review the changes</h2>
+          <DiffView before={baseText} after={text} label="Changes to the config" />
+          <div class="acts">
+            <button type="button" class="btn primary" disabled={saving || !dirty} onclick={() => save()}>
+              {saving ? 'Saving' : 'Save config'}
+            </button>
+            <button type="button" class="btn" disabled={saving} onclick={() => (reviewing = false)}>Back to editing</button>
+          </div>
+        </div>
+      {:else if editable}
+        <div class="bar">
+          <button type="button" class="btn" disabled={validating || !!syntaxError} onclick={checkWithServer}>
+            {validating ? 'Validating' : 'Validate'}
+          </button>
+          <button type="button" class="btn" disabled={!dirty} onclick={revert}>Revert edits</button>
+          <span class="sp"></span>
+          <button type="button" class="btn primary" disabled={!dirty || !!syntaxError} onclick={startReview}>Review and save</button>
+        </div>
+      {/if}
     </div>
   {:else if !failure}
     <div class="panel alert muted">Loading config.</div>
@@ -155,6 +394,38 @@
   .alert.muted {
     color: var(--muted);
   }
+  .banner {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 9px 14px;
+    border: 1px solid color-mix(in srgb, var(--caution) 55%, var(--line));
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--caution) 10%, var(--surface));
+    font-size: 14px;
+  }
+  .conflict {
+    padding: 14px 18px;
+    border-color: color-mix(in srgb, var(--caution) 60%, var(--line));
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .conflict h2,
+  .review h2 {
+    font-size: 16px;
+    font-weight: 600;
+  }
+  .conflict p {
+    margin: 0;
+  }
+  .acts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
   .facts {
     display: grid;
     grid-template-columns: max-content 1fr;
@@ -171,16 +442,45 @@
   .warn {
     color: var(--caution);
   }
-  .copy {
-    margin-left: auto;
+  .sp {
+    flex: 1;
   }
-  pre {
-    margin: 0;
-    max-height: 62vh;
-    overflow: auto;
-    padding: 14px 16px;
-    font-family: var(--font-mono);
-    font-size: 12.5px;
-    line-height: 1.55;
+  .ed {
+    padding: 12px 16px 0;
+  }
+  .issues {
+    margin: 12px 16px 0;
+    font-size: 13.5px;
+  }
+  .issues ul {
+    margin: 4px 0 0;
+    padding-left: 18px;
+  }
+  .line {
+    margin: 0 0 4px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .link {
+    all: unset;
+    cursor: pointer;
+    color: var(--accent);
+  }
+  .link:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 16px 14px;
+  }
+  .review {
+    padding: 14px 16px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
   }
 </style>

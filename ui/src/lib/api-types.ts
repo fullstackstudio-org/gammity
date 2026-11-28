@@ -76,6 +76,17 @@ export interface CatInfo {
   version: number;
 }
 
+/** `POST /auth/password` request body. */
+export interface ChangePasswordRequest {
+  /** The current password. */
+  current_password: string;
+  /** The new password. */
+  new_password: string;
+}
+
+/** An IP network in CIDR notation, for example `10.0.0.0/8`. A bare address means a single host. */
+export type Cidr = string;
+
 /** Messages from the client to the server. */
 export type ClientMessage = {
   /** The topics. */
@@ -105,6 +116,18 @@ export interface ConfigInvalid {
   problems: ConfigProblem[];
   /** Revision of the rejected file. */
   revision?: string | null;
+}
+
+/** One problem found in a config. */
+export interface ConfigIssue {
+  /** Column in the file, when known. */
+  column?: number | null;
+  /** Line in the file, when known. */
+  line?: number | null;
+  /** What is wrong. */
+  message: string;
+  /** Config path, for example `streams[2].outputs[0].port`. */
+  path: string;
 }
 
 /** A problem found in the config file. */
@@ -143,6 +166,20 @@ export interface ConfigView {
   warnings: ConfigProblem[];
   /** Whether the API may write the config file. */
   writable: boolean;
+}
+
+/** `POST /users` request body. The password is hashed on the server. */
+export interface CreateUserRequest {
+  /** Networks the user may log in from. Default: anywhere. */
+  allow?: Cidr[] | null;
+  /** Default `true`. */
+  enabled?: boolean | null;
+  /** User name (1 to 128 characters). */
+  name: string;
+  /** Plain password; hashed with argon2id, never stored. */
+  password: string;
+  /** Role. */
+  role: Role;
 }
 
 /** One decoded field of a descriptor. */
@@ -858,6 +895,9 @@ export interface ReloadResponse {
 /** What `POST /config/reload` did. */
 export type ReloadResult = "unchanged" | "changed";
 
+/** Role of a user or API token. */
+export type Role = "admin" | "operator" | "observer" | "stream";
+
 /** An SDT (actual or other). */
 export interface SdtInfo {
   /** SDT actual (`0x42`) or other (`0x46`). */
@@ -1005,6 +1045,12 @@ export interface SessionsUpdate {
   updated: SessionInfo[];
 }
 
+/** `POST /users/{name}/password` request body. */
+export interface SetPasswordRequest {
+  /** New plain password. */
+  password: string;
+}
+
 /** Datapath counters of a stream. */
 export interface StreamCounters {
   /** Input chunks missed because the stream task lagged. */
@@ -1145,6 +1191,14 @@ export interface StreamStatus {
   warnings: string[];
 }
 
+/** Data of a successful stream mutation. */
+export interface StreamWrite {
+  /** The stream id. */
+  id: string;
+  /** The new short revision. */
+  revision: string;
+}
+
 /** Snapshot of all streams (`streams.snapshot`). */
 export interface StreamsSnapshot {
   /** Sequence number; updates with a lower or equal number are already included. */
@@ -1243,8 +1297,56 @@ export interface TotInfo {
   descriptors: DescriptorInfo[];
 }
 
+/** `PUT /users/{name}` request body: every field is optional. */
+export interface UpdateUserRequest {
+  /** Replace the allowed networks. */
+  allow?: Cidr[] | null;
+  /** Enable or disable the user. */
+  enabled?: boolean | null;
+  /** New plain password. */
+  password?: string | null;
+  /** New role. */
+  role?: Role | null;
+}
+
+/** A dashboard user as `GET /users` shows it (never the password hash). */
+export interface UserInfo {
+  /** Client networks the user may log in from; empty means anywhere. */
+  allow: Cidr[];
+  /** Disabled users cannot log in. */
+  enabled: boolean;
+  /** User name. */
+  name: string;
+  /** Role. */
+  role: Role;
+}
+
 /** Role of a dashboard user or API token. */
 export type UserRole = "admin" | "operator" | "observer" | "stream";
+
+/** Data of a successful user mutation. */
+export interface UserWrite {
+  /** The user name. */
+  name: string;
+  /** The new short revision. */
+  revision: string;
+}
+
+/** Result of `POST /config/validate`. */
+export interface ValidationResult {
+  /** Errors (empty when valid), with config paths. */
+  problems: ConfigIssue[];
+  /** True when the config could be applied. */
+  valid: boolean;
+  /** Warnings. */
+  warnings: ConfigIssue[];
+}
+
+/** Data of a successful `PUT /config`. */
+export interface WriteResult {
+  /** The new short revision. */
+  revision: string;
+}
 
 /** A protocol error (`error`). */
 export interface WsError {

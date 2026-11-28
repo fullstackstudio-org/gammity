@@ -8,7 +8,8 @@
   import { auth } from '../lib/auth.svelte';
   import { bitrate, bytes, capital, dateTime, duration, hex, int } from '../lib/format';
   import { DETAIL_KEEP, live, OUT_SIDE } from '../lib/live.svelte';
-  import { streamHref, streamTabs, type StreamTab } from '../lib/router.svelte';
+  import { editHref, newStreamHref, streamHref, streamTabs, type StreamTab } from '../lib/router.svelte';
+  import { deleteStream, setStreamEnabled, switchReason } from '../lib/streamactions';
   import { kindLabel } from '../lib/streamcfg';
   import { toasts } from '../lib/toast.svelte';
   import Chart, { type ChartSeries } from '../lib/components/Chart.svelte';
@@ -34,6 +35,7 @@
   let failure = $state<string | null>(null);
   let missing = $state(false);
   let restarting = $state(false);
+  let removing = $state(false);
   /** Which analyzer the Analysis tab shows: "out" or an input id. */
   let source = $state('out');
   /** Output bit rates derived from the byte counters of two polls. */
@@ -214,6 +216,14 @@
   });
 
   const configText = $derived(cfg ? JSON.stringify(cfg, null, 2) : '');
+
+  async function remove() {
+    if (!row) return;
+    removing = true;
+    const done = await deleteStream(id, row.name);
+    removing = false;
+    if (done) window.location.hash = '#/streams';
+  }
 </script>
 
 {#snippet crumb()}
@@ -229,6 +239,36 @@
       {#if row.description}<span class="t-small">{row.description}</span>{/if}
     </div>
     {#if guide}<NowNext source={guide.source} channel={guide.channel} />{/if}
+    {#if auth.canOperate}
+      <div class="edits" role="group" aria-label="Edit this stream">
+        <span class="onoff">
+          <Switch
+            checked={row.enabled}
+            label="Turn this stream {row.enabled ? 'off' : 'on'}"
+            disabledReason={switchReason()}
+            onchange={(next) => void setStreamEnabled(id, row.name, next)}
+          />
+          <span class="t-label">{row.enabled ? 'On' : 'Off'}</span>
+        </span>
+        {#if !auth.canAdmin}
+          <!-- Operators can only turn streams on and off. -->
+        {:else if live.canEditConfig}
+          <a class="btn" href={editHref(id)}><Icon name="edit" size={15} /> Edit</a>
+          <a class="btn" href={newStreamHref(id)}><Icon name="copy" size={15} /> Duplicate</a>
+          <ConfirmButton
+            label="Delete"
+            confirmText="Delete this stream from the config?"
+            danger
+            busy={removing}
+            onconfirm={remove}
+          >
+            {#snippet icon()}<Icon name="trash" size={15} />{/snippet}
+          </ConfirmButton>
+        {:else}
+          <span class="t-small" role="note">The configuration is read-only on this server, so this stream cannot be edited here.</span>
+        {/if}
+      </div>
+    {/if}
   {:else}
     <h1 class="title display">{id}</h1>
   {/if}
@@ -354,7 +394,7 @@
     {:else if tab === 'config'}
       <div class="panel">
         <div class="panel-head">
-          <span>Stream config, read-only</span>
+          <span>Stream config, secrets hidden</span>
           <button type="button" class="btn small copy" onclick={() => void navigator.clipboard?.writeText(configText)}>
             <Icon name="copy" size={14} /> Copy
           </button>
@@ -365,7 +405,9 @@
           <div class="gone muted">The config of this stream is not loaded yet.</div>
         {/if}
       </div>
-      <p class="t-small">Editing the config comes in phase 3. Until then, edit the config file and reload it on the Config page.</p>
+      {#if live.canEditConfig}
+        <p class="t-small">Secrets are hidden. <a href={editHref(id)}>Edit this stream</a> with the form, or change the whole config on the Config page.</p>
+      {/if}
     {:else if !detail}
       <div class="panel gone muted">{failure ? 'Details are not available.' : 'Loading details.'}</div>
     {:else if tab === 'inputs'}
@@ -608,6 +650,19 @@
     font-weight: 700;
     line-height: 1.1;
     letter-spacing: 0.005em;
+  }
+  .edits {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 10px;
+    margin-top: 12px;
+  }
+  .onoff {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin-right: 6px;
   }
   .idline {
     display: flex;

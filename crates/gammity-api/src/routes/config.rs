@@ -16,11 +16,11 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use gammity_config::{ConfigProblem, redact};
-use serde::Serialize;
 use serde_json::Value;
 
 use super::mutate::{self, edit_json};
 use crate::ApiState;
+use crate::dto::{ConfigIssue, ValidationResult, WriteResult};
 use crate::router::{fail, ok};
 
 /// Unwraps `{ "config": {...} }`; a body with a `version` key is the config itself.
@@ -77,35 +77,7 @@ pub(crate) async fn put(State(api): State<ApiState>, headers: HeaderMap, body: B
     .await
 }
 
-/// Data of a successful mutation.
-#[derive(Debug, Serialize)]
-pub(crate) struct WriteResult {
-    /// The new short revision.
-    pub(crate) revision: String,
-}
-
-/// Result of `POST /config/validate`.
-#[derive(Debug, Serialize)]
-struct Validation {
-    /// True when the config could be applied.
-    valid: bool,
-    /// Errors (empty when valid), with config paths.
-    problems: Vec<Problem>,
-    /// Warnings.
-    warnings: Vec<Problem>,
-}
-
-#[derive(Debug, Serialize)]
-struct Problem {
-    path: String,
-    message: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    line: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    column: Option<usize>,
-}
-
-impl From<ConfigProblem> for Problem {
+impl From<ConfigProblem> for ConfigIssue {
     fn from(p: ConfigProblem) -> Self {
         Self {
             path: p.path,
@@ -135,25 +107,25 @@ pub(crate) async fn validate(State(api): State<ApiState>, body: Bytes) -> Respon
     let issues = redact::restore(&mut incoming, &current, "");
     let result = if issues.is_empty() {
         match gammity_config::load_value(&incoming) {
-            Ok(loaded) => Validation {
+            Ok(loaded) => ValidationResult {
                 valid: true,
                 problems: Vec::new(),
                 warnings: mutate::problems_from_issues(&loaded.warnings)
                     .into_iter()
-                    .map(Problem::from)
+                    .map(ConfigIssue::from)
                     .collect(),
             },
-            Err(e) => Validation {
+            Err(e) => ValidationResult {
                 valid: false,
                 problems: mutate::problems_of(&e)
                     .into_iter()
-                    .map(Problem::from)
+                    .map(ConfigIssue::from)
                     .collect(),
                 warnings: e
                     .issues()
                     .iter()
                     .filter(|i| !i.is_error())
-                    .map(|i| Problem {
+                    .map(|i| ConfigIssue {
                         path: i.path.clone(),
                         message: i.message.clone(),
                         line: None,
@@ -163,11 +135,11 @@ pub(crate) async fn validate(State(api): State<ApiState>, body: Bytes) -> Respon
             },
         }
     } else {
-        Validation {
+        ValidationResult {
             valid: false,
             problems: mutate::problems_from_issues(&issues)
                 .into_iter()
-                .map(Problem::from)
+                .map(ConfigIssue::from)
                 .collect(),
             warnings: Vec::new(),
         }
