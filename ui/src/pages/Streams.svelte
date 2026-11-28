@@ -17,6 +17,7 @@
   import PreviewFrame from '../lib/components/PreviewFrame.svelte';
   import Sparkline from '../lib/components/Sparkline.svelte';
   import StatusMark from '../lib/components/StatusMark.svelte';
+  import CaBadge from '../lib/components/CaBadge.svelte';
   import StreamTile from '../lib/components/StreamTile.svelte';
   import Switch from '../lib/components/Switch.svelte';
 
@@ -343,6 +344,7 @@
                 </div>
                 <div class="state">
                   <StatusMark status={s.status} />
+                  <CaBadge ca={s.ca} />
                   {#if s.status === 'onair' && s.online_since_ms}
                     <span class="t-small num">since {duration((live.now - s.online_since_ms) / 1000)}</span>
                   {:else if cfg?.on_demand}
@@ -388,7 +390,7 @@
                 {#each processingLines(cfg) as line (line)}
                   <div>{line}</div>
                 {/each}
-                {#if s.scrambled}<div class="scr">Scrambled</div>{/if}
+                {#if s.scrambled && !s.ca}<div class="scr">Scrambled</div>{/if}
               </td>
               <td class="c-out">
                 <div class="tags">

@@ -1068,6 +1068,54 @@
         }
       ]
     },
+    "CaBadge": {
+      "description": "Conditional access of a stream at a glance (`ca` in the stream rows).",
+      "oneOf": [
+        {
+          "const": "clear",
+          "description": "The input on air is clear.",
+          "type": "string"
+        },
+        {
+          "const": "descrambled",
+          "description": "The input on air is descrambled and the output is clear.",
+          "type": "string"
+        },
+        {
+          "const": "scrambled_out",
+          "description": "The outgoing stream carries scrambled packets.",
+          "type": "string"
+        },
+        {
+          "const": "key_problem",
+          "description": "The input on air descrambles but has no usable key.",
+          "type": "string"
+        }
+      ]
+    },
+    "CasSnapshot": {
+      "description": "All softcams (`cas.snapshot` after subscribing to `cas`, and `cas.update` once per second\nwhile something changed).",
+      "properties": {
+        "softcams": {
+          "description": "Softcams in id order.",
+          "items": {
+            "$ref": "#/$defs/SoftcamInfo"
+          },
+          "type": "array"
+        },
+        "time_ms": {
+          "description": "Server time, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "time_ms",
+        "softcams"
+      ],
+      "type": "object"
+    },
     "CatInfo": {
       "description": "The CAT.",
       "properties": {
@@ -1420,6 +1468,296 @@
         "role"
       ],
       "type": "object"
+    },
+    "DescrambleEcmInfo": {
+      "description": "Softcam numbers of one `cam` input.",
+      "properties": {
+        "cache_hits": {
+          "description": "ECMs answered from the cache.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cam_switches": {
+          "description": "Changes of the softcam in charge.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "empty": {
+          "description": "Empty answers.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "description": "Requests lost to a connection that went down.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "joined": {
+          "description": "ECMs that joined a request already in flight.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_ms": {
+          "description": "Response time of the last answer, in ms.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "no_cam": {
+          "description": "ECMs without a connected softcam that fits.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ok": {
+          "description": "Answers with control words (cache hits included).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "requests": {
+          "description": "Requests sent to a softcam (retries included).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skipped": {
+          "description": "ECMs not sent because of `skip_ecm`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "timeouts": {
+          "description": "Requests that timed out.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "requests",
+        "ok",
+        "empty",
+        "timeouts",
+        "failed",
+        "no_cam",
+        "cache_hits",
+        "joined",
+        "skipped",
+        "cam_switches"
+      ],
+      "type": "object"
+    },
+    "DescrambleInfo": {
+      "description": "The descrambling of one input (`descramble` in an input of the stream status).",
+      "properties": {
+        "active_cam": {
+          "description": "The softcam in charge.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bad_key": {
+          "description": "Times a key was recognised as wrong.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "caid": {
+          "description": "CAID of that ECM (softcam).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cams": {
+          "description": "The softcams of a `cam` input, in order of preference.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "cw_changes": {
+          "description": "Key changes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "descrambled_packets": {
+          "description": "Packets descrambled.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dropped_packets": {
+          "description": "Of those, removed (`on_missing_key = \"drop\"`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ecm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DescrambleEcmInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Softcam numbers of a `cam` input."
+        },
+        "ecm_pid": {
+          "description": "ECM PID of the key in use (softcam).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "ecm_sections": {
+          "description": "ECM sections with new content.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hardware_verified": {
+          "description": "Whether the mode was verified against real equipment (BISS mode E is not).",
+          "type": "boolean"
+        },
+        "key": {
+          "$ref": "#/$defs/KeyStateInfo",
+          "description": "Trust in the key in use."
+        },
+        "last_cw_change_ms": {
+          "description": "The last key change, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "missing_key_packets": {
+          "description": "Scrambled packets without a usable key (missing, unverified or wrong).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mode": {
+          "$ref": "#/$defs/DescrambleModeInfo",
+          "description": "Mode."
+        },
+        "provisional_keys": {
+          "description": "Key halves used provisionally (from the source of an already verified key).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "scrambled_after": {
+          "description": "The outgoing stream still carries scrambled packets.",
+          "type": "boolean"
+        },
+        "scrambled_before": {
+          "description": "The input's raw TS carries scrambled packets.",
+          "type": "boolean"
+        },
+        "scrambled_packets": {
+          "description": "Scrambled packets that reached the descrambler.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/DescrambleStateInfo",
+          "description": "State."
+        }
+      },
+      "required": [
+        "mode",
+        "hardware_verified",
+        "state",
+        "key",
+        "scrambled_before",
+        "scrambled_after",
+        "scrambled_packets",
+        "descrambled_packets",
+        "missing_key_packets",
+        "dropped_packets",
+        "bad_key",
+        "cw_changes",
+        "provisional_keys",
+        "ecm_sections"
+      ],
+      "type": "object"
+    },
+    "DescrambleModeInfo": {
+      "description": "How an input descrambles.",
+      "oneOf": [
+        {
+          "const": "biss",
+          "description": "BISS mode 1.",
+          "type": "string"
+        },
+        {
+          "const": "biss_e",
+          "description": "BISS mode E.",
+          "type": "string"
+        },
+        {
+          "const": "cam",
+          "description": "Softcam (newcamd).",
+          "type": "string"
+        },
+        {
+          "const": "ci",
+          "description": "DVB-CI module.",
+          "type": "string"
+        }
+      ]
+    },
+    "DescrambleStateInfo": {
+      "description": "State of the descrambling of an input.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "The input is not on air.",
+          "type": "string"
+        },
+        {
+          "const": "waiting_key",
+          "description": "No usable key yet.",
+          "type": "string"
+        },
+        {
+          "const": "descrambling",
+          "description": "Scrambled packets are descrambled.",
+          "type": "string"
+        },
+        {
+          "const": "bad_key",
+          "description": "The key does not descramble the stream.",
+          "type": "string"
+        },
+        {
+          "const": "not_supported",
+          "description": "This build cannot descramble with this mode yet.",
+          "type": "string"
+        }
+      ]
     },
     "DescriptorField": {
       "description": "One decoded field of a descriptor.",
@@ -2532,6 +2870,17 @@
           ],
           "description": "Numbers of the raw TS of this input."
         },
+        "descramble": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DescrambleInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Descrambling of this input, when it has `descramble`."
+        },
         "enabled": {
           "description": "Enabled in the config.",
           "type": "boolean"
@@ -2622,6 +2971,36 @@
         "kind"
       ],
       "type": "object"
+    },
+    "KeyStateInfo": {
+      "description": "Trust in the key of the packets last seen scrambled.",
+      "oneOf": [
+        {
+          "const": "missing",
+          "description": "No key for that parity.",
+          "type": "string"
+        },
+        {
+          "const": "unverified",
+          "description": "A key that has not produced a PES start yet; its packets are held back.",
+          "type": "string"
+        },
+        {
+          "const": "provisional",
+          "description": "A changed key from an already verified source, used before its first PES start.",
+          "type": "string"
+        },
+        {
+          "const": "verified",
+          "description": "The key produced a PES start.",
+          "type": "string"
+        },
+        {
+          "const": "bad",
+          "description": "The key was recognised as wrong.",
+          "type": "string"
+        }
+      ]
     },
     "LogBatch": {
       "description": "A batch of log lines (`log`).",
@@ -5134,6 +5513,34 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/CasSnapshot",
+          "description": "All softcams; sent after subscribing to `cas` and after a resync.",
+          "properties": {
+            "type": {
+              "const": "cas.snapshot",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/CasSnapshot",
+          "description": "All softcams, once per second while something changed (topic `cas`).",
+          "properties": {
+            "type": {
+              "const": "cas.update",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Answer to `ping`.",
           "properties": {
             "type": {
@@ -5358,6 +5765,258 @@
       ],
       "type": "object"
     },
+    "SoftcamEcmStats": {
+      "description": "ECM numbers of a softcam (all its connections).",
+      "properties": {
+        "avg_ms": {
+          "description": "Mean response time, in ms.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "empty": {
+          "description": "Empty answers.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_ms": {
+          "description": "Response time of the last answer, in ms.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "ok": {
+          "description": "Answers with control words.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p95_ms": {
+          "description": "95th percentile of the last 128 response times, in ms.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "requests": {
+          "description": "ECM requests sent.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "timeouts": {
+          "description": "Requests without an answer in time.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "requests",
+        "ok",
+        "empty",
+        "timeouts"
+      ],
+      "type": "object"
+    },
+    "SoftcamInfo": {
+      "description": "One softcam (`GET /softcams`, `cas.snapshot`, `cas.update`).",
+      "properties": {
+        "caid": {
+          "description": "CAID of the card.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "connections": {
+          "description": "Open connections (more than one with `split_cam`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "connects": {
+          "description": "Successful logins.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ecm": {
+          "$ref": "#/$defs/SoftcamEcmStats",
+          "description": "ECM numbers."
+        },
+        "ecm_ms_history": {
+          "description": "Response time of the last answer in each second of the last minute, in ms (oldest\nfirst; 0 = no answer in that second).",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "emm_sent": {
+          "description": "EMMs sent.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "enabled": {
+          "description": "Enabled in the config.",
+          "type": "boolean"
+        },
+        "host": {
+          "description": "Server host.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Softcam id.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "Protocol (`newcamd`).",
+          "type": "string"
+        },
+        "last_error": {
+          "description": "Last error.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Display name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "Server port.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "providers": {
+          "description": "Provider idents of the card.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "split_cam": {
+          "description": "One connection per input.",
+          "type": "boolean"
+        },
+        "state": {
+          "$ref": "#/$defs/SoftcamState",
+          "description": "Connection state (of the first connection with `split_cam`)."
+        },
+        "users": {
+          "description": "The inputs that name this softcam.",
+          "items": {
+            "$ref": "#/$defs/SoftcamUser"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "enabled",
+        "kind",
+        "host",
+        "port",
+        "state",
+        "connections",
+        "split_cam",
+        "providers",
+        "connects",
+        "ecm",
+        "emm_sent",
+        "ecm_ms_history",
+        "users"
+      ],
+      "type": "object"
+    },
+    "SoftcamState": {
+      "description": "Connection state of a softcam.",
+      "oneOf": [
+        {
+          "const": "connecting",
+          "description": "Connecting or logging in.",
+          "type": "string"
+        },
+        {
+          "const": "connected",
+          "description": "Logged in; ECMs are served.",
+          "type": "string"
+        },
+        {
+          "const": "login_failed",
+          "description": "The server refused the login (user, password or DES key).",
+          "type": "string"
+        },
+        {
+          "const": "down",
+          "description": "Not connected; a new attempt follows.",
+          "type": "string"
+        },
+        {
+          "const": "disabled",
+          "description": "Disabled in the config.",
+          "type": "string"
+        }
+      ]
+    },
+    "SoftcamUser": {
+      "description": "A stream input that uses a softcam.",
+      "properties": {
+        "active": {
+          "description": "This softcam is in charge for the input now.",
+          "type": "boolean"
+        },
+        "failed_over": {
+          "description": "The input is served by a later softcam because this one failed.",
+          "type": "boolean"
+        },
+        "input": {
+          "description": "Input id.",
+          "type": "string"
+        },
+        "rank": {
+          "description": "Position of this softcam in the input's `cams` (0 = first choice).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stream": {
+          "description": "Stream id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stream",
+        "input",
+        "rank",
+        "active",
+        "failed_over"
+      ],
+      "type": "object"
+    },
     "StreamCounters": {
       "description": "Datapath counters of a stream.",
       "properties": {
@@ -5457,7 +6116,7 @@
           ]
         },
         "kind": {
-          "description": "`input_switch`, `input_down`, `input_up`, `all_failed`, `stopped` or `manual`.",
+          "description": "`input_switch`, `input_down`, `input_up`, `all_failed`, `stopped` or `manual`; for\ndescrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and `cam_down`.",
           "type": "string"
         },
         "reason": {
@@ -5552,6 +6211,17 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "ca": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CaBadge"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Conditional access at a glance, while the stream has an input on air."
         },
         "cc_errors": {
           "description": "Continuity errors since the stream was applied (active input).",
@@ -6325,6 +6995,9 @@
     "adapter_write": {
       "$ref": "#/$defs/AdapterWrite"
     },
+    "cas_snapshot": {
+      "$ref": "#/$defs/CasSnapshot"
+    },
     "change_password": {
       "$ref": "#/$defs/ChangePasswordRequest"
     },
@@ -6403,6 +7076,9 @@
     "set_password": {
       "$ref": "#/$defs/SetPasswordRequest"
     },
+    "softcam": {
+      "$ref": "#/$defs/SoftcamInfo"
+    },
     "stream_row": {
       "$ref": "#/$defs/StreamRow"
     },
@@ -6471,7 +7147,9 @@
     "mux_pids",
     "mux_write",
     "write_result",
-    "validation"
+    "validation",
+    "softcam",
+    "cas_snapshot"
   ],
   "title": "gammity API",
   "type": "object"

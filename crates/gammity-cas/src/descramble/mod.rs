@@ -15,7 +15,12 @@
 //! 4. A key must prove itself (CAS-AD-5): until a descrambled copy of a packet that starts a
 //!    PES packet on a video or audio PID begins with `00 00 01`, that parity counts as missing
 //!    a key. Once in use, ten misses in a row mark the key as wrong (`bad_key`) and tell the
-//!    provider. A wrong key therefore never puts garbage on the output.
+//!    provider. Key changes from the source whose key proved itself in the slot (the same
+//!    softcam and ECM PID, [`KeyState::source`](crate::KeyState::source)) are trusted
+//!    provisionally (lead decision 6): used at the parity switch, even in the middle of a PES
+//!    packet, and confirmed by the next PES start; a wrong one falls back to `bad_key` within
+//!    the same threshold and the source loses its trust. The first key of a slot, a key after
+//!    `bad_key` and a key from another source are checked first.
 //! 5. Scrambled packets without a usable key follow `on_missing_key`: dropped (default) or
 //!    passed unchanged.
 //!
@@ -44,7 +49,7 @@ pub use stage::{
     SCRAMBLED_SHARE_PERCENT,
 };
 
-use crate::cam::{CamInputSpec, CamService};
+use crate::cam::{CamInputSpec, CamInputStats, CamService};
 use crate::key::{FixedKey, KeyProvider};
 use crate::status::{DescrambleMode, DescrambleStats};
 
@@ -57,6 +62,8 @@ pub struct BuiltDescramble {
     pub select: CaSelect,
     /// A problem worth a warning (never contains key material).
     pub warning: Option<String>,
+    /// Softcam counters of a `cam` input (for the API).
+    pub cam: Option<Arc<CamInputStats>>,
 }
 
 /// Where a `cam` input gets its control words: the process's softcam service and the ids of
@@ -83,6 +90,7 @@ pub fn from_config(
     signal: HealthSignal,
 ) -> BuiltDescramble {
     let mut warning = None;
+    let mut cam_stats = None;
     let (mode, on_missing_key, provider, supported, select, shift): (
         _,
         _,
@@ -146,13 +154,17 @@ pub fn from_config(
             let skip_ecm = c.skip_ecm.or(first.map(|s| s.skip_ecm)).unwrap_or(0);
             let emm = named.iter().any(|s| s.enabled && s.emm);
             let provider: Arc<dyn KeyProvider> = match cam {
-                Some(ctx) => ctx.service.provider(CamInputSpec {
-                    stream: ctx.stream.to_owned(),
-                    input: ctx.input.to_owned(),
-                    cams: c.cams.clone(),
-                    skip_ecm: skip_ecm.min(100),
-                    emm,
-                }),
+                Some(ctx) => {
+                    let p = ctx.service.provider(CamInputSpec {
+                        stream: ctx.stream.to_owned(),
+                        input: ctx.input.to_owned(),
+                        cams: c.cams.clone(),
+                        skip_ecm: skip_ecm.min(100),
+                        emm,
+                    });
+                    cam_stats = Some(Arc::clone(p.stats()));
+                    p
+                }
                 None => {
                     warning = Some("no softcam service: no control words".to_owned());
                     Arc::new(FixedKey::none())
@@ -198,5 +210,6 @@ pub fn from_config(
         },
         select,
         warning,
+        cam: cam_stats,
     }
 }

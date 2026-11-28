@@ -109,6 +109,8 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `GET /adapters/devices` | the frontends found on this machine: name, systems, frequency range, `device_path`, `accessible` (with the reason when not), `used_by` (the adapter id) |
 | `POST /adapters/{id}/restart` | close and open the device again (writes nothing; admin only) |
 | `POST /adapters`, `PUT /adapters/{id}`, `DELETE /adapters/{id}` | add, replace or remove an adapter in the config (revision required, like streams); a tuning change retunes the adapter in place and no stream restarts; `DELETE` while a stream reads from the adapter: 409 `adapter_in_use`, with the streams in `details` |
+| `GET /softcams` | every softcam of `softcam[]`: connection state, card CAID and providers, ECM numbers and response times, the inputs that use it (see [Conditional access](#conditional-access)) |
+| `POST /softcams/{id}/reconnect` | drop the connection(s) of a softcam and connect again (writes nothing; operator) |
 | `GET /sessions`, `DELETE /sessions/{id}` | list and close sessions (the dashboard uses the `sessions` topic instead of polling this) |
 | `GET /system` | version, uptime, CPU, memory, threads, load, network, ffmpeg present |
 | `GET /history?minutes=60` | per-minute history of the last hour (1 to 60 minutes), see below |
@@ -176,7 +178,8 @@ Server to client: `hello`, `streams.snapshot`, `streams.update` (1 Hz, full rows
 `input_up`, `all_failed`, `stopped`, `manual`), `system.stats` (1 Hz), `log` (batched, max 10 Hz, with `dropped`),
 `stream.preview` (topic `streams`, a new preview picture: `stream`, `etag`, `time_ms`),
 `history.tick` (1 per minute, only with topic `history`), `adapters.snapshot`, `adapters.update`, `adapter.detail`
-and `adapter.event` (topics `adapters` and `adapter:<id>`, see below), `config.changed`, `config.invalid`, `error`,
+and `adapter.event` (topics `adapters` and `adapter:<id>`, see below), `cas.snapshot` and `cas.update` (topic `cas`,
+see [Conditional access](#conditional-access)), `config.changed`, `config.invalid`, `error`,
 `pong`.
 
 ## DVB adapters
@@ -226,6 +229,46 @@ errors have their own codes: `adapter_not_found`, `adapter_exists`, `adapter_in_
 `history.tick` (1 per minute, only with topic `history`), `multiplexes.snapshot` and `multiplexes.update` (topic
 `multiplexes`), `multiplex.detail` and `multiplex.psi` (topic `multiplex:<id>`), `config.changed` (with
 `streams` and `multiplexes`: the ids whose config changed), `config.invalid`, `error`, `pong`.
+
+## Conditional access
+
+Inputs with `descramble` (see [cas.md](cas.md)) add a `descramble` block to their row in `GET /streams/{id}/status`
+and `stream.detail`:
+
+```json
+{ "mode": "cam", "hardware_verified": true, "state": "descrambling", "key": "provisional",
+  "scrambled_before": true, "scrambled_after": false,
+  "scrambled_packets": 120345, "descrambled_packets": 120300, "missing_key_packets": 45, "dropped_packets": 45,
+  "bad_key": 0, "cw_changes": 61, "provisional_keys": 60, "ecm_sections": 61, "last_cw_change_ms": 1767225600000,
+  "ecm_pid": 496, "caid": 32513, "active_cam": "cam1", "cams": ["cam1", "cam2"],
+  "ecm": { "requests": 61, "ok": 61, "empty": 0, "timeouts": 0, "failed": 0, "no_cam": 0,
+           "cache_hits": 0, "joined": 0, "skipped": 0, "cam_switches": 0, "last_ms": 42 } }
+```
+
+`mode` is `biss`, `biss_e`, `cam` or `ci`; `state` is `off`, `waiting_key`, `descrambling`, `bad_key` or
+`not_supported`; `key` (trust in the key of the packets last seen scrambled) is `missing`, `unverified`,
+`provisional`, `verified` or `bad`. The ECM fields are only there for `cam` inputs. Stream rows have `ca`
+(`clear`, `descrambled`, `scrambled_out`, `key_problem`) while an input is on air.
+
+`GET /softcams` returns one entry per softcam: `id`, `name`, `enabled`, `kind`, `host`, `port`, `state`
+(`connecting`, `connected`, `login_failed`, `down`, `disabled`), `connections`, `split_cam`, `caid`, `providers`,
+`connects`, `ecm` (`requests`, `ok`, `empty`, `timeouts`, `last_ms`, `avg_ms`, `p95_ms`), `emm_sent`,
+`ecm_ms_history` (the response time of the last answer in each of the last 60 seconds, 0 for none), `users`
+(`stream`, `input`, `rank` in the input's `cams`, `active`, `failed_over`) and `last_error`. The topic `cas` sends
+`cas.snapshot` (`time_ms`, `softcams`) after subscribing and `cas.update` with the same shape once per second while
+something changed. Descrambling events arrive as `stream.event` (topic `streams` or `stream:<id>`) with `kind`
+`bad_key`, `cam_switch`, `cw_timeout` or `cam_down` and the `input`.
+
+Reading is open to every dashboard role; `reconnect` needs an operator. Softcams are configured through
+`PUT /config`. Error codes: `softcam_not_found`, `softcam_not_running`, `cas_unavailable`. Passwords, DES keys,
+BISS keys, control words and ECM/EMM content appear in no answer, message or metric.
+
+Prometheus families: `gammity_softcam_up`, `gammity_softcam_connects_total`, `gammity_softcam_ecm_requests_total`,
+`gammity_softcam_ecm_ok_total`, `gammity_softcam_ecm_failures_total{reason="empty"|"timeout"}`,
+`gammity_softcam_ecm_response_seconds{stat="last"|"mean"|"p95"}` (label `softcam`; gauges, the client keeps the last
+128 answers rather than a histogram), and per `stream` and `input`: `gammity_descramble_descrambling`,
+`gammity_descramble_cw_changes_total`, `gammity_descramble_missing_key_packets_total`,
+`gammity_descramble_bad_key_total`, `gammity_descramble_ecm_failures_total`.
 
 ## Multiplexes
 

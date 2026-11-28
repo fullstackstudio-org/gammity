@@ -1,0 +1,194 @@
+<script lang="ts">
+  // The descrambling of one input: mode, state, trust in the key, the packet counters and, for
+  // a softcam input, the ECM numbers. Only counters and states reach the browser; keys never do.
+  import type { DescrambleInfo, DescrambleStateInfo, KeyStateInfo } from '../api-types';
+  import { duration, hex, int } from '../format';
+  import { live } from '../live.svelte';
+  import Icon from './Icon.svelte';
+
+  let { input, d, active }: { input: string; d: DescrambleInfo; active: boolean } = $props();
+
+  const modeText: Record<DescrambleInfo['mode'], string> = {
+    biss: 'BISS mode 1',
+    biss_e: 'BISS mode E',
+    cam: 'Softcam',
+    ci: 'CI module',
+  };
+  const stateText: Record<DescrambleStateInfo, string> = {
+    off: 'Not on air',
+    waiting_key: 'Waiting for a key',
+    descrambling: 'Descrambling',
+    bad_key: 'Wrong key',
+    not_supported: 'Not supported in this build',
+  };
+  const keyText: Record<KeyStateInfo, string> = {
+    missing: 'No key',
+    unverified: 'Checking the new key',
+    provisional: 'New key in use, not yet confirmed',
+    verified: 'Confirmed',
+    bad: 'Wrong',
+  };
+  const advice = $derived.by(() => {
+    if (d.state === 'bad_key') {
+      return d.mode === 'cam'
+        ? 'The control words do not descramble this input. gammity asks the softcam again; check that the card has the rights for this service.'
+        : 'The key does not descramble this input. Check the key in the stream config.';
+    }
+    if (d.state === 'waiting_key' && d.mode === 'cam') {
+      return 'No control words yet. Check the softcam on the Softcams page.';
+    }
+    if (d.state === 'waiting_key') return 'The key is not usable. Check the key in the stream config.';
+    return null;
+  });
+  const tone = $derived(
+    d.state === 'descrambling' ? 'ok' : d.state === 'bad_key' ? 'bad' : d.state === 'off' ? 'muted' : 'warn',
+  );
+  const missingShare = $derived(
+    d.scrambled_packets > 0 ? Math.round((d.missing_key_packets / d.scrambled_packets) * 1000) / 10 : 0,
+  );
+</script>
+
+<section class="panel desc" aria-label="Descrambling of input {input}">
+  <div class="panel-head">
+    <span class="title"><Icon name={d.state === 'descrambling' ? 'unlock' : 'lock'} size={15} /> Descrambling of input {input}</span>
+    <span class="mode">{modeText[d.mode]}{active ? '' : ', standby'}</span>
+  </div>
+  <div class="body">
+    <div class="status">
+      <strong class={tone}>{stateText[d.state]}</strong>
+      <span class="t-small">Key: <span class:bad={d.key === 'bad'} class:warn={d.key === 'provisional' || d.key === 'unverified'}>{keyText[d.key]}</span></span>
+      {#if !d.hardware_verified}
+        <span class="note">Not verified against hardware</span>
+      {/if}
+    </div>
+    {#if advice}<p class="advice">{advice}</p>{/if}
+
+    <dl class="facts">
+      <div>
+        <dt>Before</dt>
+        <dd>{d.scrambled_before ? 'Scrambled' : 'Clear'}</dd>
+      </div>
+      <div>
+        <dt>After</dt>
+        <dd class:bad={d.scrambled_after}>{d.scrambled_after ? 'Still scrambled' : 'Clear'}</dd>
+      </div>
+      <div>
+        <dt>Descrambled</dt>
+        <dd class="num">{int(d.descrambled_packets)} <span class="t-small">of {int(d.scrambled_packets)} packets</span></dd>
+      </div>
+      <div>
+        <dt>Without key</dt>
+        <dd class="num" class:warn={d.missing_key_packets > 0}>
+          {int(d.missing_key_packets)} <span class="t-small">{missingShare}%, {int(d.dropped_packets)} dropped</span>
+        </dd>
+      </div>
+      <div>
+        <dt>Key changes</dt>
+        <dd class="num">
+          {int(d.cw_changes)}
+          <span class="t-small">
+            {#if d.last_cw_change_ms}last {duration(Math.max(0, (live.now + live.clockOffsetMs - d.last_cw_change_ms) / 1000))} ago{:else}none yet{/if}
+          </span>
+        </dd>
+      </div>
+      <div>
+        <dt>Wrong keys</dt>
+        <dd class="num" class:bad={d.bad_key > 0}>{int(d.bad_key)}</dd>
+      </div>
+      {#if d.mode === 'cam'}
+        <div>
+          <dt>ECM</dt>
+          <dd class="num">
+            {d.ecm_pid != null ? `PID ${hex(d.ecm_pid)}` : 'No ECM yet'}
+            {#if d.caid != null}<span class="t-small">CAID {hex(d.caid)}</span>{/if}
+          </dd>
+        </div>
+        <div>
+          <dt>Softcam</dt>
+          <dd>
+            {d.active_cam ?? 'None'}
+            {#if (d.cams ?? []).length > 1}<span class="t-small">of {(d.cams ?? []).join(', ')}</span>{/if}
+          </dd>
+        </div>
+        {#if d.ecm}
+          <div>
+            <dt>ECM answers</dt>
+            <dd class="num">
+              {int(d.ecm.ok)} <span class="t-small">of {int(d.ecm.requests)} requests, {int(d.ecm.cache_hits)} from cache</span>
+            </dd>
+          </div>
+          <div>
+            <dt>ECM failures</dt>
+            <dd class="num" class:warn={d.ecm.timeouts + d.ecm.empty + d.ecm.failed + d.ecm.no_cam > 0}>
+              {int(d.ecm.timeouts)} <span class="t-small">timeouts, {int(d.ecm.empty)} empty, {int(d.ecm.no_cam)} without softcam</span>
+            </dd>
+          </div>
+          <div>
+            <dt>Last answer</dt>
+            <dd class="num">{d.ecm.last_ms != null ? `${d.ecm.last_ms} ms` : '-'} <span class="t-small">{int(d.ecm.cam_switches)} softcam switches</span></dd>
+          </div>
+        {/if}
+      {/if}
+    </dl>
+  </div>
+</section>
+
+<style>
+  .desc {
+    margin-top: 12px;
+  }
+  .title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .mode {
+    color: var(--muted);
+    font-weight: 500;
+  }
+  .body {
+    padding: 12px 16px 16px;
+  }
+  .status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 12px;
+  }
+  .note {
+    font-size: 12px;
+    color: var(--caution);
+    border: 1px solid currentColor;
+    border-radius: 3px;
+    padding: 0 6px;
+  }
+  .advice {
+    margin: 8px 0 0;
+    font-size: 13px;
+  }
+  .facts {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+    gap: 10px 20px;
+    margin: 14px 0 0;
+  }
+  .facts dt {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .facts dd {
+    margin: 2px 0 0;
+  }
+  .ok {
+    color: var(--onair);
+  }
+  .warn {
+    color: var(--caution);
+  }
+  .bad {
+    color: var(--alarm);
+  }
+  .muted {
+    color: var(--muted);
+  }
+</style>

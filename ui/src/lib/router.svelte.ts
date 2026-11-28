@@ -15,6 +15,7 @@ export const routes: Route[] = [
   { path: '/multiplexes', label: 'Multiplexes', icon: 'multiplex' },
   { path: '/sessions', label: 'Sessions', icon: 'sessions' },
   { path: '/epg', label: 'EPG', icon: 'epg' },
+  { path: '/softcams', label: 'Softcams', icon: 'key' },
   { path: '/system', label: 'System', icon: 'system' },
   { path: '/logs', label: 'Logs', icon: 'logs' },
   { path: '/config', label: 'Config', icon: 'config' },

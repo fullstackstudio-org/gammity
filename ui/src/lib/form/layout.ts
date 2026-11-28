@@ -5,17 +5,21 @@
 import type { SchemaModel, Node } from '../schema';
 
 export const PRIMARY: Record<string, string[]> = {
-  'Input:udp': ['id', 'address', 'port', 'source', 'interface', 'priority', 'pnr', 'rtp'],
-  'Input:http': ['id', 'url', 'priority', 'pnr', 'timeout_s'],
-  'Input:hls': ['id', 'url', 'variant', 'priority', 'pnr'],
-  'Input:srt': ['id', 'mode', 'host', 'port', 'passphrase', 'streamid', 'latency_ms', 'priority', 'pnr'],
-  'Input:file': ['id', 'path', 'loop', 'pace', 'priority', 'pnr'],
+  'Input:udp': ['id', 'address', 'port', 'source', 'interface', 'priority', 'pnr', 'rtp', 'descramble'],
+  'Input:http': ['id', 'url', 'priority', 'pnr', 'timeout_s', 'descramble'],
+  'Input:hls': ['id', 'url', 'variant', 'priority', 'pnr', 'descramble'],
+  'Input:srt': ['id', 'mode', 'host', 'port', 'passphrase', 'streamid', 'latency_ms', 'priority', 'pnr', 'descramble'],
+  'Input:file': ['id', 'path', 'loop', 'pace', 'priority', 'pnr', 'descramble'],
   'Output:udp': ['id', 'address', 'port', 'interface', 'ttl', 'rtp', 'cbr_kbps'],
   'Output:http_ts': ['id', 'path', 'max_clients'],
   'Output:hls': ['id', 'path', 'segment_s', 'window', 'container'],
   'Output:dash': ['id', 'path', 'segment_s', 'window'],
   'Output:srt': ['id', 'mode', 'host', 'port', 'passphrase', 'streamid', 'latency_ms', 'max_clients'],
   'Output:preview': ['id', 'mode', 'path', 'interval_s', 'width'],
+  // Descrambling of an input: the key or the softcams first; secrets are write-only fields.
+  'Descramble:biss': ['key', 'checksum', 'on_missing_key'],
+  'Descramble:biss_e': ['esw', 'id', 'on_missing_key'],
+  'Descramble:cam': ['cams', 'caid', 'ecm_pid', 'shift_ms', 'on_missing_key'],
   Processing: ['set_pnr', 'set_tsid', 'set_onid', 'service', 'pid_layout', 'pid_map', 'drop_pids', 'keep_pids', 'languages', 'psi'],
   StreamEpg: ['source', 'channel', 'xmltv_id'],
   PlayPolicy: ['require', 'allow', 'deny', 'backend'],
@@ -42,6 +46,10 @@ export const TYPE_LABEL: Record<string, string> = {
   http_ts: 'HTTP-TS',
   dash: 'DASH',
   preview: 'Preview',
+  biss: 'BISS mode 1',
+  biss_e: 'BISS mode E (not verified against hardware)',
+  cam: 'Softcam (newcamd)',
+  ci: 'CI module (not supported yet)',
 };
 
 export const SINGULAR: Record<string, string> = { inputs: 'input', outputs: 'output' };

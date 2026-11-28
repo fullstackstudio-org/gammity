@@ -15,6 +15,7 @@
   import { toasts } from '../lib/toast.svelte';
   import Chart, { type ChartSeries } from '../lib/components/Chart.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
+  import DescramblePanel from '../lib/components/DescramblePanel.svelte';
   import Icon from '../lib/components/Icon.svelte';
   import LogView from '../lib/components/LogView.svelte';
   import NowNext from '../lib/components/NowNext.svelte';
@@ -194,6 +195,10 @@
     all_failed: 'All inputs failed',
     stopped: 'Stopped',
     manual: 'Manual selection',
+    bad_key: 'Wrong key',
+    cam_switch: 'Softcam switch',
+    cam_down: 'Softcam down',
+    cw_timeout: 'ECM timeout',
   };
 
   /** Microseconds as milliseconds with one decimal. */
@@ -505,6 +510,9 @@
           </tbody>
         </table>
       </div>
+      {#each detail.inputs.filter((i) => i.descramble) as input (input.id)}
+        {#if input.descramble}<DescramblePanel input={input.id} d={input.descramble} active={input.active} />{/if}
+      {/each}
       <div class="panel events">
         <div class="panel-head">Events</div>
         {#if events.length > 0}
@@ -512,7 +520,7 @@
             {#each events as e (`${e.at_ms}-${e.kind}-${e.input ?? ''}`)}
               <li>
                 <span class="num t-small">{dateTime(e.at_ms)}</span>
-                <span class="evkind" class:bad={e.kind === 'all_failed' || e.kind === 'input_down'} class:ok={e.kind === 'input_up'}>{eventText[e.kind] ?? e.kind}</span>
+                <span class="evkind" class:bad={e.kind === 'all_failed' || e.kind === 'input_down' || e.kind === 'bad_key' || e.kind === 'cam_down'} class:ok={e.kind === 'input_up'}>{eventText[e.kind] ?? e.kind}</span>
                 <span>
                   {#if e.kind === 'input_switch' || e.kind === 'manual'}
                     {e.from ? `${e.from} to ${e.input ?? '-'}` : (e.input ?? '')}:

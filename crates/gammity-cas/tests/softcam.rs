@@ -6,8 +6,9 @@
 //!
 //! The timings are scaled down from the plan (cryptoperiod 1 s instead of 2 s, a few seconds
 //! instead of five minutes) to keep the suite fast; the mechanisms are the same. The parity
-//! switch of the synthetic stream falls on a PES start (see the concern about unverified key
-//! halves in the handoff). Test keys only.
+//! switch of the synthetic stream falls in the middle of a PES packet, as on air: the new key
+//! half comes from the softcam that already delivered a verified key, so the stage trusts it
+//! provisionally (lead decision 6) and no packet of a cryptoperiod is lost. Test keys only.
 
 // Helpers of these tests panic on purpose when a fixture cannot be built.
 #![allow(clippy::unwrap_used)]
@@ -46,8 +47,9 @@ const DES_HEX: &str = "0102030405060708091011121314";
 const DES: [u8; 14] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 0x10, 0x11, 0x12, 0x13, 0x14];
 /// Packets per millisecond (about 3 Mbit/s).
 const PER_MS: u64 = 2;
-/// Packets per PES.
-const PES_LEN: u64 = 10;
+/// Packets per PES. Not a divisor of the cryptoperiod (1000 packets per PID), so the parity
+/// switches fall in the middle of a PES packet.
+const PES_LEN: u64 = 7;
 
 fn ca_desc(caid: u16, pid: u16) -> Descriptor {
     KnownDescriptor::Ca(CaDescriptor {
@@ -87,6 +89,8 @@ struct Synth {
     times: Vec<Duration>,
     /// Distinct ECMs (one per cryptoperiod).
     ecms: u64,
+    /// Parity switches that fell in the middle of a PES packet.
+    mid_pes_switches: u64,
 }
 
 fn synth(g: &Gen) -> Synth {
@@ -156,6 +160,7 @@ fn synth(g: &Gen) -> Synth {
     // Per ES PID: packets so far, the key index of the current PES, continuity counter.
     let mut es = [(VIDEO, 0u64, 0u64, 0u8), (AUDIO, 0, 0, 0)];
     let mut emm_seq = 0u32;
+    let mut mid_pes_switches = 0u64;
     for ms in 0..total_ms {
         let t = Duration::from_millis(ms);
         if ms % 100 == 0 {
@@ -220,10 +225,12 @@ fn synth(g: &Gen) -> Synth {
         for k in 0..PER_MS {
             let (pid, n, key_index, c) = &mut es[(k % 2) as usize];
             let start = *n % PES_LEN == 0;
-            if start {
-                // The key changes only on a PES start.
-                *key_index = ms / period_ms;
+            // The key changes at the cryptoperiod boundary, wherever the PES is.
+            let index = ms / period_ms;
+            if index != *key_index && !start {
+                mid_pes_switches += 1;
             }
+            *key_index = index;
             let mut p = [0u8; 188];
             p[0] = 0x47;
             p[1] = (if start { 0x40 } else { 0 }) | (*pid >> 8) as u8;
@@ -255,6 +262,7 @@ fn synth(g: &Gen) -> Synth {
         clear,
         times,
         ecms: total_ms.div_ceil(period_ms),
+        mid_pes_switches,
     }
 }
 
@@ -409,13 +417,14 @@ impl Driver {
     }
 }
 
-/// Feeds `pkts` in real time to every driver; `at` runs hooks at given times.
+/// Feeds `pkts` in real time to every driver; `at` runs hooks at given times. Returns the
+/// wall time the run took (longer than the stream on a loaded machine).
 async fn play(
     drivers: &mut [&mut Driver],
     pkts: &[Packet],
     times: &[Duration],
     mut at: impl FnMut(Duration),
-) {
+) -> Duration {
     let base = Instant::now();
     let mut i = 0;
     let end = *times.last().unwrap() + Duration::from_millis(1);
@@ -436,6 +445,7 @@ async fn play(
         }
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
+    base.elapsed()
 }
 
 fn on_pid(run: &Run, pid: u16) -> Vec<Packet> {
@@ -471,7 +481,25 @@ fn assert_clean_after_start(got: &Run, clear: &Run, max_lost: usize, what: &str)
             "{what}: scrambled packets left"
         );
         let lost = want.len() - have.len();
-        assert!(lost <= max_lost, "{what}: {lost} packets of {pid:#x} lost");
+        let starts_at = want.iter().position(|p| Some(p) == have.first());
+        let gaps: Vec<usize> = {
+            // Indices (in the source) after which packets are missing.
+            let mut j = 0usize;
+            let mut gaps = Vec::new();
+            for p in &have {
+                let k = want[j..].iter().position(|w| w == p).map_or(j, |k| j + k);
+                if k != j {
+                    gaps.push(j);
+                }
+                j = k + 1;
+            }
+            gaps
+        };
+        assert!(
+            lost <= max_lost,
+            "{what}: {lost} packets of {pid:#x} lost (output starts at source packet \
+             {starts_at:?}, gaps after {gaps:?})"
+        );
         assert!(
             want[lost..] == have[..],
             "{what}: PID {pid:#x} differs from the clear source after the first key"
@@ -530,6 +558,11 @@ async fn key_changes_descramble_without_a_lost_packet() {
         emm: false,
     };
     let s = synth(&g);
+    assert!(
+        s.mid_pes_switches >= 2 * (s.ecms - 1) - 1,
+        "parity switches mid-PES: {}",
+        s.mid_pes_switches
+    );
     let provider = svc.provider(spec(&["cam1"], "a"));
     let inp = input(Arc::clone(&provider), Duration::ZERO);
     let stats = Arc::clone(&inp.stats);
@@ -557,10 +590,12 @@ async fn key_changes_descramble_without_a_lost_packet() {
 }
 
 /// A slow softcam (answers after 600 ms) and ECMs that only carry the current control word:
-/// without `shift_ms` every cryptoperiod starts without its key; with a shift of 800 ms the
-/// stage holds the stream long enough and nothing is lost.
+/// without `shift_ms` every cryptoperiod starts without its key; with a shift of 1200 ms the
+/// stage holds the stream long enough and nothing is lost (the margin of 600 ms over the
+/// answer time absorbs a loaded machine).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shift_covers_a_slow_softcam() {
+    const SHIFT: Duration = Duration::from_millis(1200);
     let srv = server(600).await;
     let mut c = softcam("cam1", srv.addr().port(), "test-pass");
     c.ecm_timeout_ms = 1500;
@@ -575,10 +610,7 @@ async fn shift_covers_a_slow_softcam() {
     let s = synth(&g);
     let clear = reference(&s, false);
 
-    let shifted = input(
-        svc.provider(spec(&["cam1"], "shifted")),
-        Duration::from_millis(800),
-    );
+    let shifted = input(svc.provider(spec(&["cam1"], "shifted")), SHIFT);
     let stats = Arc::clone(&shifted.stats);
     let mut a = Driver::new(&factory(Some(shifted), false), Instant::now());
     let plain = input(svc.provider(spec(&["cam1"], "plain")), Duration::ZERO);
@@ -586,13 +618,13 @@ async fn shift_covers_a_slow_softcam() {
     let mut b = Driver::new(&factory(Some(plain), false), Instant::now());
     play(&mut [&mut a, &mut b], &s.scrambled, &s.times, |_| {}).await;
 
-    // The shifted output ends 800 ms of input early; compare what it emitted.
+    // The shifted output ends `SHIFT` of input early; compare what it emitted.
     let emitted = |r: &Run, pid| on_pid(r, pid).len();
-    let lost_cap = per_pid(Duration::from_millis(900));
+    let lost_cap = per_pid(SHIFT + Duration::from_millis(100));
     for pid in [VIDEO, AUDIO] {
         let want = on_pid(&clear, pid);
         let have = on_pid(&a.run, pid);
-        let held = per_pid(Duration::from_millis(800)) + 20;
+        let held = per_pid(SHIFT) + 20;
         let first = want
             .iter()
             .position(|p| Some(p) == have.first())
@@ -693,14 +725,18 @@ async fn server_restart_reconnects_and_recovers() {
     let mut restarted = None;
     let mut down_seen = false;
     let restart = tokio::runtime::Handle::current();
+    let mut stopped = false;
     play(&mut [&mut d], &s.scrambled, &s.times, |t| {
         if t >= Duration::from_millis(2100) && srv.is_some() {
             srv.take().map(FakeNewcamdServer::stop);
+            stopped = true;
         }
-        if t >= Duration::from_millis(2500) && t < Duration::from_millis(3000) {
+        // Wait for the client to notice the outage, however long that takes on a loaded
+        // machine, before the server comes back.
+        if stopped && restarted.is_none() {
             down_seen |= svc.softcams()[0].state != Some(CamState::Connected);
         }
-        if t >= Duration::from_millis(3000) && restarted.is_none() {
+        if t >= Duration::from_millis(3000) && down_seen && restarted.is_none() {
             restarted = Some(restart.spawn(FakeNewcamdServer::start_on(
                 addr,
                 FakeNewcamdConfig {
@@ -714,8 +750,12 @@ async fn server_restart_reconnects_and_recovers() {
         }
     })
     .await;
-    let _srv2 = restarted.unwrap().await.unwrap().unwrap();
     assert!(down_seen, "the outage was seen");
+    let _srv2 = restarted
+        .expect("the server was restarted")
+        .await
+        .unwrap()
+        .unwrap();
     let st = stats.snapshot();
     assert!(
         st.undescrambled > 0,
@@ -774,7 +814,7 @@ async fn failover_to_the_second_softcam_and_back() {
     one.set_mode(FakeMode::Silent);
     let g = Gen {
         period: Duration::from_secs(1),
-        duration: Duration::from_secs(7),
+        duration: Duration::from_secs(8),
         ecm: EcmKind::CurrentAndNext,
         emm: false,
     };
@@ -784,14 +824,23 @@ async fn failover_to_the_second_softcam_and_back() {
     let mut d = Driver::new(&factory(Some(inp), false), Instant::now());
     let mut healed = false;
     let mut on_two_at_heal = 0;
-    play(&mut [&mut d], &s.scrambled, &s.times, |t| {
+    let mut back_at = None;
+    let mut switches = 0;
+    let end = play(&mut [&mut d], &s.scrambled, &s.times, |t| {
         if t >= Duration::from_millis(2500) && !healed {
             healed = true;
             on_two_at_heal = one.ecm_requests();
             one.set_mode(FakeMode::Normal);
         }
+        // The last switch back to cam1 (an early attempt can fail again while it is silent).
+        let cs = p.stats().snapshot();
+        if cs.cam_switches != switches {
+            switches = cs.cam_switches;
+            back_at = (cs.active_cam.as_deref() == Some("cam1")).then_some(t);
+        }
     })
-    .await;
+    .await
+    .min(g.duration);
     let cs = p.stats().snapshot();
     assert!(cs.timeouts >= 3, "{cs:?}");
     assert!(cs.cam_switches >= 2, "switched over and back: {cs:?}");
@@ -801,10 +850,19 @@ async fn failover_to_the_second_softcam_and_back() {
         one.ecm_requests() > on_two_at_heal,
         "cam1 used again after it healed"
     );
+    // The failback is a source switch: the first new half from cam1 must prove itself on a PES
+    // start (lead decision 6), so a few packets may go at the next parity switch. From the
+    // cryptoperiod after that on, the output is clean.
+    let back_at = back_at.expect("failback seen");
+    let settled = back_at + Duration::from_millis(1200);
+    assert!(
+        settled + Duration::from_millis(500) <= end,
+        "failback too late to check ({back_at:?})"
+    );
     assert_clean_tail(
         &d.run,
         &reference(&s, false),
-        per_pid(Duration::from_secs(2)),
+        per_pid(end - settled),
         "after failback",
     );
     // The failover kept the stream going: little more than the first second is missing.
@@ -910,12 +968,20 @@ async fn emms_for_the_card_only_and_limited() {
         &factory(Some(input(Arc::clone(&p), Duration::ZERO)), true),
         Instant::now(),
     );
-    play(&mut [&mut d], &s.scrambled, &s.times, |_| {}).await;
+    let took = play(&mut [&mut d], &s.scrambled, &s.times, |_| {}).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     let emms = srv.emms();
     assert!(!emms.is_empty(), "EMMs forwarded");
     assert!(emms.iter().all(|e| e[3] == 0xC0), "only the card's CAID");
-    assert!(emms.len() <= 20 * 4, "{} EMMs: not limited", emms.len());
+    // The limit is per wall-clock second: a run that took longer than the stream may forward
+    // more, but never more than 20 per started second (plus the window in progress). The
+    // source offers 100 per second, so an unlimited path would exceed this by far.
+    let seconds = took.as_secs() + 2;
+    assert!(
+        emms.len() as u64 <= 20 * seconds,
+        "{} EMMs in {took:?}: not limited",
+        emms.len()
+    );
     let mut uniq = emms.clone();
     uniq.dedup();
     assert_eq!(uniq.len(), emms.len(), "duplicates were sent");
@@ -926,4 +992,49 @@ async fn emms_for_the_card_only_and_limited() {
         per_pid(Duration::from_millis(500)),
         "with EMM",
     );
+}
+
+/// An input's first ECM is queued right after its registration: the service must handle the
+/// registration first, or that ECM is dropped and its cryptoperiod goes without key (the stage
+/// sends each ECM only once). On a single-threaded runtime both messages are always waiting
+/// when the service task runs.
+#[tokio::test(flavor = "current_thread")]
+async fn the_first_ecm_after_registration_is_not_lost() {
+    let srv = server(0).await;
+    let svc = CamService::start(
+        &[softcam("cam1", srv.addr().port(), "test-pass")],
+        options(),
+    );
+    wait_connected(&svc, "cam1").await;
+    let g = Gen {
+        period: Duration::from_secs(1),
+        duration: Duration::from_millis(50),
+        ecm: EcmKind::CurrentAndNext,
+        emm: false,
+    };
+    let s = synth(&g);
+    for i in 0..16 {
+        let p = svc.provider(spec(&["cam1"], &format!("in{i}")));
+        let mut d = Driver::new(
+            &factory(Some(input(Arc::clone(&p), Duration::ZERO)), false),
+            Instant::now(),
+        );
+        // No await between the registration and the first ECM.
+        for (pkt, t) in s.scrambled.iter().zip(&s.times) {
+            d.feed(pkt, *t);
+        }
+        let mut answered = false;
+        for _ in 0..100 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            if p.stats().snapshot().ok > 0 {
+                answered = true;
+                break;
+            }
+        }
+        assert!(
+            answered,
+            "input {i}: first ECM lost: {:?}",
+            p.stats().snapshot()
+        );
+    }
 }

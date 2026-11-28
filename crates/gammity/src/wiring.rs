@@ -124,6 +124,8 @@ pub struct BuiltStream {
     pub spec: StreamSpec,
     /// What the API shows.
     pub runtime: StreamRuntime,
+    /// Descrambling handles of the inputs that descramble, for the API.
+    pub cas: Vec<gammity_cas::InputCas>,
 }
 
 /// Datapath tunables from the settings. The bus capacity comes from the settings the process
@@ -169,6 +171,7 @@ pub fn build_stream(
     let mut slots: Vec<InputSlotSpec> = Vec::new();
     let mut descramble: Vec<Option<InputDescramble>> = Vec::new();
     let mut ca_select: Vec<Option<CaSelect>> = Vec::new();
+    let mut cas = Vec::new();
     for (position, input) in stream.inputs.iter().enumerate() {
         let priority = input
             .priority()
@@ -232,6 +235,16 @@ pub fn build_stream(
                                 ));
                             }
                             health = Some(built.input.signal.clone());
+                            cas.push(gammity_cas::InputCas {
+                                input: input.id().to_owned(),
+                                mode: built.input.mode,
+                                stats: Arc::clone(&built.input.stats),
+                                cam: built.cam.clone(),
+                                cams: match d {
+                                    Descramble::Cam(c) => c.cams.clone(),
+                                    _ => Vec::new(),
+                                },
+                            });
                             if built.select.emm {
                                 emm_caids.extend(built.select.caids.iter().copied());
                             }
@@ -366,7 +379,7 @@ pub fn build_stream(
         warnings,
         backup: analyzers.backup.clone(),
     };
-    BuiltStream { spec, runtime }
+    BuiltStream { spec, runtime, cas }
 }
 
 /// The failover policy of a stream: `settings.failover` with the stream's `backup` overrides.

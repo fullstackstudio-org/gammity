@@ -182,7 +182,125 @@ fn counter(name: &'static str, help: &'static str) -> Family {
 /// The exposition of the whole server.
 #[must_use]
 pub fn render(api: &ApiState) -> String {
-    render_snapshot(&snapshot::collect(api))
+    let mut out = render_snapshot(&snapshot::collect(api));
+    if let Some(cas) = api.cas() {
+        render_cas(cas, &mut out);
+    }
+    out
+}
+
+/// Softcam and descrambling families. Labels: `softcam`, or `stream` and `input`; all bounded
+/// by the config. Response times are gauges of the last, mean and 95th-percentile answer (the
+/// client keeps the last 128 answers, not a histogram). No key material is ever a value or
+/// a label.
+#[allow(clippy::too_many_lines)]
+fn render_cas(cas: &crate::CasHub, out: &mut String) {
+    use crate::dto::SoftcamState;
+    let ms = |v: Option<u32>| f64::from(v.unwrap_or(0)) / 1000.0;
+    let mut up = gauge(
+        "gammity_softcam_up",
+        "1 when the softcam is connected and logged in.",
+    );
+    let mut connects = counter(
+        "gammity_softcam_connects_total",
+        "Successful softcam logins.",
+    );
+    let mut requests = counter(
+        "gammity_softcam_ecm_requests_total",
+        "ECM requests sent to the softcam.",
+    );
+    let mut ok = counter(
+        "gammity_softcam_ecm_ok_total",
+        "ECM answers with control words.",
+    );
+    let mut failures = counter(
+        "gammity_softcam_ecm_failures_total",
+        "ECM requests that failed, by reason (empty answer or timeout).",
+    );
+    let mut resp = gauge(
+        "gammity_softcam_ecm_response_seconds",
+        "ECM response time of the softcam: last answer, mean, and 95th percentile of the last 128.",
+    );
+    for s in cas.softcams() {
+        let l = [("softcam", s.id.as_str())];
+        up.add(&l, flag(s.state == SoftcamState::Connected));
+        connects.add(&l, s.connects);
+        requests.add(&l, s.ecm.requests);
+        ok.add(&l, s.ecm.ok);
+        failures.add(
+            &[("softcam", s.id.as_str()), ("reason", "empty")],
+            s.ecm.empty,
+        );
+        failures.add(
+            &[("softcam", s.id.as_str()), ("reason", "timeout")],
+            s.ecm.timeouts,
+        );
+        if s.ecm.last_ms.is_some() {
+            resp.add(
+                &[("softcam", s.id.as_str()), ("stat", "last")],
+                ms(s.ecm.last_ms),
+            );
+            resp.add(
+                &[("softcam", s.id.as_str()), ("stat", "mean")],
+                ms(s.ecm.avg_ms),
+            );
+            resp.add(
+                &[("softcam", s.id.as_str()), ("stat", "p95")],
+                ms(s.ecm.p95_ms),
+            );
+        }
+    }
+    let mut state = gauge(
+        "gammity_descramble_descrambling",
+        "1 when the input descrambles (state descrambling).",
+    );
+    let mut cw = counter(
+        "gammity_descramble_cw_changes_total",
+        "Control word changes seen by the descrambler.",
+    );
+    let mut missing = counter(
+        "gammity_descramble_missing_key_packets_total",
+        "Scrambled packets the descrambler had no usable key for.",
+    );
+    let mut bad = counter(
+        "gammity_descramble_bad_key_total",
+        "Times a key was recognised as wrong.",
+    );
+    let mut ecm_failed = counter(
+        "gammity_descramble_ecm_failures_total",
+        "ECMs of the input that got no control words (empty, timeout, lost, or no softcam).",
+    );
+    for (stream, inputs) in cas.registry().all() {
+        for i in inputs.iter() {
+            let l = [("stream", stream.as_str()), ("input", i.input.as_str())];
+            let snap = i.stats.snapshot();
+            state.add(
+                &l,
+                flag(snap.state == gammity_cas::DescrambleState::Descrambling),
+            );
+            cw.add(&l, snap.cw_changes);
+            missing.add(&l, snap.undescrambled);
+            bad.add(&l, snap.bad_key);
+            if let Some(c) = i.cam.as_ref().map(|c| c.snapshot()) {
+                ecm_failed.add(&l, c.empty + c.timeouts + c.failed + c.no_cam);
+            }
+        }
+    }
+    for family in [
+        &up,
+        &connects,
+        &requests,
+        &ok,
+        &failures,
+        &resp,
+        &state,
+        &cw,
+        &missing,
+        &bad,
+        &ecm_failed,
+    ] {
+        family.render(out);
+    }
 }
 
 /// The exposition of one reading.

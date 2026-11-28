@@ -41,7 +41,9 @@ tokio-tungstenite.workspace = true
 futures-util.workspace = true
 http-body-util.workspace = true
 tower.workspace = true
+gammity-cas = { workspace = true, features = ["test-util"] }
 gammity-core = { workspace = true, features = ["test-util"] }
+gammity-csa.workspace = true
 gammity-srt.workspace = true
 rcgen.workspace = true
 rustls.workspace = true

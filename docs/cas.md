@@ -94,9 +94,10 @@ How it works:
   could not be asked at all is asked again every 250 ms, so a softcam that comes back serves
   the running cryptoperiod.
 - Control words are used as they arrive (no checksum correction); an all-zero half means "not
-  given" and keeps the current key of that parity. A new key half must prove itself on a PES
-  start before it is used (see below), and a key that turns out wrong drops the cached answer
-  and asks again.
+  given" and keeps the current key of that parity. The first key of an input, a key after a
+  wrong key and a key from another softcam (failover) must prove itself on a PES start before
+  it is used; later changes from the same softcam are used at once (see below). A key that
+  turns out wrong drops the cached answer and asks again.
 - With `emm: true`, EMMs of the card's CAID (from the CAT) go to the softcam the input
   descrambles with now, deduplicated and at most 20 per second, and only when the card accepts
   updates. gammity does not filter on the card's unique or shared address: that addressing is
@@ -121,12 +122,50 @@ The descrambler stage sits right after program selection:
    batches and leave clear.
 2. A key must prove itself first. Packets of a parity stay "without key" until a descrambled
    PES start on a video or audio PID begins with `00 00 01`. After that, ten misses in a row
-   mark the key as wrong (`bad_key`). A wrong key therefore never puts garbage on the output.
-3. Once per second the stage judges whether the input stayed scrambled: at least 10 % of its
+   mark the key as wrong (`bad_key`). An unproven key therefore never puts garbage on the
+   output.
+3. Key changes are trusted provisionally. Every key carries its source: the softcam that
+   answered and the ECM PID. A changed half from the source whose key already proved itself in
+   that key slot (and the other half of the same answer, normally the next cryptoperiod's key)
+   is used at the parity switch, even in the middle of a PES packet, so no frame is lost per
+   cryptoperiod. A PES start then confirms it; a wrong half is caught within the same
+   threshold (ten PES starts without `00 00 01`), turns into `bad_key`, asks the softcam
+   again, and the source loses its trust: the next key must prove itself first. Proof on a
+   PES start is still required for the first key of a slot, after `bad_key`, and after a
+   source switch (softcam failover, or another ECM PID). Fixed BISS keys never change, so the
+   rule does not apply to them. The status shows the trust as `key`: `missing`, `unverified`,
+   `provisional`, `verified` or `bad`.
+4. Once per second the stage judges whether the input stayed scrambled: at least 10 % of its
    scrambled packets could not be descrambled. For an input with `descramble`, that judgement
    is the `scrambled` failover criterion (`backup.fail_on`), not the raw input analyzer's
    flag. Standby inputs are not descrambled, so their judgement is unknown and never counts as
    unhealthy.
+
+## Status, API and dashboard
+
+Every input with `descramble` has a `descramble` block in `GET /api/v1/streams/{id}/status`
+(and `stream.detail`): mode, `hardware_verified` (false for BISS mode E), state (`off`,
+`waiting_key`, `descrambling`, `bad_key`, `not_supported`), `key`, scrambled before and after,
+packet counters (descrambled, without key, dropped), wrong keys, key changes with the time of
+the last one, and for a softcam input the ECM PID, CAID, softcam in charge and ECM numbers.
+Stream rows carry `ca` (`clear`, `descrambled`, `scrambled_out`, `key_problem`) for the lock
+icon in the stream list. `GET /api/v1/softcams` and the WebSocket topic `cas` show every
+softcam with its connection, card, ECM response times and the inputs that use it;
+`POST /api/v1/softcams/{id}/reconnect` reconnects one (operator). Events: `bad_key`,
+`cam_switch`, `cw_timeout`, `cam_down` as `stream.event`. Metrics: see `docs/api.md`. Keys,
+control words, ECM/EMM content, passwords and DES keys appear in none of these.
+
+The dashboard has a Softcams page, a descrambling panel per input on the Inputs tab of a stream,
+the lock icon in the stream list and tiles, and a Descramble section in the input form of the
+stream editor (keys are write-only fields).
+
+To try the softcam pages without a card server, run the fake server of the tests (test ECM
+format only, no real keys):
+
+```sh
+cargo run -p gammity-cas --features test-util --example fake_newcamd -- \
+    15000 tester test-pass 0102030405060708091011121314
+```
 
 ## `processing.ca`
 

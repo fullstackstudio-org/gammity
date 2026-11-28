@@ -58,6 +58,8 @@ pub struct Engine {
     extras: HashMap<StreamId, StreamExtras>,
     /// The softcam service, started when a config first has `softcam[]` entries.
     cam: Option<gammity_cas::CamService>,
+    /// Descrambling handles and the softcam service, for the API.
+    cas: gammity_cas::CasRegistry,
     cancel: CancellationToken,
     wake_rx: Option<tokio::sync::mpsc::Receiver<Wake>>,
 }
@@ -114,6 +116,7 @@ impl Engine {
             applied: Arc::new(empty_config()),
             extras: HashMap::new(),
             cam: None,
+            cas: gammity_cas::CasRegistry::new(),
             cancel: CancellationToken::new(),
             wake_rx,
         }
@@ -189,15 +192,22 @@ impl Engine {
         self.cam.as_ref()
     }
 
+    /// Descrambling handles of the running streams and the softcam service (for the API).
+    pub fn cas(&self) -> &gammity_cas::CasRegistry {
+        &self.cas
+    }
+
     /// Starts the softcam service for the first softcams, or hands it a changed `softcam[]`
     /// (only the changed connections reconnect; streams keep running).
     fn apply_cam(&mut self, config: &Config) {
         match &self.cam {
             None if !config.softcam.is_empty() => {
-                self.cam = Some(gammity_cas::CamService::start(
+                let cam = gammity_cas::CamService::start(
                     &config.softcam,
                     gammity_cas::CamOptions::default(),
-                ));
+                );
+                self.cas.set_service(Some(cam.clone()));
+                self.cam = Some(cam);
             }
             Some(cam) if config.softcam != self.applied.softcam => cam.apply(&config.softcam),
             _ => {}
@@ -291,6 +301,11 @@ impl Engine {
             }
         }
         self.apply_muxes(&config).await;
+        for (stream, _) in self.cas.all() {
+            if !self.extras.contains_key(&StreamId::new(&stream)) {
+                self.cas.remove_stream(&stream);
+            }
+        }
         self.applied = config;
         diff
     }
@@ -362,6 +377,7 @@ impl Engine {
             cam: self.cam.as_ref(),
         };
         let b = wiring::build_stream(stream, ctx, &mut extras.analyzers);
+        self.cas.set_stream(&stream.id, b.cas);
         for w in &b.runtime.warnings {
             tracing::warn!(stream = %id, "{w}");
         }
@@ -414,6 +430,7 @@ impl Engine {
         if let Some(cam) = self.cam.take() {
             cam.shutdown();
         }
+        self.cas.set_service(None);
         self.registry.shutdown().await;
         self.dvb.shutdown().await;
         for id in ids {

@@ -12,7 +12,7 @@ use tokio::time::Instant;
 
 use super::delay::DelayLine;
 use crate::key::{KeyProvider, KeySlot, KeyState};
-use crate::status::{DescrambleMode, DescrambleState, DescrambleStats};
+use crate::status::{DescrambleMode, DescrambleState, DescrambleStats, KeyStatus};
 
 /// Consecutive PES-start misses after which a key counts as wrong (CAS-AD-5).
 pub const BAD_KEY_AFTER: u8 = 10;
@@ -76,12 +76,21 @@ const MAX_SLOTS: usize = 0xF0;
 struct SlotState {
     slot: KeySlot,
     keys: Option<Arc<KeyState>>,
-    /// Per parity (even, odd): the key produced a PES start since it was set.
+    /// Per parity (even, odd): the key may descramble (proved by a PES start, or trusted
+    /// provisionally).
     verified: [bool; 2],
+    /// Per parity: the key is trusted provisionally and has not produced a PES start yet.
+    provisional: [bool; 2],
     /// Per parity: PES-start misses in a row.
     misses: [u8; 2],
     /// The key was recognised as wrong and has not descrambled since.
     bad: bool,
+    /// The source whose key last proved itself in this slot (lead decision 6); `None` at the
+    /// start, after `bad_key`, and while keys come from an unknown source.
+    trusted: Option<u64>,
+    /// Per parity: the source that delivered the half in use (a half that did not change in
+    /// a newer answer keeps its own source).
+    half_source: [Option<u64>; 2],
 }
 
 impl SlotState {
@@ -90,30 +99,86 @@ impl SlotState {
             slot,
             keys: None,
             verified: [false; 2],
+            provisional: [false; 2],
             misses: [0; 2],
             bad: false,
+            trusted: None,
+            half_source: [None; 2],
         }
     }
 
-    /// Loads the slot once per batch; a changed half must prove itself again.
+    /// Loads the slot once per batch. A changed half from the trusted source is applied
+    /// provisionally; any other changed half must prove itself on a PES start first.
     fn refresh(&mut self, stats: &DescrambleStats) {
         let now = self.slot.load();
         let seq = |k: &Option<Arc<KeyState>>| k.as_ref().map(|k| k.seq);
         if seq(&now) == seq(&self.keys) {
             return;
         }
+        let source = now.as_ref().and_then(|k| k.source);
+        let trust = !self.bad && source.is_some() && source == self.trusted;
         for (i, parity) in [Parity::Even, Parity::Odd].into_iter().enumerate() {
             let old = self.keys.as_ref().and_then(|k| k.keys.get(parity));
             let new = now.as_ref().and_then(|k| k.keys.get(parity));
             if old != new {
-                self.verified[i] = false;
+                let provisional = trust && new.is_some();
+                self.verified[i] = provisional;
+                self.provisional[i] = provisional;
                 self.misses[i] = 0;
+                self.half_source[i] = source;
+                if provisional {
+                    stats.provisional_key();
+                }
             }
         }
         if now.is_some() {
             stats.cw_change();
+            stats.cw_changed_now();
         }
         self.keys = now;
+    }
+
+    /// The key of `parity` produced a PES start: it and its source are trusted.
+    fn proved(&mut self, parity: usize) {
+        self.verified[parity] = true;
+        self.provisional[parity] = false;
+        self.misses[parity] = 0;
+        self.bad = false;
+        let Some(source) = self.half_source[parity] else {
+            return;
+        };
+        self.trusted = Some(source);
+        // The other half from the same source (normally the next cryptoperiod's key from the
+        // same answer, which starts in the middle of a PES): trust it as well.
+        let other = 1 - parity;
+        if self.half_source[other] != Some(source) {
+            return;
+        }
+        let par = if other == 0 {
+            Parity::Even
+        } else {
+            Parity::Odd
+        };
+        if !self.verified[other] && self.pair().and_then(|p| p.get(par)).is_some() {
+            self.verified[other] = true;
+            self.provisional[other] = true;
+            self.misses[other] = 0;
+        }
+    }
+
+    fn status(&self, parity: usize) -> KeyStatus {
+        let par = if parity == 0 {
+            Parity::Even
+        } else {
+            Parity::Odd
+        };
+        match self.pair().and_then(|p| p.get(par)) {
+            None => KeyStatus::Missing,
+            Some(_) if self.provisional[parity] => KeyStatus::Provisional,
+            Some(_) if self.verified[parity] => KeyStatus::Verified,
+            Some(_) if self.bad => KeyStatus::Bad,
+            Some(_) => KeyStatus::Unverified,
+        }
     }
 
     fn pair(&self) -> Option<&KeyPair> {
@@ -168,6 +233,8 @@ pub struct DescrambleStage {
     ecm: Vec<EcmTap>,
     emm: Vec<EmmTap>,
     route: Vec<u8>,
+    /// Parity (0 even, 1 odd) per packet of the window, for the checks after descrambling.
+    parity: Vec<u8>,
     scratch: Vec<Packet>,
     delay: DelayLine,
     shift: Duration,
@@ -221,6 +288,7 @@ impl DescrambleStage {
             ecm: Vec::new(),
             emm: Vec::new(),
             route: Vec::new(),
+            parity: Vec::new(),
             scratch: Vec::new(),
             delay: DelayLine::default(),
             shift: Duration::ZERO,
@@ -426,6 +494,9 @@ impl DescrambleStage {
         }
         st.misses[parity] = 0;
         st.verified[parity] = false;
+        st.provisional[parity] = false;
+        // The source lost its trust: the next key must prove itself first.
+        st.trusted = None;
         if !st.bad {
             st.bad = true;
             cfg.stats.bad_key_event();
@@ -442,7 +513,10 @@ impl DescrambleStage {
         let n = packets.len();
         self.route.clear();
         self.route.resize(n, CLEAR);
+        self.parity.clear();
+        self.parity.resize(n, 0);
         let (mut scrambled, mut missing) = (0u64, 0u64);
+        let mut key_status = None;
         let mut single: Option<u8> = None;
         let mut several = false;
 
@@ -466,9 +540,11 @@ impl DescrambleStage {
             let Some(st) = self.slots.get_mut(usize::from(s)) else {
                 self.route[i] = MISSING;
                 missing += 1;
+                key_status = Some(KeyStatus::Missing);
                 continue;
             };
             let parity = usize::from(tsc & 1);
+            self.parity[i] = tsc & 1;
             let par = if parity == 0 {
                 Parity::Even
             } else {
@@ -477,11 +553,13 @@ impl DescrambleStage {
             let Some(pair) = st.keys.as_ref().map(|k| &k.keys) else {
                 self.route[i] = MISSING;
                 missing += 1;
+                key_status = Some(KeyStatus::Missing);
                 continue;
             };
             if pair.get(par).is_none() {
                 self.route[i] = MISSING;
                 missing += 1;
+                key_status = Some(KeyStatus::Missing);
                 continue;
             }
             if !st.verified[parity] {
@@ -493,11 +571,7 @@ impl DescrambleStage {
                     let mut copy = *p;
                     descramble_packet(&mut copy, pair);
                     match pes_start(&copy) {
-                        Some(true) => {
-                            st.verified[parity] = true;
-                            st.misses[parity] = 0;
-                            st.bad = false;
-                        }
+                        Some(true) => st.proved(parity),
                         Some(false) => Self::miss(st, parity, cfg),
                         None => {}
                     }
@@ -505,9 +579,11 @@ impl DescrambleStage {
                 if !st.verified[parity] {
                     self.route[i] = MISSING;
                     missing += 1;
+                    key_status = Some(st.status(parity));
                     continue;
                 }
             }
+            key_status = Some(st.status(parity));
             self.route[i] = s;
             match single {
                 None => single = Some(s),
@@ -550,27 +626,21 @@ impl DescrambleStage {
             None => {}
         }
 
-        // Keep checking keys in use: ten misses in a row and the key is wrong.
+        // Keep checking keys in use: a PES start confirms a provisional half, ten misses in a
+        // row mark the key as wrong.
         if single.is_some() {
-            for (p, &r) in packets.iter().zip(&self.route) {
+            for ((p, &r), &par) in packets.iter().zip(&self.route).zip(&self.parity) {
                 if r == CLEAR || r == MISSING || !pusi(p) || !self.checked(pid_of(p)) {
                     continue;
                 }
                 let Some(st) = self.slots.get_mut(usize::from(r)) else {
                     continue;
                 };
-                // The parity bits are cleared now; the route only says which slot. A miss
-                // counts against both parities' run, a hit resets both.
+                let parity = usize::from(par & 1);
                 match pes_start(p) {
-                    Some(true) => st.misses = [0; 2],
-                    Some(false) => {
-                        for parity in 0..2 {
-                            if st.verified[parity] {
-                                Self::miss(st, parity, cfg);
-                            }
-                        }
-                    }
-                    None => {}
+                    Some(true) => st.proved(parity),
+                    Some(false) if st.verified[parity] => Self::miss(st, parity, cfg),
+                    _ => {}
                 }
             }
         }
@@ -586,6 +656,9 @@ impl DescrambleStage {
             }) as u64;
         }
         cfg.stats.count(scrambled, descrambled, missing, dropped);
+        if let Some(k) = key_status {
+            cfg.stats.set_key(k);
+        }
         if !cfg.supported {
             cfg.stats.set_state(DescrambleState::NotSupported);
         } else if scrambled > 0 {

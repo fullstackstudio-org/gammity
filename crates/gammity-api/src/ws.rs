@@ -123,6 +123,7 @@ struct Topics {
     sessions: bool,
     logs: bool,
     history: bool,
+    cas: bool,
 }
 
 /// State of one connection.
@@ -155,6 +156,8 @@ struct Conn<'a> {
     adapters: crate::adapters::WsAdapters,
     /// `multiplex:<id>` subscriptions.
     mux_details: Vec<MuxDetailTopic>,
+    /// The softcams last sent on the `cas` topic.
+    cas_last: Option<Vec<crate::dto::SoftcamInfo>>,
 }
 
 impl Conn<'_> {
@@ -455,6 +458,21 @@ impl Conn<'_> {
     }
 
     /// Once per second: changed adapter rows and adapter details.
+    /// Sends `cas.update` when the softcams changed since the last message.
+    fn cas_tick(&mut self) {
+        if !self.topics.cas {
+            return;
+        }
+        let Some(hub) = self.api.cas() else {
+            return;
+        };
+        let snapshot = hub.snapshot();
+        if self.cas_last.as_ref() != Some(&snapshot.softcams) {
+            self.cas_last = Some(snapshot.softcams.clone());
+            self.send(&ServerMessage::CasUpdate(snapshot));
+        }
+    }
+
     fn adapters_tick(&mut self) {
         let Some(hub) = self.api.adapters().cloned() else {
             return;
@@ -480,6 +498,18 @@ impl Conn<'_> {
                 continue;
             }
             match topic.as_str() {
+                "cas" => match self.api.cas() {
+                    Some(hub) => {
+                        let snapshot = hub.snapshot();
+                        self.topics.cas = true;
+                        self.cas_last = Some(snapshot.softcams.clone());
+                        self.send(&ServerMessage::CasSnapshot(snapshot));
+                    }
+                    None => self.error(
+                        "cas_unavailable",
+                        "this server publishes no conditional access".to_owned(),
+                    ),
+                },
                 "adapters" => {
                     if let Some(hub) = self.adapter_hub() {
                         self.with_adapters(|a, send| a.subscribe_list(&hub, send));
@@ -538,6 +568,10 @@ impl Conn<'_> {
             }
             match topic.as_str() {
                 "adapters" => self.adapters.unsubscribe_list(),
+                "cas" => {
+                    self.topics.cas = false;
+                    self.cas_last = None;
+                }
                 "streams" => self.topics.streams = false,
                 "multiplexes" => self.topics.multiplexes = false,
                 "system" => self.topics.system = false,
@@ -700,6 +734,22 @@ async fn next_preview(
 
 /// The next adapter event; `None` when events were missed. Without a hub, or once it is gone,
 /// this never completes.
+async fn next_cas_event(
+    rx: &mut Option<broadcast::Receiver<Arc<crate::dto::StreamEventInfo>>>,
+) -> Option<Arc<crate::dto::StreamEventInfo>> {
+    let Some(receiver) = rx.as_mut() else {
+        return std::future::pending().await;
+    };
+    match receiver.recv().await {
+        Ok(event) => Some(event),
+        Err(broadcast::error::RecvError::Lagged(_)) => None,
+        Err(broadcast::error::RecvError::Closed) => {
+            *rx = None;
+            None
+        }
+    }
+}
+
 async fn next_adapter_event(
     rx: &mut Option<broadcast::Receiver<Arc<crate::dto::AdapterEventInfo>>>,
 ) -> Option<Arc<crate::dto::AdapterEventInfo>> {
@@ -782,6 +832,7 @@ where
         .previews()
         .map(gammity_output::PreviewRegistry::subscribe);
     let mut adapter_events = api.adapters().map(crate::AdapterHub::subscribe);
+    let mut cas_events = api.cas().map(crate::CasHub::subscribe);
     let mut adapter_tick = tokio::time::interval(Duration::from_secs(1));
     adapter_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut flush = tokio::time::interval(limits.log_flush);
@@ -808,6 +859,7 @@ where
         details: Vec::new(),
         adapters: crate::adapters::WsAdapters::default(),
         mux_details: Vec::new(),
+        cas_last: None,
     };
     conn.hello();
 
@@ -878,7 +930,18 @@ where
                     conn.send(&ServerMessage::AdapterEvent((*event).clone()));
                 }
             }
-            _ = adapter_tick.tick() => conn.adapters_tick(),
+            event = next_cas_event(&mut cas_events) => {
+                if let Some(event) = event
+                    && (conn.topics.streams
+                        || conn.details.iter().any(|d| d.stream == event.stream))
+                {
+                    conn.send(&ServerMessage::StreamEvent((*event).clone()));
+                }
+            }
+            _ = adapter_tick.tick() => {
+                conn.adapters_tick();
+                conn.cas_tick();
+            }
             _ = check.tick() => {}
         }
         if conn.stalled() {
