@@ -189,6 +189,46 @@ pub struct PidRow {
     pub cc_errors: u64,
     /// A scrambled packet was seen in the last second.
     pub scrambled: bool,
+    /// Program (service id) whose PMT lists this PID.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub program: Option<u16>,
+    /// The PMT `stream_type` of this PID.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub stream_type: Option<u8>,
+    /// Codec name from the PMT (`H.264`, `AAC`, ...).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub codec: Option<String>,
+    /// ISO 639 language from the PMT.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub language: Option<String>,
+    /// PES unit starts without a valid PES header, since the analyzer started.
+    pub pes_start_errors: u64,
+    /// PES packets whose payload did not match `PES_packet_length`, since the start.
+    pub pes_length_errors: u64,
+    /// PCR numbers, when this PID carries PCRs.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub pcr: Option<PcrInfo>,
+}
+
+/// PCR numbers of one PID. Interval and jitter cover the last second.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PcrInfo {
+    /// PCRs in the last second.
+    pub window_pcrs: u32,
+    /// Largest PCR interval in the last second, microseconds.
+    pub interval_max_us: u64,
+    /// Average PCR interval in the last second, microseconds.
+    pub interval_avg_us: u64,
+    /// Peak-to-peak spread of arrival time against PCR time in the last second,
+    /// microseconds. An estimate: it includes network jitter and the granularity of the
+    /// arrival timestamps.
+    pub jitter_us: u64,
+    /// PCRs since the analyzer started.
+    pub pcrs: u64,
+    /// PCR jumps without `discontinuity_indicator` (more than 100 ms forward, or backward).
+    pub discontinuities: u64,
+    /// PCR intervals above 40 ms.
+    pub repetition_errors: u64,
 }
 
 /// One elementary stream in a PMT.
@@ -253,6 +293,19 @@ pub struct AnalyzerInfo {
     pub sync_errors: u64,
     /// Packets with the transport error indicator.
     pub tei_errors: u64,
+    /// PES unit starts without a valid PES header.
+    pub pes_start_errors: u64,
+    /// PES packets whose payload did not match their declared length.
+    pub pes_length_errors: u64,
+    /// PCR jumps without `discontinuity_indicator`, over all PIDs.
+    pub pcr_discontinuities: u64,
+    /// PCR intervals above 40 ms, over all PIDs.
+    pub pcr_repetition_errors: u64,
+    /// Largest PCR jitter of any PID in the last second, microseconds.
+    pub pcr_jitter_us: u64,
+    /// Time from the TDT/TOT of this stream, Unix milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub stream_time_ms: Option<i64>,
     /// Data arrives and PAT plus PMT are known.
     pub onair: bool,
     /// A scrambled packet was seen in the last second.
@@ -262,6 +315,307 @@ pub struct AnalyzerInfo {
     /// PAT/PMT model, if received.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub psi: Option<PsiTree>,
+}
+
+/// One decoded field of a descriptor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DescriptorField {
+    /// Field name (`language`, `service_name`, ...).
+    pub name: String,
+    /// Value as text (texts from the stream are plain text).
+    pub value: String,
+}
+
+/// One descriptor of a PSI/SI table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DescriptorInfo {
+    /// Descriptor tag.
+    pub tag: u8,
+    /// Descriptor name (`ISO 639 language`, `service`, ...), or `tag 0xNN`.
+    pub name: String,
+    /// Payload length in bytes.
+    pub length: u16,
+    /// Decoded fields, for the descriptors gammity understands.
+    pub fields: Vec<DescriptorField>,
+    /// The payload as hex (at most 64 bytes), for descriptors without decoded fields.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub hex: Option<String>,
+}
+
+/// One program of the PAT.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PatProgram {
+    /// `program_number`.
+    pub program_number: u16,
+    /// PMT PID.
+    pub pmt_pid: u16,
+}
+
+/// The PAT.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PatInfo {
+    /// `transport_stream_id`.
+    pub transport_stream_id: u16,
+    /// Version.
+    pub version: u8,
+    /// Network PID (program 0), if listed.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub network_pid: Option<u16>,
+    /// Programs in PAT order.
+    pub programs: Vec<PatProgram>,
+}
+
+/// One elementary stream of a PMT, with its descriptors.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PmtStreamInfo {
+    /// Elementary PID.
+    pub pid: u16,
+    /// `stream_type`.
+    pub stream_type: u8,
+    /// Codec name.
+    pub codec: String,
+    /// Broad role.
+    pub kind: PidKind,
+    /// ISO 639 language, if any.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub language: Option<String>,
+    /// ES descriptors.
+    pub descriptors: Vec<DescriptorInfo>,
+}
+
+/// A PMT.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PmtInfo {
+    /// `program_number`.
+    pub program_number: u16,
+    /// PID the PMT was received on.
+    pub pmt_pid: u16,
+    /// Version.
+    pub version: u8,
+    /// PCR PID.
+    pub pcr_pid: u16,
+    /// Program descriptors.
+    pub descriptors: Vec<DescriptorInfo>,
+    /// Elementary streams.
+    pub streams: Vec<PmtStreamInfo>,
+}
+
+/// The CAT.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CatInfo {
+    /// Version.
+    pub version: u8,
+    /// Descriptors (CA descriptors name the EMM PIDs).
+    pub descriptors: Vec<DescriptorInfo>,
+}
+
+/// One transport stream in a NIT.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NitTransportInfo {
+    /// `transport_stream_id`.
+    pub transport_stream_id: u16,
+    /// `original_network_id`.
+    pub original_network_id: u16,
+    /// Descriptors (service list, logical channels, delivery system).
+    pub descriptors: Vec<DescriptorInfo>,
+}
+
+/// A NIT (actual or other).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NitInfo {
+    /// NIT actual (`0x40`) or other (`0x41`).
+    pub actual: bool,
+    /// `network_id`.
+    pub network_id: u16,
+    /// Version.
+    pub version: u8,
+    /// Network name, from the network name descriptor.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub name: Option<String>,
+    /// Network descriptors.
+    pub descriptors: Vec<DescriptorInfo>,
+    /// Transport streams.
+    pub transport_streams: Vec<NitTransportInfo>,
+}
+
+/// One service in an SDT.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SdtServiceInfo {
+    /// `service_id` (the program number).
+    pub service_id: u16,
+    /// Service name.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub name: Option<String>,
+    /// Provider name.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub provider: Option<String>,
+    /// `service_type` from the service descriptor.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub service_type: Option<u8>,
+    /// `running_status` as a word (`running`, `not running`, ...).
+    pub running_status: String,
+    /// `free_CA_mode`: the service is scrambled.
+    pub free_ca_mode: bool,
+    /// EIT schedule announced.
+    pub eit_schedule: bool,
+    /// EIT present/following announced.
+    pub eit_present_following: bool,
+    /// Service descriptors.
+    pub descriptors: Vec<DescriptorInfo>,
+}
+
+/// An SDT (actual or other).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SdtInfo {
+    /// SDT actual (`0x42`) or other (`0x46`).
+    pub actual: bool,
+    /// `transport_stream_id`.
+    pub transport_stream_id: u16,
+    /// `original_network_id`.
+    pub original_network_id: u16,
+    /// Version.
+    pub version: u8,
+    /// Services.
+    pub services: Vec<SdtServiceInfo>,
+}
+
+/// One EIT event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EitEventInfo {
+    /// `event_id`.
+    pub event_id: u16,
+    /// Start, Unix milliseconds (absent when undefined).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub start_ms: Option<i64>,
+    /// Duration in seconds (absent when undefined).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub duration_s: Option<u32>,
+    /// `running_status` as a word.
+    pub running_status: String,
+    /// Title from the short event descriptor.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub title: Option<String>,
+    /// Short description from the short event descriptor.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub text: Option<String>,
+    /// Language of the short event descriptor.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub language: Option<String>,
+    /// Event descriptors.
+    pub descriptors: Vec<DescriptorInfo>,
+}
+
+/// Present and following event of one service (EIT p/f).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EitPfInfo {
+    /// EIT actual (`0x4E`) or other (`0x4F`).
+    pub actual: bool,
+    /// `service_id`.
+    pub service_id: u16,
+    /// `transport_stream_id`.
+    pub transport_stream_id: u16,
+    /// `original_network_id`.
+    pub original_network_id: u16,
+    /// Version.
+    pub version: u8,
+    /// The event running now.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub present: Option<EitEventInfo>,
+    /// The next event.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub following: Option<EitEventInfo>,
+}
+
+/// The TOT (its descriptors; the time itself is in `PsiDetail::time_ms`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TotInfo {
+    /// Descriptors (local time offsets).
+    pub descriptors: Vec<DescriptorInfo>,
+}
+
+/// The full PSI/SI tree of one analyzer (`GET /streams/{id}/psi`, `stream.psi`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PsiDetail {
+    /// Changes whenever a section of the tree changes.
+    pub revision: u64,
+    /// The PAT.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub pat: Option<PatInfo>,
+    /// PMTs received, in PAT order.
+    pub pmts: Vec<PmtInfo>,
+    /// The CAT.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub cat: Option<CatInfo>,
+    /// NIT actual.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub nit_actual: Option<NitInfo>,
+    /// NIT other.
+    pub nit_other: Vec<NitInfo>,
+    /// SDT actual.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub sdt_actual: Option<SdtInfo>,
+    /// SDT other.
+    pub sdt_other: Vec<SdtInfo>,
+    /// EIT present/following, actual first.
+    pub eit_pf: Vec<EitPfInfo>,
+    /// The TOT.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub tot: Option<TotInfo>,
+    /// TDT/TOT time when the tree was built, Unix milliseconds. Live updates of the time
+    /// come with `stream.detail` (`stream_time_ms` of the analyzer).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub time_ms: Option<i64>,
+}
+
+/// `GET /streams/{id}/psi[?input=<id>]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PsiResponse {
+    /// Stream id.
+    pub stream: String,
+    /// The input analyzed; absent for the outgoing stream.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub input: Option<String>,
+    /// The tree; absent until a table was received (or while the input does not run).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub tree: Option<PsiDetail>,
+}
+
+/// `GET /streams/{id}/pids[?input=<id>]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PidsResponse {
+    /// Stream id.
+    pub stream: String,
+    /// The input analyzed; absent for the outgoing stream.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub input: Option<String>,
+    /// Numbers and per-PID table (without the PAT/PMT model).
+    pub analyzer: AnalyzerInfo,
+}
+
+/// `stream.detail`: the numbers of one stream, once per second to clients subscribed to
+/// `stream:<id>`. The analyzers carry no PSI model here; that comes with `stream.psi`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StreamDetail {
+    /// Stream id.
+    pub stream: String,
+    /// Server time, Unix milliseconds.
+    pub time_ms: u64,
+    /// Everything about the stream, as `GET /streams/{id}/status` returns it.
+    pub status: StreamStatus,
+}
+
+/// `stream.psi`: the PSI/SI tree of one side of a stream changed (or was first sent after
+/// subscribing to `stream:<id>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StreamPsi {
+    /// Stream id.
+    pub stream: String,
+    /// The input; absent for the outgoing stream.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub input: Option<String>,
+    /// The tree; absent when it was cleared (input stopped, stream gone).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub tree: Option<PsiDetail>,
 }
 
 /// One input of a stream, in the stream detail.
@@ -890,6 +1244,12 @@ pub enum ServerMessage {
     /// A new preview picture (topic `streams`).
     #[serde(rename = "stream.preview")]
     StreamPreview(StreamPreview),
+    /// Numbers of one stream, once per second (topic `stream:<id>`).
+    #[serde(rename = "stream.detail")]
+    StreamDetail(Box<StreamDetail>),
+    /// The PSI/SI tree of one side of a stream changed (topic `stream:<id>`).
+    #[serde(rename = "stream.psi")]
+    StreamPsi(Box<StreamPsi>),
     /// A minute of history was closed, once per minute (topic `history`).
     #[serde(rename = "history.tick")]
     HistoryTick(HistoryBucket),
@@ -953,7 +1313,9 @@ pub struct HistoryResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type")]
 pub enum ClientMessage {
-    /// Start receiving topics: `streams`, `system`, `sessions`, `logs`, `history`.
+    /// Start receiving topics: `streams`, `system`, `sessions`, `logs`, `history`, or
+    /// `stream:<id>` for the detail of one stream (`stream.detail` every second and
+    /// `stream.psi` when a PSI/SI tree changes).
     #[serde(rename = "subscribe")]
     Subscribe {
         /// The topics.
@@ -1182,6 +1544,8 @@ pub struct MeInfo {
 struct ApiTypes {
     stream_row: StreamRow,
     stream_status: StreamStatus,
+    psi: PsiResponse,
+    pids: PidsResponse,
     session: SessionInfo,
     system: SystemInfo,
     log_line: LogLine,

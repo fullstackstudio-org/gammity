@@ -9,6 +9,9 @@
 //!   `streams.snapshot` instead, so the client converges without having seen every delta.
 //! - log lines are collected in a bounded batch and flushed at most 10 times a second; lines
 //!   that do not fit are counted in `dropped`.
+//! - `stream.detail` (topic `stream:<id>`) is "latest wins" too; `stream.psi` is sent when a
+//!   tree revision differs from the one the client last received, so a dropped tree is sent
+//!   again on the next tick.
 //! - a client whose queue stays full for [`WsLimits::stall_limit`], or whose socket accepts
 //!   nothing for [`WsLimits::write_timeout`], is disconnected. A browser that stopped reading
 //!   therefore costs a bounded amount of memory and never slows the hub or other clients.
@@ -25,7 +28,7 @@ use tokio_util::sync::CancellationToken;
 use crate::ApiState;
 use crate::dto::{
     ClientMessage, ConfigChanged, ConfigInvalid, Hello, LogBatch, LogLine, ServerMessage,
-    StreamPreview, UserRole, WsError,
+    StreamDetail, StreamPreview, StreamPsi, UserRole, WsError,
 };
 use crate::logs::LogFilter;
 use crate::stats_hub::HubFrame;
@@ -34,6 +37,10 @@ use crate::stats_hub::HubFrame;
 pub const MAX_CLIENT_MESSAGE: usize = 16 * 1024;
 /// Lines of history sent when a client subscribes to `logs`.
 const LOG_BACKLOG: usize = 500;
+/// Prefix of the per-stream detail topic (`stream:<id>`).
+const STREAM_TOPIC: &str = "stream:";
+/// Most `stream:<id>` topics one connection may hold.
+const MAX_DETAIL_TOPICS: usize = 4;
 
 /// Tunables of a connection.
 #[derive(Debug, Clone, Copy)]
@@ -82,6 +89,14 @@ enum WriterEnd {
     Stalled,
 }
 
+/// One `stream:<id>` subscription.
+#[derive(Debug)]
+struct DetailTopic {
+    stream: String,
+    /// Tree revision the client last received per side (`None` = outgoing stream).
+    sent: Vec<(Option<String>, u64)>,
+}
+
 #[derive(Debug, Default)]
 struct Topics {
     streams: bool,
@@ -111,6 +126,8 @@ struct Conn<'a> {
     pending_logs: Vec<Arc<LogLine>>,
     dropped_logs: u64,
     full_since: Option<Instant>,
+    /// `stream:<id>` subscriptions.
+    details: Vec<DetailTopic>,
 }
 
 impl Conn<'_> {
@@ -184,8 +201,113 @@ impl Conn<'_> {
         }
     }
 
+    /// Sends `stream.detail` for subscription `i`; false when the stream left the config.
+    fn send_detail(&mut self, i: usize) -> bool {
+        let Some(stream) = self.details.get(i).map(|d| d.stream.clone()) else {
+            return false;
+        };
+        let Some(status) = self.api.hub().stream_detail_status(&stream) else {
+            return false;
+        };
+        // Latest wins: a dropped detail is replaced by the next one.
+        self.send(&ServerMessage::StreamDetail(Box::new(StreamDetail {
+            stream,
+            time_ms: now_ms(),
+            status,
+        })));
+        true
+    }
+
+    /// Sends `stream.psi` for every side of subscription `i` whose tree revision differs from
+    /// the one the client has.
+    fn sync_psi(&mut self, i: usize) {
+        let Some(topic) = self.details.get_mut(i) else {
+            return;
+        };
+        let stream = topic.stream.clone();
+        let mut sent = std::mem::take(&mut topic.sent);
+        let sides = self.api.hub().analyzer_sides(&stream);
+        // Sides that stopped: their tree is cleared.
+        for (input, rev) in &mut sent {
+            if *rev != 0 && !sides.iter().any(|(side, _)| side == input) {
+                let message = StreamPsi {
+                    stream: stream.clone(),
+                    input: input.clone(),
+                    tree: None,
+                };
+                if self.send(&ServerMessage::StreamPsi(Box::new(message))) {
+                    *rev = 0;
+                }
+            }
+        }
+        for (input, handle) in sides {
+            let rev = handle.psi_tree_revision();
+            let known = sent.iter().position(|(side, _)| *side == input);
+            if known.and_then(|k| sent.get(k)).map_or(0, |(_, r)| *r) == rev {
+                continue;
+            }
+            let tree = handle
+                .psi_tree()
+                .map(|t| crate::psi_detail::psi_detail(&t, handle.stream_time_unix()));
+            let message = StreamPsi {
+                stream: stream.clone(),
+                input: input.clone(),
+                tree,
+            };
+            if self.send(&ServerMessage::StreamPsi(Box::new(message))) {
+                match known.and_then(|k| sent.get_mut(k)) {
+                    Some(entry) => entry.1 = rev,
+                    None => sent.push((input, rev)),
+                }
+            }
+        }
+        sent.retain(|(_, rev)| *rev != 0);
+        if let Some(topic) = self.details.get_mut(i) {
+            topic.sent = sent;
+        }
+    }
+
+    fn subscribe_detail(&mut self, stream: &str) {
+        if self.api.config().config().stream(stream).is_none() {
+            self.error(
+                "unknown_stream",
+                format!("stream '{stream}' does not exist"),
+            );
+            return;
+        }
+        let i = match self.details.iter().position(|d| d.stream == stream) {
+            Some(i) => {
+                // Subscribing again sends everything again.
+                if let Some(d) = self.details.get_mut(i) {
+                    d.sent.clear();
+                }
+                i
+            }
+            None if self.details.len() >= MAX_DETAIL_TOPICS => {
+                self.error(
+                    "too_many_topics",
+                    format!("at most {MAX_DETAIL_TOPICS} stream topics per connection"),
+                );
+                return;
+            }
+            None => {
+                self.details.push(DetailTopic {
+                    stream: stream.to_owned(),
+                    sent: Vec::new(),
+                });
+                self.details.len() - 1
+            }
+        };
+        self.send_detail(i);
+        self.sync_psi(i);
+    }
+
     fn subscribe(&mut self, topics: &[String]) {
         for topic in topics {
+            if let Some(stream) = topic.strip_prefix(STREAM_TOPIC) {
+                self.subscribe_detail(stream);
+                continue;
+            }
             match topic.as_str() {
                 "streams" => {
                     self.topics.streams = true;
@@ -222,6 +344,10 @@ impl Conn<'_> {
 
     fn unsubscribe(&mut self, topics: &[String]) {
         for topic in topics {
+            if let Some(stream) = topic.strip_prefix(STREAM_TOPIC) {
+                self.details.retain(|d| d.stream != stream);
+                continue;
+            }
             match topic.as_str() {
                 "streams" => self.topics.streams = false,
                 "system" => self.topics.system = false,
@@ -279,6 +405,16 @@ impl Conn<'_> {
         if self.topics.system {
             // Latest wins: a dropped sample is replaced by the next one.
             self.send_text(frame.system.clone());
+        }
+        let mut i = 0;
+        while i < self.details.len() {
+            if self.send_detail(i) {
+                self.sync_psi(i);
+                i += 1;
+            } else {
+                let gone = self.details.remove(i).stream;
+                self.error("unknown_stream", format!("stream '{gone}' was removed"));
+            }
         }
     }
 
@@ -430,6 +566,7 @@ where
         pending_logs: Vec::new(),
         dropped_logs: 0,
         full_since: None,
+        details: Vec::new(),
     };
     conn.hello();
 
@@ -474,7 +611,8 @@ where
             }
             event = stream_events.recv() => {
                 if let Ok(event) = event
-                    && conn.topics.streams
+                    && (conn.topics.streams
+                        || conn.details.iter().any(|d| d.stream == event.stream.as_str()))
                 {
                     conn.send(&ServerMessage::StreamEvent(crate::convert::stream_event(&event)));
                 }

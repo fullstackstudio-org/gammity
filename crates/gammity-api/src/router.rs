@@ -122,6 +122,8 @@ pub fn router_with_api(
                 .route("/config/reload", post(reload_config))
                 .route("/streams", get(list_streams))
                 .route("/streams/{id}/status", get(stream_status))
+                .route("/streams/{id}/psi", get(stream_psi))
+                .route("/streams/{id}/pids", get(stream_pids))
                 .route("/streams/{id}/preview.jpg", get(routes::preview::get))
                 .route("/streams/{id}/restart", post(restart_stream))
                 .route("/streams/{id}/input", post(select_input))
@@ -486,6 +488,75 @@ async fn stream_status(State(api): State<ApiState>, Path(id): Path<String>) -> R
         Some(status) => ok(&api, &status),
         None => stream_not_found(&id),
     }
+}
+
+/// `?input=<id>` of the analyzer endpoints; without it the outgoing stream is analyzed.
+#[derive(Debug, Deserialize)]
+struct AnalyzerQuery {
+    input: Option<String>,
+}
+
+/// The analyzer of `GET /streams/{id}/psi` and `/pids`, or the error response.
+fn lookup_analyzer(
+    api: &ApiState,
+    id: &str,
+    input: Option<&str>,
+) -> Result<Option<gammity_core::AnalyzerHandle>, Box<Response>> {
+    api.hub().analyzer(id, input).map_err(|e| {
+        Box::new(match e {
+            crate::stats_hub::AnalyzerLookup::UnknownStream => stream_not_found(id),
+            crate::stats_hub::AnalyzerLookup::UnknownInput => fail(
+                StatusCode::NOT_FOUND,
+                "input_not_found",
+                &format!("stream '{id}' has no input '{}'", input.unwrap_or_default()),
+                &[],
+            ),
+        })
+    })
+}
+
+/// `GET /streams/{id}/psi[?input=<id>]`: the PSI/SI tree of the outgoing stream or an input.
+async fn stream_psi(
+    State(api): State<ApiState>,
+    Path(id): Path<String>,
+    Query(query): Query<AnalyzerQuery>,
+) -> Response {
+    let handle = match lookup_analyzer(&api, &id, query.input.as_deref()) {
+        Ok(h) => h,
+        Err(response) => return *response,
+    };
+    let tree = handle.as_ref().and_then(|h| {
+        h.psi_tree()
+            .map(|t| crate::psi_detail::psi_detail(&t, h.stream_time_unix()))
+    });
+    ok(
+        &api,
+        &crate::dto::PsiResponse {
+            stream: id,
+            input: query.input,
+            tree,
+        },
+    )
+}
+
+/// `GET /streams/{id}/pids[?input=<id>]`: numbers and per-PID table.
+async fn stream_pids(
+    State(api): State<ApiState>,
+    Path(id): Path<String>,
+    Query(query): Query<AnalyzerQuery>,
+) -> Response {
+    let handle = match lookup_analyzer(&api, &id, query.input.as_deref()) {
+        Ok(h) => h.unwrap_or_default(),
+        Err(response) => return *response,
+    };
+    ok(
+        &api,
+        &crate::dto::PidsResponse {
+            stream: id,
+            input: query.input,
+            analyzer: convert::analyzer_info(&handle.snapshot(), false),
+        },
+    )
 }
 
 async fn restart_stream(State(api): State<ApiState>, Path(id): Path<String>) -> Response {

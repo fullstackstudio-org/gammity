@@ -25,6 +25,36 @@
           "minimum": 0,
           "type": "integer"
         },
+        "pcr_discontinuities": {
+          "description": "PCR jumps without `discontinuity_indicator`, over all PIDs.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pcr_jitter_us": {
+          "description": "Largest PCR jitter of any PID in the last second, microseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pcr_repetition_errors": {
+          "description": "PCR intervals above 40 ms, over all PIDs.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pes_length_errors": {
+          "description": "PES packets whose payload did not match their declared length.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pes_start_errors": {
+          "description": "PES unit starts without a valid PES header.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "pids": {
           "description": "Per-PID table, sorted by PID.",
           "items": {
@@ -47,6 +77,14 @@
           "description": "A scrambled packet was seen in the last second.",
           "type": "boolean"
         },
+        "stream_time_ms": {
+          "description": "Time from the TDT/TOT of this stream, Unix milliseconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "sync_errors": {
           "description": "Packets without the sync byte.",
           "format": "uint64",
@@ -66,6 +104,11 @@
         "cc_errors",
         "sync_errors",
         "tei_errors",
+        "pes_start_errors",
+        "pes_length_errors",
+        "pcr_discontinuities",
+        "pcr_repetition_errors",
+        "pcr_jitter_us",
         "onair",
         "scrambled",
         "pids"
@@ -183,11 +226,35 @@
         }
       ]
     },
+    "CatInfo": {
+      "description": "The CAT.",
+      "properties": {
+        "descriptors": {
+          "description": "Descriptors (CA descriptors name the EMM PIDs).",
+          "items": {
+            "$ref": "#/$defs/DescriptorInfo"
+          },
+          "type": "array"
+        },
+        "version": {
+          "description": "Version.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "descriptors"
+      ],
+      "type": "object"
+    },
     "ClientMessage": {
       "description": "Messages from the client to the server.",
       "oneOf": [
         {
-          "description": "Start receiving topics: `streams`, `system`, `sessions`, `logs`, `history`.",
+          "description": "Start receiving topics: `streams`, `system`, `sessions`, `logs`, `history`, or\n`stream:<id>` for the detail of one stream (`stream.detail` every second and\n`stream.psi` when a PSI/SI tree changes).",
           "properties": {
             "topics": {
               "description": "The topics.",
@@ -396,6 +463,202 @@
         "writable",
         "restart_required",
         "warnings"
+      ],
+      "type": "object"
+    },
+    "DescriptorField": {
+      "description": "One decoded field of a descriptor.",
+      "properties": {
+        "name": {
+          "description": "Field name (`language`, `service_name`, ...).",
+          "type": "string"
+        },
+        "value": {
+          "description": "Value as text (texts from the stream are plain text).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ],
+      "type": "object"
+    },
+    "DescriptorInfo": {
+      "description": "One descriptor of a PSI/SI table.",
+      "properties": {
+        "fields": {
+          "description": "Decoded fields, for the descriptors gammity understands.",
+          "items": {
+            "$ref": "#/$defs/DescriptorField"
+          },
+          "type": "array"
+        },
+        "hex": {
+          "description": "The payload as hex (at most 64 bytes), for descriptors without decoded fields.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "length": {
+          "description": "Payload length in bytes.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "description": "Descriptor name (`ISO 639 language`, `service`, ...), or `tag 0xNN`.",
+          "type": "string"
+        },
+        "tag": {
+          "description": "Descriptor tag.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "tag",
+        "name",
+        "length",
+        "fields"
+      ],
+      "type": "object"
+    },
+    "EitEventInfo": {
+      "description": "One EIT event.",
+      "properties": {
+        "descriptors": {
+          "description": "Event descriptors.",
+          "items": {
+            "$ref": "#/$defs/DescriptorInfo"
+          },
+          "type": "array"
+        },
+        "duration_s": {
+          "description": "Duration in seconds (absent when undefined).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "event_id": {
+          "description": "`event_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "language": {
+          "description": "Language of the short event descriptor.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "running_status": {
+          "description": "`running_status` as a word.",
+          "type": "string"
+        },
+        "start_ms": {
+          "description": "Start, Unix milliseconds (absent when undefined).",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "Short description from the short event descriptor.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "Title from the short event descriptor.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "event_id",
+        "running_status",
+        "descriptors"
+      ],
+      "type": "object"
+    },
+    "EitPfInfo": {
+      "description": "Present and following event of one service (EIT p/f).",
+      "properties": {
+        "actual": {
+          "description": "EIT actual (`0x4E`) or other (`0x4F`).",
+          "type": "boolean"
+        },
+        "following": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EitEventInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The next event."
+        },
+        "original_network_id": {
+          "description": "`original_network_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "present": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EitEventInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The event running now."
+        },
+        "service_id": {
+          "description": "`service_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transport_stream_id": {
+          "description": "`transport_stream_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "version": {
+          "description": "Version.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "actual",
+        "service_id",
+        "transport_stream_id",
+        "original_network_id",
+        "version"
       ],
       "type": "object"
     },
@@ -1366,6 +1629,90 @@
       ],
       "type": "object"
     },
+    "NitInfo": {
+      "description": "A NIT (actual or other).",
+      "properties": {
+        "actual": {
+          "description": "NIT actual (`0x40`) or other (`0x41`).",
+          "type": "boolean"
+        },
+        "descriptors": {
+          "description": "Network descriptors.",
+          "items": {
+            "$ref": "#/$defs/DescriptorInfo"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "Network name, from the network name descriptor.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "network_id": {
+          "description": "`network_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transport_streams": {
+          "description": "Transport streams.",
+          "items": {
+            "$ref": "#/$defs/NitTransportInfo"
+          },
+          "type": "array"
+        },
+        "version": {
+          "description": "Version.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "actual",
+        "network_id",
+        "version",
+        "descriptors",
+        "transport_streams"
+      ],
+      "type": "object"
+    },
+    "NitTransportInfo": {
+      "description": "One transport stream in a NIT.",
+      "properties": {
+        "descriptors": {
+          "description": "Descriptors (service list, logical channels, delivery system).",
+          "items": {
+            "$ref": "#/$defs/DescriptorInfo"
+          },
+          "type": "array"
+        },
+        "original_network_id": {
+          "description": "`original_network_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transport_stream_id": {
+          "description": "`transport_stream_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "transport_stream_id",
+        "original_network_id",
+        "descriptors"
+      ],
+      "type": "object"
+    },
     "OutputInfo": {
       "description": "One output of a stream, in the stream detail.",
       "properties": {
@@ -1471,6 +1818,129 @@
         }
       ]
     },
+    "PatInfo": {
+      "description": "The PAT.",
+      "properties": {
+        "network_pid": {
+          "description": "Network PID (program 0), if listed.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "programs": {
+          "description": "Programs in PAT order.",
+          "items": {
+            "$ref": "#/$defs/PatProgram"
+          },
+          "type": "array"
+        },
+        "transport_stream_id": {
+          "description": "`transport_stream_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "version": {
+          "description": "Version.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "transport_stream_id",
+        "version",
+        "programs"
+      ],
+      "type": "object"
+    },
+    "PatProgram": {
+      "description": "One program of the PAT.",
+      "properties": {
+        "pmt_pid": {
+          "description": "PMT PID.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "program_number": {
+          "description": "`program_number`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "program_number",
+        "pmt_pid"
+      ],
+      "type": "object"
+    },
+    "PcrInfo": {
+      "description": "PCR numbers of one PID. Interval and jitter cover the last second.",
+      "properties": {
+        "discontinuities": {
+          "description": "PCR jumps without `discontinuity_indicator` (more than 100 ms forward, or backward).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "interval_avg_us": {
+          "description": "Average PCR interval in the last second, microseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "interval_max_us": {
+          "description": "Largest PCR interval in the last second, microseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "jitter_us": {
+          "description": "Peak-to-peak spread of arrival time against PCR time in the last second,\nmicroseconds. An estimate: it includes network jitter and the granularity of the\narrival timestamps.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pcrs": {
+          "description": "PCRs since the analyzer started.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "repetition_errors": {
+          "description": "PCR intervals above 40 ms.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "window_pcrs": {
+          "description": "PCRs in the last second.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "window_pcrs",
+        "interval_max_us",
+        "interval_avg_us",
+        "jitter_us",
+        "pcrs",
+        "discontinuities",
+        "repetition_errors"
+      ],
+      "type": "object"
+    },
     "PidKind": {
       "description": "Broad role of a PID, for the PID table.",
       "oneOf": [
@@ -1531,6 +2001,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "codec": {
+          "description": "Codec name from the PMT (`H.264`, `AAC`, ...).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "kind": {
           "$ref": "#/$defs/PidKind",
           "description": "Broad role."
@@ -1539,8 +2016,38 @@
           "description": "What it carries, for example `H.264 video`, `PMT (program 1)`, `PAT`.",
           "type": "string"
         },
+        "language": {
+          "description": "ISO 639 language from the PMT.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "packets": {
           "description": "Packets since the analyzer started.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pcr": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PcrInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "PCR numbers, when this PID carries PCRs."
+        },
+        "pes_length_errors": {
+          "description": "PES packets whose payload did not match `PES_packet_length`, since the start.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pes_start_errors": {
+          "description": "PES unit starts without a valid PES header, since the analyzer started.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -1552,9 +2059,29 @@
           "minimum": 0,
           "type": "integer"
         },
+        "program": {
+          "description": "Program (service id) whose PMT lists this PID.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "scrambled": {
           "description": "A scrambled packet was seen in the last second.",
           "type": "boolean"
+        },
+        "stream_type": {
+          "description": "The PMT `stream_type` of this PID.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1564,7 +2091,139 @@
         "bitrate_bps",
         "packets",
         "cc_errors",
-        "scrambled"
+        "scrambled",
+        "pes_start_errors",
+        "pes_length_errors"
+      ],
+      "type": "object"
+    },
+    "PidsResponse": {
+      "description": "`GET /streams/{id}/pids[?input=<id>]`.",
+      "properties": {
+        "analyzer": {
+          "$ref": "#/$defs/AnalyzerInfo",
+          "description": "Numbers and per-PID table (without the PAT/PMT model)."
+        },
+        "input": {
+          "description": "The input analyzed; absent for the outgoing stream.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stream": {
+          "description": "Stream id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stream",
+        "analyzer"
+      ],
+      "type": "object"
+    },
+    "PmtInfo": {
+      "description": "A PMT.",
+      "properties": {
+        "descriptors": {
+          "description": "Program descriptors.",
+          "items": {
+            "$ref": "#/$defs/DescriptorInfo"
+          },
+          "type": "array"
+        },
+        "pcr_pid": {
+          "description": "PCR PID.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pmt_pid": {
+          "description": "PID the PMT was received on.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "program_number": {
+          "description": "`program_number`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "streams": {
+          "description": "Elementary streams.",
+          "items": {
+            "$ref": "#/$defs/PmtStreamInfo"
+          },
+          "type": "array"
+        },
+        "version": {
+          "description": "Version.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "program_number",
+        "pmt_pid",
+        "version",
+        "pcr_pid",
+        "descriptors",
+        "streams"
+      ],
+      "type": "object"
+    },
+    "PmtStreamInfo": {
+      "description": "One elementary stream of a PMT, with its descriptors.",
+      "properties": {
+        "codec": {
+          "description": "Codec name.",
+          "type": "string"
+        },
+        "descriptors": {
+          "description": "ES descriptors.",
+          "items": {
+            "$ref": "#/$defs/DescriptorInfo"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "$ref": "#/$defs/PidKind",
+          "description": "Broad role."
+        },
+        "language": {
+          "description": "ISO 639 language, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pid": {
+          "description": "Elementary PID.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stream_type": {
+          "description": "`stream_type`.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pid",
+        "stream_type",
+        "codec",
+        "kind",
+        "descriptors"
       ],
       "type": "object"
     },
@@ -1721,6 +2380,147 @@
       ],
       "type": "object"
     },
+    "PsiDetail": {
+      "description": "The full PSI/SI tree of one analyzer (`GET /streams/{id}/psi`, `stream.psi`).",
+      "properties": {
+        "cat": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CatInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The CAT."
+        },
+        "eit_pf": {
+          "description": "EIT present/following, actual first.",
+          "items": {
+            "$ref": "#/$defs/EitPfInfo"
+          },
+          "type": "array"
+        },
+        "nit_actual": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NitInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "NIT actual."
+        },
+        "nit_other": {
+          "description": "NIT other.",
+          "items": {
+            "$ref": "#/$defs/NitInfo"
+          },
+          "type": "array"
+        },
+        "pat": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PatInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The PAT."
+        },
+        "pmts": {
+          "description": "PMTs received, in PAT order.",
+          "items": {
+            "$ref": "#/$defs/PmtInfo"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "description": "Changes whenever a section of the tree changes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sdt_actual": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SdtInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "SDT actual."
+        },
+        "sdt_other": {
+          "description": "SDT other.",
+          "items": {
+            "$ref": "#/$defs/SdtInfo"
+          },
+          "type": "array"
+        },
+        "time_ms": {
+          "description": "TDT/TOT time when the tree was built, Unix milliseconds. Live updates of the time\ncome with `stream.detail` (`stream_time_ms` of the analyzer).",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TotInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The TOT."
+        }
+      },
+      "required": [
+        "revision",
+        "pmts",
+        "nit_other",
+        "sdt_other",
+        "eit_pf"
+      ],
+      "type": "object"
+    },
+    "PsiResponse": {
+      "description": "`GET /streams/{id}/psi[?input=<id>]`.",
+      "properties": {
+        "input": {
+          "description": "The input analyzed; absent for the outgoing stream.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stream": {
+          "description": "Stream id.",
+          "type": "string"
+        },
+        "tree": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PsiDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The tree; absent until a table was received (or while the input does not run)."
+        }
+      },
+      "required": [
+        "stream"
+      ],
+      "type": "object"
+    },
     "PsiTree": {
       "description": "The PAT/PMT model of one analyzer.",
       "properties": {
@@ -1803,6 +2603,119 @@
           "type": "string"
         }
       ]
+    },
+    "SdtInfo": {
+      "description": "An SDT (actual or other).",
+      "properties": {
+        "actual": {
+          "description": "SDT actual (`0x42`) or other (`0x46`).",
+          "type": "boolean"
+        },
+        "original_network_id": {
+          "description": "`original_network_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "services": {
+          "description": "Services.",
+          "items": {
+            "$ref": "#/$defs/SdtServiceInfo"
+          },
+          "type": "array"
+        },
+        "transport_stream_id": {
+          "description": "`transport_stream_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "version": {
+          "description": "Version.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "actual",
+        "transport_stream_id",
+        "original_network_id",
+        "version",
+        "services"
+      ],
+      "type": "object"
+    },
+    "SdtServiceInfo": {
+      "description": "One service in an SDT.",
+      "properties": {
+        "descriptors": {
+          "description": "Service descriptors.",
+          "items": {
+            "$ref": "#/$defs/DescriptorInfo"
+          },
+          "type": "array"
+        },
+        "eit_present_following": {
+          "description": "EIT present/following announced.",
+          "type": "boolean"
+        },
+        "eit_schedule": {
+          "description": "EIT schedule announced.",
+          "type": "boolean"
+        },
+        "free_ca_mode": {
+          "description": "`free_CA_mode`: the service is scrambled.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Service name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "description": "Provider name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "running_status": {
+          "description": "`running_status` as a word (`running`, `not running`, ...).",
+          "type": "string"
+        },
+        "service_id": {
+          "description": "`service_id` (the program number).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "service_type": {
+          "description": "`service_type` from the service descriptor.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "service_id",
+        "running_status",
+        "free_ca_mode",
+        "eit_schedule",
+        "eit_present_following",
+        "descriptors"
+      ],
+      "type": "object"
     },
     "SelectInputRequest": {
       "additionalProperties": false,
@@ -1989,6 +2902,34 @@
           "properties": {
             "type": {
               "const": "stream.preview",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/StreamDetail",
+          "description": "Numbers of one stream, once per second (topic `stream:<id>`).",
+          "properties": {
+            "type": {
+              "const": "stream.detail",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/StreamPsi",
+          "description": "The PSI/SI tree of one side of a stream changed (topic `stream:<id>`).",
+          "properties": {
+            "type": {
+              "const": "stream.psi",
               "type": "string"
             }
           },
@@ -2272,6 +3213,31 @@
       ],
       "type": "object"
     },
+    "StreamDetail": {
+      "description": "`stream.detail`: the numbers of one stream, once per second to clients subscribed to\n`stream:<id>`. The analyzers carry no PSI model here; that comes with `stream.psi`.",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/StreamStatus",
+          "description": "Everything about the stream, as `GET /streams/{id}/status` returns it."
+        },
+        "stream": {
+          "description": "Stream id.",
+          "type": "string"
+        },
+        "time_ms": {
+          "description": "Server time, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "stream",
+        "time_ms",
+        "status"
+      ],
+      "type": "object"
+    },
     "StreamEventInfo": {
       "description": "An event of one stream (`stream.event`): input switches with their reason, inputs that go\ndown or come back, all inputs failed, manual selections.",
       "properties": {
@@ -2338,6 +3304,37 @@
         "stream",
         "etag",
         "time_ms"
+      ],
+      "type": "object"
+    },
+    "StreamPsi": {
+      "description": "`stream.psi`: the PSI/SI tree of one side of a stream changed (or was first sent after\nsubscribing to `stream:<id>`).",
+      "properties": {
+        "input": {
+          "description": "The input; absent for the outgoing stream.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stream": {
+          "description": "Stream id.",
+          "type": "string"
+        },
+        "tree": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PsiDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The tree; absent when it was cleared (input stopped, stream gone)."
+        }
+      },
+      "required": [
+        "stream"
       ],
       "type": "object"
     },
@@ -2899,6 +3896,22 @@
       ],
       "type": "object"
     },
+    "TotInfo": {
+      "description": "The TOT (its descriptors; the time itself is in `PsiDetail::time_ms`).",
+      "properties": {
+        "descriptors": {
+          "description": "Descriptors (local time offsets).",
+          "items": {
+            "$ref": "#/$defs/DescriptorInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "descriptors"
+      ],
+      "type": "object"
+    },
     "UserRole": {
       "description": "Role of a dashboard user or API token.",
       "oneOf": [
@@ -2979,6 +3992,12 @@
     "me": {
       "$ref": "#/$defs/MeInfo"
     },
+    "pids": {
+      "$ref": "#/$defs/PidsResponse"
+    },
+    "psi": {
+      "$ref": "#/$defs/PsiResponse"
+    },
     "reload": {
       "$ref": "#/$defs/ReloadResponse"
     },
@@ -3004,6 +4023,8 @@
   "required": [
     "stream_row",
     "stream_status",
+    "psi",
+    "pids",
     "session",
     "system",
     "log_line",

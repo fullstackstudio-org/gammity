@@ -1,4 +1,4 @@
-//! Transport stream analyzer (v1).
+//! Transport stream analyzer.
 //!
 //! The same [`Analyzer`] runs in two places:
 //!
@@ -8,23 +8,37 @@
 //!
 //! The analyzer itself is single-threaded state owned by whoever feeds it. What other tasks
 //! (API, backup controller) read lives in an [`AnalyzerHandle`]: atomic counters, a per-PID
-//! table republished once per bitrate window through `ArcSwap`, and the PAT/PMT model on a
-//! `watch` channel that is republished only when a section CRC changes. The packet path
-//! takes no lock and only allocates when a new PID shows up (its state slot) or the PSI
-//! changes.
+//! table republished once per bitrate window through `ArcSwap`, the PAT/PMT model on a
+//! `watch` channel that is republished only when a section CRC changes, and the full PSI/SI
+//! tree ([`psi_tree`]) on a second `watch` channel, republished at most once per window and
+//! only when a section CRC changed. The packet path takes no lock and only allocates when a
+//! new PID shows up (its state slot) or a PSI/SI section changes.
 //!
-//! v1 measures: packets, bitrate (total and per PID, 1 s window), CC errors per PID, sync
-//! byte errors, TEI, the scrambled flag (`transport_scrambling_control`), "on air" and the
-//! PAT/PMT model.
+//! Measured: packets, bitrate (total and per PID, 1 s window), CC errors per PID, sync byte
+//! errors, TEI, the scrambled flag (`transport_scrambling_control`), PES errors ([`pes`]),
+//! PCR interval, discontinuities and jitter ([`pcr`]), "on air", the PAT/PMT model and the
+//! PSI/SI tree (CAT, NIT, SDT, EIT p/f, TDT/TOT).
 //!
 //! "On air" means: the PAT and a PMT are known *and* elementary-stream data arrived in the
 //! last window. PSI alone does not count, because the stream's PSI carousel keeps sending
 //! PAT/PMT while the input is stalled; counting those bytes would keep a dead stream on air.
+//!
+//! # State budget
+//!
+//! The measurement state is fixed size per PID: a 16 KiB PID-to-slot array, about 56 bytes
+//! per PID seen ([`pids`]) and at most [`pcr::MAX_PCR_PIDS`] PCR trackers of about 130 bytes.
+//! With 200 PIDs that is about 30 KiB ([`Analyzer::state_bytes`]). The PSI/SI tree and the
+//! section reassembly buffers (4 KiB per PSI/SI PID, allocated on its first section) come on
+//! top of that.
 
 pub mod bitrate;
 pub mod cc;
 pub mod eit_tap;
+pub mod pcr;
+pub mod pes;
+pub mod pids;
 pub mod psi;
+pub mod psi_tree;
 
 use std::fmt;
 use std::sync::Arc;
@@ -44,26 +58,21 @@ use crate::stream::{PacketStage, StageCtx};
 pub use bitrate::{BitrateWindow, DEFAULT_WINDOW, bps};
 pub use cc::{CcEvent, CcState};
 pub use eit_tap::{SectionSubscription, SectionTaps, TapSection, TapStats};
+pub use pcr::{PcrEvent, PcrSnapshot, PcrTracker};
+pub use pes::{PesEvent, PesState};
+pub use pids::PidSnapshot;
 pub use psi::{PmtEntry, ProgramFilter, PsiChange, PsiSnapshot, PsiTracker};
+pub use psi_tree::{EitPf, PsiTreeSnapshot, SiSnapshot, SiTracker};
 
-/// Per-PID statistics as published once per window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PidSnapshot {
-    /// The PID.
-    pub pid: u16,
-    /// Packets since the analyzer started.
-    pub packets: u64,
-    /// Continuity errors since the analyzer started.
-    pub cc_errors: u64,
-    /// Bitrate over the last closed window, in bits per second.
-    pub bitrate_bps: u64,
-    /// Whether a scrambled packet was seen in the last closed window.
-    pub scrambled: bool,
-}
+use pids::{NO_PCR, PidTable};
+use psi::PidSet;
 
 /// Shared, lock-free view of one analyzer. Cheap to clone (`Arc` inside).
 #[derive(Clone)]
 pub struct AnalyzerHandle(Arc<Shared>);
+
+/// Marks an unknown stream time.
+const NO_TIME: u64 = u64::MAX;
 
 struct Shared {
     packets: Counter,
@@ -72,12 +81,21 @@ struct Shared {
     cc_errors: Counter,
     sync_errors: Counter,
     tei_errors: Counter,
+    pes_start_errors: Counter,
+    pes_length_errors: Counter,
+    pcr_discontinuities: Counter,
+    pcr_repetition_errors: Counter,
     /// Gauges, updated when a window closes.
     bitrate_bps: Counter,
     onair: Counter,
     scrambled: Counter,
+    /// Largest PCR jitter of any PID in the last window, nanoseconds.
+    pcr_jitter_ns: Counter,
+    /// TDT/TOT time as Unix seconds (two's complement), or [`NO_TIME`].
+    stream_time: Counter,
     pids: ArcSwap<Vec<PidSnapshot>>,
     psi: watch::Sender<Option<Arc<PsiSnapshot>>>,
+    tree: watch::Sender<Option<Arc<PsiTreeSnapshot>>>,
 }
 
 impl fmt::Debug for AnalyzerHandle {
@@ -97,28 +115,44 @@ impl Default for AnalyzerHandle {
 impl AnalyzerHandle {
     /// Creates an empty handle.
     pub fn new() -> Self {
+        let stream_time = Counter::default();
+        stream_time.set(NO_TIME);
         Self(Arc::new(Shared {
             packets: Counter::default(),
             es_packets: Counter::default(),
             cc_errors: Counter::default(),
             sync_errors: Counter::default(),
             tei_errors: Counter::default(),
+            pes_start_errors: Counter::default(),
+            pes_length_errors: Counter::default(),
+            pcr_discontinuities: Counter::default(),
+            pcr_repetition_errors: Counter::default(),
             bitrate_bps: Counter::default(),
             onair: Counter::default(),
             scrambled: Counter::default(),
+            pcr_jitter_ns: Counter::default(),
+            stream_time,
             pids: ArcSwap::from_pointee(Vec::new()),
             psi: watch::Sender::new(None),
+            tree: watch::Sender::new(None),
         }))
     }
 
     /// Copies the counters and the latest published tables.
     pub fn snapshot(&self) -> AnalyzerSnapshot {
         let s = &self.0;
+        let time = s.stream_time.get();
         AnalyzerSnapshot {
             packets: s.packets.get(),
             cc_errors: s.cc_errors.get(),
             sync_errors: s.sync_errors.get(),
             tei_errors: s.tei_errors.get(),
+            pes_start_errors: s.pes_start_errors.get(),
+            pes_length_errors: s.pes_length_errors.get(),
+            pcr_discontinuities: s.pcr_discontinuities.get(),
+            pcr_repetition_errors: s.pcr_repetition_errors.get(),
+            pcr_jitter_ns: s.pcr_jitter_ns.get(),
+            stream_time_unix: (time != NO_TIME).then_some(time.cast_signed()),
             bitrate_bps: s.bitrate_bps.get(),
             onair: s.onair.get() != 0,
             scrambled: s.scrambled.get() != 0,
@@ -135,6 +169,27 @@ impl AnalyzerHandle {
     /// Subscribes to PAT/PMT model changes.
     pub fn subscribe_psi(&self) -> watch::Receiver<Option<Arc<PsiSnapshot>>> {
         self.0.psi.subscribe()
+    }
+
+    /// The latest full PSI/SI tree, if any table was received.
+    pub fn psi_tree(&self) -> Option<Arc<PsiTreeSnapshot>> {
+        self.0.tree.borrow().clone()
+    }
+
+    /// Revision of the latest PSI/SI tree (0 when there is none), without cloning it.
+    pub fn psi_tree_revision(&self) -> u64 {
+        self.0.tree.borrow().as_ref().map_or(0, |t| t.revision)
+    }
+
+    /// Subscribes to PSI/SI tree changes.
+    pub fn subscribe_psi_tree(&self) -> watch::Receiver<Option<Arc<PsiTreeSnapshot>>> {
+        self.0.tree.subscribe()
+    }
+
+    /// Latest TDT/TOT time, Unix seconds (without copying the tables).
+    pub fn stream_time_unix(&self) -> Option<i64> {
+        let time = self.0.stream_time.get();
+        (time != NO_TIME).then_some(time.cast_signed())
     }
 
     /// Packets analyzed (same as the snapshot's `packets`, without copying the tables).
@@ -165,8 +220,11 @@ impl AnalyzerHandle {
         s.bitrate_bps.set(0);
         s.onair.set(0);
         s.scrambled.set(0);
+        s.pcr_jitter_ns.set(0);
+        s.stream_time.set(NO_TIME);
         s.pids.store(Arc::new(Vec::new()));
         s.psi.send_if_modified(|psi| psi.take().is_some());
+        s.tree.send_if_modified(|tree| tree.take().is_some());
     }
 }
 
@@ -181,6 +239,18 @@ pub struct AnalyzerSnapshot {
     pub sync_errors: u64,
     /// Packets with `transport_error_indicator` set.
     pub tei_errors: u64,
+    /// PES unit starts without a valid PES header.
+    pub pes_start_errors: u64,
+    /// PES packets whose payload did not match their declared length.
+    pub pes_length_errors: u64,
+    /// Unflagged PCR discontinuities over all PIDs.
+    pub pcr_discontinuities: u64,
+    /// PCR intervals above 40 ms over all PIDs.
+    pub pcr_repetition_errors: u64,
+    /// Largest PCR jitter of any PID in the last window, nanoseconds.
+    pub pcr_jitter_ns: u64,
+    /// Latest TDT/TOT time, Unix seconds.
+    pub stream_time_unix: Option<i64>,
     /// Total bitrate over the last closed window.
     pub bitrate_bps: u64,
     /// Elementary-stream data (not PSI/SI, not null packets) arrived in the last window and
@@ -194,31 +264,37 @@ pub struct AnalyzerSnapshot {
     pub psi: Option<Arc<PsiSnapshot>>,
 }
 
-/// State of one PID seen by the analyzer.
-#[derive(Debug, Clone, Copy, Default)]
-struct PidState {
-    pid: u16,
-    cc: CcState,
-    packets: u64,
+/// Per-call totals, added to the shared counters once per batch.
+#[derive(Default)]
+struct Totals {
+    count: u64,
+    es: u64,
     cc_errors: u64,
-    window_packets: u64,
-    window_scrambled: bool,
-    bitrate_bps: u64,
-    scrambled: bool,
+    sync_errors: u64,
+    tei: u64,
+    pes_start: u64,
+    pes_length: u64,
+    pcr_disc: u64,
+    pcr_rep: u64,
+    psi_changed: bool,
 }
-
-const NO_SLOT: u16 = u16::MAX;
 
 /// The analyzer. See the module docs.
 pub struct Analyzer {
     handle: AnalyzerHandle,
     window: BitrateWindow,
-    /// PID -> index into `pids` (`NO_SLOT` when not seen yet).
-    slots: Box<[u16; 0x2000]>,
-    pids: Vec<PidState>,
+    pids: PidTable,
+    pcrs: Vec<PcrTracker>,
     psi: PsiTracker,
-    /// Elementary-stream packets in the current window (see [`is_es_pid`]).
+    si: SiTracker,
+    /// Elementary PIDs that carry PES (from the PMTs); others are not PES-checked.
+    pes_pids: PidSet,
+    /// A PSI/SI section changed since the tree was last published.
+    tree_dirty: bool,
+    /// Elementary-stream packets in the current window (see [`FIRST_ES_PID`]).
     window_es_packets: u64,
+    /// Reference for arrival timestamps.
+    epoch: Instant,
 }
 
 /// First PID that is not reserved for PSI/SI tables (PAT, CAT, NIT, SDT, EIT, TDT, ...).
@@ -228,10 +304,16 @@ const PID_NULL: u16 = 0x1FFF;
 impl fmt::Debug for Analyzer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Analyzer")
-            .field("pids", &self.pids.len())
+            .field("pids", &self.pids)
+            .field("pcrs", &self.pcrs.len())
             .field("window", &self.window)
             .finish_non_exhaustive()
     }
+}
+
+/// Stream types that carry sections, not PES (private sections, DSM-CC, SCTE-35).
+fn carries_pes(stream_type: u8) -> bool {
+    !matches!(stream_type, 0x05 | 0x0A..=0x0D | 0x86)
 }
 
 impl Analyzer {
@@ -245,16 +327,29 @@ impl Analyzer {
         Self {
             handle,
             window: BitrateWindow::new(window),
-            slots: Box::new([NO_SLOT; 0x2000]),
-            pids: Vec::new(),
+            pids: PidTable::new(),
+            pcrs: Vec::new(),
             psi: PsiTracker::new(ProgramFilter::All),
+            si: SiTracker::new(),
+            pes_pids: PidSet::default(),
+            tree_dirty: false,
             window_es_packets: 0,
+            epoch: Instant::now(),
         }
     }
 
     /// The handle this analyzer publishes into.
     pub fn handle(&self) -> &AnalyzerHandle {
         &self.handle
+    }
+
+    /// Bytes of measurement state (PID table and PCR trackers), excluding the PSI/SI tree
+    /// and the section reassembly buffers. See the module docs.
+    pub fn state_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.pids.state_bytes()
+            + self.pcrs.capacity() * std::mem::size_of::<PcrTracker>()
+            + std::mem::size_of::<PidSet>()
     }
 
     /// Analyzes a chunk received at `now`.
@@ -273,73 +368,147 @@ impl Analyzer {
         packets: impl Iterator<Item = &'a [u8; TS_PACKET_SIZE]>,
         now: Instant,
     ) {
-        let mut count = 0u64;
-        let mut cc_errors = 0u64;
-        let mut sync_errors = 0u64;
-        let mut tei = 0u64;
-        let mut psi_changed = false;
-        let mut es = 0u64;
+        let arrival_ns =
+            u64::try_from(now.saturating_duration_since(self.epoch).as_nanos()).unwrap_or(u64::MAX);
+        let mut t = Totals::default();
         for raw in packets {
-            count += 1;
-            if raw[0] != SYNC_BYTE {
-                sync_errors += 1;
-                continue;
-            }
-            let p = TsPacket::new(raw);
-            if p.tei() {
-                tei += 1;
-                continue;
-            }
-            let pid = p.pid();
-            let state = self.state(pid);
-            state.packets += 1;
-            state.window_packets += 1;
-            if p.is_scrambled() {
-                state.window_scrambled = true;
-            }
-            if state.cc.check(&p) == CcEvent::Error {
-                state.cc_errors += 1;
-                cc_errors += 1;
-            }
-            if self.psi.is_psi_pid(pid) {
-                psi_changed |= self.psi.push(&p).any();
-            } else if pid >= FIRST_ES_PID && pid != PID_NULL {
-                es += 1;
-            }
+            self.packet(raw, arrival_ns, &mut t);
         }
-        self.window_es_packets = self.window_es_packets.saturating_add(es);
+        self.window_es_packets = self.window_es_packets.saturating_add(t.es);
         let s = &self.handle.0;
-        s.packets.add(count);
-        if es > 0 {
-            s.es_packets.add(es);
+        s.packets.add(t.count);
+        for (counter, n) in [
+            (&s.es_packets, t.es),
+            (&s.cc_errors, t.cc_errors),
+            (&s.sync_errors, t.sync_errors),
+            (&s.tei_errors, t.tei),
+            (&s.pes_start_errors, t.pes_start),
+            (&s.pes_length_errors, t.pes_length),
+            (&s.pcr_discontinuities, t.pcr_disc),
+            (&s.pcr_repetition_errors, t.pcr_rep),
+        ] {
+            if n > 0 {
+                counter.add(n);
+            }
         }
-        if cc_errors > 0 {
-            s.cc_errors.add(cc_errors);
-        }
-        if sync_errors > 0 {
-            s.sync_errors.add(sync_errors);
-        }
-        if tei > 0 {
-            s.tei_errors.add(tei);
-        }
-        self.window.add(count.saturating_mul(TS_PACKET_SIZE as u64));
-        if psi_changed {
+        self.window
+            .add(t.count.saturating_mul(TS_PACKET_SIZE as u64));
+        if t.psi_changed {
             let snap = Arc::new(self.psi.snapshot());
             s.psi.send_replace(Some(snap));
         }
         self.tick(now);
     }
 
-    /// Closes the bitrate window when due and publishes the per-PID table. Call this
-    /// periodically too, so a source that stops sending is seen as off air.
+    /// Analyzes one packet.
+    #[inline]
+    fn packet(&mut self, raw: &[u8; TS_PACKET_SIZE], arrival_ns: u64, t: &mut Totals) {
+        t.count += 1;
+        if raw[0] != SYNC_BYTE {
+            t.sync_errors += 1;
+            return;
+        }
+        let p = TsPacket::new(raw);
+        if p.tei() {
+            t.tei += 1;
+            return;
+        }
+        let pid = p.pid();
+        let is_pes = self.pes_pids.contains(pid);
+        let idx = self.pids.index(pid);
+        let state = &mut self.pids.pids[idx];
+        state.packets += 1;
+        state.window_packets = state.window_packets.saturating_add(1);
+        let cc = state.cc.check(&p);
+        if cc == CcEvent::Error {
+            state.cc_errors += 1;
+            t.cc_errors += 1;
+            state.pes.invalidate();
+        }
+        if p.is_scrambled() {
+            state.window_scrambled = true;
+            state.pes.invalidate();
+        } else if is_pes && cc != CcEvent::Duplicate {
+            match state.pes.push(&p) {
+                PesEvent::Ok => {}
+                PesEvent::StartError => {
+                    state.pes_start_errors = state.pes_start_errors.saturating_add(1);
+                    t.pes_start += 1;
+                }
+                PesEvent::LengthError => {
+                    state.pes_length_errors = state.pes_length_errors.saturating_add(1);
+                    t.pes_length += 1;
+                }
+            }
+        }
+        // PCR flag: adaptation field present, at least 7 bytes long, PCR_flag set.
+        if raw[3] & 0x20 != 0 && raw[4] >= 7 && raw[5] & 0x10 != 0 {
+            let mut slot = state.pcr;
+            if slot == NO_PCR && self.pcrs.len() < pcr::MAX_PCR_PIDS {
+                // Fits: MAX_PCR_PIDS is below NO_PCR.
+                slot = u8::try_from(self.pcrs.len()).unwrap_or(NO_PCR);
+                self.pcrs.push(PcrTracker::new(pid));
+                state.pcr = slot;
+            }
+            if let (Some(tracker), Some(value)) = (self.pcrs.get_mut(usize::from(slot)), p.pcr()) {
+                match tracker.push(value.to_27mhz(), arrival_ns, raw[5] & 0x80 != 0) {
+                    PcrEvent::Discontinuity => t.pcr_disc += 1,
+                    PcrEvent::Repetition => t.pcr_rep += 1,
+                    _ => {}
+                }
+            }
+        }
+        if self.psi.is_psi_pid(pid) {
+            if self.psi.push(&p).any() {
+                t.psi_changed = true;
+                self.on_psi_change();
+            }
+        } else if self.si.is_si_pid(pid) {
+            self.tree_dirty |= self.si.push(&p);
+        } else if pid >= FIRST_ES_PID && pid != PID_NULL {
+            t.es += 1;
+        }
+    }
+
+    /// Follows a PAT/PMT change: PES PIDs, the NIT PID, and the tree.
+    fn on_psi_change(&mut self) {
+        self.tree_dirty = true;
+        self.si
+            .set_nit_pid(self.psi.pat().and_then(gammity_ts::Pat::network_pid));
+        self.pes_pids.clear();
+        for (_, _, pmt) in self.psi.programs() {
+            for es in pmt.iter().flat_map(|p| p.streams.iter()) {
+                if carries_pes(es.stream_type) {
+                    self.pes_pids.insert(es.pid);
+                }
+            }
+        }
+    }
+
+    /// Closes the bitrate window when due and publishes the per-PID table (and the PSI/SI
+    /// tree when a section changed). Call this periodically too, so a source that stops
+    /// sending is seen as off air.
     pub fn tick(&mut self, now: Instant) {
         let Some((elapsed, bytes)) = self.window.roll(now) else {
             return;
         };
+        let mut jitter = 0u64;
+        let pcr_stats: Vec<PcrSnapshot> = self
+            .pcrs
+            .iter_mut()
+            .map(|p| {
+                let s = p.roll();
+                jitter = jitter.max(s.jitter_ns);
+                s
+            })
+            .collect();
         let mut any_scrambled = false;
-        let mut table = Vec::with_capacity(self.pids.len());
-        for st in &mut self.pids {
-            st.bitrate_bps = bps(st.window_packets * TS_PACKET_SIZE as u64, elapsed);
+        let mut table = Vec::with_capacity(self.pids.pids.len());
+        for st in &mut self.pids.pids {
+            st.bitrate_bps = bps(
+                u64::from(st.window_packets) * TS_PACKET_SIZE as u64,
+                elapsed,
+            );
             st.scrambled = st.window_scrambled;
             any_scrambled |= st.scrambled;
             st.window_packets = 0;
@@ -350,6 +519,9 @@ impl Analyzer {
                 cc_errors: st.cc_errors,
                 bitrate_bps: st.bitrate_bps,
                 scrambled: st.scrambled,
+                pes_start_errors: u64::from(st.pes_start_errors),
+                pes_length_errors: u64::from(st.pes_length_errors),
+                pcr: pcr_stats.get(usize::from(st.pcr)).copied(),
             });
         }
         table.sort_unstable_by_key(|p| p.pid);
@@ -361,36 +533,31 @@ impl Analyzer {
         s.bitrate_bps.set(bps(bytes, elapsed));
         s.scrambled.set(u64::from(any_scrambled));
         s.onair.set(u64::from(bytes > 0 && es > 0 && has_psi));
+        s.pcr_jitter_ns.set(jitter);
+        s.stream_time
+            .set(self.si.time_unix().map_or(NO_TIME, i64::cast_unsigned));
         s.pids.store(Arc::new(table));
+        if std::mem::take(&mut self.tree_dirty) {
+            s.tree.send_replace(Some(psi_tree::tree(
+                self.psi.snapshot(),
+                self.si.snapshot(),
+            )));
+        }
     }
 
-    /// Forgets continuity and PSI state (for example after an input restart); counters stay.
+    /// Forgets continuity, PES, PCR and PSI state (for example after an input restart);
+    /// counters stay.
     pub fn reset(&mut self) {
-        for st in &mut self.pids {
+        for st in &mut self.pids.pids {
             st.cc.reset();
+            st.pes.invalidate();
+        }
+        for p in &mut self.pcrs {
+            p.reset();
         }
         self.psi.reset();
-    }
-
-    fn state(&mut self, pid: u16) -> &mut PidState {
-        let idx = usize::from(pid & 0x1FFF);
-        let slot = self.slots.get(idx).copied().unwrap_or(NO_SLOT);
-        let slot = if slot == NO_SLOT {
-            let new = u16::try_from(self.pids.len()).unwrap_or(NO_SLOT - 1);
-            self.pids.push(PidState {
-                pid,
-                ..PidState::default()
-            });
-            if let Some(s) = self.slots.get_mut(idx) {
-                *s = new;
-            }
-            new
-        } else {
-            slot
-        };
-        let last = self.pids.len() - 1;
-        let i = usize::from(slot).min(last);
-        &mut self.pids[i]
+        self.si.reset();
+        self.pes_pids.clear();
     }
 }
 

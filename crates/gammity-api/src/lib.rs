@@ -15,6 +15,7 @@ pub mod history;
 pub mod logs;
 pub mod play;
 mod preview_http;
+mod psi_detail;
 mod router;
 mod routes;
 pub mod stats_hub;

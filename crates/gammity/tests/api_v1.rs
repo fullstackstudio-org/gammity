@@ -1291,3 +1291,104 @@ async fn forwarded_for_only_counts_from_trusted_proxies() {
     assert_eq!(ips(&h).await, ["198.51.100.7"]);
     trusted.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stream_psi_pids_and_the_stream_detail_topic() {
+    let text = config_text(&[stream_json("m", "Multi", "mpts_3programs.ts", "")]);
+    let h = Harness::start("detail", &text).await;
+    h.wait_until("stream on air", async |h| {
+        row(&h.rows().await, "m")["status"] == "onair"
+    })
+    .await;
+
+    // The input's tree (straight from the file): PAT, three PMTs and the SDT names.
+    h.wait_until("input tree", async |h| {
+        let (_, body) = h.get("/api/v1/streams/m/psi?input=f").await;
+        body["data"]["tree"]["sdt_actual"].is_object()
+    })
+    .await;
+    let (status, body) = h.get("/api/v1/streams/m/psi?input=f").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let tree = &body["data"]["tree"];
+    assert_eq!(body["data"]["input"], "f");
+    assert_eq!(tree["pat"]["programs"].as_array().unwrap().len(), 3);
+    assert_eq!(tree["pmts"].as_array().unwrap().len(), 3);
+    let names: Vec<&str> = tree["sdt_actual"]["services"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Een", "Twee", "Drie"]);
+    let desc = &tree["sdt_actual"]["services"][0]["descriptors"][0];
+    assert_eq!(desc["name"], "service");
+
+    // The outgoing stream has a tree too.
+    h.wait_until("output tree", async |h| {
+        let (_, body) = h.get("/api/v1/streams/m/psi").await;
+        body["data"]["tree"]["pat"].is_object()
+    })
+    .await;
+
+    // PID table with types and PCR numbers.
+    let (status, body) = h.get("/api/v1/streams/m/pids?input=f").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let pids = body["data"]["analyzer"]["pids"].as_array().unwrap();
+    let video = pids.iter().find(|p| p["pid"] == 0x400).expect("0x400");
+    assert_eq!(video["codec"], "H.264");
+    assert_eq!(video["program"], 101);
+    assert_eq!(video["stream_type"], 0x1B);
+    assert!(video["pcr"]["pcrs"].as_u64().unwrap() > 0, "{video}");
+    assert!(body["data"]["analyzer"].get("psi").is_none());
+
+    // Unknown stream or input.
+    let (status, _) = h.get("/api/v1/streams/nope/psi").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, body) = h.get("/api/v1/streams/m/pids?input=zz").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"]["code"], "input_not_found");
+
+    // WebSocket: stream.detail every second, stream.psi once per side.
+    let mut client = connect(h.addr).await;
+    let _hello = next_message(&mut client).await;
+    send(
+        &mut client,
+        &json!({ "type": "subscribe", "topics": ["stream:m", "stream:nope"] }),
+    )
+    .await;
+    let ServerMessage::StreamDetail(detail) = next_message(&mut client).await else {
+        panic!("expected stream.detail first");
+    };
+    assert_eq!(detail.stream, "m");
+    assert!(detail.status.output_analyzer.psi.is_none());
+    assert!(!detail.status.output_analyzer.pids.is_empty());
+    let mut sides = std::collections::BTreeSet::new();
+    let mut details = 1;
+    let mut unknown = false;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline && (details < 3 || sides.len() < 2) {
+        match next_message(&mut client).await {
+            ServerMessage::StreamPsi(psi) => {
+                assert_eq!(psi.stream, "m");
+                assert!(psi.tree.is_some());
+                assert!(
+                    sides.insert(psi.input.clone()),
+                    "tree sent twice: {:?}",
+                    psi.input
+                );
+            }
+            ServerMessage::StreamDetail(_) => details += 1,
+            ServerMessage::Error(e) => {
+                assert_eq!(e.code, "unknown_stream");
+                unknown = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(unknown, "stream:nope is refused");
+    assert_eq!(
+        sides.into_iter().collect::<Vec<_>>(),
+        [None, Some("f".to_owned())]
+    );
+    assert!(details >= 3, "one detail per second");
+}

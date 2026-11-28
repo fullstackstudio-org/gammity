@@ -7,9 +7,12 @@ import type {
   HistoryBucket,
   HistoryResponse,
   LogLine,
+  PsiDetail,
   ServerMessage,
   SessionInfo,
+  StreamEventInfo,
   StreamRow,
+  StreamStatus,
   SystemStats,
 } from './api-types';
 import { auth } from './auth.svelte';
@@ -30,6 +33,49 @@ export const LOG_KEEP = 2000;
 const STALE_AFTER_MS = 3500;
 const BACKOFF_START_MS = 500;
 const BACKOFF_MAX_MS = 10_000;
+/** Seconds of per-stream detail history kept for the charts (10 minutes). */
+export const DETAIL_KEEP = 600;
+/** Stream events kept per stream. */
+const EVENTS_KEEP = 100;
+
+/** Per-second samples of one stream, oldest first, at most `DETAIL_KEEP` long. */
+export interface DetailHistory {
+  times: number[];
+  /** Outgoing bit rate, bits per second. */
+  outBps: number[];
+  /** Bit rate of the input on air, bits per second. */
+  inBps: number[];
+  /** New continuity errors per second (outgoing stream). */
+  cc: number[];
+  /** New PES errors per second (outgoing stream). */
+  pes: number[];
+  /** New PCR discontinuities per second (outgoing stream). */
+  pcr: number[];
+}
+
+function emptyHistory(): DetailHistory {
+  return { times: [], outBps: [], inBps: [], cc: [], pes: [], pcr: [] };
+}
+
+/** Appends one sample, dropping the oldest beyond the limit (copies, so `$state.raw` sees it). */
+function pushSample(h: DetailHistory, sample: { [K in keyof DetailHistory]: number }): DetailHistory {
+  const keep = (a: number[], v: number) => {
+    const next = a.length >= DETAIL_KEEP ? a.slice(a.length - DETAIL_KEEP + 1) : a.slice();
+    next.push(v);
+    return next;
+  };
+  return {
+    times: keep(h.times, sample.times),
+    outBps: keep(h.outBps, sample.outBps),
+    inBps: keep(h.inBps, sample.inBps),
+    cc: keep(h.cc, sample.cc),
+    pes: keep(h.pes, sample.pes),
+    pcr: keep(h.pcr, sample.pcr),
+  };
+}
+
+/** Key of the outgoing stream in `psi`. */
+export const OUT_SIDE = '';
 
 class LiveState {
   conn = $state<Connection>('connecting');
@@ -64,6 +110,16 @@ class LiveState {
   sessionsLoaded = $state(false);
   /** Server clock minus browser clock in milliseconds, so session durations count up here. */
   clockOffsetMs = $state(0);
+  /** Latest `stream.detail` per watched stream. */
+  details = $state.raw<Record<string, StreamStatus>>({});
+  /** Browser time the latest detail arrived, per stream. */
+  detailAt = $state.raw<Record<string, number>>({});
+  /** Charts history per watched stream (kept while the page is open). */
+  detailHistory = $state.raw<Record<string, DetailHistory>>({});
+  /** PSI/SI trees per stream and side (`OUT_SIDE` or an input id); null once cleared. */
+  psi = $state.raw<Record<string, Record<string, PsiDetail | null>>>({});
+  /** Stream events per stream, newest first. */
+  events = $state.raw<Record<string, StreamEventInfo[]>>({});
 
   private ws: WebSocket | null = null;
   private attempt = 0;
@@ -71,6 +127,8 @@ class LiveState {
   private started = false;
   private ticking = false;
   private lastRevision = '';
+  /** Streams with an open detail page, with how many pages watch them. */
+  private watched = new Map<string, number>();
 
   /** The streams in config order. */
   get streams(): StreamRow[] {
@@ -105,6 +163,78 @@ class LiveState {
     this.ws = null;
     ws?.close();
     this.conn = 'closed';
+  }
+
+  /** Starts the per-second detail of a stream (`stream:<id>`); pair with `unwatchStream`. */
+  watchStream(id: string) {
+    const n = this.watched.get(id) ?? 0;
+    this.watched.set(id, n + 1);
+    if (n === 0) this.sendTopics('subscribe', [`stream:${id}`]);
+  }
+
+  /** Stops the detail of a stream when no page watches it any more. */
+  unwatchStream(id: string) {
+    const n = this.watched.get(id) ?? 0;
+    if (n <= 1) {
+      this.watched.delete(id);
+      this.sendTopics('unsubscribe', [`stream:${id}`]);
+    } else {
+      this.watched.set(id, n - 1);
+    }
+  }
+
+  /** Seeds the detail of a stream from the first REST load, until the socket delivers. */
+  seedDetail(id: string, status: StreamStatus) {
+    if (this.details[id]) return;
+    this.details = { ...this.details, [id]: status };
+    this.detailAt = { ...this.detailAt, [id]: Date.now() };
+  }
+
+  private sendTopics(type: 'subscribe' | 'unsubscribe', topics: string[]) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type, topics }));
+    }
+  }
+
+  private onDetail(id: string, status: StreamStatus) {
+    const prev = this.details[id];
+    const out = status.output_analyzer;
+    const before = prev?.output_analyzer;
+    const delta = (now: number, then: number | undefined) =>
+      then === undefined || now < then ? 0 : now - then;
+    const active = status.inputs.find((i) => i.active)?.analyzer;
+    const history = pushSample(this.detailHistory[id] ?? emptyHistory(), {
+      times: Date.now(),
+      outBps: out.bitrate_bps,
+      inBps: active?.bitrate_bps ?? 0,
+      cc: delta(out.cc_errors, before?.cc_errors),
+      pes: delta(
+        out.pes_start_errors + out.pes_length_errors,
+        before ? before.pes_start_errors + before.pes_length_errors : undefined,
+      ),
+      pcr: delta(out.pcr_discontinuities, before?.pcr_discontinuities),
+    });
+    this.detailHistory = { ...this.detailHistory, [id]: history };
+    this.details = { ...this.details, [id]: status };
+    this.detailAt = { ...this.detailAt, [id]: Date.now() };
+  }
+
+  private onEvent(e: StreamEventInfo) {
+    const list = this.events[e.stream] ?? [];
+    this.events = { ...this.events, [e.stream]: [e, ...list].slice(0, EVENTS_KEEP) };
+    // Show a switch right away instead of waiting for the next detail (at most a second).
+    const d = this.details[e.stream];
+    if (e.kind === 'input_switch' && e.input && d) {
+      const input = e.input;
+      this.details = {
+        ...this.details,
+        [e.stream]: {
+          ...d,
+          inputs: d.inputs.map((i) => ({ ...i, active: i.id === input })),
+          backup: { ...d.backup, on_air: input },
+        },
+      };
+    }
   }
 
   /** Drops a session from the list right away (after the user closed it); the server confirms. */
@@ -145,6 +275,8 @@ class LiveState {
       this.conn = 'open';
       this.lastMessageAt = Date.now();
       ws.send(JSON.stringify({ type: 'subscribe', topics: ['streams', 'system', 'sessions', 'logs', 'history'] }));
+      const streams = [...this.watched.keys()].map((id) => `stream:${id}`);
+      if (streams.length > 0) ws.send(JSON.stringify({ type: 'subscribe', topics: streams }));
       void this.loadHistory();
       void this.loadConfig();
     };
@@ -213,6 +345,18 @@ class LiveState {
         this.spark = spark;
         break;
       }
+      case 'stream.detail':
+        if (this.watched.has(m.stream)) this.onDetail(m.stream, m.status);
+        break;
+      case 'stream.psi': {
+        const sides = { ...(this.psi[m.stream] ?? {}) };
+        sides[m.input ?? OUT_SIDE] = m.tree ?? null;
+        this.psi = { ...this.psi, [m.stream]: sides };
+        break;
+      }
+      case 'stream.event':
+        this.onEvent(m);
+        break;
       case 'stream.preview': {
         const known = this.previews[m.stream];
         if (!known || m.time_ms >= known.time_ms) {

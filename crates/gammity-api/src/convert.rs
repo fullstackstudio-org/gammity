@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::dto;
 use crate::dto::{
-    AnalyzerInfo, ConfigProblem, EsRow, OutputState, PidKind, PidRow, ProgramRow, PsiTree,
+    AnalyzerInfo, ConfigProblem, EsRow, OutputState, PcrInfo, PidKind, PidRow, ProgramRow, PsiTree,
     SessionInfo, SessionParam,
 };
 
@@ -18,7 +18,7 @@ use crate::dto::{
 pub const REDACTED: &str = "***";
 
 /// Display name of a codec.
-fn codec_name(codec: Codec) -> String {
+pub(crate) fn codec_name(codec: Codec) -> String {
     match codec {
         Codec::Mpeg1Video => "MPEG-1".to_owned(),
         Codec::Mpeg2Video => "MPEG-2".to_owned(),
@@ -33,12 +33,12 @@ fn codec_name(codec: Codec) -> String {
         Codec::Eac3 => "E-AC-3".to_owned(),
         Codec::Dts => "DTS".to_owned(),
         Codec::DvbSubtitle => "DVB-subtitles".to_owned(),
-        Codec::Teletext => "Teletekst".to_owned(),
+        Codec::Teletext => "Teletext".to_owned(),
         Codec::Other(t) => format!("type 0x{t:02X}"),
     }
 }
 
-fn kind_of(kind: StreamKind) -> PidKind {
+pub(crate) fn kind_of(kind: StreamKind) -> PidKind {
     match kind {
         StreamKind::Video => PidKind::Video,
         StreamKind::Audio => PidKind::Audio,
@@ -52,12 +52,12 @@ fn kind_word(kind: PidKind) -> &'static str {
     match kind {
         PidKind::Video => "video",
         PidKind::Audio => "audio",
-        PidKind::Subtitle => "ondertitels",
-        PidKind::Teletext => "teletekst",
+        PidKind::Subtitle => "subtitles",
+        PidKind::Teletext => "teletext",
         PidKind::Data => "data",
-        PidKind::Psi => "tabel",
+        PidKind::Psi => "table",
         PidKind::Null => "null",
-        PidKind::Unknown => "onbekend",
+        PidKind::Unknown => "unknown",
     }
 }
 
@@ -101,51 +101,96 @@ pub fn psi_tree(psi: &PsiSnapshot) -> Option<PsiTree> {
     })
 }
 
-/// Labels of the PIDs the PSI model explains.
-fn pid_labels(psi: Option<&PsiTree>) -> HashMap<u16, (String, PidKind)> {
-    let mut labels = HashMap::new();
-    let Some(psi) = psi else {
-        return labels;
-    };
-    if let Some(nit) = psi.network_pid {
-        labels.insert(nit, ("NIT".to_owned(), PidKind::Psi));
+/// What the PSI model says about one PID.
+#[derive(Debug, Clone)]
+struct PidMeta {
+    label: String,
+    kind: PidKind,
+    program: Option<u16>,
+    stream_type: Option<u8>,
+    codec: Option<String>,
+    language: Option<String>,
+}
+
+impl PidMeta {
+    fn table(label: String) -> Self {
+        Self {
+            label,
+            kind: PidKind::Psi,
+            program: None,
+            stream_type: None,
+            codec: None,
+            language: None,
+        }
     }
-    for program in &psi.programs {
-        labels.insert(
-            program.pmt_pid,
-            (
-                format!("PMT (program {})", program.program_number),
-                PidKind::Psi,
-            ),
+}
+
+/// Labels and type information of the PIDs the PAT/PMT model explains.
+fn pid_meta(psi: Option<&PsiSnapshot>) -> HashMap<u16, PidMeta> {
+    let mut meta = HashMap::new();
+    let Some(psi) = psi else {
+        return meta;
+    };
+    let Some(pat) = &psi.pat else {
+        return meta;
+    };
+    if let Some(nit) = pat.network_pid() {
+        meta.insert(nit, PidMeta::table("NIT".to_owned()));
+    }
+    for entry in pat.programs() {
+        meta.insert(
+            entry.pid,
+            PidMeta {
+                program: Some(entry.program_number),
+                ..PidMeta::table(format!("PMT (program {})", entry.program_number))
+            },
         );
     }
-    for program in &psi.programs {
-        for es in &program.streams {
-            let mut label = match es.kind {
-                PidKind::Video | PidKind::Audio | PidKind::Data if !es.codec.ends_with("audio") => {
-                    format!("{} {}", es.codec, kind_word(es.kind))
+    for entry in &psi.pmts {
+        for es in &entry.pmt.streams {
+            let codec = codec_name(es.codec());
+            let kind = kind_of(es.kind());
+            let mut label = match kind {
+                PidKind::Video | PidKind::Audio | PidKind::Data if !codec.ends_with("audio") => {
+                    format!("{codec} {}", kind_word(kind))
                 }
-                _ => es.codec.clone(),
+                _ => codec.clone(),
             };
-            if let Some(lang) = &es.language {
+            let language = es.language().map(|l| l.to_string());
+            if let Some(lang) = &language {
                 label.push_str(&format!(" ({lang})"));
             }
-            labels.insert(es.pid, (label, es.kind));
+            meta.insert(
+                es.pid,
+                PidMeta {
+                    label,
+                    kind,
+                    program: Some(entry.pmt.program_number),
+                    stream_type: Some(es.stream_type),
+                    codec: Some(codec),
+                    language,
+                },
+            );
         }
     }
-    for program in &psi.programs {
-        if let Some(pcr) = program.pcr_pid {
-            labels
-                .entry(pcr)
-                .and_modify(|(label, _)| {
-                    if !label.contains("PCR") {
-                        label.push_str(" + PCR");
-                    }
-                })
-                .or_insert_with(|| ("PCR".to_owned(), PidKind::Data));
+    for entry in &psi.pmts {
+        let pcr = entry.pmt.pcr_pid;
+        if pcr == 0x1FFF {
+            continue;
         }
+        meta.entry(pcr)
+            .and_modify(|m| {
+                if !m.label.contains("PCR") {
+                    m.label.push_str(" + PCR");
+                }
+            })
+            .or_insert_with(|| PidMeta {
+                kind: PidKind::Data,
+                program: Some(entry.pmt.program_number),
+                ..PidMeta::table("PCR".to_owned())
+            });
     }
-    labels
+    meta
 }
 
 /// Name of a PID reserved by DVB/MPEG.
@@ -161,23 +206,42 @@ fn reserved_pid(pid: u16) -> Option<(&'static str, PidKind)> {
         0x0014 => ("TDT/TOT", PidKind::Psi),
         0x001E => ("DIT", PidKind::Psi),
         0x001F => ("SIT", PidKind::Psi),
-        0x1FFF => ("Null-pakketten", PidKind::Null),
+        0x1FFF => ("Null packets", PidKind::Null),
         _ => return None,
     })
 }
 
-/// One analyzer as an API object (PID table with labels from the PSI model).
+/// Nanoseconds to microseconds.
+fn us(ns: u64) -> u64 {
+    ns / 1000
+}
+
+/// The PCR numbers of a PID as an API object.
+fn pcr_info(p: &gammity_core::analyzer::PcrSnapshot) -> PcrInfo {
+    PcrInfo {
+        window_pcrs: p.window_pcrs,
+        interval_max_us: us(p.interval_max_ns),
+        interval_avg_us: us(p.interval_avg_ns),
+        jitter_us: us(p.jitter_ns),
+        pcrs: p.pcrs,
+        discontinuities: p.discontinuities,
+        repetition_errors: p.repetition_errors,
+    }
+}
+
+/// One analyzer as an API object: the PID table with labels and types from the PAT/PMT
+/// model, and (with `include_psi`) the PAT/PMT model itself.
 #[must_use]
-pub fn analyzer_info(snap: &AnalyzerSnapshot) -> AnalyzerInfo {
-    let psi = snap.psi.as_deref().and_then(psi_tree);
-    let labels = pid_labels(psi.as_ref());
+pub fn analyzer_info(snap: &AnalyzerSnapshot, include_psi: bool) -> AnalyzerInfo {
+    let meta = pid_meta(snap.psi.as_deref());
     let pids = snap
         .pids
         .iter()
         .map(|p| {
+            let m = meta.get(&p.pid);
             let (label, kind) = reserved_pid(p.pid)
                 .map(|(l, k)| (l.to_owned(), k))
-                .or_else(|| labels.get(&p.pid).cloned())
+                .or_else(|| m.map(|m| (m.label.clone(), m.kind)))
                 .unwrap_or_else(|| (format!("PID 0x{:04X}", p.pid), PidKind::Unknown));
             PidRow {
                 pid: p.pid,
@@ -187,6 +251,13 @@ pub fn analyzer_info(snap: &AnalyzerSnapshot) -> AnalyzerInfo {
                 packets: p.packets,
                 cc_errors: p.cc_errors,
                 scrambled: p.scrambled,
+                program: m.and_then(|m| m.program),
+                stream_type: m.and_then(|m| m.stream_type),
+                codec: m.and_then(|m| m.codec.clone()),
+                language: m.and_then(|m| m.language.clone()),
+                pes_start_errors: p.pes_start_errors,
+                pes_length_errors: p.pes_length_errors,
+                pcr: p.pcr.as_ref().map(pcr_info),
             }
         })
         .collect();
@@ -196,10 +267,20 @@ pub fn analyzer_info(snap: &AnalyzerSnapshot) -> AnalyzerInfo {
         cc_errors: snap.cc_errors,
         sync_errors: snap.sync_errors,
         tei_errors: snap.tei_errors,
+        pes_start_errors: snap.pes_start_errors,
+        pes_length_errors: snap.pes_length_errors,
+        pcr_discontinuities: snap.pcr_discontinuities,
+        pcr_repetition_errors: snap.pcr_repetition_errors,
+        pcr_jitter_us: us(snap.pcr_jitter_ns),
+        stream_time_ms: snap.stream_time_unix.map(|s| s.saturating_mul(1000)),
         onair: snap.onair,
         scrambled: snap.scrambled,
         pids,
-        psi,
+        psi: if include_psi {
+            snap.psi.as_deref().and_then(psi_tree)
+        } else {
+            None
+        },
     }
 }
 

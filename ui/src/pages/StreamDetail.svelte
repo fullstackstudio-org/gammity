@@ -1,11 +1,13 @@
 <script lang="ts">
-  // One stream in detail. The headline numbers come from the live WebSocket; the detail
-  // (inputs, outputs, analysis) is polled once a second; the Sessions tab reads the live session list.
-  import type { AnalyzerInfo, PidKind, PsiTree, StreamStatus } from '../lib/api-types';
+  // One stream in detail. The first load comes from `GET /streams/{id}/status`; after that
+  // everything is live over the WebSocket: the topic `stream:<id>` brings the detail every
+  // second and the PSI/SI trees when they change, `stream.event` the failover events. The
+  // Sessions tab reads the live session list.
+  import type { AnalyzerInfo, StreamStatus } from '../lib/api-types';
   import { api, ApiFailure, errorText } from '../lib/api';
   import { auth } from '../lib/auth.svelte';
   import { bitrate, bytes, capital, dateTime, duration, hex, int } from '../lib/format';
-  import { live } from '../lib/live.svelte';
+  import { DETAIL_KEEP, live, OUT_SIDE } from '../lib/live.svelte';
   import { streamHref, streamTabs, type StreamTab } from '../lib/router.svelte';
   import { kindLabel } from '../lib/streamcfg';
   import { toasts } from '../lib/toast.svelte';
@@ -14,6 +16,8 @@
   import Icon from '../lib/components/Icon.svelte';
   import LogView from '../lib/components/LogView.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
+  import PidTable from '../lib/components/PidTable.svelte';
+  import PsiTreeView from '../lib/components/PsiTreeView.svelte';
   import PreviewFrame from '../lib/components/PreviewFrame.svelte';
   import SessionsTable from '../lib/components/SessionsTable.svelte';
   import SignalChain from '../lib/components/SignalChain.svelte';
@@ -23,7 +27,9 @@
 
   let { id, tab }: { id: string; tab: StreamTab } = $props();
 
-  let detail = $state<StreamStatus | null>(null);
+  /** The first load over REST; replaced by the live detail as soon as it arrives. */
+  let loaded = $state<StreamStatus | null>(null);
+  const detail = $derived(live.details[id] ?? loaded);
   let failure = $state<string | null>(null);
   let missing = $state(false);
   let restarting = $state(false);
@@ -38,40 +44,45 @@
   $effect(() => {
     const streamId = id;
     let alive = true;
-    let timer: number | undefined;
-    let previous: { at: number; bytes: Record<string, number> } | null = null;
-
-    async function poll() {
-      try {
-        const next = await api.get<StreamStatus>(`/streams/${encodeURIComponent(streamId)}/status`);
+    loaded = null;
+    failure = null;
+    missing = false;
+    live.watchStream(streamId);
+    api
+      .get<StreamStatus>(`/streams/${encodeURIComponent(streamId)}/status`)
+      .then((status) => {
         if (!alive) return;
-        const at = Date.now();
-        const counters: Record<string, number> = {};
-        const rates: Record<string, number> = {};
-        for (const o of next.outputs) {
-          counters[o.id] = o.bytes;
-          const before = previous?.bytes[o.id];
-          if (previous && before !== undefined && at > previous.at && o.bytes >= before) {
-            rates[o.id] = ((o.bytes - before) * 8 * 1000) / (at - previous.at);
-          }
-        }
-        previous = { at, bytes: counters };
-        outputRates = rates;
-        detail = next;
-        failure = null;
-        missing = false;
-      } catch (e) {
+        loaded = status;
+        live.seedDetail(streamId, status);
+      })
+      .catch((e: unknown) => {
         if (!alive) return;
         if (e instanceof ApiFailure && e.status === 404) missing = true;
         else failure = errorText(e);
-      }
-      if (alive) timer = window.setTimeout(poll, 1000);
-    }
-    void poll();
+      });
     return () => {
       alive = false;
-      window.clearTimeout(timer);
+      live.unwatchStream(streamId);
     };
+  });
+
+  // Output bit rates from the byte counters of two consecutive details.
+  let previousBytes: { at: number; bytes: Record<string, number> } | null = null;
+  $effect(() => {
+    const d = live.details[id];
+    const at = live.detailAt[id];
+    if (!d || !at) return;
+    const counters: Record<string, number> = {};
+    const rates: Record<string, number> = {};
+    for (const o of d.outputs) {
+      counters[o.id] = o.bytes;
+      const before = previousBytes?.bytes[o.id];
+      if (previousBytes && before !== undefined && at > previousBytes.at && o.bytes >= before) {
+        rates[o.id] = ((o.bytes - before) * 8 * 1000) / (at - previousBytes.at);
+      }
+    }
+    previousBytes = { at, bytes: counters };
+    outputRates = rates;
   });
 
   async function restart() {
@@ -128,34 +139,54 @@
     return detail.inputs.find((i) => i.id === source)?.analyzer ?? detail.output_analyzer;
   });
   const pidTotal = $derived(analyzer ? Math.max(analyzer.bitrate_bps, 1) : 1);
-  const codecOf = $derived.by(() => {
-    const map = new Map<number, { codec: string; language: string | null }>();
-    for (const p of analyzer?.psi?.programs ?? []) {
-      for (const es of p.streams) map.set(es.pid, { codec: es.codec, language: es.language ?? null });
-    }
-    return map;
+  /** The PSI/SI tree of the side shown; `undefined` until the socket sent it. */
+  const tree = $derived(live.psi[id]?.[source === 'out' ? OUT_SIDE : source]);
+  /** A side that stopped running falls back to the outgoing stream. */
+  $effect(() => {
+    if (detail && source !== 'out' && !detail.inputs.some((i) => i.id === source && i.analyzer)) source = 'out';
   });
 
-  const kindColor: Record<PidKind, string> = {
-    video: 'var(--accent)',
-    audio: 'var(--onair)',
-    subtitle: 'var(--caution)',
-    teletext: 'var(--caution)',
-    data: 'var(--muted)',
-    psi: 'var(--series2)',
-    null: 'var(--line)',
-    unknown: 'var(--muted)',
+  // Ten minutes of history, kept in the browser while the page is open.
+  const hist = $derived(live.detailHistory[id]);
+  const histDomain = $derived<[number, number]>([live.now - DETAIL_KEEP * 1000, live.now]);
+  const rateHistory = $derived<ChartSeries[]>([
+    {
+      key: 'out',
+      label: 'Outgoing',
+      color: 'var(--accent)',
+      values: hist?.outBps ?? [],
+      area: true,
+      format: (v) => bitrate(v),
+    },
+    {
+      key: 'in',
+      label: 'Input on air',
+      color: 'var(--series2)',
+      values: hist?.inBps ?? [],
+      dash: '4 3',
+      format: (v) => bitrate(v),
+    },
+  ]);
+  const errorHistory = $derived<ChartSeries[]>([
+    { key: 'cc', label: 'CC errors', color: 'var(--alarm)', values: hist?.cc ?? [], format: (v) => `${int(v)}/s` },
+    { key: 'pes', label: 'PES errors', color: 'var(--caution)', values: hist?.pes ?? [], dash: '4 3', format: (v) => `${int(v)}/s` },
+    { key: 'pcr', label: 'PCR jumps', color: 'var(--series2)', values: hist?.pcr ?? [], dash: '1 3', format: (v) => `${int(v)}/s` },
+  ]);
+
+  const events = $derived(live.events[id] ?? []);
+  const eventText: Record<string, string> = {
+    input_switch: 'Input switch',
+    input_down: 'Input down',
+    input_up: 'Input back',
+    all_failed: 'All inputs failed',
+    stopped: 'Stopped',
+    manual: 'Manual selection',
   };
-  const kindName: Record<PidKind, string> = {
-    video: 'Video',
-    audio: 'Audio',
-    subtitle: 'Subtitles',
-    teletext: 'Teletext',
-    data: 'Data',
-    psi: 'PSI',
-    null: 'Null packets',
-    unknown: 'Unknown',
-  };
+
+  /** Microseconds as milliseconds with one decimal. */
+  function ms(us: number): string {
+    return `${(us / 1000).toFixed(1)} ms`;
+  }
 
   const outputText = {
     running: 'Online',
@@ -176,37 +207,6 @@
 
   const configText = $derived(cfg ? JSON.stringify(cfg, null, 2) : '');
 </script>
-
-{#snippet psiTree(psi: PsiTree)}
-  <ul class="psi mono">
-    <li>
-      <strong>PAT</strong>
-      <span class="muted">transport stream {psi.transport_stream_id}, version {psi.version}{psi.network_pid != null ? `, NIT PID ${hex(psi.network_pid)}` : ''}</span>
-      <ul>
-        {#each psi.programs as p (p.program_number)}
-          <li>
-            <strong>Program {p.program_number}</strong>
-            <span class="muted">
-              PMT {hex(p.pmt_pid)}{#if p.pmt_seen}, version {p.version}, PCR {hex(p.pcr_pid ?? 0)}{:else}, PMT not received yet{/if}
-            </span>
-            <ul>
-              {#each p.streams as es (es.pid)}
-                <li>
-                  <span class="dot" style:background={kindColor[es.kind]}></span>
-                  {hex(es.pid)}
-                  <span class="sans">{es.codec}</span>
-                  <span class="muted">type 0x{es.stream_type.toString(16).toUpperCase().padStart(2, '0')}{es.language ? `, ${es.language}` : ''}</span>
-                </li>
-              {/each}
-            </ul>
-          </li>
-        {:else}
-          <li class="muted">No programs in the PAT</li>
-        {/each}
-      </ul>
-    </li>
-  </ul>
-{/snippet}
 
 {#snippet crumb()}
   <a href="#/streams" class="back"><Icon name="back" size={14} /> All streams</a>
@@ -442,6 +442,33 @@
           </tbody>
         </table>
       </div>
+      <div class="panel events">
+        <div class="panel-head">Events</div>
+        {#if events.length > 0}
+          <ol class="evlist">
+            {#each events as e (`${e.at_ms}-${e.kind}-${e.input ?? ''}`)}
+              <li>
+                <span class="num t-small">{dateTime(e.at_ms)}</span>
+                <span class="evkind" class:bad={e.kind === 'all_failed' || e.kind === 'input_down'} class:ok={e.kind === 'input_up'}>{eventText[e.kind] ?? e.kind}</span>
+                <span>
+                  {#if e.kind === 'input_switch' || e.kind === 'manual'}
+                    {e.from ? `${e.from} to ${e.input ?? '-'}` : (e.input ?? '')}:
+                  {:else if e.input}
+                    {e.input}:
+                  {/if}
+                  {e.reason}
+                </span>
+              </li>
+            {/each}
+          </ol>
+        {:else if detail.backup.last_switch}
+          <p class="t-small evnone">
+            No events since this page opened. Last switch to {detail.backup.last_switch.to}: {detail.backup.last_switch.reason} ({dateTime(detail.backup.last_switch.at_ms)}).
+          </p>
+        {:else}
+          <p class="t-small evnone">No events since this page opened. Input switches show up here as they happen.</p>
+        {/if}
+      </div>
     {:else if tab === 'outputs'}
       <div class="panel scroll">
         <table class="tbl">
@@ -492,6 +519,9 @@
             <span>Bit rate <strong>{bitrate(analyzer.bitrate_bps)}</strong></span>
             <span>Packets <strong>{int(analyzer.packets)}</strong></span>
             <span>CC errors <strong class:bad={analyzer.cc_errors > 0}>{int(analyzer.cc_errors)}</strong></span>
+            <span title="PES start code and length errors">PES errors <strong class:bad={analyzer.pes_start_errors + analyzer.pes_length_errors > 0}>{int(analyzer.pes_start_errors + analyzer.pes_length_errors)}</strong></span>
+            <span title="PCR jumps without discontinuity indicator">PCR jumps <strong class:bad={analyzer.pcr_discontinuities > 0}>{int(analyzer.pcr_discontinuities)}</strong></span>
+            <span title="Largest PCR jitter of any PID in the last second, an estimate against arrival time">PCR jitter <strong>{ms(analyzer.pcr_jitter_us)}</strong></span>
             <span>Sync errors <strong class:bad={analyzer.sync_errors > 0}>{int(analyzer.sync_errors)}</strong></span>
             <span>TEI <strong class:bad={analyzer.tei_errors > 0}>{int(analyzer.tei_errors)}</strong></span>
             <span>
@@ -501,41 +531,50 @@
           </div>
           <div class="split">
             <div class="scroll tracks">
-              <table class="tbl">
-                <thead>
-                  <tr><th>PID</th><th>Type</th><th>Codec</th><th>Language</th><th class="r">Bit rate</th><th class="bar"></th><th class="r">CC errors</th><th>Scrambled</th></tr>
-                </thead>
-                <tbody>
-                  {#each analyzer.pids as p (p.pid)}
-                    {@const es = codecOf.get(p.pid)}
-                    <tr>
-                      <td class="mono nowrap">{hex(p.pid)} <span class="muted">({p.pid})</span></td>
-                      <td><span class="dot" style:background={kindColor[p.kind]}></span>{kindName[p.kind]}<div class="t-small">{p.label}</div></td>
-                      <td>{es?.codec ?? '-'}</td>
-                      <td>{es?.language ?? '-'}</td>
-                      <td class="r num">{p.pid === 0x1fff ? '' : bitrate(p.bitrate_bps)}</td>
-                      <td class="bar">
-                        <span class="track"><span style:width="{Math.min(100, (p.bitrate_bps / pidTotal) * 100)}%" style:background={kindColor[p.kind]}></span></span>
-                      </td>
-                      <td class="r num" class:bad={p.cc_errors > 0} class:muted={p.cc_errors === 0}>{int(p.cc_errors)}</td>
-                      <td>{#if p.scrambled}<span class="warn">Yes</span>{:else}<span class="muted">No</span>{/if}</td>
-                    </tr>
-                  {:else}
-                    <tr><td colspan="8" class="empty">No packets received yet.</td></tr>
-                  {/each}
-                </tbody>
-              </table>
+              <PidTable pids={analyzer.pids} total={pidTotal} />
             </div>
             <div class="psibox">
-              <div class="t-label">PAT and PMT</div>
-              {#if analyzer.psi}
-                {@render psiTree(analyzer.psi)}
+              <div class="t-label">PSI/SI tree</div>
+              {#if tree}
+                <PsiTreeView {tree} time_ms={analyzer.stream_time_ms} />
+              {:else if tree === null}
+                <p class="muted">The tree was cleared: this side stopped.</p>
               {:else}
-                <p class="muted">No PAT received yet.</p>
+                <p class="muted">No tables received yet.</p>
               {/if}
             </div>
           </div>
         {/if}
+      </div>
+      <div class="charts">
+        <div class="panel chart">
+          <div class="panel-head">Bit rate, last 10 minutes</div>
+          <div class="chartpad">
+            <Chart
+              times={hist?.times ?? []}
+              series={rateHistory}
+              domain={histDomain}
+              height={170}
+              left={{ kind: 'rate' }}
+              empty="Collecting samples while this page is open."
+              label="Bit rate of the outgoing stream and the input on air, last 10 minutes"
+            />
+          </div>
+        </div>
+        <div class="panel chart">
+          <div class="panel-head">Errors per second, last 10 minutes</div>
+          <div class="chartpad">
+            <Chart
+              times={hist?.times ?? []}
+              series={errorHistory}
+              domain={histDomain}
+              height={170}
+              left={{ kind: 'count', minTop: 2 }}
+              empty="Collecting samples while this page is open."
+              label="CC errors, PES errors and PCR jumps of the outgoing stream per second, last 10 minutes"
+            />
+          </div>
+        </div>
       </div>
     {:else if tab === 'sessions'}
       <SessionsTable streamId={id} />
@@ -731,7 +770,7 @@
   }
   .split {
     display: grid;
-    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    grid-template-columns: minmax(0, 7fr) minmax(0, 4fr);
   }
   .tracks {
     border-right: 1px solid var(--line);
@@ -740,46 +779,42 @@
     padding: 12px 16px;
     overflow-x: auto;
   }
-  .nowrap {
-    white-space: nowrap;
+  .charts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    margin-top: 16px;
   }
-  .dot {
-    display: inline-block;
-    width: 9px;
-    height: 9px;
-    margin-right: 7px;
-    border-radius: 50%;
+  .chartpad {
+    padding: 10px 14px 12px;
   }
-  .bar {
-    width: 110px;
+  .events {
+    margin-top: 16px;
   }
-  .track {
-    display: block;
-    height: 6px;
-    border-radius: 3px;
-    background: var(--surface-2);
-    border: 1px solid var(--line);
-    overflow: hidden;
-  }
-  .track span {
-    display: block;
-    height: 100%;
-  }
-  .psi,
-  .psi ul {
+  .evlist {
     margin: 0;
-    padding: 0;
+    padding: 4px 0;
     list-style: none;
-    line-height: 1.9;
+    max-height: 320px;
+    overflow-y: auto;
   }
-  .psi ul {
-    margin-left: 14px;
-    padding-left: 12px;
-    border-left: 1px solid var(--line);
+  .evlist li {
+    display: grid;
+    grid-template-columns: 11rem 9.5rem minmax(0, 1fr);
+    gap: 10px;
+    align-items: baseline;
+    padding: 5px 16px;
+    border-bottom: 1px solid var(--line);
   }
-  .sans {
-    font-family: var(--font-sans);
-    font-size: 13.5px;
+  .evlist li:last-child {
+    border-bottom: 0;
+  }
+  .evkind {
+    font-weight: 600;
+  }
+  .evnone {
+    margin: 0;
+    padding: 12px 16px;
   }
   .json {
     margin: 0;
@@ -800,8 +835,13 @@
     .preview {
       max-width: 480px;
     }
-    .split {
+    .split,
+    .charts {
       grid-template-columns: minmax(0, 1fr);
+    }
+    .evlist li {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0;
     }
     .tracks {
       border-right: 0;

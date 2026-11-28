@@ -10,12 +10,24 @@ export interface AnalyzerInfo {
   onair: boolean;
   /** Packets analyzed. */
   packets: number;
+  /** PCR jumps without `discontinuity_indicator`, over all PIDs. */
+  pcr_discontinuities: number;
+  /** Largest PCR jitter of any PID in the last second, microseconds. */
+  pcr_jitter_us: number;
+  /** PCR intervals above 40 ms, over all PIDs. */
+  pcr_repetition_errors: number;
+  /** PES packets whose payload did not match their declared length. */
+  pes_length_errors: number;
+  /** PES unit starts without a valid PES header. */
+  pes_start_errors: number;
   /** Per-PID table, sorted by PID. */
   pids: PidRow[];
   /** PAT/PMT model, if received. */
   psi?: PsiTree | null;
   /** A scrambled packet was seen in the last second. */
   scrambled: boolean;
+  /** Time from the TDT/TOT of this stream, Unix milliseconds. */
+  stream_time_ms?: number | null;
   /** Packets without the sync byte. */
   sync_errors: number;
   /** Packets with the transport error indicator. */
@@ -55,6 +67,14 @@ export interface BackupInfo {
 
 /** How a stream chooses its active input. */
 export type BackupModeInfo = "active" | "passive" | "disabled";
+
+/** The CAT. */
+export interface CatInfo {
+  /** Descriptors (CA descriptors name the EMM PIDs). */
+  descriptors: DescriptorInfo[];
+  /** Version. */
+  version: number;
+}
 
 /** Messages from the client to the server. */
 export type ClientMessage = {
@@ -123,6 +143,66 @@ export interface ConfigView {
   warnings: ConfigProblem[];
   /** Whether the API may write the config file. */
   writable: boolean;
+}
+
+/** One decoded field of a descriptor. */
+export interface DescriptorField {
+  /** Field name (`language`, `service_name`, ...). */
+  name: string;
+  /** Value as text (texts from the stream are plain text). */
+  value: string;
+}
+
+/** One descriptor of a PSI/SI table. */
+export interface DescriptorInfo {
+  /** Decoded fields, for the descriptors gammity understands. */
+  fields: DescriptorField[];
+  /** The payload as hex (at most 64 bytes), for descriptors without decoded fields. */
+  hex?: string | null;
+  /** Payload length in bytes. */
+  length: number;
+  /** Descriptor name (`ISO 639 language`, `service`, ...), or `tag 0xNN`. */
+  name: string;
+  /** Descriptor tag. */
+  tag: number;
+}
+
+/** One EIT event. */
+export interface EitEventInfo {
+  /** Event descriptors. */
+  descriptors: DescriptorInfo[];
+  /** Duration in seconds (absent when undefined). */
+  duration_s?: number | null;
+  /** `event_id`. */
+  event_id: number;
+  /** Language of the short event descriptor. */
+  language?: string | null;
+  /** `running_status` as a word. */
+  running_status: string;
+  /** Start, Unix milliseconds (absent when undefined). */
+  start_ms?: number | null;
+  /** Short description from the short event descriptor. */
+  text?: string | null;
+  /** Title from the short event descriptor. */
+  title?: string | null;
+}
+
+/** Present and following event of one service (EIT p/f). */
+export interface EitPfInfo {
+  /** EIT actual (`0x4E`) or other (`0x4F`). */
+  actual: boolean;
+  /** The next event. */
+  following?: EitEventInfo | null;
+  /** `original_network_id`. */
+  original_network_id: number;
+  /** The event running now. */
+  present?: EitEventInfo | null;
+  /** `service_id`. */
+  service_id: number;
+  /** `transport_stream_id`. */
+  transport_stream_id: number;
+  /** Version. */
+  version: number;
 }
 
 /** `GET /epg/channels`: one channel of one source. */
@@ -443,6 +523,32 @@ export interface NetRate {
   tx_bytes: number;
 }
 
+/** A NIT (actual or other). */
+export interface NitInfo {
+  /** NIT actual (`0x40`) or other (`0x41`). */
+  actual: boolean;
+  /** Network descriptors. */
+  descriptors: DescriptorInfo[];
+  /** Network name, from the network name descriptor. */
+  name?: string | null;
+  /** `network_id`. */
+  network_id: number;
+  /** Transport streams. */
+  transport_streams: NitTransportInfo[];
+  /** Version. */
+  version: number;
+}
+
+/** One transport stream in a NIT. */
+export interface NitTransportInfo {
+  /** Descriptors (service list, logical channels, delivery system). */
+  descriptors: DescriptorInfo[];
+  /** `original_network_id`. */
+  original_network_id: number;
+  /** `transport_stream_id`. */
+  transport_stream_id: number;
+}
+
 /** One output of a stream, in the stream detail. */
 export interface OutputInfo {
   /** Bytes taken from the stream bus. */
@@ -468,6 +574,46 @@ export interface OutputInfo {
 /** State of an output. */
 export type OutputState = "idle" | "starting" | "running" | "failed" | "stopped" | "unavailable" | "disabled";
 
+/** The PAT. */
+export interface PatInfo {
+  /** Network PID (program 0), if listed. */
+  network_pid?: number | null;
+  /** Programs in PAT order. */
+  programs: PatProgram[];
+  /** `transport_stream_id`. */
+  transport_stream_id: number;
+  /** Version. */
+  version: number;
+}
+
+/** One program of the PAT. */
+export interface PatProgram {
+  /** PMT PID. */
+  pmt_pid: number;
+  /** `program_number`. */
+  program_number: number;
+}
+
+/** PCR numbers of one PID. Interval and jitter cover the last second. */
+export interface PcrInfo {
+  /** PCR jumps without `discontinuity_indicator` (more than 100 ms forward, or backward). */
+  discontinuities: number;
+  /** Average PCR interval in the last second, microseconds. */
+  interval_avg_us: number;
+  /** Largest PCR interval in the last second, microseconds. */
+  interval_max_us: number;
+  /** Peak-to-peak spread of arrival time against PCR time in the last second,
+   * microseconds. An estimate: it includes network jitter and the granularity of the
+   * arrival timestamps. */
+  jitter_us: number;
+  /** PCRs since the analyzer started. */
+  pcrs: number;
+  /** PCR intervals above 40 ms. */
+  repetition_errors: number;
+  /** PCRs in the last second. */
+  window_pcrs: number;
+}
+
 /** Broad role of a PID, for the PID table. */
 export type PidKind = "video" | "audio" | "subtitle" | "teletext" | "data" | "psi" | "null" | "unknown";
 
@@ -477,16 +623,72 @@ export interface PidRow {
   bitrate_bps: number;
   /** Continuity errors since the analyzer started. */
   cc_errors: number;
+  /** Codec name from the PMT (`H.264`, `AAC`, ...). */
+  codec?: string | null;
   /** Broad role. */
   kind: PidKind;
   /** What it carries, for example `H.264 video`, `PMT (program 1)`, `PAT`. */
   label: string;
+  /** ISO 639 language from the PMT. */
+  language?: string | null;
   /** Packets since the analyzer started. */
   packets: number;
+  /** PCR numbers, when this PID carries PCRs. */
+  pcr?: PcrInfo | null;
+  /** PES packets whose payload did not match `PES_packet_length`, since the start. */
+  pes_length_errors: number;
+  /** PES unit starts without a valid PES header, since the analyzer started. */
+  pes_start_errors: number;
   /** The PID. */
   pid: number;
+  /** Program (service id) whose PMT lists this PID. */
+  program?: number | null;
   /** A scrambled packet was seen in the last second. */
   scrambled: boolean;
+  /** The PMT `stream_type` of this PID. */
+  stream_type?: number | null;
+}
+
+/** `GET /streams/{id}/pids[?input=<id>]`. */
+export interface PidsResponse {
+  /** Numbers and per-PID table (without the PAT/PMT model). */
+  analyzer: AnalyzerInfo;
+  /** The input analyzed; absent for the outgoing stream. */
+  input?: string | null;
+  /** Stream id. */
+  stream: string;
+}
+
+/** A PMT. */
+export interface PmtInfo {
+  /** Program descriptors. */
+  descriptors: DescriptorInfo[];
+  /** PCR PID. */
+  pcr_pid: number;
+  /** PID the PMT was received on. */
+  pmt_pid: number;
+  /** `program_number`. */
+  program_number: number;
+  /** Elementary streams. */
+  streams: PmtStreamInfo[];
+  /** Version. */
+  version: number;
+}
+
+/** One elementary stream of a PMT, with its descriptors. */
+export interface PmtStreamInfo {
+  /** Codec name. */
+  codec: string;
+  /** ES descriptors. */
+  descriptors: DescriptorInfo[];
+  /** Broad role. */
+  kind: PidKind;
+  /** ISO 639 language, if any. */
+  language?: string | null;
+  /** Elementary PID. */
+  pid: number;
+  /** `stream_type`. */
+  stream_type: number;
 }
 
 /** The preview of a stream; only present when the stream has an enabled preview output. */
@@ -527,6 +729,43 @@ export interface ProgramRow {
   version?: number | null;
 }
 
+/** The full PSI/SI tree of one analyzer (`GET /streams/{id}/psi`, `stream.psi`). */
+export interface PsiDetail {
+  /** The CAT. */
+  cat?: CatInfo | null;
+  /** EIT present/following, actual first. */
+  eit_pf: EitPfInfo[];
+  /** NIT actual. */
+  nit_actual?: NitInfo | null;
+  /** NIT other. */
+  nit_other: NitInfo[];
+  /** The PAT. */
+  pat?: PatInfo | null;
+  /** PMTs received, in PAT order. */
+  pmts: PmtInfo[];
+  /** Changes whenever a section of the tree changes. */
+  revision: number;
+  /** SDT actual. */
+  sdt_actual?: SdtInfo | null;
+  /** SDT other. */
+  sdt_other: SdtInfo[];
+  /** TDT/TOT time when the tree was built, Unix milliseconds. Live updates of the time
+   * come with `stream.detail` (`stream_time_ms` of the analyzer). */
+  time_ms?: number | null;
+  /** The TOT. */
+  tot?: TotInfo | null;
+}
+
+/** `GET /streams/{id}/psi[?input=<id>]`. */
+export interface PsiResponse {
+  /** The input analyzed; absent for the outgoing stream. */
+  input?: string | null;
+  /** Stream id. */
+  stream: string;
+  /** The tree; absent until a table was received (or while the input does not run). */
+  tree?: PsiDetail | null;
+}
+
 /** The PAT/PMT model of one analyzer. */
 export interface PsiTree {
   /** Network PID from the PAT, if any. */
@@ -551,6 +790,42 @@ export interface ReloadResponse {
 
 /** What `POST /config/reload` did. */
 export type ReloadResult = "unchanged" | "changed";
+
+/** An SDT (actual or other). */
+export interface SdtInfo {
+  /** SDT actual (`0x42`) or other (`0x46`). */
+  actual: boolean;
+  /** `original_network_id`. */
+  original_network_id: number;
+  /** Services. */
+  services: SdtServiceInfo[];
+  /** `transport_stream_id`. */
+  transport_stream_id: number;
+  /** Version. */
+  version: number;
+}
+
+/** One service in an SDT. */
+export interface SdtServiceInfo {
+  /** Service descriptors. */
+  descriptors: DescriptorInfo[];
+  /** EIT present/following announced. */
+  eit_present_following: boolean;
+  /** EIT schedule announced. */
+  eit_schedule: boolean;
+  /** `free_CA_mode`: the service is scrambled. */
+  free_ca_mode: boolean;
+  /** Service name. */
+  name?: string | null;
+  /** Provider name. */
+  provider?: string | null;
+  /** `running_status` as a word (`running`, `not running`, ...). */
+  running_status: string;
+  /** `service_id` (the program number). */
+  service_id: number;
+  /** `service_type` from the service descriptor. */
+  service_type?: number | null;
+}
 
 /** `POST /streams/{id}/input`: select an input by hand, or return to automatic selection with
  * `{ "input": null }` or `{ "auto": true }`. Runtime state only; nothing is written to the
@@ -587,6 +862,10 @@ export type ServerMessage = (Hello & {
   type: "stream.event";
 }) | (StreamPreview & {
   type: "stream.preview";
+}) | (StreamDetail & {
+  type: "stream.detail";
+}) | (StreamPsi & {
+  type: "stream.psi";
 }) | (HistoryBucket & {
   type: "history.tick";
 }) | {
@@ -675,6 +954,17 @@ export interface StreamCounters {
   starts: number;
 }
 
+/** `stream.detail`: the numbers of one stream, once per second to clients subscribed to
+ * `stream:<id>`. The analyzers carry no PSI model here; that comes with `stream.psi`. */
+export interface StreamDetail {
+  /** Everything about the stream, as `GET /streams/{id}/status` returns it. */
+  status: StreamStatus;
+  /** Stream id. */
+  stream: string;
+  /** Server time, Unix milliseconds. */
+  time_ms: number;
+}
+
 /** An event of one stream (`stream.event`): input switches with their reason, inputs that go
  * down or come back, all inputs failed, manual selections. */
 export interface StreamEventInfo {
@@ -701,6 +991,17 @@ export interface StreamPreview {
   stream: string;
   /** When the picture was made, Unix milliseconds. */
   time_ms: number;
+}
+
+/** `stream.psi`: the PSI/SI tree of one side of a stream changed (or was first sent after
+ * subscribing to `stream:<id>`). */
+export interface StreamPsi {
+  /** The input; absent for the outgoing stream. */
+  input?: string | null;
+  /** Stream id. */
+  stream: string;
+  /** The tree; absent when it was cleared (input stopped, stream gone). */
+  tree?: PsiDetail | null;
 }
 
 /** One row of the stream table. */
@@ -867,6 +1168,12 @@ export interface SystemStats {
   threads?: number | null;
   /** Seconds since gammity started. */
   uptime_s: number;
+}
+
+/** The TOT (its descriptors; the time itself is in `PsiDetail::time_ms`). */
+export interface TotInfo {
+  /** Descriptors (local time offsets). */
+  descriptors: DescriptorInfo[];
 }
 
 /** Role of a dashboard user or API token. */

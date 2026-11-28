@@ -484,6 +484,59 @@ impl StatsHub {
     /// Everything about one stream, or `None` when the config does not have it.
     #[must_use]
     pub fn stream_status(&self, id: &str) -> Option<StreamStatus> {
+        self.stream_status_with(id, true)
+    }
+
+    /// Like [`StatsHub::stream_status`] without the PAT/PMT models in the analyzers (the
+    /// `stream.detail` message; the trees travel separately as `stream.psi`).
+    #[must_use]
+    pub fn stream_detail_status(&self, id: &str) -> Option<StreamStatus> {
+        self.stream_status_with(id, false)
+    }
+
+    /// The analyzer of the outgoing stream (`input` is `None`) or of one input of stream
+    /// `id`. `Ok(None)` when the stream or the input does not run.
+    pub fn analyzer(
+        &self,
+        id: &str,
+        input: Option<&str>,
+    ) -> Result<Option<gammity_core::AnalyzerHandle>, AnalyzerLookup> {
+        let config = self.inner.config.config();
+        let cfg = config.stream(id).ok_or(AnalyzerLookup::UnknownStream)?;
+        if let Some(input) = input
+            && !cfg.inputs.iter().any(|i| i.id() == input)
+        {
+            return Err(AnalyzerLookup::UnknownInput);
+        }
+        let Some(rt) = self.inner.runtime.get(&StreamId::new(id)) else {
+            return Ok(None);
+        };
+        Ok(match input {
+            None => Some(rt.output_analyzer.clone()),
+            Some(input) => running_inputs(&rt)
+                .into_iter()
+                .find(|(i, _)| i == input)
+                .map(|(_, h)| h),
+        })
+    }
+
+    /// The analyzers of stream `id` that run: the outgoing stream (`None`) and every running
+    /// input (its id).
+    #[must_use]
+    pub fn analyzer_sides(&self, id: &str) -> Vec<(Option<String>, gammity_core::AnalyzerHandle)> {
+        let Some(rt) = self.inner.runtime.get(&StreamId::new(id)) else {
+            return Vec::new();
+        };
+        let mut sides = vec![(None, rt.output_analyzer.clone())];
+        sides.extend(
+            running_inputs(&rt)
+                .into_iter()
+                .map(|(input, h)| (Some(input), h)),
+        );
+        sides
+    }
+
+    fn stream_status_with(&self, id: &str, include_psi: bool) -> Option<StreamStatus> {
         let summary = self.row(id)?;
         let config = self.inner.config.config();
         let cfg = config.stream(id)?;
@@ -511,7 +564,7 @@ impl StatsHub {
                 let analyzer = irt
                     .and_then(|i| i.analyzer.as_ref())
                     .filter(|_| running)
-                    .map(|h| convert::analyzer_info(&h.snapshot()));
+                    .map(|h| convert::analyzer_info(&h.snapshot(), include_psi));
                 let (health, health_reason) = state.map_or((InputHealth::Stopped, None), |s| {
                     convert::input_health(s.health)
                 });
@@ -585,9 +638,9 @@ impl StatsHub {
 
         let output_analyzer = rt
             .as_ref()
-            .map(|rt| convert::analyzer_info(&rt.output_analyzer.snapshot()))
+            .map(|rt| convert::analyzer_info(&rt.output_analyzer.snapshot(), include_psi))
             .unwrap_or_else(|| {
-                convert::analyzer_info(&gammity_core::AnalyzerHandle::new().snapshot())
+                convert::analyzer_info(&gammity_core::AnalyzerHandle::new().snapshot(), false)
             });
         let counters = info.as_ref().map_or_else(
             || StreamCounters {
@@ -624,6 +677,26 @@ impl StatsHub {
             sessions,
         })
     }
+}
+
+/// Why [`StatsHub::analyzer`] found nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnalyzerLookup {
+    /// The config has no such stream.
+    UnknownStream,
+    /// The stream has no such input.
+    UnknownInput,
+}
+
+/// The inputs of a stream that run (subscribed and analyzed), with their analyzers. A
+/// stopped input's analyzer only holds counters of an earlier run, so it is left out.
+fn running_inputs(rt: &StreamRuntime) -> Vec<(String, gammity_core::AnalyzerHandle)> {
+    let status = rt.backup.status();
+    rt.inputs
+        .iter()
+        .filter(|i| status.inputs.iter().any(|s| s.id == i.id && s.running))
+        .filter_map(|i| i.analyzer.clone().map(|h| (i.id.clone(), h)))
+        .collect()
 }
 
 /// The default path of an HTTP-TS output without `path`.
