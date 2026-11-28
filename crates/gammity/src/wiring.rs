@@ -47,6 +47,8 @@ pub struct WiringCtx<'a> {
     pub adapters: &'a [Adapter],
     /// The config's softcams.
     pub softcams: &'a [Softcam],
+    /// The DVB adapters `dvb` inputs read from (none in unit tests of the wiring).
+    pub dvb: Option<&'a crate::dvb::Dvb>,
 }
 
 /// Live handles of a stream, kept by the caller across restarts so counters do not reset on a
@@ -181,8 +183,16 @@ pub fn build_stream(
             error: None,
         };
         if input.enabled() {
-            match gammity_input::factory_for_stream(&stream.id, input, ctx.play.sessions().access())
-            {
+            let factory = match input {
+                Input::Dvb(dvb) => crate::dvb::input_factory(ctx.dvb, dvb),
+                other => gammity_input::factory_for_stream(
+                    &stream.id,
+                    other,
+                    ctx.play.sessions().access(),
+                )
+                .map_err(|e| e.to_string()),
+            };
+            match factory {
                 Ok(factory) => {
                     let key = factory.key();
                     let analyzer = analyzers.input(input.id(), &key);
@@ -236,7 +246,7 @@ pub fn build_stream(
                         analyzer,
                     });
                 }
-                Err(e) => rt.error = Some(e.to_string()),
+                Err(e) => rt.error = Some(e),
             }
         }
         inputs.push(rt);
@@ -626,6 +636,7 @@ mod tests {
             failover: &failover,
             adapters: &[],
             softcams: &[],
+            dvb: None,
         };
         let mut analyzers = StreamAnalyzers::default();
         let a = stream(
@@ -653,6 +664,7 @@ mod tests {
             failover: &failover,
             adapters: &[],
             softcams: &[],
+            dvb: None,
         };
         let s = stream(
             r#"{ "id": "a",
@@ -748,6 +760,7 @@ mod tests {
             failover: &global,
             adapters: &[],
             softcams: &[],
+            dvb: None,
         };
         let mut analyzers = StreamAnalyzers::default();
         let _ = build_stream(&over, ctx, &mut analyzers);

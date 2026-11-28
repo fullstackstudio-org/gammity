@@ -100,6 +100,40 @@ file read time and reports jitter for every VBR stream. PCR order is checked in 
 A jitter measurement against the real arrival time (`tsp -I udp -P pcrverify`) belongs with the
 CBR pacing of phase 6.
 
+### DVB on the fake backend (`tests/dvb.rs`, `crates/gammity/tests/dvb_api.rs`)
+
+Nothing here needs a DVB card. `GAMMITY_DVB_BACKEND=fake:<scenario.json>` makes the process use the scriptable fake
+backend of `gammity-dvb` instead of the Linux DVB API (the default, also `linux`). It is an environment variable
+on purpose: it is not part of the config schema and not reachable through the API, and gammity logs a warning while
+it is active. A scenario lists devices (`adapter`, `frontend`, `name`, `systems`, `accessible`, `open_error`, ...)
+and per device the transponders that can be tuned, matched on `frequency_mhz` (and `polarization`): a `file` (a
+`.ts`, relative to the scenario file) that is replayed at the pace of its PCRs (or at `bitrate_bps`) through the
+PID filter plan the adapter applied, `lock_after_ms`, `lock_lost` windows (`at_ms` and `duration_ms` after the
+tune), `signal` values (`snr_db`, `ber`, `signal_dbm`, ...) and `fault`s. A value the script leaves out is reported
+as unknown (`null` in the API). The format is documented on `Scenario` in
+`crates/gammity-dvb/src/backend/fake.rs`.
+
+The e2e scenarios generate their own recording: `mpts_3programs.ts` (programs 101, 102 and 103) looped for two
+minutes with continuous continuity counters, so the replay never wraps during a scenario.
+
+- `one_adapter_three_streams_by_program_number`: one adapter, three streams with `dvb` inputs (`pnr` 101, 102,
+  103) and UDP outputs. Each output carries exactly its program (`ffprobe`, TSDuck continuity and the payload
+  comparison of the other scenarios); the adapter is locked, shows the scripted SNR and filters PIDs, not the whole
+  transponder.
+- `a_retune_from_the_config_restarts_no_stream`: the tuning of the adapter changes in the config file. The adapter
+  retunes (`retunes` is 1, `restarts` 0), the stream is not touched (no `stream updated from config` in the log)
+  and data keeps flowing.
+- `dvb_and_udp_inputs_fail_over_on_lock_loss_and_return`: a stream with a `dvb` input (priority 1) and a UDP
+  input (priority 2). The scenario loses lock for 7 s; the stream moves to the UDP input and returns when the
+  adapter locks again. The adapter reports `lock_lost` and `lock` events.
+
+`crates/gammity/tests/dvb_api.rs` runs the same fake backend inside the test process and checks the API: the list and
+the detail show lock, signal and `null` for what the driver does not report, one source `dvb://a1` serves three
+streams, `devices` shows the fake devices with `used_by`, an observer gets 403 on `restart`, a restart shows up as
+`adapter.event` on the WebSocket, the topics `adapters` and `adapter:<id>` send snapshots, updates and details, and
+the adapter config can be created, replaced (a retune) and deleted (409 `adapter_in_use` while a stream reads from
+it).
+
 ### HLS (`tests/hls.rs`)
 
 ffmpeg generates a 7 second clip (H.264 with a keyframe every second, AAC) that a looping file input plays

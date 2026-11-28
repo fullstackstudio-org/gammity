@@ -28,6 +28,7 @@ use gammity_core::{
 use gammity_output::PlayRegistry;
 use tokio_util::sync::CancellationToken;
 
+use crate::dvb::Dvb;
 use crate::wiring::{self, StreamAnalyzers, WiringCtx};
 
 /// Session close reason when a stream is removed from the config.
@@ -51,6 +52,7 @@ pub struct Engine {
     play: PlayRegistry,
     versions: PsiVersionStore,
     runtime: RuntimeRegistry,
+    dvb: Dvb,
     boot: Settings,
     applied: Arc<Config>,
     extras: HashMap<StreamId, StreamExtras>,
@@ -62,6 +64,16 @@ impl Engine {
     /// Creates an engine with nothing running. `boot` are the settings the process started
     /// with (bus sizes are taken from them for the whole life of the process).
     pub fn new(boot: &Settings, tracker: TaskTracker) -> Self {
+        Self::with_backend(boot, tracker, gammity_dvb::system_backend())
+    }
+
+    /// Like [`Engine::new`], with the tuner backend the DVB adapters run on (the process
+    /// takes it from `GAMMITY_DVB_BACKEND`, see [`crate::dvb::backend_from_env`]).
+    pub fn with_backend(
+        boot: &Settings,
+        tracker: TaskTracker,
+        backend: Arc<dyn gammity_dvb::TunerBackend>,
+    ) -> Self {
         let registry = SourceRegistry::with_config(
             tracker,
             RegistryConfig {
@@ -95,6 +107,7 @@ impl Engine {
             play,
             versions,
             runtime,
+            dvb: Dvb::new(backend),
             boot: boot.clone(),
             applied: Arc::new(empty_config()),
             extras: HashMap::new(),
@@ -142,6 +155,11 @@ impl Engine {
         &self.runtime
     }
 
+    /// The DVB adapter manager (for the API). Call inside the tokio runtime.
+    pub fn adapters(&self) -> &gammity_dvb::AdapterManager {
+        self.dvb.manager()
+    }
+
     /// Client sessions.
     pub fn sessions(&self) -> &SessionRegistry {
         &self.sessions
@@ -171,6 +189,8 @@ impl Engine {
     /// Brings the running streams in line with `config` and returns what changed.
     pub async fn apply(&mut self, config: Arc<Config>) -> ConfigDiff {
         let diff = gammity_config::diff(&self.applied, &config);
+        // Adapters that appear or change first: a stream finds its adapter running.
+        self.dvb.apply_before_streams(&diff, &config).await;
         // `settings.ffmpeg_path` and `settings.preview_concurrency` apply live; the preview
         // outputs follow the runtime (available or unavailable) without a restart.
         self.play.previews().runtime().configure(
@@ -214,6 +234,8 @@ impl Engine {
         self.supervisor
             .set_on_demand(on_demand.iter().map(|(id, _)| id.clone()).collect());
         self.supervisor.apply_all(plans).await;
+        // Adapters that went away last: the streams that read them are gone or changed.
+        self.dvb.apply_after_streams(&diff).await;
         self.runtime.on_demand().configure(
             on_demand
                 .iter()
@@ -312,6 +334,7 @@ impl Engine {
             failover: &config.settings.failover,
             adapters: &config.adapters,
             softcams: &config.softcam,
+            dvb: Some(&self.dvb),
         };
         let b = wiring::build_stream(stream, ctx, &mut extras.analyzers);
         for w in &b.runtime.warnings {
@@ -364,6 +387,7 @@ impl Engine {
         }
         self.supervisor.shutdown().await;
         self.registry.shutdown().await;
+        self.dvb.shutdown().await;
         for id in ids {
             self.runtime.remove(&id);
         }

@@ -631,6 +631,9 @@ pub struct InputInfo {
     /// Address, URL (without credentials) or path.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub target: Option<String>,
+    /// The adapter a `dvb` input reads from.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub adapter: Option<String>,
     /// Enabled in the config.
     pub enabled: bool,
     /// Failover priority, 1 = highest (configured, or the position in the list).
@@ -1259,6 +1262,18 @@ pub enum ServerMessage {
     /// A minute of history was closed, once per minute (topic `history`).
     #[serde(rename = "history.tick")]
     HistoryTick(HistoryBucket),
+    /// All DVB adapters; sent after subscribing to `adapters` and after a resync.
+    #[serde(rename = "adapters.snapshot")]
+    AdaptersSnapshot(AdaptersSnapshot),
+    /// Changed adapters, once per second while something changed (topic `adapters`).
+    #[serde(rename = "adapters.update")]
+    AdaptersUpdate(AdaptersUpdate),
+    /// Everything about one adapter, once per second (topic `adapter:<id>`).
+    #[serde(rename = "adapter.detail")]
+    AdapterDetail(Box<AdapterDetail>),
+    /// Something happened to an adapter, at once (topics `adapters` and `adapter:<id>`).
+    #[serde(rename = "adapter.event")]
+    AdapterEvent(AdapterEventInfo),
     /// Answer to `ping`.
     #[serde(rename = "pong")]
     Pong,
@@ -1751,6 +1766,299 @@ pub struct ValidationResult {
     pub warnings: Vec<ConfigIssue>,
 }
 
+// -- DVB adapters ----------------------------------------------------------------------------
+
+/// State of a DVB adapter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AdapterRunState {
+    /// Disabled in the config.
+    Disabled,
+    /// The device is not there (or was lost).
+    NoDevice,
+    /// Opening, running the DiSEqC sequence or waiting for lock.
+    Tuning,
+    /// Locked on the transponder.
+    Locked,
+    /// No lock: the lock timeout passed, or lock was lost.
+    NoLock,
+    /// A scan has the adapter.
+    Scanning,
+    /// The device cannot be used (permission, unsupported platform, repeated ioctl errors).
+    Error,
+}
+
+/// How the demux of an adapter filters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AdapterFilterMode {
+    /// Nothing is filtered (the device is closed).
+    None,
+    /// One hardware filter per PID.
+    Pids,
+    /// The whole transport stream.
+    WholeTs,
+}
+
+/// The signal of a frontend at the last reading. A value the driver does not report is `null`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AdapterSignal {
+    /// The frontend has lock.
+    pub lock: bool,
+    /// The status bits that are set (`signal`, `carrier`, `viterbi`, `sync`, `lock`).
+    pub bits: Vec<String>,
+    /// Signal strength in dBm.
+    pub signal_dbm: Option<f64>,
+    /// Signal strength in percent.
+    pub signal_pct: Option<f64>,
+    /// Signal-to-noise ratio in dB.
+    pub snr_db: Option<f64>,
+    /// Signal-to-noise ratio in percent.
+    pub snr_pct: Option<f64>,
+    /// Bit error rate over the last interval.
+    pub ber: Option<f64>,
+    /// Uncorrected blocks in the last interval.
+    pub unc: Option<u64>,
+    /// Uncorrected blocks since the adapter started (over retunes).
+    pub unc_total: Option<u64>,
+}
+
+/// The status of one adapter.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AdapterStatusInfo {
+    /// The state.
+    pub state: AdapterRunState,
+    /// When the state was entered, in milliseconds since the Unix epoch.
+    pub since_ms: u64,
+    /// Why, for `error`, `no_device` and `no_lock`.
+    pub error: Option<String>,
+    /// The signal at the last reading; `null` while the device is closed.
+    pub signal: Option<AdapterSignal>,
+    /// Bitrate read from the device over the last second.
+    pub bitrate_bps: u64,
+    /// How the demux filters.
+    pub filter_mode: AdapterFilterMode,
+    /// The number of demux filters.
+    pub filter_count: u32,
+    /// Sources attached to the adapter (all streams of an adapter share one source).
+    pub subscribers: u64,
+    /// Retunes since the adapter started (the first tune after opening is not one).
+    pub retunes: u64,
+    /// Restarts (everything closed and opened again).
+    pub restarts: u64,
+    /// Times the kernel buffer of the device overflowed.
+    pub dvr_overflows: u64,
+}
+
+/// One adapter in a list: what the config says plus the status.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AdapterRow {
+    /// Adapter id.
+    pub id: String,
+    /// Display name.
+    pub name: Option<String>,
+    /// Enabled in the config.
+    pub enabled: bool,
+    /// The delivery system of the tuning (`dvbs`, `dvbs2`, `dvbt`, `dvbt2`, `dvbc`).
+    pub system: String,
+    /// A short description of the transponder, for example `11778 V 27500`.
+    pub tune: String,
+    /// The adapter number of the device.
+    pub adapter: u32,
+    /// The frontend number of the device.
+    pub frontend: u32,
+    /// The status.
+    pub status: AdapterStatusInfo,
+}
+
+/// One event of an adapter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AdapterEventInfo {
+    /// Counts events of all adapters since the server started.
+    pub seq: u64,
+    /// The adapter id.
+    pub adapter: String,
+    /// `lock`, `lock_lost`, `retune`, `restart`, `device_lost` or `filter_fallback`.
+    pub kind: String,
+    /// Why, when there is a reason.
+    pub reason: Option<String>,
+    /// When, in milliseconds since the Unix epoch.
+    pub time_ms: u64,
+}
+
+/// One second of an adapter: the signal and the bitrate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AdapterSample {
+    /// When, in milliseconds since the Unix epoch.
+    pub time_ms: u64,
+    /// The frontend had lock.
+    pub lock: bool,
+    /// SNR in dB.
+    pub snr_db: Option<f64>,
+    /// SNR in percent.
+    pub snr_pct: Option<f64>,
+    /// Signal strength in dBm.
+    pub signal_dbm: Option<f64>,
+    /// Signal strength in percent.
+    pub signal_pct: Option<f64>,
+    /// Bit error rate.
+    pub ber: Option<f64>,
+    /// Uncorrected blocks in the interval.
+    pub unc: Option<u64>,
+    /// Bitrate read from the device.
+    pub bitrate_bps: u64,
+}
+
+/// Samples of the last five minutes, one per second.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AdapterHistory {
+    /// Seconds between samples.
+    pub interval_s: u32,
+    /// The samples are the whole ring (REST, and the first `adapter.detail` after
+    /// subscribing). When false they are only the samples since the previous message: append
+    /// them.
+    pub full: bool,
+    /// The samples, oldest first.
+    pub samples: Vec<AdapterSample>,
+}
+
+/// The demux filters that are applied.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AdapterFilters {
+    /// How the demux filters.
+    pub mode: AdapterFilterMode,
+    /// The PIDs that are filtered; empty for the whole transport stream.
+    pub pids: Vec<u16>,
+}
+
+/// An elementary stream of a service.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AdapterEs {
+    /// The PID.
+    pub pid: u16,
+    /// `stream_type` of the PMT.
+    pub stream_type: u8,
+    /// What it carries.
+    pub kind: PidKind,
+}
+
+/// One service of the transponder an adapter is tuned to. Names come from the air: show them
+/// as text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AdapterService {
+    /// `program_number`.
+    pub pnr: u16,
+    /// The PMT PID.
+    pub pmt_pid: u16,
+    /// Service name from the SDT.
+    pub name: Option<String>,
+    /// Provider name from the SDT.
+    pub provider: Option<String>,
+    /// `service_type` from the SDT.
+    pub service_type: Option<u8>,
+    /// The service is scrambled.
+    pub scrambled: bool,
+    /// CA system ids of its PMT.
+    pub ca_system_ids: Vec<u16>,
+    /// The PCR PID, once the PMT was seen.
+    pub pcr_pid: Option<u16>,
+    /// The elementary streams, once the PMT was seen.
+    pub streams: Vec<AdapterEs>,
+}
+
+/// What is known about the transponder an adapter is tuned to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AdapterServicesInfo {
+    /// `transport_stream_id` from the PAT.
+    pub transport_stream_id: Option<u16>,
+    /// `original_network_id` from the SDT.
+    pub original_network_id: Option<u16>,
+    /// The services, by program number.
+    pub services: Vec<AdapterService>,
+}
+
+/// A stream input that reads from an adapter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AdapterUser {
+    /// Stream id.
+    pub stream: String,
+    /// Input id.
+    pub input: String,
+    /// The program the input selects, or `null` for the whole transponder.
+    pub pnr: Option<u16>,
+}
+
+/// Everything about one adapter (`GET /adapters/{id}` and the `adapter.detail` message).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AdapterDetail {
+    /// The row of the adapter.
+    #[serde(flatten)]
+    pub row: AdapterRow,
+    /// The configuration of the adapter, as in the config file.
+    pub config: serde_json::Value,
+    /// The demux filters that are applied.
+    pub filters: AdapterFilters,
+    /// The services of the transponder.
+    pub services: AdapterServicesInfo,
+    /// The stream inputs that read from the adapter.
+    pub streams: Vec<AdapterUser>,
+    /// Signal, SNR and bitrate of the last five minutes.
+    pub history: AdapterHistory,
+    /// Recent events, oldest first: the backlog in REST and in the first `adapter.detail`
+    /// after subscribing. Later messages carry none; events arrive as `adapter.event`.
+    pub events: Vec<AdapterEventInfo>,
+}
+
+/// A frontend found on this machine (`GET /adapters/devices`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AdapterDevice {
+    /// The adapter number (`/dev/dvb/adapterN`).
+    pub adapter: u32,
+    /// The frontend number.
+    pub frontend: u32,
+    /// The name the driver reports.
+    pub name: String,
+    /// The delivery systems it supports.
+    pub systems: Vec<String>,
+    /// Lowest frequency in kHz (satellite: the intermediate frequency).
+    pub frequency_min_khz: u64,
+    /// Highest frequency in kHz.
+    pub frequency_max_khz: u64,
+    /// A stable sysfs path of the card, when known.
+    pub device_path: Option<String>,
+    /// The device nodes can be opened by this process.
+    pub accessible: bool,
+    /// Why not, when `accessible` is false.
+    pub access_error: Option<String>,
+    /// The id of the adapter that uses this frontend.
+    pub used_by: Option<String>,
+}
+
+/// All adapters; sent after subscribing to `adapters` and after a resync.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AdaptersSnapshot {
+    /// Every configured adapter.
+    pub adapters: Vec<AdapterRow>,
+}
+
+/// Changed adapters, once per second while something changed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AdaptersUpdate {
+    /// Adapters whose row changed, or that are new.
+    pub changed: Vec<AdapterRow>,
+    /// Ids of adapters that are gone.
+    pub removed: Vec<String>,
+}
+
+/// Data of a successful adapter mutation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct AdapterWrite {
+    /// The adapter id.
+    pub id: String,
+    /// The new short revision.
+    pub revision: String,
+}
+
 /// All API types in one struct, only to bundle their schemas ([`api_schema`]).
 #[derive(Debug, Serialize, JsonSchema)]
 #[allow(dead_code)]
@@ -1783,6 +2091,11 @@ struct ApiTypes {
     change_password: ChangePasswordRequest,
     user_write: UserWrite,
     stream_write: StreamWrite,
+    adapter_row: AdapterRow,
+    adapter_detail: AdapterDetail,
+    adapter_services: AdapterServicesInfo,
+    adapter_device: AdapterDevice,
+    adapter_write: AdapterWrite,
     write_result: WriteResult,
     validation: ValidationResult,
 }

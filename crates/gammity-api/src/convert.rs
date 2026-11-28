@@ -400,6 +400,13 @@ pub fn target_of(config: &Value) -> Option<String> {
             Some(format!("srt {mode} {}", host_port(host, port)))
         }
         "file" => str_of(config, "path").map(str::to_owned),
+        "dvb" => {
+            let adapter = str_of(config, "adapter")?;
+            Some(match config.get("pnr").and_then(Value::as_u64) {
+                Some(pnr) => format!("dvb://{adapter} pnr {pnr}"),
+                None => format!("dvb://{adapter}"),
+            })
+        }
         "http_ts" => str_of(config, "path").map(str::to_owned),
         _ => str_of(config, "path").map(str::to_owned),
     }
