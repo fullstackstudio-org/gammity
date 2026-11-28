@@ -13,6 +13,70 @@ use gammity_config::model::ToneBurst;
 use crate::params::{DeliverySystem, TuneProps};
 
 pub mod fake;
+#[cfg(target_os = "linux")]
+pub mod linux;
+
+/// The message of an adapter on a platform without the Linux DVB API.
+pub const REQUIRES_LINUX: &str = "DVB requires Linux";
+
+/// The backend for real hardware on this platform: the Linux DVB API on Linux, elsewhere a
+/// backend that finds nothing and fails every open with [`REQUIRES_LINUX`].
+#[must_use]
+pub fn system_backend() -> std::sync::Arc<dyn TunerBackend> {
+    #[cfg(target_os = "linux")]
+    {
+        std::sync::Arc::new(linux::LinuxBackend::new())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        std::sync::Arc::new(UnsupportedBackend)
+    }
+}
+
+/// The backend of platforms without the Linux DVB API.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UnsupportedBackend;
+
+impl TunerBackend for UnsupportedBackend {
+    fn probe(&self) -> Vec<DeviceInfo> {
+        Vec::new()
+    }
+
+    fn open(&self, _dev: &DeviceRef) -> io::Result<Box<dyn Tuner>> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, REQUIRES_LINUX))
+    }
+}
+
+/// Why a backend specification was refused.
+#[derive(Debug, thiserror::Error)]
+pub enum BackendSpecError {
+    /// Not `linux` and not `fake:<path>`.
+    #[error("unknown DVB backend {0:?}: expected `linux` or `fake:<scenario.json>`")]
+    Unknown(String),
+    /// The fake scenario could not be loaded.
+    #[error(transparent)]
+    Scenario(#[from] fake::ScenarioError),
+}
+
+/// The backend a specification names, as given in `GAMMITY_DVB_BACKEND`: `fake:<path to
+/// scenario.json>` for the fake backend, `linux` (or nothing) for [`system_backend`].
+///
+/// # Errors
+///
+/// [`BackendSpecError`] for an unknown kind or a scenario that cannot be loaded.
+pub fn backend_from_spec(
+    spec: Option<&str>,
+) -> Result<std::sync::Arc<dyn TunerBackend>, BackendSpecError> {
+    match spec.map(str::trim) {
+        None | Some("" | "linux") => Ok(system_backend()),
+        Some(s) => match s.strip_prefix("fake:") {
+            Some(path) => Ok(std::sync::Arc::new(fake::FakeBackend::from_file(
+                std::path::Path::new(path),
+            )?)),
+            None => Err(BackendSpecError::Unknown(s.to_owned())),
+        },
+    }
+}
 
 /// The PID that asks the demux for the whole transport stream.
 pub const WHOLE_TS_PID: u16 = 0x2000;
@@ -364,6 +428,12 @@ pub trait Tuner: Send {
     ///
     /// The I/O error of the open.
     fn ts_reader(&mut self) -> io::Result<TsReader>;
+
+    /// Sets the size of the kernel DVR buffer for the next [`Tuner::ts_reader`]. Backends
+    /// without such a buffer ignore it.
+    fn set_dvr_buffer(&mut self, bytes: usize) {
+        let _ = bytes;
+    }
 }
 
 /// The error of a card that is no longer there (`ENODEV`).

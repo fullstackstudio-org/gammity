@@ -1,0 +1,389 @@
+//! [`AdapterManager`]: owns one [`AdapterTask`] per enabled adapter (DVB-AD-2), applies the
+//! adapter section of a config diff, and is where the rest of gammity reads adapter status,
+//! events and services and gets the [`SourceFactory`] of a `dvb` input.
+//!
+//! Must be created inside a tokio runtime; its tasks run there, its control threads beside it.
+
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
+
+use gammity_config::{
+    diff::{AdapterChange, AdapterDiff},
+    model::{Adapter, DvbInput},
+};
+use gammity_core::SourceFactory;
+use tokio::sync::{broadcast, watch};
+
+use crate::{
+    adapter::{AdapterTask, Shared, TaskEnv},
+    backend::{DeviceInfo, FilterPlan, TunerBackend},
+    si::{AdapterServices, CaHook, NoCaHook},
+    source::DvbSourceFactory,
+    status::{AdapterEvent, AdapterStatus},
+    time::{Sleeper, SystemClock},
+};
+
+/// Capacity of the event broadcast.
+const EVENT_CAPACITY: usize = 256;
+
+/// How the manager runs its adapters.
+#[derive(Clone)]
+pub struct ManagerOptions {
+    /// The length of one configured second (and of every fixed timer: polls, backoff). One
+    /// second in production; tests shrink it.
+    pub time_unit: Duration,
+    /// What the DiSEqC waits sleep on.
+    pub sleeper: Arc<dyn Sleeper>,
+    /// Conditional access hook (default: none).
+    pub ca_hook: Arc<dyn CaHook>,
+}
+
+impl Default for ManagerOptions {
+    fn default() -> Self {
+        Self {
+            time_unit: Duration::from_secs(1),
+            sleeper: Arc::new(SystemClock::new()),
+            ca_hook: Arc::new(NoCaHook),
+        }
+    }
+}
+
+impl std::fmt::Debug for ManagerOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ManagerOptions")
+            .field("time_unit", &self.time_unit)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why a manager call was refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ManagerError {
+    /// No such adapter is running.
+    #[error("adapter {0} is not running")]
+    Unknown(String),
+    /// A change that needs the new config came without it.
+    #[error("the {0} change of adapter {1} needs its config")]
+    MissingConfig(AdapterChange, String),
+    /// The control thread could not be started.
+    #[error("cannot start adapter {0}: {1}")]
+    Spawn(String, String),
+}
+
+/// A frontend found by the backend, and the adapter that uses it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeviceUse {
+    /// The device.
+    pub info: DeviceInfo,
+    /// The id of the running adapter on it, if any.
+    pub used_by: Option<String>,
+}
+
+/// What [`AdapterManager::shutdown`] found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShutdownReport {
+    /// Adapters that stopped.
+    pub stopped: usize,
+    /// Adapters whose control thread did not end within 1 s (left behind).
+    pub hung: Vec<String>,
+}
+
+pub(crate) struct ManagerInner {
+    env: TaskEnv,
+    adapters: Mutex<BTreeMap<String, AdapterTask>>,
+}
+
+impl ManagerInner {
+    fn adapters(&self) -> MutexGuard<'_, BTreeMap<String, AdapterTask>> {
+        self.adapters.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The shared state of a running adapter.
+    pub(crate) fn shared(&self, id: &str) -> Option<Arc<Shared>> {
+        self.adapters().get(id).map(|t| Arc::clone(&t.shared))
+    }
+}
+
+/// See the [module documentation](self). Cheap to clone.
+#[derive(Clone)]
+pub struct AdapterManager {
+    inner: Arc<ManagerInner>,
+}
+
+impl std::fmt::Debug for AdapterManager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdapterManager")
+            .field("adapters", &self.ids())
+            .finish_non_exhaustive()
+    }
+}
+
+impl AdapterManager {
+    /// A manager on `backend`.
+    ///
+    /// # Panics
+    ///
+    /// Outside a tokio runtime.
+    #[must_use]
+    pub fn new(backend: Arc<dyn TunerBackend>, options: ManagerOptions) -> Self {
+        let (events, _) = broadcast::channel(EVENT_CAPACITY);
+        Self {
+            inner: Arc::new(ManagerInner {
+                env: TaskEnv {
+                    backend,
+                    sleeper: options.sleeper,
+                    ca_hook: options.ca_hook,
+                    time_unit: options.time_unit,
+                    events,
+                    runtime: tokio::runtime::Handle::current(),
+                },
+                adapters: Mutex::new(BTreeMap::new()),
+            }),
+        }
+    }
+
+    /// The backend.
+    #[must_use]
+    pub fn backend(&self) -> &Arc<dyn TunerBackend> {
+        &self.inner.env.backend
+    }
+
+    /// Starts every enabled adapter of `adapters` that is not running yet.
+    ///
+    /// # Errors
+    ///
+    /// The first adapter whose control thread could not be started (the others still start).
+    pub fn start_all(&self, adapters: &[Adapter]) -> Result<(), ManagerError> {
+        let mut result = Ok(());
+        for adapter in adapters.iter().filter(|a| a.enabled) {
+            if let Err(err) = self.start(adapter) {
+                tracing::error!("{err}");
+                if result.is_ok() {
+                    result = Err(err);
+                }
+            }
+        }
+        result
+    }
+
+    /// Starts one adapter; an adapter that runs already gets the config as a retune.
+    ///
+    /// # Errors
+    ///
+    /// [`ManagerError::Spawn`] when the control thread cannot be started.
+    pub fn start(&self, adapter: &Adapter) -> Result<(), ManagerError> {
+        let mut adapters = self.inner.adapters();
+        if let Some(task) = adapters.get(&adapter.id) {
+            task.reconfigure(Arc::new(adapter.clone()), AdapterChange::Retune);
+            return Ok(());
+        }
+        let task = AdapterTask::start(Arc::new(adapter.clone()), &self.inner.env)
+            .map_err(|e| ManagerError::Spawn(adapter.id.clone(), e.to_string()))?;
+        tracing::info!(adapter = %adapter.id, "adapter started");
+        adapters.insert(adapter.id.clone(), task);
+        Ok(())
+    }
+
+    /// Stops one adapter; returns whether it ran.
+    pub async fn stop(&self, id: &str) -> bool {
+        let task = self.inner.adapters().remove(id);
+        match task {
+            Some(task) => {
+                if !task.stop().await {
+                    tracing::warn!(adapter = %id, "adapter stopped, its control thread hangs");
+                }
+                tracing::info!(adapter = %id, "adapter stopped");
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Applies one change of the config diff. `adapter` is the new config (needed for
+    /// everything but [`AdapterChange::Removed`]).
+    ///
+    /// - `Added`: start; `Removed`: stop.
+    /// - `Live` (name, `max_filters`): the new config is used for planning, nothing retunes.
+    /// - `Retune`: retune in place; the source in the registry keeps running.
+    /// - `Restart`: close every descriptor and open again; the source keeps running too.
+    ///
+    /// # Errors
+    ///
+    /// [`ManagerError`] for a missing config, an unknown adapter or a failed start.
+    pub async fn apply(
+        &self,
+        id: &str,
+        change: AdapterChange,
+        adapter: Option<&Adapter>,
+    ) -> Result<(), ManagerError> {
+        if change == AdapterChange::Removed {
+            self.stop(id).await;
+            return Ok(());
+        }
+        let adapter = adapter.ok_or_else(|| ManagerError::MissingConfig(change, id.to_owned()))?;
+        if change == AdapterChange::Added {
+            return self.start(adapter);
+        }
+        let adapters = self.inner.adapters();
+        let task = adapters
+            .get(id)
+            .ok_or_else(|| ManagerError::Unknown(id.to_owned()))?;
+        tracing::info!(adapter = %id, change = %change, "adapter config changed");
+        task.reconfigure(Arc::new(adapter.clone()), change);
+        Ok(())
+    }
+
+    /// Applies the adapter part of a diff against the new adapter list: removals first, then
+    /// additions and changes. (The binary starts new adapters before the streams and stops
+    /// removed ones after them; it can call [`Self::apply`] per change for that.)
+    pub async fn apply_diff(&self, diffs: &[AdapterDiff], adapters: &[Adapter]) {
+        for d in diffs.iter().filter(|d| d.change == AdapterChange::Removed) {
+            self.stop(&d.id).await;
+        }
+        for d in diffs.iter().filter(|d| d.change != AdapterChange::Removed) {
+            let config = adapters.iter().find(|a| a.id == d.id);
+            if let Err(err) = self.apply(&d.id, d.change, config).await {
+                tracing::error!("{err}");
+            }
+        }
+    }
+
+    /// Closes and opens the device of `id` again (API). Returns whether it runs.
+    #[must_use]
+    pub fn restart(&self, id: &str) -> bool {
+        match self.inner.adapters().get(id) {
+            Some(task) => {
+                task.restart("restart requested");
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The ids of the running adapters.
+    #[must_use]
+    pub fn ids(&self) -> Vec<String> {
+        self.inner.adapters().keys().cloned().collect()
+    }
+
+    /// The status channel of `id`.
+    #[must_use]
+    pub fn status(&self, id: &str) -> Option<watch::Receiver<AdapterStatus>> {
+        self.inner.shared(id).map(|s| s.status.subscribe())
+    }
+
+    /// The current status of every running adapter.
+    #[must_use]
+    pub fn statuses(&self) -> Vec<AdapterStatus> {
+        self.inner
+            .adapters()
+            .values()
+            .map(|t| t.shared.status.borrow().clone())
+            .collect()
+    }
+
+    /// The services channel of `id`.
+    #[must_use]
+    pub fn services(&self, id: &str) -> Option<watch::Receiver<Arc<AdapterServices>>> {
+        self.inner.shared(id).map(|s| s.services.subscribe())
+    }
+
+    /// The filter plan applied on the device of `id`.
+    #[must_use]
+    pub fn filter_plan(&self, id: &str) -> Option<FilterPlan> {
+        self.inner.shared(id).map(|s| s.applied.borrow().clone())
+    }
+
+    /// The applied filter plans of `id` as they change.
+    #[must_use]
+    pub fn filter_plans(&self, id: &str) -> Option<watch::Receiver<FilterPlan>> {
+        self.inner.shared(id).map(|s| s.applied.subscribe())
+    }
+
+    /// The events of every adapter.
+    #[must_use]
+    pub fn events(&self) -> broadcast::Receiver<AdapterEvent> {
+        self.inner.env.events.subscribe()
+    }
+
+    /// The frontends the backend can see, with the adapter using each. Blocking (sysfs and
+    /// one read-only open per frontend): call it off the runtime threads.
+    #[must_use]
+    pub fn devices(&self) -> Vec<DeviceUse> {
+        let used: Vec<(String, u32, u32, Option<String>)> = self
+            .inner
+            .adapters()
+            .values()
+            .map(|t| {
+                let c = t.shared.config.borrow();
+                (c.id.clone(), c.adapter, c.frontend, c.device_path.clone())
+            })
+            .collect();
+        self.inner
+            .env
+            .backend
+            .probe()
+            .into_iter()
+            .map(|info| {
+                let used_by = used
+                    .iter()
+                    .find(|(_, adapter, frontend, path)| match path {
+                        Some(p) => {
+                            info.device_path.as_deref() == Some(p.as_str())
+                                && info.device.frontend == *frontend
+                        }
+                        None => {
+                            info.device.adapter == *adapter && info.device.frontend == *frontend
+                        }
+                    })
+                    .map(|(id, ..)| id.clone());
+                DeviceUse { info, used_by }
+            })
+            .collect()
+    }
+
+    /// The source factory of a `dvb` input (key `dvb://<adapter>`). The subscriber's demand
+    /// (`Demand::programs([pnr])`, or everything without `pnr`) is the caller's business.
+    #[must_use]
+    pub fn source_factory(&self, input: &DvbInput) -> Arc<dyn SourceFactory> {
+        self.source_factory_for(&input.adapter)
+    }
+
+    /// The source factory of adapter `id`.
+    #[must_use]
+    pub fn source_factory_for(&self, id: &str) -> Arc<dyn SourceFactory> {
+        Arc::new(DvbSourceFactory::new(Arc::clone(&self.inner), id))
+    }
+
+    /// Stops every adapter.
+    pub async fn shutdown(&self) -> ShutdownReport {
+        let tasks: Vec<(String, AdapterTask)> = std::mem::take(&mut *self.inner.adapters())
+            .into_iter()
+            .collect();
+        let mut report = ShutdownReport::default();
+        let results = futures_join(tasks).await;
+        for (id, ok) in results {
+            report.stopped += 1;
+            if !ok {
+                report.hung.push(id);
+            }
+        }
+        report
+    }
+}
+
+/// Stops all tasks concurrently, so a hanging driver costs 1 s in total, not per adapter.
+async fn futures_join(tasks: Vec<(String, AdapterTask)>) -> Vec<(String, bool)> {
+    let handles: Vec<(String, tokio::task::JoinHandle<bool>)> = tasks
+        .into_iter()
+        .map(|(id, task)| (id, tokio::spawn(task.stop())))
+        .collect();
+    let mut out = Vec::with_capacity(handles.len());
+    for (id, handle) in handles {
+        out.push((id, handle.await.unwrap_or(false)));
+    }
+    out
+}

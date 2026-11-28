@@ -1,30 +1,55 @@
 //! DVB adapters for gammity.
 //!
-//! This crate holds everything about receiving from DVB hardware that does not need a kernel:
-//!
 //! - [`params`]: the config tuning ([`gammity_config::model::Tune`]) turned into DVB API v5
 //!   properties ([`params::TuneProps`]), the LNB arithmetic and the PLS root-to-gold
 //!   conversion;
 //! - [`diseqc`]: DiSEqC command bytes and the exact [`backend::SecStep`] sequence (voltage,
 //!   tone, commands, burst, waits) that precedes every satellite tune, plus the sequencer that
 //!   runs it;
-//! - [`backend`]: the [`backend::TunerBackend`] and [`backend::Tuner`] traits, and the
-//!   scriptable [`backend::fake::FakeBackend`] that replays a `.ts` file and applies the PID
-//!   filter plan, so everything above the kernel is testable without a DVB card;
+//! - [`backend`]: the [`backend::TunerBackend`] and [`backend::Tuner`] traits, the Linux DVB
+//!   API backend (`backend::linux`, Linux only) and the scriptable
+//!   [`backend::fake::FakeBackend`] that replays a `.ts` file and applies the PID filter plan,
+//!   so everything above the kernel is testable without a DVB card;
+//! - [`uapi`]: the kernel ABI as data (ioctl numbers, structures, constants), and `sys`: the
+//!   only `unsafe` code, thin wrappers around the ioctls (Linux only);
+//! - [`detect`]: hardware detection through sysfs;
+//! - [`tune`]: the tune state machine (pure, on a caller-supplied clock);
+//! - [`si`]: the [`si::SiMonitor`] and the [`si::AdapterServices`] snapshot, with the hooks
+//!   for conditional access;
+//! - [`pidplan`]: demand plus PAT/PMT to a filter plan;
+//! - [`manager`]: the [`AdapterManager`] with one adapter task per enabled adapter (control
+//!   thread, DVR pump, SI monitor, planner), and [`source`]: the registry source of an
+//!   adapter;
 //! - [`time`]: the injectable [`time::Sleeper`] and [`time::Clock`].
-//!
-//! The Linux backend, the adapter task and the manager build on these in later phases.
 
+mod adapter;
 pub mod backend;
+pub mod detect;
 pub mod diseqc;
+pub mod manager;
 pub mod params;
+pub mod pidplan;
+pub mod si;
+pub mod source;
+pub mod status;
+#[cfg(target_os = "linux")]
+mod sys;
 pub mod testing;
 pub mod time;
+pub mod tune;
+pub mod uapi;
 
 pub use backend::{
     DeviceInfo, DeviceRef, FeStatus, FilterOutcome, FilterPlan, FrontendInfo, SecStep,
     SignalReading, TsReader, TsSource, Tuner, TunerBackend, Voltage, WHOLE_TS_PID,
+    backend_from_spec, system_backend,
 };
 pub use diseqc::{SecOutcome, sec_sequence, timeline};
+pub use manager::{AdapterManager, DeviceUse, ManagerError, ManagerOptions, ShutdownReport};
 pub use params::{DeliverySystem, DtvProp, ParamError, Prepared, SatSetup, TuneProps, prepare};
+pub use si::{AdapterServices, CaHook, NoCaHook, ServiceInfo};
+pub use source::{DvbSource, DvbSourceFactory, source_key, source_status};
+pub use status::{
+    AdapterEvent, AdapterEventKind, AdapterState, AdapterStatus, FilterMode, SignalStatus,
+};
 pub use time::{Clock, ManualClock, Sleeper, SystemClock};
