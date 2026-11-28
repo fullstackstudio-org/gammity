@@ -208,6 +208,12 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     eit.shutdown();
     monitoring.shutdown();
     tokio::join!(engine.shutdown(), listeners.shutdown());
+    // Sessions whose task has not noticed the shutdown yet are written as ended by it, then
+    // the record files are flushed and closed.
+    engine
+        .sessions()
+        .finish_all(gammity_core::session::REASON_SHUTDOWN);
+    api.session_stats().shutdown().await;
     tracker.close();
     if tokio::time::timeout(FINAL_GRACE, tracker.wait())
         .await

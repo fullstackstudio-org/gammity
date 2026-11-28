@@ -71,6 +71,43 @@ pub struct Settings {
     #[serde(skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub update_check: bool,
+    /// Per-session viewing statistics: one record per finished client session, kept as JSON
+    /// Lines files under `data_dir/sessions/`. Applies live.
+    #[serde(skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<SessionStats>)]
+    pub sessions: SessionStats,
+}
+
+/// What gammity records about the viewing sessions of its clients (HTTP-TS, HLS, DASH, SRT).
+/// The records feed the statistics page, `GET /api/v1/stats/*` and the CSV export, and the
+/// `session_start`/`session_end` webhook events, the InfluxDB `gammity_session` measurement
+/// and the `gammity_sessions_ended_total` Prometheus counters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct SessionStats {
+    /// Record sessions. When off, nothing is written, pushed or counted.
+    #[serde(skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// Delete the record files of days older than this many days. `0` keeps everything.
+    #[serde(skip_serializing_if = "d::session_retention_days::is")]
+    #[schemars(transform = d::session_retention_days::schema)]
+    pub retention_days: u32,
+    /// Store the full client IP address. When off, only the network is kept (the /24 of an
+    /// IPv4 address, the /48 of an IPv6 address), for privacy rules such as the GDPR.
+    #[serde(skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub record_ip: bool,
+}
+
+impl Default for SessionStats {
+    fn default() -> Self {
+        Self {
+            enabled: d::yes::get(),
+            retention_days: d::session_retention_days::get(),
+            record_ip: d::yes::get(),
+        }
+    }
 }
 
 impl Default for Settings {
@@ -87,6 +124,7 @@ impl Default for Settings {
             preview_concurrency: d::preview_concurrency::get(),
             failover: Failover::default(),
             update_check: d::yes::get(),
+            sessions: SessionStats::default(),
         }
     }
 }

@@ -94,6 +94,8 @@
     right = { kind: 'count' },
     empty = 'No data points yet.',
     label,
+    xStep,
+    xLabel = clockShort,
   }: {
     times: number[];
     series: ChartSeries[];
@@ -103,6 +105,10 @@
     right?: AxisSpec;
     empty?: string;
     label: string;
+    /** Distance between x ticks in milliseconds; by default it follows the span (minutes). */
+    xStep?: number;
+    /** How a moment reads on the x axis and in the read-out (default: the time of day). */
+    xLabel?: (ms: number) => string;
   } = $props();
 
   let width = $state(600);
@@ -136,7 +142,7 @@
 
   const xTicks = $derived.by(() => {
     const span = domain[1] - domain[0];
-    const step = span > 30 * 60_000 ? 10 * 60_000 : span > 10 * 60_000 ? 5 * 60_000 : 60_000;
+    const step = xStep ?? (span > 30 * 60_000 ? 10 * 60_000 : span > 10 * 60_000 ? 5 * 60_000 : 60_000);
     const first = Math.ceil(domain[0] / step) * step;
     const out: number[] = [];
     for (let t = first; t <= domain[1]; t += step) out.push(t);
@@ -212,7 +218,7 @@
       {#if scaleL.unit}<text x={padL - 8} y={11} text-anchor="end" class="tick unit">{scaleL.unit}</text>{/if}
       {#if hasRight && scaleR.unit}<text x={padL + plotW + 8} y={11} text-anchor="start" class="tick unit">{scaleR.unit}</text>{/if}
       {#each xTicks as t (t)}
-        <text x={x(t)} y={height - 6} text-anchor="middle" class="tick">{clockShort(t)}</text>
+        <text x={x(t)} y={height - 6} text-anchor="middle" class="tick">{xLabel(t)}</text>
       {/each}
 
       {#each series as s (s.key)}
@@ -232,7 +238,7 @@
     </svg>
     {#if hover !== null && times[hover] !== undefined}
       <div class="tip" style:left={tipLeft ? 'auto' : `${hoverX + 12}px`} style:right={tipLeft ? `${width - hoverX + 12}px` : 'auto'}>
-        <div class="when num">{clockShort(times[hover])}</div>
+        <div class="when num">{xLabel(times[hover])}</div>
         {#each series as s (s.key)}
           <div class="num"><span style:color={s.color}>{s.label}</span> {s.format(s.values[hover] ?? 0)}</div>
         {/each}

@@ -10,8 +10,10 @@ use serde::{Deserialize, Serialize};
 
 mod cas;
 mod mux;
+mod stats;
 pub use cas::*;
 pub use mux::*;
+pub use stats::*;
 
 /// Overall state of a stream, as shown in the dashboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -2678,6 +2680,8 @@ struct ApiTypes {
     server_overview: ServerOverview,
     cas_system: CasSystemInfo,
     scramble_info: ScrambleInfo,
+    session_records: SessionRecords,
+    session_summary: SessionSummary,
 }
 
 /// The JSON schema of all API types (REST data and WebSocket messages).

@@ -2164,7 +2164,7 @@
               ]
             },
             "events": {
-              "description": "Events to send. Default: all of them.",
+              "description": "Events to send. Default: all of them, except `session_start` and `session_end`, which\nare only sent when listed here (they are one event per viewer).",
               "items": {
                 "$ref": "#/$defs/WebhookEvent"
               },
@@ -6116,6 +6116,30 @@
       },
       "type": "object"
     },
+    "SessionStats": {
+      "additionalProperties": false,
+      "description": "What gammity records about the viewing sessions of its clients (HTTP-TS, HLS, DASH, SRT).\nThe records feed the statistics page, `GET /api/v1/stats/*` and the CSV export, and the\n`session_start`/`session_end` webhook events, the InfluxDB `gammity_session` measurement\nand the `gammity_sessions_ended_total` Prometheus counters.",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Record sessions. When off, nothing is written, pushed or counted.",
+          "type": "boolean"
+        },
+        "record_ip": {
+          "default": true,
+          "description": "Store the full client IP address. When off, only the network is kept (the /24 of an\nIPv4 address, the /48 of an IPv6 address), for privacy rules such as the GDPR.",
+          "type": "boolean"
+        },
+        "retention_days": {
+          "default": 90,
+          "description": "Delete the record files of days older than this many days. `0` keeps everything.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "Settings": {
       "additionalProperties": false,
       "description": "Process-wide tuning. Changing `threads` or the bus sizes needs a process restart.",
@@ -6158,6 +6182,11 @@
           "format": "uint32",
           "minimum": 1,
           "type": "integer"
+        },
+        "sessions": {
+          "$ref": "#/$defs/SessionStats",
+          "default": {},
+          "description": "Per-session viewing statistics: one record per finished client session, kept as JSON\nLines files under `data_dir/sessions/`. Applies live."
         },
         "source_bus_chunks": {
           "default": 512,
@@ -7345,6 +7374,16 @@
         {
           "const": "errors_high",
           "description": "A stream's continuity errors over the last minute reached `errors_threshold`.",
+          "type": "string"
+        },
+        {
+          "const": "session_start",
+          "description": "A client session started. Only sent when listed in `events`.",
+          "type": "string"
+        },
+        {
+          "const": "session_end",
+          "description": "A client session ended, with its duration and bytes. Only sent when listed in `events`.",
           "type": "string"
         }
       ]

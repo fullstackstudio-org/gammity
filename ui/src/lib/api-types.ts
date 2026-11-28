@@ -2220,6 +2220,65 @@ export interface SessionParam {
   value: string;
 }
 
+/** One finished client session. Written when the session ends. */
+export interface SessionRecord {
+  /** Bytes delivered to the client. */
+  bytes: number;
+  /** Seconds between start and end. */
+  duration_s: number;
+  /** Why the session ended: `client_closed`, `stream_stopped`, `access_revoked`, `timeout`,
+   * `shutdown`, `slow_consumer`, `closed_by_admin`, `max_duration` or `other`. */
+  end_reason: string;
+  /** End, RFC 3339 in UTC with milliseconds. */
+  ended_at: string;
+  /** Unique id of the record: the start time (Unix milliseconds) and the session number of
+   * that run of gammity. */
+  id: string;
+  /** Client IP address; only the network (/24 or /48) when `settings.sessions.record_ip`
+   * is off. */
+  ip?: string | null;
+  /** Output id that served the client. */
+  output: string;
+  /** Packages the stream belonged to when the session ended. */
+  packages?: string[];
+  /** `http_ts`, `hls`, `dash` or `srt`. */
+  protocol: string;
+  /** Start, RFC 3339 in UTC with milliseconds. */
+  started_at: string;
+  /** Stream id. */
+  stream: string;
+  /** Display name of the stream when the session ended. */
+  stream_name?: string | null;
+  /** The user or token name the access policy admitted the client as. */
+  user?: string | null;
+  /** Client `User-Agent` (HTTP protocols). */
+  user_agent?: string | null;
+}
+
+/** One page of `GET /stats/sessions`. */
+export interface SessionRecords {
+  /** Pass this as `cursor` to get the next page; absent on the last page. */
+  next_cursor?: string | null;
+  /** The records of this page. */
+  records: SessionRecord[];
+}
+
+/** Answer of `GET /stats/summary`. */
+export interface SessionSummary {
+  /** Start of the range (inclusive), RFC 3339. */
+  from: string;
+  /** The dimensions the rows are grouped by, in order. */
+  group_by: string[];
+  /** One row per group, ordered by the group keys. */
+  rows: SummaryRow[];
+  /** End of the range (exclusive), RFC 3339. */
+  to: string;
+  /** The numbers over everything selected (a session in two packages counts once here). */
+  totals: SummaryTotals;
+  /** True when there were more groups than are returned. */
+  truncated: boolean;
+}
+
 /** All client sessions (`sessions.snapshot`). */
 export interface SessionsSnapshot {
   /** Sequence number; updates with a lower or equal number are already included. */
@@ -2497,6 +2556,48 @@ export interface StreamsUpdate {
   removed: string[];
   /** Sequence number. */
   seq: number;
+}
+
+/** One row of `GET /stats/summary`: the numbers of one group. */
+export interface SummaryRow {
+  /** Average watch time of a session, in seconds. */
+  avg_watch_seconds: number;
+  /** Bytes delivered. */
+  bytes: number;
+  /** UTC day (`YYYY-MM-DD`) the sessions ended on; present when grouped by `day`. */
+  day?: string | null;
+  /** Package (empty for streams without one); present when grouped by `package`. */
+  package?: string | null;
+  /** The most sessions that were open at the same moment, from the records. */
+  peak_concurrent: number;
+  /** Protocol; present when grouped by `protocol`. */
+  protocol?: string | null;
+  /** Sessions in the group. */
+  sessions: number;
+  /** Stream id; present when grouped by `stream`. */
+  stream?: string | null;
+  /** Distinct users (sessions without a user are not counted). */
+  unique_users: number;
+  /** User or token name (empty for sessions without one); present when grouped by `user`. */
+  user?: string | null;
+  /** Total watch time in seconds. */
+  watch_seconds: number;
+}
+
+/** The numbers over every selected session, without grouping. */
+export interface SummaryTotals {
+  /** Average watch time of a session, in seconds. */
+  avg_watch_seconds: number;
+  /** Bytes delivered. */
+  bytes: number;
+  /** The most sessions that were open at the same moment. */
+  peak_concurrent: number;
+  /** Sessions. */
+  sessions: number;
+  /** Distinct users. */
+  unique_users: number;
+  /** Total watch time in seconds. */
+  watch_seconds: number;
 }
 
 /** The last switch of the input on air. */

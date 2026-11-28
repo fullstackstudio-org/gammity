@@ -70,8 +70,8 @@ pub use runtime::{
     InputRuntime, OutputProblem, RuntimeRegistry, SelectInputError, StreamRuntime, StreamStatus,
 };
 pub use session::{
-    NewSession, Session, SessionError, SessionGuard, SessionId, SessionProtocol, SessionRegistry,
-    SessionSnapshot,
+    NewSession, Session, SessionEnd, SessionError, SessionGuard, SessionId, SessionObserver,
+    SessionProtocol, SessionRegistry, SessionSnapshot,
 };
 pub use source::{Demand, Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus};
 pub use stream::backup::{BackupMode, BackupPolicy, Health};

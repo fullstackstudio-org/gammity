@@ -12,13 +12,14 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
+use arc_swap::ArcSwap;
 use tokio_util::sync::CancellationToken;
 
-use crate::access::AccessGate;
+use crate::access::{AccessGate, REASON_ACCESS_REVOKED, REASON_MAX_DURATION};
 use crate::output::OutputId;
 use crate::stats::Counter;
 use crate::stream::StreamId;
@@ -31,12 +32,58 @@ pub const REASON_CLIENT_CLOSED: &str = "client_closed";
 pub const REASON_STREAM_STOPPED: &str = "stream_stopped";
 /// Close reason when an administrator closed the session.
 pub const REASON_ADMIN: &str = "closed_by_admin";
+/// Close reason when a request-based session (HLS, DASH) saw no request for too long.
+pub const REASON_TIMEOUT: &str = "timeout";
+/// Close reason when the server is shutting down.
+pub const REASON_SHUTDOWN: &str = "shutdown";
+
+/// The end reasons a finished session can report, see [`end_reason`].
+pub const END_REASONS: [&str; 9] = [
+    REASON_CLIENT_CLOSED,
+    REASON_STREAM_STOPPED,
+    REASON_ACCESS_REVOKED,
+    REASON_TIMEOUT,
+    REASON_SHUTDOWN,
+    REASON_SLOW_CONSUMER,
+    REASON_ADMIN,
+    REASON_MAX_DURATION,
+    "other",
+];
+
+/// Maps the free-text reason a session was closed with (and whether its token was cancelled by
+/// the output or stream it belonged to) onto one of the stable [`END_REASONS`].
+#[must_use]
+pub fn end_reason(raw: Option<&str>, cancelled: bool) -> &'static str {
+    match raw {
+        None if cancelled => REASON_STREAM_STOPPED,
+        None => REASON_CLIENT_CLOSED,
+        Some(r) => match r {
+            REASON_CLIENT_CLOSED => REASON_CLIENT_CLOSED,
+            REASON_STREAM_STOPPED
+            | "stream removed from the config"
+            | "multiplex removed from the config" => REASON_STREAM_STOPPED,
+            REASON_ACCESS_REVOKED => REASON_ACCESS_REVOKED,
+            REASON_TIMEOUT => REASON_TIMEOUT,
+            REASON_SHUTDOWN | "server shutting down" => REASON_SHUTDOWN,
+            REASON_SLOW_CONSUMER => REASON_SLOW_CONSUMER,
+            REASON_ADMIN => REASON_ADMIN,
+            REASON_MAX_DURATION => REASON_MAX_DURATION,
+            _ => "other",
+        },
+    }
+}
 
 /// Unique id of a session; never reused within one process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SessionId(u64);
 
 impl SessionId {
+    /// A session id from its number (for records read back and for tests).
+    #[must_use]
+    pub const fn from_raw(raw: u64) -> Self {
+        Self(raw)
+    }
+
     /// The numeric value.
     pub fn get(self) -> u64 {
         self.0
@@ -185,6 +232,13 @@ pub struct Session {
     pub dropped_chunks: Counter,
     cancel: CancellationToken,
     reason: OnceLock<String>,
+    /// When the session was first asked to end.
+    closed_at: OnceLock<SystemTime>,
+    /// When the client really went away, if the output knows better than the moment the
+    /// session was dropped (a request-based session ends at its last request).
+    ended_hint: OnceLock<SystemTime>,
+    /// Set once the end of the session went to the observer.
+    reported: AtomicBool,
 }
 
 impl Session {
@@ -255,8 +309,49 @@ impl Session {
 
     /// Asks the session to end. The first reason wins; later calls only cancel again.
     pub fn close(&self, reason: impl Into<String>) {
-        let _ = self.reason.set(reason.into());
+        if self.reason.set(reason.into()).is_ok() {
+            let _ = self.closed_at.set(SystemTime::now());
+        }
         self.cancel.cancel();
+    }
+
+    /// Says when the client really went away. Outputs without a connection (HLS, DASH) call
+    /// this with the time of the last request, so the recorded end of the session is not
+    /// the later moment the idle sweep noticed it. The first call wins.
+    pub fn set_ended_at(&self, at: SystemTime) {
+        let _ = self.ended_hint.set(at);
+    }
+
+    /// The end of the session as it is recorded: the hint of [`Session::set_ended_at`], else
+    /// the moment it was asked to end, else now; never before the start nor in the future.
+    #[must_use]
+    pub fn ended_at(&self) -> SystemTime {
+        let now = SystemTime::now();
+        self.ended_hint
+            .get()
+            .or_else(|| self.closed_at.get())
+            .copied()
+            .unwrap_or(now)
+            .min(now)
+            .max(self.started_at)
+    }
+
+    /// The stable end reason of the session (one of [`END_REASONS`]).
+    #[must_use]
+    pub fn end_reason(&self) -> &'static str {
+        end_reason(self.close_reason(), self.is_closed())
+    }
+
+    /// What the observer is told when the session ends.
+    fn end(&self) -> SessionEnd {
+        let ended_at = self.ended_at();
+        let mut snapshot = self.snapshot();
+        snapshot.age = ended_at.duration_since(self.started_at).unwrap_or_default();
+        SessionEnd {
+            snapshot,
+            ended_at,
+            reason: self.end_reason(),
+        }
     }
 
     /// True once the session was asked to end (or its parent was cancelled).
@@ -326,14 +421,63 @@ pub struct SessionSnapshot {
     pub dropped_chunks: u64,
 }
 
-#[derive(Debug, Default)]
+/// A session that ended: what it was and how it went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionEnd {
+    /// The session as it was at its end; `age` is its duration.
+    pub snapshot: SessionSnapshot,
+    /// When the client went away (see [`Session::ended_at`]).
+    pub ended_at: SystemTime,
+    /// One of [`END_REASONS`].
+    pub reason: &'static str,
+}
+
+/// Told about every session that opens and ends, in the thread that does it. Implementations
+/// must not block (the datapath of an output can be the caller): queue the work elsewhere.
+pub trait SessionObserver: Send + Sync + fmt::Debug + 'static {
+    /// A session was opened.
+    fn opened(&self, session: &Session);
+    /// A session ended (its guard was dropped, or the server shut down).
+    fn ended(&self, end: &SessionEnd);
+}
+
 struct Inner {
     next_id: AtomicU64,
     sessions: Mutex<BTreeMap<SessionId, Arc<Session>>>,
     access: AccessGate,
+    observer: ArcSwap<Option<Arc<dyn SessionObserver>>>,
+}
+
+impl Default for Inner {
+    fn default() -> Self {
+        Self {
+            next_id: AtomicU64::new(0),
+            sessions: Mutex::default(),
+            access: AccessGate::default(),
+            observer: ArcSwap::from_pointee(None),
+        }
+    }
+}
+
+impl fmt::Debug for Inner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Inner")
+            .field("sessions", &self.lock().len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Inner {
+    /// Tells the observer that `session` ended, once.
+    fn report(&self, session: &Session) {
+        if session.reported.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if let Some(observer) = (**self.observer.load()).clone() {
+            observer.ended(&session.end());
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, BTreeMap<SessionId, Arc<Session>>> {
         self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -355,6 +499,24 @@ impl SessionRegistry {
     /// client. It admits everybody until a policy is installed with [`AccessGate::set`].
     pub fn access(&self) -> &AccessGate {
         &self.inner.access
+    }
+
+    /// Installs the observer that is told about every session that opens and ends. It
+    /// replaces an earlier one; sessions already open are reported when they end.
+    pub fn set_observer(&self, observer: Arc<dyn SessionObserver>) {
+        self.inner.observer.store(Arc::new(Some(observer)));
+    }
+
+    /// Ends the story of every session that is still open: each gets `reason` (when it has no
+    /// reason yet) and is reported to the observer now, instead of when its task notices.
+    /// Used at shutdown, so no running session is lost from the records.
+    pub fn finish_all(&self, reason: &str) -> usize {
+        let open = self.list();
+        for session in &open {
+            session.close(reason);
+            self.inner.report(session);
+        }
+        open.len()
     }
 
     /// Opens a session. With `max_clients`, fails with [`SessionError::Full`] when the
@@ -394,9 +556,15 @@ impl SessionRegistry {
             dropped_chunks: Counter::default(),
             cancel: new.parent_cancel.child_token(),
             reason: OnceLock::new(),
+            closed_at: OnceLock::new(),
+            ended_hint: OnceLock::new(),
+            reported: AtomicBool::new(false),
         });
         sessions.insert(id, Arc::clone(&session));
         drop(sessions);
+        if let Some(observer) = (**self.inner.observer.load()).clone() {
+            observer.opened(&session);
+        }
         tracing::info!(
             session = %id,
             stream = %session.stream,
@@ -419,6 +587,15 @@ impl SessionRegistry {
             }
             None => false,
         }
+    }
+
+    /// Asks every session to end; returns how many there were.
+    pub fn close_all(&self, reason: &str) -> usize {
+        let sessions = self.list();
+        for s in &sessions {
+            s.close(reason);
+        }
+        sessions.len()
     }
 
     /// Asks every session of a stream to end; returns how many there were.
@@ -488,6 +665,7 @@ impl SessionGuard {
 impl Drop for SessionGuard {
     fn drop(&mut self) {
         self.inner.lock().remove(&self.session.id);
+        self.inner.report(&self.session);
         tracing::info!(
             session = %self.session.id,
             stream = %self.session.stream,
@@ -583,6 +761,130 @@ mod tests {
         );
         assert!(a.session().is_closed());
         assert!(!b.session().is_closed());
+    }
+
+    /// Remembers what it is told.
+    #[derive(Debug, Default)]
+    struct Log {
+        opened: Mutex<Vec<u64>>,
+        ended: Mutex<Vec<SessionEnd>>,
+    }
+
+    impl SessionObserver for Log {
+        fn opened(&self, session: &Session) {
+            self.opened.lock().unwrap().push(session.id().get());
+        }
+        fn ended(&self, end: &SessionEnd) {
+            self.ended.lock().unwrap().push(end.clone());
+        }
+    }
+
+    #[test]
+    fn the_observer_hears_every_start_and_end_once_with_a_stable_reason() {
+        let reg = SessionRegistry::new();
+        let log = Arc::new(Log::default());
+        reg.set_observer(log.clone());
+        let root = CancellationToken::new();
+
+        // Dropped without any close: the client went away.
+        let a = reg.open(new("s1", "o1", &root), None).unwrap();
+        a.session().bytes_sent.add(42);
+        // Closed with a reason that is mapped onto the stable ones.
+        let b = reg.open(new("s1", "o1", &root), None).unwrap();
+        b.session().close("multiplex removed from the config");
+        // Closed by an administrator.
+        let c = reg.open(new("s2", "o1", &root), None).unwrap();
+        reg.close(c.session().id(), REASON_ADMIN);
+        let ids = [
+            a.session().id().get(),
+            b.session().id().get(),
+            c.session().id().get(),
+        ];
+        drop(a);
+        drop(b);
+        drop(c);
+        assert_eq!(*log.opened.lock().unwrap(), ids);
+        let ended = log.ended.lock().unwrap().clone();
+        let reasons: Vec<_> = ended.iter().map(|e| e.reason).collect();
+        assert_eq!(
+            reasons,
+            ["client_closed", "stream_stopped", "closed_by_admin"]
+        );
+        assert_eq!(ended[0].snapshot.bytes_sent, 42);
+        assert!(ended[0].ended_at >= ended[0].snapshot.started_at);
+        assert_eq!(
+            ended[0].snapshot.age,
+            ended[0]
+                .ended_at
+                .duration_since(ended[0].snapshot.started_at)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn a_parent_that_stops_is_a_stopped_stream_and_unknown_reasons_are_other() {
+        let reg = SessionRegistry::new();
+        let log = Arc::new(Log::default());
+        reg.set_observer(log.clone());
+        let root = CancellationToken::new();
+        let a = reg.open(new("s1", "o1", &root), None).unwrap();
+        let b = reg.open(new("s1", "o1", &root), None).unwrap();
+        b.session().close("something new");
+        root.cancel();
+        drop(a);
+        drop(b);
+        let reasons: Vec<_> = log.ended.lock().unwrap().iter().map(|e| e.reason).collect();
+        assert_eq!(reasons, ["stream_stopped", "other"]);
+        for reason in END_REASONS {
+            assert_eq!(end_reason(Some(reason), false), reason);
+        }
+        assert_eq!(
+            end_reason(Some("server shutting down"), false),
+            REASON_SHUTDOWN
+        );
+    }
+
+    #[test]
+    fn finish_all_reports_open_sessions_as_shutdown_and_the_later_drop_adds_nothing() {
+        let reg = SessionRegistry::new();
+        let log = Arc::new(Log::default());
+        reg.set_observer(log.clone());
+        let root = CancellationToken::new();
+        let a = reg.open(new("s1", "o1", &root), None).unwrap();
+        let b = reg.open(new("s2", "o1", &root), None).unwrap();
+        // One session already had its own reason; that one stays.
+        b.session().close(REASON_SLOW_CONSUMER);
+        assert_eq!(reg.finish_all(REASON_SHUTDOWN), 2);
+        assert_eq!(log.ended.lock().unwrap().len(), 2);
+        drop(a);
+        drop(b);
+        let ended = log.ended.lock().unwrap().clone();
+        assert_eq!(ended.len(), 2);
+        let mut reasons: Vec<_> = ended.iter().map(|e| e.reason).collect();
+        reasons.sort_unstable();
+        assert_eq!(reasons, ["shutdown", "slow_consumer"]);
+    }
+
+    #[test]
+    fn a_request_based_session_can_say_when_it_really_ended() {
+        let reg = SessionRegistry::new();
+        let log = Arc::new(Log::default());
+        reg.set_observer(log.clone());
+        let root = CancellationToken::new();
+        let a = reg.open(new("s1", "o1", &root), None).unwrap();
+        let started = a.session().started_at();
+        a.session()
+            .set_ended_at(started - Duration::from_secs(3600));
+        // A hint before the start is cut to the start, one in the future to now.
+        let b = reg.open(new("s1", "o1", &root), None).unwrap();
+        b.session()
+            .set_ended_at(SystemTime::now() + Duration::from_secs(3600));
+        drop(a);
+        drop(b);
+        let ended = log.ended.lock().unwrap().clone();
+        assert_eq!(ended[0].ended_at, started);
+        assert_eq!(ended[0].snapshot.age, Duration::ZERO);
+        assert!(ended[1].ended_at <= SystemTime::now());
     }
 
     #[test]
