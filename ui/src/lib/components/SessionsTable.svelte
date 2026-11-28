@@ -5,6 +5,7 @@
   // stream filter and an optional grouping by stream.
   import type { SessionInfo } from '../api-types';
   import { api, errorText } from '../api';
+  import { auth } from '../auth.svelte';
   import { bitrate, bytes, dateTime, duration, int } from '../format';
   import { live } from '../live.svelte';
   import { streamHref } from '../router.svelte';
@@ -200,13 +201,15 @@
               <td class="r num">{bytes(s.bytes_sent)}</td>
               <td class="r num">{s.bitrate_bps > 0 ? bitrate(s.bitrate_bps) : '-'}</td>
               <td class="r">
-                <ConfirmButton
-                  label="Close session"
-                  confirmText="Close this session?"
-                  danger
-                  small
-                  onconfirm={() => close(s)}
-                />
+                {#if auth.canOperate}
+                  <ConfirmButton
+                    label="Close session"
+                    confirmText="Close this session?"
+                    danger
+                    small
+                    onconfirm={() => close(s)}
+                  />
+                {/if}
               </td>
             </tr>
           {/if}

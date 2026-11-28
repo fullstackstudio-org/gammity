@@ -445,27 +445,30 @@ async fn without_users_only_loopback_may_use_the_api() {
     assert_ne!(status, StatusCode::OK);
 }
 
-/// Configured users cannot log in yet (task 3.4), so they must not open the API to the
-/// network.
+/// With users configured the API is open to the network but needs a login (task 3.4); the
+/// detailed matrix lives in `tests/auth.rs`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn with_users_but_without_login_only_loopback_may_use_the_api() {
+async fn with_users_the_api_needs_a_login_from_any_address() {
     let text = r#"{ "version": 1,
         "users": [{ "name": "admin", "role": "admin",
           "password_hash": "$argon2id$v=19$m=19456,t=2,p=1$d0ZwXkR2fwK3m8bHB6UJxg$DxdZ98jucdLps3iiwYEbI8dfqu3rYpg/94DrKVP2D5M" }],
         "streams": [] }"#;
     let h = Harness::start("guard-users", text).await;
     assert!(!h.store.config().users.is_empty());
-    for uri in ["/api/v1/streams", "/api/v1/config", "/api/v1/logs", "/"] {
-        let (status, body) = h.call(Method::GET, uri, "192.0.2.10").await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {body}");
-        assert_eq!(body["error"]["code"], "forbidden", "{uri}");
+    for peer in ["192.0.2.10", "127.0.0.1"] {
+        for uri in ["/api/v1/streams", "/api/v1/config", "/api/v1/logs"] {
+            let (status, body) = h.call(Method::GET, uri, peer).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{peer} {uri}: {body}");
+            assert_eq!(body["error"]["code"], "unauthorized", "{uri}");
+        }
     }
+    // The login page (the SPA) is served to everyone.
+    let (status, _) = h.call(Method::GET, "/", "192.0.2.10").await;
+    assert_eq!(status, StatusCode::OK);
     let (status, _) = h
         .call(Method::POST, "/api/v1/config/reload", "192.0.2.10")
         .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, _) = h.call(Method::GET, "/api/v1/streams", "127.0.0.1").await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 /// DNS rebinding: a page on `evil.example` that resolves to 127.0.0.1 reaches the API from a

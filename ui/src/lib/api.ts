@@ -16,27 +16,43 @@ export class ApiFailure extends Error {
   }
 }
 
-async function request<T>(method: string, path: string, payload?: unknown): Promise<T> {
-  let response: Response;
+let csrfToken: string | null = null;
+let onUnauthorized: (() => void) | null = null;
+
+/** The CSRF token of the session; sent in `X-CSRF-Token` on every mutating request. */
+export function setCsrfToken(token: string | null) {
+  csrfToken = token;
+}
+
+/** Called when a request (other than the login itself) answers 401. */
+export function setUnauthorizedHandler(handler: () => void) {
+  onUnauthorized = handler;
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' };
-  if (payload !== undefined) headers['Content-Type'] = 'application/json';
+  if (method !== 'GET' && csrfToken) headers['X-CSRF-Token'] = csrfToken;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  let response: Response;
   try {
     response = await fetch(`/api/v1${path}`, {
       method,
       headers,
-      body: payload === undefined ? undefined : JSON.stringify(payload),
+      credentials: 'same-origin',
+      body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
     throw new ApiFailure(0, { code: 'network', message: 'Cannot reach the server. Check that gammity is running.' });
   }
-  let body: unknown = null;
+  let parsed: unknown = null;
   try {
-    body = await response.json();
+    parsed = await response.json();
   } catch {
     // Not JSON (a proxy error page, for example); handled below.
   }
-  const envelope = body as { ok?: boolean; data?: T; error?: ApiError } | null;
+  const envelope = parsed as { ok?: boolean; data?: T; error?: ApiError } | null;
   if (envelope?.ok === true) return envelope.data as T;
+  if (response.status === 401 && !path.startsWith('/auth/')) onUnauthorized?.();
   if (envelope?.error) throw new ApiFailure(response.status, envelope.error);
   throw new ApiFailure(response.status, {
     code: 'http',

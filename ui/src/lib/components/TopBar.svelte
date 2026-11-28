@@ -2,6 +2,7 @@
   // The top bar: wordmark left, the pages as text tabs, link state, theme toggle and version right.
   // Below 760 px the pages move into a menu.
   import { routes, router } from '../router.svelte';
+  import { auth } from '../auth.svelte';
   import { live } from '../live.svelte';
   import { theme } from '../theme.svelte';
   import Icon from './Icon.svelte';
@@ -58,6 +59,13 @@
       {link.text}
     </span>
     {#if live.serverVersion}<span class="ver num">v{live.serverVersion}</span>{/if}
+    {#if auth.enabled && auth.user}
+      <span class="who" title={`Signed in as ${auth.user} (${auth.role})`}>
+        <span class="user">{auth.user}</span>
+        <span class="role">{auth.role}</span>
+      </span>
+      <button type="button" class="btn small" onclick={() => void auth.logout()}>Sign out</button>
+    {/if}
     <button
       type="button"
       class="icon-btn"
@@ -147,6 +155,23 @@
   .ver {
     color: var(--muted);
   }
+  .who {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+  }
+  .user {
+    max-width: 140px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+  }
+  .role {
+    color: var(--muted);
+    font-size: 12.5px;
+  }
   .icon-btn {
     display: grid;
     place-items: center;
@@ -166,7 +191,13 @@
     display: none;
   }
   @media (max-width: 1000px) {
-    .ver {
+    .ver,
+    .role {
+      display: none;
+    }
+  }
+  @media (max-width: 520px) {
+    .who {
       display: none;
     }
   }

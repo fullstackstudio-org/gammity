@@ -1686,6 +1686,17 @@
                 "null"
               ]
             },
+            "play": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlayPolicy"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Access policy for this output; replaces the stream's `play` and `auth.play`."
+            },
             "type": {
               "const": "http_ts",
               "type": "string"
@@ -1866,6 +1877,17 @@
                 "integer",
                 "null"
               ]
+            },
+            "play": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlayPolicy"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Access policy for callers of this listener; replaces the stream's `play` and\n`auth.play`. Only `allow`/`deny` apply to SRT for now."
             },
             "port": {
               "description": "Remote port (caller) or local port (listener).",
@@ -2280,13 +2302,18 @@
           "type": "string"
         },
         {
+          "const": "operator",
+          "description": "Read access plus stream actions (restart, switch input, close sessions, refresh EPG);\nno config or user changes.",
+          "type": "string"
+        },
+        {
           "const": "observer",
           "description": "Read-only access; secrets are redacted.",
           "type": "string"
         },
         {
           "const": "stream",
-          "description": "Access to stream delivery only.",
+          "description": "Access to stream delivery only (play routes with `require: \"user\"`); no API.",
           "type": "string"
         }
       ]

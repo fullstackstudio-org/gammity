@@ -1039,6 +1039,46 @@ pub struct EpgNowNext {
     pub next: Option<EpgProgramme>,
 }
 
+/// Role of a dashboard user or API token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UserRole {
+    /// Everything.
+    Admin,
+    /// Read access plus stream actions (restart, switch input, close sessions).
+    Operator,
+    /// Read-only.
+    Observer,
+    /// Stream delivery only; no API access.
+    Stream,
+}
+
+/// `POST /auth/login` request body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LoginRequest {
+    /// User name.
+    pub user: String,
+    /// Password.
+    pub password: String,
+}
+
+/// `GET /auth/me` and `POST /auth/login`: who the client is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MeInfo {
+    /// User (or API token) name; `None` for the anonymous localhost administrator when no
+    /// users are configured.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub user: Option<String>,
+    /// Role.
+    pub role: UserRole,
+    /// Token to send in `X-CSRF-Token` on mutating requests (session logins only).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub csrf_token: Option<String>,
+    /// Whether login is in effect (false: no users configured, localhost only).
+    pub auth_enabled: bool,
+}
+
 /// All API types in one struct, only to bundle their schemas ([`api_schema`]).
 #[derive(Debug, Serialize, JsonSchema)]
 #[allow(dead_code)]
@@ -1059,6 +1099,8 @@ struct ApiTypes {
     epg_channel: EpgChannelInfo,
     epg_now_next: EpgNowNext,
     select_input: SelectInputRequest,
+    login_request: LoginRequest,
+    me: MeInfo,
 }
 
 /// The JSON schema of all API types (REST data and WebSocket messages).

@@ -12,7 +12,9 @@ build = "build.rs"
 workspace = true
 
 [dependencies]
+argon2.workspace = true
 arc-swap.workspace = true
+async-trait.workspace = true
 axum.workspace = true
 futures-core.workspace = true
 futures-util.workspace = true
@@ -21,10 +23,12 @@ gammity-core.workspace = true
 gammity-epg.workspace = true
 gammity-output.workspace = true
 gammity-ts.workspace = true
+getrandom.workspace = true
 rust-embed.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 socket2.workspace = true
 tokio = { workspace = true, features = ["net", "time", "sync", "rt", "macros"] }
 tokio-util.workspace = true

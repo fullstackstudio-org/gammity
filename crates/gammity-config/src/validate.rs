@@ -760,6 +760,9 @@ impl Validator {
         match output {
             Output::Udp(o) => self.udp_output(base, o),
             Output::HttpTs(o) => {
+                if let Some(play) = &o.play {
+                    self.play_policy(&format!("{base}.play"), play);
+                }
                 if let Some(n) = o.max_clients {
                     self.min(&format!("{base}.max_clients"), n, 1);
                 }
@@ -775,7 +778,18 @@ impl Validator {
                 self.min(&format!("{base}.segment_s"), o.segment_s, 1);
                 self.min(&format!("{base}.window"), o.window, 1);
             }
-            Output::Srt(o) => self.srt_output(base, o),
+            Output::Srt(o) => {
+                self.srt_output(base, o);
+                if let Some(play) = &o.play {
+                    self.play_policy(&format!("{base}.play"), play);
+                    if play.require != PlayRequire::None {
+                        self.warn(
+                            &format!("{base}.play.require"),
+                            "is not enforced for SRT outputs yet: only allow/deny apply",
+                        );
+                    }
+                }
+            }
             Output::Preview(o) => {
                 self.min(&format!("{base}.interval_s"), o.interval_s, 1);
                 self.range(&format!("{base}.width"), o.width.into(), 16, 4096);

@@ -5,8 +5,10 @@
 //!   hub, log buffer) and the command channel to the engine.
 //! - [`StatsHub`]: the once-a-second statistics collector (AD-14).
 //! - [`ws`]: the WebSocket connection logic.
+//! - [`auth`]: login sessions, API tokens, roles and the stream access policy.
 //! - [`dto`]: all data types, with JSON schemas for the generated TypeScript types.
 
+pub mod auth;
 mod convert;
 pub mod dto;
 pub mod history;
@@ -33,9 +35,10 @@ use tokio_util::sync::CancellationToken;
 /// Play clients normally end on their own when their stream stops; this caps the wait.
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 
+pub use auth::{AuthState, PolicyDecider, Principal};
 pub use axum::Router;
 pub use logs::{LogBuffer, LogFilter, LogLayer};
-pub use play::{AllowAll, PlayAccess, PlayDenied, PlayRequest, PlayState};
+pub use play::PlayState;
 pub use router::{
     AUTH_IMPLEMENTED, Roles, loopback_only, router, router_with_api, router_with_play,
     router_with_roles,
@@ -69,6 +72,7 @@ struct ApiInner {
     cancel: CancellationToken,
     ws_limits: WsLimits,
     epg: Option<EpgManager>,
+    auth: AuthState,
 }
 
 /// Everything the API handlers read and control. Cheap to clone; clones share state.
@@ -89,6 +93,7 @@ impl ApiState {
     ) -> (Self, mpsc::Receiver<ControlCommand>) {
         let (control, rx) = mpsc::channel(CONTROL_QUEUE);
         let hub = StatsHub::new(runtime.clone(), config.clone());
+        let auth = AuthState::new(config.clone());
         let state = Self {
             inner: Arc::new(ApiInner {
                 runtime,
@@ -99,6 +104,7 @@ impl ApiState {
                 cancel,
                 ws_limits: WsLimits::default(),
                 epg: None,
+                auth,
             }),
         };
         (state, rx)
@@ -118,6 +124,7 @@ impl ApiState {
                 cancel: inner.cancel.clone(),
                 ws_limits,
                 epg: inner.epg.clone(),
+                auth: inner.auth.clone(),
             }),
         }
     }
@@ -136,6 +143,7 @@ impl ApiState {
                 cancel: inner.cancel.clone(),
                 ws_limits: inner.ws_limits,
                 epg: Some(epg),
+                auth: inner.auth.clone(),
             }),
         }
     }
@@ -149,6 +157,12 @@ impl ApiState {
     /// Starts the stats hub task; it ends with the state's cancellation token.
     pub fn start(&self) -> tokio::task::JoinHandle<()> {
         self.inner.hub.spawn(self.inner.cancel.clone())
+    }
+
+    /// Login sessions, API tokens and the login rate limit.
+    #[must_use]
+    pub fn auth(&self) -> &AuthState {
+        &self.inner.auth
     }
 
     /// The runtime registry.

@@ -16,11 +16,13 @@
 //! - [`stats`]: atomic counters readable by the API.
 //! - [`stream::stages`]: the processor (program select, PID filter/remap, PSI carousel, CC fix).
 //! - [`analyzer`]: TS analysis per input and per stream.
+//! - [`access`]: access decisions for play clients ([`AccessDecider`], [`AccessGate`]).
 //! - [`session`]: registry of client sessions (HTTP-TS viewers and the like).
 //! - [`psi_snapshot`]: the latest PAT/PMT of a stream, for clients that join late.
 //! - [`runtime`]: per stream how the config was resolved (inputs, analyzers, problems).
 #![forbid(unsafe_code)]
 
+pub mod access;
 pub mod analyzer;
 pub mod batch;
 pub mod bus;
@@ -39,6 +41,7 @@ pub mod supervisor;
 #[cfg(any(test, feature = "test-util"))]
 pub mod mock;
 
+pub use access::{AccessDecider, AccessGate, AccessProtocol, AccessRequest, Decision, DenyKind};
 pub use analyzer::{Analyzer, AnalyzerHandle, AnalyzerSnapshot, AnalyzerStage};
 pub use batch::{BatchError, TsBatch};
 pub use bus::{

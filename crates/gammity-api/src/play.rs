@@ -5,15 +5,17 @@
 //! hands the client to the output ([`gammity_output::PlayEndpoint::open_client`]). Sessions
 //! are recorded in the registry's `SessionRegistry`.
 //!
-//! Access control is not implemented yet. The place for it is [`PlayAccess::authorize`], which
-//! runs before a client is accepted; task 3.4 plugs the real policy (CIDR, tokens) in there.
+//! Before a client is accepted, the [`gammity_core::AccessGate`] of the session registry
+//! decides ([`gammity_core::AccessDecider`], with an [`AccessRequest`] of protocol `http_ts`).
+//! The user of the request (dashboard session cookie or `Authorization: Bearer`) is resolved
+//! with the [`AuthState`] set by [`PlayState::with_auth`] and passed in the request; the user
+//! of the decision is recorded in the session.
 //!
 //! The client address is the TCP peer, unless the peer is inside `http.trusted_proxies`: then
 //! `X-Forwarded-For` (or `X-Real-IP`) names the client, see [`forwarded_client`]. Headers from
 //! any other peer are ignored, so a client cannot choose the address that is recorded and
 //! checked.
 
-use std::fmt;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
@@ -25,80 +27,37 @@ use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use gammity_config::model::Cidr;
+use gammity_core::access::{AccessProtocol, AccessRequest, DenyKind, enforce_max_duration};
 use gammity_core::session::sanitize_query;
-use gammity_core::{OutputId, SessionError, StreamId, SupervisorView};
+use gammity_core::{SessionError, SupervisorView};
 use gammity_output::{ClientRequest, ClientStream, PlayRegistry};
+
+use crate::auth::AuthState;
 
 /// Path prefix of the default play routes; an unknown path below it is a 404, not the SPA.
 const PLAY_PREFIX: &str = "/play/";
 /// Longest `User-Agent` kept in the session.
 const MAX_USER_AGENT: usize = 256;
 
-/// What the access check gets to see about a connecting client.
-#[derive(Debug)]
-pub struct PlayRequest<'a> {
-    /// Request path (without query).
-    pub path: &'a str,
-    /// Raw query string, for `?token=` style checks.
-    pub query: Option<&'a str>,
-    /// Stream being requested.
-    pub stream: &'a StreamId,
-    /// HTTP-TS output that serves it.
-    pub output: &'a OutputId,
-    /// Client address after [`PlayAccess::client_addr`].
-    pub remote: Option<SocketAddr>,
-    /// Request headers.
-    pub headers: &'a HeaderMap,
-}
-
-/// A refused client.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlayDenied {
-    /// Status to answer with (401, 403, ...).
-    pub status: StatusCode,
-    /// Short plain-text explanation for the client.
-    pub message: String,
-}
-
-/// Access control for play clients (hook for task 3.4).
-pub trait PlayAccess: Send + Sync + fmt::Debug + 'static {
-    /// The address to record and check for this client. `peer` already went through the
-    /// trusted proxy handling ([`forwarded_client`]); the default keeps it.
-    fn client_addr(&self, peer: Option<SocketAddr>, _headers: &HeaderMap) -> Option<SocketAddr> {
-        peer
-    }
-
-    /// Called before a client is accepted; return `Err` to refuse it.
-    fn authorize(&self, request: &PlayRequest<'_>) -> Result<(), PlayDenied>;
-}
-
-/// Lets everybody in (until the access policy of task 3.4 exists).
-#[derive(Debug, Default, Clone, Copy)]
-pub struct AllowAll;
-
-impl PlayAccess for AllowAll {
-    fn authorize(&self, _request: &PlayRequest<'_>) -> Result<(), PlayDenied> {
-        Ok(())
-    }
-}
-
 /// Everything the play router needs.
 #[derive(Debug, Clone)]
 pub struct PlayState {
     registry: PlayRegistry,
     view: SupervisorView,
-    access: Arc<dyn PlayAccess>,
+    auth: Option<AuthState>,
     /// `http.trusted_proxies`; shared by all clones, so a config reload reaches every listener.
     trusted_proxies: Arc<ArcSwap<Vec<Cidr>>>,
 }
 
 impl PlayState {
-    /// A play router state without access control.
+    /// A play router state. Access is decided by the gate of the registry's sessions
+    /// ([`gammity_core::SessionRegistry::access`]), which admits everybody until a policy is
+    /// installed.
     pub fn new(registry: PlayRegistry, view: SupervisorView) -> Self {
         Self {
             registry,
             view,
-            access: Arc::new(AllowAll),
+            auth: None,
             trusted_proxies: Arc::new(ArcSwap::from_pointee(Vec::new())),
         }
     }
@@ -109,17 +68,18 @@ impl PlayState {
         self.trusted_proxies.store(Arc::new(proxies));
     }
 
-    /// Replaces the access policy.
+    /// Resolves the user of play requests (session cookie or API token) with `auth`, for
+    /// policies with `require: "user"` and for the session list.
     #[must_use]
-    pub fn with_access(mut self, access: Arc<dyn PlayAccess>) -> Self {
-        self.access = access;
+    pub fn with_auth(mut self, auth: AuthState) -> Self {
+        self.auth = Some(auth);
         self
     }
 }
 
 /// Serves `uri` if it is a play path. Returns `None` when it is not (the caller goes on with
 /// the rest of the router).
-pub(crate) fn serve(
+pub(crate) async fn serve(
     state: &PlayState,
     method: &Method,
     uri: &Uri,
@@ -146,20 +106,35 @@ pub(crate) fn serve(
         return Some(r);
     }
 
-    let trusted = state.trusted_proxies.load();
-    let remote = state
-        .access
-        .client_addr(forwarded_client(peer, headers, &trusted), headers);
-    let request = PlayRequest {
-        path,
-        query: uri.query(),
-        stream: endpoint.stream(),
-        output: endpoint.output(),
-        remote,
-        headers,
-    };
-    if let Err(denied) = state.access.authorize(&request) {
-        return Some((denied.status, format!("{}\n", denied.message)).into_response());
+    let remote = forwarded_client(peer, headers, &state.trusted_proxies.load());
+    let ip = remote.map(|a| a.ip().to_canonical());
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.chars().take(MAX_USER_AGENT).collect::<String>());
+    let mut access = AccessRequest::new(
+        endpoint.stream().clone(),
+        endpoint.output().clone(),
+        AccessProtocol::HttpTs,
+    );
+    access.ip = ip;
+    access.user_agent.clone_from(&user_agent);
+    access.query = raw_query(uri.query());
+    access.token = access.query_param("token").map(str::to_owned);
+    access.user = state
+        .auth
+        .as_ref()
+        .and_then(|auth| auth.identify(headers, ip).ok().flatten())
+        .and_then(|p| p.user);
+    let decision = state.registry.sessions().access().decide(&access).await;
+    if !decision.allow {
+        let status = match decision.deny {
+            DenyKind::Unauthorized => StatusCode::UNAUTHORIZED,
+            DenyKind::Forbidden => StatusCode::FORBIDDEN,
+        };
+        let reason = decision.reason.as_deref().unwrap_or("access denied");
+        tracing::debug!(stream = %endpoint.stream(), client = ?ip, %reason, "play client refused");
+        return Some((status, format!("{reason}\n")).into_response());
     }
 
     let Some(info) = state.view.stream(endpoint.stream()) else {
@@ -168,10 +143,6 @@ pub(crate) fn serve(
     if head {
         return Some(ts_response(Body::empty()));
     }
-    let user_agent = headers
-        .get(header::USER_AGENT)
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.chars().take(MAX_USER_AGENT).collect::<String>());
     let query = uri.query().map(sanitize_query).unwrap_or_default();
     match endpoint.open_client(
         state.registry.sessions(),
@@ -180,16 +151,41 @@ pub(crate) fn serve(
         ClientRequest {
             remote,
             user_agent,
-            user: None,
+            user: decision.user,
             query,
         },
     ) {
-        Ok(client) => Some(ts_response(Body::from_stream(ClientBody {
-            inner: client,
-            ended: false,
-        }))),
+        Ok(client) => {
+            if let Some(max) = decision.max_duration {
+                enforce_max_duration(client.session(), max);
+            }
+            Some(ts_response(Body::from_stream(ClientBody {
+                inner: client,
+                ended: false,
+            })))
+        }
         Err(SessionError::Full(_)) => Some(unavailable("too many clients")),
     }
+}
+
+/// Longest query string looked at, and most parameters kept, for the access decision.
+const MAX_QUERY: usize = 4096;
+const MAX_QUERY_PARAMS: usize = 64;
+
+/// The raw query parameters (no percent-decoding), capped.
+fn raw_query(query: Option<&str>) -> Vec<(String, String)> {
+    let Some(query) = query.filter(|q| q.len() <= MAX_QUERY) else {
+        return Vec::new();
+    };
+    query
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .take(MAX_QUERY_PARAMS)
+        .map(|p| {
+            let (k, v) = p.split_once('=').unwrap_or((p, ""));
+            (k.to_owned(), v.to_owned())
+        })
+        .collect()
 }
 
 /// The client address behind trusted proxies.

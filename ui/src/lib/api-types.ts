@@ -383,6 +383,27 @@ export interface LogLine {
   ts_ms: number;
 }
 
+/** `POST /auth/login` request body. */
+export interface LoginRequest {
+  /** Password. */
+  password: string;
+  /** User name. */
+  user: string;
+}
+
+/** `GET /auth/me` and `POST /auth/login`: who the client is. */
+export interface MeInfo {
+  /** Whether login is in effect (false: no users configured, localhost only). */
+  auth_enabled: boolean;
+  /** Token to send in `X-CSRF-Token` on mutating requests (session logins only). */
+  csrf_token?: string | null;
+  /** Role. */
+  role: UserRole;
+  /** User (or API token) name; `None` for the anonymous localhost administrator when no
+   * users are configured. */
+  user?: string | null;
+}
+
 /** Network interface rates. */
 export interface NetRate {
   /** Interface name. */
@@ -785,6 +806,9 @@ export interface SystemStats {
   /** Seconds since gammity started. */
   uptime_s: number;
 }
+
+/** Role of a dashboard user or API token. */
+export type UserRole = "admin" | "operator" | "observer" | "stream";
 
 /** A protocol error (`error`). */
 export interface WsError {
