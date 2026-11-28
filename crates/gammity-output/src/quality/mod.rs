@@ -315,6 +315,7 @@ impl QualityHandle {
                 from: None,
                 reason: t.reason,
                 at_ms,
+                switch: None,
             });
         }
     }

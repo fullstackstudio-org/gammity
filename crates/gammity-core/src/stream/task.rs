@@ -9,12 +9,31 @@
 //!
 //! # Input switch
 //!
-//! When the controller picks another input, the pipeline moves only once the PAT/PMT of the
-//! new input are known from its monitor (or after [`SWITCH_GATE`]); until then the old input
-//! stays on air. On the move the stages are told through [`Pipeline::input_switch`]: the
-//! selector takes the new program plan from the known PSI (the PMT gets a new version only if
-//! the composition differs), `cc_fix` continues every continuity counter and flags a
-//! discontinuity on the PCR PID.
+//! A switch is "make before break" (see [`crate::stream::splice`]). When the controller picks
+//! another input, the task subscribes to it early (a preroll) and buffers what it delivers
+//! while the old input stays on air, even degraded. The target is ready once its PAT/PMT are
+//! known, data has been flowing for the policy's settle time and it delivered a random access
+//! point (video keyframe; for radio an audio PES start). Then:
+//!
+//! - if the old input still delivers, the cut waits for the target's next keyframe and happens
+//!   the moment it arrives: the output goes from the old input's last packet straight to the
+//!   new input's keyframe, with no gap;
+//! - if the old input delivers nothing (for [`OLD_DEAD_AFTER`]), the cut is made at once at the
+//!   newest buffered keyframe when that is at most [`MAX_REPLAY`] old (its data goes out at
+//!   once), else at the next keyframe that arrives;
+//! - after the policy's `max_wait` the switch happens anyway (at the newest keyframe if there
+//!   is one, else at the live edge with every stream starting at its next PES start).
+//!
+//! The controller also prepares likely switches: while standby inputs are being started for a
+//! failing or degraded active input, the most likely target is warmed up the same way, so its
+//! newest keyframe is already buffered when the switch is decided.
+//!
+//! On the cut the stages are told through [`Pipeline::input_switch`]: the selector takes the
+//! new program plan from the known PSI (the PMT gets a new version only if the composition
+//! differs), the timeline stage rebases PCR/PTS/DTS (continuous timestamps, the default) and
+//! `cc_fix` continues every continuity counter (and, with passthrough timestamps, flags a
+//! discontinuity on the PCR PID). Every switch is logged and sent as a stream event with the
+//! measured gap between the old input's last packet and the new input's first one.
 //!
 //! # Timer-driven stages (PSI carousel)
 //!
@@ -44,10 +63,11 @@ use crate::registry::{RegistryError, SourceRegistry, SourceSubscription};
 use crate::stats::StreamStats;
 use crate::stream::backup::{BackupController, BackupEvent, InputDesc, SwitchReason};
 use crate::stream::control::{
-    BackupHandle, BackupStatus, InputBackupStatus, StreamEvent, StreamEventKind, SwitchRecord,
-    unix_ms,
+    BackupHandle, BackupStatus, InputBackupStatus, StreamEvent, StreamEventKind, SwitchMetrics,
+    SwitchRecord, unix_ms,
 };
 use crate::stream::health::{self, HealthProbe, HealthSample, InputMonitor};
+use crate::stream::splice::{CutPoint, EsPlan, Holdback, SpliceBuffer, SpliceGate, SpliceInfo};
 use crate::stream::{InputSlotSpec, Pipeline, StageCtx, StreamCarry, StreamId, StreamSettings};
 
 /// How late a timer-driven stage may run after its wake-up instant. Steady input usually
@@ -83,6 +103,10 @@ pub(crate) struct StreamCore {
     psi: PsiTracker,
     /// State handed from the previous pipeline of this stream to this one (and on to the next).
     carry: Option<StreamCarry>,
+    /// When the last input packets went into the pipeline.
+    last_ingest: Option<Instant>,
+    /// When the last chunk of the input on air arrived (also when the feed held it back).
+    last_input: Option<Instant>,
 }
 
 impl Drop for StreamCore {
@@ -97,6 +121,15 @@ impl Drop for StreamCore {
             });
         }
     }
+}
+
+/// Filters between the input on air and the pipeline around a switch.
+#[derive(Debug, Default)]
+pub(crate) struct Feed {
+    /// After a cut: starts every stream of the new input cleanly.
+    pub gate: Option<SpliceGate>,
+    /// While a cut is pending: keeps the old input from ending mid-PES.
+    pub holdback: Option<Holdback>,
 }
 
 /// Result of draining the ready input chunks within one wake-up.
@@ -132,7 +165,24 @@ impl StreamCore {
             pending_recv: None,
             psi: PsiTracker::new(Arc::new(PsiSnapshot::new())),
             carry: None,
+            last_ingest: None,
+            last_input: None,
         }
+    }
+
+    /// When the last chunk of the input on air arrived (`None`: never).
+    pub(crate) fn last_input(&self) -> Option<Instant> {
+        self.last_input.or(self.last_ingest)
+    }
+
+    /// See [`Pipeline::audio_lead`].
+    pub(crate) fn audio_lead(&self) -> u64 {
+        self.pipeline.audio_lead()
+    }
+
+    /// When the last input packets went into the pipeline (`None`: never).
+    pub(crate) fn last_ingest(&self) -> Option<Instant> {
+        self.last_ingest
     }
 
     /// Continues from the state the previous pipeline of this stream left in `carry`, and
@@ -171,22 +221,50 @@ impl StreamCore {
     }
 
     /// Tells the pipeline that input `input` is on air from now on; `psi` is what is already
-    /// known of its PAT/PMT.
+    /// known of its PAT/PMT, `splice` where it was spliced in (`None`: a hard cut).
     pub(crate) fn switch_input(
         &mut self,
         input: usize,
         psi: Option<Arc<crate::analyzer::PsiSnapshot>>,
+        splice: Option<SpliceInfo>,
         now: Instant,
     ) {
         self.ctx.now = now;
         self.ctx.input = input;
         self.ctx.input_psi = psi;
+        self.ctx.splice = splice;
         self.pipeline.input_switch(&mut self.ctx);
         self.ctx.input_psi = None;
+        self.ctx.splice = None;
+    }
+
+    /// Like [`Self::ingest`], through the splice gate while there is one.
+    pub(crate) fn ingest_gated(&mut self, chunk: &TsChunk, feed: &mut Feed, now: Instant) {
+        self.last_input = Some(now);
+        if feed.gate.is_none() && feed.holdback.is_none() {
+            self.ingest(chunk, now);
+            return;
+        }
+        let mut filtered = Some(chunk.clone());
+        if let Some(g) = &mut feed.gate {
+            filtered = g.filter(chunk);
+            if g.done() {
+                feed.gate = None;
+            }
+        }
+        if let (Some(h), Some(c)) = (&mut feed.holdback, &filtered) {
+            filtered = h.filter(c);
+        }
+        if let Some(c) = filtered {
+            self.ingest(&c, now);
+        }
     }
 
     /// Runs one input chunk through the pipeline and publishes every full output chunk.
     pub(crate) fn ingest(&mut self, chunk: &TsChunk, now: Instant) {
+        if !chunk.is_empty() {
+            self.last_ingest = Some(now);
+        }
         self.stats.input_chunks.inc();
         self.stats.input_packets.add(chunk.packet_count() as u64);
         self.ctx.now = now;
@@ -297,8 +375,14 @@ impl StreamCore {
         }
     }
 
-    /// Processes the input chunks that are ready right now, at most `budget` of them.
-    pub(crate) fn drain_ready(&mut self, rx: &mut SourceBusRx, budget: usize) -> BurstOutcome {
+    /// Processes the input chunks that are ready right now, at most `budget` of them, through
+    /// the splice gate while there is one.
+    pub(crate) fn drain_ready(
+        &mut self,
+        rx: &mut SourceBusRx,
+        budget: usize,
+        feed: &mut Feed,
+    ) -> BurstOutcome {
         let mut out = BurstOutcome {
             processed: 0,
             exhausted: false,
@@ -307,7 +391,7 @@ impl StreamCore {
         while out.processed < budget {
             match rx.try_recv() {
                 Ok(chunk) => {
-                    self.ingest(&chunk, Instant::now());
+                    self.ingest_gated(&chunk, feed, Instant::now());
                     out.processed += 1;
                 }
                 Err(TryRecvError::Lagged(n)) => self.stats.input_lagged_chunks.add(n),
@@ -326,8 +410,17 @@ impl StreamCore {
 /// How often the failover controller evaluates the health of the inputs.
 pub(crate) const CONTROL_TICK: Duration = Duration::from_millis(100);
 
-/// How long a switch waits for the PAT/PMT of the new input before it happens anyway.
-pub(crate) const SWITCH_GATE: Duration = Duration::from_secs(3);
+/// The input on air counts as dead (the switch does not wait for the target's next keyframe)
+/// when it delivered nothing for this long.
+const OLD_DEAD_AFTER: Duration = Duration::from_millis(300);
+
+/// When the old input is dead, the cut goes to the newest buffered keyframe if it is at most
+/// this old; the buffered data from there goes out at once, so this bounds that burst (and
+/// the extra delay it adds). An older keyframe is skipped for the next one.
+const MAX_REPLAY: Duration = Duration::from_secs(1);
+
+/// Preroll chunks taken per wake-up before the task yields.
+const PREROLL_BUDGET: usize = 64;
 
 /// Control steps between status publications when nothing happens (about a second).
 const PUBLISH_EVERY: u32 = 10;
@@ -351,6 +444,31 @@ pub(crate) struct StreamTaskCtx {
     pub cancel: CancellationToken,
 }
 
+/// A target input being warmed up: its subscription and what it delivered so far.
+struct Preroll {
+    input: usize,
+    sub: SourceSubscription,
+    buf: SpliceBuffer,
+    /// Once a switch to this input is decided: the cut is made at the first random access
+    /// point at or after this packet (unless the old input is dead).
+    armed: Option<u64>,
+}
+
+/// A switch that was made and waits for the first packet of the new input in the output.
+struct Measure {
+    from: Option<usize>,
+    to: usize,
+    reason: Option<SwitchReason>,
+    /// The last packet of the old input went into the pipeline then.
+    last_old: Option<Instant>,
+    /// The cut was made then.
+    cut_at: Instant,
+    aligned: bool,
+    wait: Duration,
+    /// Every input had failed: the switch is one more try, not news.
+    quiet: bool,
+}
+
 /// Failover state of a running stream task: the controller, the input monitors and the
 /// subscription the pipeline is fed from.
 struct Failover {
@@ -365,15 +483,38 @@ struct Failover {
     on_air: Option<usize>,
     /// Subscription of the input on air.
     sub: Option<SourceSubscription>,
+    /// Gate after a splice, holdback while a cut is pending.
+    feed: Feed,
+    /// The input being warmed up for a switch.
+    preroll: Option<Preroll>,
+    /// The elementary streams of the input on air, as last known.
+    on_air_plan: Option<EsPlan>,
     /// The pipeline has been fed from an input before (a later activation is a switch).
     had_input: bool,
-    /// A switch waiting for the PAT/PMT of its target, since when.
+    /// A switch waiting for its target to be ready, since when.
     pending: Option<(usize, Instant)>,
+    /// Why the controller picked its active input (the latest switch decision).
+    reason: Option<SwitchReason>,
+    /// A switch whose gap is being measured.
+    measure: Option<Measure>,
     last_switch: Option<SwitchRecord>,
     /// Control steps until the status is published again without news.
     publish_in: u32,
+    /// Standby inputs were being prepared at the last control step.
+    preparing: bool,
     /// Cancels the input monitors when the stream task ends.
     cancel: CancellationToken,
+}
+
+/// The cause label of a switch reason (metrics, events).
+fn cause_label(reason: Option<SwitchReason>) -> &'static str {
+    match reason {
+        Some(SwitchReason::Failover(_)) => "failover",
+        Some(SwitchReason::Return) => "return",
+        Some(SwitchReason::Manual) => "manual",
+        Some(SwitchReason::Recovered) => "recovered",
+        Some(SwitchReason::Start) | None => "start",
+    }
 }
 
 impl Failover {
@@ -407,12 +548,24 @@ impl Failover {
             probes: vec![None; n],
             on_air: None,
             sub: None,
+            feed: Feed::default(),
+            preroll: None,
+            on_air_plan: None,
             had_input: false,
             pending: None,
+            reason: None,
+            measure: None,
             last_switch: None,
             publish_in: 0,
+            preparing: false,
             cancel: cancel.child_token(),
         }
+    }
+
+    /// The holdback for the input on air with elementary streams `plan`: only a stream with a
+    /// backup input needs one (see [`Holdback`]).
+    fn holdback_for(&self, plan: &EsPlan) -> Option<Holdback> {
+        (self.inputs.len() > 1).then(|| Holdback::new(plan))
     }
 
     fn input_id(&self, i: usize) -> String {
@@ -427,6 +580,7 @@ impl Failover {
     /// One control step: measure, decide, start/stop inputs, move the pipeline.
     fn step(&mut self, core: &mut StreamCore, now: Instant) -> Result<(), StreamError> {
         let wall = now.into_std();
+        let low_bitrate = self.ctl.policy().low_bitrate;
         for i in 0..self.inputs.len() {
             if !self.ctl.wants_running(i) {
                 continue;
@@ -437,6 +591,7 @@ impl Failover {
                 if let Some(signal) = &slot.health {
                     sample = sample.with_signal(signal, self.on_air == Some(i));
                 }
+                probe.set_low_bitrate(low_bitrate);
                 let cond = probe.update(sample, wall);
                 let since = probe.no_data_since(wall).filter(|_| cond.no_data);
                 self.ctl.report_since(i, cond, since.unwrap_or(wall), wall);
@@ -468,6 +623,28 @@ impl Failover {
         for event in events {
             self.on_event(event);
         }
+        let preparing = self.ctl.snapshot(wall).preparing;
+        if preparing != self.preparing {
+            self.preparing = preparing;
+            if preparing && !self.ctl.all_failed() {
+                let c = self.ctl.active_conditions().unwrap_or_default();
+                tracing::info!(stream = %self.id, no_data = c.no_data, no_psi = c.no_psi, cc_errors = c.cc_errors, low_bitrate = c.low_bitrate, "active input degraded or failing: warming up the standby input");
+            }
+        }
+        if let Some(i) = self.on_air {
+            let slot = &self.inputs[i];
+            if let Some(plan) = slot
+                .analyzer
+                .psi()
+                .and_then(|psi| EsPlan::from_psi(&psi, slot.pnr))
+            {
+                if self.feed.holdback.is_none() || self.on_air_plan.as_ref() != Some(&plan) {
+                    self.feed.holdback = self.holdback_for(&plan);
+                }
+                self.on_air_plan = Some(plan);
+            }
+        }
+        self.manage_preroll(wall)?;
         let on_air = self.on_air;
         self.move_pipeline(core, now)?;
         // The published state changes with events and switches; otherwise only the "since"
@@ -480,18 +657,70 @@ impl Failover {
         Ok(())
     }
 
-    /// Moves the pipeline to the controller's active input once that input's PAT/PMT are
-    /// known (or [`SWITCH_GATE`] passed).
+    /// The input that should be warmed up: the target of a pending switch, else the input
+    /// the controller prepares for a likely switch.
+    fn preroll_target(&self, wall: std::time::Instant) -> Option<usize> {
+        let target = self.ctl.active();
+        if self.had_input && target.is_some() && target != self.on_air {
+            return target;
+        }
+        self.ctl
+            .standby_target(wall)
+            .filter(|&t| Some(t) != self.on_air)
+    }
+
+    /// Starts, keeps or stops the preroll so it follows [`Self::preroll_target`]. A preroll
+    /// needs a running input with known PAT/PMT; when the program plan changes it starts over.
+    fn manage_preroll(&mut self, wall: std::time::Instant) -> Result<(), StreamError> {
+        let Some(t) = self.preroll_target(wall) else {
+            self.preroll = None;
+            return Ok(());
+        };
+        if !self.ctl.wants_running(t) || self.monitors[t].is_none() {
+            self.preroll = None;
+            return Ok(());
+        }
+        let slot = &self.inputs[t];
+        let plan = slot
+            .analyzer
+            .psi()
+            .and_then(|psi| EsPlan::from_psi(&psi, slot.pnr));
+        if let Some(p) = &self.preroll
+            && (p.input != t || plan.as_ref() != Some(p.buf.plan()))
+        {
+            self.preroll = None;
+        }
+        if self.preroll.is_none()
+            && let Some(plan) = plan
+        {
+            let sub = self.registry.subscribe(&slot.source, slot.demand.clone())?;
+            tracing::debug!(stream = %self.id, input = %slot.id, "warming up input");
+            self.preroll = Some(Preroll {
+                input: t,
+                sub,
+                buf: SpliceBuffer::new(plan),
+                armed: None,
+            });
+        }
+        Ok(())
+    }
+
+    /// Moves the pipeline to the controller's active input: at once for the first input,
+    /// otherwise once the target is ready (see [`crate::stream::splice`]), at the latest
+    /// after the policy's `max_wait`.
     fn move_pipeline(&mut self, core: &mut StreamCore, now: Instant) -> Result<(), StreamError> {
         let target = self.ctl.active();
         if target == self.on_air {
-            self.pending = None;
+            if self.pending.take().is_some() {
+                tracing::debug!(stream = %self.id, "switch cancelled: the input on air is chosen again");
+            }
             if self.sub.is_none()
                 && let Some(i) = self.on_air
             {
                 // The source bus of the input on air closed: subscribe again.
                 let slot = &self.inputs[i];
                 self.sub = Some(self.registry.subscribe(&slot.source, slot.demand.clone())?);
+                self.feed.gate = None;
             }
             return Ok(());
         }
@@ -499,16 +728,12 @@ impl Failover {
             // Every input failed and the policy says stop.
             core.flush_pending();
             self.sub = None;
+            self.feed.gate = None;
             self.on_air = None;
             self.pending = None;
             core.set_active_input(NO_INPUT);
             return Ok(());
         };
-        let slot = &self.inputs[t];
-        let psi = slot
-            .analyzer
-            .psi()
-            .filter(|psi| health::program_known(psi, slot.pnr));
         let since = match self.pending {
             Some((p, since)) if p == t => since,
             _ => {
@@ -516,82 +741,262 @@ impl Failover {
                 now
             }
         };
-        let gate_open =
-            !self.had_input || psi.is_some() || now.saturating_duration_since(since) >= SWITCH_GATE;
-        if !gate_open {
+        if !self.had_input {
+            // The first input on air is not a switch: it goes on air at once.
+            let slot = &self.inputs[t];
+            let sub = self.registry.subscribe(&slot.source, slot.demand.clone())?;
+            core.set_input_pnr(slot.pnr);
+            // The stages must know which slot it is (per-input settings such as
+            // descrambling).
+            core.set_first_input(t);
+            self.on_air_plan = None;
+            self.go_on_air(core, t, sub, None, false, now, since);
             return Ok(());
         }
-        let sub = self.registry.subscribe(&slot.source, slot.demand.clone())?;
-        core.set_input_pnr(slot.pnr);
-        if self.had_input {
+        let timing = self.ctl.policy().switch;
+        let waited = now.saturating_duration_since(since);
+        let old_dead = self.sub.is_none()
+            || core
+                .last_input()
+                .is_none_or(|at| now.saturating_duration_since(at) >= OLD_DEAD_AFTER);
+        if let Some(p) = self.preroll.as_mut().filter(|p| p.input == t) {
+            // The old input stays on air until the target's next keyframe from now on (a
+            // keyframe buffered before the decision is in the past).
+            let armed = *p.armed.get_or_insert(p.buf.end());
+            if p.buf.ready(now, timing.settle) {
+                if old_dead {
+                    // Nothing to bridge: go to the newest keyframe right away, unless that is
+                    // too old to replay; then the next one is taken as it arrives.
+                    match p.buf.latest_point() {
+                        Some(point) if now.saturating_duration_since(point.at) <= MAX_REPLAY => {
+                            return self.cut(core, Some(point), now, since);
+                        }
+                        Some(point) if point.index >= armed => p.armed = Some(point.index + 1),
+                        _ => {}
+                    }
+                } else if let Some(point) = p.buf.point_from(armed) {
+                    return self.cut(core, Some(point), now, since);
+                }
+            }
+            if waited >= timing.max_wait {
+                let point = p.buf.latest_point();
+                return self.cut(core, point, now, since);
+            }
+            return Ok(());
+        }
+        if waited >= timing.max_wait {
+            // No preroll (the target's PAT/PMT never became known): a hard switch.
+            let slot = &self.inputs[t];
+            let sub = self.registry.subscribe(&slot.source, slot.demand.clone())?;
+            core.set_input_pnr(slot.pnr);
             core.flush_pending();
-            core.switch_input(t, psi, now);
-        } else {
-            // The first input on air is not a switch, but the stages must know which slot it
-            // is (per-input settings such as descrambling).
-            core.set_first_input(t);
+            let psi = slot
+                .analyzer
+                .psi()
+                .filter(|psi| health::program_known(psi, slot.pnr));
+            core.switch_input(t, psi, None, now);
+            self.feed = Feed::default();
+            // The plan of the new input comes with the next control step.
+            self.on_air_plan = None;
+            self.go_on_air(core, t, sub, None, false, now, since);
         }
-        let from = self.on_air.map(|i| self.input_id(i));
-        let to = self.input_id(t);
-        if self.ctl.all_failed() {
-            // Trying the inputs one by one while none delivers: not news every time.
-            tracing::debug!(stream = %self.id, from = from.as_deref().unwrap_or("-"), to = %to, "input selected");
-        } else {
-            tracing::info!(stream = %self.id, from = from.as_deref().unwrap_or("-"), to = %to, "input on air");
+        Ok(())
+    }
+
+    /// Takes the chunks the preroll has ready; cuts when an armed switch finds its keyframe.
+    fn on_preroll_chunk(
+        &mut self,
+        core: &mut StreamCore,
+        chunk: TsChunk,
+        now: Instant,
+    ) -> Result<(), StreamError> {
+        let Some(p) = self.preroll.as_mut() else {
+            return Ok(());
+        };
+        p.buf.push(chunk, now);
+        for _ in 1..PREROLL_BUDGET {
+            match p.sub.rx().try_recv() {
+                Ok(chunk) => p.buf.push(chunk, now),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Lagged(_)) => {
+                    // Data is missing: start over.
+                    let plan = p.buf.plan().clone();
+                    p.buf = SpliceBuffer::new(plan);
+                    p.armed = None;
+                }
+                Err(TryRecvError::Closed) => {
+                    self.preroll = None;
+                    return Ok(());
+                }
+            }
         }
+        let Some((t, since)) = self.pending else {
+            return Ok(());
+        };
+        let settle = self.ctl.policy().switch.settle;
+        let Some(p) = self.preroll.as_mut().filter(|p| p.input == t) else {
+            return Ok(());
+        };
+        let Some(point) = p.armed.and_then(|a| p.buf.point_from(a)) else {
+            return Ok(());
+        };
+        if p.buf.ready(now, settle) {
+            return self.cut(core, Some(point), now, since);
+        }
+        // Too early (not settled): wait for the keyframe after this one.
+        p.armed = Some(p.buf.end());
+        Ok(())
+    }
+
+    /// Cuts over to the preroll's input at `point` (`None`: a hard cut at the live edge).
+    fn cut(
+        &mut self,
+        core: &mut StreamCore,
+        point: Option<CutPoint>,
+        now: Instant,
+        since: Instant,
+    ) -> Result<(), StreamError> {
+        let Some(p) = self.preroll.take() else {
+            return Ok(());
+        };
+        let t = p.input;
+        let (data, gate, info) = p.buf.splice(point, core.audio_lead());
+        self.on_air_plan = Some(p.buf.plan().clone());
+        let slot = &self.inputs[t];
+        let psi = slot
+            .analyzer
+            .psi()
+            .filter(|psi| health::program_known(psi, slot.pnr));
+        core.set_input_pnr(slot.pnr);
+        let last_old = core.last_ingest();
+        core.flush_pending();
+        core.switch_input(t, psi, point.map(|_| info), now);
+        if !data.is_empty() {
+            core.ingest(&TsChunk::new_unchecked(data, now.into_std()), now);
+        }
+        self.feed.gate = (!gate.done()).then_some(gate);
+        // The held tail of the old input is incomplete: it never goes out.
+        self.feed.holdback = self.holdback_for(p.buf.plan());
+        let aligned = info.aligned;
+        self.go_on_air(core, t, p.sub, last_old, aligned, now, since);
+        Ok(())
+    }
+
+    /// Bookkeeping once input `t` feeds the pipeline from `sub`.
+    #[allow(clippy::too_many_arguments)]
+    fn go_on_air(
+        &mut self,
+        core: &mut StreamCore,
+        t: usize,
+        sub: SourceSubscription,
+        last_old: Option<Instant>,
+        aligned: bool,
+        now: Instant,
+        since: Instant,
+    ) {
+        let first = !self.had_input;
+        self.measure = Some(Measure {
+            from: self.on_air,
+            to: t,
+            reason: self.reason.take(),
+            last_old: if first { None } else { last_old },
+            cut_at: now,
+            aligned,
+            wait: now.saturating_duration_since(since),
+            quiet: self.ctl.all_failed(),
+        });
         self.sub = Some(sub);
         self.on_air = Some(t);
         self.had_input = true;
         self.pending = None;
         core.set_active_input(t as u64);
-        Ok(())
+        self.finish_measure(core);
+    }
+
+    /// Completes the measurement of the last switch once the new input reached the output:
+    /// logs it, records it as the last switch and sends the `input_switch` event.
+    fn finish_measure(&mut self, core: &StreamCore) {
+        let Some(m) = &self.measure else { return };
+        let Some(first_new) = core.last_ingest().filter(|&at| at >= m.cut_at) else {
+            return;
+        };
+        let Some(m) = self.measure.take() else { return };
+        let from = m.from.map(|i| self.input_id(i));
+        let to = self.input_id(m.to);
+        let metrics = SwitchMetrics {
+            cause: cause_label(m.reason),
+            gap_us: m.last_old.map(|old| {
+                u64::try_from(first_new.saturating_duration_since(old).as_micros())
+                    .unwrap_or(u64::MAX)
+            }),
+            keyframe_aligned: m.aligned,
+            wait_ms: u64::try_from(m.wait.as_millis()).unwrap_or(u64::MAX),
+        };
+        let reason = m
+            .reason
+            .map_or_else(|| SwitchReason::Start.to_string(), |r| r.to_string());
+        self.last_switch = Some(SwitchRecord {
+            from: from.clone(),
+            to: to.clone(),
+            reason: reason.clone(),
+            at_ms: unix_ms(),
+            metrics: (!m.quiet).then_some(metrics),
+        });
+        let gap_ms = metrics.gap_ms();
+        let from_log = from.as_deref().unwrap_or("-");
+        if m.quiet {
+            // Trying the inputs one by one while none delivers: not news every time.
+            tracing::debug!(stream = %self.id, from = from_log, to = %to, "input selected");
+            return;
+        }
+        match (m.reason, gap_ms) {
+            (Some(SwitchReason::Failover(_)), Some(gap)) => {
+                tracing::warn!(stream = %self.id, from = from_log, to = %to, reason = %reason, gap_ms = gap, keyframe_aligned = m.aligned, wait_ms = metrics.wait_ms, "input switch");
+            }
+            (_, Some(gap)) => {
+                tracing::info!(stream = %self.id, from = from_log, to = %to, reason = %reason, gap_ms = gap, keyframe_aligned = m.aligned, wait_ms = metrics.wait_ms, "input switch");
+            }
+            (_, None) => {
+                tracing::info!(stream = %self.id, from = from_log, to = %to, reason = %reason, "input on air");
+            }
+        }
+        let text = match gap_ms {
+            Some(gap) if m.aligned => format!("{reason}; gap {gap} ms, at a keyframe"),
+            Some(gap) => format!("{reason}; gap {gap} ms, not at a keyframe"),
+            None => reason,
+        };
+        self.backup.events().send(StreamEvent {
+            stream: self.id.clone(),
+            kind: StreamEventKind::InputSwitch,
+            input: Some(to),
+            from,
+            reason: text,
+            at_ms: unix_ms(),
+            switch: Some(metrics),
+        });
     }
 
     fn on_event(&mut self, event: BackupEvent) {
-        // While every input has failed, the controller keeps cycling through them; each try is
-        // a switch and an input-down event. Keep the state (last switch) but log at debug and
-        // send no stream events, so an outage is one "all inputs failed" and not a flood.
-        if self.ctl.all_failed() {
-            match event {
-                BackupEvent::Switch { from, to, reason }
-                    if matches!(reason, SwitchReason::Failover(_)) =>
-                {
-                    let from_id = from.map(|i| self.input_id(i));
-                    let to_id = self.input_id(to);
-                    tracing::debug!(stream = %self.id, from = from_id.as_deref().unwrap_or("-"), to = %to_id, reason = %reason, "trying input");
-                    self.last_switch = Some(SwitchRecord {
-                        from: from_id,
-                        to: to_id,
-                        reason: reason.to_string(),
-                        at_ms: unix_ms(),
-                    });
-                    return;
-                }
-                BackupEvent::InputDown { input, cause } => {
-                    tracing::debug!(stream = %self.id, input = %self.input_id(input), %cause, "input unavailable");
-                    return;
-                }
-                _ => {}
+        if let BackupEvent::Switch { from, to, reason } = event {
+            // The switch itself happens (and is reported) when the target is ready.
+            self.reason = Some(reason);
+            if !self.ctl.all_failed() {
+                let from_id = from.map(|i| self.input_id(i));
+                tracing::debug!(stream = %self.id, from = from_id.as_deref().unwrap_or("-"), to = %self.input_id(to), reason = %reason, "switch decided");
             }
+            return;
+        }
+        // While every input has failed, the controller keeps cycling through them; each try
+        // is an input-down event. Log those at debug and send no stream events, so an outage
+        // is one "all inputs failed" and not a flood.
+        if self.ctl.all_failed()
+            && let BackupEvent::InputDown { input, cause } = event
+        {
+            tracing::debug!(stream = %self.id, input = %self.input_id(input), %cause, "input unavailable");
+            return;
         }
         let (kind, input, from, reason) = match event {
-            BackupEvent::Switch { from, to, reason } => {
-                let from_id = from.map(|i| self.input_id(i));
-                let to_id = self.input_id(to);
-                let text = reason.to_string();
-                if matches!(reason, SwitchReason::Failover(_)) {
-                    tracing::warn!(stream = %self.id, from = from_id.as_deref().unwrap_or("-"), to = %to_id, reason = %text, "input switch");
-                } else {
-                    tracing::info!(stream = %self.id, from = from_id.as_deref().unwrap_or("-"), to = %to_id, reason = %text, "input switch");
-                }
-                self.last_switch = Some(SwitchRecord {
-                    from: from_id.clone(),
-                    to: to_id.clone(),
-                    reason: text.clone(),
-                    at_ms: unix_ms(),
-                });
-                (StreamEventKind::InputSwitch, Some(to_id), from_id, text)
-            }
+            BackupEvent::Switch { .. } => return,
             BackupEvent::InputDown { input, cause } => {
                 let id = self.input_id(input);
                 tracing::warn!(stream = %self.id, input = %id, %cause, "input unavailable");
@@ -648,6 +1053,7 @@ impl Failover {
             from,
             reason,
             at_ms: unix_ms(),
+            switch: None,
         });
     }
 
@@ -689,6 +1095,14 @@ impl Drop for Failover {
 async fn recv_on_air(sub: &mut Option<SourceSubscription>) -> Result<TsChunk, RecvError> {
     match sub {
         Some(s) => s.rx().recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Receives from the preroll subscription; pends forever without one.
+async fn recv_preroll(preroll: &mut Option<Preroll>) -> Result<TsChunk, RecvError> {
+    match preroll {
+        Some(p) => p.sub.rx().recv().await,
         None => std::future::pending().await,
     }
 }
@@ -775,12 +1189,13 @@ pub(crate) async fn run_stream(ctx: StreamTaskCtx) -> Result<(), StreamError> {
             }
             received = recv_on_air(&mut failover.sub) => match received {
                 Ok(chunk) => {
-                    core.ingest(&chunk, Instant::now());
+                    core.ingest_gated(&chunk, &mut failover.feed, Instant::now());
                     let Some(sub) = failover.sub.as_mut() else { continue };
-                    let burst = core.drain_ready(sub.rx(), budget - 1);
+                    let burst = core.drain_ready(sub.rx(), budget - 1, &mut failover.feed);
                     if burst.closed {
                         failover.sub = None;
                     }
+                    failover.finish_measure(&core);
                     if burst.exhausted {
                         // Fairness: give other tasks on this worker a turn.
                         stats.budget_yields.inc();
@@ -790,6 +1205,21 @@ pub(crate) async fn run_stream(ctx: StreamTaskCtx) -> Result<(), StreamError> {
                 Err(RecvError::Lagged(n)) => stats.input_lagged_chunks.add(n),
                 // Subscribed again on the next control step.
                 Err(RecvError::Closed) => failover.sub = None,
+            },
+            received = recv_preroll(&mut failover.preroll) => match received {
+                Ok(chunk) => {
+                    if let Err(e) = failover.on_preroll_chunk(&mut core, chunk, Instant::now()) {
+                        break Err(e);
+                    }
+                }
+                Err(RecvError::Lagged(_)) => {
+                    if let Some(p) = failover.preroll.as_mut() {
+                        let plan = p.buf.plan().clone();
+                        p.buf = SpliceBuffer::new(plan);
+                        p.armed = None;
+                    }
+                }
+                Err(RecvError::Closed) => failover.preroll = None,
             },
         }
     };
@@ -891,7 +1321,7 @@ mod tests {
         for i in 0..100u64 {
             input.send(mock::chunk(0x100, i * 7, 7));
         }
-        let first = core.drain_ready(&mut in_rx, 64);
+        let first = core.drain_ready(&mut in_rx, 64, &mut Feed::default());
         assert_eq!(
             first,
             BurstOutcome {
@@ -900,12 +1330,15 @@ mod tests {
                 closed: false
             }
         );
-        let second = core.drain_ready(&mut in_rx, 64);
+        let second = core.drain_ready(&mut in_rx, 64, &mut Feed::default());
         assert_eq!(second.processed, 36);
         assert!(!second.exhausted);
         assert_eq!(stats.input_chunks.get(), 100);
         drop(input);
-        assert!(core.drain_ready(&mut in_rx, 64).closed);
+        assert!(
+            core.drain_ready(&mut in_rx, 64, &mut Feed::default())
+                .closed
+        );
     }
 
     /// One chunk with PAT (program 1 -> PMT 0x1000), PMT (H.264 on 0x100, PCR 0x100) and one
@@ -1148,51 +1581,241 @@ mod tests {
         assert_eq!(seen.load(std::sync::atomic::Ordering::Relaxed), 6);
     }
 
-    /// PAT/PMT (optionally) and `n` video packets on 0x100 with sequence numbers from `seq`
-    /// (their continuity counter is `seq & 0xF`).
-    fn av_chunk(seq: u64, n: usize, psi: bool) -> TsChunk {
-        let mut data = Vec::new();
-        if psi {
-            let p = psi_chunk();
-            data.extend_from_slice(&p.data()[..2 * 188]);
-        }
-        for k in 0..n as u64 {
-            data.extend_from_slice(&mock::packet(0x100, seq + k));
-        }
-        TsChunk::new_unchecked(bytes::Bytes::from(data), std::time::Instant::now())
+    /// A synthetic live A/V input: 25 fps H.264 on 0x100 (PCR there, keyframe every 25
+    /// frames, PTS = DTS + 2 frames, PCR 500 ms behind the DTS), audio on 0x101 every 20 ms,
+    /// PAT/PMT every 100 ms. One [`Synth::step`] is 20 ms. Every packet carries an id
+    /// (`base` + counter) in its last eight bytes.
+    struct Synth {
+        base: u64,
+        id: u64,
+        step: u64,
+        /// Clock of this input at step 0 (90 kHz).
+        clock0: u64,
+        cc: [u8; 3],
     }
 
-    /// Output video packets: (ms since start, sequence number, continuity counter).
+    const VIDEO: u16 = 0x100;
+    const AUDIO: u16 = 0x101;
+
+    impl Synth {
+        fn new(base: u64, clock0: u64) -> Self {
+            Self {
+                base,
+                id: 0,
+                step: 0,
+                clock0,
+                cc: [0; 3],
+            }
+        }
+
+        fn psi(&mut self) -> Vec<u8> {
+            use gammity_ts::{Pat, PatEntry, Pmt, PmtStream, SectionPacketizer};
+            let pat = Pat::new(
+                1,
+                0,
+                vec![PatEntry {
+                    program_number: 1,
+                    pid: 0x1000,
+                }],
+            )
+            .to_section()
+            .expect("pat");
+            let stream = |stream_type, pid| PmtStream {
+                stream_type,
+                pid,
+                descriptors: Vec::new(),
+            };
+            let pmt = Pmt {
+                program_number: 1,
+                version: 0,
+                current_next: true,
+                section_number: 0,
+                last_section_number: 0,
+                pcr_pid: VIDEO,
+                program_descriptors: Vec::new(),
+                streams: vec![stream(0x1B, VIDEO), stream(0x0F, AUDIO)],
+            }
+            .to_section()
+            .expect("pmt");
+            let mut data = Vec::new();
+            let cc = self.cc[2];
+            self.cc[2] = (cc + 1) & 0x0F;
+            SectionPacketizer::new(0)
+                .expect("pid")
+                .packetize(&pat, cc, &mut data);
+            SectionPacketizer::new(0x1000)
+                .expect("pid")
+                .packetize(&pmt, cc, &mut data);
+            data
+        }
+
+        fn packet(&mut self, pid: u16, pusi: bool, pcr: Option<u64>, header: &[u8]) -> [u8; 188] {
+            let k = usize::from(pid == AUDIO);
+            let cc = self.cc[k];
+            self.cc[k] = (cc + 1) & 0x0F;
+            let mut p = [0xFFu8; 188];
+            p[0] = 0x47;
+            p[1] = (u8::from(pusi) << 6) | (pid >> 8) as u8;
+            p[2] = pid as u8;
+            let mut at = 4;
+            match pcr {
+                Some(pcr) => {
+                    p[3] = 0x30 | cc;
+                    p[4] = 7;
+                    p[5] = 0x10;
+                    p[6..12].copy_from_slice(&gammity_ts::Pcr::from_27mhz(pcr).to_bytes());
+                    at = 12;
+                }
+                None => p[3] = 0x10 | cc,
+            }
+            p[at..at + header.len()].copy_from_slice(header);
+            p[180..188].copy_from_slice(&(self.base + self.id).to_be_bytes());
+            self.id += 1;
+            p
+        }
+
+        /// The next 20 ms of the input.
+        fn step(&mut self) -> TsChunk {
+            use gammity_ts::pes::encode_timestamp;
+            let mut data = Vec::new();
+            if self.step.is_multiple_of(5) {
+                data.extend(self.psi());
+            }
+            let clock = self.clock0 + self.step * 1800;
+            if self.step.is_multiple_of(2) {
+                let frame = self.step / 2;
+                let nal: &[u8] = if frame.is_multiple_of(25) {
+                    &[0, 0, 0, 1, 0x65, 0x88]
+                } else {
+                    &[0, 0, 0, 1, 0x41, 0x9A]
+                };
+                let mut h = vec![0, 0, 1, 0xE0, 0, 0, 0x80, 0xC0, 10];
+                h.extend_from_slice(&encode_timestamp(3, clock + 7200));
+                h.extend_from_slice(&encode_timestamp(1, clock));
+                h.extend_from_slice(nal);
+                let pcr = (clock + (1 << 33) - 45_000) % (1 << 33) * 300;
+                let p = self.packet(VIDEO, true, Some(pcr), &h);
+                data.extend_from_slice(&p);
+            } else {
+                let p = self.packet(VIDEO, false, None, &[]);
+                data.extend_from_slice(&p);
+            }
+            let p = self.packet(VIDEO, false, None, &[]);
+            data.extend_from_slice(&p);
+            let mut h = vec![0, 0, 1, 0xC0, 0, 0, 0x80, 0x80, 5];
+            h.extend_from_slice(&encode_timestamp(2, clock + 3600));
+            h.extend_from_slice(&[0xFF, 0xF1]);
+            let p = self.packet(AUDIO, true, None, &h);
+            data.extend_from_slice(&p);
+            self.step += 1;
+            TsChunk::new_unchecked(bytes::Bytes::from(data), std::time::Instant::now())
+        }
+    }
+
+    /// What came out on the video and audio PIDs.
     #[derive(Default)]
     struct Seen {
+        /// (ms, id, cc) of video packets with payload.
         video: Vec<(u64, u64, u8)>,
+        /// Video packets per picture, in output order.
+        picture_packets: Vec<usize>,
+        /// (ms, id, keyframe, pts, dts) of video PES starts.
+        frames: Vec<(u64, u64, bool, u64, u64)>,
+        /// (ms, id, pts) of audio PES starts.
+        audio: Vec<(u64, u64, u64)>,
         discontinuities: usize,
     }
 
-    fn drain_video(rx: &mut crate::bus::BusRx, t_ms: u64, seen: &mut Seen) {
+    fn drain_av(rx: &mut crate::bus::BusRx, t_ms: u64, seen: &mut Seen) {
+        use gammity_ts::{PesHeader, TsPacket};
         while let Ok(c) = rx.try_recv() {
-            for p in c.packets() {
-                let pid = (u16::from(p[1] & 0x1F) << 8) | u16::from(p[2]);
-                if pid != 0x100 {
-                    continue;
-                }
-                let has_payload = p[3] & 0x10 != 0;
-                let has_af = p[3] & 0x20 != 0;
-                if has_payload {
-                    if let Some(seq) = mock::seq(p) {
-                        seen.video.push((t_ms, seq, p[3] & 0x0F));
-                    }
-                } else if has_af && p[4] > 0 && p[5] & 0x80 != 0 {
+            for raw in c.packets() {
+                let p = TsPacket::new(raw);
+                if p.discontinuity() {
                     seen.discontinuities += 1;
+                }
+                let id = u64::from_be_bytes(raw[180..188].try_into().expect("8 bytes"));
+                let header = p
+                    .pusi()
+                    .then(|| p.payload().and_then(|pl| PesHeader::parse(pl).ok()))
+                    .flatten();
+                match p.pid() {
+                    VIDEO if p.has_payload() => {
+                        seen.video.push((t_ms, id, p.cc()));
+                        if p.pusi() {
+                            seen.picture_packets.push(0);
+                        }
+                        if let Some(n) = seen.picture_packets.last_mut() {
+                            *n += 1;
+                        }
+                        if let Some(h) = header {
+                            let pl = p.payload().unwrap_or_default();
+                            let es = &pl[h.payload_offset..];
+                            let keyframe = es.get(4).is_some_and(|b| b & 0x1F == 5);
+                            seen.frames.push((
+                                t_ms,
+                                id,
+                                keyframe,
+                                h.pts.unwrap_or(0),
+                                h.dts.unwrap_or(0),
+                            ));
+                        }
+                    }
+                    AUDIO => {
+                        if let Some(h) = header {
+                            seen.audio.push((t_ms, id, h.pts.unwrap_or(0)));
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
     }
 
-    const B_BASE: u64 = 1_000_007;
+    /// Continuity counters, the timeline and the keyframe alignment over switches.
+    fn check_seamless(seen: &Seen, b_base: u64) {
+        use crate::stream::splice::pts_diff;
+        for w in seen.video.windows(2) {
+            assert_eq!(w[1].2, (w[0].2 + 1) & 0x0F, "CC break at {:?}", w[1]);
+        }
+        assert_eq!(
+            seen.discontinuities, 0,
+            "continuous timestamps flag nothing"
+        );
+        // Every picture is complete (4 packets each), also the last one of the old input.
+        let n = seen.picture_packets.len();
+        for (k, &p) in seen
+            .picture_packets
+            .iter()
+            .enumerate()
+            .take(n.saturating_sub(1))
+        {
+            assert_eq!(p, 4, "picture {k} has {p} packets");
+        }
+        // Audio runs on without a gap or an overlap: one frame (20 ms) per PES throughout.
+        for w in seen.audio.windows(2) {
+            assert_eq!(pts_diff(w[1].2, w[0].2), 1800, "audio step between {w:?}");
+        }
+        for w in seen.frames.windows(2) {
+            assert_eq!(
+                pts_diff(w[1].4, w[0].4),
+                3600,
+                "DTS step of one frame between {:?} and {:?}",
+                w[0],
+                w[1]
+            );
+            assert_eq!(pts_diff(w[1].3, w[1].4), 7200, "PTS = DTS + 2 frames");
+            let switched = (w[0].1 >= b_base) != (w[1].1 >= b_base);
+            if switched {
+                assert!(w[1].2, "the new input starts at a keyframe: {:?}", w[1]);
+            }
+        }
+    }
+
+    const B_BASE: u64 = 1 << 40;
 
     #[tokio::test(start_paused = true)]
-    async fn failover_to_the_backup_and_back_keeps_continuity() {
+    async fn failover_to_the_backup_and_back_is_seamless() {
         use crate::stream::backup::BackupPolicy;
         let tracker = tokio_util::task::TaskTracker::new();
         let registry = SourceRegistry::new(tracker.clone());
@@ -1210,7 +1833,6 @@ mod tests {
             ..BackupPolicy::default()
         });
         let mut events = backup.events().subscribe();
-        let stats = Arc::new(StreamStats::default());
         let ctx = StreamTaskCtx {
             id: StreamId::new("s"),
             inputs: vec![
@@ -1222,50 +1844,40 @@ mod tests {
             settings: StreamSettings::default(),
             registry: registry.clone(),
             out,
-            stats: Arc::clone(&stats),
+            stats: Arc::new(StreamStats::default()),
             psi: Arc::new(PsiSnapshot::new()),
             carry: StreamCarry::default(),
             cancel: cancel.clone(),
         };
         let task = tokio::spawn(run_stream(ctx));
 
-        // The primary stops sending from 5 s to 12 s; the backup sends all the time it runs.
+        // The primary stops sending from 5 s to 12 s; the backup (another clock, close to the
+        // 33-bit wrap) runs on its own. Inputs are live: their content moves on whether or
+        // not anyone listens.
         let (stop, resume) = (5_000u64, 12_000u64);
-        let mut seq_a = 0u64;
-        let mut seq_b = B_BASE;
+        let mut sa = Synth::new(0, 900_000);
+        let mut sb = Synth::new(B_BASE, (1 << 33) - 90_000);
         let mut seen = Seen::default();
         let mut backup_ran_early = false;
         for step in 0..(20_000 / 20) {
             let t = step * 20;
-            let psi = step % 5 == 0;
-            if !(stop..resume).contains(&t) && a.feed(av_chunk(seq_a, 3, psi)) {
-                seq_a += 3;
+            let ca = sa.step();
+            let cb = sb.step();
+            if !(stop..resume).contains(&t) {
+                a.feed(ca);
             }
-            if b.feed(av_chunk(seq_b, 3, psi)) {
-                seq_b += 3;
-            }
+            b.feed(cb);
             if t < stop && b.is_running() {
                 backup_ran_early = true;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
-            drain_video(&mut rx, t + 20, &mut seen);
+            drain_av(&mut rx, t + 20, &mut seen);
         }
         assert!(
             !backup_ran_early,
             "cold standby must not run while the primary is healthy"
         );
-
-        // Continuity counters run on without a break over both switches.
-        for w in seen.video.windows(2) {
-            assert_eq!(
-                w[1].2,
-                (w[0].2 + 1) & 0x0F,
-                "CC break between {:?} and {:?}",
-                w[0],
-                w[1]
-            );
-        }
-        assert!(seen.discontinuities >= 2, "a discontinuity per switch");
+        check_seamless(&seen, B_BASE);
 
         let first_b = seen
             .video
@@ -1273,7 +1885,7 @@ mod tests {
             .find(|v| v.1 >= B_BASE)
             .expect("the backup went on air");
         assert!(
-            first_b.0 <= stop + 2_000 + 1_000,
+            first_b.0 <= stop + 2_000 + 500,
             "backup on air at {} ms, primary stopped at {stop} ms",
             first_b.0
         );
@@ -1283,7 +1895,7 @@ mod tests {
             .find(|v| v.0 > first_b.0 && v.1 < B_BASE)
             .expect("returned to the primary");
         assert!(
-            back.0 >= resume + 3_000 && back.0 <= resume + 3_000 + 1_000,
+            back.0 >= resume + 3_000 && back.0 <= resume + 3_000 + 1_500,
             "returned at {} ms, primary resumed at {resume} ms",
             back.0
         );
@@ -1291,23 +1903,33 @@ mod tests {
 
         let status = backup.status();
         assert_eq!(status.on_air.as_deref(), Some("a"));
-        assert_eq!(status.active.as_deref(), Some("a"));
-        assert_eq!(status.inputs[0].priority, 1);
-        assert_eq!(
-            status.last_switch.as_ref().map(|s| s.to.as_str()),
-            Some("a")
-        );
         let mut switches = Vec::new();
         while let Ok(e) = events.try_recv() {
             if e.kind == crate::StreamEventKind::InputSwitch {
-                switches.push((e.input.unwrap_or_default(), e.reason));
+                switches.push((e.input.unwrap_or_default(), e.reason, e.switch));
             }
         }
         assert_eq!(switches.len(), 3, "{switches:?}");
         assert_eq!(switches[1].0, "b");
         assert!(switches[1].1.starts_with("failover"), "{switches:?}");
+        let failover = switches[1].2.expect("measured");
+        assert_eq!(failover.cause, "failover");
+        assert!(failover.keyframe_aligned);
+        // The primary went silent at 5 s: the gap is the detection time (down_after).
+        assert!(
+            failover.gap_us.is_some_and(|g| g < 2_600_000),
+            "{failover:?}"
+        );
         assert_eq!(switches[2].0, "a");
-        assert!(switches[2].1.starts_with("return"), "{switches:?}");
+        let ret = switches[2].2.expect("measured");
+        assert_eq!(ret.cause, "return");
+        assert!(ret.keyframe_aligned);
+        // The backup stayed on air until the primary's keyframe: no gap.
+        assert!(ret.gap_us.is_some_and(|g| g <= 20_000), "{ret:?}");
+        assert_eq!(
+            status.last_switch.as_ref().and_then(|s| s.metrics),
+            Some(ret)
+        );
 
         cancel.cancel();
         assert_eq!(task.await.expect("join"), Ok(()));
@@ -1315,7 +1937,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn manual_switch_and_back_to_automatic() {
+    async fn manual_switch_and_back_to_automatic_is_seamless() {
         let tracker = tokio_util::task::TaskTracker::new();
         let registry = SourceRegistry::new(tracker.clone());
         let a = mock::MockSourceFactory::new("mock://m-a");
@@ -1329,6 +1951,7 @@ mod tests {
             initial_delay: Some(Duration::from_secs(1)),
             ..Default::default()
         });
+        let mut events = backup.events().subscribe();
         let ctx = StreamTaskCtx {
             id: StreamId::new("m"),
             inputs: vec![
@@ -1346,8 +1969,8 @@ mod tests {
             cancel: cancel.clone(),
         };
         let task = tokio::spawn(run_stream(ctx));
-        let mut seq_a = 0u64;
-        let mut seq_b = B_BASE;
+        let mut sa = Synth::new(0, 0);
+        let mut sb = Synth::new(B_BASE, 5_000_000);
         let mut seen = Seen::default();
         for step in 0..(10_000 / 20) {
             let t = step * 20;
@@ -1357,16 +1980,12 @@ mod tests {
             if t == 6_000 {
                 backup.select(None);
             }
-            let psi = step % 5 == 0;
-            if a.feed(av_chunk(seq_a, 3, psi)) {
-                seq_a += 3;
-            }
-            if b.feed(av_chunk(seq_b, 3, psi)) {
-                seq_b += 3;
-            }
+            a.feed(sa.step());
+            b.feed(sb.step());
             tokio::time::sleep(Duration::from_millis(20)).await;
-            drain_video(&mut rx, t + 20, &mut seen);
+            drain_av(&mut rx, t + 20, &mut seen);
         }
+        check_seamless(&seen, B_BASE);
         let on_b: Vec<u64> = seen
             .video
             .iter()
@@ -1375,18 +1994,85 @@ mod tests {
             .collect();
         let first = *on_b.first().expect("manual switch to b");
         let last = *on_b.last().expect("b on air");
-        // The switch waits for b's PAT/PMT (it starts cold), then holds until automatic mode
-        // returns to the healthy higher priority input after return_after.
-        assert!((2_000..=2_600).contains(&first), "b on air at {first} ms");
+        // b starts cold: PAT/PMT, the settle time and its next keyframe (1 s GOP) first; a
+        // stays on air meanwhile. Automatic mode returns to a after return_after, at a's next
+        // keyframe.
+        assert!((2_000..=3_800).contains(&first), "b on air at {first} ms");
         assert!(
-            (7_900..=9_200).contains(&last),
+            (7_900..=9_500).contains(&last),
             "b left the air at {last} ms"
         );
         assert!(seen.video.last().is_some_and(|v| v.1 < B_BASE));
-        for w in seen.video.windows(2) {
-            assert_eq!(w[1].2, (w[0].2 + 1) & 0x0F, "CC break at {:?}", w[1]);
-        }
         assert_eq!(backup.status().manual, None);
+        let gaps: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|e| e.switch.filter(|_| e.from.is_some()))
+            .collect();
+        assert_eq!(gaps.len(), 2, "{gaps:?}");
+        assert_eq!(gaps[0].cause, "manual");
+        for g in &gaps {
+            assert!(g.keyframe_aligned, "{g:?}");
+            assert!(g.gap_us.is_some_and(|us| us <= 20_000), "{g:?}");
+        }
+        cancel.cancel();
+        assert_eq!(task.await.expect("join"), Ok(()));
+        registry.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn passthrough_timestamps_flag_the_switch() {
+        use crate::stream::PipelineFactory;
+        let tracker = tokio_util::task::TaskTracker::new();
+        let registry = SourceRegistry::new(tracker.clone());
+        let a = mock::MockSourceFactory::new("mock://p-a");
+        let b = mock::MockSourceFactory::new("mock://p-b");
+        let out = BusTx::new(8192);
+        let mut rx = out.subscribe();
+        let cancel = CancellationToken::new();
+        let backup = BackupHandle::default();
+        let pipeline = crate::ProcessorFactory::new(crate::ProcessingSpec {
+            timestamps: crate::Timestamps::Passthrough,
+            ..crate::ProcessingSpec::default()
+        })
+        .build();
+        let ctx = StreamTaskCtx {
+            id: StreamId::new("p"),
+            inputs: vec![
+                InputSlotSpec::new("a", a.as_factory(), crate::Demand::all()),
+                InputSlotSpec::new("b", b.as_factory(), crate::Demand::all()).with_priority(2),
+            ],
+            backup: backup.clone(),
+            pipeline,
+            settings: StreamSettings::default(),
+            registry: registry.clone(),
+            out,
+            stats: Arc::new(StreamStats::default()),
+            psi: Arc::new(PsiSnapshot::new()),
+            carry: StreamCarry::default(),
+            cancel: cancel.clone(),
+        };
+        let task = tokio::spawn(run_stream(ctx));
+        let mut sa = Synth::new(0, 0);
+        let mut sb = Synth::new(B_BASE, 5_000_000);
+        let mut seen = Seen::default();
+        for step in 0..(5_000 / 20) {
+            let t = step * 20;
+            if t == 1_000 {
+                backup.select(Some("b".to_owned()));
+            }
+            a.feed(sa.step());
+            b.feed(sb.step());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            drain_av(&mut rx, t + 20, &mut seen);
+        }
+        assert_eq!(seen.discontinuities, 1, "the switch is flagged");
+        let first_b = seen
+            .frames
+            .iter()
+            .find(|f| f.1 >= B_BASE)
+            .expect("b on air");
+        assert!(first_b.2, "still spliced at a keyframe");
+        // b keeps its own clock.
+        assert_eq!(first_b.4 % 3600, 5_000_000 % 3600);
         cancel.cancel();
         assert_eq!(task.await.expect("join"), Ok(()));
         registry.shutdown().await;

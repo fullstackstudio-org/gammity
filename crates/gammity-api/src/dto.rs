@@ -800,6 +800,25 @@ pub struct SwitchInfo {
     pub reason: String,
     /// When, Unix milliseconds.
     pub at_ms: u64,
+    /// How the switch went (absent while inputs are being tried after all of them failed).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub measured: Option<SwitchMeasured>,
+}
+
+/// How an input switch went, as measured by the stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SwitchMeasured {
+    /// `start`, `failover`, `return`, `manual` or `recovered`.
+    pub cause: String,
+    /// Milliseconds between the last packet of the old input and the first packet of the new
+    /// one in the output (rounded up); absent for the first input of the stream. For an input
+    /// that died it includes the time until the failure was detected.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub gap_ms: Option<u64>,
+    /// The new input started at a keyframe, every elementary stream at a PES start.
+    pub keyframe_aligned: bool,
+    /// Milliseconds from the decision to switch until the switch (warming up the new input).
+    pub wait_ms: u64,
 }
 
 /// Failover state of a stream.
@@ -868,6 +887,9 @@ pub struct StreamEventInfo {
     /// The cue of a `scte35` event.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub scte35: Option<Box<Scte35CueInfo>>,
+    /// For an `input_switch`: how it went.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub switch: Option<SwitchMeasured>,
 }
 
 /// State of an output.

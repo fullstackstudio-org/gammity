@@ -353,6 +353,25 @@ impl Validator {
         }
         let f = &s.failover;
         self.min("settings.failover.down_after_s", f.down_after_s, 1);
+        self.range(
+            "settings.failover.low_bitrate_percent",
+            f.low_bitrate_percent.into(),
+            1,
+            99,
+        );
+        self.min("settings.failover.low_bitrate_s", f.low_bitrate_s, 1);
+        self.range(
+            "settings.failover.switch_settle_ms",
+            f.switch_settle_ms.into(),
+            0,
+            10_000,
+        );
+        self.range(
+            "settings.failover.switch_max_wait_s",
+            f.switch_max_wait_s.into(),
+            1,
+            60,
+        );
         self.fail_on("settings.failover.fail_on", &f.fail_on);
         let q = &s.quality;
         self.quality_checks(
@@ -1262,6 +1281,28 @@ impl Validator {
 
         if let Some(t) = s.backup.down_after_s {
             self.min(&format!("{base}.backup.down_after_s"), t, 1);
+        }
+        if let Some(v) = s.backup.low_bitrate_percent {
+            self.range(
+                &format!("{base}.backup.low_bitrate_percent"),
+                v.into(),
+                1,
+                99,
+            );
+        }
+        if let Some(v) = s.backup.low_bitrate_s {
+            self.min(&format!("{base}.backup.low_bitrate_s"), v, 1);
+        }
+        if let Some(v) = s.backup.switch_settle_ms {
+            self.range(
+                &format!("{base}.backup.switch_settle_ms"),
+                v.into(),
+                0,
+                10_000,
+            );
+        }
+        if let Some(v) = s.backup.switch_max_wait_s {
+            self.range(&format!("{base}.backup.switch_max_wait_s"), v.into(), 1, 60);
         }
         if let Some(list) = &s.backup.fail_on {
             self.fail_on(&format!("{base}.backup.fail_on"), list);

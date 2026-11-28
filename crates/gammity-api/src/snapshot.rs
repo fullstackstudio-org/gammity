@@ -101,6 +101,8 @@ pub struct StreamSample {
     pub active_priority: Option<u32>,
     /// Input switches since the API started.
     pub failovers: u64,
+    /// Input switches per cause and their gaps, since the API started.
+    pub switches: crate::metrics::SwitchCounts,
     /// Restarts of the stream task.
     pub restarts: Option<u64>,
     /// Inputs in config order.
@@ -334,6 +336,7 @@ pub fn collect(api: &ApiState) -> Snapshot {
                 })
                 .collect();
 
+            let switches = api.metrics().switches(id);
             StreamSample {
                 id: id.to_owned(),
                 status: row.map_or(StreamState::Starting, |r| r.status),
@@ -360,7 +363,8 @@ pub fn collect(api: &ApiState) -> Snapshot {
                     })
                     .collect(),
                 active_priority: runtime.active_input(&sid).map(|i| i.priority),
-                failovers: api.metrics().failovers(id),
+                failovers: switches.total(),
+                switches,
                 restarts: info.as_ref().map(|i| i.stats.restarts.get()),
                 inputs,
                 outputs,

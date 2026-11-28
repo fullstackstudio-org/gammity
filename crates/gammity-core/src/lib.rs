@@ -80,13 +80,13 @@ pub use source::{Demand, Source, SourceCtx, SourceError, SourceFactory, SourceKe
 pub use stream::backup::{BackupMode, BackupPolicy, Health};
 pub use stream::control::{
     BackupHandle, BackupStatus, InputBackupStatus, StreamEvent, StreamEventKind, StreamEvents,
-    SwitchRecord,
+    SwitchMetrics, SwitchRecord,
 };
 pub use stream::health::HealthSignal;
 pub use stream::on_demand::{OnDemand, Wake};
 pub use stream::stages::{
     CaMode, CaPlan, CaSelect, EitFeed, EitPolicy, LiveEit, PidMapping, ProcessingSpec,
-    ProcessorFactory, ProgramPlan, PsiMode, PsiVersionStore, StageFactory, StageSlot,
+    ProcessorFactory, ProgramPlan, PsiMode, PsiVersionStore, StageFactory, StageSlot, Timestamps,
 };
 pub use stream::{
     CarryState, InputSlotSpec, PacketStage, PassAll, PassthroughPipeline, Pipeline,

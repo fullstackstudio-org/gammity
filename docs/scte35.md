@@ -21,9 +21,13 @@ An SCTE-35 PID of the input is an elementary stream like any other:
 
 ### Timestamps
 
-A cue's splice time is `pts_time + pts_adjustment` on the 90 kHz clock of the program. No TS path
-of gammity changes PTS or DTS: PCR restamping for constant-bitrate UDP and in the multiplexer keeps
-the PCR on the source clock, and a looped file or an input switch only marks a discontinuity. So
+A cue's splice time is `pts_time + pts_adjustment` on the 90 kHz clock of the program. PCR
+restamping for constant-bitrate UDP and in the multiplexer keeps the PCR on the source clock and
+leaves PTS and DTS alone, and a looped file only marks a discontinuity. The one place that moves
+the timeline is an input switch with `processing.timestamps: "continuous"` (the default, see
+[failover.md](failover.md)): PCR, PTS and DTS of the new input are shifted so the output timeline
+continues, and the `pts_adjustment` of every cue that follows is shifted by the same amount (cues
+inserted by hand included), so splice times stay right. With `"passthrough"` nothing is shifted and
 `pts_adjustment` stays as it came in.
 
 The fMP4 remux (DASH, HLS with `container: "fmp4"`) starts its own timeline. There the event time

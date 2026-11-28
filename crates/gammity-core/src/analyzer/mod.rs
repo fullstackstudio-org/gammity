@@ -495,7 +495,13 @@ impl Analyzer {
         let state = &mut self.pids.pids[idx];
         state.packets += 1;
         state.window_packets = state.window_packets.saturating_add(1);
-        let cc = state.cc.check(&p);
+        // The continuity counter of null packets is undefined (ISO/IEC 13818-1, 2.4.3.3); a CBR
+        // multiplex often sends them all with the same counter.
+        let cc = if pid == PID_NULL {
+            CcEvent::Ok
+        } else {
+            state.cc.check(&p)
+        };
         if cc == CcEvent::Error {
             state.cc_errors += 1;
             t.cc_errors += 1;
@@ -840,5 +846,16 @@ mod tests {
         let s = h.snapshot();
         assert!(!s.onair, "PSI only");
         assert!(s.bitrate_bps > 0);
+    }
+
+    #[test]
+    fn null_packets_have_no_continuity_counter() {
+        let h = AnalyzerHandle::new();
+        let mut a = Analyzer::new(h.clone());
+        let t0 = Instant::now();
+        for _ in 0..50 {
+            a.feed(&pkt(0x1FFF, 0, false), t0);
+        }
+        assert_eq!(h.cc_errors(), 0);
     }
 }

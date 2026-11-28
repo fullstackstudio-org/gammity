@@ -17,12 +17,14 @@ use gammity_config::model::{
     Adapter, BackupMode as ConfigBackupMode, CaMode as ConfigCaMode, Descramble,
     FailOn as ConfigFailOn, Failover, Input, OnAllFailed, Output, PassDrop,
     PidLayout as ConfigPidLayout, PidSelector, Processing, PsiMode as ConfigPsiMode, Settings,
-    Softcam, Stream, TdtMode, default_initial_delay_s,
+    Softcam, Stream, TdtMode, Timestamps as ConfigTimestamps, default_initial_delay_s,
 };
-use gammity_core::stream::backup::{AllFailed, BackupMode, BackupPolicy, FailOn};
+use gammity_core::stream::backup::{
+    AllFailed, BackupMode, BackupPolicy, FailOn, LowBitrate, SwitchTiming,
+};
 use gammity_core::stream::stages::{
     CaMode, EitPolicy, Lang, Languages, LiveEit, LiveService, PidLayout, PidRef, ServiceSpec,
-    SiPolicy, SiTables, TdtPolicy, codec_by_name,
+    SiPolicy, SiTables, TdtPolicy, Timestamps, codec_by_name,
 };
 use gammity_core::{
     AnalyzerHandle, BackupHandle, CaSelect, Demand, HealthSignal, InputRuntime, InputSlotSpec,
@@ -505,6 +507,7 @@ pub fn backup_policy(stream: &Stream, global: &Failover, adapters: &[Adapter]) -
         no_psi: false,
         scrambled: false,
         cc_errors: false,
+        low_bitrate: false,
     };
     let default_fail_on =
         stream.backup.fail_on.is_none() && global.fail_on == Failover::default().fail_on;
@@ -522,6 +525,7 @@ pub fn backup_policy(stream: &Stream, global: &Failover, adapters: &[Adapter]) -
             ConfigFailOn::NoPsi => fail_on.no_psi = true,
             ConfigFailOn::Scrambled => fail_on.scrambled = true,
             ConfigFailOn::CcErrors => fail_on.cc_errors = true,
+            ConfigFailOn::LowBitrate => fail_on.low_bitrate = true,
         }
     }
     let secs = |s: u32| Duration::from_secs(u64::from(s));
@@ -541,6 +545,16 @@ pub fn backup_policy(stream: &Stream, global: &Failover, adapters: &[Adapter]) -
         },
         warm_standby: v.warm_standby,
         fail_on,
+        warm_on_degraded: v.warm_on_degraded,
+        warm_grace: secs(v.warm_grace_s),
+        low_bitrate: LowBitrate {
+            percent: v.low_bitrate_percent.clamp(1, 99),
+            after: secs(v.low_bitrate_s.max(1)),
+        },
+        switch: SwitchTiming {
+            settle: Duration::from_millis(u64::from(v.switch_settle_ms)),
+            max_wait: secs(v.switch_max_wait_s.max(1)),
+        },
     }
 }
 
@@ -679,6 +693,10 @@ pub fn processing_spec(
             }
         }),
         ca_select: Vec::new(),
+        timestamps: match p.timestamps {
+            ConfigTimestamps::Continuous => Timestamps::Continuous,
+            ConfigTimestamps::Passthrough => Timestamps::Passthrough,
+        },
     }
 }
 

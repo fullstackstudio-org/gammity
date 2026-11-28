@@ -92,6 +92,11 @@ default_value!(failover_down_after_s: u32 = 5);
 default_value!(failover_return_after_s: u32 = 10);
 default_value!(failover_start_delay_s: u32 = 5);
 default_value!(fail_on: Vec<FailOn> = vec![FailOn::NoData, FailOn::NoPsi]);
+default_value!(failover_warm_grace_s: u32 = 10);
+default_value!(failover_low_bitrate_percent: u8 = 50);
+default_value!(failover_low_bitrate_s: u32 = 3);
+default_value!(failover_switch_settle_ms: u32 = 300);
+default_value!(failover_switch_max_wait_s: u32 = 10);
 
 // inputs
 default_value!(udp_port: u16 = 1234);

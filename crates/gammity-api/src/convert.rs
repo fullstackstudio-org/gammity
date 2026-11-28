@@ -584,7 +584,18 @@ pub(crate) fn backup_info(status: &gammity_core::BackupStatus) -> dto::BackupInf
             to: s.to.clone(),
             reason: s.reason.clone(),
             at_ms: s.at_ms,
+            measured: s.metrics.as_ref().map(switch_measured),
         }),
+    }
+}
+
+/// The API form of a switch measurement.
+pub(crate) fn switch_measured(m: &gammity_core::SwitchMetrics) -> dto::SwitchMeasured {
+    dto::SwitchMeasured {
+        cause: m.cause.to_owned(),
+        gap_ms: m.gap_ms(),
+        keyframe_aligned: m.keyframe_aligned,
+        wait_ms: m.wait_ms,
     }
 }
 
@@ -603,6 +614,7 @@ pub(crate) fn stream_event(e: &gammity_core::StreamEvent) -> dto::StreamEventInf
         reason: e.reason.clone(),
         at_ms: e.at_ms,
         scte35: None,
+        switch: e.switch.as_ref().map(switch_measured),
     }
 }
 

@@ -78,7 +78,7 @@ pub use settings::{
 pub use stream::{
     Backup, BackupMode, EffectiveFailover, FailOn, Failover, Languages, OnAllFailed, OnDemand,
     PassDrop, PidLayout, PidMapEntry, Processing, Psi, PsiMode, Scte35, ServiceInfo, Stream,
-    TdtMode, default_initial_delay_s,
+    TdtMode, Timestamps, default_initial_delay_s,
 };
 
 pub use ui::{UiConfig, UiServer};

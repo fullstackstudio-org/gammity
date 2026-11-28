@@ -25,6 +25,12 @@
 //!   `keep_last` stays on the active input; `stop` deactivates the stream until an input
 //!   recovers.
 //!
+//! - Degraded warm-up: when the active input is running but degraded (continuity errors, or
+//!   its bitrate fell below a share of its recent average: `low_bitrate`), the standby inputs
+//!   are started already (`preparing`), whether or not those conditions are in `fail_on`. If
+//!   the active input then fails, the target is warm and the switch is seamless; if it
+//!   recovers, the standby inputs stop again `warm_grace` after the last degraded moment.
+//!
 //! Mode `passive` fails over to the next input in priority order (after the last comes the
 //! first) and stops the previous one; it never returns by itself. Mode `disabled` never switches
 //! by itself. A manual selection ([`BackupController::set_manual`]) overrides every mode until
@@ -77,6 +83,8 @@ pub struct FailOn {
     pub scrambled: bool,
     /// Continuity errors above the threshold.
     pub cc_errors: bool,
+    /// Bitrate below a share of the recent average ([`LowBitrate`]).
+    pub low_bitrate: bool,
 }
 
 impl Default for FailOn {
@@ -87,6 +95,45 @@ impl Default for FailOn {
             no_psi: true,
             scrambled: false,
             cc_errors: false,
+            low_bitrate: false,
+        }
+    }
+}
+
+/// When an input counts as `low_bitrate`: its bitrate over the last second stayed below
+/// `percent` % of its average over the last half minute for `after`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LowBitrate {
+    /// Share of the recent average, in percent.
+    pub percent: u8,
+    /// How long the bitrate must stay below it.
+    pub after: Duration,
+}
+
+impl Default for LowBitrate {
+    fn default() -> Self {
+        Self {
+            percent: 50,
+            after: Duration::from_secs(3),
+        }
+    }
+}
+
+/// How a switch is made (see [`crate::stream::splice`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SwitchTiming {
+    /// The target must deliver data for this long before it may go on air.
+    pub settle: Duration,
+    /// A switch happens at the latest this long after it was decided, also when the target
+    /// never delivered a keyframe.
+    pub max_wait: Duration,
+}
+
+impl Default for SwitchTiming {
+    fn default() -> Self {
+        Self {
+            settle: Duration::from_millis(300),
+            max_wait: Duration::from_secs(10),
         }
     }
 }
@@ -110,6 +157,14 @@ pub struct BackupPolicy {
     pub warm_standby: bool,
     /// Conditions that make an input unhealthy.
     pub fail_on: FailOn,
+    /// Start the standby inputs while the active input is degraded.
+    pub warm_on_degraded: bool,
+    /// How long standby inputs started for a degraded input keep running after it recovered.
+    pub warm_grace: Duration,
+    /// The `low_bitrate` condition.
+    pub low_bitrate: LowBitrate,
+    /// Readiness and the cap of a switch.
+    pub switch: SwitchTiming,
 }
 
 impl Default for BackupPolicy {
@@ -123,6 +178,10 @@ impl Default for BackupPolicy {
             on_all_failed: AllFailed::KeepLast,
             warm_standby: false,
             fail_on: FailOn::default(),
+            warm_on_degraded: true,
+            warm_grace: Duration::from_secs(10),
+            low_bitrate: LowBitrate::default(),
+            switch: SwitchTiming::default(),
         }
     }
 }
@@ -138,6 +197,8 @@ pub struct Conditions {
     pub scrambled: bool,
     /// Continuity errors above the threshold.
     pub cc_errors: bool,
+    /// Bitrate below a share of the recent average.
+    pub low_bitrate: bool,
 }
 
 impl Conditions {
@@ -147,7 +208,13 @@ impl Conditions {
         no_psi: true,
         scrambled: false,
         cc_errors: false,
+        low_bitrate: false,
     };
+
+    /// Degraded but not necessarily failed: continuity errors or a low bitrate.
+    pub fn degraded(&self) -> bool {
+        self.cc_errors || self.low_bitrate
+    }
 
     /// The first condition that holds and is in `fail_on`.
     pub fn cause(&self, fail_on: FailOn) -> Option<Cause> {
@@ -159,6 +226,8 @@ impl Conditions {
             Some(Cause::Scrambled)
         } else if fail_on.cc_errors && self.cc_errors {
             Some(Cause::CcErrors)
+        } else if fail_on.low_bitrate && self.low_bitrate {
+            Some(Cause::LowBitrate)
         } else {
             None
         }
@@ -176,6 +245,8 @@ pub enum Cause {
     Scrambled,
     /// Too many continuity errors.
     CcErrors,
+    /// Bitrate far below its recent average.
+    LowBitrate,
 }
 
 impl Cause {
@@ -186,6 +257,7 @@ impl Cause {
             Self::NoPsi => "no_psi",
             Self::Scrambled => "scrambled",
             Self::CcErrors => "cc_errors",
+            Self::LowBitrate => "low_bitrate",
         }
     }
 }
@@ -353,6 +425,8 @@ pub struct BackupController {
     /// round of them means every input failed.
     quiet_failovers: usize,
     preparing: bool,
+    /// Standby inputs run because the active input was degraded, until then.
+    warm_until: Option<Instant>,
     events: Vec<BackupEvent>,
 }
 
@@ -384,6 +458,7 @@ impl BackupController {
             all_failed: false,
             quiet_failovers: 0,
             preparing: false,
+            warm_until: None,
             events: Vec::new(),
         }
     }
@@ -424,6 +499,11 @@ impl BackupController {
         self.events.push(BackupEvent::Manual { input });
     }
 
+    /// The last measured conditions of the active input (for logs).
+    pub fn active_conditions(&self) -> Option<Conditions> {
+        self.active.and_then(|a| self.slots[a].cond)
+    }
+
     /// The manual selection, if any.
     pub fn manual(&self) -> Option<usize> {
         self.manual
@@ -432,6 +512,33 @@ impl BackupController {
     /// The active input.
     pub fn active(&self) -> Option<usize> {
         self.active
+    }
+
+    /// The input a switch would most likely go to while standby inputs are being prepared
+    /// (`preparing`): the stream task warms it up (buffers it) so the switch can be
+    /// seamless. `None` while nothing is being prepared or under a manual selection.
+    pub fn standby_target(&self, now: Instant) -> Option<usize> {
+        let a = self.active?;
+        if self.manual.is_some() || !self.preparing || self.slots.len() < 2 {
+            return None;
+        }
+        match self.policy.mode {
+            BackupMode::Active => self.best_healthy(Some(a), now).or_else(|| {
+                self.order
+                    .iter()
+                    .copied()
+                    .find(|&i| i != a && self.slots[i].running)
+            }),
+            BackupMode::Passive => {
+                let n = self.order.len();
+                let pos = self.order.iter().position(|&i| i == a).unwrap_or(0);
+                let healthy = (1..n)
+                    .map(|k| self.order[(pos + k) % n])
+                    .find(|&i| self.health(i, now) == Health::Healthy);
+                Some(healthy.unwrap_or_else(|| self.next_in_order(a)))
+            }
+            BackupMode::Disabled => None,
+        }
     }
 
     /// Whether input `i` should run (be subscribed and analyzed).
@@ -586,6 +693,7 @@ impl BackupController {
         let from = self.active;
         self.active = Some(to);
         self.preparing = false;
+        self.warm_until = None;
         if !matches!(reason, SwitchReason::Return) {
             self.all_failed = false;
         }
@@ -609,6 +717,22 @@ impl BackupController {
                 Some(cause) => BackupEvent::InputDown { input: i, cause },
             });
         }
+    }
+
+    /// Whether the active input `a` keeps the standby inputs warm at `now` because it is
+    /// degraded (or was, less than `warm_grace` ago).
+    fn degraded_warm(&mut self, a: usize, now: Instant) -> bool {
+        if !self.policy.warm_on_degraded {
+            self.warm_until = None;
+            return false;
+        }
+        let past_grace = self.grace_end(a).is_none_or(|end| now >= end);
+        let degraded =
+            self.slots[a].running && past_grace && self.slots[a].cond.is_some_and(|c| c.degraded());
+        if degraded {
+            self.warm_until = Some(now + self.policy.warm_grace);
+        }
+        self.warm_until.is_some_and(|until| now < until)
     }
 
     /// The healthy input with the highest priority, other than `except`.
@@ -637,7 +761,8 @@ impl BackupController {
         };
         let down = self.down_for(a, now);
         let prepare_after = self.policy.start_delay.min(self.policy.down_after);
-        self.preparing = down.is_some_and(|d| d >= prepare_after);
+        let warm = self.degraded_warm(a, now);
+        self.preparing = down.is_some_and(|d| d >= prepare_after) || warm;
         if let Some(d) = down
             && d >= self.policy.down_after
         {
@@ -695,7 +820,8 @@ impl BackupController {
         }
         let down = self.down_for(a, now);
         let prepare_after = self.policy.start_delay.min(self.policy.down_after);
-        self.preparing = down.is_some_and(|d| d >= prepare_after);
+        let warm = self.degraded_warm(a, now);
+        self.preparing = down.is_some_and(|d| d >= prepare_after) || warm;
         if let Some(d) = down
             && d >= self.policy.down_after
         {
@@ -1260,6 +1386,137 @@ mod tests {
             actions: vec![(40.0, Action::Manual(Some(1)))],
             expect: vec![(30.0, Some(0)), (40.2, Some(1))],
         });
+    }
+
+    #[test]
+    fn a_degraded_input_warms_up_the_next_one_without_switching() {
+        let t0 = Instant::now();
+        let at = |s: f64| t0 + Duration::from_secs_f64(s);
+        let policy = BackupPolicy {
+            mode: BackupMode::Passive,
+            down_after: Duration::from_secs(5),
+            start_delay: Duration::from_secs(1),
+            initial_delay: Some(Duration::from_secs(1)),
+            warm_grace: Duration::from_secs(10),
+            ..policy()
+        };
+        let descs = [
+            InputDesc {
+                priority: 1,
+                initial_delay: Duration::from_secs(1),
+            },
+            InputDesc {
+                priority: 1,
+                initial_delay: Duration::from_secs(1),
+            },
+        ];
+        let mut ctl = BackupController::new(&descs, policy);
+        let healthy = Conditions::default();
+        let low = Conditions {
+            low_bitrate: true,
+            ..Conditions::default()
+        };
+        let mut t = 0.0;
+        let step = |ctl: &mut BackupController, t: &mut f64, until: f64, c0: Conditions| {
+            while *t < until {
+                *t += 0.1;
+                for i in 0..2 {
+                    if ctl.wants_running(i) {
+                        ctl.report(i, if i == 0 { c0 } else { healthy }, at(*t));
+                    }
+                }
+                ctl.tick(at(*t));
+            }
+        };
+        step(&mut ctl, &mut t, 3.0, healthy);
+        assert!(!ctl.wants_running(1), "cold standby while healthy");
+        assert_eq!(ctl.standby_target(at(t)), None);
+        // Low bitrate is not in fail_on: no switch, but the next input warms up.
+        step(&mut ctl, &mut t, 4.0, low);
+        assert!(ctl.wants_running(1), "the next input is started");
+        assert!(ctl.snapshot(at(t)).preparing);
+        assert_eq!(ctl.active(), Some(0));
+        step(&mut ctl, &mut t, 6.0, low);
+        assert_eq!(ctl.standby_target(at(t)), Some(1));
+        // Recovered: the warm input keeps running for warm_grace, then stops.
+        step(&mut ctl, &mut t, 14.0, healthy);
+        assert!(ctl.wants_running(1), "still within the grace period");
+        step(&mut ctl, &mut t, 16.5, healthy);
+        assert!(!ctl.wants_running(1), "stopped after the grace period");
+        assert_eq!(ctl.active(), Some(0));
+        // Degraded and then failing: the warm input takes over.
+        let dead = Conditions {
+            no_data: true,
+            ..Conditions::default()
+        };
+        step(&mut ctl, &mut t, 18.0, low);
+        assert!(ctl.wants_running(1));
+        step(&mut ctl, &mut t, 23.5, dead);
+        assert_eq!(ctl.active(), Some(1));
+        let switches: Vec<_> = ctl
+            .take_events()
+            .into_iter()
+            .filter(|e| matches!(e, BackupEvent::Switch { .. }))
+            .collect();
+        assert_eq!(switches.len(), 2, "start and one failover: {switches:?}");
+    }
+
+    #[test]
+    fn warm_on_degraded_can_be_switched_off_and_low_bitrate_can_fail_over() {
+        let t0 = Instant::now();
+        let descs = [
+            InputDesc {
+                priority: 1,
+                initial_delay: Duration::ZERO,
+            },
+            InputDesc {
+                priority: 2,
+                initial_delay: Duration::ZERO,
+            },
+        ];
+        let low = Conditions {
+            low_bitrate: true,
+            ..Conditions::default()
+        };
+        let mut off = BackupController::new(
+            &descs,
+            BackupPolicy {
+                warm_on_degraded: false,
+                ..policy()
+            },
+        );
+        let mut fail = BackupController::new(
+            &descs,
+            BackupPolicy {
+                down_after: Duration::from_secs(2),
+                fail_on: FailOn {
+                    low_bitrate: true,
+                    ..FailOn::default()
+                },
+                ..policy()
+            },
+        );
+        for k in 1..=40u64 {
+            let now = t0 + Duration::from_millis(k * 100);
+            for ctl in [&mut off, &mut fail] {
+                for i in 0..2 {
+                    if ctl.wants_running(i) {
+                        ctl.report(i, if i == 0 { low } else { Conditions::default() }, now);
+                    }
+                }
+                ctl.tick(now);
+            }
+        }
+        assert!(!off.wants_running(1), "no warm-up when switched off");
+        assert_eq!(off.active(), Some(0));
+        assert_eq!(fail.active(), Some(1), "low_bitrate in fail_on fails over");
+        assert!(fail.take_events().iter().any(|e| matches!(
+            e,
+            BackupEvent::Switch {
+                reason: SwitchReason::Failover(Cause::LowBitrate),
+                ..
+            }
+        )));
     }
 
     #[test]
