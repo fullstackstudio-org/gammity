@@ -59,7 +59,7 @@
     box-shadow: var(--shadow-pop);
   }
   .modal.wide {
-    width: min(620px, calc(100vw - 32px));
+    width: min(760px, calc(100vw - 32px));
   }
   .modal::backdrop {
     background: rgb(10 16 15 / 0.5);
@@ -93,6 +93,8 @@
     outline: 2px solid var(--accent);
   }
   .body {
+    max-height: calc(100vh - 220px);
+    overflow-y: auto;
     padding: 8px 18px 12px;
     display: flex;
     flex-direction: column;

@@ -452,6 +452,11 @@ export function labelOf(key: string): string {
     mhz: 'MHz',
     dvb: 'DVB',
     ip: 'IP',
+    ca: 'CA',
+    cas: 'CA',
+    ci: 'CI',
+    ts: 'TS',
+    api: 'API',
     pbkeylen: 'Key length',
     streamid: 'Stream ID',
   };
@@ -465,4 +470,32 @@ export function hintOf(description: string | undefined): string {
   const flat = description.replace(/`/g, '').replace(/\s*\n\s*/g, ' ').trim();
   const end = flat.search(/[.!?](\s|$)/);
   return end >= 0 && end < 200 ? flat.slice(0, end + 1) : flat.slice(0, 200);
+}
+
+/**
+ * Rows of a list of secrets that are still empty (stored tokens that need typing again after a
+ * removal). `prune` drops empty rows, so they have to be found in the form's own data.
+ */
+export function emptySecretRows(model: SchemaModel, node: Node, value: unknown, at: (string | number)[] = []): Issue[] {
+  const out: Issue[] = [];
+  const visit = (n: Node, v: unknown, here: (string | number)[]) => {
+    if (v === null || v === undefined) return;
+    const shape = model.shape(n);
+    if (shape.kind === 'array' && Array.isArray(v)) {
+      const itemKind = model.shape(shape.item ?? {}).kind;
+      v.forEach((x, i) => {
+        if (itemKind === 'secret' && x === '') {
+          out.push({ path: formatPath([...here, i]), message: 'Type this value again or remove the row.' });
+        } else visit(shape.item ?? {}, x, [...here, i]);
+      });
+    } else if (shape.kind === 'object' && typeof v === 'object') {
+      for (const [k, p] of Object.entries(shape.node.properties ?? {})) visit(p, (v as Record<string, unknown>)[k], [...here, k]);
+    } else if (shape.kind === 'union' && typeof v === 'object') {
+      const tag = (v as Record<string, unknown>)[shape.tagKey ?? 'type'];
+      const variant = shape.variants?.find((x) => x.tag === tag)?.node;
+      if (variant) visit(variant, v, here);
+    }
+  };
+  visit(node, value, at);
+  return out;
 }

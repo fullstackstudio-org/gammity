@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { scrollfade } from '../lib/scrollfade';
   // Create or edit one DVB adapter with a form drawn from the config schema. The tuning is a union
   // keyed by the delivery system (`dvbs2`, `dvbt2`, ...); LNB and DiSEqC only exist for satellite
   // systems. Saving sends the revision the form was loaded at (If-Match): a 409 offers to re-apply
@@ -18,6 +19,8 @@
   import FormScope from '../lib/form/FormScope.svelte';
   import Field from '../lib/form/Field.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
+  import ReviewDialog from '../lib/components/ReviewDialog.svelte';
+  import { stableJson } from '../lib/streamedit';
   import Icon from '../lib/components/Icon.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
   import ReadOnlyNote from '../lib/components/ReadOnlyNote.svelte';
@@ -45,8 +48,10 @@
     dvr_buffer_kb: 'reception',
     no_data_restart_s: 'reception',
     descramble: 'descramble',
+    ci: 'descramble',
   };
-  const tabOf = (path: string): TabKey => TAB_OF[path.split(/[.[]/)[0]] ?? 'general';
+  // An external CI adapter has one page: everything it needs sits on General.
+  const tabOf = (path: string): TabKey => (draft?.type === 'ci' ? 'general' : (TAB_OF[path.split(/[.[]/)[0]] ?? 'general'));
 
   /** Starting tunings, so a new adapter shows the settings of its delivery system at once. */
   const START: Record<string, Obj> = {
@@ -70,6 +75,7 @@
   let tab = $state<TabKey>('general');
   let attempted = $state(false);
   let saving = $state(false);
+  let reviewing = $state(false);
   let serverIssues = $state.raw<Issue[]>([]);
   let general = $state<string | null>(null);
   let conflict = $state<{ revision: string | null } | null>(null);
@@ -77,7 +83,13 @@
 
   const aprops = $derived(model && adapterNode ? (model.resolve(adapterNode).node.properties ?? {}) : {});
   const editable = $derived(live.canEditConfig);
+  const isCi = $derived(draft?.type === 'ci');
+  const shownTabs = $derived(isCi ? TABS.slice(0, 1) : TABS);
   const satellite = $derived(isSatellite(draft?.tune?.system));
+  $effect.pre(() => {
+    if (draft?.type === 'ci' && !draft.ci) draft.ci = {};
+  });
+  const muxIds = $derived(live.muxes.map((m) => m.id));
 
   /** The form as it would be saved: pruned, and without LNB/DiSEqC for a non-satellite system. */
   const mine = $derived.by(() => {
@@ -86,6 +98,13 @@
     if (!satellite) {
       delete out.lnb;
       delete out.diseqc;
+    }
+    // An external CI adapter has no tuner.
+    if (draft?.type === 'ci') {
+      delete out.tune;
+      delete out.lnb;
+      delete out.diseqc;
+      delete out.descramble;
     }
     return out;
   });
@@ -188,6 +207,22 @@
     if (issues.length > 0) tab = tabOf(issues[0].path);
   }
 
+  /** Editing an existing adapter asks first: the diff and what saving does to the running channels. */
+  function review() {
+    if (mode === 'new') {
+      void save();
+      return;
+    }
+    attempted = true;
+    general = null;
+    if (clientIssues.length > 0) {
+      openFirstProblem(clientIssues);
+      toasts.show('warn', 'Some settings need attention before the adapter can be saved.');
+      return;
+    }
+    reviewing = true;
+  }
+
   async function save(overwrite = false) {
     if (!model || !adapterNode || !editable) return;
     attempted = true;
@@ -227,6 +262,7 @@
       } else general = errorText(e);
     } finally {
       saving = false;
+      reviewing = false;
     }
   }
 
@@ -335,8 +371,9 @@
       </div>
     {/if}
 
-    <div class="tabs" role="tablist" aria-label="Sections">
-      {#each TABS as t (t.key)}
+    {#if shownTabs.length > 1}
+    <div class="tabs hscroll" use:scrollfade role="tablist" aria-label="Sections">
+      {#each shownTabs as t (t.key)}
         {@const n = counts(t.key)}
         <button type="button" role="tab" id="tab-{t.key}" aria-selected={tab === t.key} aria-controls="panel-{t.key}" class:active={tab === t.key} onclick={() => (tab = t.key)}>
           {t.label}
@@ -344,13 +381,18 @@
         </button>
       {/each}
     </div>
+    {/if}
+
+    <datalist id="mux-ids">
+      {#each muxIds as m (m)}<option value={m}></option>{/each}
+    </datalist>
 
     <form
       class="panel body"
       novalidate
       onsubmit={(e) => {
         e.preventDefault();
-        void save();
+        review();
       }}
     >
       {#key ctx}
@@ -361,7 +403,17 @@
                 <Field node={aprops.id} bind:value={draft.id} path="id" required locked={mode === 'edit'} />
                 <Field node={aprops.name} bind:value={draft.name} path="name" />
                 <Field node={aprops.enabled} bind:value={draft.enabled} path="enabled" label="Enabled (the adapter stays tuned)" />
+                <Field node={aprops.type} bind:value={draft.type} path="type" label="Kind of adapter" />
               </div>
+              {#if isCi}
+                <p class="intro">An external CI card: the multiplex is written through the card and read back descrambled. It needs no tuner.</p>
+                <div class="fgrid">
+                  <Field node={aprops.multiplex} bind:value={draft.multiplex} path="multiplex" required label="Multiplex to descramble" />
+                  <Field node={aprops.bitrate_mbps} bind:value={draft.bitrate_mbps} path="bitrate_mbps" />
+                  <Field node={aprops.adapter} bind:value={draft.adapter} path="adapter" label="DVB adapter number" />
+                </div>
+                <Field node={aprops.ci} bind:value={draft.ci} path="ci" label="CI card" required />
+              {:else}
               <fieldset class="hw">
                 <legend>Hardware</legend>
                 <div class="f">
@@ -390,6 +442,7 @@
                   <Field node={aprops.device_path} bind:value={draft.device_path} path="device_path" />
                 </div>
               </fieldset>
+              {/if}
             {:else if tab === 'tuning'}
               <p class="intro">The delivery system decides which settings apply. Satellite adapters also need the LNB and, behind a switch, the DiSEqC ports.</p>
               <Field node={aprops.tune} bind:value={draft.tune} path="tune" label="Delivery system" required />
@@ -410,6 +463,8 @@
             {:else}
               <p class="intro">Default descrambling for the inputs of this adapter that have none of their own.</p>
               <Field node={aprops.descramble} bind:value={draft.descramble} path="descramble" label="Default descrambling" />
+              <p class="intro">A CAM in the CI slot of this card, with its own settings.</p>
+              <Field node={aprops.ci} bind:value={draft.ci} path="ci" label="CAM in the CI slot" />
             {/if}
           </div>
         </FormScope>
@@ -422,10 +477,19 @@
         <span class="sp"></span>
         <a class="btn" href={back}>Cancel</a>
         <button type="submit" class="btn primary" disabled={!editable || saving || (mode === 'edit' && !dirty)}>
-          {saving ? 'Saving' : mode === 'new' ? 'Create adapter' : 'Save changes'}
+          {saving ? 'Saving' : mode === 'new' ? 'Create adapter' : 'Review changes'}
         </button>
       </footer>
     </form>
+    <ReviewDialog
+      bind:open={reviewing}
+      before={stableJson(baseObj, 2)}
+      after={stableJson(mine, 2)}
+      planPath={`/adapters/${encodeURIComponent(id ?? '')}/plan`}
+      planBody={() => mine}
+      {saving}
+      onconfirm={() => save()}
+    />
   {/if}
 </div>
 
@@ -527,7 +591,7 @@
     position: absolute;
     left: 8px;
     right: 8px;
-    bottom: -1px;
+    bottom: 0;
     height: 3px;
     border-radius: 3px 3px 0 0;
     background: var(--accent);

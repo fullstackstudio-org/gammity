@@ -41,6 +41,22 @@ async function login(page: Page, user: string) {
   await expect(page.getByRole('navigation', { name: 'Main menu' })).toBeVisible();
 }
 
+/** The review dialog of a change: its confirm button starts with "Save" and may name the impact. */
+async function confirmSave(page: Page) {
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: /^Save/ }).click();
+}
+
+async function reviewAndSave(page: Page) {
+  await page.getByRole('button', { name: 'Review changes' }).click();
+  await confirmSave(page);
+}
+
+function configInFile(): Record<string, any> {
+  return JSON.parse(readFileSync(CONFIG, 'utf8'));
+}
+
 async function signedIn(browser: Browser, user: string) {
   const context = await browser.newContext();
   const page = await context.newPage();
@@ -130,7 +146,7 @@ test('create a multiplex from two streams, see it run and remove a service', asy
   await page.goto('/#/multiplexes/e2e-mux/edit');
   await page.getByRole('tab', { name: 'Services' }).click();
   await page.getByRole('button', { name: 'Remove service 2' }).click();
-  await page.getByRole('button', { name: 'Save changes' }).click();
+  await reviewAndSave(page);
   await expect(page.getByText('Multiplex e2e-mux saved.')).toBeVisible();
   await expect(page.getByRole('cell', { name: 'On air' })).toHaveCount(1, { timeout: 30_000 });
   expect(multiplexesInFile().find((m) => m.id === 'e2e-mux')?.services).toHaveLength(1);
@@ -159,7 +175,7 @@ test('secrets stay hidden and are kept when the form is saved without touching t
   await expect(page.locator('input[type="password"]')).toHaveCount(0);
   await page.getByRole('tab', { name: 'General' }).click();
   await page.getByLabel('Name', { exact: true }).fill('Secret keeper');
-  await page.getByRole('button', { name: 'Save changes' }).click();
+  await reviewAndSave(page);
   await expect(page.getByText('Stream e2e-secret saved.')).toBeVisible();
   const saved = streamsInFile().find((s) => s.id === 'e2e-secret') as unknown as { inputs: { passphrase?: string }[] };
   expect(saved.inputs[0].passphrase).toBe('secret-passphrase-123');
@@ -185,21 +201,21 @@ test('two browsers editing one stream: the second gets the conflict message and 
   await expect(second.getByLabel('Name', { exact: true })).toHaveValue('Demo channel');
 
   await first.getByLabel('Name', { exact: true }).fill('Renamed by the first');
-  await first.getByRole('button', { name: 'Save changes' }).click();
+  await reviewAndSave(first);
   await expect(first.getByText('Stream demo saved.')).toBeVisible();
 
   // The second browser is told that the config changed, without blocking the form.
   await expect(second.getByText('The configuration changed.')).toBeVisible();
   await second.bringToFront();
   await second.getByLabel('Description', { exact: true }).fill('Written by the second');
-  await second.getByRole('button', { name: 'Save changes' }).click();
+  await reviewAndSave(second);
   await expect(second.getByText('The configuration changed since you opened this form')).toBeVisible();
   expect(streamsInFile().find((s) => s.id === 'demo')?.description).toBeUndefined();
 
   await second.getByRole('button', { name: 'Reload and re-apply' }).click();
   await expect(second.getByLabel('Name', { exact: true })).toHaveValue('Renamed by the first');
   await expect(second.getByLabel('Description', { exact: true })).toHaveValue('Written by the second');
-  await second.getByRole('button', { name: 'Save changes' }).click();
+  await reviewAndSave(second);
   await expect(second.getByText('Stream demo saved.')).toBeVisible();
 
   const demo = streamsInFile().find((s) => s.id === 'demo');
@@ -214,6 +230,7 @@ test('the JSON editor validates and saves with a diff', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 1600 });
   await login(page, 'admin');
   await page.goto('/#/config');
+  await expect(page).toHaveURL(/#\/settings\/json$/);
   await expect(page.locator('.cm-content')).toBeVisible();
   await page.getByRole('button', { name: 'Validate' }).click();
   await expect(page.getByText('The server accepts this config.')).toBeVisible();
@@ -234,15 +251,17 @@ test('the JSON editor validates and saves with a diff', async ({ page }) => {
   expect(text).toContain(current);
   await page.locator('.cm-content').fill(text.replace(current, 'Edited in the JSON editor'));
   await page.getByRole('button', { name: 'Review and save' }).click();
-  await expect(page.getByRole('group', { name: 'Changes to the config' })).toContainText('Edited in the JSON editor');
-  await page.getByRole('button', { name: 'Save config' }).click();
+  await expect(page.getByRole('dialog').getByRole('group', { name: 'Changes' })).toContainText('Edited in the JSON editor');
+  await confirmSave(page);
   await expect(page.getByText(/Config saved/)).toBeVisible();
   expect(streamsInFile().find((s) => s.id === 'demo')?.name).toBe('Edited in the JSON editor');
 });
 
 test('users: add, turn off and delete a user', async ({ page }) => {
   await login(page, 'admin');
-  await page.getByRole('link', { name: 'Users', exact: true }).click();
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Settings categories' }).getByRole('link', { name: 'Users', exact: true }).click();
+  await expect(page).toHaveURL(/#\/settings\/users$/);
   await page.getByRole('button', { name: 'Add user' }).first().click();
   await page.getByLabel('User name').fill('e2e-temp');
   await page.getByLabel('Password', { exact: true }).fill('temporary-pass-1');
@@ -260,6 +279,8 @@ test('an observer sees no editing controls', async ({ page }) => {
   await page.goto('/#/streams');
   await expect(page.getByRole('link', { name: 'Add stream' })).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Users', exact: true })).toHaveCount(0);
+  await page.goto('/#/settings');
+  await expect(page.getByRole('navigation', { name: 'Settings categories' }).getByRole('link', { name: 'Users', exact: true })).toHaveCount(0);
   await page.goto('/#/multiplexes');
   await expect(page.getByRole('link', { name: 'Add multiplex' })).toHaveCount(0);
   await page.goto('/#/streams');
@@ -323,3 +344,290 @@ for (const role of ['operator', 'observer']) {
     await expect(page.getByLabel('API token', { exact: true })).toBeVisible();
   });
 }
+
+// ---- Settings area -------------------------------------------------------------------------
+
+const settingsMenu = (page: Page) => page.getByRole('navigation', { name: 'Settings categories' });
+
+test('navigation: the header keeps the daily pages, the rest lives in Settings, old addresses redirect', async ({ page }) => {
+  await login(page, 'admin');
+  const header = page.getByRole('navigation', { name: 'Main menu' });
+  for (const name of ['Overview', 'Streams', 'Mosaic', 'Multiplexes', 'Adapters', 'Sessions', 'EPG']) {
+    await expect(header.getByRole('link', { name, exact: true })).toBeVisible();
+  }
+  for (const name of ['Users', 'System', 'Logs', 'Config', 'CAS']) {
+    await expect(header.getByRole('link', { name, exact: true })).toHaveCount(0);
+  }
+  await expect(page.getByRole('link', { name: 'Settings', exact: true })).toBeVisible();
+
+  for (const [old, now] of [
+    ['users', 'users'],
+    ['config', 'json'],
+    ['system', 'system'],
+    ['logs', 'logs'],
+  ]) {
+    await page.goto(`/#/${old}`);
+    await expect(page).toHaveURL(new RegExp(`#/settings/${now}$`));
+  }
+  await page.goto('/#/softcams');
+  await expect(page.getByRole('heading', { name: 'Conditional access' })).toBeVisible();
+  await expect(settingsMenu(page).getByRole('link', { name: 'Conditional access' })).toHaveAttribute('aria-current', 'page');
+});
+
+test('every key of the covered config objects is drawn by some settings group', async () => {
+  const schema = JSON.parse(readFileSync(join(here, '..', '..', 'schema', 'gammity.schema.json'), 'utf8'));
+  const { COVERED_OBJECTS, MENU, keysFor } = await import('../src/lib/settings');
+  const resolve = (node: any): any => (node.$ref ? schema.$defs[node.$ref.replace('#/$defs/', '')] : (node.anyOf?.map((n: any) => n.$ref).filter(Boolean)[0] ? schema.$defs[node.anyOf.find((n: any) => n.$ref).$ref.replace('#/$defs/', '')] : node));
+  const groups = MENU.flatMap((m) => m.sections).flatMap((sec) => sec.groups ?? []);
+  for (const name of COVERED_OBJECTS) {
+    const keys = Object.keys(resolve(schema.properties[name]).properties);
+    const drawn = new Set(groups.filter((g) => g.path === name).flatMap((g) => keysFor(g, keys)));
+    expect([...drawn].sort(), `keys of ${name}`).toEqual([...keys].sort());
+  }
+});
+
+test('settings: change the log level and add an http listener, review the diff and save', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/settings/logging');
+  await expect(page.getByRole('heading', { name: 'Logging', exact: true })).toBeVisible();
+  await page.getByLabel(/^Level/).selectOption('debug');
+  await page.getByRole('button', { name: 'Review changes' }).click();
+  await expect(page.getByRole('dialog').getByRole('group', { name: 'Changes' })).toContainText('debug');
+  await confirmSave(page);
+  await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
+  await expect.poll(() => configInFile().logging?.level).toBe('debug');
+
+  await page.goto('/#/settings/http');
+  await page.getByRole('button', { name: 'Add listener' }).click();
+  await page.getByRole('region', { name: 'listener 2' }).getByLabel(/^Bind/).fill('127.0.0.1:18099');
+  await reviewAndSave(page);
+  await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
+  await expect
+    .poll(() => (configInFile().http.listeners as { bind: string }[]).map((l) => l.bind))
+    .toEqual(['127.0.0.1:18080', '127.0.0.1:18099']);
+});
+
+test('settings: an access backend keeps its secret when another field is edited', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/settings/access');
+  await page.getByRole('button', { name: 'Add backend' }).click();
+  const card = page.getByRole('region', { name: 'backend 1' });
+  await card.getByLabel(/^ID/).fill('e2e-auth');
+  await card.getByLabel(/^URL/).fill('http://auth.invalid/check');
+  await card.getByRole('button', { name: 'Add entry' }).click();
+  await card.getByLabel('Headers name 1').fill('Authorization');
+  await card.locator('input[type="password"]').fill('Bearer e2e-backend-secret');
+  await reviewAndSave(page);
+  await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
+  await expect.poll(() => configInFile().auth.backends[0].headers.Authorization).toBe('Bearer e2e-backend-secret');
+
+  // The server shows the stored secret as ***, and so does the form.
+  const shown = await page.evaluate(async () => (await (await fetch('/api/v1/config')).json()).data.config.auth.backends[0].headers.Authorization);
+  expect(shown).toBe('***');
+  await page.reload();
+  await expect(page.getByRole('region', { name: 'backend 1' }).getByText('Stored')).toBeVisible();
+
+  // Another field changes; the placeholder goes back to the server and the stored value stays.
+  await page.getByRole('region', { name: 'backend 1' }).getByLabel(/^Timeout/).fill('2500');
+  await reviewAndSave(page);
+  await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
+  await expect.poll(() => configInFile().auth.backends[0].timeout_ms).toBe(2500);
+  expect(configInFile().auth.backends[0].headers.Authorization).toBe('Bearer e2e-backend-secret');
+});
+
+test('settings: revoked tokens can be added, and a removal asks for the others again', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/settings/access');
+  const tokens = page.getByRole('group', { name: 'Revoked tokens' });
+  await tokens.getByPlaceholder('Add a token').fill('revoked-one');
+  await tokens.getByRole('button', { name: 'Add', exact: true }).click();
+  await reviewAndSave(page);
+  await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
+  await expect.poll(() => configInFile().auth.token_deny).toEqual(['revoked-one']);
+
+  // Adding another keeps the stored one (the server restores it by position).
+  await tokens.getByPlaceholder('Add a token').fill('revoked-two');
+  await tokens.getByRole('button', { name: 'Add', exact: true }).click();
+  await reviewAndSave(page);
+  await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
+  await expect.poll(() => configInFile().auth.token_deny).toEqual(['revoked-one', 'revoked-two']);
+
+  // Removing the first one: the other cannot be matched any more and has to be typed again.
+  await tokens.getByRole('button', { name: 'Remove Revoked tokens 1' }).click();
+  await expect(tokens.getByText(/needs typing again/)).toBeVisible();
+  await page.getByRole('button', { name: 'Review changes' }).click();
+  await expect(page.getByText('Type this value again or remove the row.').first()).toBeVisible();
+  await tokens.getByRole('textbox', { name: 'Revoked tokens 1' }).fill('revoked-two');
+  await reviewAndSave(page);
+  await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
+  await expect.poll(() => configInFile().auth.token_deny).toEqual(['revoked-two']);
+});
+
+test('settings: two browsers, the second gets the conflict message and can re-apply', async ({ browser }) => {
+  const first = await signedIn(browser, 'admin');
+  const second = await signedIn(browser, 'admin');
+  await first.goto('/#/settings/logging');
+  await second.goto('/#/settings/logging');
+  await expect(first.getByLabel(/^Level/)).toBeVisible();
+  await expect(second.getByLabel(/^Level/)).toBeVisible();
+  await first.getByLabel(/^Level/).selectOption('warn');
+  await reviewAndSave(first);
+  await expect(first.getByText(/^Saved \(/).last()).toBeVisible();
+
+  await second.bringToFront();
+  await second.getByLabel(/^Ring size/).fill('777');
+  await reviewAndSave(second);
+  await expect(second.getByText('The configuration changed since you opened this form')).toBeVisible();
+  await second.getByRole('button', { name: 'Reload and re-apply' }).click();
+  await expect(second.getByLabel(/^Level/)).toHaveValue('warn');
+  await expect(second.getByLabel(/^Ring size/)).toHaveValue('777');
+  await reviewAndSave(second);
+  await expect(second.getByText(/^Saved \(/).last()).toBeVisible();
+  await expect.poll(() => configInFile().logging.level).toBe('warn');
+  await expect.poll(() => configInFile().logging.ring_size).toBe(777);
+  await first.context().close();
+  await second.context().close();
+});
+
+test('settings: an observer sees the forms read-only', async ({ page }) => {
+  await login(page, 'observer');
+  await page.goto('/#/settings/logging');
+  await expect(page.getByRole('heading', { name: 'Logging', exact: true })).toBeVisible();
+  await expect(page.getByLabel(/^Level/)).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Review changes' })).toHaveCount(0);
+  await expect(page.getByText(/can look at the configuration but not change it/)).toBeVisible();
+});
+
+test('the review dialog names the impact the server plans, and falls back to the diff without it', async ({ page }) => {
+  const envelope = (data: unknown) => ({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, data, revision: '' }) });
+  await login(page, 'admin');
+
+  // A local change: one calm line, the button says what restarts.
+  await page.route('**/api/v1/streams/demo/plan', (route) =>
+    route.fulfill(
+      envelope({
+        base_revision: 'x',
+        severity: 'local',
+        summary: 'Only demo restarts briefly; all other channels keep running.',
+        items: [{ kind: 'stream', id: 'demo', action: 'restart', severity: 'local', description: 'Name changes', interrupts: true, affected_streams: ['demo'], fields: ['name'] }],
+      }),
+    ),
+  );
+  await page.goto('/#/streams/demo/edit');
+  await page.getByLabel('Name', { exact: true }).fill('Impact test');
+  await page.getByRole('button', { name: 'Review changes' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText('Only demo restarts briefly; all other channels keep running.')).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Save and restart 1 channel' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Back to editing' }).click();
+  await expect(dialog).toBeHidden();
+
+  // A wide change names the channels; a restart of the process says so loudly.
+  await page.route('**/api/v1/config/plan', (route) =>
+    route.fulfill(
+      envelope({
+        base_revision: 'x',
+        severity: 'process_restart',
+        summary: 'The HTTP listeners change; gammity has to restart.',
+        items: [{ kind: 'section', id: 'http', action: 'restart', severity: 'process_restart', description: 'listeners', interrupts: true, affected_streams: ['demo', 'second'], fields: ['http.listeners'] }],
+      }),
+    ),
+  );
+  await page.goto('/#/settings/logging');
+  await page.getByLabel(/^Ring size/).fill('1234');
+  await page.getByRole('button', { name: 'Review changes' }).click();
+  await expect(dialog.getByRole('alert').filter({ hasText: 'This change restarts gammity' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Save and restart gammity' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Back to editing' }).click();
+
+  // An older server without the plan endpoint: just the diff.
+  await page.unroute('**/api/v1/config/plan');
+  await page.route('**/api/v1/config/plan', (route) => route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ ok: false, error: { code: 'not_found', message: 'no' } }) }));
+  await page.getByRole('button', { name: 'Review changes' }).click();
+  await expect(dialog.getByRole('group', { name: 'Changes' })).toContainText('1234');
+  await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeVisible();
+});
+
+test('an external CI adapter has its own fields and sends no tuning', async ({ page }) => {
+  await login(page, 'admin');
+  let sent: Record<string, unknown> | null = null;
+  await page.route('**/api/v1/adapters', async (route) => {
+    if (route.request().method() === 'POST') {
+      sent = route.request().postDataJSON();
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, data: { id: 'ci-test', revision: 'x' }, revision: 'x' }) });
+    } else await route.continue();
+  });
+  await page.goto('/#/adapters/+new');
+  await page.getByLabel('Kind of adapter').selectOption('ci');
+  await expect(page.getByRole('tab', { name: 'Tuning' })).toHaveCount(0);
+  await page.getByLabel(/^ID/).first().fill('ci-test');
+  await page.getByLabel(/^Multiplex to descramble/).fill('e2e-mux');
+  await page.getByLabel(/^Device/).first().fill('1');
+  await page.getByLabel(/^CA delay/).fill('3');
+  await page.getByRole('button', { name: 'Create adapter' }).click();
+  await expect.poll(() => sent).not.toBeNull();
+  const body = sent as unknown as Record<string, any>;
+  expect(body.type).toBe('ci');
+  expect(body.multiplex).toBe('e2e-mux');
+  expect(body.ci.device).toBe(1);
+  expect(body.ci.ca_delay_s).toBe(3);
+  expect(body.tune).toBeUndefined();
+});
+
+test('tab bars do not scroll vertically', async ({ page }) => {
+  await login(page, 'admin');
+  for (const route of ['/#/streams/demo', '/#/streams/demo/edit', '/#/adapters', '/#/multiplexes', '/#/epg', '/#/cas']) {
+    await page.goto(route);
+    await page.waitForTimeout(400);
+    const bad = await page.evaluate(() =>
+      [...document.querySelectorAll<HTMLElement>('.tabs, [role="tablist"], nav[aria-label$="sections"]')]
+        .filter((el) => el.scrollHeight > el.clientHeight)
+        .map((el) => `${el.className} ${el.scrollHeight}>${el.clientHeight}`),
+    );
+    expect(bad, route).toEqual([]);
+  }
+});
+
+test('the id of a stream can be changed: validated, reviewed with its impact, then sent as a rename', async ({ page }) => {
+  const envelope = (data: unknown) => ({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, data, revision: 'x' }) });
+  await login(page, 'admin');
+  await page.goto('/#/streams/second/edit');
+  const idField = page.getByLabel(/^ID/).first();
+  await expect(idField).toBeEnabled();
+
+  // The same rules as on create, and an id that is taken is refused before anything is sent.
+  await idField.fill('Bad Id');
+  await page.getByRole('button', { name: 'Review changes' }).click();
+  await expect(page.getByText(/Not valid/).first()).toBeVisible();
+  await idField.fill('demo');
+  await page.getByRole('button', { name: 'Review changes' }).click();
+  await expect(page.getByText('A stream or multiplex with this id already exists. Pick another id.').first()).toBeVisible();
+  await expect(page.getByRole('dialog')).toBeHidden();
+
+  await page.route('**/api/v1/streams/second/rename/plan', (route) =>
+    route.fulfill(
+      envelope({
+        base_revision: 'x',
+        severity: 'wide',
+        summary: 'Renaming second restarts it and updates 1 multiplex.',
+        items: [
+          { kind: 'stream', id: 'second', action: 'rename', severity: 'local', description: 'Viewers on /play/second are disconnected', interrupts: true, affected_streams: ['second'], fields: ['id'] },
+          { kind: 'multiplex', id: 'e2e-mux', action: 'update', severity: 'meta', description: 'Service reference is updated', interrupts: false, affected_streams: [], fields: ['services[0].stream'] },
+        ],
+      }),
+    ),
+  );
+  let sent: Record<string, unknown> | null = null;
+  await page.route('**/api/v1/streams/second/rename', async (route) => {
+    sent = route.request().postDataJSON();
+    await route.fulfill(envelope({ id: 'second-renamed', revision: 'y' }));
+  });
+  await idField.fill('second-renamed');
+  await page.getByRole('button', { name: 'Review changes' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText(/second becomes second-renamed/)).toBeVisible();
+  await expect(dialog.getByText('Service reference is updated')).toBeVisible();
+  await dialog.getByRole('button', { name: /^Save and restart/ }).click();
+  await expect.poll(() => sent).toEqual({ id: 'second-renamed' });
+  await expect(page).toHaveURL(/#\/streams\/second-renamed$/);
+});

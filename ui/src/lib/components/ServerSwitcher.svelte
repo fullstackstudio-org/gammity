@@ -56,7 +56,7 @@
   }
 </script>
 
-<label class="switch" class:remote={target.remote}>
+<label class="srv" class:remote={target.remote}>
   <span class="sr">Server</span>
   <select
     {value}
@@ -95,7 +95,12 @@
 </Modal>
 
 <style>
-  .switch select {
+  .srv {
+    position: relative;
+    display: inline-flex;
+    flex: none;
+  }
+  .srv select {
     height: 30px;
     max-width: 180px;
     padding: 0 8px;
@@ -106,7 +111,7 @@
     font: inherit;
     font-size: 13.5px;
   }
-  .switch.remote select {
+  .srv.remote select {
     border-color: var(--accent);
     color: var(--accent);
     font-weight: 600;

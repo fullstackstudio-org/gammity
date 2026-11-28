@@ -82,3 +82,52 @@ export function mergeStream(base: Obj, mine: Obj, theirs: Obj): Merged {
   }
   return result;
 }
+
+/** Pretty JSON with the keys sorted, so a different key order never shows as a change. */
+export function stableJson(value: unknown, indent?: number): string {
+  const sort = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(sort);
+    if (v && typeof v === 'object') {
+      return Object.fromEntries(
+        Object.entries(v as Obj)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([k, x]) => [k, sort(x)]),
+      );
+    }
+    return v;
+  };
+  return JSON.stringify(sort(value), null, indent);
+}
+
+const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * Three-way merge that goes down into objects (a list or a scalar counts as one setting): two
+ * people who changed different settings of the same section both keep their changes.
+ */
+export function mergeDeep(base: Obj, mine: Obj, theirs: Obj): Merged {
+  const result: Merged = { value: {}, mine: [], theirs: [], clashes: [] };
+  const pick = (b: unknown, m: unknown, t: unknown, path: string): unknown => {
+    if (same(m, b)) {
+      if (!same(t, b)) result.theirs.push(path);
+      return t;
+    }
+    if (same(t, b) || same(t, m)) {
+      result.mine.push(path);
+      return m;
+    }
+    if (isObj(m) && isObj(t) && (isObj(b) || b === undefined)) {
+      const out: Obj = {};
+      const bb = isObj(b) ? b : {};
+      for (const key of new Set([...Object.keys(bb), ...Object.keys(m), ...Object.keys(t)])) {
+        const v = pick(bb[key], m[key], t[key], path === '' ? key : `${path}.${key}`);
+        if (v !== undefined) out[key] = v;
+      }
+      return out;
+    }
+    result.clashes.push(path);
+    return m;
+  };
+  result.value = (pick(base, mine, theirs, '') ?? {}) as Obj;
+  return result;
+}

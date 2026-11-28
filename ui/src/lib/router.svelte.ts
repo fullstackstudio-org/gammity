@@ -1,6 +1,8 @@
 // Tiny hash router: the route is the part after "#/". `#/streams/<id>` is the page of a stream,
 // `#/streams/<id>/<tab>` one of its tabs; `#/multiplexes/<id>` is the page of a multiplex.
 
+import { sectionOf, type SectionKey } from './settings';
+
 export interface Route {
   path: string;
   label: string;
@@ -9,6 +11,8 @@ export interface Route {
   admin?: boolean;
   /** Not in the menu: reached from the server switcher (when `ui.servers` lists servers). */
   servers?: boolean;
+  /** Not in the header: a page that belongs to the Settings area. */
+  hidden?: boolean;
 }
 
 export const routes: Route[] = [
@@ -19,13 +23,29 @@ export const routes: Route[] = [
   { path: '/adapters', label: 'Adapters', icon: 'adapter' },
   { path: '/sessions', label: 'Sessions', icon: 'sessions' },
   { path: '/epg', label: 'EPG', icon: 'epg' },
-  { path: '/cas', label: 'CAS', icon: 'key' },
-  { path: '/system', label: 'System', icon: 'system' },
-  { path: '/logs', label: 'Logs', icon: 'logs' },
-  { path: '/config', label: 'Config', icon: 'config' },
-  { path: '/users', label: 'Users', icon: 'users', admin: true },
+  { path: '/settings', label: 'Settings', icon: 'gear', hidden: true },
+  // The live state of softcams and CA systems; it sits in Settings > Conditional access.
+  { path: '/cas', label: 'Conditional access', icon: 'key', hidden: true },
   { path: '/servers', label: 'All servers', icon: 'system', servers: true },
 ];
+
+/** Pages that moved into Settings; their old addresses still work. */
+const LEGACY: Record<string, SectionKey> = {
+  '/users': 'users',
+  '/config': 'json',
+  '/system': 'system',
+  '/logs': 'logs',
+};
+
+/** Whether a route belongs to the Settings area (the gear in the header is lit). */
+export function inSettings(path: string): boolean {
+  return path === '/settings' || path === '/cas';
+}
+
+export function settingsHref(key: SectionKey): string {
+  return `#/settings/${key}`;
+}
+
 
 export type StreamTab = 'overview' | 'inputs' | 'outputs' | 'analysis' | 'sessions' | 'logs' | 'config';
 
@@ -81,6 +101,7 @@ interface Location {
   adapterView: AdapterView;
   adapterTab: AdapterTab;
   casTab: CasTab;
+  settingsSection: SectionKey;
 }
 
 /** Marks the "new stream" or "new multiplex" page; `+` cannot appear in an id. */
@@ -89,7 +110,11 @@ const DEVICES = '+devices';
 
 function current(): Location {
   const raw = window.location.hash.replace(/^#/, '');
-  const path = raw.startsWith('/') ? raw.split('?')[0] : '';
+  let path = raw.startsWith('/') ? raw.split('?')[0] : '';
+  if (LEGACY[path]) {
+    path = `/settings/${LEGACY[path]}`;
+    window.history.replaceState(null, '', `#${path}`);
+  }
   const base: Location = {
     path: fallback.path,
     streamId: null,
@@ -101,7 +126,12 @@ function current(): Location {
     adapterView: 'list',
     adapterTab: 'overview',
     casTab: 'softcams',
+    settingsSection: 'general',
   };
+  if (path === '/settings' || path.startsWith('/settings/')) {
+    const key = path.slice('/settings/'.length);
+    return { ...base, path: '/settings', settingsSection: sectionOf(key) ? (key as SectionKey) : 'general' };
+  }
   if (path === '/softcams') return { ...base, path: '/cas' };
   if (path === '/cas/systems') return { ...base, path: '/cas', casTab: 'systems' };
   if (path.startsWith(STREAM_PREFIX) && path.length > STREAM_PREFIX.length) {
@@ -152,6 +182,7 @@ class RouterState {
   adapterView = $state<AdapterView>(current().adapterView);
   adapterTab = $state<AdapterTab>(current().adapterTab);
   casTab = $state<CasTab>(current().casTab);
+  settingsSection = $state<SectionKey>(current().settingsSection);
 
   constructor() {
     window.addEventListener('hashchange', () => {
@@ -166,6 +197,7 @@ class RouterState {
       this.adapterView = here.adapterView;
       this.adapterTab = here.adapterTab;
       this.casTab = here.casTab;
+      this.settingsSection = here.settingsSection;
     });
   }
 

@@ -8,6 +8,8 @@
   import Banners from './lib/components/Banners.svelte';
   import TallyRibbon from './lib/components/TallyRibbon.svelte';
   import TopBar from './lib/components/TopBar.svelte';
+  import SettingsShell from './lib/components/SettingsShell.svelte';
+  import { sectionOf } from './lib/settings';
   import Toasts from './lib/components/Toasts.svelte';
   import Config from './pages/Config.svelte';
   import Epg from './pages/Epg.svelte';
@@ -137,19 +139,36 @@
       {:else if router.path === '/epg'}
         <Epg />
       {:else if router.path === '/cas'}
-        <Cas />
-      {:else if router.path === '/system'}
-        <System />
-      {:else if router.path === '/logs'}
-        <Logs />
-      {:else if router.path === '/config'}
-        <Config />
-      {:else if router.path === '/users'}
-        {#await import('./pages/Users.svelte')}
-          <div class="loading" aria-busy="true">Loading users.</div>
-        {:then users}
-          <users.default />
-        {/await}
+        <SettingsShell current="cas">
+          <Cas />
+        </SettingsShell>
+      {:else if router.path === '/settings'}
+        {@const section = sectionOf(router.settingsSection)}
+        {#if section}
+          <SettingsShell current={section.key}>
+            {#key section.key}
+              {#if section.kind === 'form'}
+                {#await import('./pages/SettingsForm.svelte')}
+                  <div class="loading" aria-busy="true">Loading the settings.</div>
+                {:then form}
+                  <form.default {section} />
+                {/await}
+              {:else if section.key === 'users'}
+                {#await import('./pages/Users.svelte')}
+                  <div class="loading" aria-busy="true">Loading users.</div>
+                {:then users}
+                  <users.default />
+                {/await}
+              {:else if section.key === 'system'}
+                <System />
+              {:else if section.key === 'logs'}
+                <Logs />
+              {:else}
+                <Config />
+              {/if}
+            {/key}
+          </SettingsShell>
+        {/if}
       {/if}
   </main>
 </div>

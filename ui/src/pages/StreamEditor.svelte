@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { scrollfade } from '../lib/scrollfade';
   // Create or edit one stream with a form drawn from the config schema. Saving sends the revision
   // the form was loaded at (If-Match): when the config moved on meanwhile the server answers 409
   // and the page offers to re-apply the edits on the latest version, or to overwrite after a
@@ -18,6 +19,8 @@
   import FormScope from '../lib/form/FormScope.svelte';
   import Field from '../lib/form/Field.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
+  import ReviewDialog from '../lib/components/ReviewDialog.svelte';
+  import { stableJson } from '../lib/streamedit';
   import Icon from '../lib/components/Icon.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
   import ReadOnlyNote from '../lib/components/ReadOnlyNote.svelte';
@@ -43,6 +46,7 @@
   let tab = $state<StreamTabKey>('general');
   let attempted = $state(false);
   let saving = $state(false);
+  let reviewing = $state(false);
   let serverIssues = $state.raw<Issue[]>([]);
   let general = $state<string | null>(null);
   let conflict = $state<{ revision: string | null } | null>(null);
@@ -52,7 +56,14 @@
 
   const mine = $derived(model && streamNode ? (prune(model, streamNode, draft) as Obj | undefined) ?? {} : {});
   const dirty = $derived(JSON.stringify(mine) !== JSON.stringify(baseObj));
-  const clientIssues = $derived(model && streamNode ? validate(model, streamNode, mine) : []);
+  /** The id was changed on an existing stream: a rename, which also updates what refers to it. */
+  const renamed = $derived(mode === 'edit' && !!id && typeof mine.id === 'string' && mine.id !== id);
+  const idIssues = $derived<Issue[]>(
+    renamed && (live.streams.some((s) => s.id === mine.id) || live.muxes.some((m) => m.id === mine.id))
+      ? [{ path: 'id', message: 'A stream or multiplex with this id already exists. Pick another id.' }]
+      : [],
+  );
+  const clientIssues = $derived<Issue[]>(model && streamNode ? [...validate(model, streamNode, mine), ...idIssues] : idIssues);
   const shown = $derived<Issue[]>(attempted ? [...clientIssues, ...serverIssues] : serverIssues);
 
   $effect(() => {
@@ -225,6 +236,22 @@
     if (issues.length > 0) tab = tabOf(issues[0].path);
   }
 
+  /** Editing an existing stream asks first: the diff and what saving does to the running channels. */
+  function review() {
+    if (mode === 'new') {
+      void save();
+      return;
+    }
+    attempted = true;
+    general = null;
+    if (clientIssues.length > 0) {
+      openFirstProblem(clientIssues);
+      toasts.show('warn', 'Some settings need attention before the stream can be saved.');
+      return;
+    }
+    reviewing = true;
+  }
+
   async function save(overwrite = false) {
     if (!model || !streamNode || !editable) return;
     attempted = true;
@@ -238,18 +265,36 @@
     serverIssues = [];
     try {
       const rev = overwrite ? await freshRevision() : revision;
-      const reply =
-        mode === 'new'
-          ? await api.change<StreamWrite>('POST', '/streams', rev, mine)
-          : await api.change<StreamWrite>('PUT', `/streams/${encodeURIComponent(id ?? '')}`, rev, mine);
-      toasts.show('ok', mode === 'new' ? `Stream ${reply.data.id} created.` : `Stream ${reply.data.id} saved.`);
+      let reply: { data: StreamWrite };
+      if (mode === 'new') {
+        reply = await api.change<StreamWrite>('POST', '/streams', rev, mine);
+      } else if (renamed) {
+        // Other edits are saved under the old id first; then the rename moves the stream and
+        // updates what refers to it (multiplexes, other streams, EPG mappings) in one change.
+        const oldId = id ?? '';
+        const rest = { ...mine, id: oldId };
+        let at = rev;
+        if (stableJson(rest) !== stableJson({ ...baseObj, id: oldId })) {
+          const put = await api.change<StreamWrite>('PUT', `/streams/${encodeURIComponent(oldId)}`, at, rest);
+          at = put.data.revision;
+          baseObj = { ...baseObj, ...rest, id: baseObj.id };
+          revision = at;
+        }
+        reply = await api.change<StreamWrite>('POST', `/streams/${encodeURIComponent(oldId)}/rename`, at, { id: mine.id });
+      } else {
+        reply = await api.change<StreamWrite>('PUT', `/streams/${encodeURIComponent(id ?? '')}`, rev, mine);
+      }
+      const newId = reply.data.id ?? (mine.id as string);
+      toasts.show('ok', mode === 'new' ? `Stream ${newId} created.` : renamed ? `Stream renamed to ${newId}.` : `Stream ${newId} saved.`);
       baseObj = mine;
       revision = reply.data.revision;
-      window.location.hash = streamHref(reply.data.id);
+      window.location.hash = streamHref(newId);
     } catch (e) {
       if (e instanceof ApiFailure) {
         if (e.status === 409 && e.code === 'revision_conflict') {
           conflict = { revision: e.revision };
+        } else if (renamed && (e.status === 404 || e.status === 405) && e.code !== 'stream_not_found') {
+          general = 'This server cannot rename a stream yet. Nothing was renamed.';
         } else if (e.code === 'stream_exists') {
           serverIssues = [{ path: 'id', message: 'A stream with this id already exists. Pick another id.' }];
           tab = 'general';
@@ -267,6 +312,7 @@
       } else general = errorText(e);
     } finally {
       saving = false;
+      reviewing = false;
     }
   }
 
@@ -389,7 +435,7 @@
       </div>
     {/if}
 
-    <div class="tabs" role="tablist" aria-label="Sections">
+    <div class="tabs hscroll" use:scrollfade role="tablist" aria-label="Sections">
       {#each STREAM_TABS as t (t.key)}
         {@const n = counts(t.key)}
         <button
@@ -428,7 +474,7 @@
       novalidate
       onsubmit={(e) => {
         e.preventDefault();
-        void save();
+        review();
       }}
     >
       {#key ctx}
@@ -436,7 +482,7 @@
         <div role="tabpanel" id="panel-{tab}" aria-labelledby="tab-{tab}" class="sec">
           {#if tab === 'general'}
             <div class="fgrid">
-              <Field node={sprops.id} bind:value={draft.id} path="id" required locked={mode === 'edit'} />
+              <Field node={sprops.id} bind:value={draft.id} path="id" required />
               <Field node={sprops.name} bind:value={draft.name} path="name" />
               <Field node={sprops.description} bind:value={draft.description} path="description" />
               <Field node={sprops.tags} bind:value={draft.tags} path="tags" />
@@ -475,10 +521,28 @@
         <span class="sp"></span>
         <a class="btn" href={back}>Cancel</a>
         <button type="submit" class="btn primary" disabled={!editable || saving || (mode === 'edit' && !dirty)}>
-          {saving ? 'Saving' : mode === 'new' ? 'Create stream' : 'Save changes'}
+          {saving ? 'Saving' : mode === 'new' ? 'Create stream' : 'Review changes'}
         </button>
       </footer>
     </form>
+    <ReviewDialog
+      bind:open={reviewing}
+      before={stableJson(baseObj, 2)}
+      after={stableJson(mine, 2)}
+      planPath={renamed ? `/streams/${encodeURIComponent(id ?? '')}/rename/plan` : `/streams/${encodeURIComponent(id ?? '')}/plan`}
+      planBody={() => (renamed ? { id: mine.id } : mine)}
+      {saving}
+      onconfirm={() => save()}
+    >
+      {#snippet note()}
+        {#if renamed}
+          <p class="renamed">
+            <strong>{id} becomes {mine.id}.</strong> Viewers on the old address are disconnected and its play URLs stop working.
+            The server updates multiplexes, other streams and EPG mappings that name this stream.
+          </p>
+        {/if}
+      {/snippet}
+    </ReviewDialog>
   {/if}
 </div>
 
@@ -580,7 +644,7 @@
     position: absolute;
     left: 8px;
     right: 8px;
-    bottom: -1px;
+    bottom: 0;
     height: 3px;
     border-radius: 3px 3px 0 0;
     background: var(--accent);
@@ -633,5 +697,9 @@
   }
   .sp {
     flex: 1;
+  }
+  .renamed {
+    margin: 0;
+    font-size: 14px;
   }
 </style>
