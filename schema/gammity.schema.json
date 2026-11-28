@@ -2234,7 +2234,7 @@
               "type": "null"
             }
           ],
-          "description": "EIT handling. Default: `pass`, or `drop` when the stream has an `epg`."
+          "description": "EIT handling of a stream without `epg`. Default: `pass`. With an `epg` section the EIT is\ngenerated from the EPG and replaces the input EIT; this setting is then ignored."
         },
         "mode": {
           "$ref": "#/$defs/PsiMode",
@@ -2635,7 +2635,7 @@
         },
         {
           "const": "generate",
-          "description": "Generate from the system clock.",
+          "description": "Generate a TDT from the system clock (no TOT).",
           "type": "string"
         }
       ]

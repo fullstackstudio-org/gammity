@@ -19,9 +19,9 @@ use std::sync::Arc;
 use gammity_config::model::{Settings, Stream};
 use gammity_config::{Config, ConfigDiff, StreamChange};
 use gammity_core::{
-    ApplyPlan, PsiVersionStore, RegistryConfig, RuntimeRegistry, SessionRegistry, SourceRegistry,
-    StreamId, StreamRuntime, StreamSettings, Supervisor, SupervisorConfig, SupervisorView,
-    TaskTracker,
+    ApplyPlan, LiveEit, PsiVersionStore, RegistryConfig, RuntimeRegistry, SessionRegistry,
+    SourceRegistry, StreamId, StreamRuntime, StreamSettings, Supervisor, SupervisorConfig,
+    SupervisorView, TaskTracker,
 };
 use gammity_output::PlayRegistry;
 use tokio_util::sync::CancellationToken;
@@ -106,6 +106,12 @@ impl Engine {
     /// The source registry.
     pub fn sources(&self) -> &SourceRegistry {
         &self.registry
+    }
+
+    /// The live EIT handle of a running stream (the EIT generator writes into it). A stream
+    /// that is added again gets a new handle.
+    pub fn live_eit(&self, id: &StreamId) -> Option<LiveEit> {
+        self.extras.get(id).map(|e| e.analyzers.eit.clone())
     }
 
     /// The config applied last.

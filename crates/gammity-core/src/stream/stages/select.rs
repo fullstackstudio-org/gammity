@@ -31,7 +31,7 @@ use crate::chunk::TsChunk;
 use crate::stream::stages::filter_remap::PidTable;
 use crate::stream::stages::psi_builder::{InputService, PmtHook, build_output};
 use crate::stream::stages::si::{EitIds, EitRewriter, SdtWatcher};
-use crate::stream::stages::{InputProgram, ProcessingSpec, ProgramPlan, PsiMode, SiPolicy};
+use crate::stream::stages::{EitPolicy, InputProgram, ProcessingSpec, ProgramPlan, PsiMode};
 use crate::stream::{Selector, StageCtx};
 
 /// The program selector. See the module docs.
@@ -134,7 +134,7 @@ impl ProgramSelector {
             (PsiMode::Regenerate, None) => return,
         };
         self.eit_ids = match (&plan.input, &plan.output) {
-            (Some(i), Some(o)) if self.spec.tables.eit == SiPolicy::Pass => Some(EitIds {
+            (Some(i), Some(o)) if self.spec.tables.eit == EitPolicy::Pass => Some(EitIds {
                 input_service: i.pmt.program_number,
                 service: o.pmt.program_number,
                 tsid: o.pat.transport_stream_id,

@@ -106,6 +106,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     // The EPG sources load and refresh on their own; the API serves their store.
     let epg = epg::start(&tracker, &cancel);
     let api = api.with_epg(epg.clone());
+    let mut eit = epg::EitGenerators::new(epg.store().clone(), &tracker, &cancel);
     api.start();
     let mut listeners = Listeners::new(play.clone(), Some(api.clone()));
 
@@ -115,6 +116,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     play.set_trusted_proxies(config.http.trusted_proxies.clone());
     engine.apply(Arc::clone(&config)).await;
     epg::apply(&epg, &config);
+    epg::apply_eit(&mut eit, &engine, &config);
     let failed = listeners
         .apply(&config.http.listeners, config.users.len())
         .await;
@@ -144,7 +146,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
                     // Sessions of removed or disabled users end now (they are also refused
                     // per request).
                     api.auth().prune();
-                    apply_config(&store, &mut engine, &mut listeners, &epg, &config).await;
+                    apply_config(&store, &mut engine, &mut listeners, &epg, &mut eit, &config).await;
                     if config.logging != applied_logging {
                         log.apply(&config.logging);
                         api.logs().set_capacity(
@@ -170,6 +172,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
 
     tracing::info!("shutting down");
     epg.shutdown();
+    eit.shutdown();
     tokio::join!(engine.shutdown(), listeners.shutdown());
     tracker.close();
     if tokio::time::timeout(FINAL_GRACE, tracker.wait())
@@ -187,10 +190,12 @@ async fn apply_config(
     engine: &mut Engine,
     listeners: &mut Listeners,
     epg: &gammity_epg::EpgManager,
+    eit: &mut epg::EitGenerators,
     config: &Arc<Config>,
 ) {
     let diff = engine.apply(Arc::clone(config)).await;
     epg::apply(epg, config);
+    epg::apply_eit(eit, engine, config);
     for s in diff.changed_streams() {
         tracing::info!(stream = %s.id, change = %s.change, "stream updated from config");
     }

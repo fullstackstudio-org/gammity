@@ -25,9 +25,12 @@ use gammity_ts::text::{Charset, DvbString, encode_bounded};
 use gammity_ts::{KnownDescriptor, Pat, PatEntry, Pmt, PmtStream, Sdt, SdtService, StreamKind};
 
 use crate::analyzer::psi::PidSet;
+use crate::stream::stages::eit_feed::EitFeed;
 use crate::stream::stages::filter_remap::{PidAction, PidTable};
 use crate::stream::stages::layout::resolve;
-use crate::stream::stages::{InputProgram, OutputPsi, ProcessingSpec, SiPolicy, TdtPolicy};
+use crate::stream::stages::{
+    EitPolicy, InputProgram, OutputPsi, ProcessingSpec, SiPolicy, TdtPolicy,
+};
 
 /// Hook into the regenerated PMT, to add or remove descriptors (CAS will add CA descriptors
 /// here). Called on every rebuild of the output PMT, never on the packet path.
@@ -69,7 +72,7 @@ pub fn build_output(
     for (pid, pass) in [
         (PID_CAT, spec.tables.cat == SiPolicy::Pass),
         (PID_NIT, spec.tables.nit == SiPolicy::Pass),
-        (PID_EIT, spec.tables.eit == SiPolicy::Pass),
+        (PID_EIT, spec.tables.eit == EitPolicy::Pass),
         (PID_TDT, spec.tables.tdt == TdtPolicy::Pass),
     ] {
         if pass {
@@ -309,12 +312,15 @@ fn derived_service_type(pmt: &Pmt) -> u8 {
 
 /// Builds the SDT actual of the output: one service (the output program) with a service
 /// descriptor whose fields come from `live`, else from the input SDT, else from the fallback
-/// name / the components. `eit_pass` sets the EIT flags as the input had them.
+/// name / the components. The EIT flags follow `generated` (the generated EIT, when the EIT
+/// policy is [`EitPolicy::Generate`]); with [`EitPolicy::Pass`] they are as the input had them,
+/// otherwise they are off.
 pub fn build_sdt(
     spec: &ProcessingSpec,
     live: &ServiceSpec,
     input: Option<&InputService>,
     out: &OutputPsi,
+    generated: Option<&EitFeed>,
 ) -> Sdt {
     let input_desc = input.and_then(|i| i.descriptor.as_ref());
     let service_type = live
@@ -340,7 +346,15 @@ pub fn build_sdt(
         service_name: name,
     })
     .to_descriptor();
-    let eit_pass = spec.tables.eit == SiPolicy::Pass;
+    let eit_pass = spec.tables.eit == EitPolicy::Pass;
+    let (eit_schedule, eit_present_following) = match (spec.tables.eit, generated) {
+        (EitPolicy::Generate, Some(feed)) => (feed.schedule, feed.present_following),
+        (EitPolicy::Generate, None) => (false, false),
+        _ => (
+            eit_pass && input.is_some_and(|i| i.eit_schedule),
+            eit_pass && input.is_some_and(|i| i.eit_present_following),
+        ),
+    };
     Sdt {
         actual: true,
         transport_stream_id: out.pat.transport_stream_id,
@@ -354,8 +368,8 @@ pub fn build_sdt(
         last_section_number: 0,
         services: vec![SdtService {
             service_id: out.pmt.program_number,
-            eit_schedule: eit_pass && input.is_some_and(|i| i.eit_schedule),
-            eit_present_following: eit_pass && input.is_some_and(|i| i.eit_present_following),
+            eit_schedule,
+            eit_present_following,
             running_status: 4,
             free_ca_mode: input.is_some_and(|i| i.free_ca_mode),
             descriptors: descriptor.into_iter().collect(),
@@ -535,7 +549,7 @@ mod tests {
             fallback_name: "fb".into(),
             ..ServiceSpec::default()
         };
-        let sdt = build_sdt(&spec, &live, Some(&input_service), &out);
+        let sdt = build_sdt(&spec, &live, Some(&input_service), &out, None);
         let s = &sdt.services[0];
         assert_eq!(s.service_id, 5);
         assert_eq!(sdt.original_network_id, 0x2000);
@@ -553,7 +567,7 @@ mod tests {
             ..ServiceSpec::default()
         };
         assert!(!sdt_ready(&none, None));
-        let sdt = build_sdt(&ProcessingSpec::default(), &none, None, &out);
+        let sdt = build_sdt(&ProcessingSpec::default(), &none, None, &out, None);
         assert_eq!(sdt.services[0].name().as_deref(), Some("Fallback"));
         assert_eq!(sdt.original_network_id, DEFAULT_ONID);
         assert_eq!(

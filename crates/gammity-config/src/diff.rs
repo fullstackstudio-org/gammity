@@ -10,7 +10,8 @@
 //! - only `name`, `description`, `tags`, `play`, `epg`, `backup` or `processing.service`
 //!   differ: [`StreamChange::UpdateMeta`] (a new service name only moves the SDT version, new
 //!   `backup` values reach the running failover controller)
-//!   (the datapath keeps running; `epg` will switch a carousel entry once EPG exists);
+//!   (the datapath keeps running; a changed `epg` only re-points the stream's EIT generator,
+//!   but adding or removing `epg` restarts the stream, see [`datapath`]);
 //! - only `outputs` differ (possibly together with the fields above):
 //!   [`StreamChange::ReconcileOutputs`];
 //! - anything else (inputs, processing, on_demand, ...): [`StreamChange::Restart`];
@@ -229,17 +230,31 @@ pub fn stream_change(old: &Stream, new: &Stream) -> StreamChange {
 ///
 /// `backup` reaches the running failover controller live.
 /// `processing.service` (and `name`, its fallback) reach a running stream live: the SDT is
-/// rebuilt with the next version and nothing else changes. The EIT default depends on whether
-/// the stream has an `epg` section, so the effective EIT setting counts instead of `epg`.
+/// rebuilt with the next version and nothing else changes. With an `epg` section the EIT is
+/// generated (whatever `psi.eit` says) and the generator follows the section's contents live,
+/// so only the presence of `epg` counts; without one the effective `psi.eit` counts.
 fn datapath(s: &Stream) -> Stream {
     let mut processing = s.processing.clone();
     processing.service = crate::model::ServiceInfo::default();
-    processing.psi.eit = Some(s.processing.psi.eit_or_default(s.epg.is_some()));
+    processing.psi.eit = match s.epg {
+        Some(_) => None,
+        None => Some(s.processing.psi.eit_or_default(false)),
+    };
     Stream {
         name: None,
         description: None,
         tags: Vec::new(),
-        epg: None,
+        epg: s.epg.as_ref().map(|_| crate::model::StreamEpg {
+            source: String::new(),
+            channel: String::new(),
+            xmltv_id: None,
+            language: None,
+            present_following: None,
+            schedule: None,
+            schedule_days: None,
+            charset: None,
+            max_bitrate_kbps: None,
+        }),
         play: None,
         backup: crate::model::Backup::default(),
         outputs: Vec::new(),
@@ -443,6 +458,26 @@ mod tests {
         // Spelling out the default EIT handling is no change.
         let d = with(r#"{ "set_pnr": 5, "service": { "name": "A" }, "psi": { "eit": "pass" } }"#);
         assert_eq!(diff(&a, &d).stream("a"), Some(StreamChange::UpdateMeta));
+    }
+
+    #[test]
+    fn epg_contents_are_live_but_its_presence_restarts() {
+        let src = r#""epg": { "sources": [{ "id": "x", "path": "/e.xml" }] },"#;
+        let with = |body: &str| config(&stream("a", &format!("{OUT_UDP}{body}")), src);
+        let none = with("");
+        let one = with(r#", "epg": { "source": "x", "channel": "one" }"#);
+        let two = with(r#", "epg": { "source": "x", "channel": "two", "schedule": false }"#);
+        let pass = with(
+            r#", "epg": { "source": "x", "channel": "two" }, "processing": { "psi": { "eit": "pass" } }"#,
+        );
+        assert_eq!(diff(&one, &two).stream("a"), Some(StreamChange::UpdateMeta));
+        // With epg the EIT is generated, so `psi.eit` does not matter.
+        assert_eq!(
+            diff(&two, &pass).stream("a"),
+            Some(StreamChange::UpdateMeta)
+        );
+        assert_eq!(diff(&none, &one).stream("a"), Some(StreamChange::Restart));
+        assert_eq!(diff(&one, &none).stream("a"), Some(StreamChange::Restart));
     }
 
     #[test]

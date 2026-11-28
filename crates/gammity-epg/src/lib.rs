@@ -15,17 +15,22 @@
 //! generator reads with [`EpgStore::channels`] and follows a channel with [`EpgStore::watch`].
 
 pub mod demand;
+pub mod eit;
+pub mod generator;
 pub mod idmap;
 pub mod manager;
 pub mod model;
+pub mod schedule;
 pub mod source;
 pub mod store;
 pub mod xmltv;
 
 pub use demand::{DAY_S, Demand, demands};
+pub use generator::{Clock, EitGenerator, EitTarget, SystemClock};
 pub use idmap::{IdTable, SourceIdMap, apply_tables};
 pub use manager::EpgManager;
 pub use model::{Channel, ChannelSnapshot, LangText, NowNext, Programme, SystemValue};
+pub use schedule::{EitBuild, EitSettings};
 pub use source::{LoadError, LoadSpec, Loaded, Location};
 pub use store::{
     ChannelEntry, ChannelWatch, EpgStore, SourceData, SourceInfo, SourceState, SourceStatus,

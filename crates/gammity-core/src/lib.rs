@@ -67,7 +67,10 @@ pub use stream::control::{
     BackupHandle, BackupStatus, InputBackupStatus, StreamEvent, StreamEventKind, StreamEvents,
     SwitchRecord,
 };
-pub use stream::stages::{PidMapping, ProcessingSpec, ProcessorFactory, PsiMode, PsiVersionStore};
+pub use stream::stages::{
+    EitFeed, EitPolicy, LiveEit, PidMapping, ProcessingSpec, ProcessorFactory, PsiMode,
+    PsiVersionStore,
+};
 pub use stream::{
     CarryState, InputSlotSpec, PacketStage, PassAll, PassthroughPipeline, Pipeline,
     PipelineFactory, Selector, StageCtx, StreamCarry, StreamError, StreamId, StreamMeta,

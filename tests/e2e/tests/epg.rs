@@ -1,0 +1,8 @@
+//! EIT generated from an XMLTV source, read back over HTTP-TS (task 4.2).
+
+use gammity_e2e::scenario_epg::xmltv_to_eit;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn xmltv_source_becomes_eit_on_a_file_stream() {
+    xmltv_to_eit("h264_aac_spts.ts").await;
+}

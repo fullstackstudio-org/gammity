@@ -19,8 +19,8 @@ use gammity_config::model::{
 };
 use gammity_core::stream::backup::{AllFailed, BackupMode, BackupPolicy, FailOn};
 use gammity_core::stream::stages::{
-    Lang, Languages, LiveService, PidLayout, PidRef, ServiceSpec, SiPolicy, SiTables, TdtPolicy,
-    codec_by_name,
+    EitPolicy, Lang, Languages, LiveEit, LiveService, PidLayout, PidRef, ServiceSpec, SiPolicy,
+    SiTables, TdtPolicy, codec_by_name,
 };
 use gammity_core::{
     AnalyzerHandle, BackupHandle, Demand, InputRuntime, InputSlotSpec, OutputId, OutputProblem,
@@ -51,6 +51,9 @@ pub struct StreamAnalyzers {
     /// SDT service settings (`processing.service`, falling back to the stream name); updated
     /// on every build, read by the running pipeline.
     pub service: LiveService,
+    /// Generated EIT, written by the stream's EIT generator task (see `crate::epg`) and read by
+    /// the running pipeline when the stream has an `epg` section.
+    pub eit: LiveEit,
     /// Failover controller handle (policy, manual selection, state); the policy is updated on
     /// every build.
     pub backup: BackupHandle,
@@ -213,10 +216,14 @@ pub fn build_stream(
     analyzers
         .backup
         .set_policy(backup_policy(stream, ctx.failover));
-    let pipeline = ProcessorFactory::new(processing)
+    let generate_eit = processing.tables.eit == EitPolicy::Generate;
+    let mut pipeline = ProcessorFactory::new(processing)
         .with_version_store(ctx.versions.clone(), id.clone())
         .with_output_analyzer(analyzers.output.clone())
         .with_service(analyzers.service.clone());
+    if generate_eit {
+        pipeline = pipeline.with_eit(analyzers.eit.clone());
+    }
 
     let mut outputs = Vec::new();
     let mut output_problems = Vec::new();
@@ -339,7 +346,9 @@ fn si_policy(p: PassDrop) -> SiPolicy {
     }
 }
 
-/// Maps `processing` onto the core's [`ProcessingSpec`]. `has_epg` decides the EIT default.
+/// Maps `processing` onto the core's [`ProcessingSpec`]. With `has_epg` (the stream has an
+/// `epg` section) the EIT is generated from the EPG and replaces the input's, whatever
+/// `psi.eit` says; otherwise `psi.eit` applies.
 #[must_use]
 pub fn processing_spec(
     p: &Processing,
@@ -397,7 +406,14 @@ pub fn processing_spec(
         set_onid: p.set_onid,
         tables: SiTables {
             nit: si_policy(p.psi.nit),
-            eit: si_policy(p.psi.eit_or_default(has_epg)),
+            eit: if has_epg {
+                EitPolicy::Generate
+            } else {
+                match p.psi.eit_or_default(false) {
+                    PassDrop::Pass => EitPolicy::Pass,
+                    PassDrop::Drop => EitPolicy::Drop,
+                }
+            },
             cat: si_policy(p.psi.cat),
             tdt: match p.psi.tdt {
                 TdtMode::Pass => TdtPolicy::Pass,
@@ -417,8 +433,10 @@ fn unsupported_stream_fields(stream: &Stream, base: &str, warnings: &mut Vec<Str
             "{base}.on_demand: is not supported yet; the stream always runs"
         ));
     }
-    if stream.epg.is_some() {
-        warnings.push(format!("{base}.epg: is not supported yet and is ignored"));
+    if stream.epg.is_some() && stream.processing.psi.mode == ConfigPsiMode::Passthrough {
+        warnings.push(format!(
+            "{base}.epg: EIT is only generated with processing.psi.mode \"regenerate\""
+        ));
     }
     if stream.play.is_some() {
         warnings.push(format!("{base}.play: access policy is not enforced yet"));
@@ -493,13 +511,13 @@ mod tests {
         assert_eq!(spec.languages.audio, vec![*b"nld", *b"eng"]);
         assert_eq!(spec.languages.subtitle, vec![*b"nld"]);
         assert_eq!(spec.tables.nit, SiPolicy::Pass);
-        assert_eq!(spec.tables.eit, SiPolicy::Pass);
+        assert_eq!(spec.tables.eit, EitPolicy::Pass);
         assert_eq!(spec.tables.tdt, TdtPolicy::Generate);
         assert_eq!(spec.pat_interval, Duration::from_millis(200));
         assert_eq!(spec.sdt_interval, Duration::from_millis(500));
-        // The EIT default flips with an `epg` section.
+        // With an `epg` section the EIT is generated.
         let with_epg = processing_spec(&s.processing, None, true, "streams[a]", &mut warnings);
-        assert_eq!(with_epg.tables.eit, SiPolicy::Drop);
+        assert_eq!(with_epg.tables.eit, EitPolicy::Generate);
         let service = service_spec(&s);
         assert_eq!(service.name, None);
         assert_eq!(service.fallback_name, "Display");

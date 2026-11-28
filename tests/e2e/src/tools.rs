@@ -157,6 +157,24 @@ pub fn tsp_analyze(path: &Path) -> String {
     )
 }
 
+/// The tables on `pid` of a capture as TSDuck prints them (`tsp -P tables`). `--fill-eit`
+/// completes segmented EIT schedules, whose section numbers have gaps (EN 300 468).
+pub fn tsp_tables(path: &Path, pid: u16) -> String {
+    let out = Command::new("tsp")
+        .args(["-I", "file"])
+        .arg(path)
+        .args(["-P", "tables", "--fill-eit", "--pid"])
+        .arg(pid.to_string())
+        .args(["-O", "drop"])
+        .output()
+        .expect("run tsp");
+    format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
 /// A counter of a `tsp -P analyze` report, e.g. `"With transport error"` in
 /// `|     With transport error: ....... 0  |`. `None` when the label is missing.
 pub fn tsp_counter(report: &str, label: &str) -> Option<u64> {

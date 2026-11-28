@@ -17,6 +17,7 @@ pub mod config;
 pub mod hls;
 pub mod process;
 pub mod scenario;
+pub mod scenario_epg;
 pub mod scenario_external;
 pub mod scenario_processing;
 pub mod sender;

@@ -651,6 +651,8 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "gammity-config",
+ "gammity-core",
+ "gammity-ts",
  "jiff",
  "quick-xml",
  "reqwest",
