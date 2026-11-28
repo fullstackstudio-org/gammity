@@ -237,11 +237,44 @@ pub fn tsp_pcrverify(path: &Path, bitrate: u64, max_ticks: u64) -> Vec<String> {
         String::from_utf8_lossy(&out.stderr),
         String::from_utf8_lossy(&out.stdout)
     );
-    text.lines()
+    let reports: Vec<&str> = text
+        .lines()
         .filter(|l| {
             let l = l.to_ascii_lowercase();
             l.contains("pcrverify:") && l.contains("jitter") && !l.contains(", 0 with jitter")
         })
+        .collect();
+    let jumps = reports.iter().filter(|l| is_signalled_jump(l)).count();
+    reports
+        .into_iter()
+        .filter(|l| !is_signalled_jump(l))
+        // The summary ("N PCR OK, M with jitter > ...") counts the left-out jumps too; it only
+        // matters when it reports more than those.
+        .filter(|l| summary_jitter_count(l).is_none_or(|m| m > jumps))
         .map(str::to_owned)
         .collect()
+}
+
+/// The `M` of a pcrverify summary line `N PCR OK, M with jitter > ...`.
+fn summary_jitter_count(line: &str) -> Option<usize> {
+    let (_, rest) = line.split_once("PCR OK, ")?;
+    rest.split(" with jitter")
+        .next()?
+        .replace(',', "")
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// Whether a pcrverify line reports a jump of 100 ms or more. TSDuck's pcrverify compares
+/// every PCR with the position-based expectation and does not honour the
+/// `discontinuity_indicator`, so the looped test fixtures show up as jumps of about the loop
+/// length at every wrap. Those PCRs are flagged (the harness's own analyzer checks that), so
+/// they are left out here; real jitter is orders of magnitude below 100 ms.
+fn is_signalled_jump(line: &str) -> bool {
+    line.split("= ")
+        .nth(1)
+        .and_then(|rest| rest.split(" micro-seconds").next())
+        .and_then(|us| us.replace(',', "").trim().parse::<i64>().ok())
+        .is_some_and(|us| us.abs() >= 100_000)
 }
