@@ -1,0 +1,80 @@
+{
+  "$schema": "../schema/gammity.schema.json",
+  "version": 1,
+  "http": {
+    "listeners": [
+      { "bind": "127.0.0.1:8000" }
+    ]
+  },
+  "streams": [
+    {
+      "id": "news-hd",
+      "name": "News HD",
+      "inputs": [{ "id": "f", "type": "file", "path": "/var/lib/gammity/news.ts", "loop": true }]
+    },
+    {
+      "id": "sports",
+      "name": "Sports",
+      "inputs": [{ "id": "f", "type": "file", "path": "/var/lib/gammity/sports.ts", "loop": true }]
+    },
+    {
+      "id": "feed-mpts",
+      "inputs": [{ "id": "f", "type": "file", "path": "/var/lib/gammity/feed.ts", "loop": true }]
+    }
+  ],
+  "multiplexes": [
+    {
+      "id": "mux-1",
+      "name": "Cable mux 1",
+      "tsid": 1001,
+      "onid": 8720,
+      "network_id": 8720,
+      "network_name": "Example Net",
+      "provider": "Example",
+      "bitrate_kbps": 38000,
+      "nit": {
+        "lcn": "eacem",
+        "delivery": {
+          "type": "dvb_c",
+          "frequency_khz": 378000,
+          "symbol_rate_kbd": 6900,
+          "modulation": "qam256"
+        }
+      },
+      "time": { "tot": { "country": "NLD", "timezone": "Europe/Amsterdam" } },
+      "services": [
+        { "stream": "news-hd", "service_id": 101, "lcn": 1, "name": "News HD" },
+        { "stream": "sports", "service_id": 102, "lcn": 2, "pid_base": 512, "eit": "pass" },
+        { "stream": "feed-mpts", "pnr": 7, "service_id": 103, "lcn": 3, "type": 2 }
+      ],
+      "outputs": [
+        { "id": "main", "type": "udp", "address": "239.10.0.1", "port": 1234 },
+        { "id": "mon", "type": "http_ts" }
+      ]
+    },
+    {
+      "id": "mux-2",
+      "name": "Cable mux 2",
+      "tsid": 1002,
+      "onid": 8720,
+      "network_id": 8720,
+      "network_name": "Example Net",
+      "provider": "Example",
+      "bitrate_kbps": 38000,
+      "nit": {
+        "delivery": {
+          "type": "dvb_c",
+          "frequency_khz": 386000,
+          "symbol_rate_kbd": 6900,
+          "modulation": "qam256"
+        }
+      },
+      "services": [
+        { "stream": "news-hd", "service_id": 201, "lcn": 4, "name": "News HD +1" }
+      ],
+      "outputs": [
+        { "id": "main", "type": "udp", "address": "239.10.0.2", "port": 1234 }
+      ]
+    }
+  ]
+}

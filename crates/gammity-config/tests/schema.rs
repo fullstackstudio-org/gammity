@@ -78,6 +78,21 @@ fn schema_is_strict_and_complete() {
         ["udp", "http_ts", "hls", "dash", "srt", "preview"]
     );
 
+    // Multiplexes are a real section now, with a typed delivery descriptor.
+    let delivery_types = type_consts(&schema["$defs"]["Delivery"]["oneOf"]);
+    assert_eq!(delivery_types, ["dvb_c", "dvb_s", "dvb_s2", "dvb_t"]);
+    assert_eq!(
+        schema["properties"]["multiplexes"]["items"]["$ref"],
+        "#/$defs/Multiplex"
+    );
+    assert!(
+        schema["$defs"]["Multiplex"]["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|k| k == "bitrate_kbps")
+    );
+
     // Every object in the schema rejects unknown keys.
     let mut loose = Vec::new();
     collect_loose_objects(&schema, "#", &mut loose);

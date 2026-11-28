@@ -27,6 +27,10 @@ use std::fmt;
 
 use crate::model::{Config, Settings, Stream};
 
+mod mux;
+
+pub use mux::{MuxChange, MuxDiff, ServiceChange, ServiceDiff};
+
 /// What happens to one stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StreamChange {
@@ -144,6 +148,9 @@ pub struct ConfigDiff {
     pub streams: Vec<StreamDiff>,
     /// Changed global sections; a section can appear more than once with different actions.
     pub sections: Vec<SectionDiff>,
+    /// Per multiplex (removals first, then in the order of the new config). Multiplexes that
+    /// are disabled in both configs are left out. See [`MuxChange`].
+    pub multiplexes: Vec<MuxDiff>,
 }
 
 impl ConfigDiff {
@@ -155,6 +162,23 @@ impl ConfigDiff {
                 .streams
                 .iter()
                 .all(|s| s.change == StreamChange::Unchanged)
+            && self
+                .multiplexes
+                .iter()
+                .all(|m| m.change == MuxChange::Unchanged)
+    }
+
+    /// The change of multiplex `id`, if it is listed.
+    #[must_use]
+    pub fn multiplex(&self, id: &str) -> Option<&MuxDiff> {
+        self.multiplexes.iter().find(|m| m.id == id)
+    }
+
+    /// The multiplexes that change (everything except [`MuxChange::Unchanged`]).
+    pub fn changed_multiplexes(&self) -> impl Iterator<Item = &MuxDiff> {
+        self.multiplexes
+            .iter()
+            .filter(|m| m.change != MuxChange::Unchanged)
     }
 
     /// The change of stream `id`, if it is listed.
@@ -211,7 +235,11 @@ pub fn diff(old: &Config, new: &Config) -> ConfigDiff {
             change,
         });
     }
-    ConfigDiff { streams, sections }
+    ConfigDiff {
+        streams,
+        sections,
+        multiplexes: mux::multiplexes(old, new),
+    }
 }
 
 /// How stream `old` becomes `new` (same id, both enabled).

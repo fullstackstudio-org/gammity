@@ -107,6 +107,17 @@ default_value!(preview_cache_s: u32 = 10);
 default_value!(preview_width: u32 = 480);
 default_value!(preview_quality: u8 = 5);
 
+// multiplexes
+default_value!(mux_delay_ms: u32 = 250);
+default_value!(mux_pid_start: u16 = 256);
+default_value!(mux_pid_block: u16 = 16);
+default_value!(mux_nit_interval_ms: u32 = 2000);
+default_value!(mux_eit_max_kbps: u32 = 500);
+
+pub(crate) fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
 // processing
 default_value!(pat_interval_ms: u32 = 100);
 default_value!(pmt_interval_ms: u32 = 100);

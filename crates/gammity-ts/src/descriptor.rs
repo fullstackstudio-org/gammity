@@ -7,6 +7,9 @@
 
 use std::fmt;
 
+use crate::delivery::{
+    CableDelivery, EXT_TAG_T2_DELIVERY, SatelliteDelivery, T2Delivery, TerrestrialDelivery,
+};
 use crate::psi::PsiError;
 use crate::psi::tdt_tot::UtcTime;
 use crate::text::{Charset, DvbString, encode_bounded};
@@ -39,6 +42,14 @@ pub mod tag {
     pub const NETWORK_NAME: u8 = 0x40;
     /// ETSI EN 300 468 service_list_descriptor.
     pub const SERVICE_LIST: u8 = 0x41;
+    /// ETSI EN 300 468 satellite_delivery_system_descriptor.
+    pub const SATELLITE_DELIVERY: u8 = 0x43;
+    /// ETSI EN 300 468 cable_delivery_system_descriptor.
+    pub const CABLE_DELIVERY: u8 = 0x44;
+    /// ETSI EN 300 468 terrestrial_delivery_system_descriptor.
+    pub const TERRESTRIAL_DELIVERY: u8 = 0x5A;
+    /// ETSI EN 300 468 extension_descriptor (carries the T2 delivery system descriptor).
+    pub const EXTENSION: u8 = 0x7F;
     /// ETSI EN 300 468 service_descriptor.
     pub const SERVICE: u8 = 0x48;
     /// ETSI EN 300 468 short_event_descriptor.
@@ -55,6 +66,8 @@ pub mod tag {
     pub const PRIVATE_DATA_SPECIFIER: u8 = 0x5F;
     /// EACEM / NorDig (v1) logical_channel_descriptor (a private descriptor).
     pub const LOGICAL_CHANNEL: u8 = 0x83;
+    /// NorDig v2 logical_channel_descriptor (a private descriptor).
+    pub const LOGICAL_CHANNEL_V2: u8 = 0x87;
 }
 
 /// `private_data_specifier` value of EACEM (used with the logical channel descriptor).
@@ -426,6 +439,32 @@ pub struct LcnEntry {
     pub lcn: u16,
 }
 
+/// One channel list of a NorDig v2 logical channel descriptor (tag 0x87).
+///
+/// The channel numbers use 10 bits in this descriptor, so `lcn` must be at most 1023.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LcnV2List {
+    /// `channel_list_id`.
+    pub list_id: u8,
+    /// `channel_list_name`.
+    pub list_name: DvbString,
+    /// ISO 3166 `country_code`.
+    pub country: [u8; 3],
+    /// The services of the list.
+    pub entries: Vec<LcnEntry>,
+}
+
+/// Wire layout of the logical channel descriptor with tag 0x83.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LcnLayout {
+    /// EACEM: 10-bit channel number after five reserved bits (all set), `private_data_specifier`
+    /// [`PDS_EACEM`].
+    Eacem,
+    /// NorDig v1: 14-bit channel number after one reserved bit (set), `private_data_specifier`
+    /// [`PDS_NORDIG`].
+    NordigV1,
+}
+
 /// One entry of a local time offset descriptor (tag 0x58).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LocalTimeOffsetEntry {
@@ -512,6 +551,128 @@ fn whole_entries<'a, const N: usize>(
     }
 }
 
+/// Parses the body of a NorDig v2 logical channel descriptor.
+fn parse_lcn_v2(mut data: &[u8]) -> Result<Vec<LcnV2List>, PsiError> {
+    let mut lists = Vec::new();
+    while !data.is_empty() {
+        let (&list_id, rest) = data.split_first().ok_or(PsiError::Truncated)?;
+        let (name, rest) = take_prefixed(rest)?;
+        let (country, rest) = rest.split_at_checked(3).ok_or(PsiError::Truncated)?;
+        let (entries, rest) = take_prefixed(rest)?;
+        let entries = whole_entries::<4>(entries, "NorDig v2 logical channel list length")?
+            .iter()
+            .map(|&[a, b, c, d]| {
+                let word = u16::from_be_bytes([c, d]);
+                LcnEntry {
+                    service_id: u16::from_be_bytes([a, b]),
+                    visible: word & 0x8000 != 0,
+                    lcn: word & 0x03FF,
+                }
+            })
+            .collect();
+        lists.push(LcnV2List {
+            list_id,
+            list_name: DvbString(name.to_vec()),
+            country: country.try_into().map_err(|_| PsiError::Truncated)?,
+            entries,
+        });
+        data = rest;
+    }
+    Ok(lists)
+}
+
+/// Appends one channel list of a NorDig v2 logical channel descriptor.
+fn write_lcn_v2_list(list: &LcnV2List, d: &mut Vec<u8>) -> Result<(), PsiError> {
+    d.push(list.list_id);
+    push_prefixed(d, list.list_name.as_bytes())?;
+    d.extend_from_slice(&list.country);
+    let mut entries = Vec::with_capacity(list.entries.len() * 4);
+    for e in &list.entries {
+        if e.lcn > 0x03FF {
+            return Err(PsiError::Malformed("NorDig v2 logical channel number"));
+        }
+        entries.extend_from_slice(&e.service_id.to_be_bytes());
+        let word = (u16::from(e.visible) << 15) | 0x7C00 | e.lcn;
+        entries.extend_from_slice(&word.to_be_bytes());
+    }
+    push_prefixed(d, &entries)
+}
+
+/// Service list descriptors for `entries`, split so that each fits 255 bytes (85 services).
+/// No entries give no descriptors.
+pub fn service_list_descriptors(entries: &[ServiceListEntry]) -> Result<Vec<Descriptor>, PsiError> {
+    entries
+        .chunks(MAX_DESCRIPTOR_DATA / 3)
+        .map(|chunk| KnownDescriptor::ServiceList(chunk.to_vec()).to_descriptor())
+        .collect()
+}
+
+/// The descriptors that carry a logical channel list in the transport stream loop of a NIT:
+/// a `private_data_specifier` descriptor followed by one or more tag 0x83 descriptors (63
+/// services each). Visible and hidden services are both listed. No entries give no
+/// descriptors. Fails when a channel number does not fit the layout (EACEM 1023, NorDig v1
+/// 16383).
+pub fn lcn_descriptors(
+    layout: LcnLayout,
+    entries: &[LcnEntry],
+) -> Result<Vec<Descriptor>, PsiError> {
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (pds, max_lcn, reserved) = match layout {
+        LcnLayout::Eacem => (PDS_EACEM, 0x03FF, 0x7C00),
+        LcnLayout::NordigV1 => (PDS_NORDIG, 0x3FFF, 0x4000),
+    };
+    let mut out = vec![KnownDescriptor::PrivateDataSpecifier(pds).to_descriptor()?];
+    for chunk in entries.chunks(MAX_DESCRIPTOR_DATA / 4) {
+        let mut data = Vec::with_capacity(chunk.len() * 4);
+        for e in chunk {
+            if e.lcn > max_lcn {
+                return Err(PsiError::Malformed("logical channel number"));
+            }
+            data.extend_from_slice(&e.service_id.to_be_bytes());
+            let word = (u16::from(e.visible) << 15) | reserved | e.lcn;
+            data.extend_from_slice(&word.to_be_bytes());
+        }
+        out.push(Descriptor::new(tag::LOGICAL_CHANNEL, data)?);
+    }
+    Ok(out)
+}
+
+/// The descriptors that carry a NorDig v2 channel list in the transport stream loop of a NIT:
+/// a NorDig `private_data_specifier` descriptor followed by one or more tag 0x87 descriptors.
+/// A list that does not fit one descriptor is continued in the next with the same
+/// `channel_list_id`. No entries give no descriptors.
+pub fn lcn_v2_descriptors(
+    list_id: u8,
+    list_name: &DvbString,
+    country: [u8; 3],
+    entries: &[LcnEntry],
+) -> Result<Vec<Descriptor>, PsiError> {
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
+    // list_id + name length + name + country + entries length.
+    let room = MAX_DESCRIPTOR_DATA
+        .checked_sub(1 + 1 + list_name.len() + 3 + 1)
+        .map(|r| r / 4)
+        .filter(|&n| n > 0)
+        .ok_or(PsiError::TooLong(list_name.len()))?;
+    let mut out = vec![KnownDescriptor::PrivateDataSpecifier(PDS_NORDIG).to_descriptor()?];
+    for chunk in entries.chunks(room) {
+        out.push(
+            KnownDescriptor::LogicalChannelV2(vec![LcnV2List {
+                list_id,
+                list_name: list_name.clone(),
+                country,
+                entries: chunk.to_vec(),
+            }])
+            .to_descriptor()?,
+        );
+    }
+    Ok(out)
+}
+
 /// Typed form of the descriptors gammity understands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -553,6 +714,18 @@ pub enum KnownDescriptor {
     LocalTimeOffset(Vec<LocalTimeOffsetEntry>),
     /// Logical channel descriptor (tag 0x83, EACEM / NorDig v1).
     LogicalChannel(Vec<LcnEntry>),
+    /// NorDig v2 logical channel descriptor (tag 0x87).
+    LogicalChannelV2(Vec<LcnV2List>),
+    /// Private data specifier descriptor (tag 0x5F): says whose private descriptors follow.
+    PrivateDataSpecifier(u32),
+    /// Cable delivery system descriptor (tag 0x44).
+    CableDelivery(CableDelivery),
+    /// Satellite delivery system descriptor (tag 0x43).
+    SatelliteDelivery(SatelliteDelivery),
+    /// Terrestrial delivery system descriptor (tag 0x5A).
+    TerrestrialDelivery(TerrestrialDelivery),
+    /// T2 delivery system descriptor (extension descriptor, tag 0x7F, extension tag 0x04).
+    T2Delivery(T2Delivery),
 }
 
 /// Reads optional fields in flag order from `data`, advancing it.
@@ -788,6 +961,27 @@ impl KnownDescriptor {
                     })
                     .collect(),
             ),
+            tag::LOGICAL_CHANNEL_V2 => Self::LogicalChannelV2(parse_lcn_v2(data)?),
+            tag::PRIVATE_DATA_SPECIFIER => Self::PrivateDataSpecifier(u32::from_be_bytes(
+                <[u8; 4]>::try_from(data).map_err(|_| {
+                    if data.len() < 4 {
+                        PsiError::Truncated
+                    } else {
+                        PsiError::LengthMismatch
+                    }
+                })?,
+            )),
+            tag::CABLE_DELIVERY => Self::CableDelivery(CableDelivery::parse(data)?),
+            tag::SATELLITE_DELIVERY => Self::SatelliteDelivery(SatelliteDelivery::parse(data)?),
+            tag::TERRESTRIAL_DELIVERY => {
+                Self::TerrestrialDelivery(TerrestrialDelivery::parse(data)?)
+            }
+            tag::EXTENSION => match data.split_first() {
+                Some((&EXT_TAG_T2_DELIVERY, rest)) => Self::T2Delivery(T2Delivery::parse(rest)?),
+                // Other extension descriptors are not decoded.
+                Some(_) => return Ok(None),
+                None => return Err(PsiError::Truncated),
+            },
             _ => return Ok(None),
         };
         Ok(Some(parsed))
@@ -813,6 +1007,12 @@ impl KnownDescriptor {
             Self::ParentalRating(_) => tag::PARENTAL_RATING,
             Self::LocalTimeOffset(_) => tag::LOCAL_TIME_OFFSET,
             Self::LogicalChannel(_) => tag::LOGICAL_CHANNEL,
+            Self::LogicalChannelV2(_) => tag::LOGICAL_CHANNEL_V2,
+            Self::PrivateDataSpecifier(_) => tag::PRIVATE_DATA_SPECIFIER,
+            Self::CableDelivery(_) => tag::CABLE_DELIVERY,
+            Self::SatelliteDelivery(_) => tag::SATELLITE_DELIVERY,
+            Self::TerrestrialDelivery(_) => tag::TERRESTRIAL_DELIVERY,
+            Self::T2Delivery(_) => tag::EXTENSION,
         }
     }
 
@@ -939,6 +1139,19 @@ impl KnownDescriptor {
                     let word = (u16::from(e.visible) << 15) | 0x4000 | (e.lcn & 0x3FFF);
                     d.extend_from_slice(&word.to_be_bytes());
                 }
+            }
+            Self::LogicalChannelV2(lists) => {
+                for list in lists {
+                    write_lcn_v2_list(list, &mut d)?;
+                }
+            }
+            Self::PrivateDataSpecifier(pds) => d.extend_from_slice(&pds.to_be_bytes()),
+            Self::CableDelivery(c) => c.write(&mut d)?,
+            Self::SatelliteDelivery(s) => s.write(&mut d)?,
+            Self::TerrestrialDelivery(t) => t.write(&mut d),
+            Self::T2Delivery(t2) => {
+                d.push(EXT_TAG_T2_DELIVERY);
+                t2.write(&mut d)?;
             }
         }
         Descriptor::new(self.tag(), d)

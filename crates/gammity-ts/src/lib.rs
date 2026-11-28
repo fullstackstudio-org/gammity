@@ -11,6 +11,7 @@
 //! - [`psi`]: table models (PAT, PMT, CAT, SDT, NIT, EIT, TDT, TOT) with byte-exact parse
 //!   and serialize.
 //! - [`descriptor`]: raw descriptors plus typed views of the common ones.
+//! - [`delivery`]: cable, satellite, terrestrial and T2 delivery system descriptors.
 //! - [`text`]: DVB text strings (ISO 6937, ISO 8859-x, UTF-8).
 //! - [`pes`]: PES header parsing.
 //! - [`keyframe`]: packet-by-packet keyframe detection for H.264, HEVC and MPEG-2 video.
@@ -21,6 +22,7 @@
 
 pub mod aligner;
 pub mod crc;
+pub mod delivery;
 pub mod descriptor;
 pub mod keyframe;
 pub mod packet;

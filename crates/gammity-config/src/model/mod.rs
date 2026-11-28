@@ -6,6 +6,7 @@ mod defaults;
 mod epg;
 mod input;
 mod monitoring;
+mod multiplex;
 mod net;
 mod output;
 mod pid;
@@ -29,6 +30,12 @@ pub use input::{
 };
 pub use monitoring::{
     Exporter, InfluxApi, InfluxExporter, Monitoring, WebhookEvent, WebhookExporter, ZabbixExporter,
+};
+pub use multiplex::{
+    CableDelivery, CableModulation, CodeRate, Constellation, Delivery, FecInner, GuardInterval,
+    LcnMode, Multiplex, MuxEit, MuxNit, MuxPids, MuxService, MuxSi, MuxTime, MuxTot, NitMode,
+    NitScope, PidMode, Polarization, RollOff, SatModulation, SatelliteDelivery, ServiceEit,
+    TerrestrialDelivery, TransmissionMode, WestEast,
 };
 pub use net::{Cidr, RtpMode};
 pub use output::{
@@ -103,10 +110,9 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 0))]
     pub cas: Vec<serde_json::Value>,
-    /// Multiplex definitions. Reserved: must be empty.
+    /// Multiplexes: several streams combined into one constant-bitrate MPTS.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(length(max = 0))]
-    pub multiplexes: Vec<serde_json::Value>,
+    pub multiplexes: Vec<Multiplex>,
 }
 
 impl Default for Config {
@@ -136,6 +142,12 @@ impl Config {
     #[must_use]
     pub fn stream(&self, id: &str) -> Option<&Stream> {
         self.streams.iter().find(|s| s.id == id)
+    }
+
+    /// Find a multiplex by id.
+    #[must_use]
+    pub fn multiplex(&self, id: &str) -> Option<&Multiplex> {
+        self.multiplexes.iter().find(|m| m.id == id)
     }
 
     /// Serialize in the canonical form: fixed key order, two-space indent, defaults omitted,

@@ -90,6 +90,8 @@ pub fn validate(config: &Config) -> Vec<Issue> {
     v.issues
 }
 
+mod mux;
+
 const NOT_SUPPORTED: &str = "not supported yet";
 
 #[derive(Default)]
@@ -158,6 +160,7 @@ impl Validator {
         self.monitoring(c);
         self.epg(c);
         self.streams(c);
+        self.multiplexes(c);
         self.outputs_across_streams(c);
         self.reserved(c);
     }
@@ -1278,19 +1281,36 @@ impl Validator {
         }
     }
 
-    /// Checks that compare outputs of different streams: URL paths and network destinations.
+    /// Checks that compare outputs of different streams and multiplexes: URL paths and network
+    /// destinations.
     fn outputs_across_streams(&mut self, c: &Config) {
         let mut paths: HashMap<String, String> = HashMap::new();
         let mut udp_targets: HashMap<(std::net::IpAddr, u16), String> = HashMap::new();
         let mut srt_ports: HashMap<u16, String> = HashMap::new();
 
-        for (i, s) in c.streams.iter().enumerate() {
-            for (j, o) in s.outputs.iter().enumerate() {
+        let streams = c
+            .streams
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (format!("streams[{i}]"), s.id.as_str(), true, &s.outputs));
+        let multiplexes = c.multiplexes.iter().enumerate().map(|(i, m)| {
+            (
+                format!("multiplexes[{i}]"),
+                m.id.as_str(),
+                m.enabled,
+                &m.outputs,
+            )
+        });
+        for (owner, id, owner_enabled, outputs) in streams.chain(multiplexes) {
+            if !owner_enabled {
+                continue;
+            }
+            for (j, o) in outputs.iter().enumerate() {
                 if !o.enabled() {
                     continue;
                 }
-                let here = format!("streams[{i}].outputs[{j}]");
-                if let Some(path) = o.http_path(&s.id)
+                let here = format!("{owner}.outputs[{j}]");
+                if let Some(path) = o.http_path(id)
                     && let Some(first) = paths.insert(path.clone(), here.clone())
                 {
                     self.error(
@@ -1438,7 +1458,6 @@ impl Validator {
             ("adapters", c.adapters.len()),
             ("softcam", c.softcam.len()),
             ("cas", c.cas.len()),
-            ("multiplexes", c.multiplexes.len()),
         ] {
             if len > 0 {
                 self.error(
