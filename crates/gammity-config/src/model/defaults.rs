@@ -101,6 +101,12 @@ default_value!(softcam_timeout_s: u32 = 8);
 default_value!(softcam_ecm_timeout_ms: u32 = 3000);
 default_value!(softcam_reconnect_delay_s: u32 = 5);
 
+// cas
+default_value!(cas_cp_s: u32 = 10);
+default_value!(cas_protocol_version: u8 = 3);
+default_value!(cas_timeout_s: u32 = 5);
+default_value!(cas_emm_max_kbps: u32 = 100);
+
 // outputs
 default_value!(udp_ttl: u8 = 32);
 default_value!(udp_packets_per_datagram: u8 = 7);

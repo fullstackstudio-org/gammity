@@ -4,8 +4,13 @@
 //! hardware) or with control words from newcamd softcams: [`descramble::DescrambleStage`]
 //! plugs into the stream pipeline through the stage slot of `gammity-core` and gets its keys
 //! from a [`key::KeyProvider`] through lock-free [`key::KeySlot`]s. The softcam side is the
-//! [`cam::CamService`] (one per process) on top of the [`newcamd`] client. DVB-CI and
-//! Simulcrypt build on the same pieces later.
+//! [`cam::CamService`] (one per process) on top of the [`newcamd`] client.
+//!
+//! On the head-end side it scrambles: BISS on single `udp`/`srt` outputs
+//! ([`scramble::ScrambledOutputFactory`]) and DVB Simulcrypt on a stream
+//! ([`scramble::ScrambleStage`], timeline in [`scramble::ScramblerCore`]), with the ECMG client
+//! and EMMG server of [`simulcrypt`] owned by the [`scramble::SimulcryptService`]. DVB-CI
+//! builds on the same pieces later.
 //!
 //! Control words, keys and ECM content never appear in logs, `Debug` output or status types
 //! (CAS-AD-10); only counters, states, PIDs and CAIDs do.
@@ -23,6 +28,8 @@ pub mod descramble;
 pub mod key;
 pub mod newcamd;
 pub mod registry;
+pub mod scramble;
+pub mod simulcrypt;
 pub mod status;
 #[cfg(feature = "test-util")]
 pub mod testing;
@@ -31,5 +38,5 @@ pub use cam::{CamInputSpec, CamOptions, CamProvider, CamService};
 
 pub use descramble::{BuiltDescramble, DescrambleFactory, DescrambleStage, InputDescramble};
 pub use key::{FixedKey, KeyProvider, KeyRouting, KeySlot, KeyState};
-pub use registry::{CasRegistry, InputCas};
+pub use registry::{CasRegistry, InputCas, StreamScramble};
 pub use status::{DescrambleMode, DescrambleSnapshot, DescrambleState, DescrambleStats, KeyStatus};

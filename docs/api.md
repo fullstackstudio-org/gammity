@@ -259,6 +259,9 @@ and `stream.detail`:
 something changed. Descrambling events arrive as `stream.event` (topic `streams` or `stream:<id>`) with `kind`
 `bad_key`, `cam_switch`, `cw_timeout` or `cam_down` and the `input`.
 
+Scrambling (BISS outputs and Simulcrypt, see [cas.md](cas.md)) has no API routes yet; `cas[]` and `scramble` are
+configured through `PUT /config` like everything else; a changed `cas[]` entry reconnects that CA system only.
+
 Reading is open to every dashboard role; `reconnect` needs an operator. Softcams are configured through
 `PUT /config`. Error codes: `softcam_not_found`, `softcam_not_running`, `cas_unavailable`. Passwords, DES keys,
 BISS keys, control words and ECM/EMM content appear in no answer, message or metric.

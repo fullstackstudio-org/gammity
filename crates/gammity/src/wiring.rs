@@ -26,9 +26,9 @@ use gammity_core::stream::stages::{
 };
 use gammity_core::{
     AnalyzerHandle, BackupHandle, CaSelect, Demand, HealthSignal, InputRuntime, InputSlotSpec,
-    OutputId, OutputProblem, OutputSpec, PidMapping, ProcessingSpec, ProcessorFactory, PsiMode,
-    PsiVersionStore, SourceKey, StageSlot, StreamEvents, StreamId, StreamMeta, StreamRuntime,
-    StreamSettings, StreamSpec, StreamStatus,
+    OutputFactory, OutputId, OutputProblem, OutputSpec, PidMapping, ProcessingSpec,
+    ProcessorFactory, PsiMode, PsiVersionStore, SourceKey, StageSlot, StreamEvents, StreamId,
+    StreamMeta, StreamRuntime, StreamSettings, StreamSpec, StreamStatus,
 };
 use gammity_output::PlayRegistry;
 
@@ -51,6 +51,8 @@ pub struct WiringCtx<'a> {
     pub dvb: Option<&'a crate::dvb::Dvb>,
     /// The softcam service (present when `softcam[]` is not empty).
     pub cam: Option<&'a gammity_cas::CamService>,
+    /// The Simulcrypt service (present when `cas[]` is not empty).
+    pub simulcrypt: Option<&'a gammity_cas::scramble::SimulcryptService>,
 }
 
 /// Live handles of a stream, kept by the caller across restarts so counters do not reset on a
@@ -74,6 +76,8 @@ pub struct StreamAnalyzers {
     /// Descrambling counters and post-descrambler health signal per input id, for inputs that
     /// descramble.
     pub descramble: HashMap<String, (Arc<DescrambleStats>, HealthSignal)>,
+    /// Counters of the Simulcrypt scrambling, when the stream has `scramble`.
+    pub scramble: Option<Arc<gammity_cas::scramble::ScrambleStats>>,
 }
 
 impl StreamAnalyzers {
@@ -126,6 +130,8 @@ pub struct BuiltStream {
     pub runtime: StreamRuntime,
     /// Descrambling handles of the inputs that descramble, for the API.
     pub cas: Vec<gammity_cas::InputCas>,
+    /// The Simulcrypt scrambling of the stream, for the API.
+    pub scramble: Option<gammity_cas::StreamScramble>,
 }
 
 /// Datapath tunables from the settings. The bus capacity comes from the settings the process
@@ -138,6 +144,25 @@ pub fn stream_settings(boot: &Settings, current: &Settings) -> StreamSettings {
             .unwrap_or(usize::MAX)
             .max(16),
         ..StreamSettings::default()
+    }
+}
+
+/// Wraps the factory of `output` in BISS scrambling when the output has `scramble` (only
+/// `udp` and `srt` outputs can). A key that cannot be used makes the output unusable: it must
+/// never send in clear by mistake.
+pub fn with_scramble(
+    output: &Output,
+    factory: Arc<dyn OutputFactory>,
+) -> Result<Arc<dyn OutputFactory>, String> {
+    let scramble = match output {
+        Output::Udp(o) => o.scramble.as_ref(),
+        Output::Srt(o) => o.scramble.as_ref(),
+        _ => None,
+    };
+    match scramble {
+        None => Ok(factory),
+        Some(s) => gammity_cas::scramble::ScrambledOutputFactory::from_config(factory, s)
+            .map(|f| Arc::new(f) as Arc<dyn OutputFactory>),
     }
 }
 
@@ -322,11 +347,16 @@ pub fn build_stream(
     );
     let descrambles = descramble.iter().any(Option::is_some);
     processing.ca_select = ca_select;
+    // A stream that scrambles itself never forwards CA data of its input: its own CA
+    // descriptors, ECMs and CAT replace them.
+    if stream.scramble.is_some() {
+        processing.ca = CaMode::Strip;
+    }
     unsupported_stream_fields(stream, &base, &mut warnings);
     analyzers.service.set(service_spec(stream));
     analyzers
         .backup
-        .set_policy(backup_policy(stream, ctx.failover));
+        .set_policy(backup_policy(stream, ctx.failover, ctx.adapters));
     let generate_eit = processing.tables.eit == EitPolicy::Generate;
     let mut pipeline = ProcessorFactory::new(processing)
         .with_version_store(ctx.versions.clone(), id.clone())
@@ -343,18 +373,43 @@ pub fn build_stream(
         );
     }
 
+    // Simulcrypt scrambles everything the stream sends (after filter_remap, on output PIDs).
+    // Without a Simulcrypt service the stream is still scrambled, with a control word nobody
+    // knows (fail-closed).
+    let mut scramble = None;
+    match &stream.scramble {
+        Some(sc) => {
+            let stats = Arc::clone(analyzers.scramble.get_or_insert_with(Default::default));
+            let fallback = gammity_cas::scramble::SimulcryptService::new();
+            let service = ctx.simulcrypt.unwrap_or(&fallback);
+            let taken: Vec<u16> = stream.processing.pid_map.iter().map(|m| m.to).collect();
+            let s = service.scrambling(sc, &taken, Arc::clone(&stats));
+            for w in s.warnings {
+                warnings.push(format!("{base}.scramble: {w}"));
+            }
+            pipeline = pipeline
+                .with_pmt_hook(s.factory.pmt_hook())
+                .with_stage(StageSlot::AfterFilter, s.factory.clone());
+            scramble = Some(gammity_cas::StreamScramble { stats, cas: s.pids });
+        }
+        None => analyzers.scramble = None,
+    }
+
     let mut outputs = Vec::new();
     let mut output_problems = Vec::new();
     for output in stream.outputs.iter().filter(|o| o.enabled()) {
-        match gammity_output::factory_for_stream(stream, output, ctx.play) {
+        match gammity_output::factory_for_stream(stream, output, ctx.play)
+            .map_err(|e| e.to_string())
+            .and_then(|f| with_scramble(output, f))
+        {
             Ok(factory) => outputs.push(OutputSpec {
                 id: OutputId::new(output.id()),
                 fingerprint: output_fingerprint(output),
                 factory,
             }),
-            Err(e) => output_problems.push(OutputProblem {
+            Err(reason) => output_problems.push(OutputProblem {
                 id: OutputId::new(output.id()),
-                reason: e.to_string(),
+                reason,
             }),
         }
     }
@@ -379,12 +434,22 @@ pub fn build_stream(
         warnings,
         backup: analyzers.backup.clone(),
     };
-    BuiltStream { spec, runtime, cas }
+    BuiltStream {
+        spec,
+        runtime,
+        cas,
+        scramble,
+    }
 }
 
 /// The failover policy of a stream: `settings.failover` with the stream's `backup` overrides.
+///
+/// When no `fail_on` is configured (neither on the stream nor globally) and an enabled input
+/// descrambles (its own `descramble` or its adapter's), `scrambled` joins the default list: a
+/// wrong or missing key must make that input unavailable instead of leaving it healthy with an
+/// output nobody can watch. An explicit `fail_on` always wins.
 #[must_use]
-pub fn backup_policy(stream: &Stream, global: &Failover) -> BackupPolicy {
+pub fn backup_policy(stream: &Stream, global: &Failover, adapters: &[Adapter]) -> BackupPolicy {
     let eff = stream.backup.resolve(global);
     let v = &eff.values;
     let mut fail_on = FailOn {
@@ -393,6 +458,16 @@ pub fn backup_policy(stream: &Stream, global: &Failover) -> BackupPolicy {
         scrambled: false,
         cc_errors: false,
     };
+    let default_fail_on =
+        stream.backup.fail_on.is_none() && global.fail_on == Failover::default().fail_on;
+    if default_fail_on
+        && stream
+            .inputs
+            .iter()
+            .any(|i| i.enabled() && effective_descramble(i, adapters).is_some())
+    {
+        fail_on.scrambled = true;
+    }
     for f in &v.fail_on {
         match f {
             ConfigFailOn::NoData => fail_on.no_data = true,
@@ -431,6 +506,7 @@ pub fn service_spec(stream: &Stream) -> ServiceSpec {
         provider: service.provider.clone(),
         service_type: service.service_type,
         fallback_name: stream.name.clone().unwrap_or_else(|| stream.id.clone()),
+        scrambled: stream.scramble.is_some(),
     }
 }
 
@@ -666,6 +742,7 @@ mod tests {
             softcams: &[],
             dvb: None,
             cam: None,
+            simulcrypt: None,
         };
         let mut analyzers = StreamAnalyzers::default();
         let a = stream(
@@ -695,6 +772,7 @@ mod tests {
             softcams: &[],
             dvb: None,
             cam: None,
+            simulcrypt: None,
         };
         let s = stream(
             r#"{ "id": "a",
@@ -748,6 +826,65 @@ mod tests {
     }
 
     #[test]
+    fn descrambling_inputs_fail_on_scrambled_unless_fail_on_is_explicit() {
+        let (play, versions) = ctx_parts();
+        let global = Failover::default();
+        let build = |s: &Stream, global: &Failover| {
+            let ctx = WiringCtx {
+                play: &play,
+                versions: &versions,
+                settings: StreamSettings::default(),
+                failover: global,
+                adapters: &[],
+                softcams: &[],
+                dvb: None,
+                cam: None,
+                simulcrypt: None,
+            };
+            let mut analyzers = StreamAnalyzers::default();
+            let _ = build_stream(s, ctx, &mut analyzers);
+            analyzers.backup.policy().fail_on
+        };
+        let biss = stream(
+            r#"{ "id": "a", "inputs": [{ "type": "file", "id": "f", "path": "/x.ts",
+                 "descramble": { "type": "biss", "key": "112233445566" } }] }"#,
+        );
+        let f = build(&biss, &global);
+        assert!(
+            f.no_data && f.no_psi && f.scrambled,
+            "default gets scrambled: {f:?}"
+        );
+
+        let plain =
+            stream(r#"{ "id": "a", "inputs": [{ "type": "file", "id": "f", "path": "/x.ts" }] }"#);
+        assert!(
+            !build(&plain, &global).scrambled,
+            "clear inputs keep the default"
+        );
+
+        let explicit = stream(
+            r#"{ "id": "a", "inputs": [{ "type": "file", "id": "f", "path": "/x.ts",
+                 "descramble": { "type": "biss", "key": "112233445566" } }],
+                 "backup": { "fail_on": ["no_data"] } }"#,
+        );
+        let f = build(&explicit, &global);
+        assert!(
+            f.no_data && !f.no_psi && !f.scrambled,
+            "stream fail_on wins: {f:?}"
+        );
+
+        let global_explicit = Failover {
+            fail_on: vec![gammity_config::model::FailOn::NoPsi],
+            ..Failover::default()
+        };
+        let f = build(&biss, &global_explicit);
+        assert!(
+            !f.no_data && f.no_psi && !f.scrambled,
+            "global fail_on wins: {f:?}"
+        );
+    }
+
+    #[test]
     fn backup_policy_merges_global_defaults_and_stream_overrides() {
         use gammity_core::stream::backup::{AllFailed, BackupMode};
         let global: Failover = serde_json::from_str(
@@ -757,7 +894,7 @@ mod tests {
         .expect("failover");
         let plain =
             stream(r#"{ "id": "a", "inputs": [{ "type": "file", "id": "f", "path": "/x.ts" }] }"#);
-        let p = backup_policy(&plain, &global);
+        let p = backup_policy(&plain, &global, &[]);
         assert_eq!(p.mode, BackupMode::Active);
         assert_eq!(p.down_after, Duration::from_secs(3));
         assert_eq!(p.return_after, Duration::from_secs(20));
@@ -772,7 +909,7 @@ mod tests {
                              "on_all_failed": "stop", "initial_delay_s": 2,
                              "fail_on": ["no_psi", "scrambled"] } }"#,
         );
-        let p = backup_policy(&over, &global);
+        let p = backup_policy(&over, &global, &[]);
         assert_eq!(p.mode, BackupMode::Passive);
         assert_eq!(p.down_after, Duration::from_secs(7));
         assert_eq!(p.return_after, Duration::from_secs(20), "global value");
@@ -792,6 +929,7 @@ mod tests {
             softcams: &[],
             dvb: None,
             cam: None,
+            simulcrypt: None,
         };
         let mut analyzers = StreamAnalyzers::default();
         let _ = build_stream(&over, ctx, &mut analyzers);

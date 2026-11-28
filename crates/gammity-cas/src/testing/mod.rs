@@ -2,10 +2,16 @@
 //!
 //! The test ECM format is no real CA system and carries no real keys: an ECM section with
 //! table id 0x80 or 0x81 whose data is the magic `GTST`, a four-byte nonce and the control word
-//! pair (even, odd) XOR a fixed mask. [`FakeNewcamdServer`] answers such ECMs with the pair.
+//! pair (even, odd) XOR a fixed mask. [`FakeNewcamdServer`] answers such ECMs with the pair;
+//! [`FakeEcmg`] makes them from the control words of a Simulcrypt `CW_provision`, and
+//! [`FakeEmmgClient`] plays an EMM generator.
 
+pub mod ecmg;
+pub mod emmg_client;
 pub mod newcamd_server;
 
+pub use ecmg::{FakeEcmg, FakeEcmgConfig, ecm_for};
+pub use emmg_client::FakeEmmgClient;
 pub use newcamd_server::{FakeMode, FakeNewcamdConfig, FakeNewcamdServer};
 
 /// Magic at the start of the data of a test ECM.

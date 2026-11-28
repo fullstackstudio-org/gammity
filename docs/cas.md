@@ -2,8 +2,11 @@
 
 Status: BISS descrambling (mode 1 and mode E) and softcam descrambling (newcamd) work on every
 input type. Softcam is tested against our own fake server and an independent implementation
-of the protocol, **not yet against a real newcamd server** (see "Softcam" below). DVB-CI, BISS
-output scrambling and Simulcrypt are accepted or reserved in the config but not implemented
+of the protocol, **not yet against a real newcamd server** (see "Softcam" below). BISS
+scrambling of `udp` and `srt` outputs and DVB Simulcrypt scrambling of a stream work; Simulcrypt
+is tested against our own fake ECMG and EMMG and against TSDuck's `tsecmg` and `tsemmg`, **not
+yet against the ECMG or EMMG of a real CA vendor**. Simulcrypt on a multiplex service is not
+supported yet (validation refuses it). DVB-CI is accepted in the config but not implemented
 yet. Each feature is off unless a stream's config turns it on.
 
 ## Legal note
@@ -140,6 +143,90 @@ The descrambler stage sits right after program selection:
    is the `scrambled` failover criterion (`backup.fail_on`), not the raw input analyzer's
    flag. Standby inputs are not descrambled, so their judgement is unknown and never counts as
    unhealthy.
+
+Without an explicit `fail_on` (on the stream or in `settings.failover`), a stream with an
+input that descrambles uses `["no_data", "no_psi", "scrambled"]`: a wrong or missing key
+makes that input unavailable, so the stream fails over instead of sending an output nobody can
+watch. An explicit `fail_on` always wins.
+
+## BISS on an output
+
+```json
+{ "id": "out", "type": "udp", "address": "239.255.0.31", "port": 1234,
+  "scramble": { "type": "biss", "key": "${env:OUT_BISS}", "checksum": "auto", "pids": "av" } }
+```
+
+Only `udp` and `srt` outputs (of a stream or a multiplex) can be BISS scrambled; other outputs
+of the same stream stay clear. The output follows PAT and PMT and scrambles the elementary
+streams that `pids` selects (`av`: video and audio, the default; `all`: every elementary
+stream) with the session word, even parity. PSI, SI and every other PID stay unchanged and the
+PMT gets no CA descriptor (BISS has no CA signalling). Until the PAT and every PMT are known,
+packets of elementary streams are dropped, so nothing leaves in clear by accident; a key that
+cannot be used keeps the output from starting. The key rules are those of BISS mode 1 above.
+Checked: a gammity BISS input descrambles the output byte for byte, and so does TSDuck
+(`tsp -P descrambler --cw`).
+
+## DVB Simulcrypt (head-end)
+
+gammity can be the SCS of a head-end: it scrambles a stream with DVB-CSA under control words
+that change every crypto period, gets the ECMs from the ECM generator (ECMG) of one or more CA
+systems (ETSI TS 103 197 ECMG <=> SCS, protocol version 2 or 3), and inserts EMMs from their
+EMM generators (EMMG/PDG <=> MUX, versions 1 to 5, `data_provision` over TCP or UDP).
+
+```json
+"cas": [{
+  "id": "cas1", "super_cas_id": "7F010000", "fail": "closed",
+  "ecmg": { "host": "ecmg.example.net", "port": 4000, "channel_id": 1, "cp_s": 10 },
+  "emmg": { "listen": "127.0.0.1:4001", "max_kbps": 100 }
+}],
+"streams": [{ "id": "channel-1", "inputs": [...], "outputs": [...],
+  "scramble": { "pids": "av", "emm": true,
+                "cas": [{ "id": "cas1", "ecm_pid": 7937, "access_criteria": "0102" }] } }]
+```
+
+- **Every output of the stream is scrambled.** `hls`, `dash` and `preview` outputs are a
+  validation error on such a stream, and so is BISS on top of it. The stream needs the
+  regenerated PSI (`psi.mode = "regenerate"`): its PMT gets one CA descriptor per CA system
+  (CAID = the first four digits of `super_cas_id`, the ECM PID, `ecm_private_data`), CA data of
+  the input is stripped, and the SDT has `free_CA_mode` set.
+- **Crypto periods.** `cp_s` (default 10; at least the ECMG's `min_CP_duration`; with several
+  CA systems the longest). Control words come from the operating system's CSPRNG (48 bits with
+  the usual checksum bytes) and are shared by all CA systems (Simulcrypt). gammity asks every
+  ECMG for the ECMs of the current and the next period, one period ahead, and puts each ECM on
+  air at the start of its period plus the ECMG's `delay_start` (earlier when it is negative),
+  repeated every `ECM_rep_period`. The parity switches at the end of a period only when, for
+  every CA system that ever had an ECM on air, an ECM carrying the next control word has been
+  on air for a guard time (a quarter of the period, at most 1 s). Otherwise the period is
+  extended: gammity never switches to a control word whose ECM is not in the broadcast.
+- **Fail-closed.** Without any ECM the stream is still scrambled, with a control word nobody
+  knows: viewers see nothing and nothing leaks. `"fail": "open"` (on every CA system of the
+  stream) sends in clear until the first ECM is on air. When an ECMG goes away while running,
+  its last ECM stays on air and the period is extended until it is back (the periods whose ECMs
+  were already in hand still start). gammity reconnects and sets the ECM streams up again.
+- **ECM and EMM PIDs** come from `ecm_pid` and `emmg.pid`, or from the range 0x1F00..0x1FFE
+  (avoiding `pid_map` targets; an automatic PID is not checked against the PIDs of the input).
+- **EMMs.** With `scramble.emm`, the EMMs (and private data) of every CA system with an
+  `emmg` go out on its EMM PID within `max_kbps`, and the stream sends a CAT with one CA
+  descriptor per such CA system (EMM PID, `emmg.private_data`). The EMMG listener has no
+  default address, accepts only loopback unless `allow` lists networks (listening on every
+  interface without `allow` is a validation error), allows one channel per `client_id` and
+  takes datagrams of at most 4096 bytes. The protocol has no authentication: keep it on a
+  trusted network.
+- **Changes.** A changed `cas[]` entry reconnects its ECMG channel (and rebinds the EMMG
+  listener when that changed); the scrambled streams keep running and extend their period
+  meanwhile. A changed `scramble` restarts the stream.
+
+Tested in CI with an in-process fake ECMG (test ECMs: the control words XOR a fixed mask, no
+real CA system) and a fake EMMG, as a closed loop: Simulcrypt scrambling, then softcam
+descrambling with the fake newcamd server that reads the test ECMs, gives the clear program
+back byte for byte over every crypto period; also fail-closed and fail-open starts, an ECMG
+outage, the period timing, two CA systems at once and EMM rate capping. On a machine with
+TSDuck, our ECMG client talks to `tsecmg`, `tsemmg` feeds our EMMG listener, and
+`tsp -P descrambler` descrambles our output with the control words of `tsecmg`'s ECMs.
+
+Status: `GET` routes and dashboard panels for scrambling come with a later task; the counters
+(crypto period, extended periods, ECMs, inserted ECM and EMM packets, clear or no-ECM state)
+and the ECMG/EMMG states are already kept per stream and CA system.
 
 ## Status, API and dashboard
 

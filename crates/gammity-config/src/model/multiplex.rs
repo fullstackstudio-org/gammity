@@ -650,4 +650,7 @@ pub struct MuxService {
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<ServiceEit>)]
     pub eit: ServiceEit,
+    /// DVB Simulcrypt scrambling of this service in the multiplex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scramble: Option<super::cas::Scramble>,
 }

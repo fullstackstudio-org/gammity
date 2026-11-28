@@ -317,7 +317,10 @@ pub fn build_mux(
             spec.bitrate_bps,
             output,
             play,
-        ) {
+        )
+        .map_err(|e| e.to_string())
+        .and_then(|f| crate::wiring::with_scramble(output, f))
+        {
             Ok(factory) => outputs.push(OutputSpec {
                 id: OutputId::new(output.id()),
                 // A UDP output is paced at the mux bitrate: a new bitrate restarts it.
@@ -327,9 +330,9 @@ pub fn build_mux(
                 },
                 factory,
             }),
-            Err(e) => output_problems.push(OutputProblem {
+            Err(reason) => output_problems.push(OutputProblem {
                 id: OutputId::new(output.id()),
-                reason: e.to_string(),
+                reason,
             }),
         }
     }

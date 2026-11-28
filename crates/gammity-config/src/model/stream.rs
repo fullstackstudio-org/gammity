@@ -64,6 +64,10 @@ pub struct Stream {
     /// Outputs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<Output>,
+    /// DVB Simulcrypt scrambling of everything this stream sends (every output is
+    /// scrambled; `hls`, `dash` and `preview` outputs are not possible then).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scramble: Option<super::cas::Scramble>,
     /// Access policy for this stream; replaces `auth.play`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play: Option<PlayPolicy>,

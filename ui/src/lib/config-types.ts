@@ -173,6 +173,30 @@ export type CableModulation2 = "qam16" | "qam32" | "qam64" | "qam128" | "qam256"
 /** Conditional access system id: exactly four hex digits, for example `0B00`. */
 export type Caid = string;
 
+/** A conditional access system for DVB Simulcrypt scrambling: its ECM generator and,
+ * optionally, its EMM generator. */
+export interface Cas {
+  /** The ECM generator. */
+  ecmg: Ecmg;
+  /** The EMM generator. Default: no EMMs. */
+  emmg?: Emmg | null;
+  /** Disabled CA systems are not connected to; services that name one get no ECMs from it
+   * (and stay scrambled: fail-closed, or clear with `fail: "open"`). */
+  enabled?: boolean;
+  /** Without ECMs: `closed` (default) scrambles with an unknown control word, `open` sends in
+   * clear. */
+  fail?: CasFail;
+  /** CA system id, unique in the config; `scramble.cas[].id` refers to it. */
+  id: string;
+  /** Free-form display name. */
+  name?: string | null;
+  /** `super_CAS_id`: eight hex digits. */
+  super_cas_id: SuperCasId;
+}
+
+/** What a Simulcrypt service does when no ECM can be had (CAS-AD-9). */
+export type CasFail = "closed" | "open";
+
 /** An IP network in CIDR notation, for example `10.0.0.0/8`. A bare address means a single host. */
 export type Cidr = string;
 
@@ -303,6 +327,45 @@ export interface Diseqc {
 
 /** The order of the committed and uncommitted switch. */
 export type DiseqcOrder = "uncommitted_first" | "committed_first";
+
+/** The connection to the ECM generator (ECMG) of a CA system: ETSI TS 103 197 ECMG <=> SCS. */
+export interface Ecmg {
+  /** `ECM_channel_id` of the channel gammity opens. */
+  channel_id: number;
+  /** Crypto period in seconds (at least the ECMG's `min_CP_duration`). Default: 10. */
+  cp_s?: number;
+  /** `ECM_stream_id` of the first scrambled service (0 or 1); the next services count up.
+   * Default: 0. */
+  first_stream_id?: number;
+  /** ECMG host name or IP address. */
+  host: string;
+  /** ECMG TCP port. */
+  port: number;
+  /** Protocol version (2 or 3). Default: 3. */
+  protocol_version?: number;
+  /** Timeout of connecting and of every answer, in seconds. Default: 5. */
+  timeout_s?: number;
+}
+
+/** Where gammity accepts the EMM generator (EMMG/PDG) of a CA system: ETSI TS 103 197
+ * EMMG/PDG <=> MUX. The protocol has no authentication: keep it on a trusted network. */
+export interface Emmg {
+  /** Networks EMM generators may connect from. Empty: only loopback. */
+  allow?: Cidr[];
+  /** Address and port to listen on, for example `10.0.0.5:4001`. There is no default. */
+  listen: string;
+  /** Most EMM bitrate taken from this generator, in kbit/s. Default: 100. */
+  max_kbps?: number;
+  /** EMM PID in the output. Default: one from the range 0x1F00..=0x1FFE. */
+  pid?: number | null;
+  /** Private data of the CA descriptor in the CAT, as hex. Default: none. */
+  private_data?: string;
+  /** Delivery of `data_provision`. Default: `tcp`. */
+  protocol?: EmmgProtocol;
+}
+
+/** How an EMM generator delivers its `data_provision` messages. */
+export type EmmgProtocol = "tcp" | "udp";
 
 /** Which channels an export contains: `"all"` or a list of channel ids. */
 export type EpgChannels = AllKeyword | string[];
@@ -952,6 +1015,8 @@ export interface MuxService {
   pnr?: number | null;
   /** Service provider name. Default: the multiplex `provider`, then the stream's. */
   provider?: string | null;
+  /** DVB Simulcrypt scrambling of this service in the multiplex. */
+  scramble?: Scramble | null;
   /** `service_id` in this multiplex; unique within it. */
   service_id: number;
   /** Id of the stream that supplies the service. A stream may appear in several
@@ -1325,6 +1390,36 @@ export type SatModulation = "auto" | "qpsk" | "8psk" | "16apsk" | "32apsk";
 /** Satellite modulation. */
 export type SatModulation2 = "auto" | "qpsk" | "8psk" | "16qam";
 
+/** DVB Simulcrypt scrambling of everything a stream (or a multiplex service) sends: CSA with
+ * control words that change every crypto period, ECMs from the ECM generator of every CA
+ * system, CA descriptors in the PMT and, with `emm`, EMMs and a CAT. */
+export interface Scramble {
+  /** Algorithm. Default: `csa` (the only value). */
+  algorithm?: ScrambleAlgorithm;
+  /** The CA systems (Simulcrypt: every one gets the same control words and its own ECM
+   * PID). */
+  cas: ScrambleCas[];
+  /** Also send the EMMs of the CA systems that have an EMM generator, with a CAT. */
+  emm?: boolean;
+  /** Which elementary streams are scrambled. Default: `av`. */
+  pids?: ScramblePids;
+}
+
+/** The scrambling algorithm of a Simulcrypt service. */
+export type ScrambleAlgorithm = "csa";
+
+/** One CA system of a Simulcrypt service. */
+export interface ScrambleCas {
+  /** Access criteria passed to the ECMG with every control word, as hex. Default: none. */
+  access_criteria?: string;
+  /** ECM PID in the output. Default: one from the range 0x1F00..=0x1FFE. */
+  ecm_pid?: number | null;
+  /** Private data of the CA descriptor in the PMT, as hex. Default: none. */
+  ecm_private_data?: string;
+  /** Id of the CA system (`cas[].id`). */
+  id: string;
+}
+
 /** Which PIDs of the output are scrambled. */
 export type ScramblePids = "av" | "all";
 
@@ -1473,6 +1568,9 @@ export interface Stream {
   play?: PlayPolicy | null;
   /** Processing of the transport stream. */
   processing?: Processing;
+  /** DVB Simulcrypt scrambling of everything this stream sends (every output is
+   * scrambled; `hls`, `dash` and `preview` outputs are not possible then). */
+  scramble?: Scramble | null;
   /** Free-form tags for grouping and filtering. */
   tags?: string[];
   /** Channel id of the stream in M3U playlists (`tvg-id`). Default: `epg.xmltv_id`, else
@@ -1501,6 +1599,9 @@ export interface StreamEpg {
   /** Channel id of this stream in exports; overrides the export's `channel_id` template. */
   xmltv_id?: string | null;
 }
+
+/** Simulcrypt super_CAS_id: exactly eight hex digits (CA_system_id and CA_subsystem_id), for example `7F010000`. */
+export type SuperCasId = string;
 
 /** Where logs are sent as syslog messages (RFC 5424). */
 export interface Syslog {
