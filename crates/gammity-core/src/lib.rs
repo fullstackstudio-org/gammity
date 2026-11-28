@@ -27,6 +27,7 @@ pub mod analyzer;
 pub mod batch;
 pub mod bus;
 pub mod chunk;
+pub mod mux;
 pub mod output;
 pub mod psi_snapshot;
 pub mod registry;

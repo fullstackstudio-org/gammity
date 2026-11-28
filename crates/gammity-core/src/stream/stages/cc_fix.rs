@@ -67,6 +67,33 @@ impl CcFix {
             .filter(|&c| c != UNKNOWN)
     }
 
+    /// Rewrites the continuity counter of one packet (the per-PID offset rule of the module
+    /// docs). For users outside the stage chain, such as the multiplexer.
+    pub fn fix_packet(&mut self, p: &mut [u8; TS_PACKET_SIZE]) {
+        self.fix(p);
+    }
+
+    /// Marks `pid` for resync: its next payload packet continues from the last output counter.
+    pub fn resync(&mut self, pid: u16) {
+        self.resync.insert(pid);
+    }
+
+    /// Marks every PID for resync.
+    pub fn resync_all(&mut self) {
+        self.resync.fill();
+    }
+
+    /// The last output counter per PID (`0xFF` = none), to carry over a restart.
+    pub fn last_out(&self) -> Box<[u8; 0x2000]> {
+        self.last_out.clone()
+    }
+
+    /// Restores counters saved by [`CcFix::last_out`] and marks every PID for resync.
+    pub fn restore(&mut self, last: &[u8; 0x2000]) {
+        self.last_out.copy_from_slice(last);
+        self.resync.fill();
+    }
+
     fn fix(&mut self, p: &mut [u8; TS_PACKET_SIZE]) {
         let pid = (u16::from(p[1] & 0x1F) << 8) | u16::from(p[2]);
         let idx = usize::from(pid);
