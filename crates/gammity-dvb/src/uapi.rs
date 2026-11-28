@@ -87,6 +87,31 @@ pub const DMX_SET_PES_FILTER: u32 = iow::<DmxPesFilterParams>(DVB, 44);
 /// `DMX_SET_BUFFER_SIZE` (argument: unsigned long).
 pub const DMX_SET_BUFFER_SIZE: u32 = io(DVB, 45);
 
+/// The ioctl type of the CA device (`linux/dvb/ca.h`).
+const CA: u8 = b'o';
+/// `CA_RESET`: resets the CI slots (argument: a slot bit mask, by value).
+pub const CA_RESET: u32 = io(CA, 128);
+/// `CA_GET_SLOT_INFO`.
+pub const CA_GET_SLOT_INFO: u32 = ior::<CaSlotInfo>(CA, 130);
+/// `ca_slot_info.type`: an EN 50221 slot with the link layer in the kernel.
+pub const CA_CI_LINK: i32 = 2;
+/// `ca_slot_info.flags`: a module is in the slot.
+pub const CA_CI_MODULE_PRESENT: u32 = 1;
+/// `ca_slot_info.flags`: the module is initialised.
+pub const CA_CI_MODULE_READY: u32 = 2;
+
+/// `struct ca_slot_info`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CaSlotInfo {
+    /// `num`: the slot number (set by the caller).
+    pub num: i32,
+    /// `type`: `CA_CI`, `CA_CI_LINK`, ...
+    pub slot_type: i32,
+    /// `flags`: `CA_CI_MODULE_PRESENT`, `CA_CI_MODULE_READY`.
+    pub flags: u32,
+}
+
 // -- structures -------------------------------------------------------------------------------
 
 /// `struct dvb_frontend_info`.

@@ -31,7 +31,7 @@ use std::{
 use bytes::{Bytes, BytesMut};
 use gammity_config::{
     diff::AdapterChange,
-    model::{Adapter, PidFilterMode, Tune},
+    model::{Adapter, AdapterType, PidFilterMode, Tune},
 };
 use gammity_core::{Demand, SourceBusTx, TsChunk, stats::SourceStats};
 use gammity_ts::aligner::{Aligned, TsAligner};
@@ -40,6 +40,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     backend::{DeviceRef, FeStatus, FilterPlan, TsReader, Tuner, TunerBackend},
+    ci_adapter::{CI_QUEUE, CiControl, MuxFeeds, feeder},
     detect,
     diseqc::{SecOutcome, run_sequence},
     params::{ParamError, Prepared, prepare},
@@ -48,7 +49,7 @@ use crate::{
         Queue, ScanJob, ScanMode, ScanProgress, ScanState, ScanTransponder, TransponderOrigin,
         band_tunes, is_complete, lcn_map, nit_transponders, orbital_position, same_transponder,
     },
-    si::{AdapterServices, CaHook, SiMonitor},
+    si::{AdapterServices, CaHook, CaHookContext, CaHookFactory, SiMonitor},
     status::{AdapterEvent, AdapterEventKind, AdapterStatus, FilterMode, SignalStatus},
     time::Sleeper,
     tune::{Action, AdapterState, Failure, Machine, MachineEvent, Timing},
@@ -68,7 +69,8 @@ pub(crate) const STOP_TIMEOUT: Duration = Duration::from_secs(1);
 pub(crate) struct TaskEnv {
     pub backend: Arc<dyn TunerBackend>,
     pub sleeper: Arc<dyn Sleeper>,
-    pub ca_hook: Arc<dyn CaHook>,
+    pub ca_hooks: Arc<dyn CaHookFactory>,
+    pub mux_feeds: Option<Arc<dyn MuxFeeds>>,
     pub time_unit: Duration,
     pub events: broadcast::Sender<AdapterEvent>,
     pub scan_updates: broadcast::Sender<Arc<ScanProgress>>,
@@ -144,7 +146,7 @@ impl std::fmt::Debug for Shared {
 }
 
 impl Shared {
-    fn emit(&self, kind: AdapterEventKind, reason: Option<String>) {
+    pub(crate) fn emit(&self, kind: AdapterEventKind, reason: Option<String>) {
         match kind {
             AdapterEventKind::Lock => tracing::info!(adapter = %self.id, "lock"),
             AdapterEventKind::LockLost => tracing::warn!(adapter = %self.id, "lock lost"),
@@ -165,7 +167,7 @@ impl Shared {
         });
     }
 
-    fn update(&self, f: impl FnOnce(&mut AdapterStatus) -> bool) {
+    pub(crate) fn update(&self, f: impl FnOnce(&mut AdapterStatus) -> bool) {
         self.status.send_if_modified(f);
     }
 
@@ -220,7 +222,7 @@ pub(crate) enum ControlCmd {
 }
 
 /// A message for the pump.
-enum PumpMsg {
+pub(crate) enum PumpMsg {
     Reader(TsReader),
     Drop,
 }
@@ -233,6 +235,16 @@ pub(crate) struct AdapterTask {
     abort: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
+    hook: HookHandle,
+}
+
+/// The CA hook of a task (opaque in `Debug`).
+struct HookHandle(Arc<dyn CaHook>);
+
+impl std::fmt::Debug for HookHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CaHook")
+    }
 }
 
 impl AdapterTask {
@@ -265,17 +277,60 @@ impl AdapterTask {
         let (si_tx, si_rx) = mpsc::channel(SI_QUEUE);
         let abort = Arc::new(AtomicBool::new(false));
 
-        let control = Control::new(
-            Arc::clone(&shared),
-            adapter,
-            env,
-            control_rx,
-            pump_tx,
-            Arc::clone(&abort),
+        let sink_shared = Arc::clone(&shared);
+        let hook = env.ca_hooks.hook(
+            &adapter,
+            CaHookContext {
+                backend: Arc::clone(&env.backend),
+                status: Arc::new(move |ci| {
+                    sink_shared.update(|s| {
+                        if s.ci == ci {
+                            false
+                        } else {
+                            s.ci = ci;
+                            true
+                        }
+                    });
+                }),
+                time_unit: env.time_unit,
+            },
         );
-        let thread = std::thread::Builder::new()
-            .name(format!("dvb-{id}"))
-            .spawn(move || control.run())?;
+        hook.on_config(&adapter);
+
+        let mut extra = Vec::new();
+        let builder = std::thread::Builder::new().name(format!("dvb-{id}"));
+        let thread = if adapter.kind == AdapterType::Ci {
+            let (chunk_tx, chunk_rx) = std_mpsc::sync_channel(CI_QUEUE);
+            let mux_ok = Arc::new(AtomicBool::new(false));
+            extra.push(env.runtime.spawn(feeder(
+                Arc::clone(&shared),
+                env.mux_feeds.clone(),
+                chunk_tx,
+                Arc::clone(&mux_ok),
+                env.time_unit,
+            )));
+            let control = CiControl::new(
+                Arc::clone(&shared),
+                adapter,
+                env,
+                control_rx,
+                pump_tx,
+                Arc::clone(&abort),
+                chunk_rx,
+                mux_ok,
+            );
+            builder.spawn(move || control.run())?
+        } else {
+            let control = Control::new(
+                Arc::clone(&shared),
+                adapter,
+                env,
+                control_rx,
+                pump_tx,
+                Arc::clone(&abort),
+            );
+            builder.spawn(move || control.run())?
+        };
 
         let pump = Pump {
             shared: Arc::clone(&shared),
@@ -285,28 +340,30 @@ impl AdapterTask {
         };
         let tasks = vec![
             env.runtime.spawn(pump.run(pump_rx)),
-            env.runtime.spawn(si_task(
-                Arc::clone(&shared),
-                si_rx,
-                Arc::clone(&env.ca_hook),
-            )),
+            env.runtime
+                .spawn(si_task(Arc::clone(&shared), si_rx, Arc::clone(&hook))),
             env.runtime.spawn(planner(
                 Arc::clone(&shared),
                 control_tx.clone(),
                 env.time_unit,
+                Arc::clone(&hook),
             )),
         ];
+        let mut tasks = tasks;
+        tasks.extend(extra);
         Ok(Self {
             shared,
             control: control_tx,
             abort,
             thread: Some(thread),
             tasks,
+            hook: HookHandle(hook),
         })
     }
 
     /// Hands a new config to the adapter.
     pub fn reconfigure(&self, adapter: Arc<Adapter>, change: AdapterChange) {
+        self.hook.0.on_config(&adapter);
         self.shared.config.send_replace(Arc::clone(&adapter));
         let _ = self.control.send(ControlCmd::Config(adapter, change));
     }
@@ -337,6 +394,7 @@ impl AdapterTask {
     /// Stops everything; returns whether the control thread ended within [`STOP_TIMEOUT`]
     /// (if not, it is left behind: a driver hangs in an ioctl).
     pub async fn stop(mut self) -> bool {
+        self.hook.0.on_stop();
         self.abort.store(true, Ordering::SeqCst);
         let _ = self.control.send(ControlCmd::Stop);
         self.shared.stopped.cancel();
@@ -365,6 +423,7 @@ impl AdapterTask {
 impl Drop for AdapterTask {
     fn drop(&mut self) {
         // A task dropped without `stop` (manager dropped): stop what can be stopped.
+        self.hook.0.on_stop();
         self.abort.store(true, Ordering::SeqCst);
         let _ = self.control.send(ControlCmd::Stop);
         self.shared.stopped.cancel();
@@ -818,16 +877,24 @@ impl Control {
 
         let mut queue = Queue::default();
         let mut failed = None;
+        let configured = self.adapter.tune.clone();
         match job.request.mode {
-            ScanMode::Nit => {
-                queue.push(self.adapter.tune.clone(), TransponderOrigin::Configured);
-            }
+            ScanMode::Nit => match &configured {
+                Some(tune) => {
+                    queue.push(tune.clone(), TransponderOrigin::Configured);
+                }
+                None => failed = Some("the adapter has no tuning".to_owned()),
+            },
             ScanMode::List | ScanMode::Current => {
                 for tune in &job.request.transponders {
                     queue.push(tune.clone(), TransponderOrigin::List);
                 }
                 if let Some(band) = &job.request.band {
-                    match band_tunes(&self.adapter.tune, band) {
+                    let tunes = configured
+                        .as_ref()
+                        .ok_or_else(|| "the adapter has no tuning".to_owned())
+                        .and_then(|t| band_tunes(t, band));
+                    match tunes {
                         Ok(tunes) => {
                             for tune in tunes {
                                 queue.push(tune, TransponderOrigin::List);
@@ -885,7 +952,9 @@ impl Control {
                     .collect();
                 if job.request.mode == ScanMode::Nit {
                     for nit in &tables {
-                        queue.push_nit(nit_transponders(nit, &self.adapter.tune, orbital));
+                        if let Some(tune) = &configured {
+                            queue.push_nit(nit_transponders(nit, tune, orbital));
+                        }
                     }
                 }
                 nits.extend(tables);
@@ -946,10 +1015,14 @@ impl Control {
         origin: TransponderOrigin,
         deferred: &mut Deferred,
     ) -> Option<(ScanTransponder, Option<Arc<AdapterServices>>)> {
-        let configured = same_transponder(tune, &self.adapter.tune);
+        let configured = self
+            .adapter
+            .tune
+            .as_ref()
+            .is_some_and(|t| same_transponder(tune, t));
         let mut result = ScanTransponder::new(tune.clone(), origin, configured);
         let adapter = Adapter {
-            tune: tune.clone(),
+            tune: Some(tune.clone()),
             ..(*self.adapter).clone()
         };
         let prepared = match prepare(&adapter) {
@@ -1147,7 +1220,13 @@ async fn scan_current(shared: Arc<Shared>, job: ScanJob, unit: Duration) {
     let timeout = unit.saturating_mul(job.request.timeout_s);
     let deadline = tokio::time::Instant::now() + timeout;
     let mut services_rx = shared.services.subscribe();
-    let tune = shared.config.borrow().tune.clone();
+    let Some(tune) = shared.config.borrow().tune.clone() else {
+        job.finish(
+            ScanState::Failed,
+            Some("the adapter has no tuning".to_owned()),
+        );
+        return;
+    };
     job.update(|p| {
         p.current = 1;
         p.total = 1;
@@ -1205,7 +1284,7 @@ fn log_fallback(id: &str, mode: PidFilterMode, reason: &str) {
 
 // -- DVR pump -------------------------------------------------------------------------------
 
-struct Pump {
+pub(crate) struct Pump {
     shared: Arc<Shared>,
     control: std_mpsc::Sender<ControlCmd>,
     si: mpsc::Sender<(u64, TsChunk)>,
@@ -1431,7 +1510,13 @@ async fn si_task(
 
 // -- planner --------------------------------------------------------------------------------
 
-async fn planner(shared: Arc<Shared>, control: std_mpsc::Sender<ControlCmd>, unit: Duration) {
+async fn planner(
+    shared: Arc<Shared>,
+    control: std_mpsc::Sender<ControlCmd>,
+    unit: Duration,
+    hook: Arc<dyn CaHook>,
+) {
+    let mut last_demand: Option<Option<Demand>> = None;
     let mut services_rx = shared.services.subscribe();
     let mut attach_rx = shared.attachment.subscribe();
     let mut config_rx = shared.config.subscribe();
@@ -1449,6 +1534,10 @@ async fn planner(shared: Arc<Shared>, control: std_mpsc::Sender<ControlCmd>, uni
             Some((_, rx)) if subscribers > 0 => Some(rx.borrow_and_update().clone()),
             _ => None,
         };
+        if last_demand.as_ref() != Some(&demand) {
+            hook.on_demand(demand.as_ref());
+            last_demand = Some(demand.clone());
+        }
         let services = Arc::clone(&services_rx.borrow_and_update());
         let config = Arc::clone(&config_rx.borrow_and_update());
         let planned = plan(&PlanInput {

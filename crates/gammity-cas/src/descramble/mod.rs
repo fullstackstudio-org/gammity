@@ -187,7 +187,9 @@ pub fn from_config(
             )
         }
         Descramble::Ci(_) => {
-            warning = Some("ci descrambling is not supported yet".to_owned());
+            warning = Some(
+                "ci descrambling runs in the CI module of the adapter, not in a stage".to_owned(),
+            );
             (
                 DescrambleMode::Ci,
                 gammity_config::model::OnMissingKey::Pass,

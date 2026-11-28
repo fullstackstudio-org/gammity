@@ -4,6 +4,11 @@
 export interface Adapter {
   /** Number N of `/dev/dvb/adapterN`. Default: 0. */
   adapter?: number;
+  /** `ci` adapters: the most the CI card takes, in Mbit/s; the multiplex must stay below it. */
+  bitrate_mbps?: number | null;
+  /** The common interface: a CAM in the CI slot of this card (`linux`), or the CI card of
+   * a `ci` adapter. Without it the CA device is never opened. CI Plus is not supported. */
+  ci?: AdapterCi | null;
   /** Default descrambling for the `dvb` inputs of this adapter that have no `descramble` of
    * their own. Type `cam` is not allowed here. Descrambling is only lawful for content you
    * hold the rights to or have the provider's permission for; see docs/cas.md. */
@@ -28,6 +33,8 @@ export interface Adapter {
   lock_timeout_s?: number;
   /** Most PID filters to open before falling back to the whole TS. Default: 64. */
   max_filters?: number;
+  /** `ci` adapters: the multiplex whose transport stream goes through the CI card. */
+  multiplex?: string | null;
   /** Free-form display name. */
   name?: string | null;
   /** Seconds without data from a locked, filtered adapter before it is restarted. Default: 10. */
@@ -39,14 +46,33 @@ export interface Adapter {
   /** Seconds to wait after lock is lost before a full retune (the frontend searches by
    * itself meanwhile). Default: 5. */
   relock_grace_s?: number;
-  /** What to tune to. */
-  tune: Tune;
+  /** What to tune to. Required for `linux` adapters; not allowed on `ci` adapters. */
+  tune?: Tune | null;
   /** Backend kind. Default: `linux` (the DVB API of the Linux kernel). */
   type?: AdapterType;
 }
 
+/** The common interface of an adapter (DVB-CI, EN 50221). */
+export interface AdapterCi {
+  /** Seconds to wait after the module was detected before the first `ca_pmt` (some modules
+   * ignore an early one). Default: 0. */
+  ca_delay_s?: number;
+  /** Number M of the CA device `/dev/dvb/adapterN/caM` (and of the TS device of a `ci`
+   * adapter). Default: 0. */
+  device?: number;
+  /** Use the CI slot. Default: true. */
+  enabled?: boolean;
+  /** Most programs the module descrambles at once; programs beyond it get the status
+   * `ci_limit`. Default: no limit. */
+  max_services?: number | null;
+  /** `ci` adapters: the device node the transport stream is written to and read back from,
+   * `/dev/dvb/adapterN/<ts_node>M`. The name depends on the driver and has to be confirmed
+   * on the card (see docs/cas.md). Default: `ci`. */
+  ts_node?: CiTsNode | null;
+}
+
 /** The backend that provides the adapter. */
-export type AdapterType = "linux";
+export type AdapterType = "linux" | "ci";
 
 /** The keyword `all`, used where either a list or everything can be given. */
 export type AllKeyword = "all";
@@ -277,6 +303,9 @@ export interface Cas {
 
 /** What a Simulcrypt service does when no ECM can be had (CAS-AD-9). */
 export type CasFail = "closed" | "open";
+
+/** The TS device node of a CI card (driver dependent, unconfirmed without hardware). */
+export type CiTsNode = "ci" | "sec";
 
 /** An IP network in CIDR notation, for example `10.0.0.0/8`. A bare address means a single host. */
 export type Cidr = string;

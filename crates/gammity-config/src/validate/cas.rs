@@ -88,6 +88,12 @@ impl Validator {
                 } else {
                     self.descramble(c, &base, d, true);
                 }
+                if matches!(d, Descramble::Ci(_)) && !has_ci(a) {
+                    self.warn(
+                        &format!("{base}.type"),
+                        "the adapter has no enabled ci section: its inputs are not descrambled",
+                    );
+                }
             }
         }
     }
@@ -106,6 +112,18 @@ impl Validator {
                 &format!("{base}.descramble"),
                 d,
                 matches!(input, Input::Dvb(_)),
+            );
+        }
+        if let (Some(Descramble::Ci(_)), Input::Dvb(dvb)) = (input.descramble(), input)
+            && let Some(a) = c.adapters.iter().find(|a| a.id == dvb.adapter)
+            && !has_ci(a)
+        {
+            self.warn(
+                &format!("{base}.descramble.type"),
+                format!(
+                    "adapter {:?} has no enabled ci section: the input is not descrambled",
+                    a.id
+                ),
             );
         }
         if let Some(d) = c.input_descramble(input)
@@ -133,9 +151,7 @@ impl Validator {
             Descramble::BissE(b) => self.biss_e_descramble(base, b),
             Descramble::Cam(cam) => self.cam_descramble(c, base, cam),
             Descramble::Ci(_) => {
-                if ci_allowed {
-                    self.not_supported_descramble(base, "ci");
-                } else {
+                if !ci_allowed {
                     self.error(
                         &format!("{base}.type"),
                         "type \"ci\" is only allowed on a dvb input",
@@ -143,13 +159,6 @@ impl Validator {
                 }
             }
         }
-    }
-
-    fn not_supported_descramble(&mut self, base: &str, kind: &str) {
-        self.warn(
-            &format!("{base}.type"),
-            format!("{kind} descrambling is not supported yet: the input will not be descrambled"),
-        );
     }
 
     fn biss_descramble(&mut self, base: &str, b: &BissDescramble) {
@@ -197,4 +206,9 @@ impl Validator {
             OutputScramble::Biss(b) => self.hex_secret(&format!("{base}.key"), &b.key, &[12, 16]),
         }
     }
+}
+
+/// Whether `a` has a CI that can descramble: an enabled `ci` section, or a `ci` adapter.
+fn has_ci(a: &crate::model::Adapter) -> bool {
+    a.kind == crate::model::AdapterType::Ci || a.ci_enabled().is_some()
 }

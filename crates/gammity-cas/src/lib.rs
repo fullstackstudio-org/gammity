@@ -11,7 +11,8 @@
 //! ([`scramble::ScrambleStage`], timeline in [`scramble::ScramblerCore`]) or on a multiplex
 //! service ([`scramble::mux`]), with the ECMG client
 //! and EMMG server of [`simulcrypt`] owned by the [`scramble::SimulcryptService`]. DVB-CI
-//! builds on the same pieces later.
+//! ([`ci`]) steers a CAM in the CI slot of an adapter or in an external CI card through the
+//! CA hook of the adapter manager.
 //!
 //! Control words, keys and ECM content never appear in logs, `Debug` output or status types
 //! (CAS-AD-10); only counters, states, PIDs and CAIDs do.
@@ -25,6 +26,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cam;
+pub mod ci;
 pub mod descramble;
 pub mod key;
 pub mod newcamd;

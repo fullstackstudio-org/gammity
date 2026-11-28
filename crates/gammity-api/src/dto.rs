@@ -1948,6 +1948,73 @@ pub struct AdapterStatusInfo {
     pub restarts: u64,
     /// Times the kernel buffer of the device overflowed.
     pub dvr_overflows: u64,
+    /// The CI module, for adapters with an enabled `ci` section and `ci` adapters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci: Option<AdapterCi>,
+}
+
+/// The state of a CI slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CiSlotState {
+    /// No module in the slot.
+    NoModule,
+    /// The slot is reset or the module starts up.
+    Resetting,
+    /// Transport connection and sessions are being set up.
+    Initialising,
+    /// The module takes `ca_pmt`.
+    Ready,
+    /// The CA device cannot be used.
+    Error,
+}
+
+/// What happens to one program in the CI module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CiProgramStateInfo {
+    /// Waiting for the module, the PMT or `ca_delay_s`.
+    Waiting,
+    /// Sent to the module with `ok_descrambling`.
+    Descrambling,
+    /// Beyond `max_services`: not sent.
+    CiLimit,
+}
+
+/// One program a `ci` input wants descrambled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AdapterCiProgram {
+    /// `program_number`.
+    pub pnr: u16,
+    /// What happens to it.
+    pub state: CiProgramStateInfo,
+}
+
+/// The CI module of an adapter (DVB-CI). Only names, ids and counters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AdapterCi {
+    /// The slot state.
+    pub state: CiSlotState,
+    /// Why, for `error` (or the last problem).
+    pub error: Option<String>,
+    /// The application name the module reports.
+    pub module: Option<String>,
+    /// `application_manufacturer` of the module.
+    pub manufacturer: Option<u16>,
+    /// `manufacturer_code` of the module.
+    pub manufacturer_code: Option<u16>,
+    /// The CA system ids the module reports, as four hex digits.
+    pub caids: Vec<String>,
+    /// The programs that streams want descrambled by this module.
+    pub programs: Vec<AdapterCiProgram>,
+    /// Slot resets (module reset, removal, timeouts).
+    pub resets: u64,
+    /// `ca_pmt` objects sent.
+    pub ca_pmts: u64,
+    /// Date-time answers sent.
+    pub date_times: u64,
+    /// MMI menus and messages that were closed.
+    pub mmi_closed: u64,
 }
 
 /// One adapter in a list: what the config says plus the status.

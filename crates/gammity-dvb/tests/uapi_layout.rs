@@ -104,6 +104,16 @@ fn rust_facts() -> BTreeMap<&'static str, u64> {
     put("DMX_STOP", u(uapi::DMX_STOP));
     put("DMX_SET_PES_FILTER", u(uapi::DMX_SET_PES_FILTER));
     put("DMX_SET_BUFFER_SIZE", u(uapi::DMX_SET_BUFFER_SIZE));
+    put("CA_RESET", u(uapi::CA_RESET));
+    put("CA_GET_SLOT_INFO", u(uapi::CA_GET_SLOT_INFO));
+    put("CA_CI_LINK", uapi::CA_CI_LINK as u64);
+    put("CA_CI_MODULE_PRESENT", u(uapi::CA_CI_MODULE_PRESENT));
+    put("CA_CI_MODULE_READY", u(uapi::CA_CI_MODULE_READY));
+    put("sizeof_ca_slot_info", s(size_of::<uapi::CaSlotInfo>()));
+    put(
+        "offsetof_ca_slot_info_flags",
+        s(offset_of!(uapi::CaSlotInfo, flags)),
+    );
 
     for (k, v) in [
         ("DTV_TUNE", uapi::DTV_TUNE),

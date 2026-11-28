@@ -8,7 +8,8 @@ multiplex service, or an output) turns it on. Nothing CA-related runs, listens o
 | BISS descrambling, mode 1 | `descramble` on any input, `adapters[].descramble` | works |
 | BISS descrambling, mode E | the same | built from the public description; **not verified against hardware** |
 | Softcam descrambling (newcamd) | `softcam[]`, `descramble.type = "cam"` | works; tested against our own fake server and an independent implementation, **not against a real newcamd server or card** |
-| DVB-CI (CAM in a tuner's CI slot) | `descramble.type = "ci"` on a `dvb` input or adapter | **planned**: accepted with a warning, does not descramble yet (status `not_supported`) |
+| DVB-CI (CAM in a tuner's CI slot) | `adapters[].ci`, `descramble.type = "ci"` on a `dvb` input or adapter | built; tested against our own fake CAM, **not against a real CAM** |
+| External CI card (virtual adapter) | `adapters[]` with `type: "ci"` | built; tested against the fake CAM, **not against a real card**; the device names per driver are unconfirmed |
 | BISS scrambling | `scramble` on `udp` and `srt` outputs | works; checked against TSDuck |
 | DVB Simulcrypt head-end (SCS) | `cas[]`, `scramble` on a stream or a multiplex service | works; tested against our fake ECMG/EMMG and TSDuck's `tsecmg`/`tsemmg`, **not against the ECMG or EMMG of a real CA vendor** |
 
@@ -30,7 +31,9 @@ gives no guarantee. Issues and pull requests that contain keys, card data or ser
 | input `#biss=<key>` | `inputs[].descramble = { "type": "biss", "key": "<key>" }` |
 | `no_checksum` | `descramble.checksum = "none"` |
 | input `#cam=<id>` | `descramble = { "type": "cam", "cams": ["<id>"] }` |
-| input `#cam` (CI) | `descramble = { "type": "ci" }` (planned) |
+| input `#cam` (CI) | `descramble = { "type": "ci" }` plus `adapters[].ci` |
+| adapter `ca_delay` | `adapters[].ci.ca_delay_s` |
+| external CI (`type = "ci"` adapter fed by a multiplex) | `adapters[] = { "type": "ci", "multiplex": .., "adapter": N, "bitrate_mbps": .. }` |
 | `ecm_pid=`, `shift=` | `descramble.ecm_pid`, `descramble.shift_ms` |
 | input option `cas` (pass CA data) | `processing.ca = "pass"` |
 | newcamd `split_cam`, `disable_emm` | `softcam[].split_cam`, `softcam[].emm` (off by default) |
@@ -144,13 +147,87 @@ Without an explicit `fail_on` (on the stream or in `settings.failover`), a strea
 `["no_data", "no_psi", "scrambled"]`: a wrong or missing key makes that input unavailable, so the stream fails over
 instead of sending an output nobody can watch. An explicit `fail_on` always wins.
 
-## DVB-CI (planned)
+## DVB-CI
 
-Descrambling with a CAM in the CI slot of a DVB adapter (EN 50221: resource manager, application information, CA
-support with `ca_pmt`, date-time, minimal MMI) and an external CI as a virtual adapter are planned. Until then
-`descramble.type = "ci"` on a `dvb` input or an adapter is accepted with a validation warning and the input reports
-`not_supported` (on other input types it is a validation error). CI Plus modules will not work (they need licensed
-certificates).
+A CAM in the common interface slot of a DVB card descrambles in hardware: the card's demux already delivers the
+chosen programs clear. gammity only steers the module (EN 50221, our own stack, see
+[cas-ci-evaluation.md](cas-ci-evaluation.md)): it resets the slot, opens the transport connection, answers the
+sessions the module opens (resource manager, application information, conditional access support, date-time, MMI)
+and sends `ca_pmt` for the programs that streams want. No packet stage is involved. CI Plus modules do not work
+(they need licensed certificates).
+
+```json
+{ "adapters": [{ "id": "sat1", "adapter": 0,
+                 "tune": { "system": "dvbs2", "frequency_mhz": 11778, "polarization": "v", "symbol_rate": 27500 },
+                 "ci": { "device": 0, "max_services": 2, "ca_delay_s": 2 } }],
+  "streams": [{ "id": "ch1",
+                "inputs": [{ "id": "sat", "type": "dvb", "adapter": "sat1", "pnr": 101,
+                             "descramble": { "type": "ci" } }],
+                "outputs": [{ "id": "out", "type": "udp", "address": "239.255.0.1", "port": 1234 }] }] }
+```
+
+| `ci` setting | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | Use the slot. Without a `ci` section (or with `false`) the CA device is never opened. |
+| `device` | `0` | Number M of `/dev/dvb/adapterN/caM` (one slot per CA device). |
+| `max_services` | no limit | Most programs one module gets. Programs beyond it report `ci_limit`. |
+| `ca_delay_s` | `0` | Seconds after the module was detected before the first `ca_pmt`; raise it for modules that ignore an early one. |
+| `ts_node` | `ci` | `ci` adapters only: the TS device of the card, see below. |
+
+- **Which programs.** Every enabled `dvb` input with `descramble.type = "ci"` (its own, or the adapter's
+  `descramble` default) and a `pnr`, while a stream reads it. The lowest program numbers come first; `max_services`
+  cuts the list. The CA descriptors of the PMT go along unchanged; the module picks its own.
+- **The list.** The first `ca_pmt` after the module answered `ca_info` (and `ca_delay_s` passed) is one list
+  (`only`, or `first` .. `more` .. `last`) with `ok_descrambling`. A program added later is sent as `add`, a new PMT
+  version as `update`. After a retune, a module reset, or when a program leaves, the complete list is sent again
+  (it waits up to two seconds for missing PMTs).
+- **Recovery.** A module that is taken out, put back or resets itself is set up again and gets the list again. When
+  the module stops answering for three seconds, the slot is reset; a slot that does not become ready within ten
+  seconds is reset again.
+- **Date-time** is answered when the module asks, and then at the interval it asks for.
+- **MMI:** every menu, list, enquiry or text the module opens is logged (title only) and closed at once, so a module
+  never waits for a person. A menu window in the dashboard is future work.
+- **Status.** The adapter page and `GET /adapters/{id}` (also the `adapter.detail` WebSocket message) show
+  `status.ci`: slot state (`no_module`, `resetting`, `initialising`, `ready`, `error`), module name, CA system ids,
+  the wanted programs with `waiting`, `descrambling` or `ci_limit`, and counters (`ca_pmts`, `resets`, `date_times`,
+  `mmi_closed`). The input's descrambling state follows: `waiting_key`, `descrambling`, `ci_limit` or `off`.
+
+### External CI card (`type: "ci"`)
+
+Astra's "external CI": a CI card without a tuner (DigitalDevices Octopus CI, TBS6900 and the like). A multiplex is
+written through the card and read back descrambled; the adapter is then a DVB source like a tuner, so streams read it
+with `{"type": "dvb", "adapter": "ci1", "pnr": ..}` and their inputs descramble by `ci` unless they say otherwise.
+
+```json
+{ "multiplexes": [{ "id": "m1", "bitrate_kbps": 38000, "...": "services from streams with processing.ca = \"pass\"" }],
+  "adapters": [{ "id": "ci1", "type": "ci", "adapter": 2, "multiplex": "m1", "bitrate_mbps": 72,
+                 "ci": { "device": 0, "max_services": 3, "ca_delay_s": 2, "ts_node": "ci" } }],
+  "streams": [{ "id": "ch1", "inputs": [{ "id": "ci", "type": "dvb", "adapter": "ci1", "pnr": 101 }],
+                "outputs": [{ "id": "out", "type": "udp", "address": "239.255.0.11", "port": 1234 }] }] }
+```
+
+- The source streams of the multiplex need `processing.ca = "pass"`, so the CA descriptors, ECMs and the CAT reach
+  the module.
+- `multiplex` is required and must exist; the multiplex bitrate must stay at or below `bitrate_mbps` (a validation
+  error otherwise; a warning when `bitrate_mbps` is not set). A `ci` adapter has no `tune`, `lnb` or `diseqc`.
+- The TS device is `/dev/dvb/adapterN/<ts_node>M` with N = `adapter` and M = `ci.device`. `ts_node` is `ci` (the name
+  of newer Digital Devices drivers) or `sec` (older drivers). **These names are not confirmed on hardware**; check
+  `ls /dev/dvb/adapterN` on the machine with the card. The CA device is `caM` of the same adapter.
+- The adapter state is `locked` while the TS device is open and the multiplex runs, `no_lock` while the multiplex is
+  missing, `no_device`/`error` when the device cannot be opened. It cannot scan.
+
+### What is verified
+
+Verified only against the fake CAM (in-process, `crates/gammity-cas/tests/ci.rs`, `crates/gammity/tests/ci_api.rs`):
+the session set-up, the `ca_pmt` lists (`only`/`first`/`more`/`last`, `add`, `update`, a new list after a retune),
+`max_services` with `ci_limit`, `ca_delay_s`, recovery after a module reset and after removal and reinsertion (within
+10 s), date-time answers, closing menus, hardware descrambling in the DVR path of the fake tuner, and an external CI
+card fed by a multiplex with three scrambled services read back by three streams. The fake descrambling is a test
+format (no real CA system).
+
+Needs hardware: any real CAM (module quirks, timing, menus), the `CA_RESET`/`CA_GET_SLOT_INFO` and read/write path
+of real drivers, and every external CI card including its TS device name. The checklist is in
+[testing.md](testing.md#cam-dvb-ci).
 
 ## BISS on an output
 
@@ -314,7 +391,7 @@ cargo run -p gammity-cas --features test-util --example fake_newcamd -- \
 - Tested in CI with in-process fake counterparts (a test ECM format that is no real CA system): Simulcrypt scrambling
   then softcam descrambling gives the clear program back byte for byte over every crypto period, on a stream and on a
   multiplex service; fail-closed and fail-open starts, an ECMG outage, two CA systems at once, EMM rate caps.
-- **Not tested:** a real ECMG or EMMG of a CA vendor, a real newcamd server or card, a CAM. BISS mode E is not verified
+- **Not tested:** a real ECMG or EMMG of a CA vendor, a real newcamd server or card, a real CAM or CI card. BISS mode E is not verified
   against a receiver. The manual checklists are in `docs/testing.md`.
 
 ## `processing.ca`

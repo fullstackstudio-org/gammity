@@ -40,8 +40,10 @@ pub enum DescrambleState {
     Descrambling,
     /// The key does not descramble the stream.
     BadKey,
-    /// The mode is not supported by this build yet (`cam`, `ci`).
+    /// The mode is not supported by this build.
     NotSupported,
+    /// DVB-CI: the program does not fit `max_services` of the module.
+    CiLimit,
 }
 
 impl DescrambleState {
@@ -51,6 +53,7 @@ impl DescrambleState {
             2 => Self::Descrambling,
             3 => Self::BadKey,
             4 => Self::NotSupported,
+            5 => Self::CiLimit,
             _ => Self::Off,
         }
     }
@@ -62,6 +65,7 @@ impl DescrambleState {
             Self::Descrambling => 2,
             Self::BadKey => 3,
             Self::NotSupported => 4,
+            Self::CiLimit => 5,
         }
     }
 }

@@ -20,11 +20,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub use adapter::{
-    Adapter, AdapterType, Annex, BandChoice, CableModulation, Diseqc, DiseqcOrder, DvbcTune,
-    Dvbs2Tune, DvbsTune, Dvbt2Tune, DvbtTune, Fec, GuardInterval, Hierarchy, IF_MAX_MHZ,
-    IF_MIN_MHZ, Lnb, LnbBands, LnbTone, LnbType, LnbVoltage, PLS_CODE_MAX, PidFilterMode, Pilot,
-    Pls, PlsMode, Polarization, Rolloff, SatModulation, TerrModulation, ToneBurst,
-    TransmissionMode, Tune, parse_hex_command,
+    Adapter, AdapterCi, AdapterType, Annex, BandChoice, CableModulation, CiTsNode, Diseqc,
+    DiseqcOrder, DvbcTune, Dvbs2Tune, DvbsTune, Dvbt2Tune, DvbtTune, Fec, GuardInterval, Hierarchy,
+    IF_MAX_MHZ, IF_MIN_MHZ, Lnb, LnbBands, LnbTone, LnbType, LnbVoltage, PLS_CODE_MAX,
+    PidFilterMode, Pilot, Pls, PlsMode, Polarization, Rolloff, SatModulation, TerrModulation,
+    ToneBurst, TransmissionMode, Tune, parse_hex_command,
 };
 pub use auth::{
     ApiToken, Auth, AuthBackend, AuthFormat, AuthMethod, AuthOnError, HttpAuthBackend,
@@ -182,7 +182,7 @@ impl Config {
                 .adapters
                 .iter()
                 .find(|a| a.id == dvb.adapter)
-                .and_then(|a| a.descramble.as_ref()),
+                .and_then(Adapter::default_descramble),
             _ => None,
         }
     }

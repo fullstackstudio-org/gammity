@@ -121,7 +121,8 @@ the rest out to let the frontend detect them. Use `plp_id` for a multiplex with 
 | `adapter` | `0` | Number N of `/dev/dvb/adapterN`. |
 | `frontend` | `0` | Number M of `/dev/dvb/adapterN/frontendM`. |
 | `device_path` | none | Stable sysfs path of the card (see "Hardware notes"). When set, it decides `adapter` at start-up. |
-| `tune` | required | What to tune to, keyed by `system`. |
+| `type` | `linux` | `linux` (a frontend of the Linux DVB API) or `ci` (an external CI card fed by a multiplex, see [cas.md](cas.md#external-ci-card-type-ci)). |
+| `tune` | required (`linux`) | What to tune to, keyed by `system`. Not allowed on `ci` adapters. |
 | `lnb`, `diseqc` | universal LNB, none | Satellite systems only. |
 | `pid_filter` | `auto` | See below. |
 | `max_filters` | `64` | Most PID filters to open before falling back to the whole stream. |
@@ -129,6 +130,9 @@ the rest out to let the frontend detect them. Use `plp_id` for a multiplex with 
 | `relock_grace_s` | `5` | Seconds after lost lock before a full retune (the frontend searches by itself meanwhile). |
 | `no_data_restart_s` | `10` | Seconds without data from a locked, filtered adapter before it is restarted. |
 | `dvr_buffer_kb` | `4096` | Size of the kernel buffer of the DVR device. |
+| `descramble` | none | Default descrambling of the adapter's `dvb` inputs (`biss`, `biss_e`, `ci`); see [cas.md](cas.md). |
+| `ci` | none | The CAM in the CI slot (`device`, `max_services`, `ca_delay_s`); without it `/dev/dvb/adapterN/caM` is never opened. See [cas.md](cas.md#dvb-ci). |
+| `multiplex`, `bitrate_mbps` | none | `ci` adapters only: the multiplex written through the card and the most the card takes. |
 
 Two adapters cannot use the same frontend or the same `device_path`; the config is refused and the message names the other entry.
 

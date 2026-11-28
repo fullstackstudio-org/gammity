@@ -65,7 +65,7 @@ export const TYPE_LABEL: Record<string, string> = {
   biss: 'BISS mode 1',
   biss_e: 'BISS mode E (not verified against hardware)',
   cam: 'Softcam (newcamd)',
-  ci: 'CI module (not supported yet)',
+  ci: 'CI module (DVB-CI)',
 };
 
 export const SINGULAR: Record<string, string> = { inputs: 'input', outputs: 'output' };

@@ -23,13 +23,13 @@ use std::{
 };
 
 use async_trait::async_trait;
-use gammity_config::model::Polarization;
+use gammity_config::model::{CiTsNode, Polarization};
 use gammity_ts::TsPacket;
 use serde::Deserialize;
 
 use super::{
-    DeviceInfo, DeviceRef, FeStatus, FilterOutcome, FilterPlan, FrontendInfo, SecStep,
-    SignalReading, TsReader, TsSource, Tuner, TunerBackend, device_gone_error,
+    CaDevice, CiTsPipe, DeviceInfo, DeviceRef, FeStatus, FilterOutcome, FilterPlan, FrontendInfo,
+    SecStep, SignalReading, TsReader, TsSource, Tuner, TunerBackend, device_gone_error,
 };
 use crate::{
     params::{DeliverySystem, TuneProps},
@@ -65,6 +65,70 @@ pub struct Scenario {
     /// The frontends.
     #[serde(default)]
     pub devices: Vec<DeviceScript>,
+    /// Fake CAMs: in the CI slot of a tuner card (`/dev/dvb/adapterN/caM`) or on an
+    /// external CI card. They need a [`FakeCaFactory`] (the binary installs the one of
+    /// `gammity-cas`).
+    #[serde(default)]
+    pub cams: Vec<CamScript>,
+}
+
+/// One fake CAM. The behaviour lives in the [`FakeCaFactory`]; this is its script.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct CamScript {
+    /// The adapter number N.
+    pub adapter: u32,
+    /// The CA device number M.
+    pub device: u32,
+    /// The application name the module reports.
+    pub name: String,
+    /// The CA system ids it reports in `ca_info`.
+    pub caids: Vec<u16>,
+    /// Whether the module is in the slot at the start. Default: true.
+    pub present: bool,
+    /// Ask the host for the date and time every this many seconds (0: once). Default: none.
+    pub date_time_s: Option<u8>,
+    /// Open an MMI menu after start-up. Default: false.
+    pub menu: bool,
+    /// Most programs the module descrambles; further ones stay scrambled. Default: no limit.
+    pub max_programs: Option<usize>,
+}
+
+impl Default for CamScript {
+    fn default() -> Self {
+        Self {
+            adapter: 0,
+            device: 0,
+            name: "Fake CAM".to_owned(),
+            caids: vec![0x0B00],
+            present: true,
+            date_time_s: None,
+            menu: false,
+            max_programs: None,
+        }
+    }
+}
+
+/// What makes fake CAMs behave; implemented outside this crate (`gammity-cas`), so the
+/// EN 50221 stack stays where conditional access lives.
+pub trait FakeCaFactory: Send + Sync + 'static {
+    /// The CA device of the CAM of `script`.
+    ///
+    /// # Errors
+    ///
+    /// When the CAM cannot be opened.
+    fn open_ca(&self, script: &CamScript) -> io::Result<Box<dyn CaDevice>>;
+
+    /// The TS device of the external CI card of `script`.
+    ///
+    /// # Errors
+    ///
+    /// When the card cannot be opened.
+    fn open_ci_ts(&self, script: &CamScript) -> io::Result<CiTsPipe>;
+
+    /// Descrambles, in place, packets that the tuner on `adapter` delivers (the CAM in the
+    /// slot of a tuner card works before the demux).
+    fn descramble(&self, adapter: u32, data: &mut [u8]);
 }
 
 impl Scenario {
@@ -389,6 +453,7 @@ struct Shared {
     clock: Arc<dyn Clock>,
     log: Mutex<Vec<LogEntry>>,
     controls: Mutex<HashMap<DeviceRef, Control>>,
+    ca: Mutex<Option<Arc<dyn FakeCaFactory>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -460,6 +525,7 @@ impl FakeBackend {
                 clock,
                 log: Mutex::new(Vec::new()),
                 controls: Mutex::new(HashMap::new()),
+                ca: Mutex::new(None),
             }),
         }
     }
@@ -524,6 +590,26 @@ impl FakeBackend {
             .lock_lost = lost;
     }
 
+    /// Installs what makes the scripted CAMs behave.
+    pub fn set_ca_factory(&self, factory: Arc<dyn FakeCaFactory>) {
+        *lock(&self.shared.ca) = Some(factory);
+    }
+
+    fn cam(&self, adapter: u32, device: u32) -> io::Result<(CamScript, Arc<dyn FakeCaFactory>)> {
+        let script = self
+            .shared
+            .scenario
+            .cams
+            .iter()
+            .find(|c| c.adapter == adapter && c.device == device)
+            .cloned()
+            .ok_or_else(device_gone_error)?;
+        let factory = lock(&self.shared.ca).clone().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::Unsupported, "no fake CAM implementation")
+        })?;
+        Ok((script, factory))
+    }
+
     fn script_index(&self, dev: &DeviceRef) -> Option<usize> {
         self.shared
             .scenario
@@ -534,6 +620,16 @@ impl FakeBackend {
 }
 
 impl TunerBackend for FakeBackend {
+    fn open_ca(&self, adapter: u32, device: u32) -> io::Result<Box<dyn CaDevice>> {
+        let (script, factory) = self.cam(adapter, device)?;
+        factory.open_ca(&script)
+    }
+
+    fn open_ci_ts(&self, adapter: u32, _node: CiTsNode, device: u32) -> io::Result<CiTsPipe> {
+        let (script, factory) = self.cam(adapter, device)?;
+        factory.open_ci_ts(&script)
+    }
+
     fn probe(&self) -> Vec<DeviceInfo> {
         self.shared
             .scenario
@@ -1011,6 +1107,10 @@ impl TsSource for FakeDvr {
             }
             self.next = index;
             if written > 0 {
+                let ca = lock(&self.core.shared.ca).clone();
+                if let Some(ca) = ca {
+                    ca.descramble(self.core.dev.adapter, &mut buf[..written]);
+                }
                 return Ok(written);
             }
         }
@@ -1052,6 +1152,7 @@ mod tests {
     fn backend_with(t: TransponderScript) -> (FakeBackend, Arc<ManualClock>) {
         let clock = Arc::new(ManualClock::new());
         let scenario = Scenario {
+            cams: Vec::new(),
             devices: vec![DeviceScript::new(0, 0).with_transponder(t)],
         };
         (FakeBackend::with_clock(scenario, clock.clone()), clock)
@@ -1166,6 +1267,7 @@ mod tests {
     fn transponders_match_on_frequency_and_polarization() {
         let clock = Arc::new(ManualClock::new());
         let scenario = Scenario {
+            cams: Vec::new(),
             devices: vec![
                 DeviceScript::new(0, 0)
                     .with_transponder(
@@ -1247,6 +1349,7 @@ mod tests {
         broken.open_error = Some(OpenFault::Io);
         let backend = FakeBackend::with_clock(
             Scenario {
+                cams: Vec::new(),
                 devices: vec![DeviceScript::new(0, 0), gone, denied, broken],
             },
             clock,
@@ -1296,6 +1399,7 @@ mod tests {
         device.systems = vec![DeliverySystem::DvbT];
         let backend = FakeBackend::with_clock(
             Scenario {
+                cams: Vec::new(),
                 devices: vec![device],
             },
             clock,
@@ -1472,6 +1576,7 @@ mod tests {
         device.max_filters = Some(3);
         let backend = FakeBackend::with_clock(
             Scenario {
+                cams: Vec::new(),
                 devices: vec![device],
             },
             clock,
@@ -1541,6 +1646,7 @@ mod tests {
             .with_transponder(TransponderScript::new(12012.0).with_data(b));
         let backend = FakeBackend::with_clock(
             Scenario {
+                cams: Vec::new(),
                 devices: vec![device],
             },
             clock,
@@ -1697,6 +1803,7 @@ mod tests {
     fn the_real_clock_works_too() {
         // Smoke test of the default constructor on the system clock.
         let backend = FakeBackend::new(Scenario {
+            cams: Vec::new(),
             devices: vec![
                 DeviceScript::new(0, 0).with_transponder(TransponderScript::new(11778.0)),
             ],

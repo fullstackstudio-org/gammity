@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    cas::Descramble,
+    cas::{CiDescramble, Descramble},
     defaults::{self as d, is_default},
 };
 
@@ -36,6 +36,7 @@ default_value!(dvr_buffer_kb: u32 = 4096);
 default_value!(lock_timeout_s: u32 = 10);
 default_value!(relock_grace_s: u32 = 5);
 default_value!(no_data_restart_s: u32 = 10);
+default_value!(ci_delay_s: u32 = 0);
 
 /// Lowest and highest intermediate frequency (MHz) a satellite tuner accepts.
 pub const IF_MIN_MHZ: f64 = 950.0;
@@ -74,8 +75,9 @@ pub struct Adapter {
     /// compared with sysfs, never opened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_path: Option<String>,
-    /// What to tune to.
-    pub tune: Tune,
+    /// What to tune to. Required for `linux` adapters; not allowed on `ci` adapters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tune: Option<Tune>,
     /// The LNB, satellite systems only. Default: a universal LNB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lnb: Option<Lnb>,
@@ -126,13 +128,106 @@ pub struct Adapter {
     /// hold the rights to or have the provider's permission for; see docs/cas.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub descramble: Option<Descramble>,
+    /// The common interface: a CAM in the CI slot of this card (`linux`), or the CI card of
+    /// a `ci` adapter. Without it the CA device is never opened. CI Plus is not supported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci: Option<AdapterCi>,
+    /// `ci` adapters: the multiplex whose transport stream goes through the CI card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multiplex: Option<String>,
+    /// `ci` adapters: the most the CI card takes, in Mbit/s; the multiplex must stay below it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1.0, max = 1000.0))]
+    pub bitrate_mbps: Option<f64>,
+}
+
+/// The common interface of an adapter (DVB-CI, EN 50221).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AdapterCi {
+    /// Use the CI slot. Default: true.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// Number M of the CA device `/dev/dvb/adapterN/caM` (and of the TS device of a `ci`
+    /// adapter). Default: 0.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(range(min = 0, max = 15), transform = d::default_schema::<u32>)]
+    pub device: u32,
+    /// Most programs the module descrambles at once; programs beyond it get the status
+    /// `ci_limit`. Default: no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 64))]
+    pub max_services: Option<u32>,
+    /// Seconds to wait after the module was detected before the first `ca_pmt` (some modules
+    /// ignore an early one). Default: 0.
+    #[serde(default = "ci_delay_s::get", skip_serializing_if = "ci_delay_s::is")]
+    #[schemars(range(min = 0, max = 60), transform = ci_delay_s::schema)]
+    pub ca_delay_s: u32,
+    /// `ci` adapters: the device node the transport stream is written to and read back from,
+    /// `/dev/dvb/adapterN/<ts_node>M`. The name depends on the driver and has to be confirmed
+    /// on the card (see docs/cas.md). Default: `ci`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ts_node: Option<CiTsNode>,
+}
+
+impl Default for AdapterCi {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            device: 0,
+            max_services: None,
+            ca_delay_s: ci_delay_s::get(),
+            ts_node: None,
+        }
+    }
+}
+
+/// The TS device node of a CI card (driver dependent, unconfirmed without hardware).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CiTsNode {
+    /// `/dev/dvb/adapterN/ciM`.
+    #[default]
+    Ci,
+    /// `/dev/dvb/adapterN/secM` (older drivers).
+    Sec,
+}
+
+impl CiTsNode {
+    /// The node name without its number.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ci => "ci",
+            Self::Sec => "sec",
+        }
+    }
 }
 
 impl Adapter {
     /// Whether the tuning is a satellite system (`dvbs`, `dvbs2`).
     #[must_use]
     pub fn is_satellite(&self) -> bool {
-        self.tune.is_satellite()
+        self.tune.as_ref().is_some_and(Tune::is_satellite)
+    }
+
+    /// The `ci` section when it is enabled.
+    #[must_use]
+    pub fn ci_enabled(&self) -> Option<&AdapterCi> {
+        self.ci.as_ref().filter(|c| c.enabled)
+    }
+
+    /// The descrambling of the `dvb` inputs without their own `descramble`: the configured
+    /// one, and on a `ci` adapter CI descrambling.
+    #[must_use]
+    pub fn default_descramble(&self) -> Option<&Descramble> {
+        static CI: Descramble = Descramble::Ci(CiDescramble {});
+        match (&self.descramble, self.kind) {
+            (Some(d), _) => Some(d),
+            (None, AdapterType::Ci) => Some(&CI),
+            (None, AdapterType::Linux) => None,
+        }
     }
 
     /// The configured LNB, or a universal LNB when none is given.
@@ -149,6 +244,9 @@ pub enum AdapterType {
     /// A frontend of the Linux DVB API (`/dev/dvb`).
     #[default]
     Linux,
+    /// An external CI card: a multiplex is written through it and read back descrambled
+    /// (Astra's "external CI"). Needs `multiplex`, has no `tune`.
+    Ci,
 }
 
 /// How hardware PID filters are used.

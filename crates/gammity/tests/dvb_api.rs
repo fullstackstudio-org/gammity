@@ -71,6 +71,7 @@ fn scenario() -> Scenario {
         .with_transponder(TransponderScript::new(482.0).with_data(mpts));
     first.name = "Fake tuner".to_owned();
     Scenario {
+        cams: Vec::new(),
         devices: vec![first, denied],
     }
 }

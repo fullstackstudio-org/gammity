@@ -22,9 +22,12 @@ use std::{
 use async_trait::async_trait;
 use tokio::io::unix::AsyncFd;
 
+use gammity_config::model::CiTsNode;
+
 use super::{
-    DeviceInfo, DeviceRef, FeStatus, FilterOutcome, FilterPlan, FrontendInfo, SecStep,
-    SignalReading, TsReader, TsSource, Tuner, TunerBackend, WHOLE_TS_PID,
+    CaDevice, CaSlotInfo, CiTsPipe, DeviceInfo, DeviceRef, FeStatus, FilterOutcome, FilterPlan,
+    FrontendInfo, SecStep, SignalReading, TsReader, TsSink, TsSource, Tuner, TunerBackend,
+    WHOLE_TS_PID,
 };
 use crate::{
     detect,
@@ -120,6 +123,130 @@ impl TunerBackend for LinuxBackend {
             dvr_buffer: DEFAULT_DVR_BUFFER,
             ber: BerTracker::default(),
         }))
+    }
+
+    fn open_ca(&self, adapter: u32, device: u32) -> io::Result<Box<dyn CaDevice>> {
+        let dev = DeviceRef {
+            adapter,
+            frontend: device,
+        };
+        let fd = sys::open(&node_path(dev, "ca")?, libc::O_RDWR | libc::O_NONBLOCK)?;
+        Ok(Box::new(LinuxCa { fd }))
+    }
+
+    fn open_ci_ts(&self, adapter: u32, node: CiTsNode, device: u32) -> io::Result<CiTsPipe> {
+        let dev = DeviceRef {
+            adapter,
+            frontend: device,
+        };
+        let fd = sys::open(
+            &node_path(dev, node.as_str())?,
+            libc::O_RDWR | libc::O_NONBLOCK,
+        )?;
+        let write = sys::dup(fd.as_fd())?;
+        Ok(CiTsPipe {
+            sink: Box::new(LinuxTsSink { fd: write }),
+            reader: TsReader::new(LinuxDvr {
+                pending: Some(fd),
+                fd: None,
+            }),
+        })
+    }
+}
+
+/// `/dev/dvb/adapterN/caM` of a link-layer CI slot: `read`/`write` carry the slot id and the
+/// transport connection id in front of each TPDU.
+#[derive(Debug)]
+struct LinuxCa {
+    fd: OwnedFd,
+}
+
+/// The largest message read from a CA device.
+const CA_READ_MAX: usize = 4096;
+
+fn millis(timeout: std::time::Duration) -> i32 {
+    i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX)
+}
+
+impl CaDevice for LinuxCa {
+    fn reset(&mut self) -> io::Result<()> {
+        sys::ioctl_value(self.fd.as_fd(), uapi::CA_RESET, 1)
+    }
+
+    fn slot_info(&mut self) -> io::Result<CaSlotInfo> {
+        let info = sys::ca_get_slot_info(self.fd.as_fd(), 0)?;
+        Ok(CaSlotInfo {
+            present: info.flags & uapi::CA_CI_MODULE_PRESENT != 0,
+            ready: info.flags & uapi::CA_CI_MODULE_READY != 0,
+            link_layer: info.slot_type & uapi::CA_CI_LINK != 0,
+        })
+    }
+
+    fn send(&mut self, tcid: u8, tpdu: &[u8]) -> io::Result<()> {
+        let mut message = Vec::with_capacity(tpdu.len() + 2);
+        message.extend_from_slice(&[0, tcid]);
+        message.extend_from_slice(tpdu);
+        if !sys::poll_one(self.fd.as_fd(), true, 1000)? {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the CA device takes no data",
+            ));
+        }
+        let n = sys::write(self.fd.as_fd(), &message)?;
+        if n == message.len() {
+            Ok(())
+        } else {
+            Err(io::Error::other("short write to the CA device"))
+        }
+    }
+
+    fn receive(
+        &mut self,
+        buf: &mut Vec<u8>,
+        timeout: std::time::Duration,
+    ) -> io::Result<Option<u8>> {
+        if !sys::poll_one(self.fd.as_fd(), false, millis(timeout))? {
+            return Ok(None);
+        }
+        let mut raw = [0u8; CA_READ_MAX];
+        let n = match sys::read(self.fd.as_fd(), &mut raw) {
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        if n < 2 {
+            return Ok(None);
+        }
+        buf.clear();
+        buf.extend_from_slice(&raw[2..n]);
+        Ok(Some(raw[1]))
+    }
+}
+
+/// The write side of a CI card's TS device (a second descriptor of the same open file).
+#[derive(Debug)]
+struct LinuxTsSink {
+    fd: OwnedFd,
+}
+
+impl TsSink for LinuxTsSink {
+    fn write_all(&mut self, mut data: &[u8], timeout: std::time::Duration) -> io::Result<()> {
+        let deadline = std::time::Instant::now() + timeout;
+        while !data.is_empty() {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() || !sys::poll_one(self.fd.as_fd(), true, millis(left))? {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the CI card takes no data",
+                ));
+            }
+            match sys::write(self.fd.as_fd(), data) {
+                Ok(n) => data = &data[n.min(data.len())..],
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
 }
 

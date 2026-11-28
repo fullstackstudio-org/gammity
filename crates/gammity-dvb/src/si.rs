@@ -13,7 +13,13 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
+    time::Duration,
 };
+
+use gammity_config::model::Adapter;
+use gammity_core::Demand;
+
+use crate::{backend::TunerBackend, status::CiStatus};
 
 use gammity_ts::{
     Cat, KnownDescriptor, Nit, Pat, Pmt, Sdt, SectionAssembler, TsPacket,
@@ -42,9 +48,24 @@ pub const EIT_PID: u16 = 0x0012;
 /// PID of the TDT and TOT.
 pub const TDT_PID: u16 = 0x0014;
 
-/// Receives what conditional access needs. Every method has an empty default; the CAS plan
-/// hangs `ca_pmt` handling on it.
+/// Receives what conditional access needs. Every method has an empty default; `gammity-cas`
+/// hangs `ca_pmt` handling (DVB-CI) on it. One hook per adapter task, made by a
+/// [`CaHookFactory`]. The methods are called from the tasks of the adapter and must not
+/// block.
 pub trait CaHook: Send + Sync + 'static {
+    /// The adapter config changed (also called once right after the hook was made).
+    fn on_config(&self, adapter: &Arc<Adapter>) {
+        let _ = adapter;
+    }
+
+    /// The union of the demand of the adapter's subscribers changed; `None`: no subscribers.
+    fn on_demand(&self, demand: Option<&Demand>) {
+        let _ = demand;
+    }
+
+    /// The adapter task stops for good: release every device.
+    fn on_stop(&self) {}
+
     /// A new PMT version of program `pnr` (the raw section, CRC included).
     fn on_pmt(&self, pnr: u16, section: &[u8]) {
         let _ = (pnr, section);
@@ -59,11 +80,46 @@ pub trait CaHook: Send + Sync + 'static {
     fn on_tune(&self) {}
 }
 
-/// The hook that does nothing.
+/// The hook that does nothing (and the factory that makes it).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoCaHook;
 
 impl CaHook for NoCaHook {}
+
+impl CaHookFactory for NoCaHook {
+    fn hook(&self, _adapter: &Arc<Adapter>, _ctx: CaHookContext) -> Arc<dyn CaHook> {
+        Arc::new(NoCaHook)
+    }
+}
+
+/// Where a hook reports the state of the CI module of its adapter (it appears in
+/// [`AdapterStatus::ci`](crate::AdapterStatus::ci)).
+pub type CiStatusSink = Arc<dyn Fn(Option<CiStatus>) + Send + Sync>;
+
+/// What a hook gets besides the config.
+#[derive(Clone)]
+pub struct CaHookContext {
+    /// The backend, for the CA device.
+    pub backend: Arc<dyn TunerBackend>,
+    /// The CI status of the adapter.
+    pub status: CiStatusSink,
+    /// The length of one configured second.
+    pub time_unit: Duration,
+}
+
+impl std::fmt::Debug for CaHookContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CaHookContext")
+            .field("time_unit", &self.time_unit)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Makes the [`CaHook`] of each adapter task.
+pub trait CaHookFactory: Send + Sync + 'static {
+    /// The hook of the task of `adapter`.
+    fn hook(&self, adapter: &Arc<Adapter>, ctx: CaHookContext) -> Arc<dyn CaHook>;
+}
 
 /// A CA system and the PID of its ECMs (in a PMT) or EMMs (in the CAT).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

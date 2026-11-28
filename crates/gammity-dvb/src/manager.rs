@@ -23,11 +23,12 @@ use tokio::sync::{broadcast, watch};
 use crate::{
     adapter::{AdapterTask, Shared, TaskEnv},
     backend::{DeviceInfo, FilterPlan, TunerBackend},
+    ci_adapter::MuxFeeds,
     scan::{
         MAX_TIMEOUT_S, MAX_TRANSPONDERS, ScanError, ScanJob, ScanMode, ScanProgress, ScanRequest,
         ScanState, band_tunes,
     },
-    si::{AdapterServices, CaHook, NoCaHook},
+    si::{AdapterServices, CaHookFactory, NoCaHook},
     source::DvbSourceFactory,
     status::{AdapterEvent, AdapterStatus},
     time::{Sleeper, SystemClock},
@@ -44,8 +45,10 @@ pub struct ManagerOptions {
     pub time_unit: Duration,
     /// What the DiSEqC waits sleep on.
     pub sleeper: Arc<dyn Sleeper>,
-    /// Conditional access hook (default: none).
-    pub ca_hook: Arc<dyn CaHook>,
+    /// Makes the conditional access hook of each adapter (default: none).
+    pub ca_hooks: Arc<dyn CaHookFactory>,
+    /// Where `ci` adapters find the bus of their multiplex (default: nowhere).
+    pub mux_feeds: Option<Arc<dyn MuxFeeds>>,
 }
 
 impl Default for ManagerOptions {
@@ -53,7 +56,8 @@ impl Default for ManagerOptions {
         Self {
             time_unit: Duration::from_secs(1),
             sleeper: Arc::new(SystemClock::new()),
-            ca_hook: Arc::new(NoCaHook),
+            ca_hooks: Arc::new(NoCaHook),
+            mux_feeds: None,
         }
     }
 }
@@ -144,7 +148,8 @@ impl AdapterManager {
                 env: TaskEnv {
                     backend,
                     sleeper: options.sleeper,
-                    ca_hook: options.ca_hook,
+                    ca_hooks: options.ca_hooks,
+                    mux_feeds: options.mux_feeds,
                     time_unit: options.time_unit,
                     events,
                     scan_updates,
@@ -407,7 +412,13 @@ impl AdapterManager {
             }
             ScanMode::List => {
                 let band = match &request.band {
-                    Some(band) => band_tunes(&shared.config.borrow().tune, band)
+                    Some(band) => shared
+                        .config
+                        .borrow()
+                        .tune
+                        .as_ref()
+                        .ok_or_else(|| "the adapter has no tuning".to_owned())
+                        .and_then(|t| band_tunes(t, band))
                         .map_err(ScanError::Invalid)?
                         .len(),
                     None => 0,

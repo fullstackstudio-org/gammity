@@ -8,7 +8,7 @@
 use std::{collections::BTreeSet, io, time::Duration};
 
 use async_trait::async_trait;
-use gammity_config::model::ToneBurst;
+use gammity_config::model::{CiTsNode, ToneBurst};
 
 use crate::params::{DeliverySystem, TuneProps};
 
@@ -67,12 +67,28 @@ pub enum BackendSpecError {
 pub fn backend_from_spec(
     spec: Option<&str>,
 ) -> Result<std::sync::Arc<dyn TunerBackend>, BackendSpecError> {
+    backend_from_spec_with(spec, None)
+}
+
+/// Like [`backend_from_spec`]; a fake backend gets `cams` to make its scripted CAMs behave.
+///
+/// # Errors
+///
+/// See [`backend_from_spec`].
+pub fn backend_from_spec_with(
+    spec: Option<&str>,
+    cams: Option<std::sync::Arc<dyn fake::FakeCaFactory>>,
+) -> Result<std::sync::Arc<dyn TunerBackend>, BackendSpecError> {
     match spec.map(str::trim) {
         None | Some("" | "linux") => Ok(system_backend()),
         Some(s) => match s.strip_prefix("fake:") {
-            Some(path) => Ok(std::sync::Arc::new(fake::FakeBackend::from_file(
-                std::path::Path::new(path),
-            )?)),
+            Some(path) => {
+                let backend = fake::FakeBackend::from_file(std::path::Path::new(path))?;
+                if let Some(cams) = cams {
+                    backend.set_ca_factory(cams);
+                }
+                Ok(std::sync::Arc::new(backend))
+            }
             None => Err(BackendSpecError::Unknown(s.to_owned())),
         },
     }
@@ -367,10 +383,112 @@ impl TsReader {
     }
 }
 
+/// The state of the CI slot of a CA device (`CA_GET_SLOT_INFO`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CaSlotInfo {
+    /// A module is in the slot.
+    pub present: bool,
+    /// The module finished its own start-up (the CIS was read).
+    pub ready: bool,
+    /// The kernel runs the EN 50221 link layer (`CA_CI_LINK`); the only kind supported.
+    pub link_layer: bool,
+}
+
+/// A CA device with one CI slot (slot 0), as the Linux DVB API offers it: the kernel runs
+/// the link layer, the caller talks transport protocol data units (TPDUs) tagged with their
+/// transport connection id. All calls block (at most the given timeout) and run on the
+/// caller's own thread, never on the runtime.
+pub trait CaDevice: Send {
+    /// Resets the slot (`CA_RESET`); the module starts over.
+    ///
+    /// # Errors
+    ///
+    /// The driver error.
+    fn reset(&mut self) -> io::Result<()>;
+
+    /// The state of the slot.
+    ///
+    /// # Errors
+    ///
+    /// The driver error.
+    fn slot_info(&mut self) -> io::Result<CaSlotInfo>;
+
+    /// Sends one TPDU on transport connection `tcid`.
+    ///
+    /// # Errors
+    ///
+    /// The driver error (also when the module is gone).
+    fn send(&mut self, tcid: u8, tpdu: &[u8]) -> io::Result<()>;
+
+    /// Waits at most `timeout` for one TPDU from the module; on success `buf` holds it and
+    /// the result is its transport connection id. `Ok(None)`: nothing arrived.
+    ///
+    /// # Errors
+    ///
+    /// The driver error.
+    fn receive(&mut self, buf: &mut Vec<u8>, timeout: Duration) -> io::Result<Option<u8>>;
+}
+
+/// Where a transport stream is written to a CI card (blocking writes, own thread).
+pub trait TsSink: Send {
+    /// Writes all of `data` (whole packets); waits at most `timeout` for room.
+    ///
+    /// # Errors
+    ///
+    /// The driver error; [`io::ErrorKind::TimedOut`] when the card took nothing in time.
+    fn write_all(&mut self, data: &[u8], timeout: Duration) -> io::Result<()>;
+}
+
+/// The TS device of an external CI card: written with the scrambled stream, read back
+/// descrambled.
+pub struct CiTsPipe {
+    /// Where the stream goes in.
+    pub sink: Box<dyn TsSink>,
+    /// Where it comes back.
+    pub reader: TsReader,
+}
+
+impl std::fmt::Debug for CiTsPipe {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CiTsPipe")
+    }
+}
+
+/// The error of a backend without CI support.
+#[must_use]
+pub fn ci_unsupported() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "this DVB backend has no CI support",
+    )
+}
+
 /// Creates tuners and lists hardware. One implementation per backend kind.
 pub trait TunerBackend: Send + Sync + 'static {
     /// The frontends this backend can see.
     fn probe(&self) -> Vec<DeviceInfo>;
+
+    /// Opens the CA device `device` of adapter `adapter` (`/dev/dvb/adapterN/caM`). Only
+    /// called for adapters with an enabled `ci` section.
+    ///
+    /// # Errors
+    ///
+    /// The open error; [`ci_unsupported`] by default.
+    fn open_ca(&self, adapter: u32, device: u32) -> io::Result<Box<dyn CaDevice>> {
+        let _ = (adapter, device);
+        Err(ci_unsupported())
+    }
+
+    /// Opens the TS device `node` + `device` of the CI card on adapter `adapter`
+    /// (`/dev/dvb/adapterN/ciM` or `secM`). Must be called inside the tokio runtime.
+    ///
+    /// # Errors
+    ///
+    /// The open error; [`ci_unsupported`] by default.
+    fn open_ci_ts(&self, adapter: u32, node: CiTsNode, device: u32) -> io::Result<CiTsPipe> {
+        let _ = (adapter, node, device);
+        Err(ci_unsupported())
+    }
 
     /// Opens a frontend together with its demux and DVR.
     ///

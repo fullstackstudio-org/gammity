@@ -135,7 +135,10 @@ it is active. A scenario lists devices (`adapter`, `frontend`, `name`, `systems`
 and per device the transponders that can be tuned, matched on `frequency_mhz` (and `polarization`): a `file` (a
 `.ts`, relative to the scenario file) that is replayed at the pace of its PCRs (or at `bitrate_bps`) through the
 PID filter plan the adapter applied, `lock_after_ms`, `lock_lost` windows (`at_ms` and `duration_ms` after the
-tune), `signal` values (`snr_db`, `ber`, `signal_dbm`, ...) and `fault`s. A value the script leaves out is reported
+tune), `signal` values (`snr_db`, `ber`, `signal_dbm`, ...) and `fault`s. A scenario can also list `cams`: fake CAMs
+(`adapter`, `device`, `name`, `caids`, `present`, `date_time_s`, `menu`, `max_programs`) in the CI slot of a fake
+tuner or on a fake external CI card; the binary makes them behave with the `FakeCam` of `gammity-cas`, which
+"descrambles" a test format (TSC `10`, payload XOR `0xA7`; no real CA system) for the programs in its `ca_pmt` list. A value the script leaves out is reported
 as unknown (`null` in the API). The format is documented on `Scenario` in
 `crates/gammity-dvb/src/backend/fake.rs`.
 
@@ -420,5 +423,40 @@ the ECMG and EMMG of a CA vendor (on a test head-end, never with production keys
 
 ### CAM (DVB-CI)
 
-DVB-CI is planned (see [cas.md](cas.md#dvb-ci-planned)); there is no checklist yet.
+Not part of CI (no CAM or CI card is available to the project). In CI and on the VM the host stack runs against the
+fake CAM (`cargo test -p gammity-cas --test ci`, `cargo test -p gammity --test ci_api`); the CA ioctl numbers and
+`struct ca_slot_info` are compared with the kernel headers by `crates/gammity-dvb/tests/uapi_layout.rs`. On a
+machine with a DVB card with a CI slot and a CAM with a valid subscription for a test service (keep addresses in a
+local `*.local.json`):
+
+1. `ls -l /dev/dvb/adapterN/` shows `ca0` next to `frontend0`; the service user can open it (group `video`).
+2. Add `"ci": {}` to the adapter and `"descramble": { "type": "ci" }` to one input with a `pnr` of a scrambled
+   service. Within a few seconds the adapter page shows the CI module `ready`, the module name and its CA system ids;
+   the log shows "CI module identified".
+3. The program shows `descrambling` on the adapter page and on the stream; the stream plays clear (`scrambled` stays
+   0 in the analyzer).
+4. Add a second scrambled program from the same transponder: the log shows an `add` `ca_pmt` (debug level) and the
+   second stream plays. With `max_services: 1` the second one shows `ci_limit` instead.
+5. Retune the adapter to another transponder and back: both programs play again within ten seconds.
+6. Take the CAM out: the state turns `no_module`, the inputs `waiting_key`; put it back: descrambling resumes within
+   about ten seconds (plus the module's own start-up). Note how long the module takes; raise `ca_delay_s` when it
+   needs a pause before the first `ca_pmt`.
+7. Modules that open a menu on start (or ask for the date): the log shows the menu title and that it was closed,
+   `mmi_closed` and `date_times` count up, and descrambling is not held up.
+8. Note in this file: card and driver, module (name, CA systems), the `ca_delay_s` that works, anything unexpected.
+
+### External CI card (`type: "ci"`)
+
+Not part of CI (no card available). Unconfirmed until tested: the TS device name per driver (`ciM` or `secM`), whether
+the driver accepts one open file for writing and reading, and the bitrate the card takes. On a machine with a
+DigitalDevices Octopus CI, a TBS6900 or a similar card:
+
+1. `ls -l /dev/dvb/adapterN/` with the card: note the names of the CA device and the TS device; set `ci.ts_node`
+   accordingly (`ci` or `sec`).
+2. Build a multiplex of streams with scrambled programs and `processing.ca = "pass"`, at a bitrate below what the
+   card takes, and a `ci` adapter with `multiplex`, `adapter`, `bitrate_mbps` and `ci.device`.
+3. The adapter shows `locked`, the CI module `ready`, and streams with `{"type": "dvb", "adapter": "<ci id>",
+   "pnr": ..}` play the programs clear.
+4. Stop the multiplex: the adapter turns `no_lock` ("multiplex ... is not running"); start it again: it recovers.
+5. Note in this file: card, driver, device names, the bitrate that works, and anything unexpected.
 

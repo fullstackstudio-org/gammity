@@ -119,6 +119,42 @@ pub fn status_info(status: &AdapterStatus) -> AdapterStatusInfo {
         retunes: status.retunes,
         restarts: status.restarts,
         dvr_overflows: status.dvr_overflows,
+        ci: status.ci.as_ref().map(ci_info),
+    }
+}
+
+fn ci_info(ci: &gammity_dvb::CiStatus) -> crate::dto::AdapterCi {
+    use crate::dto::{AdapterCiProgram, CiProgramStateInfo, CiSlotState};
+    use gammity_dvb::{CiProgramState, CiState};
+    crate::dto::AdapterCi {
+        state: match ci.state {
+            CiState::NoModule => CiSlotState::NoModule,
+            CiState::Resetting => CiSlotState::Resetting,
+            CiState::Initialising => CiSlotState::Initialising,
+            CiState::Ready => CiSlotState::Ready,
+            CiState::Error => CiSlotState::Error,
+        },
+        error: ci.error.clone(),
+        module: ci.module.clone(),
+        manufacturer: ci.manufacturer.map(|m| m.0),
+        manufacturer_code: ci.manufacturer.map(|m| m.1),
+        caids: ci.caids.iter().map(|c| format!("{c:04X}")).collect(),
+        programs: ci
+            .programs
+            .iter()
+            .map(|p| AdapterCiProgram {
+                pnr: p.pnr,
+                state: match p.state {
+                    CiProgramState::Waiting => CiProgramStateInfo::Waiting,
+                    CiProgramState::Descrambling => CiProgramStateInfo::Descrambling,
+                    CiProgramState::Limit => CiProgramStateInfo::CiLimit,
+                },
+            })
+            .collect(),
+        resets: ci.resets,
+        ca_pmts: ci.ca_pmts,
+        date_times: ci.date_times,
+        mmi_closed: ci.mmi_closed,
     }
 }
 
@@ -144,6 +180,7 @@ fn idle_status(adapter: &Adapter) -> AdapterStatusInfo {
         retunes: 0,
         restarts: 0,
         dvr_overflows: 0,
+        ci: None,
     }
 }
 
@@ -191,8 +228,11 @@ fn row_of(adapter: &Adapter, status: Option<&AdapterStatus>) -> AdapterRow {
         id: adapter.id.clone(),
         name: adapter.name.clone(),
         enabled: adapter.enabled,
-        system: adapter.tune.system().to_owned(),
-        tune: tune_summary(&adapter.tune),
+        system: adapter.tune.as_ref().map_or("ci", Tune::system).to_owned(),
+        tune: adapter.tune.as_ref().map_or_else(
+            || format!("multiplex {}", adapter.multiplex.as_deref().unwrap_or("?")),
+            tune_summary,
+        ),
         adapter: adapter.adapter,
         frontend: adapter.frontend,
         status: status.map_or_else(|| idle_status(adapter), status_info),
