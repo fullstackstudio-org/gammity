@@ -636,6 +636,11 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
     field(old.failover != new.failover, "failover", &mut live);
     field(old.quality != new.quality, "quality", &mut live);
     field(
+        old.manual_ad_breaks != new.manual_ad_breaks,
+        "manual_ad_breaks",
+        &mut live,
+    );
+    field(
         old.update_check != new.update_check,
         "update_check",
         &mut live,

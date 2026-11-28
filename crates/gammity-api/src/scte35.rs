@@ -202,8 +202,12 @@ pub(crate) async fn get(State(api): State<ApiState>, Path(id): Path<String>) -> 
             .collect();
         (cues, counts)
     });
+    // Without `settings.manual_ad_breaks` the controls do not exist: no insertion state is
+    // reported, so the dashboard shows nothing.
+    let allowed = api.config().config().settings.manual_ad_breaks;
     let insert = rt
         .as_ref()
+        .filter(|_| allowed)
         .and_then(|rt| rt.scte35.as_ref())
         .map(|i| Scte35InsertState {
             pid: i.pid(),
@@ -271,6 +275,14 @@ pub(crate) async fn insert(
     let config = api.config().config();
     if config.stream(&id).is_none() {
         return stream_not_found(&id);
+    }
+    if !config.settings.manual_ad_breaks {
+        return fail(
+            StatusCode::FORBIDDEN,
+            "manual_ad_breaks_disabled",
+            "manual ad breaks are turned off on this server (settings.manual_ad_breaks)",
+            &[],
+        );
     }
     let rt = api.runtime().get(&StreamId::new(&id));
     let Some(injector) = rt.as_ref().and_then(|rt| rt.scte35.clone()) else {

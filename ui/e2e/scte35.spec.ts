@@ -1,7 +1,8 @@
 // SCTE-35 ad breaks from the dashboard: an operator starts an ad break and returns from it on
 // the Overview tab of a stream with `processing.scte35.insert`, and both cues show up in the
 // SCTE-35 cue list of the Analysis tab. The stream is added through the API first and removed
-// at the end, so the other tests keep their two streams.
+// at the end, so the other tests keep their two streams. Manual ad breaks are a server-wide
+// opt-in (`settings.manual_ad_breaks`): it is switched on for these tests and off again after.
 
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import { dirname, join, resolve } from 'node:path';
@@ -28,6 +29,16 @@ async function admin(playwright: { request: { newContext: (o: { baseURL: string 
   return { api, csrf, rev };
 }
 
+
+/** Sets `settings.manual_ad_breaks` through a full config write. */
+async function setManualAdBreaks(api: APIRequestContext, csrf: string, on: boolean) {
+  const got = (await (await api.get('/api/v1/config')).json()) as { data: { config: Record<string, unknown> }; revision: string };
+  const config = got.data.config as { settings?: Record<string, unknown> };
+  config.settings = { ...(config.settings ?? {}), manual_ad_breaks: on };
+  const put = await api.put('/api/v1/config', { data: config, headers: { 'X-CSRF-Token': csrf, 'If-Match': got.revision } });
+  expect(put.ok(), await put.text()).toBe(true);
+}
+
 test.beforeAll(async ({ playwright }) => {
   const { api, csrf, rev } = await admin(playwright);
   const stream = {
@@ -39,12 +50,14 @@ test.beforeAll(async ({ playwright }) => {
   };
   const reply = await api.post('/api/v1/streams', { data: stream, headers: { 'X-CSRF-Token': csrf, 'If-Match': await rev() } });
   expect(reply.ok(), await reply.text()).toBe(true);
+  await setManualAdBreaks(api, csrf, true);
   await api.dispose();
 });
 
 test.afterAll(async ({ playwright }) => {
   const { api, csrf, rev } = await admin(playwright);
   await api.delete('/api/v1/streams/ads', { headers: { 'X-CSRF-Token': csrf, 'If-Match': await rev() } });
+  await setManualAdBreaks(api, csrf, false);
   await api.dispose();
 });
 
@@ -90,4 +103,20 @@ test('an observer sees the cues but not the ad break control', async ({ page }) 
   await expect(page.getByRole('region', { name: 'Ad break' })).toHaveCount(0);
   await page.goto('/#/streams/ads/analysis');
   await expect(page.getByRole('region', { name: 'SCTE-35 cues' })).toBeVisible();
+});
+
+test('without settings.manual_ad_breaks there is no ad break control, and the API refuses', async ({ page, playwright }) => {
+  const { api, csrf } = await admin(playwright);
+  await setManualAdBreaks(api, csrf, false);
+  try {
+    const refused = await api.post('/api/v1/streams/ads/scte35', { data: { type: 'out', duration_s: 30 }, headers: { 'X-CSRF-Token': csrf } });
+    expect(refused.status()).toBe(403);
+    await login(page, 'operator');
+    await page.goto('/#/streams/ads');
+    await expect(page.getByText('Ad channel').first()).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Ad break' })).toHaveCount(0);
+  } finally {
+    await setManualAdBreaks(api, csrf, true);
+    await api.dispose();
+  }
 });

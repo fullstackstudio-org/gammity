@@ -78,6 +78,11 @@ pub struct Settings {
     #[serde(skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub update_check: bool,
+    /// Allow operators to start and end ad breaks by hand: the "Ad break now" and "Return now"
+    /// controls on a stream page and `POST /api/v1/streams/{id}/scte35`. Off by default; a
+    /// stream also needs `processing.scte35.insert`. Applies live.
+    #[serde(default, skip_serializing_if = "d::is_false")]
+    pub manual_ad_breaks: bool,
     /// Per-session viewing statistics: one record per finished client session, kept as JSON
     /// Lines files under `data_dir/sessions/`. Applies live.
     #[serde(skip_serializing_if = "is_default")]
@@ -132,6 +137,7 @@ impl Default for Settings {
             failover: Failover::default(),
             quality: QualityDefaults::default(),
             update_check: d::yes::get(),
+            manual_ad_breaks: false,
             sessions: SessionStats::default(),
         }
     }

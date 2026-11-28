@@ -219,15 +219,21 @@ async fn fixture_cues_reach_udp_hls_and_dash() {
 async fn a_manual_cue_reaches_ts_hls_and_the_api() {
     require_tool!("tsp");
     let rx = UdpCapture::start().await;
-    let mut g = Gammity::start(json!([{
-        "id": "s2",
-        "inputs": [{ "type": "file", "id": "in", "path": fixture_path("h264_aac_spts.ts"), "loop": true }],
-        "processing": { "scte35": { "pid": 500, "insert": true } },
-        "outputs": [
-            { "type": "udp", "id": "udp", "address": "127.0.0.1", "port": rx.port },
-            { "type": "hls", "id": "hls", "segment_s": 1, "window": 10, "ad_markers": "cue" }
-        ]
-    }]));
+    let mut g = Gammity::start_with(
+        json!([{
+            "id": "s2",
+            "inputs": [{ "type": "file", "id": "in", "path": fixture_path("h264_aac_spts.ts"), "loop": true }],
+            "processing": { "scte35": { "pid": 500, "insert": true } },
+            "outputs": [
+                { "type": "udp", "id": "udp", "address": "127.0.0.1", "port": rx.port },
+                { "type": "hls", "id": "hls", "segment_s": 1, "window": 10, "ad_markers": "cue" }
+            ]
+        }]),
+        StartOptions {
+            settings: Some(json!({ "manual_ad_breaks": true })),
+            ..StartOptions::default()
+        },
+    );
     let port = g.http_port;
     wait_playlist(port, "/hls/s2/index.m3u8", 2, Duration::from_secs(20)).await;
     let state = api_get(port, "/api/v1/streams/s2/scte35").await;

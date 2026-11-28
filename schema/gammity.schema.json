@@ -6427,6 +6427,10 @@
           "minimum": 1,
           "type": "integer"
         },
+        "manual_ad_breaks": {
+          "description": "Allow operators to start and end ad breaks by hand: the \"Ad break now\" and \"Return now\"\ncontrols on a stream page and `POST /api/v1/streams/{id}/scte35`. Off by default; a\nstream also needs `processing.scte35.insert`. Applies live.",
+          "type": "boolean"
+        },
         "preview_concurrency": {
           "default": 2,
           "description": "Maximum number of concurrent preview decodes.",

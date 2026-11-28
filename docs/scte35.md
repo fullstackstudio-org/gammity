@@ -143,3 +143,16 @@ now"; both ask for confirmation.
 
 `tests/fixtures/scte35_spts.ts` carries four cues (splice_insert out/in, time_signal placement
 opportunity start/end) injected with TSDuck; `tests/fixtures/README.md` lists the commands.
+
+## Turning manual ad breaks on
+
+Manual ad breaks are off on a fresh server. They need two switches:
+
+- `settings.manual_ad_breaks: true` (Settings → General in the dashboard), which allows them on
+  this server at all;
+- `processing.scte35.insert: true` on each stream that should get the controls.
+
+While `settings.manual_ad_breaks` is off, the stream pages show no ad break controls and
+`POST /api/v1/streams/{id}/scte35` answers `403` with code `manual_ad_breaks_disabled`. The switch
+applies live; no stream restarts. Pass-through of SCTE-35 from the input and the HLS/DASH markers
+do not depend on it.

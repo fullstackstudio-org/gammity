@@ -1800,6 +1800,10 @@ export interface Settings {
   ffmpeg_path?: string | null;
   /** Flush an incomplete chunk after this many milliseconds. */
   flush_ms?: number;
+  /** Allow operators to start and end ad breaks by hand: the "Ad break now" and "Return now"
+   * controls on a stream page and `POST /api/v1/streams/{id}/scte35`. Off by default; a
+   * stream also needs `processing.scte35.insert`. Applies live. */
+  manual_ad_breaks?: boolean;
   /** Maximum number of concurrent preview decodes. */
   preview_concurrency?: number;
   /** Picture and audio quality monitoring defaults (black, frozen picture, silence,
