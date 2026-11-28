@@ -48,14 +48,15 @@ Only `cargo` is required. The rest adds extra validation and is skipped with a v
 | `ffmpeg` with libsrt | SRT interop: ffmpeg as SRT sender and receiver | yes |
 | `srt-live-transmit` (libsrt) | SRT interop with a second libsrt peer | yes |
 | `tsp` (TSDuck) | `-P continuity` over each capture; no messages allowed | yes |
+| `xmllint` (libxml2) | Checks exported XMLTV guides; with `XMLTV_DTD` pointing to a copy of the GPL-2.0 XMLTV DTD (not in this repository) it validates against it (also in `cargo test -p gammity-epg`) | yes |
 
 Environment variable `E2E_REQUIRE`: comma-separated list of tool names (`ffmpeg`, `ffprobe`, `ffmpeg-srt`,
-`tsp`, `srt-live-transmit`) or `all`. A named tool that is missing fails the test. CI requires
+`tsp`, `srt-live-transmit`, `xmllint`) or `all`. A named tool that is missing fails the test. CI requires
 `ffmpeg,ffprobe`; the VM requires `all`.
 
 Installing:
 
-- Ubuntu/Debian: `sudo apt-get install ffmpeg srt-tools` (ffmpeg from Debian/Ubuntu has libsrt). TSDuck: `.deb`
+- Ubuntu/Debian: `sudo apt-get install ffmpeg srt-tools libxml2-utils` (ffmpeg from Debian/Ubuntu has libsrt). TSDuck: `.deb`
   from <https://tsduck.io/>.
 - macOS: `brew install ffmpeg`. `srt-live-transmit` and TSDuck are not available there by default; those
   scenarios are skipped.

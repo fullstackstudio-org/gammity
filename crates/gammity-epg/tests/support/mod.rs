@@ -85,6 +85,11 @@ pub fn small_guide() -> String {
     )
 }
 
+/// A config from JSON.
+pub fn config_json(json: &serde_json::Value) -> Config {
+    gammity_config::parse_value(json).expect("valid config")
+}
+
 /// A config with the given sources (JSON) and one stream that uses `source`/`channel`.
 pub fn config(sources: serde_json::Value, stream_epg: Option<(&str, &str)>) -> Config {
     let mut json = serde_json::json!({

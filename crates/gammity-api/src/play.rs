@@ -35,6 +35,8 @@ use gammity_output::{ClientRequest, ClientStream, PlayRegistry};
 
 use crate::auth::AuthState;
 
+#[path = "play_epg.rs"]
+mod epg;
 #[path = "play_hls.rs"]
 mod hls;
 #[path = "play_preview.rs"]
@@ -51,6 +53,8 @@ pub struct PlayState {
     registry: PlayRegistry,
     view: SupervisorView,
     auth: Option<AuthState>,
+    /// The XMLTV exports served at `/epg/{id}.xml`.
+    exports: Option<gammity_epg::ExportManager>,
     /// `http.trusted_proxies`; shared by all clones, so a config reload reaches every listener.
     trusted_proxies: Arc<ArcSwap<Vec<Cidr>>>,
     /// `Access-Control-Allow-Origin` of HLS responses (`None`: no CORS header).
@@ -66,6 +70,7 @@ impl PlayState {
             registry,
             view,
             auth: None,
+            exports: None,
             trusted_proxies: Arc::new(ArcSwap::from_pointee(Vec::new())),
             cors_origin: Arc::new(arc_swap::ArcSwapOption::from_pointee(
                 HeaderValue::from_static("*"),
@@ -93,6 +98,14 @@ impl PlayState {
         self.trusted_proxies.store(Arc::new(proxies));
     }
 
+    /// Serves the XMLTV exports with `http: true` at `/epg/{id}.xml` and `/epg/{id}.xml.gz`
+    /// (see [`mod@epg`]).
+    #[must_use]
+    pub fn with_exports(mut self, exports: gammity_epg::ExportManager) -> Self {
+        self.exports = Some(exports);
+        self
+    }
+
     /// Resolves the user of play requests (session cookie or API token) with `auth`, for
     /// policies with `require: "user"` and for the session list.
     #[must_use]
@@ -118,6 +131,9 @@ pub(crate) async fn serve(
             .and_then(|p| state.registry.lookup(p))
     });
     let Some(endpoint) = endpoint else {
+        if let Some(response) = epg::serve(state, method, uri, headers, peer).await {
+            return Some(response);
+        }
         if let Some(response) = preview::serve(state, method, uri, headers, peer).await {
             return Some(response);
         }

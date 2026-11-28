@@ -18,12 +18,12 @@ use crate::process::{Gammity, StartOptions, TempDir, fixture};
 use crate::scenario_epg::tsduck_time;
 use crate::tools;
 
-const TSID: u16 = 0x0451;
-const ONID: u16 = 0x2000;
-const SERVICES: [(u16, &str); 3] = [(101, "Één"), (102, "Twee ☕"), (103, "Drie")];
-const SEGMENT_S: i64 = 3 * 3600;
-const EVENT_S: i64 = 1800;
-const EVENTS: i64 = 24;
+pub const TSID: u16 = 0x0451;
+pub const ONID: u16 = 0x2000;
+pub const SERVICES: [(u16, &str); 3] = [(101, "Één"), (102, "Twee ☕"), (103, "Drie")];
+pub const SEGMENT_S: i64 = 3 * 3600;
+pub const EVENT_S: i64 = 1800;
+pub const EVENTS: i64 = 24;
 
 /// Title of event `i` of `service`.
 pub fn title(service: u16, i: i64) -> String {
@@ -32,7 +32,7 @@ pub fn title(service: u16, i: i64) -> String {
 
 /// Starts of the events of every service: half-hour events from the start of the current
 /// three-hour segment.
-fn starts(now: i64) -> Vec<i64> {
+pub fn starts(now: i64) -> Vec<i64> {
     let first = now - now.rem_euclid(SEGMENT_S);
     (0..EVENTS).map(|i| first + i * EVENT_S).collect()
 }
@@ -164,7 +164,7 @@ fn packets(pid: u16, sections: &[Vec<u8>]) -> Vec<u8> {
 }
 
 /// The MPTS fixture without its own SDT/EIT, with ours in front.
-fn fixture_with_eit(fx: &str, now: i64) -> Vec<u8> {
+pub fn fixture_with_eit(fx: &str, now: i64) -> Vec<u8> {
     let mut out = packets(0x11, &[sdt_section()]);
     let mut eit = Vec::new();
     for (id, _) in SERVICES {
@@ -180,7 +180,7 @@ fn fixture_with_eit(fx: &str, now: i64) -> Vec<u8> {
     out
 }
 
-async fn api(g: &Gammity, path: &str) -> Value {
+pub async fn api(g: &Gammity, path: &str) -> Value {
     let reply = hls::get(g.http_port, path, "gammity-e2e")
         .await
         .unwrap_or_else(|e| panic!("GET {path}: {e}"));

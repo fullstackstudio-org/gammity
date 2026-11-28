@@ -44,10 +44,14 @@ pub enum AccessProtocol {
     Srt,
     /// SRT caller publishing to a listener input.
     SrtPublish,
+    /// A client fetching an XMLTV export (`/epg/{id}.xml`). The request's stream is the
+    /// fixed name `epg` (so a play token signed for `epg` opens every export) and its output
+    /// is the export id.
+    Epg,
 }
 
 impl AccessProtocol {
-    /// Stable lowercase name (`http_ts`, `hls`, `dash`, `srt`, `srt_publish`).
+    /// Stable lowercase name (`http_ts`, `hls`, `dash`, `srt`, `srt_publish`, `epg`).
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -56,13 +60,14 @@ impl AccessProtocol {
             Self::Dash => "dash",
             Self::Srt => "srt",
             Self::SrtPublish => "srt_publish",
+            Self::Epg => "epg",
         }
     }
 
     /// Whether the client presents an HTTP request (and can carry `?token=` or a cookie).
     #[must_use]
     pub fn is_http(self) -> bool {
-        matches!(self, Self::HttpTs | Self::Hls | Self::Dash)
+        matches!(self, Self::HttpTs | Self::Hls | Self::Dash | Self::Epg)
     }
 }
 

@@ -497,7 +497,7 @@
       "description": "One XMLTV export, written to a file and/or served over HTTP (not supported yet).",
       "properties": {
         "channel_id": {
-          "description": "Template for the channel id of EIT channels: `{service_id}`, `{tsid}`, `{onid}`,\n`{service_name}`, `{stream_id}`. Default `{service_id}.{tsid}.{onid}`.",
+          "description": "Template for the channel id of EIT channels: `{service_id}`, `{tsid}`, `{onid}`,\n`{service_name}` (lowercase, dashes), `{stream_id}` (the stream whose `epg` section\npoints at the channel; without one the default template is used). Without a template\nan EIT channel keeps its id in the source, which is `{service_id}.{tsid}.{onid}` after\nthe `id_map` of the source and the global one. The `xmltv_id` of a stream overrides\nboth.",
           "type": [
             "string",
             "null"
@@ -506,7 +506,7 @@
         "channels": {
           "$ref": "#/$defs/EpgChannels",
           "default": "all",
-          "description": "`\"all\"` (default) or a list of channel ids."
+          "description": "`\"all\"` (default) or a list of channel ids as they are in the source (after the\n`id_map` of the source and the global one)."
         },
         "days": {
           "default": 7,
@@ -517,18 +517,18 @@
           "type": "integer"
         },
         "file": {
-          "description": "Path of the file to write (atomically).",
+          "description": "Path of the file to write: atomic (a temporary file in the same directory, then a\nrename), only when the content changed.",
           "type": [
             "string",
             "null"
           ]
         },
         "gzip": {
-          "description": "Compress the file and serve `.xml.gz`.",
+          "description": "Write `file` gzip-compressed. `/epg/{id}.xml.gz` is always available with `http`.",
           "type": "boolean"
         },
         "http": {
-          "description": "Serve the export at `/epg/{id}.xml` and `/epg/{id}.xml.gz`.",
+          "description": "Serve the export at `/epg/{id}.xml` and `/epg/{id}.xml.gz` on the listeners with the\n`play` role (access: `auth.play`).",
           "type": "boolean"
         },
         "id": {
@@ -539,7 +539,7 @@
           "additionalProperties": {
             "type": "string"
           },
-          "description": "Channel id replacement table, applied last.",
+          "description": "Channel id replacement table, applied last (to the id after the template, the\nstream's `xmltv_id` and the source tables). It renames the channel and the\nprogrammes on it.",
           "type": "object"
         },
         "sources": {

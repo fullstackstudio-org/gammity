@@ -32,7 +32,7 @@ Roles (one matrix in `crates/gammity-api/src/auth/roles.rs`; unknown reads need 
 
 | Route | admin | operator | observer | stream |
 |---|:-:|:-:|:-:|:-:|
-| `GET` anything (config with secrets as `***`, streams, sessions, logs, system, EPG, WebSocket) | yes | yes | yes | no |
+| `GET` anything (config with secrets as `***`, streams, sessions, logs, system, EPG, EPG exports, WebSocket) | yes | yes | yes | no |
 | `POST /streams/{id}/restart`, `POST /streams/{id}/input`, `DELETE /sessions/{id}`, `POST /epg/sources/{id}/refresh` | yes | yes | no | no |
 | `POST /config/reload` and every other mutation | yes | no | no | no |
 

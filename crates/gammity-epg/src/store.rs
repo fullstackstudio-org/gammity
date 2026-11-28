@@ -211,16 +211,39 @@ pub struct ChannelEntry {
 }
 
 /// The shared EPG. Cheap to clone; clones share the data.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct EpgStore {
     state: Arc<RwLock<State>>,
+    changes: Arc<watch::Sender<u64>>,
+}
+
+impl Default for EpgStore {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl EpgStore {
     /// An empty store.
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            state: Arc::default(),
+            changes: Arc::new(watch::channel(0).0),
+        }
+    }
+
+    /// A receiver that is notified whenever the data or the outcome of a refresh of any source
+    /// changes (new data, a source removed, a refresh that failed or found nothing new). The
+    /// value is a counter without meaning of its own. XMLTV exports use it to know when to
+    /// build again.
+    #[must_use]
+    pub fn subscribe_changes(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    fn bump(&self) {
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
     }
 
     fn read(&self) -> std::sync::RwLockReadGuard<'_, State> {
@@ -263,6 +286,7 @@ impl EpgStore {
                 );
             }
         }
+        self.bump();
     }
 
     /// Removes a source and its data; watchers of its channels see `None`.
@@ -275,6 +299,7 @@ impl EpgStore {
                 }
             }
             state.watchers.retain(|_, tx| tx.receiver_count() > 0);
+            self.bump();
         }
     }
 
@@ -303,6 +328,7 @@ impl EpgStore {
         let Some(entry) = state.sources.get_mut(id) else {
             return;
         };
+        self.bump();
         entry.data = Arc::clone(&data);
         let status = &mut entry.status;
         status.state = SourceState::Ok;
@@ -339,23 +365,33 @@ impl EpgStore {
 
     /// Records a successful refresh that found the document unchanged.
     pub fn mark_checked(&self, id: &str, now: i64) {
+        let mut changed = false;
         if let Some(entry) = self.write().sources.get_mut(id) {
             let status = &mut entry.status;
+            changed = status.state != SourceState::Ok;
             status.state = SourceState::Ok;
             status.refreshing = false;
             status.last_success = Some(now);
             status.last_error = None;
         }
+        if changed {
+            self.bump();
+        }
     }
 
     /// Records a failed refresh. The data of the last success stays.
     pub fn fail(&self, id: &str, error: String, now: i64) {
+        let mut changed = false;
         if let Some(entry) = self.write().sources.get_mut(id) {
             let status = &mut entry.status;
+            changed = status.state != SourceState::Error;
             status.state = SourceState::Error;
             status.refreshing = false;
             status.last_error = Some(error);
             status.last_error_at = Some(now);
+        }
+        if changed {
+            self.bump();
         }
     }
 

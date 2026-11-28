@@ -1447,6 +1447,23 @@ pub struct EpgChannelInfo {
     pub icon: Option<String>,
     /// Programmes kept for this channel (0 when no stream or export uses it).
     pub events: u64,
+    /// The programme on air now, if any.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub now: Option<EpgBrief>,
+    /// The programme after it, if any.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub next: Option<EpgBrief>,
+}
+
+/// A programme in short: what a channel list shows as now and next.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EpgBrief {
+    /// The first title.
+    pub title: String,
+    /// RFC 3339 start time (UTC).
+    pub start: String,
+    /// RFC 3339 end time (UTC).
+    pub stop: String,
 }
 
 /// A rating or an episode number: a value in a named system.
@@ -1496,6 +1513,78 @@ pub struct EpgNowNext {
     /// The next programme, if any.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub next: Option<EpgProgramme>,
+}
+
+/// How the last build of an EPG export went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EpgExportState {
+    /// Nothing built yet (waiting for the sources).
+    Pending,
+    /// The last build and file write succeeded.
+    Ok,
+    /// The last build or file write failed; the last good document is still served.
+    Error,
+}
+
+/// `GET /epg/exports`: one XMLTV export and its status.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EpgExportStatus {
+    /// Export id.
+    pub id: String,
+    /// Outcome of the last build.
+    pub state: EpgExportState,
+    /// Ids of the sources the export reads.
+    pub sources: Vec<String>,
+    /// Days of programmes in the document.
+    pub days: u32,
+    /// The file the export writes, if any.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub file: Option<String>,
+    /// Whether the file is gzip-compressed.
+    pub gzip: bool,
+    /// Whether the export is served on the play listeners at `url_xml` and `url_gz`.
+    pub http: bool,
+    /// Path of the plain document on the play listeners (present with `http`).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub url_xml: Option<String>,
+    /// Path of the gzip document on the play listeners (present with `http`).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub url_gz: Option<String>,
+    /// API path of the plain document for logged-in users.
+    pub api_xml: String,
+    /// RFC 3339 time of the last build.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last_build: Option<String>,
+    /// RFC 3339 time the content last changed.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last_change: Option<String>,
+    /// RFC 3339 time the file was last written.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last_write: Option<String>,
+    /// Message of the last failure; absent after a success.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last_error: Option<String>,
+    /// RFC 3339 time of the last failure.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last_error_at: Option<String>,
+    /// Channels in the document.
+    pub channels: u64,
+    /// Programmes in the document.
+    pub programmes: u64,
+    /// Size of the uncompressed document in bytes.
+    pub bytes: u64,
+    /// Size of the gzip document in bytes.
+    pub gz_bytes: u64,
+    /// ETag of the document (without quotes).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub etag: Option<String>,
+    /// Builds so far.
+    pub builds: u64,
+    /// File writes so far.
+    pub writes: u64,
+    /// Notes about the current document: channel id conflicts, sources without data.
+    pub warnings: Vec<String>,
 }
 
 /// Role of a dashboard user or API token.
@@ -1559,6 +1648,7 @@ struct ApiTypes {
     epg_source: EpgSourceStatus,
     epg_channel: EpgChannelInfo,
     epg_now_next: EpgNowNext,
+    epg_export: EpgExportStatus,
     select_input: SelectInputRequest,
     login_request: LoginRequest,
     me: MeInfo,

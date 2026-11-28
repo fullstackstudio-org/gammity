@@ -114,7 +114,7 @@ present (empty when unknown), so a script can read them without `isset` checks.
 | --- | --- |
 | `stream` | Stream id. |
 | `output` | Output id. For `srt_publish` the input id. |
-| `protocol` | `http_ts`, `hls`, `dash`, `srt` (caller of a listener output) or `srt_publish` (sender to a listener input). |
+| `protocol` | `http_ts`, `hls`, `dash`, `srt` (caller of a listener output), `srt_publish` (sender to a listener input) or `epg` (a client fetching an XMLTV export; `stream` is then `epg` and `output` the export id). |
 | `ip` | Client address (after `http.trusted_proxies` for HTTP). |
 | `ua` | `User-Agent` of an HTTP client. |
 | `token` | HTTP: the `token` query parameter (decoded). SRT: the `s` field of the stream id. |

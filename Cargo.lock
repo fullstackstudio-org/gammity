@@ -554,6 +554,7 @@ dependencies = [
  "argon2",
  "axum",
  "clap",
+ "flate2",
  "futures-util",
  "gammity-api",
  "gammity-config",
@@ -642,6 +643,7 @@ name = "gammity-e2e"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "flate2",
  "gammity-output",
  "gammity-srt",
  "gammity-ts",
@@ -663,6 +665,7 @@ dependencies = [
  "reqwest",
  "rustls",
  "serde_json",
+ "sha2",
  "thiserror",
  "tokio",
  "tokio-util",

@@ -193,6 +193,32 @@ fn stream_epg_source_must_exist() {
 }
 
 #[test]
+fn stream_xmltv_ids_must_be_unique() {
+    let mut c = base();
+    c["epg"] = json!({ "sources": [{ "id": "nl", "path": "/a.xml" }] });
+    c["streams"][0]["epg"] = json!({ "source": "nl", "channel": "x", "xmltv_id": "same.nl" });
+    c["streams"].as_array_mut().unwrap().push(json!({
+        "id": "b",
+        "inputs": [{ "id": "i", "type": "udp", "address": "239.1.1.2", "port": 5000 }],
+        "epg": { "source": "nl", "channel": "y", "xmltv_id": "same.nl" }
+    }));
+    assert_error(
+        &c,
+        "streams[0].epg.xmltv_id",
+        "also the xmltv_id of stream \"b\"",
+    );
+    assert_error(
+        &c,
+        "streams[1].epg.xmltv_id",
+        "also the xmltv_id of stream \"a\"",
+    );
+    c["streams"][1]["epg"]["xmltv_id"] = json!("other.nl");
+    assert_valid(&c);
+    c["streams"][1]["epg"]["xmltv_id"] = json!("");
+    assert_error(&c, "streams[1].epg.xmltv_id", "must not be empty");
+}
+
+#[test]
 fn epg_source_needs_exactly_one_of_url_and_path() {
     let mut c = base();
     c["epg"] = json!({ "sources": [{ "id": "nl" }] });
@@ -270,14 +296,19 @@ fn epg_id_maps_must_not_contain_empty_ids() {
 }
 
 #[test]
-fn epg_exports_are_validated_and_warn_that_they_are_not_supported_yet() {
+fn epg_exports_are_validated() {
     let mut c = base();
     c["epg"] = json!({
         "sources": [{ "id": "nl", "path": "/a.xml" }],
         "exports": [{ "id": "all", "sources": ["nl"], "channels": "all", "http": true }]
     });
     assert_valid(&c);
-    assert_warning(&c, "epg.exports[0]", "not supported yet");
+    assert!(
+        !warnings(&c)
+            .iter()
+            .any(|w| w.message.contains("not supported")),
+        "exports are supported"
+    );
 
     c["epg"]["exports"] = json!([
         { "id": "a", "http": true }, { "id": "a", "http": true }
@@ -300,6 +331,18 @@ fn epg_exports_are_validated_and_warn_that_they_are_not_supported_yet() {
     assert_valid(&c);
     c["epg"]["exports"] = json!([{ "id": "e" }]);
     assert_warning(&c, "epg.exports[0]", "neither a file nor http");
+    c["epg"]["exports"] = json!([{ "id": "e", "channel_id": "fixed", "http": true }]);
+    assert_warning(&c, "epg.exports[0].channel_id", "no placeholder");
+    // Two channels cannot share an output id: statically visible cases are errors.
+    c["epg"]["exports"] = json!([{ "id": "e", "http": true, "id_map": { "a": "x", "b": "x" } }]);
+    assert_error(&c, "epg.exports[0].id_map[\"b\"]", "both replaced by");
+    c["epg"]["exports"] = json!([
+        { "id": "e", "file": "/tmp/a.xml" }, { "id": "f", "file": "/tmp/a.xml" }
+    ]);
+    assert_error(&c, "epg.exports[1].file", "also the file of export");
+    c["epg"]["exports"] = json!([]);
+    c["epg"]["id_map"] = json!({ "a": "x", "b": "x" });
+    assert_error(&c, "epg.id_map[\"b\"]", "both replaced by");
     c["epg"]["exports"] = json!([{ "id": "e", "file": "", "write_interval_s": 0 }]);
     assert_error(&c, "epg.exports[0].file", "must not be empty");
     assert_error(&c, "epg.exports[0].write_interval_s", "at least 1");

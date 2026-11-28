@@ -205,6 +205,16 @@ export interface EitPfInfo {
   version: number;
 }
 
+/** A programme in short: what a channel list shows as now and next. */
+export interface EpgBrief {
+  /** RFC 3339 start time (UTC). */
+  start: string;
+  /** RFC 3339 end time (UTC). */
+  stop: string;
+  /** The first title. */
+  title: string;
+}
+
 /** `GET /epg/channels`: one channel of one source. */
 export interface EpgChannelInfo {
   /** Programmes kept for this channel (0 when no stream or export uses it). */
@@ -215,6 +225,10 @@ export interface EpgChannelInfo {
   id: string;
   /** Display names. */
   names: EpgText[];
+  /** The programme after it, if any. */
+  next?: EpgBrief | null;
+  /** The programme on air now, if any. */
+  now?: EpgBrief | null;
   /** Id of the source. */
   source: string;
 }
@@ -239,6 +253,59 @@ export interface EpgEitStatus {
   services_with_schedule: number;
   /** Events held while collecting (before the `days` window and the event limit). */
   stored_events: number;
+}
+
+/** How the last build of an EPG export went. */
+export type EpgExportState = "pending" | "ok" | "error";
+
+/** `GET /epg/exports`: one XMLTV export and its status. */
+export interface EpgExportStatus {
+  /** API path of the plain document for logged-in users. */
+  api_xml: string;
+  /** Builds so far. */
+  builds: number;
+  /** Size of the uncompressed document in bytes. */
+  bytes: number;
+  /** Channels in the document. */
+  channels: number;
+  /** Days of programmes in the document. */
+  days: number;
+  /** ETag of the document (without quotes). */
+  etag?: string | null;
+  /** The file the export writes, if any. */
+  file?: string | null;
+  /** Size of the gzip document in bytes. */
+  gz_bytes: number;
+  /** Whether the file is gzip-compressed. */
+  gzip: boolean;
+  /** Whether the export is served on the play listeners at `url_xml` and `url_gz`. */
+  http: boolean;
+  /** Export id. */
+  id: string;
+  /** RFC 3339 time of the last build. */
+  last_build?: string | null;
+  /** RFC 3339 time the content last changed. */
+  last_change?: string | null;
+  /** Message of the last failure; absent after a success. */
+  last_error?: string | null;
+  /** RFC 3339 time of the last failure. */
+  last_error_at?: string | null;
+  /** RFC 3339 time the file was last written. */
+  last_write?: string | null;
+  /** Programmes in the document. */
+  programmes: number;
+  /** Ids of the sources the export reads. */
+  sources: string[];
+  /** Outcome of the last build. */
+  state: EpgExportState;
+  /** Path of the gzip document on the play listeners (present with `http`). */
+  url_gz?: string | null;
+  /** Path of the plain document on the play listeners (present with `http`). */
+  url_xml?: string | null;
+  /** Notes about the current document: channel id conflicts, sources without data. */
+  warnings: string[];
+  /** File writes so far. */
+  writes: number;
 }
 
 /** `GET /epg/channels/{id}/now`: what is on air and what follows. */

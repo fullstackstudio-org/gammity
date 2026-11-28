@@ -68,3 +68,11 @@ HEVC and MPEG-2 fixtures. The expected values (number of frames and the `pkt_pos
 the test, so CI does not need ffprobe. `pkt_pos` is the offset of the TS packet in which the frame's PES
 starts; the scanner reports that packet, so the comparison is exact (no tolerance). After regenerating the
 fixtures, determine these values again with ffprobe.
+
+## XMLTV DTD
+
+The export tests (`crates/gammity-epg/tests/export.rs` and the e2e scenario `scenario_epg_export`) validate
+exported guides with `xmllint --noout --dtdvalid` against the XMLTV document type definition. The DTD belongs to
+the XMLTV project (`https://github.com/XMLTV/xmltv`), which is GPL-2.0 licensed, so it is not stored in this
+repository. Point `XMLTV_DTD` at a local copy to enable the DTD check; without it the tests only check that the
+output is well-formed XML.

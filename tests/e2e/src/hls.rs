@@ -110,10 +110,24 @@ impl Reply {
 
 /// A complete `GET` with a `User-Agent`, read until the server closes.
 pub async fn get(port: u16, path: &str, user_agent: &str) -> std::io::Result<Reply> {
+    get_with(port, path, user_agent, &[]).await
+}
+
+/// Like [`get`], with extra request headers.
+pub async fn get_with(
+    port: u16,
+    path: &str,
+    user_agent: &str,
+    headers: &[(&str, &str)],
+) -> std::io::Result<Reply> {
     let mut s = TcpStream::connect(("127.0.0.1", port)).await?;
+    let extra: String = headers
+        .iter()
+        .map(|(k, v)| format!("{k}: {v}\r\n"))
+        .collect();
     s.write_all(
         format!(
-            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: {user_agent}\r\nConnection: close\r\n\r\n"
+            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: {user_agent}\r\n{extra}Connection: close\r\n\r\n"
         )
         .as_bytes(),
     )
