@@ -3,6 +3,7 @@
 
 use gammity_e2e::config::Transform;
 use gammity_e2e::scenario::*;
+use gammity_e2e::scenario_processing::{Channel, mpts_to_spts_channels, service_rename_is_live};
 use gammity_e2e::verify::pids_of;
 use gammity_ts::StreamKind;
 
@@ -63,4 +64,32 @@ async fn srt_listener_to_udp_program_103() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn file_loop_of_program_102_is_continuous() {
     file_loop_is_continuous(MPTS, &Transform::program(102)).await;
+}
+
+/// One MPTS source shared by three streams, each an SPTS with its own program number, tsid
+/// and service name (`set_pnr`, `set_tsid`, `service.name`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_mpts_source_to_three_spts_with_set_pnr_tsid_and_service_name() {
+    let channels: Vec<Channel> = [(101u16, 1u16), (102, 2), (103, 3)]
+        .into_iter()
+        .map(|(pnr, set_pnr)| Channel {
+            pnr,
+            set_pnr,
+            tsid: 1000 + set_pnr,
+            name: format!("Test Channel {set_pnr}"),
+        })
+        .collect();
+    mpts_to_spts_channels(MPTS, &channels).await;
+}
+
+/// A hot reload that only renames the service is applied live: only the SDT version moves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn service_rename_is_a_live_update() {
+    let ch = Channel {
+        pnr: 102,
+        set_pnr: 7,
+        tsid: 77,
+        name: "Before".into(),
+    };
+    service_rename_is_live(MPTS, ch).await;
 }

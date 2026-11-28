@@ -28,12 +28,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gammity_ts::packet::TS_PACKET_SIZE;
-use gammity_ts::psi::{TABLE_ID_PAT, TABLE_ID_PMT};
-use gammity_ts::{SectionPacketizer, crc32_mpeg2};
+use gammity_ts::psi::{PID_SDT, PID_TDT, TABLE_ID_PAT, TABLE_ID_PMT, TABLE_ID_TDT};
+use gammity_ts::{SectionPacketizer, Tdt, UtcTime, crc32_mpeg2};
 use tokio::time::Instant;
 
 use crate::batch::TsBatch;
-use crate::stream::stages::{ProcessingSpec, PsiMode, plan};
+use crate::stream::stages::psi_builder::{LiveService, ServiceSpec, build_sdt, sdt_ready};
+use crate::stream::stages::{ProcessingSpec, ProgramPlan, PsiMode, TDT_INTERVAL, TdtPolicy, plan};
 use crate::stream::{PacketStage, StageCtx, StreamId};
 
 /// Identity of one table in the carousel (`table_id` plus `table_id_extension`).
@@ -312,7 +313,24 @@ impl Carousel {
     }
 }
 
-/// The `psi_carousel` stage: regenerated PAT and PMT of the plan (regenerate mode).
+/// How long the SDT waits for the input SDT before it is sent with the fallback name, when
+/// the config does not name the service. Avoids a version change right after the start.
+pub const SDT_INPUT_GRACE: Duration = Duration::from_secs(1);
+
+/// The regenerated tables of [`PsiCarousel`].
+#[derive(Debug, Clone, Copy)]
+enum Slot {
+    Pat,
+    Pmt,
+    Sdt,
+}
+
+/// The `psi_carousel` stage: regenerated PAT, PMT and SDT of the plan, and a generated TDT
+/// (regenerate mode).
+///
+/// The SDT follows the plan (output ids, what the input SDT says about the service) and the
+/// [`LiveService`] settings. A change of those settings only rebuilds the SDT, so a hot reload
+/// that renames the service moves the SDT version and nothing else.
 #[derive(Debug)]
 pub struct PsiCarousel {
     spec: Arc<ProcessingSpec>,
@@ -320,6 +338,14 @@ pub struct PsiCarousel {
     generation: u64,
     pat_key: Option<TableKey>,
     pmt_key: Option<TableKey>,
+    sdt_key: Option<TableKey>,
+    service: LiveService,
+    service_seen: Option<Arc<ServiceSpec>>,
+    /// The SDT must be rebuilt.
+    sdt_dirty: bool,
+    /// When the first output PSI was available (start of the SDT grace period).
+    output_since: Option<Instant>,
+    tdt_next: Option<Instant>,
 }
 
 impl PsiCarousel {
@@ -331,6 +357,12 @@ impl PsiCarousel {
             generation: 0,
             pat_key: None,
             pmt_key: None,
+            sdt_key: None,
+            service: LiveService::default(),
+            service_seen: None,
+            sdt_dirty: false,
+            output_since: None,
+            tdt_next: None,
         }
     }
 
@@ -338,6 +370,13 @@ impl PsiCarousel {
     #[must_use]
     pub fn with_version_store(mut self, store: PsiVersionStore, stream: StreamId) -> Self {
         self.carousel = self.carousel.with_version_store(store, stream);
+        self
+    }
+
+    /// Takes the SDT service settings from `service`.
+    #[must_use]
+    pub fn with_service(mut self, service: LiveService) -> Self {
+        self.service = service;
         self
     }
 
@@ -353,10 +392,96 @@ impl PsiCarousel {
 
     fn update(&mut self, ctx: &StageCtx) {
         let Some(plan) = plan(ctx) else { return };
-        if plan.generation == self.generation {
+        if self
+            .service_seen
+            .as_ref()
+            .is_none_or(|seen| !self.service.is_current(seen))
+        {
+            self.service_seen = Some(self.service.get());
+            self.sdt_dirty = true;
+        }
+        if plan.generation != self.generation {
+            self.generation = plan.generation;
+            self.sdt_dirty = true;
+            self.update_pat_pmt(plan, ctx.now);
+        }
+        if plan.mode != PsiMode::Regenerate {
             return;
         }
-        self.generation = plan.generation;
+        let Some(out) = plan.output.as_ref() else {
+            return;
+        };
+        let since = *self.output_since.get_or_insert(ctx.now);
+        if self.sdt_dirty {
+            let live = self.service_seen.clone().unwrap_or_default();
+            let input = plan.input_service.as_ref();
+            if sdt_ready(&live, input) || ctx.now >= since + SDT_INPUT_GRACE {
+                self.sdt_dirty = false;
+                let sdt = build_sdt(&self.spec, &live, input, out);
+                let interval = self.spec.sdt_interval;
+                let key = TableKey {
+                    table_id: sdt.table_id(),
+                    extension: sdt.transport_stream_id,
+                };
+                self.set_table(Slot::Sdt, key, PID_SDT, interval, sdt.to_section(), ctx.now);
+            }
+        }
+        if self.spec.tables.tdt == TdtPolicy::Generate && self.tdt_next.is_none_or(|t| ctx.now >= t)
+        {
+            self.tdt_next = Some(ctx.now + TDT_INTERVAL);
+            let unix = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+            if let Some(utc) = UtcTime::from_unix(unix) {
+                let key = TableKey {
+                    table_id: TABLE_ID_TDT,
+                    extension: 0,
+                };
+                let section = Tdt { utc }.to_section();
+                if let Err(e) =
+                    self.carousel
+                        .set_sections(key, PID_TDT, TDT_INTERVAL, &[&section], ctx.now)
+                {
+                    tracing::warn!(error = %e, "cannot carousel the generated TDT");
+                }
+            }
+        }
+    }
+
+    /// Puts `section` into the carousel as the table of `slot`, removing the slot's previous
+    /// table when its key changed (new tsid or program number).
+    fn set_table(
+        &mut self,
+        slot: Slot,
+        key: TableKey,
+        pid: u16,
+        interval: Duration,
+        section: Result<Vec<u8>, gammity_ts::PsiError>,
+        now: Instant,
+    ) {
+        let slot = match slot {
+            Slot::Pat => &mut self.pat_key,
+            Slot::Pmt => &mut self.pmt_key,
+            Slot::Sdt => &mut self.sdt_key,
+        };
+        let old = slot.replace(key);
+        if let Some(old) = old.filter(|o| *o != key) {
+            self.carousel.remove(old);
+        }
+        let result = match section {
+            Ok(section) => self
+                .carousel
+                .set_sections(key, pid, interval, &[&section], now)
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        if let Err(e) = result {
+            tracing::warn!(table_id = key.table_id, error = %e, "cannot carousel regenerated table");
+        }
+    }
+
+    fn update_pat_pmt(&mut self, plan: &ProgramPlan, now: Instant) {
         let Some(out) = plan
             .output
             .as_ref()
@@ -364,6 +489,7 @@ impl PsiCarousel {
         else {
             return;
         };
+        let (pat_interval, pmt_interval) = (self.spec.pat_interval, self.spec.pmt_interval);
         let pat_key = TableKey {
             table_id: TABLE_ID_PAT,
             extension: out.pat.transport_stream_id,
@@ -372,37 +498,30 @@ impl PsiCarousel {
             table_id: TABLE_ID_PMT,
             extension: out.pmt.program_number,
         };
-        for (old, new) in [(self.pat_key, pat_key), (self.pmt_key, pmt_key)] {
-            if let Some(old) = old.filter(|o| *o != new) {
-                self.carousel.remove(old);
-            }
+        self.set_table(
+            Slot::Pat,
+            pat_key,
+            gammity_ts::packet::PID_PAT,
+            pat_interval,
+            out.pat.to_section(),
+            now,
+        );
+        self.set_table(
+            Slot::Pmt,
+            pmt_key,
+            out.pmt_pid,
+            pmt_interval,
+            out.pmt.to_section(),
+            now,
+        );
+    }
+
+    /// When the SDT grace period ends, if the SDT is still waiting for it.
+    fn sdt_deadline(&self) -> Option<Instant> {
+        if !self.sdt_dirty {
+            return None;
         }
-        self.pat_key = Some(pat_key);
-        self.pmt_key = Some(pmt_key);
-        match (out.pat.to_section(), out.pmt.to_section()) {
-            (Ok(pat), Ok(pmt)) => {
-                let r1 = self.carousel.set_sections(
-                    pat_key,
-                    gammity_ts::packet::PID_PAT,
-                    self.spec.pat_interval,
-                    &[&pat],
-                    ctx.now,
-                );
-                let r2 = self.carousel.set_sections(
-                    pmt_key,
-                    out.pmt_pid,
-                    self.spec.pmt_interval,
-                    &[&pmt],
-                    ctx.now,
-                );
-                if let Err(e) = r1.and(r2) {
-                    tracing::warn!(error = %e, "cannot carousel regenerated PSI");
-                }
-            }
-            (Err(e), _) | (_, Err(e)) => {
-                tracing::warn!(error = %e, "cannot serialize regenerated PSI");
-            }
-        }
+        self.output_since.map(|t| t + SDT_INPUT_GRACE)
     }
 }
 
@@ -413,7 +532,10 @@ impl PacketStage for PsiCarousel {
     }
 
     fn next_wakeup(&self) -> Option<Instant> {
-        self.carousel.next_due()
+        [self.carousel.next_due(), self.sdt_deadline(), self.tdt_next]
+            .into_iter()
+            .flatten()
+            .min()
     }
 }
 

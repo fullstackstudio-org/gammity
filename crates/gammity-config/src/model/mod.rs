@@ -25,7 +25,7 @@ pub use output::{
     DashOutput, HlsContainer, HlsOutput, HttpTsOutput, Output, PreviewMode, PreviewOutput,
     SrtOutput, UdpOutput,
 };
-pub use pid::{MAX_PID, PidSelector};
+pub use pid::{CODEC_NAMES, MAX_PID, PidSelector};
 pub use settings::{
     HttpConfig, Listener, ListenerRole, LogFile, LogFormat, LogLevel, Logging, Settings, Tls,
 };

@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use gammity_core::analyzer::psi::{ProgramFilter, PsiTracker};
-use gammity_core::stream::stages::{PidMapping, ProcessingSpec, ProcessorFactory, PsiMode};
+use gammity_core::stream::stages::{PidMapping, PidRef, ProcessingSpec, ProcessorFactory, PsiMode};
 use gammity_core::{
     Analyzer, AnalyzerHandle, Pipeline, PipelineFactory, StageCtx, TsBatch, TsChunk,
 };
@@ -105,9 +105,13 @@ struct Driver {
 
 impl Driver {
     fn new(spec: ProcessingSpec) -> Self {
+        Self::with_factory(&ProcessorFactory::new(spec))
+    }
+
+    fn with_factory(factory: &ProcessorFactory) -> Self {
         let base = Instant::now();
         Self {
-            pipeline: ProcessorFactory::new(spec).build(),
+            pipeline: factory.build(),
             batch: TsBatch::new(),
             ctx: StageCtx::new(base, 0),
             base,
@@ -275,7 +279,14 @@ fn ffprobe_program(v: &serde_json::Value, pnr: u16) -> (u64, u64, Vec<(u16, Stri
 }
 
 fn map(from: u16, to: u16) -> PidMapping {
-    PidMapping { from, to }
+    PidMapping {
+        from: PidRef::Pid(from),
+        to,
+    }
+}
+
+fn pids(list: &[u16]) -> Vec<PidRef> {
+    list.iter().copied().map(PidRef::Pid).collect()
 }
 
 #[test]
@@ -294,7 +305,7 @@ fn h264_aac_remap_pids_and_pmt_pid() {
         es,
         vec![(stream_type::H264, 0x200), (stream_type::AAC_ADTS, 0x101)]
     );
-    assert_eq!(run.pids(), [0, 0x50, 0x101, 0x200].into());
+    assert_eq!(run.pids(), [0, 0x11, 0x50, 0x101, 0x200].into());
     // No packet lost: every input ES packet is in the output.
     let input_count = |pid| {
         packets(&data)
@@ -317,13 +328,13 @@ fn h264_aac_remap_pids_and_pmt_pid() {
 fn mpeg2_mp2_drop_audio_with_7_packet_chunks() {
     let data = fixture("mpeg2_mp2_spts.ts");
     let spec = ProcessingSpec {
-        drop_pids: vec![0x211],
+        drop_pids: pids(&[0x211]),
         ..ProcessingSpec::default()
     };
     // 7-packet chunks: the datagram size of a real UDP source. The interval check is not
     // meaningful at this bitrate with that granularity, so only content is checked here.
     let run7 = process(spec.clone(), &data, 7);
-    assert_eq!(run7.pids(), [0, 0x200, 0x210].into());
+    assert_eq!(run7.pids(), [0, 0x11, 0x200, 0x210].into());
     check_clean(&run7);
 
     let run = process(spec, &data, 1);
@@ -344,7 +355,7 @@ fn mpeg2_mp2_drop_audio_with_7_packet_chunks() {
 fn hevc_keep_pids_and_remap_keeps_descriptors() {
     let data = fixture("hevc_ac3_spts.ts");
     let spec = ProcessingSpec {
-        keep_pids: vec![0xFB0, 0xFB2],
+        keep_pids: pids(&[0xFB0, 0xFB2]),
         pid_map: vec![map(0xFB2, 0x300)],
         ..ProcessingSpec::default()
     };
@@ -391,6 +402,7 @@ fn mpts_selects_program_by_pnr_and_first_by_default() {
         let mut expected: std::collections::BTreeSet<u16> =
             input.streams.iter().map(|s| s.pid).collect();
         expected.insert(0);
+        expected.insert(0x11); // regenerated SDT
         expected.insert(pmt_pid);
         expected.insert(input.pcr_pid);
         assert_eq!(run.pids(), expected, "program {expect}");
@@ -408,7 +420,7 @@ fn mpts_selects_program_by_pnr_and_first_by_default() {
 fn dropped_pcr_stream_keeps_pcr_only_packets() {
     let data = fixture("h264_aac_spts.ts");
     let spec = ProcessingSpec {
-        drop_pids: vec![0x100],
+        drop_pids: pids(&[0x100]),
         ..ProcessingSpec::default()
     };
     let run = process(spec, &data, 1);
@@ -438,7 +450,7 @@ fn passthrough_forwards_everything_but_drop_pids() {
     let data = fixture("h264_aac_spts.ts");
     let spec = ProcessingSpec {
         psi_mode: PsiMode::Passthrough,
-        drop_pids: vec![0x101],
+        drop_pids: pids(&[0x101]),
         pid_map: vec![map(0x100, 0x200)], // ignored in passthrough
         ..ProcessingSpec::default()
     };
@@ -565,7 +577,7 @@ fn pmt_change_bumps_output_version_exactly_once() {
     let n = s.out.len() / TS_PACKET_SIZE;
     let times: Vec<Duration> = (0..n as u64).map(Duration::from_millis).collect();
     let spec = ProcessingSpec {
-        drop_pids: vec![0x103],
+        drop_pids: pids(&[0x103]),
         ..ProcessingSpec::default()
     };
     let mut run = Run {
@@ -631,4 +643,441 @@ fn analyzer_on_raw_input() {
         );
         assert!(s.pids.iter().all(|p| p.cc_errors == 0));
     }
+}
+
+// ---- Processor v2 (task 2.2) ----
+
+use gammity_core::StreamId;
+use gammity_core::stream::stages::{
+    Languages, LiveService, PidLayout, PsiVersionStore, ServiceSpec, SiPolicy, SiTables, TdtPolicy,
+};
+use gammity_ts::{Eit, Sdt, Tdt};
+
+fn sdts(run: &Run) -> Vec<(Duration, Sdt)> {
+    sections(run, 0x11)
+        .into_iter()
+        .map(|(t, s)| (t, Sdt::parse(&s).expect("SDT CRC")))
+        .collect()
+}
+
+fn named(name: &str) -> LiveService {
+    LiveService::new(ServiceSpec {
+        name: Some(name.into()),
+        provider: Some("gammity".into()),
+        fallback_name: "fallback".into(),
+        ..ServiceSpec::default()
+    })
+}
+
+fn empty_run() -> Run {
+    Run {
+        out: Vec::new(),
+        times: Vec::new(),
+    }
+}
+
+/// One MPTS, three outgoing SPTS (what three streams sharing one source each see): every one
+/// with its own program number, tsid and service name.
+#[test]
+fn mpts_to_three_spts_with_set_pnr_tsid_and_service_name() {
+    let data = fixture("mpts_3programs.ts");
+    let times = packet_times(&data);
+    for (pnr, out_pnr, tsid) in [(101u16, 1u16, 1001u16), (102, 2, 1002), (103, 3, 1003)] {
+        let spec = ProcessingSpec {
+            pnr: Some(pnr),
+            set_pnr: Some(out_pnr),
+            set_tsid: Some(tsid),
+            set_onid: Some(0x2200),
+            ..ProcessingSpec::default()
+        };
+        let name = format!("Channel {out_pnr}");
+        let factory = ProcessorFactory::new(spec).with_service(named(&name));
+        let mut run = empty_run();
+        Driver::with_factory(&factory).feed(&data, &times, 1, &mut run);
+
+        let (_, pmt) = check_psi(&run, out_pnr, Duration::from_millis(100));
+        let (_, input) = input_pmt(&data, Some(pnr));
+        assert_eq!(pmt.streams, input.streams);
+        let pat = Pat::parse(&sections(&run, 0)[0].1).expect("PAT");
+        assert_eq!(pat.transport_stream_id, tsid);
+
+        let sdts = sdts(&run);
+        assert!(sdts.len() >= 3, "SDT repeated: {}", sdts.len());
+        for w in sdts.windows(2) {
+            let d = w[1].0 - w[0].0;
+            assert!(
+                (Duration::from_millis(480)..=Duration::from_millis(520)).contains(&d),
+                "SDT interval {d:?}"
+            );
+        }
+        let sdt = &sdts[0].1;
+        assert!(sdt.actual);
+        assert_eq!(
+            (sdt.transport_stream_id, sdt.original_network_id),
+            (tsid, 0x2200)
+        );
+        assert_eq!(sdt.services.len(), 1, "only our own service");
+        let service = &sdt.services[0];
+        assert_eq!(service.service_id, out_pnr);
+        assert_eq!(service.name().as_deref(), Some(name.as_str()));
+        assert_eq!(service.provider().as_deref(), Some("gammity"));
+        assert!(sdts.iter().all(|(_, s)| s.version == sdt.version));
+        check_clean(&run);
+        if let Some(v) = ffprobe(&run, &format!("v2-mpts{pnr}")) {
+            let (_, _, streams) = ffprobe_program(&v, out_pnr);
+            assert_eq!(streams.len(), input.streams.len());
+            let p = &v["programs"][0];
+            assert_eq!(
+                p["tags"]["service_name"].as_str(),
+                Some(name.as_str()),
+                "{v}"
+            );
+        }
+    }
+}
+
+/// The first PMT section of the output.
+fn pmt_section(run: &Run) -> Vec<u8> {
+    let pat = Pat::parse(&sections(run, 0)[0].1).expect("PAT");
+    let pid = pat.entries[0].pid;
+    sections(run, pid)[0].1.clone()
+}
+
+/// Two inputs with the same composition (H.264 + AAC) but different PIDs, PMT PID and program
+/// number give a byte-identical PMT with `pid_layout: normalize`.
+#[test]
+fn normalize_gives_byte_identical_pmt_for_inputs_of_the_same_composition() {
+    let spec = |pnr| ProcessingSpec {
+        pnr,
+        set_pnr: Some(1),
+        pid_layout: PidLayout::Normalize,
+        ..ProcessingSpec::default()
+    };
+    let (fa, fb) = (fixture("h264_aac_spts.ts"), fixture("mpts_3programs.ts"));
+    let a = process(spec(None), &fa, 1);
+    let b = process(spec(Some(101)), &fb, 1);
+    let (in_a, in_b) = (input_pmt(&fa, None), input_pmt(&fb, Some(101)));
+    assert_ne!(in_a.0, in_b.0, "the inputs differ in PMT PID");
+    assert_ne!(in_a.1.streams[0].pid, in_b.1.streams[0].pid);
+    let (pa, pb) = (pmt_section(&a), pmt_section(&b));
+    assert_eq!(pa, pb, "normalized PMT sections differ");
+    let pmt = Pmt::parse(&pa).expect("PMT");
+    let pids: Vec<u16> = pmt.streams.iter().map(|s| s.pid).collect();
+    assert_eq!(pids, vec![0x101, 0x110]);
+    assert_eq!(pmt.pcr_pid, 0x101);
+    assert_eq!(a.pids(), [0, 0x11, 0x100, 0x101, 0x110].into());
+    check_clean(&a);
+    check_clean(&b);
+}
+
+/// A service name change through the live settings (what a hot reload does) moves only the
+/// SDT version; PAT and PMT keep theirs, also when the stream task restarts afterwards.
+#[test]
+fn service_name_change_bumps_only_the_sdt_version() {
+    let data = fixture("h264_aac_spts.ts");
+    let times = packet_times(&data);
+    let live = named("Before");
+    let factory = ProcessorFactory::new(ProcessingSpec::default())
+        .with_service(live.clone())
+        .with_version_store(PsiVersionStore::new(), StreamId::new("s"));
+    let mut run = empty_run();
+    let mut d = Driver::with_factory(&factory);
+    d.feed(&data, &times, 1, &mut run);
+    live.set(ServiceSpec {
+        name: Some("After".into()),
+        ..(*live.get()).clone()
+    });
+    let later: Vec<Duration> = times.iter().map(|t| *t + Duration::from_secs(3)).collect();
+    // The fixture starts over (counters restart), as after an input switch.
+    d.pipeline.input_switch(&mut d.ctx);
+    d.feed(&data, &later, 1, &mut run);
+    // A restart (new pipeline from the same factory) with unchanged settings.
+    let mut run2 = empty_run();
+    Driver::with_factory(&factory).feed(&data, &times, 1, &mut run2);
+
+    let mut distinct: Vec<(u8, Option<String>)> = sdts(&run)
+        .into_iter()
+        .map(|(_, s)| (s.version, s.services[0].name()))
+        .collect();
+    distinct.dedup();
+    assert_eq!(
+        distinct,
+        vec![(0, Some("Before".into())), (1, Some("After".into()))]
+    );
+    for r in [&run, &run2] {
+        assert!(
+            sections(r, 0)
+                .iter()
+                .all(|(_, s)| Pat::parse(s).expect("PAT").version == 0)
+        );
+        assert!(
+            sections(r, 0x1000)
+                .iter()
+                .all(|(_, s)| Pmt::parse(s).expect("PMT").version == 0)
+        );
+    }
+    assert!(
+        sdts(&run2)
+            .iter()
+            .all(|(_, s)| { s.version == 1 && s.services[0].name().as_deref() == Some("After") })
+    );
+    check_clean(&run);
+}
+
+/// A synthetic SPTS with DVB SI: SDT (our service and another), EIT p/f actual for both
+/// services, EIT other, NIT, CAT and TDT.
+fn si_stream() -> (Vec<u8>, Vec<Duration>) {
+    use gammity_ts::descriptor::ServiceDescriptor;
+    use gammity_ts::text::Charset;
+    use gammity_ts::{Cat, EitEvent, KnownDescriptor, Nit, SdtService, UtcTime};
+
+    let pat = Pat::new(
+        1,
+        0,
+        vec![PatEntry {
+            program_number: 1,
+            pid: 0x1000,
+        }],
+    )
+    .to_section()
+    .expect("pat");
+    let pmt = synth_pmt(0, &[0x100, 0x101]);
+    let service = |id, name: &str| SdtService {
+        service_id: id,
+        eit_schedule: false,
+        eit_present_following: true,
+        running_status: 4,
+        free_ca_mode: false,
+        descriptors: vec![
+            KnownDescriptor::Service(ServiceDescriptor::new(
+                0x19,
+                "Input P",
+                name,
+                Charset::Iso6937,
+            ))
+            .to_descriptor()
+            .expect("descriptor"),
+        ],
+    };
+    let sdt = Sdt {
+        actual: true,
+        transport_stream_id: 1,
+        original_network_id: 0x55,
+        version: 4,
+        current_next: true,
+        section_number: 0,
+        last_section_number: 0,
+        services: vec![service(2, "Other"), service(1, "Input Name")],
+    }
+    .to_section()
+    .expect("sdt");
+    let eit = |table_id, service_id| {
+        Eit {
+            table_id,
+            service_id,
+            version: 1,
+            current_next: true,
+            section_number: 0,
+            last_section_number: 0,
+            transport_stream_id: 1,
+            original_network_id: 0x55,
+            segment_last_section_number: 0,
+            last_table_id: table_id,
+            events: vec![EitEvent::new(1_800_000_000, 3600, Vec::new())],
+        }
+        .to_section()
+        .expect("eit")
+    };
+    let nit = Nit {
+        actual: true,
+        network_id: 0x55,
+        version: 0,
+        current_next: true,
+        section_number: 0,
+        last_section_number: 0,
+        network_descriptors: Vec::new(),
+        transport_streams: Vec::new(),
+    }
+    .to_section()
+    .expect("nit");
+    let cat = Cat {
+        version: 0,
+        current_next: true,
+        section_number: 0,
+        last_section_number: 0,
+        descriptors: Vec::new(),
+    }
+    .to_section()
+    .expect("cat");
+    let tdt = Tdt {
+        utc: UtcTime::from_unix(1_800_000_000).expect("time"),
+    }
+    .to_section();
+
+    let mut s = Synth {
+        out: Vec::new(),
+        cc: Default::default(),
+    };
+    for _ in 0..60 {
+        s.section(0, &pat);
+        s.section(0x1000, &pmt);
+        s.section(0x11, &sdt);
+        s.section(0x12, &eit(0x4E, 1));
+        s.section(0x12, &eit(0x4E, 2));
+        s.section(0x12, &eit(0x4F, 1));
+        s.section(0x10, &nit);
+        s.section(0x01, &cat);
+        s.section(0x14, &tdt);
+        for _ in 0..20 {
+            for pid in [0x100, 0x101] {
+                s.es(pid);
+            }
+        }
+    }
+    let n = s.out.len() / TS_PACKET_SIZE;
+    // 1 ms per packet.
+    let times = (0..n as u64).map(Duration::from_millis).collect();
+    (s.out, times)
+}
+
+fn run_with(spec: ProcessingSpec, service: LiveService) -> Run {
+    let (data, times) = si_stream();
+    let mut run = empty_run();
+    Driver::with_factory(&ProcessorFactory::new(spec).with_service(service))
+        .feed(&data, &times, 7, &mut run);
+    run
+}
+
+#[test]
+fn eit_is_rewritten_and_si_policies_apply() {
+    let spec = ProcessingSpec {
+        set_pnr: Some(9),
+        set_tsid: Some(77),
+        set_onid: Some(5),
+        tables: SiTables {
+            nit: SiPolicy::Pass,
+            eit: SiPolicy::Pass,
+            cat: SiPolicy::Drop,
+            tdt: TdtPolicy::Drop,
+        },
+        ..ProcessingSpec::default()
+    };
+    // No name in the config: the input SDT's name and provider pass through.
+    let run = run_with(spec, LiveService::default());
+    let eits: Vec<Eit> = sections(&run, 0x12)
+        .iter()
+        .map(|(_, s)| Eit::parse(s).expect("EIT CRC"))
+        .collect();
+    assert!(eits.len() >= 50, "EIT forwarded: {}", eits.len());
+    for e in &eits {
+        assert_eq!(e.table_id, 0x4E, "EIT other dropped");
+        assert_eq!(
+            (e.service_id, e.transport_stream_id, e.original_network_id),
+            (9, 77, 5)
+        );
+    }
+    assert!(run.count(0x10) > 0, "NIT passes");
+    assert_eq!(run.count(0x01), 0, "CAT dropped");
+    assert_eq!(run.count(0x14), 0, "TDT dropped");
+    let sdts = sdts(&run);
+    let sdt = &sdts.last().expect("SDT").1;
+    assert_eq!((sdt.transport_stream_id, sdt.original_network_id), (77, 5));
+    assert_eq!(sdt.services.len(), 1);
+    let s = &sdt.services[0];
+    assert_eq!(s.service_id, 9);
+    assert_eq!(s.name().as_deref(), Some("Input Name"));
+    assert_eq!(s.provider().as_deref(), Some("Input P"));
+    assert_eq!(
+        s.service_descriptor().expect("descriptor").service_type,
+        0x19
+    );
+    assert!(s.eit_present_following);
+    // The SDT waited for the input SDT instead of announcing the fallback name first.
+    assert!(sdts.iter().all(|(_, x)| x.version == sdts[0].1.version));
+    check_clean(&run);
+}
+
+#[test]
+fn eit_drop_and_tdt_generate() {
+    let spec = ProcessingSpec {
+        tables: SiTables {
+            eit: SiPolicy::Drop,
+            tdt: TdtPolicy::Generate,
+            ..SiTables::default()
+        },
+        ..ProcessingSpec::default()
+    };
+    let run = run_with(spec, named("Mine"));
+    assert_eq!(run.count(0x12), 0, "EIT dropped");
+    assert_eq!(run.count(0x10), 0, "NIT dropped by default");
+    let tdts = sections(&run, 0x14);
+    assert!(!tdts.is_empty(), "TDT generated");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs() as i64;
+    for (_, t) in &tdts {
+        let at = Tdt::parse(t)
+            .expect("TDT")
+            .utc
+            .to_unix()
+            .expect("valid time");
+        assert!((now - at).abs() < 60, "generated from the system clock");
+    }
+    let s = &sdts(&run)[0].1.services[0];
+    assert_eq!(s.name().as_deref(), Some("Mine"));
+    assert!(!s.eit_present_following, "no EIT, so no EIT flag");
+}
+
+#[test]
+fn selectors_and_languages_on_the_hevc_fixture() {
+    use gammity_ts::Codec;
+    let data = fixture("hevc_ac3_spts.ts");
+    // The input PMT itself changes once early on (ffmpeg fills in the AC-3 descriptor), so the
+    // last output PMT is checked rather than the PSI intervals.
+    let out_pids = |spec: ProcessingSpec| {
+        let run = process(spec, &data, 1);
+        let (_, last) = sections(&run, 0xFA0).pop().expect("PMT");
+        let pmt = Pmt::parse(&last).expect("PMT CRC");
+        assert_eq!(pmt.program_number, 0x2001);
+        check_clean(&run);
+        pmt.streams.iter().map(|s| s.pid).collect::<Vec<u16>>()
+    };
+    // Keep the video and the German audio by selector.
+    let keep = ProcessingSpec {
+        keep_pids: vec![PidRef::Video, PidRef::AudioLang(*b"deu")],
+        ..ProcessingSpec::default()
+    };
+    assert_eq!(out_pids(keep), vec![0xFB0, 0xFB2]);
+    // English preferred over German; the codec selector renumbers the E-AC-3.
+    let prefer = ProcessingSpec {
+        languages: Languages {
+            audio: vec![*b"eng", *b"deu"],
+            subtitle: Vec::new(),
+        },
+        pid_map: vec![PidMapping {
+            from: PidRef::Codec(Codec::Eac3),
+            to: 0x300,
+        }],
+        ..ProcessingSpec::default()
+    };
+    assert_eq!(out_pids(prefer), vec![0xFB0, 0xFB1, 0x300]);
+    // German first, then English: the order of the audio streams follows the preference.
+    let order = ProcessingSpec {
+        languages: Languages {
+            audio: vec![*b"deu", *b"eng"],
+            subtitle: Vec::new(),
+        },
+        ..ProcessingSpec::default()
+    };
+    assert_eq!(out_pids(order), vec![0xFB0, 0xFB2, 0xFB1]);
+    // Only German: the AC-3 (English) goes.
+    let only = ProcessingSpec {
+        languages: Languages {
+            audio: vec![*b"deu"],
+            subtitle: Vec::new(),
+        },
+        ..ProcessingSpec::default()
+    };
+    assert_eq!(out_pids(only), vec![0xFB0, 0xFB2]);
 }

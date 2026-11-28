@@ -27,9 +27,31 @@ pub enum PidSelector {
     AudioIndex(u32),
     /// Subtitle streams with a language (`"subtitle:eng"`).
     SubtitleLang(String),
+    /// All DVB subtitle streams (`"subtitle"`).
+    Subtitle,
     /// Teletext streams (`"teletext"`).
     Teletext,
+    /// Streams of one codec (`"codec:h264"`, see [`CODEC_NAMES`]).
+    Codec(String),
 }
+
+/// Codec names accepted by the `codec:<name>` selector.
+pub const CODEC_NAMES: &[&str] = &[
+    "mpeg1video",
+    "mpeg2video",
+    "mpeg4video",
+    "h264",
+    "hevc",
+    "mp1",
+    "mp2",
+    "aac",
+    "aac_latm",
+    "ac3",
+    "eac3",
+    "dts",
+    "dvb_subtitle",
+    "teletext",
+];
 
 fn is_lang(s: &str) -> bool {
     s.len() == 3 && s.bytes().all(|b| b.is_ascii_lowercase())
@@ -41,7 +63,7 @@ impl FromStr for PidSelector {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let bad = || {
             format!(
-                "invalid PID selector {s:?} (use a number or pmt, pcr, video, audio, audio:<language>, audio#<n>, subtitle:<language>, teletext)"
+                "invalid PID selector {s:?} (use a number or pmt, pcr, video, audio, audio:<lang>, audio#<n>, subtitle, subtitle:<lang>, teletext, codec:<name>)"
             )
         };
         match s {
@@ -49,6 +71,7 @@ impl FromStr for PidSelector {
             "pcr" => return Ok(Self::Pcr),
             "video" => return Ok(Self::Video),
             "audio" => return Ok(Self::Audio),
+            "subtitle" => return Ok(Self::Subtitle),
             "teletext" => return Ok(Self::Teletext),
             _ => {}
         }
@@ -62,6 +85,13 @@ impl FromStr for PidSelector {
         if let Some(lang) = s.strip_prefix("subtitle:") {
             return if is_lang(lang) {
                 Ok(Self::SubtitleLang(lang.to_owned()))
+            } else {
+                Err(bad())
+            };
+        }
+        if let Some(name) = s.strip_prefix("codec:") {
+            return if CODEC_NAMES.contains(&name) {
+                Ok(Self::Codec(name.to_owned()))
             } else {
                 Err(bad())
             };
@@ -84,7 +114,9 @@ impl fmt::Display for PidSelector {
             Self::AudioLang(lang) => write!(f, "audio:{lang}"),
             Self::AudioIndex(n) => write!(f, "audio#{n}"),
             Self::SubtitleLang(lang) => write!(f, "subtitle:{lang}"),
+            Self::Subtitle => f.write_str("subtitle"),
             Self::Teletext => f.write_str("teletext"),
+            Self::Codec(name) => write!(f, "codec:{name}"),
         }
     }
 }
@@ -138,10 +170,10 @@ impl JsonSchema for PidSelector {
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "A PID number (0..=8190) or a selector: `pmt`, `pcr`, `video`, `audio`, `audio:<lang>`, `audio#<n>`, `subtitle:<lang>`, `teletext`. Languages are ISO 639-2 codes in lowercase.",
+            "description": "A PID number (0..=8190) or a selector: `pmt`, `pcr`, `video`, `audio`, `audio:<lang>`, `audio#<n>` (counted from 0), `subtitle`, `subtitle:<lang>`, `teletext`, `codec:<name>` (mpeg1video, mpeg2video, mpeg4video, h264, hevc, mp1, mp2, aac, aac_latm, ac3, eac3, dts, dvb_subtitle, teletext). Languages are ISO 639-2 codes in lowercase.",
             "anyOf": [
                 { "type": "integer", "minimum": 0, "maximum": MAX_PID },
-                { "type": "string", "pattern": "^(pmt|pcr|video|audio|teletext|audio:[a-z]{3}|subtitle:[a-z]{3}|audio#[0-9]+)$" }
+                { "type": "string", "pattern": "^(pmt|pcr|video|audio|subtitle|teletext|audio:[a-z]{3}|subtitle:[a-z]{3}|audio#[0-9]+|codec:(mpeg1video|mpeg2video|mpeg4video|h264|hevc|mp1|mp2|aac|aac_latm|ac3|eac3|dts|dvb_subtitle|teletext))$" }
             ]
         })
     }
@@ -162,6 +194,8 @@ mod tests {
             "\"audio:nld\"",
             "\"audio#2\"",
             "\"subtitle:eng\"",
+            "\"subtitle\"",
+            "\"codec:h264\"",
             "256",
         ] {
             let selector: PidSelector = serde_json::from_str(text).unwrap();
@@ -177,6 +211,7 @@ mod tests {
             "8191",
             "-1",
             "\"audio#x\"",
+            "\"codec:vp9\"",
             "1.5",
         ] {
             assert!(serde_json::from_str::<PidSelector>(text).is_err(), "{text}");

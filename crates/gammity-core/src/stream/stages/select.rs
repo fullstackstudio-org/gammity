@@ -1,36 +1,49 @@
-//! `select`: the one copy point of the stream. Follows the input PAT/PMT, picks the program
-//! and copies only the packets that can reach the output.
+//! `select`: the one copy point of the stream. Follows the input PAT/PMT and SDT, picks the
+//! program and copies only the packets that can reach the output.
 //!
 //! - Regenerate mode: nothing is copied until the PMT of the selected program (`pnr`, or the
 //!   first program of the PAT) is known. From then on only PIDs the current [`PidTable`] lets
-//!   through are copied; input PAT/PMT are never copied because the carousel regenerates them.
+//!   through are copied; input PAT/PMT/SDT are never copied because the carousel regenerates
+//!   them. CAT, NIT and TDT/TOT are copied when their policy is `pass` (they are in the table);
+//!   the EIT actual of the selected service is rewritten to the outgoing service id, tsid and
+//!   onid and appended in place of the input EIT packets (EIT other and the EIT of other
+//!   services are dropped).
 //! - Passthrough mode: everything except `drop_pids` is copied from the first packet on. The
-//!   PSI is still followed so that later stages know the PCR PID.
+//!   PSI is still followed so that later stages know the PCR PID and selectors in `drop_pids`
+//!   can be resolved.
 //!
-//! On an input switch the PSI state is forgotten (the new input's PAT/PMT are parsed afresh)
-//! but the current plan stays in force until the new PMT arrives, so identical redundant
-//! inputs switch without a gap. A program that disappears from the PAT also leaves the last
-//! plan in force; the analyzer reports the missing PSI.
+//! On an input switch the PSI state is forgotten (the new input's PAT/PMT/SDT are parsed
+//! afresh) but the current plan stays in force until the new PMT arrives, so identical
+//! redundant inputs switch without a gap. A program that disappears from the PAT also leaves
+//! the last plan in force; the analyzer reports the missing PSI.
 //!
 //! [`PidTable`]: super::PidTable
 
 use std::sync::Arc;
 
 use gammity_ts::TsPacket;
-use gammity_ts::packet::{PID_PAT, TS_PACKET_SIZE};
+use gammity_ts::packet::{PID_NULL, PID_PAT, TS_PACKET_SIZE};
+use gammity_ts::psi::{PID_EIT, PID_SDT};
 
 use crate::analyzer::psi::{ProgramFilter, PsiTracker};
 use crate::batch::TsBatch;
 use crate::chunk::TsChunk;
-use crate::stream::stages::filter_remap::{PidTable, build_output};
-use crate::stream::stages::{InputProgram, ProcessingSpec, ProgramPlan, PsiMode};
+use crate::stream::stages::filter_remap::PidTable;
+use crate::stream::stages::psi_builder::{InputService, PmtHook, build_output};
+use crate::stream::stages::si::{EitIds, EitRewriter, SdtWatcher};
+use crate::stream::stages::{InputProgram, ProcessingSpec, ProgramPlan, PsiMode, SiPolicy};
 use crate::stream::{Selector, StageCtx};
 
 /// The program selector. See the module docs.
 #[derive(Debug)]
 pub struct ProgramSelector {
     spec: Arc<ProcessingSpec>,
+    hooks: Arc<[Arc<dyn PmtHook>]>,
     psi: PsiTracker,
+    sdt: SdtWatcher,
+    eit: EitRewriter,
+    /// Ids the EIT is rewritten to, from the current plan (regenerate mode, EIT passes).
+    eit_ids: Option<EitIds>,
     plan: Option<Arc<ProgramPlan>>,
     generation: u64,
 }
@@ -41,14 +54,25 @@ impl ProgramSelector {
         let filter = spec.pnr.map_or(ProgramFilter::First, ProgramFilter::Number);
         let mut s = Self {
             spec,
+            hooks: Arc::from(Vec::new()),
             psi: PsiTracker::new(filter),
+            sdt: SdtWatcher::default(),
+            eit: EitRewriter::default(),
+            eit_ids: None,
             plan: None,
             generation: 0,
         };
         if s.spec.psi_mode == PsiMode::Passthrough {
-            s.publish(None);
+            s.publish(None, None);
         }
         s
+    }
+
+    /// Runs `hooks` on every regenerated PMT.
+    #[must_use]
+    pub fn with_pmt_hooks(mut self, hooks: Arc<[Arc<dyn PmtHook>]>) -> Self {
+        self.hooks = hooks;
+        self
     }
 
     /// The current plan.
@@ -68,15 +92,15 @@ impl ProgramSelector {
     }
 
     /// Builds and installs a new plan for `input`.
-    fn publish(&mut self, input: Option<InputProgram>) {
+    fn publish(&mut self, input: Option<InputProgram>, input_service: Option<InputService>) {
         self.generation += 1;
         let plan = match (self.spec.psi_mode, input) {
             (PsiMode::Passthrough, input) => {
-                let table = PidTable::passthrough(&self.spec);
+                let table = PidTable::passthrough(&self.spec, input.as_ref());
                 let pcr_pid = input
                     .as_ref()
                     .map(|i| i.pmt.pcr_pid)
-                    .filter(|&p| p != gammity_ts::packet::PID_NULL && table.passes(p));
+                    .filter(|&p| p != PID_NULL && table.passes(p));
                 ProgramPlan {
                     generation: self.generation,
                     mode: PsiMode::Passthrough,
@@ -84,10 +108,11 @@ impl ProgramSelector {
                     input,
                     output: None,
                     pcr_pid,
+                    input_service,
                 }
             }
             (PsiMode::Regenerate, Some(input)) => {
-                let (table, output, pcr_pid) = build_output(&self.spec, &input);
+                let (table, output, pcr_pid) = build_output(&self.spec, &input, &self.hooks);
                 ProgramPlan {
                     generation: self.generation,
                     mode: PsiMode::Regenerate,
@@ -95,27 +120,61 @@ impl ProgramSelector {
                     input: Some(input),
                     output: Some(output),
                     pcr_pid,
+                    input_service,
                 }
             }
             (PsiMode::Regenerate, None) => return,
         };
+        self.eit_ids = match (&plan.input, &plan.output) {
+            (Some(i), Some(o)) if self.spec.tables.eit == SiPolicy::Pass => Some(EitIds {
+                input_service: i.pmt.program_number,
+                service: o.pmt.program_number,
+                tsid: o.pat.transport_stream_id,
+                onid: self.spec.set_onid,
+            }),
+            _ => None,
+        };
         tracing::debug!(plan = ?plan, "new program plan");
         self.plan = Some(Arc::new(plan));
+    }
+
+    /// What the input SDT says about the program of `input`.
+    fn service_of(&self, input: &InputProgram) -> Option<InputService> {
+        self.sdt.service(input.pmt.program_number)
     }
 
     fn on_psi_change(&mut self) {
         let Some(input) = self.input_program() else {
             return;
         };
-        if self
-            .plan
-            .as_ref()
-            .and_then(|p| p.input.as_ref())
-            .is_some_and(|old| *old == input)
+        if let Some(plan) = &self.plan
+            && plan.input.as_ref() == Some(&input)
         {
             return;
         }
-        self.publish(Some(input));
+        let service = self.service_of(&input);
+        // Keep what is known about the service until the new input's SDT arrives.
+        let service = service.or_else(|| {
+            self.plan
+                .as_ref()
+                .filter(|p| {
+                    p.input.as_ref().map(|i| i.pmt.program_number) == Some(input.pmt.program_number)
+                })
+                .and_then(|p| p.input_service.clone())
+        });
+        self.publish(Some(input), service);
+    }
+
+    fn on_sdt_change(&mut self) {
+        let Some(plan) = &self.plan else { return };
+        let Some(input) = plan.input.clone() else {
+            return;
+        };
+        let service = self.service_of(&input);
+        if service.is_none() || service == plan.input_service {
+            return;
+        }
+        self.publish(Some(input), service);
     }
 }
 
@@ -130,6 +189,27 @@ impl Selector for ProgramSelector {
             if self.psi.is_psi_pid(pid) && self.psi.push(&pkt).any() {
                 self.on_psi_change();
             }
+            if pid == PID_SDT && self.sdt.push(&pkt) {
+                self.on_sdt_change();
+            }
+            let regenerate = self
+                .plan
+                .as_ref()
+                .is_some_and(|p| p.mode == PsiMode::Regenerate);
+            if regenerate && pid == PID_EIT {
+                if let Some(start) = run.take() {
+                    copy(batch, data, start, i);
+                }
+                if let Some(ids) = self.eit_ids {
+                    let out = self.eit.push(&pkt, ids);
+                    if !out.is_empty()
+                        && let Err(e) = batch.extend_from_packets(out)
+                    {
+                        tracing::debug!(error = %e, "dropping rewritten EIT packets");
+                    }
+                }
+                continue;
+            }
             let wanted = match &self.plan {
                 None => false,
                 Some(plan) => match plan.mode {
@@ -137,6 +217,7 @@ impl Selector for ProgramSelector {
                     // PSI of the input is regenerated, never copied.
                     PsiMode::Regenerate => {
                         pid != PID_PAT
+                            && pid != PID_SDT
                             && plan.input.as_ref().is_none_or(|i| i.pmt_pid != pid)
                             && plan.table.passes(pid)
                     }
@@ -166,6 +247,8 @@ impl Selector for ProgramSelector {
 
     fn on_input_switch(&mut self, _ctx: &mut StageCtx) {
         self.psi.reset();
+        self.sdt.reset();
+        self.eit.reset();
     }
 }
 

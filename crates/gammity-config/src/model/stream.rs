@@ -310,13 +310,19 @@ pub struct PidMapEntry {
     pub to: u16,
 }
 
-/// Which languages to keep.
+/// Which languages to keep, most preferred first.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct Languages {
-    /// Audio languages to keep (ISO 639-2, lowercase). Empty keeps all audio.
+    /// Audio languages to keep (ISO 639-2, lowercase), most preferred first; the audio streams
+    /// are ordered by this list. Empty keeps all audio. When no audio stream matches, all audio
+    /// is kept.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub audio: Vec<String>,
+    /// DVB subtitle languages to keep (ISO 639-2, lowercase), most preferred first. Empty
+    /// keeps all subtitles.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub subtitle: Vec<String>,
 }
 
 /// Processing of the transport stream.
