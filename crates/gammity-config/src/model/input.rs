@@ -31,6 +31,8 @@ pub enum Input {
     File(FileInput),
     /// A DVB adapter.
     Dvb(DvbInput),
+    /// A still image (PNG or JPEG) turned into a low-bitrate TS: a "no signal" slate.
+    Image(ImageInput),
     /// The output of another stream. Reserved for a later phase.
     Stream(StreamInput),
 }
@@ -47,6 +49,7 @@ impl Input {
             Self::Rtsp(i) => &i.id,
             Self::File(i) => &i.id,
             Self::Dvb(i) => &i.id,
+            Self::Image(i) => &i.id,
             Self::Stream(i) => &i.id,
         }
     }
@@ -62,6 +65,7 @@ impl Input {
             Self::Rtsp(_) => "rtsp",
             Self::File(_) => "file",
             Self::Dvb(_) => "dvb",
+            Self::Image(_) => "image",
             Self::Stream(_) => "stream",
         }
     }
@@ -77,6 +81,7 @@ impl Input {
             Self::Rtsp(i) => i.enabled,
             Self::File(i) => i.enabled,
             Self::Dvb(i) => i.enabled,
+            Self::Image(i) => i.enabled,
             Self::Stream(i) => i.enabled,
         }
     }
@@ -92,6 +97,7 @@ impl Input {
             Self::Rtsp(i) => i.pnr,
             Self::File(i) => i.pnr,
             Self::Dvb(i) => i.pnr,
+            Self::Image(_) => None,
             Self::Stream(i) => i.pnr,
         }
     }
@@ -108,6 +114,7 @@ impl Input {
             Self::Rtsp(i) => i.descramble.as_ref(),
             Self::File(i) => i.descramble.as_ref(),
             Self::Dvb(i) => i.descramble.as_ref(),
+            Self::Image(_) => None,
             Self::Stream(i) => i.descramble.as_ref(),
         }
     }
@@ -123,6 +130,7 @@ impl Input {
             Self::Rtsp(i) => i.priority,
             Self::File(i) => i.priority,
             Self::Dvb(i) => i.priority,
+            Self::Image(i) => i.priority,
             Self::Stream(i) => i.priority,
         }
     }
@@ -138,6 +146,7 @@ impl Input {
             Self::Rtsp(i) => i.timeout_s,
             Self::File(i) => i.timeout_s,
             Self::Dvb(i) => i.timeout_s,
+            Self::Image(i) => i.timeout_s,
             Self::Stream(i) => i.timeout_s,
         }
     }
@@ -613,6 +622,90 @@ pub struct DvbInput {
     /// or have the provider's permission for; see docs/cas.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub descramble: Option<Descramble>,
+}
+
+/// Audio codec of the silent track of an image input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageAudioCodec {
+    /// MPEG-1 Layer II, 48 kHz stereo, 64 kbit/s.
+    #[default]
+    Mp2,
+    /// AAC-LC, 48 kHz stereo, 64 kbit/s.
+    Aac,
+}
+
+/// A still image turned into a transport stream: H.264 video of the picture (with an optional
+/// text line) and optionally a silent audio track. `ffmpeg` renders a short loop once when the
+/// input starts; gammity then plays that loop with a continuous clock. Typical use: the last
+/// input of a stream (lowest priority) as a "no signal" slate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImageInput {
+    /// Input id, unique within the stream.
+    pub id: String,
+    /// Disabled inputs are ignored.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// Failover priority, 1 = highest. Default: the position in the stream's input list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub priority: Option<u32>,
+    /// Seconds without data before the input counts as failed. Default: 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub timeout_s: Option<u32>,
+    /// Path of a PNG or JPEG file. Exactly one of `path` and `url` is required.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// `http://` or `https://` URL of a PNG or JPEG picture, fetched when the input starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Video width in pixels (even). The picture is scaled to fit and padded.
+    #[serde(
+        default = "d::image_width::get",
+        skip_serializing_if = "d::image_width::is"
+    )]
+    #[schemars(transform = d::image_width::schema)]
+    #[schemars(range(min = 16, max = 3840))]
+    pub width: u32,
+    /// Video height in pixels (even).
+    #[serde(
+        default = "d::image_height::get",
+        skip_serializing_if = "d::image_height::is"
+    )]
+    #[schemars(transform = d::image_height::schema)]
+    #[schemars(range(min = 16, max = 2160))]
+    pub height: u32,
+    /// Frames per second.
+    #[serde(
+        default = "d::image_fps::get",
+        skip_serializing_if = "d::image_fps::is"
+    )]
+    #[schemars(transform = d::image_fps::schema)]
+    #[schemars(range(min = 1, max = 60))]
+    pub fps: u32,
+    /// Video bitrate in kbit/s. A still picture needs little.
+    #[serde(
+        default = "d::image_video_bitrate_kbps::get",
+        skip_serializing_if = "d::image_video_bitrate_kbps::is"
+    )]
+    #[schemars(transform = d::image_video_bitrate_kbps::schema)]
+    #[schemars(range(min = 50, max = 20000))]
+    pub video_bitrate_kbps: u32,
+    /// Add a silent audio track (players and some receivers expect audio).
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub audio: bool,
+    /// Codec of the silent audio track.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<ImageAudioCodec>)]
+    pub audio_codec: ImageAudioCodec,
+    /// One line of text drawn over the bottom of the picture, for example "No signal".
+    /// Needs an ffmpeg with the `drawtext` filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 /// The output of another stream as input. Reserved: validation rejects it for now.

@@ -2,6 +2,7 @@
 // { ok: false, error }; callers get `data` or an ApiFailure.
 
 import type { ApiError } from './api-types';
+import { target } from './target.svelte';
 
 export class ApiFailure extends Error {
   readonly status: number;
@@ -38,21 +39,41 @@ export interface Reply<T> {
   revision: string;
 }
 
-async function request<T>(method: string, path: string, body?: unknown, ifMatch?: string): Promise<Reply<T>> {
-  const headers: Record<string, string> = { Accept: 'application/json' };
-  if (method !== 'GET' && csrfToken) headers['X-CSRF-Token'] = csrfToken;
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
+/** Paths that always go to this server, whichever server the dashboard shows. */
+function isLocalPath(path: string): boolean {
+  return path.startsWith('/auth/') || path === '/servers' || path.startsWith('/servers/');
+}
+
+async function request<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  ifMatch?: string,
+  raw?: { data: Blob; type: string },
+): Promise<Reply<T>> {
+  const local = isLocalPath(path);
+  const init = target.init(local);
+  const headers: Record<string, string> = { Accept: 'application/json', ...init.headers };
+  const sameOrigin = local || !target.remote;
+  if (method !== 'GET' && csrfToken && sameOrigin) headers['X-CSRF-Token'] = csrfToken;
+  if (raw) headers['Content-Type'] = raw.type;
+  else if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (ifMatch !== undefined) headers['If-Match'] = ifMatch;
   let response: Response;
   try {
-    response = await fetch(`/api/v1${path}`, {
+    response = await fetch(target.url(`/api/v1${path}`, local), {
       method,
       headers,
-      credentials: 'same-origin',
-      body: body === undefined ? undefined : JSON.stringify(body),
+      credentials: init.credentials,
+      body: raw ? raw.data : body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
-    throw new ApiFailure(0, { code: 'network', message: 'Cannot reach the server. Check that gammity is running.' });
+    throw new ApiFailure(0, {
+      code: 'network',
+      message: sameOrigin
+        ? 'Cannot reach the server. Check that gammity is running.'
+        : `Cannot reach ${target.name ?? 'the server'}. Check that it runs and lists this dashboard in http.cors_origins.`,
+    });
   }
   let parsed: unknown = null;
   try {
@@ -62,7 +83,8 @@ async function request<T>(method: string, path: string, body?: unknown, ifMatch?
   }
   const envelope = parsed as { ok?: boolean; data?: T; error?: ApiError; revision?: string } | null;
   if (envelope?.ok === true) return { data: envelope.data as T, revision: envelope.revision ?? '' };
-  if (response.status === 401 && !path.startsWith('/auth/')) onUnauthorized?.();
+  // A refused remote token does not end the session on this server.
+  if (response.status === 401 && !path.startsWith('/auth/') && sameOrigin) onUnauthorized?.();
   if (envelope?.error) throw new ApiFailure(response.status, envelope.error, envelope.revision ?? null);
   throw new ApiFailure(response.status, {
     code: 'http',
@@ -82,7 +104,16 @@ export const api = {
    */
   change: <T>(method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, revision: string, body?: unknown) =>
     request<T>(method, path, body, revision),
+  /** A config change whose body is a file (a stream picture). */
+  upload: <T>(path: string, revision: string, data: Blob, type: string) =>
+    request<T>('POST', path, undefined, revision, { data, type }),
 };
+
+/** Fetches a binary resource of the selected server (a preview or a stream picture). */
+export function fetchBinary(path: string): Promise<Response> {
+  const init = target.init();
+  return fetch(target.url(path), { headers: init.headers, credentials: init.credentials });
+}
 
 /** A message for people from any thrown value. */
 export function errorText(e: unknown): string {

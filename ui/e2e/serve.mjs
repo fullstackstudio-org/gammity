@@ -28,6 +28,17 @@ if (!hash?.startsWith('$argon2')) {
   process.exit(1);
 }
 
+// An API token for the "mirror" entry of ui.servers: this same server under another origin
+// (localhost instead of 127.0.0.1), so the server switcher goes through CORS and Bearer auth.
+const created = spawnSync(bin, ['token', 'create', '--name', 'mirror', '--role', 'operator'], { encoding: 'utf8' });
+const createdText = `${created.stderr}\n${created.stdout}`;
+const mirrorToken = createdText.match(/gmt_[0-9a-f]+/)?.[0];
+const mirrorEntry = JSON.parse(createdText.slice(createdText.indexOf('{')));
+if (!mirrorToken) {
+  console.error('could not create the test API token');
+  process.exit(1);
+}
+
 rmSync(run, { recursive: true, force: true });
 mkdirSync(run, { recursive: true });
 // DVB: the fake backend plays two synthetic transponders (see e2e/dvb/make-ts.mjs).
@@ -66,7 +77,9 @@ writeFileSync(join(run, 'dvb-scenario.json'), `${JSON.stringify(scenario, null, 
 
 const config = {
   version: 1,
-  http: { listeners: [{ bind: `127.0.0.1:${port}` }] },
+  http: { listeners: [{ bind: `127.0.0.1:${port}` }], cors_origins: [`http://127.0.0.1:${port}`] },
+  api_tokens: [mirrorEntry],
+  ui: { servers: [{ name: 'mirror', url: `http://localhost:${port}`, token: mirrorToken }] },
   users: [
     { name: 'admin', password_hash: hash, role: 'admin' },
     { name: 'operator', password_hash: hash, role: 'operator' },

@@ -8,8 +8,10 @@
   import { untrack } from 'svelte';
   import type { StreamRow } from '../api-types';
   import { bitrate } from '../format';
+  import { fetchBinary } from '../api';
   import { live } from '../live.svelte';
   import StatusMark from './StatusMark.svelte';
+  import StreamPicture from './StreamPicture.svelte';
 
   let {
     row,
@@ -44,7 +46,7 @@
           ? 'Idle (on demand)'
           : row.status === 'starting'
           ? 'Waiting for signal'
-          : (row.video_codec ?? 'No video'),
+          : (row.video_codec ?? 'Audio only'),
   );
 
   /** What to say on the frame when there is no picture. */
@@ -75,7 +77,7 @@
   async function load(url: string) {
     const mine = ++seq;
     try {
-      const response = await fetch(url, { credentials: 'same-origin' });
+      const response = await fetchBinary(url);
       if (!response.ok) {
         const code = await response
           .json()
@@ -172,7 +174,10 @@
       </div>
     {/if}
   {:else}
-    <div class="center">
+    {#if row.image}
+      <StreamPicture {row} dim={dim} />
+    {/if}
+    <div class="center" class:over={!!row.image}>
       <div class="head display">{headline}</div>
       {#if row.status === 'onair'}
         <div class="sub num">{bitrate(row.bitrate_bps)}</div>

@@ -34,7 +34,7 @@ Roles (one matrix in `crates/gammity-api/src/auth/roles.rs`; unknown reads need 
 |---|:-:|:-:|:-:|:-:|
 | `GET` anything (config with secrets as `***`, streams, sessions, logs, system, EPG, EPG exports, WebSocket) except users | yes | yes | yes | no |
 | `POST /auth/password` (own password, dashboard sessions only) | yes | yes | yes | no |
-| `POST /streams/{id}/restart`, `POST /streams/{id}/input`, `POST /streams/{id}/enable`, `POST /streams/{id}/disable`, `POST /multiplexes/{id}/restart`, `POST /multiplexes/{id}/enable`, `POST /multiplexes/{id}/disable`, `DELETE /sessions/{id}`, `POST /epg/sources/{id}/refresh` | yes | yes | no | no |
+| `POST /streams/{id}/restart`, `POST /streams/{id}/input`, `POST /streams/{id}/enable`, `POST /streams/{id}/disable`, `POST`/`DELETE /streams/{id}/image`, `POST /multiplexes/{id}/restart`, `POST /multiplexes/{id}/enable`, `POST /multiplexes/{id}/disable`, `DELETE /sessions/{id}`, `POST /epg/sources/{id}/refresh` | yes | yes | no | no |
 | `GET /users`, `POST /config/validate`, `POST /config/reload`, `POST /adapters/{id}/restart`, `POST`/`DELETE /adapters/{id}/scan`, `POST /adapters/{id}/scan/streams` and every other mutation (`PUT /config`, stream, multiplex and adapter create/replace/patch/delete, user changes) | yes | no | no | no |
 
 Enable/disable write `enabled` back to the file but count as stream (or multiplex) actions, like restart. Validation is
@@ -42,6 +42,28 @@ admin-only: only admins can change the config, so only they need to check a draf
 
 The WebSocket authenticates with the session cookie (or a Bearer token); `hello.role` names the role, and the
 connection is closed within 5 seconds after a logout, an expired session or a removed user.
+
+## Cross-origin requests (`http.cors_origins`)
+
+A dashboard served by another gammity (one that lists this server in its `ui.servers`, see
+[operations.md](operations.md#several-servers-in-one-dashboard)) calls this API from its own origin. Such calls are
+only possible for origins listed in `http.cors_origins` (exact `scheme://host[:port]`, default: none):
+
+- preflights (`OPTIONS` with `Access-Control-Request-Method`) from a listed origin are answered before the login
+  check, with `Access-Control-Allow-Origin: <origin>`, the methods `GET, POST, PUT, PATCH, DELETE` and the headers
+  `authorization, content-type, if-match, if-none-match`; responses carry `Access-Control-Allow-Origin` and
+  `Vary: Origin`. `Access-Control-Allow-Credentials` is never sent;
+- a cross-origin request must authenticate with an API token (`Authorization: Bearer`). A session cookie or the
+  anonymous localhost administrator is never accepted from another origin (401), even from a listed one; the
+  page's own origin may be listed too and stays same-origin;
+- mutations and the WebSocket from a listed origin pass the `Origin` check; from any other foreign origin they
+  stay 403 `forbidden_origin`, and reads get no CORS header, so the browser hides the answer;
+- browsers cannot set headers on a WebSocket, so `/api/v1/ws` also takes the token as subprotocol: offer
+  `gammity.v1` and `gammity.bearer.<token>`; the server selects `gammity.v1`. This is only used when the upgrade
+  has no `Authorization` header. Proxies may log the `Sec-WebSocket-Protocol` header, so use TLS.
+
+Every listed origin can act with whatever token its users hold: list only dashboards you trust, and give the
+tokens in `ui.servers` the lowest role that is enough.
 
 ## Stream access (`auth.play`)
 
@@ -115,6 +137,11 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `GET /adapters/{id}/scan` | the running scan, or the result of the last one (kept for an hour) |
 | `DELETE /adapters/{id}/scan` | cancel the running scan; the adapter tunes back to its transponder |
 | `POST /adapters/{id}/scan/streams` | stream configs with a `dvb` input for services of the last scan: a preview, or written in one config change with `"write": true` (revision required) |
+| `GET /streams/{id}/image` | the picture of the stream (`image` in its config): a local PNG/JPEG (relative paths resolved against `settings.data_dir`) with `ETag` and `Cache-Control: no-cache`, or a 302 to an `http(s)://` picture; 404 `image_not_set` |
+| `POST /streams/{id}/image` | operator: the body is the raw PNG or JPEG (at most 1 MiB; 413 `image_too_large`, 415 `image_type`), stored as `<data_dir>/images/<id>.png\|.jpg`; sets `image` to `images/<id>.<ext>` in the config (revision required, like enable/disable) |
+| `DELETE /streams/{id}/image` | operator: removes `image` from the config and deletes a picture this API stored (a file named by hand stays) |
+| `GET /servers` | the servers of `ui.servers`: `name`, `url`, `has_token`; `token` only for the operator and admin roles |
+| `GET /servers/overview` | this server and every server of `ui.servers` with `reachable`, `error`, `version`, `hostname`, `uptime_s`, `streams_total`, `streams_onair`, `streams_error`, `sessions`; this server asks the others itself (`GET /api/v1/system` with their token, 4 s timeout, cached 5 s), so no token reaches the browser |
 | `GET /sessions`, `DELETE /sessions/{id}` | list and close sessions (the dashboard uses the `sessions` topic instead of polling this) |
 | `GET /system` | version, uptime, CPU, memory, threads, load, network, ffmpeg present |
 | `GET /history?minutes=60` | per-minute history of the last hour (1 to 60 minutes), see below |
@@ -128,6 +155,9 @@ Outside `/api/v1`:
 |---|---|
 | `GET /metrics` | Prometheus text format; same login rules as the API (any dashboard role or API token; localhost while no users exist). On a listener with only the `play` role it is served without login when `http.metrics_public` is true. See [operations.md](operations.md) |
 | `GET /playlist.m3u8`, `/playlist.m3u` | M3U playlist of the streams the requester may play, on listeners with the `play` role when `http.playlist.enabled` is true. See [operations.md](operations.md) |
+
+Stream rows also carry `category` and `image`: where the dashboard loads the stream picture from (the configured
+`http(s)://` URL, or `/api/v1/streams/{id}/image` for a local file).
 
 The `status` of a stream row is one of `onair`, `starting`, `error`, `off` and `idle`. `idle` is an on-demand stream
 (`streams[].on_demand`) that is stopped because nobody watches; it is not an error. Its bitrates are 0, its inputs

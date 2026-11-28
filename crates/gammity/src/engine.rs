@@ -407,6 +407,7 @@ impl Engine {
             dvb: Some(&self.dvb),
             cam: self.cam.as_ref(),
             simulcrypt: self.simulcrypt.as_ref(),
+            ffmpeg: config.settings.ffmpeg_path.as_deref(),
         };
         let b = wiring::build_stream(stream, ctx, &mut extras.analyzers);
         self.cas.set_stream(&stream.id, b.cas);

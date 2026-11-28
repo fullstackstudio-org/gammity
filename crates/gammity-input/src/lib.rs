@@ -16,6 +16,7 @@ mod file;
 mod hls;
 mod hls_playlist;
 mod http_ts;
+mod image;
 #[allow(unsafe_code)] // Interface lookups (`getifaddrs`, `if_nametoindex`) need libc; see `net`.
 mod net;
 mod rtp;
@@ -33,6 +34,10 @@ use gammity_ts::aligner::TsAligner;
 pub use file::{FileFactory, FileStats};
 pub use hls::{HlsFactory, HlsStats, MAX_PLAYLIST_BYTES, MAX_SEGMENT_BYTES};
 pub use http_ts::{HttpFactory, HttpStats};
+pub use image::{
+    ImageFactory, ImageStats, LOOP_SECONDS, MAX_PICTURE_BYTES, RenderedLoop, find_ffmpeg,
+    is_png_or_jpeg,
+};
 pub use rtp::RtpStats;
 pub use rtsp::{RtspFactory, RtspStats, RtspTrackStats};
 pub use srt::{PublishAccess, SrtFactory, SrtStats};

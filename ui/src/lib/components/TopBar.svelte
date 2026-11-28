@@ -4,6 +4,9 @@
   import { routes, router } from '../router.svelte';
   import { auth } from '../auth.svelte';
   import { live } from '../live.svelte';
+  import { servers } from '../servers.svelte';
+  import { target } from '../target.svelte';
+  import ServerSwitcher from './ServerSwitcher.svelte';
   import { theme } from '../theme.svelte';
   import Icon from './Icon.svelte';
   import Brand from './Brand.svelte';
@@ -34,7 +37,7 @@
   </a>
 
   <nav class="pages" class:open={menuOpen} aria-label="Main menu">
-    {#each routes.filter((r) => !r.admin || auth.canAdmin) as route (route.path)}
+    {#each routes.filter((r) => (!r.admin || auth.canAdmin) && !r.servers) as route (route.path)}
       {@const active = router.path === route.path}
       <a
         href={'#' + route.path}
@@ -48,7 +51,10 @@
   </nav>
 
   <div class="tools">
-    <span class="link" role="status" style:color={link.color}>
+    {#if servers.list.length > 0}
+      <ServerSwitcher />
+    {/if}
+    <span class="link" role="status" style:color={link.color} title={target.remote ? `Live data of ${target.name}` : undefined}>
       <svg width="9" height="9" viewBox="0 0 10 10" aria-hidden="true">
         {#if link.shape === 'dot'}
           <circle cx="5" cy="5" r="4.5" fill="currentColor" />

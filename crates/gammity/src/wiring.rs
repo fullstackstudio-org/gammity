@@ -53,6 +53,8 @@ pub struct WiringCtx<'a> {
     pub cam: Option<&'a gammity_cas::CamService>,
     /// The Simulcrypt service (present when `cas[]` is not empty).
     pub simulcrypt: Option<&'a gammity_cas::scramble::SimulcryptService>,
+    /// `settings.ffmpeg_path`, for `image` inputs.
+    pub ffmpeg: Option<&'a str>,
 }
 
 /// Live handles of a stream, kept by the caller across restarts so counters do not reset on a
@@ -215,6 +217,9 @@ pub fn build_stream(
         if input.enabled() {
             let factory = match input {
                 Input::Dvb(dvb) => crate::dvb::input_factory(ctx.dvb, dvb),
+                Input::Image(image) => gammity_input::ImageFactory::new(image, ctx.ffmpeg)
+                    .map(|f| Arc::new(f) as Arc<dyn gammity_core::SourceFactory>)
+                    .map_err(|e| e.to_string()),
                 other => gammity_input::factory_for_stream(
                     &stream.id,
                     other,
@@ -743,6 +748,7 @@ mod tests {
             dvb: None,
             cam: None,
             simulcrypt: None,
+            ffmpeg: None,
         };
         let mut analyzers = StreamAnalyzers::default();
         let a = stream(
@@ -773,6 +779,7 @@ mod tests {
             dvb: None,
             cam: None,
             simulcrypt: None,
+            ffmpeg: None,
         };
         let s = stream(
             r#"{ "id": "a",
@@ -930,6 +937,7 @@ mod tests {
             dvb: None,
             cam: None,
             simulcrypt: None,
+            ffmpeg: None,
         };
         let mut analyzers = StreamAnalyzers::default();
         let _ = build_stream(&over, ctx, &mut analyzers);

@@ -6434,6 +6434,109 @@
         }
       ]
     },
+    "ServerOverview": {
+      "description": "One server on the \"All servers\" page (`GET /servers/overview`).",
+      "properties": {
+        "checked_at_ms": {
+          "description": "When it was asked, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "error": {
+          "description": "Why it did not answer.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hostname": {
+          "description": "Host name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "local": {
+          "description": "This server.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Name from `ui.servers`; `null` for this server.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reachable": {
+          "description": "The server answered.",
+          "type": "boolean"
+        },
+        "sessions": {
+          "description": "Client sessions.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "streams_error": {
+          "description": "Streams with an error.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "streams_onair": {
+          "description": "Streams on air.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "streams_total": {
+          "description": "Configured streams.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "uptime_s": {
+          "description": "Process uptime in seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "Base URL; empty for this server.",
+          "type": "string"
+        },
+        "version": {
+          "description": "gammity version.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "url",
+        "local",
+        "reachable",
+        "checked_at_ms"
+      ],
+      "type": "object"
+    },
     "SessionInfo": {
       "description": "A client session.",
       "properties": {
@@ -7102,6 +7205,13 @@
           ],
           "description": "Conditional access at a glance, while the stream has an input on air."
         },
+        "category": {
+          "description": "Category from the config (`category`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "cc_errors": {
           "description": "Continuity errors since the stream was applied (active input).",
           "format": "uint64",
@@ -7128,6 +7238,13 @@
         "id": {
           "description": "Stream id.",
           "type": "string"
+        },
+        "image": {
+          "description": "Where the dashboard loads the picture of the stream (`image` in the config) from: the\nconfigured `http(s)://` URL, or `/api/v1/streams/{id}/image` for a local file.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "input_bitrate_bps": {
           "description": "Bitrate of the active input, bits per second.",
@@ -8022,6 +8139,36 @@
         }
       ]
     },
+    "UiServerInfo": {
+      "description": "One entry of `GET /servers`: another gammity instance of `ui.servers`.",
+      "properties": {
+        "has_token": {
+          "description": "Whether the config holds an API token for it.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Display name.",
+          "type": "string"
+        },
+        "token": {
+          "description": "The API token, only for callers with the operator or admin role.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "Base URL of its API (no trailing slash).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "url",
+        "has_token"
+      ],
+      "type": "object"
+    },
     "UpdateUserRequest": {
       "additionalProperties": false,
       "description": "`PUT /users/{name}` request body: every field is optional.",
@@ -8307,6 +8454,9 @@
     "server_message": {
       "$ref": "#/$defs/ServerMessage"
     },
+    "server_overview": {
+      "$ref": "#/$defs/ServerOverview"
+    },
     "session": {
       "$ref": "#/$defs/SessionInfo"
     },
@@ -8327,6 +8477,9 @@
     },
     "system": {
       "$ref": "#/$defs/SystemInfo"
+    },
+    "ui_server": {
+      "$ref": "#/$defs/UiServerInfo"
     },
     "update_user": {
       "$ref": "#/$defs/UpdateUserRequest"
@@ -8391,7 +8544,9 @@
     "write_result",
     "validation",
     "softcam",
-    "cas_snapshot"
+    "cas_snapshot",
+    "ui_server",
+    "server_overview"
   ],
   "title": "gammity API",
   "type": "object"

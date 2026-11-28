@@ -58,7 +58,8 @@ For UI development run `npm run dev` in `ui/`; the dev server proxies `/api` to
 - [docs/modulators.md](docs/modulators.md): DVB modulator outputs (experimental).
 - [docs/epg.md](docs/epg.md): the program guide.
 - [docs/multiplex.md](docs/multiplex.md): multiplexes.
-- [docs/operations.md](docs/operations.md): TLS, metrics, playlists, logging.
+- [docs/operations.md](docs/operations.md): TLS, metrics, playlists, "no signal" slates, radio, the mosaic, several servers in one dashboard, logging.
+- [docs/astra-migration.md](docs/astra-migration.md): moving from Cesbo Astra: concepts, config options and API commands mapped to gammity.
 - [docs/testing.md](docs/testing.md): tests and the manual checks per release.
 
 ## License

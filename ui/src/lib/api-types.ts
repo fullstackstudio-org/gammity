@@ -1813,6 +1813,36 @@ export type ServerMessage = (Hello & {
   type: "pong";
 };
 
+/** One server on the "All servers" page (`GET /servers/overview`). */
+export interface ServerOverview {
+  /** When it was asked, Unix milliseconds. */
+  checked_at_ms: number;
+  /** Why it did not answer. */
+  error?: string | null;
+  /** Host name. */
+  hostname?: string | null;
+  /** This server. */
+  local: boolean;
+  /** Name from `ui.servers`; `null` for this server. */
+  name?: string | null;
+  /** The server answered. */
+  reachable: boolean;
+  /** Client sessions. */
+  sessions?: number | null;
+  /** Streams with an error. */
+  streams_error?: number | null;
+  /** Streams on air. */
+  streams_onair?: number | null;
+  /** Configured streams. */
+  streams_total?: number | null;
+  /** Process uptime in seconds. */
+  uptime_s?: number | null;
+  /** Base URL; empty for this server. */
+  url: string;
+  /** gammity version. */
+  version?: string | null;
+}
+
 /** A client session. */
 export interface SessionInfo {
   /** Seconds since the start, as of the moment this object was built. */
@@ -2034,6 +2064,8 @@ export interface StreamRow {
   bitrate_bps: number;
   /** Conditional access at a glance, while the stream has an input on air. */
   ca?: CaBadge | null;
+  /** Category from the config (`category`). */
+  category?: string | null;
   /** Continuity errors since the stream was applied (active input). */
   cc_errors: number;
   /** Continuity errors in the last 60 seconds. */
@@ -2044,6 +2076,9 @@ export interface StreamRow {
   enabled: boolean;
   /** Stream id. */
   id: string;
+  /** Where the dashboard loads the picture of the stream (`image` in the config) from: the
+   * configured `http(s)://` URL, or `/api/v1/streams/{id}/image` for a local file. */
+  image?: string | null;
   /** Bitrate of the active input, bits per second. */
   input_bitrate_bps: number;
   /** Number of configured inputs. */
@@ -2292,6 +2327,18 @@ export type Tune = {
   symbol_rate: number;
   system: "dvbc";
 };
+
+/** One entry of `GET /servers`: another gammity instance of `ui.servers`. */
+export interface UiServerInfo {
+  /** Whether the config holds an API token for it. */
+  has_token: boolean;
+  /** Display name. */
+  name: string;
+  /** The API token, only for callers with the operator or admin role. */
+  token?: string | null;
+  /** Base URL of its API (no trailing slash). */
+  url: string;
+}
 
 /** `PUT /users/{name}` request body: every field is optional. */
 export interface UpdateUserRequest {

@@ -180,6 +180,14 @@ pub fn router_with_api(
                 .route("/streams/{id}/psi", get(stream_psi))
                 .route("/streams/{id}/pids", get(stream_pids))
                 .route("/streams/{id}/preview.jpg", get(routes::preview::get))
+                .route(
+                    "/streams/{id}/image",
+                    get(routes::image::get)
+                        .post(routes::image::upload)
+                        .delete(routes::image::delete),
+                )
+                .route("/servers", get(routes::servers::list))
+                .route("/servers/overview", get(routes::servers::overview))
                 .route("/streams/{id}/restart", post(restart_stream))
                 .route("/streams/{id}/input", post(select_input))
                 .route(
@@ -223,6 +231,11 @@ pub fn router_with_api(
                 .route("/logs", get(logs))
                 .route("/ws", get(ws_upgrade))
                 .layer(middleware::from_fn_with_state(api.clone(), guard))
+                // Outside the guard: preflights carry no credentials.
+                .layer(middleware::from_fn_with_state(
+                    api.clone(),
+                    crate::cors::layer,
+                ))
                 .with_state(api),
             None => Router::new().route("/health", get(health)),
         };
@@ -443,7 +456,12 @@ async fn guard(State(api): State<ApiState>, mut request: Request, next: Next) ->
         Method::GET | Method::HEAD | Method::OPTIONS
     );
     let is_ws = path == WS_PATH;
-    if (!safe || is_ws) && !origin_allowed(request.headers()) {
+    // An origin of `http.cors_origins` (see `crate::cors`): allowed, but only with a token.
+    let cross_origin = request
+        .extensions()
+        .get::<crate::cors::CorsOrigin>()
+        .is_some();
+    if (!safe || is_ws) && !cross_origin && !origin_allowed(request.headers()) {
         return fail(
             StatusCode::FORBIDDEN,
             "forbidden_origin",
@@ -452,6 +470,14 @@ async fn guard(State(api): State<ApiState>, mut request: Request, next: Next) ->
         );
     }
 
+    // Browsers cannot set headers on a WebSocket: the token may come as a subprotocol.
+    if is_ws
+        && !request.headers().contains_key(header::AUTHORIZATION)
+        && let Some(token) = crate::cors::ws_protocol_token(request.headers())
+        && let Ok(value) = header::HeaderValue::from_str(&format!("Bearer {token}"))
+    {
+        request.headers_mut().insert(header::AUTHORIZATION, value);
+    }
     let principal = match api.auth().identify(request.headers(), client) {
         Ok(p) => p,
         Err(auth::AuthError::InvalidToken) => {
@@ -463,7 +489,13 @@ async fn guard(State(api): State<ApiState>, mut request: Request, next: Next) ->
             );
         }
     };
-    let principal = principal.or_else(|| loopback.then(Principal::loopback));
+    let principal = if cross_origin {
+        // Never a cookie session or the anonymous localhost administrator from another
+        // origin: only an API token proves who is calling.
+        principal.filter(|p| matches!(p.via, Via::ApiToken))
+    } else {
+        principal.or_else(|| loopback.then(Principal::loopback))
+    };
     let level = roles::required(request.method(), &path);
     if level != roles::Level::Public {
         let Some(p) = &principal else {
@@ -845,6 +877,7 @@ async fn ws_upgrade(
     upgrade: WebSocketUpgrade,
 ) -> Response {
     upgrade
+        .protocols([crate::cors::WS_PROTOCOL])
         .max_message_size(ws::MAX_CLIENT_MESSAGE)
         .on_upgrade(move |socket| async move {
             let limits = api.ws_limits();
@@ -946,7 +979,11 @@ async fn fallback(State(state): State<AppState>, request: Request) -> Response {
     if let Some(denied) = host_denied {
         return denied;
     }
-    ui::serve(&parts.method, path, &parts.headers)
+    let csp = state
+        .api
+        .as_ref()
+        .map(|api| ui::csp_for(&api.config().config()));
+    ui::serve(&parts.method, path, &parts.headers, csp.as_deref())
 }
 
 #[cfg(test)]

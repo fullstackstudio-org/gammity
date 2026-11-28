@@ -96,6 +96,10 @@ default_value!(hls_live_edge_segments: u32 = 3);
 default_value!(srt_latency_ms: u32 = 120);
 default_value!(srt_connect_timeout_s: u32 = 5);
 default_value!(rtsp_connect_timeout_s: u32 = 5);
+default_value!(image_width: u32 = 1280);
+default_value!(image_height: u32 = 720);
+default_value!(image_fps: u32 = 25);
+default_value!(image_video_bitrate_kbps: u32 = 300);
 
 // softcam
 default_value!(softcam_timeout_s: u32 = 8);

@@ -1,0 +1,36 @@
+{
+  "$schema": "../schema/gammity.schema.json",
+  "version": 1,
+  "settings": {
+    "data_dir": "/var/lib/gammity"
+  },
+  "http": {
+    "listeners": [{ "bind": "0.0.0.0:8000" }],
+    "cors_origins": ["https://dash.example.net"]
+  },
+  "ui": {
+    "servers": [
+      { "name": "Studio 2", "url": "https://studio2.example.net:8000", "token": "${env:STUDIO2_TOKEN}" }
+    ]
+  },
+  "streams": [
+    {
+      "id": "news",
+      "name": "News",
+      "category": "News",
+      "inputs": [
+        { "id": "main", "type": "udp", "address": "239.255.10.1", "port": 1234 },
+        { "id": "slate", "type": "image", "path": "/var/lib/gammity/no-signal.png", "text": "No signal", "width": 1280, "height": 720 }
+      ],
+      "outputs": [{ "id": "ts", "type": "http_ts" }, { "id": "hls", "type": "hls" }]
+    },
+    {
+      "id": "radio1",
+      "name": "Radio 1",
+      "category": "Radio",
+      "image": "images/radio1.png",
+      "inputs": [{ "id": "main", "type": "udp", "address": "239.255.20.1", "port": 1234 }],
+      "outputs": [{ "id": "hls", "type": "hls" }]
+    }
+  ]
+}

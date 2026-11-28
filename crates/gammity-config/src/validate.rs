@@ -25,6 +25,7 @@ mod adapters;
 mod cas;
 mod modulator;
 mod simulcrypt;
+mod ui;
 
 /// How serious an [`Issue`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,6 +177,7 @@ impl Validator {
         self.softcams(c);
         self.streams(c);
         self.multiplexes(c);
+        self.ui(c);
         self.outputs_across_streams(c);
         self.cas_systems(c);
         self.scrambles(c);
@@ -1049,6 +1051,7 @@ impl Validator {
                 seen_packages.push(package);
             }
         }
+        self.stream_image(base, s);
 
         if s.inputs.is_empty() {
             self.error(&format!("{base}.inputs"), "at least one input is required");
@@ -1162,6 +1165,7 @@ impl Validator {
             Input::Rtsp(i) => self.rtsp_input(base, i),
             Input::File(i) => self.file_input(base, i),
             Input::Dvb(i) => self.dvb_input(base, i),
+            Input::Image(i) => self.image_input(base, i),
             Input::Stream(_) => self.error(
                 &format!("{base}.type"),
                 format!("input type \"stream\" is {NOT_SUPPORTED}"),
