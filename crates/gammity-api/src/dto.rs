@@ -111,6 +111,13 @@ pub struct StreamRow {
     pub description: Option<String>,
     /// Tags from the config.
     pub tags: Vec<String>,
+    /// Category from the config (`category`).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub category: Option<String>,
+    /// Where the dashboard loads the picture of the stream (`image` in the config) from: the
+    /// configured `http(s)://` URL, or `/api/v1/streams/{id}/image` for a local file.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub image: Option<String>,
     /// Whether the stream is enabled in the config.
     pub enabled: bool,
     /// Overall state.
@@ -1761,6 +1768,59 @@ pub struct UserWrite {
     pub revision: String,
 }
 
+/// One entry of `GET /servers`: another gammity instance of `ui.servers`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UiServerInfo {
+    /// Display name.
+    pub name: String,
+    /// Base URL of its API (no trailing slash).
+    pub url: String,
+    /// Whether the config holds an API token for it.
+    pub has_token: bool,
+    /// The API token, only for callers with the operator or admin role.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub token: Option<String>,
+}
+
+/// One server on the "All servers" page (`GET /servers/overview`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ServerOverview {
+    /// Name from `ui.servers`; `null` for this server.
+    pub name: Option<String>,
+    /// Base URL; empty for this server.
+    pub url: String,
+    /// This server.
+    pub local: bool,
+    /// The server answered.
+    pub reachable: bool,
+    /// Why it did not answer.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub error: Option<String>,
+    /// gammity version.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub version: Option<String>,
+    /// Host name.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub hostname: Option<String>,
+    /// Process uptime in seconds.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub uptime_s: Option<u64>,
+    /// Configured streams.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub streams_total: Option<u32>,
+    /// Streams on air.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub streams_onair: Option<u32>,
+    /// Streams with an error.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub streams_error: Option<u32>,
+    /// Client sessions.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub sessions: Option<u32>,
+    /// When it was asked, Unix milliseconds.
+    pub checked_at_ms: u64,
+}
+
 /// Data of a successful stream mutation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct StreamWrite {
@@ -2362,6 +2422,8 @@ struct ApiTypes {
     validation: ValidationResult,
     softcam: SoftcamInfo,
     cas_snapshot: CasSnapshot,
+    ui_server: UiServerInfo,
+    server_overview: ServerOverview,
 }
 
 /// The JSON schema of all API types (REST data and WebSocket messages).

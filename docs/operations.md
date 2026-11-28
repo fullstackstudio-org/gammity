@@ -1,4 +1,4 @@
-# Operations: TLS, metrics, on-demand streams, playlists, monitoring export, logging
+# Operations: TLS, metrics, on-demand streams, playlists, slates, radio, mosaic, several servers, monitoring export, logging
 
 This page covers what you need to run gammity in production: HTTPS on the listeners, the Prometheus endpoint,
 streams that only run while somebody watches, M3U playlists, pushing metrics and events to other systems, and
@@ -140,6 +140,98 @@ https://tv.example.net/hls/news/index.m3u8?token=...
 - The URLs use the `Host` of the request (and `https` on a TLS listener or behind a trusted proxy that sends
   `X-Forwarded-Proto: https`); without a `Host` header they are relative.
 - A playlist never starts an on-demand stream.
+
+## "No signal" slate: the `image` input
+
+An `image` input turns a still picture (PNG or JPEG) into a transport stream: H.264 video of the picture, scaled
+to fit and padded black, with an optional line of text, plus a silent audio track. Its typical place is the last
+input of a stream, so viewers see a slate instead of a frozen or black picture while every real input is down:
+
+```json
+{ "id": "news",
+  "inputs": [
+    { "id": "main", "type": "udp", "address": "239.255.10.1" },
+    { "id": "slate", "type": "image", "path": "/var/lib/gammity/no-signal.png", "text": "No signal" } ] }
+```
+
+The slate gets the lowest priority by its position (or set `priority`), so failover goes to it last and returns
+to the real input as soon as that is healthy again (`backup.return_after_s`).
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `path` or `url` | - | The picture: a local file, or an `http(s)://` URL fetched when the input starts (at most 16 MiB) |
+| `width`, `height` | `1280`, `720` | Video size (even numbers) |
+| `fps` | `25` | Frames per second |
+| `video_bitrate_kbps` | `300` | H.264 bitrate; a still picture needs little |
+| `audio` | `true` | Add a silent track (many players and receivers expect audio) |
+| `audio_codec` | `mp2` | `mp2` or `aac`, 48 kHz stereo, 64 kbit/s |
+| `text` | - | One line drawn over the bottom of the picture (needs an ffmpeg with `drawtext`; without it the slate is rendered without the text and a warning is logged) |
+
+How it works: when the input starts for the first time, `ffmpeg` (`settings.ffmpeg_path`, else `ffmpeg` in
+`PATH`) renders three seconds of TS into memory, once; a restart of the stream reuses that loop, a change of the
+input renders it again. gammity then plays the loop on a continuous clock: every pass moves PCR, PTS and DTS on
+by the loop period and continues the continuity counters, and short PCR-only packets keep the PCR interval below
+40 ms across the wrap. Players, the HLS/DASH segmenters and the analyzer see one endless, error-free program at a
+low, steady bitrate (about 100 to 400 kbit/s). Without ffmpeg the input fails with `unavailable: ffmpeg was not
+found` and is retried with the usual backoff; the other inputs are not affected.
+
+## Radio (audio-only streams)
+
+A stream without video needs nothing special: inputs, processing, failover and the HTTP-TS output work as for
+TV. The HLS and DASH outputs cut audio-only segments at audio PES starts. The dashboard shows "Audio only" (or
+the stream picture, see below) where a TV stream shows its preview; a `preview` output on a radio stream finds
+no video to decode and makes no picture. Combining an `image` with the audio of a radio stream into a video
+stream is not supported (gammity does not transcode).
+
+## Stream pictures
+
+`streams[].image` is a picture for the dashboard: it fills the tile, the list thumbnail and the mosaic cell when
+there is no preview picture (radio, streams without a preview output). It is an `http(s)://` URL, or a PNG/JPEG
+file; a relative path is resolved against `settings.data_dir` (default: `data` next to the config file). An
+operator can also upload one on the stream page ("Set picture", `POST /api/v1/streams/{id}/image`, at most
+1 MiB): it is stored as `<data_dir>/images/<id>.png` (or `.jpg`) and `image` is set to `images/<id>.png`. The
+dashboard's Content-Security-Policy admits the hosts of configured picture URLs for images.
+
+## Mosaic
+
+`#/mosaic` is a multiviewer wall of every stream (filter by category or tag, choose the number of columns, put
+problems first, hide the names). Each cell is the preview picture, else the stream picture, else a calm
+placeholder that says why there is none; a stream with an error gets a red frame and "No signal". Pictures
+refresh when the server announces a new one (`stream.preview`), so the wall costs no polling; only cells on
+screen load pictures. "Full screen" hides the top bar and the tally ribbon (Escape or "Leave full screen"
+returns); `#/mosaic?kiosk=1` opens the wall in that mode for a screen that shows it all day. The settings are
+kept per browser.
+
+## Several servers in one dashboard
+
+`ui.servers` lists other gammity instances. The dashboard then shows a server switcher in the top bar; choosing a
+server makes every page show that server, talking to its API directly with an API token. "All servers…" in the
+switcher opens a page with every server's streams online, errors, sessions, version and uptime.
+
+```json
+"ui": { "servers": [
+  { "name": "Studio 2", "url": "https://studio2.example.net:8000", "token": "${env:STUDIO2_TOKEN}" } ] }
+```
+
+On the remote server (Studio 2):
+
+```json
+"http": { "cors_origins": ["https://dash.example.net"] },
+"api_tokens": [ { "name": "dash", "role": "observer", "token_hash": "..." } ]
+```
+
+- Create the token on the remote server (`gammity token create --name dash --role observer`; `operator` if the
+  dashboard should restart streams there) and put it in the local config, preferably as `${env:NAME}`.
+- The remote server must list the origin of the dashboard (scheme, host and port as the browser shows them) in
+  `http.cors_origins`; see [api.md](api.md#cross-origin-requests-httpcors_origins) for what that allows.
+- Who gets the token: dashboard users with the operator or admin role receive it from `GET /api/v1/servers` and
+  their browser keeps it in memory; observers never see it. An observer (or anyone, for a server without a token
+  in the config) can paste a token of their own, which stays in that browser tab and goes only to that server.
+- The "All servers" page needs no token in the browser: the local server asks each remote server itself.
+- Login, users and the server list always stay on the local server. On a remote server the dashboard allows what
+  the token's role allows there.
+- The dashboard's Content-Security-Policy admits exactly the configured server origins (and their `ws(s)://`
+  form) for API calls.
 
 ## Monitoring export
 

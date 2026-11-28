@@ -2145,7 +2145,7 @@
       "description": "HTTP server configuration.",
       "properties": {
         "cors_origins": {
-          "description": "Origins allowed for cross-origin API requests.",
+          "description": "Origins (`https://dash.example.net`) whose pages may call the API with a Bearer\ntoken (CORS), for example another gammity dashboard that lists this server in\n`ui.servers`. Cookie sessions are never accepted from these origins. Default: none.",
           "items": {
             "type": "string"
           },
@@ -2176,6 +2176,21 @@
         }
       },
       "type": "object"
+    },
+    "ImageAudioCodec": {
+      "description": "Audio codec of the silent track of an image input.",
+      "oneOf": [
+        {
+          "const": "mp2",
+          "description": "MPEG-1 Layer II, 48 kHz stereo, 64 kbit/s.",
+          "type": "string"
+        },
+        {
+          "const": "aac",
+          "description": "AAC-LC, 48 kHz stereo, 64 kbit/s.",
+          "type": "string"
+        }
+      ]
     },
     "InfluxApi": {
       "description": "Which InfluxDB write API to use.",
@@ -2822,6 +2837,111 @@
             "type",
             "id",
             "adapter"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A still image (PNG or JPEG) turned into a low-bitrate TS: a \"no signal\" slate.",
+          "properties": {
+            "audio": {
+              "default": true,
+              "description": "Add a silent audio track (players and some receivers expect audio).",
+              "type": "boolean"
+            },
+            "audio_codec": {
+              "$ref": "#/$defs/ImageAudioCodec",
+              "default": "mp2",
+              "description": "Codec of the silent audio track."
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled inputs are ignored.",
+              "type": "boolean"
+            },
+            "fps": {
+              "default": 25,
+              "description": "Frames per second.",
+              "format": "uint32",
+              "maximum": 60,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "height": {
+              "default": 720,
+              "description": "Video height in pixels (even).",
+              "format": "uint32",
+              "maximum": 2160,
+              "minimum": 16,
+              "type": "integer"
+            },
+            "id": {
+              "description": "Input id, unique within the stream.",
+              "type": "string"
+            },
+            "path": {
+              "description": "Path of a PNG or JPEG file. Exactly one of `path` and `url` is required.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "priority": {
+              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "text": {
+              "description": "One line of text drawn over the bottom of the picture, for example \"No signal\".\nNeeds an ffmpeg with the `drawtext` filter.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "timeout_s": {
+              "description": "Seconds without data before the input counts as failed. Default: 5.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "image",
+              "type": "string"
+            },
+            "url": {
+              "description": "`http://` or `https://` URL of a PNG or JPEG picture, fetched when the input starts.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "video_bitrate_kbps": {
+              "default": 300,
+              "description": "Video bitrate in kbit/s. A still picture needs little.",
+              "format": "uint32",
+              "maximum": 20000,
+              "minimum": 50,
+              "type": "integer"
+            },
+            "width": {
+              "default": 1280,
+              "description": "Video width in pixels (even). The picture is scaled to fit and padded.",
+              "format": "uint32",
+              "maximum": 3840,
+              "minimum": 16,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "id"
           ],
           "type": "object"
         },
@@ -5018,6 +5138,13 @@
           "description": "Whether the API may write changes back to the config file.",
           "type": "boolean"
         },
+        "data_dir": {
+          "description": "Directory for files gammity keeps itself, such as uploaded stream pictures\n(`images/`). A relative path is resolved against the directory of the config file.\nDefault: `data` next to the config file.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "failover": {
           "$ref": "#/$defs/Failover",
           "default": {},
@@ -5346,6 +5473,13 @@
           "description": "Unique id (`a-z`, `0-9`, `_`, `-`, at most 64 characters); appears in URLs.",
           "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
           "type": "string"
+        },
+        "image": {
+          "description": "Picture of the stream for the dashboard, shown where there is no preview (radio, a\nstream without a preview output): an `http(s)://` URL, or a PNG/JPEG file. A relative\npath is resolved against `settings.data_dir`; `POST /api/v1/streams/{id}/image` stores\nan uploaded picture there and sets this field.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "inputs": {
           "description": "Inputs; at least one. An input's `priority` (1 = highest) defaults to its position in\nthis list.",
@@ -6047,6 +6181,50 @@
         }
       ]
     },
+    "UiConfig": {
+      "additionalProperties": false,
+      "description": "Settings of the embedded dashboard.",
+      "properties": {
+        "servers": {
+          "description": "Other gammity instances the dashboard can switch to (server switcher in the top bar)\nand that the \"All servers\" page summarises. Each remote server must list the origin of\nthis dashboard in its `http.cors_origins`.",
+          "items": {
+            "$ref": "#/$defs/UiServer"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "UiServer": {
+      "additionalProperties": false,
+      "description": "One remote gammity instance.",
+      "properties": {
+        "name": {
+          "description": "Display name, unique within `ui.servers`.",
+          "type": "string"
+        },
+        "token": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "API token of the remote server (`gammity token create` there). The local server uses it\nfor the \"All servers\" summary; dashboard users with the operator or admin role receive\nit to talk to the remote API directly, observers never do. Use a token with the\nlowest role that is enough."
+        },
+        "url": {
+          "description": "Base URL of the remote server's API listener, for example `https://tv2.example.net:8000`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "url"
+      ],
+      "type": "object"
+    },
     "User": {
       "additionalProperties": false,
       "description": "A dashboard/API user.",
@@ -6220,6 +6398,11 @@
         "$ref": "#/$defs/Stream"
       },
       "type": "array"
+    },
+    "ui": {
+      "$ref": "#/$defs/UiConfig",
+      "default": {},
+      "description": "Dashboard settings."
     },
     "users": {
       "description": "Dashboard/API users.",

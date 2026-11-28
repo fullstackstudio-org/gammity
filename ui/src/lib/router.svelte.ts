@@ -7,11 +7,14 @@ export interface Route {
   icon: string;
   /** Only administrators see the page in the menu. */
   admin?: boolean;
+  /** Not in the menu: reached from the server switcher (when `ui.servers` lists servers). */
+  servers?: boolean;
 }
 
 export const routes: Route[] = [
   { path: '/overview', label: 'Overview', icon: 'overview' },
   { path: '/streams', label: 'Streams', icon: 'streams' },
+  { path: '/mosaic', label: 'Mosaic', icon: 'grid' },
   { path: '/multiplexes', label: 'Multiplexes', icon: 'multiplex' },
   { path: '/adapters', label: 'Adapters', icon: 'adapter' },
   { path: '/sessions', label: 'Sessions', icon: 'sessions' },
@@ -21,6 +24,7 @@ export const routes: Route[] = [
   { path: '/logs', label: 'Logs', icon: 'logs' },
   { path: '/config', label: 'Config', icon: 'config' },
   { path: '/users', label: 'Users', icon: 'users', admin: true },
+  { path: '/servers', label: 'All servers', icon: 'system', servers: true },
 ];
 
 export type StreamTab = 'overview' | 'inputs' | 'outputs' | 'analysis' | 'sessions' | 'logs' | 'config';

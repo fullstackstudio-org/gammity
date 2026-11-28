@@ -14,6 +14,7 @@ mod output;
 mod pid;
 mod settings;
 mod stream;
+mod ui;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -39,7 +40,7 @@ pub use epg::{
 };
 pub use input::{
     DvbInput, FileInput, FilePace, HlsIndex, HlsInput, HlsMaxBandwidth, HlsVariant, HlsVariantName,
-    HttpInput, Input, SrtInput, SrtMode, StreamInput, UdpInput,
+    HttpInput, ImageAudioCodec, ImageInput, Input, SrtInput, SrtMode, StreamInput, UdpInput,
 };
 pub use monitoring::{
     Exporter, InfluxApi, InfluxExporter, Monitoring, WebhookEvent, WebhookExporter, ZabbixExporter,
@@ -66,6 +67,8 @@ pub use stream::{
     PassDrop, PidLayout, PidMapEntry, Processing, Psi, PsiMode, ServiceInfo, Stream, TdtMode,
     default_initial_delay_s,
 };
+
+pub use ui::{UiConfig, UiServer};
 
 /// The schema version this build understands.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -127,6 +130,10 @@ pub struct Config {
     /// Multiplexes: several streams combined into one constant-bitrate MPTS.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub multiplexes: Vec<Multiplex>,
+    /// Dashboard settings.
+    #[serde(default, skip_serializing_if = "defaults::is_default")]
+    #[schemars(transform = defaults::default_schema::<UiConfig>)]
+    pub ui: UiConfig,
 }
 
 impl Default for Config {
@@ -147,6 +154,7 @@ impl Default for Config {
             softcam: Vec::new(),
             cas: Vec::new(),
             multiplexes: Vec::new(),
+            ui: UiConfig::default(),
         }
     }
 }

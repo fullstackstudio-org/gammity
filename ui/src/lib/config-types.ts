@@ -557,7 +557,9 @@ export type HlsVariantName = "highest" | "lowest";
 
 /** HTTP server configuration. */
 export interface HttpConfig {
-  /** Origins allowed for cross-origin API requests. */
+  /** Origins (`https://dash.example.net`) whose pages may call the API with a Bearer
+   * token (CORS), for example another gammity dashboard that lists this server in
+   * `ui.servers`. Cookie sessions are never accepted from these origins. Default: none. */
   cors_origins?: string[];
   /** Addresses to listen on. Each listener serves the roles it lists. */
   listeners?: Listener[];
@@ -571,6 +573,9 @@ export interface HttpConfig {
   /** Networks whose `X-Forwarded-For` header is trusted. */
   trusted_proxies?: Cidr[];
 }
+
+/** Audio codec of the silent track of an image input. */
+export type ImageAudioCodec = "mp2" | "aac";
 
 /** Which InfluxDB write API to use. */
 export type InfluxApi = "v2" | "v1";
@@ -744,6 +749,35 @@ export type Input = {
   /** Seconds without data before the input counts as failed. */
   timeout_s?: number | null;
   type: "dvb";
+} | {
+  /** Add a silent audio track (players and some receivers expect audio). */
+  audio?: boolean;
+  /** Codec of the silent audio track. */
+  audio_codec?: ImageAudioCodec;
+  /** Disabled inputs are ignored. */
+  enabled?: boolean;
+  /** Frames per second. */
+  fps?: number;
+  /** Video height in pixels (even). */
+  height?: number;
+  /** Input id, unique within the stream. */
+  id: string;
+  /** Path of a PNG or JPEG file. Exactly one of `path` and `url` is required. */
+  path?: string | null;
+  /** Failover priority, 1 = highest. Default: the position in the stream's input list. */
+  priority?: number | null;
+  /** One line of text drawn over the bottom of the picture, for example "No signal".
+   * Needs an ffmpeg with the `drawtext` filter. */
+  text?: string | null;
+  /** Seconds without data before the input counts as failed. Default: 5. */
+  timeout_s?: number | null;
+  type: "image";
+  /** `http://` or `https://` URL of a PNG or JPEG picture, fetched when the input starts. */
+  url?: string | null;
+  /** Video bitrate in kbit/s. A still picture needs little. */
+  video_bitrate_kbps?: number;
+  /** Video width in pixels (even). The picture is scaled to fit and padded. */
+  width?: number;
 } | {
   /** Descramble this input. Descrambling is only lawful for content you hold the rights to
    * or have the provider's permission for; see docs/cas.md. */
@@ -1353,6 +1387,10 @@ export interface ServiceInfo {
 export interface Settings {
   /** Whether the API may write changes back to the config file. */
   config_writable?: boolean;
+  /** Directory for files gammity keeps itself, such as uploaded stream pictures
+   * (`images/`). A relative path is resolved against the directory of the config file.
+   * Default: `data` next to the config file. */
+  data_dir?: string | null;
   /** Failover defaults for every stream; `streams[].backup` overrides them per stream.
    * Changes apply to running streams without a restart. */
   failover?: Failover;
@@ -1463,6 +1501,11 @@ export interface Stream {
   epg?: StreamEpg | null;
   /** Unique id (`a-z`, `0-9`, `_`, `-`, at most 64 characters); appears in URLs. */
   id: string;
+  /** Picture of the stream for the dashboard, shown where there is no preview (radio, a
+   * stream without a preview output): an `http(s)://` URL, or a PNG/JPEG file. A relative
+   * path is resolved against `settings.data_dir`; `POST /api/v1/streams/{id}/image` stores
+   * an uploaded picture there and sets this field. */
+  image?: string | null;
   /** Inputs; at least one. An input's `priority` (1 = highest) defaults to its position in
    * this list. */
   inputs: Input[];
@@ -1622,6 +1665,27 @@ export type Tune = {
   symbol_rate: number;
   system: "dvbc";
 };
+
+/** Settings of the embedded dashboard. */
+export interface UiConfig {
+  /** Other gammity instances the dashboard can switch to (server switcher in the top bar)
+   * and that the "All servers" page summarises. Each remote server must list the origin of
+   * this dashboard in its `http.cors_origins`. */
+  servers?: UiServer[];
+}
+
+/** One remote gammity instance. */
+export interface UiServer {
+  /** Display name, unique within `ui.servers`. */
+  name: string;
+  /** API token of the remote server (`gammity token create` there). The local server uses it
+   * for the "All servers" summary; dashboard users with the operator or admin role receive
+   * it to talk to the remote API directly, observers never do. Use a token with the
+   * lowest role that is enough. */
+  token?: Secret | null;
+  /** Base URL of the remote server's API listener, for example `https://tv2.example.net:8000`. */
+  url: string;
+}
 
 /** A dashboard/API user. */
 export interface User {

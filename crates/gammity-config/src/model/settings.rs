@@ -40,6 +40,11 @@ pub struct Settings {
     /// Path of the ffmpeg binary used for previews. Default: `ffmpeg` from `PATH`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ffmpeg_path: Option<String>,
+    /// Directory for files gammity keeps itself, such as uploaded stream pictures
+    /// (`images/`). A relative path is resolved against the directory of the config file.
+    /// Default: `data` next to the config file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_dir: Option<String>,
     /// Maximum number of concurrent preview decodes.
     #[serde(skip_serializing_if = "d::preview_concurrency::is")]
     #[schemars(transform = d::preview_concurrency::schema)]
@@ -61,6 +66,7 @@ impl Default for Settings {
             stream_bus_chunks: d::stream_bus_chunks::get(),
             config_writable: d::yes::get(),
             ffmpeg_path: None,
+            data_dir: None,
             preview_concurrency: d::preview_concurrency::get(),
             failover: Failover::default(),
         }
@@ -77,7 +83,9 @@ pub struct HttpConfig {
     /// Networks whose `X-Forwarded-For` header is trusted.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub trusted_proxies: Vec<Cidr>,
-    /// Origins allowed for cross-origin API requests.
+    /// Origins (`https://dash.example.net`) whose pages may call the API with a Bearer
+    /// token (CORS), for example another gammity dashboard that lists this server in
+    /// `ui.servers`. Cookie sessions are never accepted from these origins. Default: none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cors_origins: Vec<String>,
     /// Serve `/metrics` (Prometheus) on listeners with the `play` role without any

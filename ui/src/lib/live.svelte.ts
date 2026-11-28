@@ -1,6 +1,7 @@
 // The live state of the dashboard: one WebSocket to /api/v1/ws, kept open with automatic
 // reconnects (exponential backoff). Pages read from `live`; nothing else talks to the socket.
 
+import { target } from './target.svelte';
 import type {
   AdapterDetail,
   AdapterEventInfo,
@@ -235,6 +236,47 @@ class LiveState {
     this.conn = 'closed';
   }
 
+  /** Forgets everything of the previous server (the dashboard switched servers). */
+  reset() {
+    this.serverVersion = '';
+    this.config = null;
+    this.order = [];
+    this.rows = {};
+    this.spark = {};
+    this.system = null;
+    this.cpuHistory = [];
+    this.logs = [];
+    this.logDropped = 0;
+    this.history = [];
+    this.historyLoaded = false;
+    this.previews = {};
+    this.streamConfig = {};
+    this.muxOrder = [];
+    this.muxRows = {};
+    this.muxLoaded = false;
+    this.muxConfig = {};
+    this.muxDetails = {};
+    this.muxPsi = {};
+    this.configRaw = null;
+    this.loaded = false;
+    this.sessions = [];
+    this.sessionsLoaded = false;
+    this.details = {};
+    this.detailAt = {};
+    this.detailHistory = {};
+    this.psi = {};
+    this.events = {};
+    this.softcams = [];
+    this.softcamsLoaded = false;
+    this.adapterOrder = [];
+    this.adapterRows = {};
+    this.adaptersLoaded = false;
+    this.adapterDetails = {};
+    this.adapterSamples = {};
+    this.adapterEvents = {};
+    this.adapterScans = {};
+  }
+
   /** Starts the per-second detail of a stream (`stream:<id>`); pair with `unwatchStream`. */
   watchStream(id: string) {
     const n = this.watched.get(id) ?? 0;
@@ -447,8 +489,8 @@ class LiveState {
   private connect() {
     if (!this.started) return;
     this.conn = 'connecting';
-    const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
-    const ws = new WebSocket(`${scheme}://${window.location.host}/api/v1/ws`);
+    const socket = target.socket();
+    const ws = socket.protocols.length > 0 ? new WebSocket(socket.url, socket.protocols) : new WebSocket(socket.url);
     this.ws = ws;
     ws.onopen = () => {
       this.attempt = 0;

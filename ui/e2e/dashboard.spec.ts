@@ -210,6 +210,8 @@ test('two browsers editing one stream: the second gets the conflict message and 
 });
 
 test('the JSON editor validates and saves with a diff', async ({ page }) => {
+  // CodeMirror only renders the lines in view: room for the whole config down to the streams.
+  await page.setViewportSize({ width: 1280, height: 1600 });
   await login(page, 'admin');
   await page.goto('/#/config');
   await expect(page.locator('.cm-content')).toBeVisible();
@@ -265,4 +267,50 @@ test('an observer sees no editing controls', async ({ page }) => {
   await expect(page.getByRole('heading', { name: /Edited in the JSON editor|Renamed by the first|Demo channel/ })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Edit', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Delete' })).toHaveCount(0);
+});
+
+test('mosaic: every stream on the wall, full screen hides the chrome', async ({ page }) => {
+  await login(page, 'observer');
+  await page.goto('/#/mosaic');
+  await expect(page.getByRole('heading', { name: 'Mosaic' })).toBeVisible();
+  // Earlier tests rename the demo stream: find the tiles by their links.
+  const wall = page.locator('main');
+  await expect(wall.locator('a[href="#/streams/demo"]')).toBeVisible();
+  await expect(wall.getByRole('link', { name: /Second channel/ })).toBeVisible();
+  await page.getByLabel('Columns').selectOption('2');
+  await page.getByRole('button', { name: 'Full screen' }).click();
+  await expect(page.getByRole('navigation', { name: 'Main menu' })).toBeHidden();
+  await expect(wall.locator('a[href="#/streams/demo"]')).toBeVisible();
+  await page.getByRole('button', { name: 'Leave full screen' }).click();
+  await expect(page.getByRole('navigation', { name: 'Main menu' })).toBeVisible();
+  // A wall screen opens the kiosk mode straight from the URL.
+  await page.goto('/#/mosaic?kiosk=1');
+  await expect(page.getByRole('navigation', { name: 'Main menu' })).toBeHidden();
+});
+
+test('server switcher: show another server over CORS and list all servers', async ({ page }) => {
+  await login(page, 'admin');
+  const switcher = page.getByLabel('Server');
+  await expect(switcher).toBeVisible();
+  await switcher.selectOption('mirror');
+  await expect(page.getByText('Showing mirror')).toBeVisible();
+  await page.getByRole('link', { name: 'Streams', exact: true }).first().click();
+  await expect(page.getByRole('row').filter({ hasText: 'Second channel' })).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: 'Live' }).first()).toBeVisible();
+
+  await switcher.selectOption({ label: 'All servers…' });
+  await expect(page.getByRole('heading', { name: 'All servers' })).toBeVisible();
+  const mirror = page.getByRole('row').filter({ hasText: 'mirror' });
+  await expect(mirror).toContainText('Reachable');
+  await expect(mirror).toContainText('Shown');
+  await page.getByRole('row').filter({ hasText: 'This server' }).getByRole('button', { name: 'Show' }).click();
+  await expect(switcher).toHaveValue('');
+});
+
+test('an observer gets no token for another server', async ({ page }) => {
+  await login(page, 'observer');
+  const servers = await page.evaluate(async () => (await (await fetch('/api/v1/servers')).json()).data);
+  expect(servers[0].name).toBe('mirror');
+  expect(servers[0].has_token).toBe(true);
+  expect(servers[0].token).toBeUndefined();
 });

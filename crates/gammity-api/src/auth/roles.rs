@@ -65,6 +65,10 @@ const MATRIX: &[(On, &str, Level)] = &[
     (On::Post, "/streams/*/input", Level::Operate),
     (On::Post, "/streams/*/enable", Level::Operate),
     (On::Post, "/streams/*/disable", Level::Operate),
+    // The picture of a stream: uploading or removing it writes `image` back to the file but
+    // counts as a stream action, like enable/disable.
+    (On::Post, "/streams/*/image", Level::Operate),
+    (On::Delete, "/streams/*/image", Level::Operate),
     // Multiplex actions, like the stream ones. Creating, replacing, patching and deleting a
     // multiplex is admin through the default for mutating methods.
     (On::Post, "/multiplexes/*/restart", Level::Operate),

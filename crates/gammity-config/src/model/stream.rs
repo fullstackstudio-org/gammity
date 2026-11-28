@@ -35,6 +35,12 @@ pub struct Stream {
     /// URL of the stream's logo, for M3U playlists (`tvg-logo`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logo: Option<String>,
+    /// Picture of the stream for the dashboard, shown where there is no preview (radio, a
+    /// stream without a preview output): an `http(s)://` URL, or a PNG/JPEG file. A relative
+    /// path is resolved against `settings.data_dir`; `POST /api/v1/streams/{id}/image` stores
+    /// an uploaded picture there and sets this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
     /// Channel id of the stream in M3U playlists (`tvg-id`). Default: `epg.xmltv_id`, else
     /// the stream id.
     #[serde(default, skip_serializing_if = "Option::is_none")]

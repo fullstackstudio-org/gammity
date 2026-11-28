@@ -1,7 +1,9 @@
 <script lang="ts">
   import { auth } from './lib/auth.svelte';
   import { live } from './lib/live.svelte';
+  import { mosaic } from './lib/mosaic.svelte';
   import { router } from './lib/router.svelte';
+  import { servers } from './lib/servers.svelte';
   import Login from './pages/Login.svelte';
   import Banners from './lib/components/Banners.svelte';
   import TallyRibbon from './lib/components/TallyRibbon.svelte';
@@ -10,6 +12,7 @@
   import Config from './pages/Config.svelte';
   import Epg from './pages/Epg.svelte';
   import Logs from './pages/Logs.svelte';
+  import Mosaic from './pages/Mosaic.svelte';
   import Multiplexes from './pages/Multiplexes.svelte';
   import Overview from './pages/Overview.svelte';
   import Sessions from './pages/Sessions.svelte';
@@ -23,6 +26,14 @@
     if (auth.status === 'ready') live.start();
     else if (auth.status === 'login') live.stop();
   });
+
+  // The other servers of `ui.servers` (the switcher may reopen the one of the last visit).
+  $effect(() => {
+    if (auth.status === 'ready' && !servers.loaded) void servers.load();
+  });
+
+  /** Kiosk mode of the mosaic: nothing but the wall. */
+  const kiosk = $derived(mosaic.kiosk && router.path === '/mosaic');
 </script>
 
 {#if auth.status === 'login'}
@@ -32,14 +43,24 @@
 {:else}
 
 <div class="shell">
-  <header class="chrome">
-    <TopBar />
-    <TallyRibbon />
-  </header>
-  <Banners />
-  <main>
+  {#if !kiosk}
+    <header class="chrome">
+      <TopBar />
+      <TallyRibbon />
+    </header>
+    <Banners />
+  {/if}
+  <main class:kiosk>
       {#if router.path === '/overview'}
         <Overview />
+      {:else if router.path === '/mosaic'}
+        <Mosaic />
+      {:else if router.path === '/servers'}
+        {#await import('./pages/Servers.svelte')}
+          <div class="loading" aria-busy="true">Loading the servers.</div>
+        {:then page}
+          <page.default />
+        {/await}
       {:else if router.path === '/streams'}
         {#if router.editor}
           {@const ed = router.editor}
@@ -160,5 +181,8 @@
     flex: 1;
     min-width: 0;
     padding-bottom: 32px;
+  }
+  main.kiosk {
+    padding-bottom: 0;
   }
 </style>

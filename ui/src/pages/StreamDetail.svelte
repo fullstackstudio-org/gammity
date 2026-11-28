@@ -24,6 +24,7 @@
   import PageHeader from '../lib/components/PageHeader.svelte';
   import PidTable from '../lib/components/PidTable.svelte';
   import PsiTreeView from '../lib/components/PsiTreeView.svelte';
+  import PictureControl from '../lib/components/PictureControl.svelte';
   import PreviewFrame from '../lib/components/PreviewFrame.svelte';
   import SessionsTable from '../lib/components/SessionsTable.svelte';
   import SignalChain from '../lib/components/SignalChain.svelte';
@@ -339,6 +340,7 @@
       <div class="hero">
         <div class="preview">
           <PreviewFrame {row} large />
+          <PictureControl {row} />
         </div>
 
         <div class="panel health">

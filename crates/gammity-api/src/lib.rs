@@ -12,6 +12,7 @@ mod adapters;
 pub mod auth;
 pub mod cas;
 mod convert;
+pub mod cors;
 pub mod dto;
 mod epg_http;
 pub mod history;

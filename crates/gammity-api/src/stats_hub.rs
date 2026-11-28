@@ -917,6 +917,8 @@ fn build_row(
         name: cfg.name.clone().unwrap_or_else(|| cfg.id.clone()),
         description: cfg.description.clone(),
         tags: cfg.tags.clone(),
+        category: cfg.category.clone(),
+        image: crate::routes::image::display_url(cfg),
         enabled: cfg.enabled,
         status,
         issue,

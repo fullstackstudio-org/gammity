@@ -37,6 +37,21 @@ fn minimal_example_loads() {
 }
 
 #[test]
+fn slate_example_loads() {
+    let loaded = load_file(example("slate.json")).unwrap();
+    let config = &loaded.config;
+    assert!(matches!(config.streams[0].inputs[1], Input::Image(_)));
+    assert_eq!(
+        config.streams[1].image.as_deref(),
+        Some("images/radio1.png")
+    );
+    assert_eq!(config.ui.servers.len(), 1);
+    assert_eq!(config.http.cors_origins, ["https://dash.example.net"]);
+    // Only the unset token variable produces a warning.
+    assert!(loaded.warnings.iter().all(|w| !w.is_error()));
+}
+
+#[test]
 fn serialization_is_stable_and_reparses_equal() {
     let config = load_file(example("full.json")).unwrap().config;
     let first = config.to_canonical_json();

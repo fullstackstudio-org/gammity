@@ -160,6 +160,9 @@ pub(crate) struct LoopFixer {
     offset: Box<[u8; PID_COUNT]>,
     /// PIDs whose PCR discontinuity was already flagged in this pass.
     flagged: Box<[bool; PID_COUNT]>,
+    /// Whether the first PCR of a pass gets the discontinuity flag (off when the caller keeps
+    /// the timeline continuous itself, as the image input does).
+    flag_pcr: bool,
 }
 
 impl LoopFixer {
@@ -169,6 +172,15 @@ impl LoopFixer {
             next: Box::new([UNSET; PID_COUNT]),
             offset: Box::new([UNSET; PID_COUNT]),
             flagged: Box::new([false; PID_COUNT]),
+            flag_pcr: true,
+        }
+    }
+
+    /// Continues the counters only; no discontinuity flags (the timeline does not jump).
+    pub(crate) fn counters_only() -> Self {
+        Self {
+            flag_pcr: false,
+            ..Self::new()
         }
     }
 
@@ -194,7 +206,7 @@ impl LoopFixer {
             view.pcr().is_some(),
             view.afc(),
         );
-        if self.rewrite && has_pcr && !self.flagged[pid] {
+        if self.rewrite && self.flag_pcr && has_pcr && !self.flagged[pid] {
             self.flagged[pid] = true;
             // Err/false cannot happen for a packet that carries a PCR.
             let _ = set_discontinuity(packet, true);

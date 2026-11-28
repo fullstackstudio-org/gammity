@@ -151,7 +151,7 @@
   }
 
   // The grid is a multiviewer when previews exist: bigger tiles, a size choice and a wall mode.
-  const hasPreviews = $derived(live.streams.some((s) => s.preview));
+  const hasPreviews = $derived(live.streams.some((s) => s.preview || s.image));
   const tileSizes: { key: TileSize; label: string; min: number }[] = $derived([
     { key: 's', label: 'Small', min: hasPreviews ? 200 : 236 },
     { key: 'm', label: 'Medium', min: hasPreviews ? 290 : 236 },

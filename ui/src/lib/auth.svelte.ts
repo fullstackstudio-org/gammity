@@ -3,6 +3,7 @@
 
 import { api, ApiFailure, setCsrfToken, setUnauthorizedHandler } from './api';
 import type { MeInfo, UserRole } from './api-types';
+import { target } from './target.svelte';
 
 export type AuthStatus = 'checking' | 'login' | 'ready' | 'offline';
 
@@ -13,14 +14,21 @@ class AuthState {
   /** False when the server has no users (localhost only, no login). */
   enabled = $state(false);
 
+  /** The role that counts on the server the dashboard shows: on a remote server the role of
+   * its API token there (never more than the local role allowed to see that token). */
+  get effectiveRole(): UserRole {
+    return target.remote ? (target.remoteRole ?? 'observer') : this.role;
+  }
+
   /** Stream actions: restart, switch input, close sessions, refresh EPG. */
   get canOperate(): boolean {
-    return this.status === 'ready' && (this.role === 'admin' || this.role === 'operator');
+    const role = this.effectiveRole;
+    return this.status === 'ready' && (role === 'admin' || role === 'operator');
   }
 
   /** Config and user changes. */
   get canAdmin(): boolean {
-    return this.status === 'ready' && this.role === 'admin';
+    return this.status === 'ready' && this.effectiveRole === 'admin';
   }
 
   private apply(me: MeInfo) {
