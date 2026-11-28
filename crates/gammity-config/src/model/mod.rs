@@ -39,7 +39,8 @@ pub use epg::{
 };
 pub use input::{
     DvbInput, FileInput, FilePace, HlsIndex, HlsInput, HlsMaxBandwidth, HlsVariant, HlsVariantName,
-    HttpInput, Input, SrtInput, SrtMode, StreamInput, UdpInput,
+    HttpInput, Input, RtspInput, RtspTracks, RtspTransport, SrtInput, SrtMode, StreamInput,
+    UdpInput,
 };
 pub use monitoring::{
     Exporter, InfluxApi, InfluxExporter, Monitoring, WebhookEvent, WebhookExporter, ZabbixExporter,

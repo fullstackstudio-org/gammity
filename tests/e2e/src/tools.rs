@@ -4,7 +4,8 @@
 //! A missing tool normally skips the scenario that needs it, with a visible message. Set
 //! `E2E_REQUIRE` to a comma-separated list of tool names (or `all`) to turn a missing tool
 //! into a failure instead: CI requires `ffmpeg,ffprobe`, the Linux test VM requires `all`.
-//! Tool names: `ffmpeg`, `ffprobe`, `ffmpeg-srt`, `tsp`, `srt-live-transmit`, `xmllint`.
+//! Tool names: `ffmpeg`, `ffprobe`, `ffmpeg-srt`, `tsp`, `srt-live-transmit`, `xmllint`,
+//! `mediamtx` (an RTSP server for the RTSP input; see [`mediamtx_path`]).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -32,8 +33,22 @@ fn ffmpeg_has_srt() -> bool {
         })
 }
 
+/// Where MediaMTX is: `$MEDIAMTX`, `mediamtx` in `PATH`, or `/opt/mediamtx/mediamtx`.
+pub fn mediamtx_path() -> Option<std::path::PathBuf> {
+    let candidates = [
+        std::env::var_os("MEDIAMTX").map(std::path::PathBuf::from),
+        Some("mediamtx".into()),
+        Some("/opt/mediamtx/mediamtx".into()),
+    ];
+    candidates
+        .into_iter()
+        .flatten()
+        .find(|p| runs(&p.to_string_lossy(), "--version"))
+}
+
 fn available(tool: &str) -> bool {
     match tool {
+        "mediamtx" => mediamtx_path().is_some(),
         "ffmpeg" => runs("ffmpeg", "-version"),
         "ffprobe" => runs("ffprobe", "-version"),
         "ffmpeg-srt" => runs("ffmpeg", "-version") && ffmpeg_has_srt(),

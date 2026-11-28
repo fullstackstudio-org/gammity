@@ -706,6 +706,41 @@ export type Input = {
   /** Address shorthand with Astra-style options after `#`, for example `udp://eth0@239.1.1.1:1234#src=10.0.0.1` or `srt://host:9000#latency=200`. Fields set explicitly win over the URL. See docs/config-urls.md. */
   url?: string;
 } | {
+  /** Connection timeout in seconds. */
+  connect_timeout_s?: number;
+  /** Descramble this input (MPEG-TS payloads only). Descrambling is only lawful for content
+   * you hold the rights to or have the provider's permission for; see docs/cas.md. */
+  descramble?: Descramble | null;
+  /** Disabled inputs are ignored. */
+  enabled?: boolean;
+  /** Input id, unique within the stream. */
+  id: string;
+  /** Password for Basic or Digest authentication; overrides the user info of the URL. */
+  password?: Secret | null;
+  /** Program number to select from a multi-program source. */
+  pnr?: number | null;
+  /** Failover priority, 1 = highest. Default: the position in the stream's input list. */
+  priority?: number | null;
+  /** Seconds to wait before reconnecting; doubles on repeated failures (up to 30 s). */
+  reconnect_delay_s?: number;
+  /** Seconds without data before the input counts as failed, and the RTSP response
+   * timeout. Default: 10. */
+  timeout_s?: number | null;
+  /** Verify the server certificate of an `rtsps://` URL. */
+  tls_verify?: boolean;
+  /** Which media to receive: `all`, `video` or `audio`. */
+  tracks?: RtspTracks;
+  /** `tcp` (RTP interleaved in the RTSP connection) or `udp`. */
+  transport?: RtspTransport;
+  type: "rtsp";
+  /** `rtsp://` or `rtsps://` URL. Credentials may be given as user info
+   * (`rtsp://user:pass@host/path`); prefer `username` and `password` for secrets. */
+  url: string;
+  /** Value of the `User-Agent` header. */
+  user_agent?: string | null;
+  /** User name for Basic or Digest authentication; overrides the user info of the URL. */
+  username?: string | null;
+} | {
   /** Descramble this input. Descrambling is only lawful for content you hold the rights to
    * or have the provider's permission for; see docs/cas.md. */
   descramble?: Descramble | null;
@@ -1323,6 +1358,12 @@ export type Rolloff = "auto" | "35" | "25" | "20";
 
 /** `"auto"` detects RTP, `true` always expects RTP, `false` never. */
 export type RtpMode = "auto" | boolean;
+
+/** Which media of an RTSP session to receive. */
+export type RtspTracks = "all" | "video" | "audio";
+
+/** How RTP is carried from an RTSP server. */
+export type RtspTransport = "tcp" | "udp";
 
 /** Modulation of a DVB-S2 transponder. */
 export type SatModulation = "auto" | "qpsk" | "8psk" | "16apsk" | "32apsk";

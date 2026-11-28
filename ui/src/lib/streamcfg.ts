@@ -63,7 +63,8 @@ export function targetOf(item: { type: string; [key: string]: unknown }): string
       return address ? `${scheme}://${address}${port}` : scheme;
     }
     case 'http':
-    case 'hls': {
+    case 'hls':
+    case 'rtsp': {
       const url = str('url');
       if (!url) return item.type;
       // Drop credentials and the query string.

@@ -92,10 +92,10 @@ fn missing_required_key_reports_the_object() {
 #[test]
 fn unknown_type_value() {
     let mut c = base();
-    c["streams"][0]["inputs"][0]["type"] = json!("rtsp");
+    c["streams"][0]["inputs"][0]["type"] = json!("rtmp");
     let (path, message) = parse_error(&c);
     assert_eq!(path, "streams[0].inputs[0].type");
-    assert!(message.contains("rtsp"), "{message}");
+    assert!(message.contains("rtmp"), "{message}");
 }
 
 #[test]
@@ -118,10 +118,24 @@ fn bad_values_of_custom_types() {
 }
 
 #[test]
-fn rtsp_inputs_are_gone() {
+fn rtsp_input_fields() {
     let mut c = base();
     c["streams"][0]["inputs"] = json!([{ "id": "r", "type": "rtsp", "url": "rtsp://x.example/a" }]);
-    assert_eq!(parse_error(&c).0, "streams[0].inputs[0].type");
+    let config = load_str(&c.to_string()).unwrap().config;
+    let gammity_config::model::Input::Rtsp(i) = &config.streams[0].inputs[0] else {
+        panic!("not an rtsp input");
+    };
+    assert_eq!(i.transport, gammity_config::model::RtspTransport::Tcp);
+    assert_eq!(i.tracks, gammity_config::model::RtspTracks::All);
+    assert_eq!(
+        (i.connect_timeout_s, i.reconnect_delay_s, i.tls_verify),
+        (5, 2, true)
+    );
+
+    let mut c = base();
+    c["streams"][0]["inputs"] =
+        json!([{ "id": "r", "type": "rtsp", "url": "rtsp://x.example/a", "transport": "quic" }]);
+    assert_eq!(parse_error(&c).0, "streams[0].inputs[0].transport");
 }
 
 #[test]

@@ -31,6 +31,12 @@ pub struct RtpStats {
 pub(crate) struct RtpHeader {
     pub seq: u16,
     pub ssrc: u32,
+    /// Payload type (7 bits).
+    pub pt: u8,
+    /// Marker bit.
+    pub marker: bool,
+    /// RTP timestamp.
+    pub timestamp: u32,
     /// Payload position within the datagram (header, CSRC list, extension and padding removed).
     pub payload: Range<usize>,
 }
@@ -63,6 +69,7 @@ pub(crate) fn parse(d: &[u8]) -> Result<RtpHeader, RtpError> {
     let extension = b0 & 0x10 != 0;
     let csrc = usize::from(b0 & 0x0F);
     let seq = u16::from_be_bytes([fixed[2], fixed[3]]);
+    let timestamp = u32::from_be_bytes([fixed[4], fixed[5], fixed[6], fixed[7]]);
     let ssrc = u32::from_be_bytes([fixed[8], fixed[9], fixed[10], fixed[11]]);
 
     let mut start = FIXED_HEADER + csrc * 4;
@@ -82,6 +89,9 @@ pub(crate) fn parse(d: &[u8]) -> Result<RtpHeader, RtpError> {
     Ok(RtpHeader {
         seq,
         ssrc,
+        pt: fixed[1] & 0x7F,
+        marker: fixed[1] & 0x80 != 0,
+        timestamp,
         payload: start..end,
     })
 }
@@ -198,6 +208,9 @@ mod tests {
         let h = |seq| RtpHeader {
             seq,
             ssrc: 1,
+            pt: PT_MP2T,
+            marker: false,
+            timestamp: 0,
             payload: 12..12,
         };
         for s in [65534u16, 65535, 0, 1] {

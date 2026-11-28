@@ -638,6 +638,32 @@ fn urls_must_be_http() {
 }
 
 #[test]
+fn rtsp_inputs() {
+    let mut c = base();
+    c["streams"][0]["inputs"] =
+        json!([{ "id": "r", "type": "rtsp", "url": "rtsp://admin:pw@cam.example:554/s1" }]);
+    assert_valid(&c);
+    c["streams"][0]["inputs"] =
+        json!([{ "id": "r", "type": "rtsp", "url": "http://cam.example/s1" }]);
+    assert_error(&c, "streams[0].inputs[0].url", "rtsp://");
+    c["streams"][0]["inputs"] = json!([{ "id": "r", "type": "rtsp", "url": "rtsp://user@/s1" }]);
+    assert_error(&c, "streams[0].inputs[0].url", "host");
+    c["streams"][0]["inputs"] =
+        json!([{ "id": "r", "type": "rtsp", "url": "rtsps://cam.example/s1", "transport": "udp" }]);
+    assert_error(&c, "streams[0].inputs[0].transport", "tcp");
+    c["streams"][0]["inputs"] =
+        json!([{ "id": "r", "type": "rtsp", "url": "rtsp://cam.example/s1", "username": "a:b" }]);
+    assert_error(&c, "streams[0].inputs[0].username", "':'");
+    c["streams"][0]["inputs"] = json!([{ "id": "r", "type": "rtsp", "url": "rtsp://cam.example/s1", "username": "u", "password": "${env:bad-name}" }]);
+    assert_error(&c, "streams[0].inputs[0].password", "invalid reference");
+    c["streams"][0]["inputs"] =
+        json!([{ "id": "r", "type": "rtsp", "url": "rtsp://cam.example/s1", "tls_verify": false }]);
+    assert_warning(&c, "streams[0].inputs[0].tls_verify", "rtsps://");
+    c["streams"][0]["inputs"] = json!([{ "id": "r", "type": "rtsp", "url": "rtsp://cam.example/s1", "user_agent": "a\nb" }]);
+    assert_error(&c, "streams[0].inputs[0].user_agent", "control");
+}
+
+#[test]
 fn users_need_unique_names_and_argon2id_hashes() {
     let mut c = base();
     c["users"] = json!([

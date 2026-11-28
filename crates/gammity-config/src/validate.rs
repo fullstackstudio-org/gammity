@@ -14,8 +14,9 @@ use crate::{
         AuthBackend, Config, EpgChannels, EpgDefaults, EpgExport, EpgServices, EpgSource,
         EpgSourceType, Exporter, FileInput, HlsInput, HttpAuthBackend, HttpInput, InfluxApi,
         InfluxExporter, Input, ListenerRole, Output, PidLayout, PlayPolicy, PlayRequire,
-        PreviewMode, Processing, PsiMode, SCHEMA_VERSION, ServiceInfo, SrtInput, SrtMode,
-        SrtOutput, StaticAuthBackend, Stream, StreamEpg, UdpInput, UdpOutput, WebhookExporter,
+        PreviewMode, Processing, PsiMode, RtspInput, RtspTransport, SCHEMA_VERSION, ServiceInfo,
+        SrtInput, SrtMode, SrtOutput, StaticAuthBackend, Stream, StreamEpg, UdpInput, UdpOutput,
+        WebhookExporter,
     },
     secret::{Secret, SecretKind},
 };
@@ -1006,6 +1007,7 @@ impl Validator {
             Input::Http(i) => self.http_input(base, i),
             Input::Hls(i) => self.hls_input(base, i),
             Input::Srt(i) => self.srt_input(base, i),
+            Input::Rtsp(i) => self.rtsp_input(base, i),
             Input::File(i) => self.file_input(base, i),
             Input::Dvb(i) => self.dvb_input(base, i),
             Input::Stream(_) => self.error(
@@ -1063,6 +1065,57 @@ impl Validator {
             i.live_edge_segments,
             1,
         );
+    }
+
+    fn rtsp_input(&mut self, base: &str, i: &RtspInput) {
+        let url = &i.url;
+        let rest = url
+            .strip_prefix("rtsp://")
+            .or_else(|| url.strip_prefix("rtsps://"));
+        let host_ok = rest.is_some_and(|r| {
+            let authority = r.split(['/', '?', '#']).next().unwrap_or("");
+            let host = authority.rsplit('@').next().unwrap_or("");
+            !host.is_empty() && !host.starts_with(':')
+        });
+        if !host_ok || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            self.error(
+                &format!("{base}.url"),
+                "must be an rtsp:// or rtsps:// URL with a host",
+            );
+        }
+        if let Some(password) = &i.password {
+            self.secret(&format!("{base}.password"), password);
+        }
+        if let Some(user) = &i.username
+            && (user.is_empty() || user.contains(['\r', '\n', ':']))
+        {
+            self.error(
+                &format!("{base}.username"),
+                "must not be empty or contain ':' or line breaks",
+            );
+        }
+        if i.user_agent
+            .as_deref()
+            .is_some_and(|ua| ua.chars().any(char::is_control))
+        {
+            self.error(
+                &format!("{base}.user_agent"),
+                "must not contain control characters",
+            );
+        }
+        if !i.tls_verify && !url.starts_with("rtsps://") {
+            self.warn(
+                &format!("{base}.tls_verify"),
+                "is ignored: only relevant for rtsps:// URLs",
+            );
+        }
+        if url.starts_with("rtsps://") && i.transport == RtspTransport::Udp {
+            self.error(
+                &format!("{base}.transport"),
+                "rtsps:// needs transport \"tcp\" (plain RTP over UDP would bypass TLS)",
+            );
+        }
+        self.min(&format!("{base}.connect_timeout_s"), i.connect_timeout_s, 1);
     }
 
     fn file_input(&mut self, base: &str, i: &FileInput) {
