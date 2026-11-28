@@ -3,6 +3,7 @@
   // (inputs, outputs, analysis) is polled once a second; the Sessions tab reads the live session list.
   import type { AnalyzerInfo, PidKind, PsiTree, StreamStatus } from '../lib/api-types';
   import { api, ApiFailure, errorText } from '../lib/api';
+  import { auth } from '../lib/auth.svelte';
   import { bitrate, bytes, capital, dateTime, duration, hex, int } from '../lib/format';
   import { live } from '../lib/live.svelte';
   import { streamHref, streamTabs, type StreamTab } from '../lib/router.svelte';
@@ -242,16 +243,18 @@
                 <span class="t-small num">for {duration((live.now - row.online_since_ms) / 1000)}</span>
               {/if}
             </div>
-            <ConfirmButton
-              label="Restart stream"
-              confirmText="Restart this stream?"
-              busy={restarting}
-              disabled={!row.enabled}
-              title={row.enabled ? 'Restart the stream task and its inputs' : 'The stream is off'}
-              onconfirm={restart}
-            >
-              {#snippet icon()}<Icon name="restart" size={15} />{/snippet}
-            </ConfirmButton>
+            {#if auth.canOperate}
+              <ConfirmButton
+                label="Restart stream"
+                confirmText="Restart this stream?"
+                busy={restarting}
+                disabled={!row.enabled}
+                title={row.enabled ? 'Restart the stream task and its inputs' : 'The stream is off'}
+                onconfirm={restart}
+              >
+                {#snippet icon()}<Icon name="restart" size={15} />{/snippet}
+              </ConfirmButton>
+            {/if}
           </div>
           {#if row.issue}<p class="issue">{capital(row.issue)}. Check the source or switch to a backup input.</p>{/if}
 

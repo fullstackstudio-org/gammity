@@ -1048,6 +1048,57 @@
       ],
       "type": "object"
     },
+    "LoginRequest": {
+      "additionalProperties": false,
+      "description": "`POST /auth/login` request body.",
+      "properties": {
+        "password": {
+          "description": "Password.",
+          "type": "string"
+        },
+        "user": {
+          "description": "User name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "user",
+        "password"
+      ],
+      "type": "object"
+    },
+    "MeInfo": {
+      "description": "`GET /auth/me` and `POST /auth/login`: who the client is.",
+      "properties": {
+        "auth_enabled": {
+          "description": "Whether login is in effect (false: no users configured, localhost only).",
+          "type": "boolean"
+        },
+        "csrf_token": {
+          "description": "Token to send in `X-CSRF-Token` on mutating requests (session logins only).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "$ref": "#/$defs/UserRole",
+          "description": "Role."
+        },
+        "user": {
+          "description": "User (or API token) name; `None` for the anonymous localhost administrator when no\nusers are configured.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "role",
+        "auth_enabled"
+      ],
+      "type": "object"
+    },
     "NetRate": {
       "description": "Network interface rates.",
       "properties": {
@@ -2354,6 +2405,31 @@
       ],
       "type": "object"
     },
+    "UserRole": {
+      "description": "Role of a dashboard user or API token.",
+      "oneOf": [
+        {
+          "const": "admin",
+          "description": "Everything.",
+          "type": "string"
+        },
+        {
+          "const": "operator",
+          "description": "Read access plus stream actions (restart, switch input, close sessions).",
+          "type": "string"
+        },
+        {
+          "const": "observer",
+          "description": "Read-only.",
+          "type": "string"
+        },
+        {
+          "const": "stream",
+          "description": "Stream delivery only; no API access.",
+          "type": "string"
+        }
+      ]
+    },
     "WsError": {
       "description": "A protocol error (`error`).",
       "properties": {
@@ -2403,6 +2479,12 @@
     "log_line": {
       "$ref": "#/$defs/LogLine"
     },
+    "login_request": {
+      "$ref": "#/$defs/LoginRequest"
+    },
+    "me": {
+      "$ref": "#/$defs/MeInfo"
+    },
     "reload": {
       "$ref": "#/$defs/ReloadResponse"
     },
@@ -2437,7 +2519,9 @@
     "client_message",
     "epg_source",
     "epg_channel",
-    "epg_now_next"
+    "epg_now_next",
+    "login_request",
+    "me"
   ],
   "title": "gammity API",
   "type": "object"

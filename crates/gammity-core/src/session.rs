@@ -18,6 +18,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use tokio_util::sync::CancellationToken;
 
+use crate::access::AccessGate;
 use crate::output::OutputId;
 use crate::stats::Counter;
 use crate::stream::StreamId;
@@ -329,6 +330,7 @@ pub struct SessionSnapshot {
 struct Inner {
     next_id: AtomicU64,
     sessions: Mutex<BTreeMap<SessionId, Arc<Session>>>,
+    access: AccessGate,
 }
 
 impl Inner {
@@ -347,6 +349,12 @@ impl SessionRegistry {
     /// An empty registry.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The access gate every output that records sessions here asks before admitting a
+    /// client. It admits everybody until a policy is installed with [`AccessGate::set`].
+    pub fn access(&self) -> &AccessGate {
+        &self.inner.access
     }
 
     /// Opens a session. With `max_clients`, fails with [`SessionError::Full`] when the

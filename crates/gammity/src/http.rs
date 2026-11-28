@@ -79,9 +79,9 @@ impl Listeners {
 
     /// Brings the listeners in line with `configured`. Returns the listeners that could not
     /// be started (with the reason); the others run. `users` is the number of configured
-    /// users. Until login exists the api and ui roles only serve loopback peers whatever
-    /// `users` is (the router enforces that, see [`gammity_api::loopback_only`]), and binding
-    /// them to a non-loopback address is always warned about.
+    /// users. Without users the api and ui roles only serve loopback clients (the router
+    /// enforces that, see [`gammity_api::loopback_only`]), and binding them to a non-loopback
+    /// address is warned about.
     pub async fn apply(
         &mut self,
         configured: &[Listener],
@@ -152,16 +152,10 @@ impl Listeners {
     }
 }
 
-/// Warns that an api/ui listener on a non-loopback address refuses non-loopback peers while
+/// Warns that an api/ui listener on a non-loopback address refuses non-loopback clients while
 /// the API is loopback-only ([`gammity_api::loopback_only`]).
 fn warn_non_loopback(bind: SocketAddr, users: usize) {
-    if !gammity_api::AUTH_IMPLEMENTED {
-        tracing::warn!(
-            %bind,
-            "login is not implemented yet: the api/ui roles of this listener refuse every \
-             connection that does not come from localhost (also when users are configured)"
-        );
-    } else if gammity_api::loopback_only(users) {
+    if gammity_api::loopback_only(users) {
         tracing::warn!(
             %bind,
             "no users are configured: the api/ui roles of this listener only accept \

@@ -2,8 +2,57 @@
 
 The API lives under `/api/v1` (role `api` of a listener), the dashboard on the same listener (role `ui`).
 As long as there are no users in the config, both roles only accept connections from localhost
-(`/api/v1/health` is always open), and gammity warns in the log when such a listener is bound to another address.
+(`/api/v1/health` is always open), the localhost client is an anonymous administrator, every request must carry a
+loopback `Host` (against DNS rebinding), and gammity warns in the log when such a listener is bound to another
+address. With users, the API is reachable from the network but needs a login (see Authentication).
 Mutating requests and the WebSocket upgrade check `Origin` (same host or a loopback name).
+
+## Authentication
+
+- `POST /api/v1/auth/login` with `{ "user", "password" }` sets the `gammity_session` cookie (`HttpOnly`,
+  `SameSite=Strict`, `Path=/`, `Secure` when a trusted proxy reports `X-Forwarded-Proto: https`) and returns
+  `MeInfo` (`user`, `role`, `csrf_token`, `auth_enabled`). `POST /auth/logout` ends the session, `GET /auth/me`
+  says who you are (401 when nobody). Sessions live in memory, their lifetime (`auth.session_ttl_s`) slides with
+  every request, and they end at the next request once the user is removed, disabled or no longer allowed from the
+  client address (after a config reload).
+- Wrong logins: after `auth.login_rate_limit` (5) failures within a minute, one client address gets 429 (with
+  `Retry-After`) for 60 seconds. Passwords are argon2id (`gammity hash-password`); neither passwords nor user names
+  of failed logins are logged.
+- API tokens for scripts: `gammity token create --name ci --role operator` prints the token once and the
+  `api_tokens` entry (SHA-256 only) to add. Send it as `Authorization: Bearer <token>`; an invalid token is 401
+  `invalid_token`.
+- CSRF: cookie-authenticated mutating requests need the session's `csrf_token` in `X-CSRF-Token` (403
+  `csrf_failed`) on top of the `Origin` check and `SameSite=Strict`. Bearer requests need neither cookie nor CSRF
+  token.
+- The client address (rate limit, user `allow` lists, loopback rule) honours `http.trusted_proxies` like the play
+  routes do.
+
+Roles (one matrix in `crates/gammity-api/src/auth/roles.rs`; unknown reads need `observer`, unknown mutations
+`admin`):
+
+| Route | admin | operator | observer | stream |
+|---|:-:|:-:|:-:|:-:|
+| `GET` anything (config with secrets as `***`, streams, sessions, logs, system, EPG, WebSocket) | yes | yes | yes | no |
+| `POST /streams/{id}/restart`, `POST /streams/{id}/input`, `DELETE /sessions/{id}`, `POST /epg/sources/{id}/refresh` | yes | yes | no | no |
+| `POST /config/reload` and every other mutation | yes | no | no | no |
+
+The WebSocket authenticates with the session cookie (or a Bearer token); `hello.role` names the role, and the
+connection is closed within 5 seconds after a logout, an expired session or a removed user.
+
+## Stream access (`auth.play`)
+
+The policy of a client is the most specific of `outputs[].play` (HTTP-TS and SRT outputs), `streams[].play` and
+`auth.play`. `deny` always wins, a non-empty `allow` must contain the client, then `require`:
+
+- `none`: everyone;
+- `user`: a dashboard session cookie or `Authorization: Bearer` API token (any role, also `stream`); 401 otherwise;
+- `token`: `?token=<hex>&expires=<unix seconds>` with `token = hex(HMAC-SHA256(token_secret, "<stream id>|<expires>"))`,
+  or `"<stream id>|<expires>|<client ip>"` with `token_bind_ip`. One token covers every URL of the stream.
+  `GAMMITY_TOKEN_SECRET=... gammity token sign --stream a --ttl 3600 [--ip 192.0.2.1]` prints the query string.
+
+SRT listener outputs only apply `allow`/`deny` for now (a refused caller is disconnected right after the
+handshake); `require` for SRT comes with the auth backends of task 3.4b. The user of a decision is recorded in the
+session.
 
 ## Responses
 
@@ -44,7 +93,7 @@ that keeps the queue full for 10 s (or whose socket accepts nothing for 15 s) is
 A session is one connected client: a viewer of an HTTP-TS output now, HLS, DASH and SRT callers later. Each
 `SessionInfo` has the stream and output, the `protocol` (`http_ts`, `hls`, `dash`, `srt`), the client `ip`
 (`remote` adds the port when it is known), the `user_agent` (HTTP) or `peer_info` (SRT stream id and peer version),
-the `user` once login exists, the request `query` parameters, `started_at_ms`, `age_s`, `bytes_sent` and
+the `user` (from the access decision), the request `query` parameters, `started_at_ms`, `age_s`, `bytes_sent` and
 `bitrate_bps` (the bytes of the last second, computed by the `StatsHub`).
 
 Subscribing to `sessions` sends a `sessions.snapshot` (`seq`, all sessions, oldest first). After that, once a second

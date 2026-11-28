@@ -1,0 +1,152 @@
+//! The route -> role matrix of the API, in one place.
+//!
+//! Every API route needs one [`Level`]. Routes in [`MATRIX`] get theirs explicitly; any other
+//! route falls back to [`Level::Read`] for safe methods (GET, HEAD, OPTIONS) and
+//! [`Level::Admin`] for everything else, so a route added later is never more open than
+//! intended.
+//!
+//! | Level     | admin | operator | observer | stream |
+//! |-----------|:-----:|:--------:|:--------:|:------:|
+//! | `Public`  |  yes  |   yes    |   yes    |  yes   |
+//! | `Read`    |  yes  |   yes    |   yes    |   no   |
+//! | `Operate` |  yes  |   yes    |    no    |   no   |
+//! | `Admin`   |  yes  |    no    |    no    |   no   |
+
+use axum::http::Method;
+use gammity_config::model::Role;
+
+/// What a route requires.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    /// No authentication (the handler may still look at the caller).
+    Public,
+    /// Any dashboard role: admin, operator, observer.
+    Read,
+    /// Stream actions: admin and operator.
+    Operate,
+    /// Config and user changes: admin only.
+    Admin,
+}
+
+/// Which methods an entry of the matrix applies to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum On {
+    Any,
+    Get,
+    Post,
+    Delete,
+}
+
+impl On {
+    fn matches(self, method: &Method) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Get => method == Method::GET || method == Method::HEAD,
+            Self::Post => method == Method::POST,
+            Self::Delete => method == Method::DELETE,
+        }
+    }
+}
+
+/// Explicit levels; `*` matches exactly one path segment. Paths are relative to `/api/v1`.
+const MATRIX: &[(On, &str, Level)] = &[
+    (On::Any, "/health", Level::Public),
+    (On::Post, "/auth/login", Level::Public),
+    (On::Post, "/auth/logout", Level::Public),
+    (On::Get, "/auth/me", Level::Public),
+    // Stream actions.
+    (On::Post, "/streams/*/restart", Level::Operate),
+    (On::Post, "/streams/*/input", Level::Operate),
+    (On::Delete, "/sessions/*", Level::Operate),
+    (On::Post, "/epg/sources/*/refresh", Level::Operate),
+    // Config and users.
+    (On::Post, "/config/reload", Level::Admin),
+    (On::Post, "/config/validate", Level::Admin),
+    (On::Get, "/users", Level::Admin),
+];
+
+fn path_matches(pattern: &str, path: &str) -> bool {
+    let mut p = pattern.split('/');
+    let mut q = path.trim_end_matches('/').split('/');
+    loop {
+        match (p.next(), q.next()) {
+            (None, None) => return true,
+            (Some("*"), Some(seg)) if !seg.is_empty() => {}
+            (Some(a), Some(b)) if a == b => {}
+            _ => return false,
+        }
+    }
+}
+
+/// The level `method path` requires.
+#[must_use]
+pub fn required(method: &Method, path: &str) -> Level {
+    MATRIX
+        .iter()
+        .find(|(on, pattern, _)| on.matches(method) && path_matches(pattern, path))
+        .map_or_else(
+            || {
+                if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
+                    Level::Read
+                } else {
+                    Level::Admin
+                }
+            },
+            |(_, _, level)| *level,
+        )
+}
+
+/// Whether `role` may use a route of `level`.
+#[must_use]
+pub fn permits(role: Role, level: Level) -> bool {
+    match role {
+        Role::Admin => true,
+        Role::Operator => level <= Level::Operate,
+        Role::Observer => level <= Level::Read,
+        Role::Stream => level == Level::Public,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_and_default_levels() {
+        assert_eq!(required(&Method::GET, "/health"), Level::Public);
+        assert_eq!(required(&Method::POST, "/auth/login"), Level::Public);
+        assert_eq!(required(&Method::GET, "/streams"), Level::Read);
+        assert_eq!(required(&Method::GET, "/ws"), Level::Read);
+        assert_eq!(
+            required(&Method::POST, "/streams/a/restart"),
+            Level::Operate
+        );
+        assert_eq!(required(&Method::DELETE, "/sessions/7"), Level::Operate);
+        assert_eq!(required(&Method::POST, "/config/reload"), Level::Admin);
+        // Unknown mutations default to admin, unknown reads to read.
+        assert_eq!(required(&Method::PUT, "/streams/a"), Level::Admin);
+        assert_eq!(
+            required(&Method::POST, "/streams/a/b/restart"),
+            Level::Admin
+        );
+        assert_eq!(required(&Method::GET, "/whatever"), Level::Read);
+        // `*` never matches an empty segment.
+        assert_eq!(required(&Method::POST, "/streams//restart"), Level::Admin);
+    }
+
+    #[test]
+    fn role_permissions() {
+        use Level::{Admin, Operate, Public, Read};
+        let table = [
+            (Role::Admin, [true, true, true, true]),
+            (Role::Operator, [true, true, true, false]),
+            (Role::Observer, [true, true, false, false]),
+            (Role::Stream, [true, false, false, false]),
+        ];
+        for (role, expected) in table {
+            for (level, want) in [Public, Read, Operate, Admin].into_iter().zip(expected) {
+                assert_eq!(permits(role, level), want, "{role:?} {level:?}");
+            }
+        }
+    }
+}

@@ -3,6 +3,7 @@
   // button to read the file again.
   import type { ConfigView, ReloadResponse } from '../lib/api-types';
   import { api, ApiFailure, errorText } from '../lib/api';
+  import { auth } from '../lib/auth.svelte';
   import { shortRevision } from '../lib/format';
   import { live } from '../lib/live.svelte';
   import { toasts } from '../lib/toast.svelte';
@@ -86,10 +87,12 @@
 <div class="pg">
   <div class="top">
     <p class="t-small intro">The running config, read-only. Edit the file on disk and reload it here.</p>
-    <button type="button" class="btn primary" disabled={reloading} onclick={reload}>
-      <Icon name="restart" size={16} />
-      {reloading ? 'Reloading' : 'Reload config'}
-    </button>
+    {#if auth.canAdmin}
+      <button type="button" class="btn primary" disabled={reloading} onclick={reload}>
+        <Icon name="restart" size={16} />
+        {reloading ? 'Reloading' : 'Reload config'}
+      </button>
+    {/if}
   </div>
 
   {#if failure}

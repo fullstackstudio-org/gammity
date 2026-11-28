@@ -3,13 +3,16 @@
 //! REST responses use the envelope of the plan: `{ "ok": true, "data": ..., "revision": ... }`
 //! and `{ "ok": false, "error": { "code", "message", "details" } }`.
 //!
-//! Until login exists (task 3.4, see [`AUTH_IMPLEMENTED`]) the API and the UI are only served
-//! to loopback peers, whether or not the config has users: a configured user cannot log in
-//! yet, so it must not open the API to the network. In that loopback-only mode every API and
-//! UI request (any method, including the WebSocket upgrade) must also carry a loopback `Host`
-//! (or the listener's own address), which stops DNS rebinding. Mutating requests and the
-//! WebSocket upgrade additionally check that `Origin`, when present, is the page's own host or
-//! a loopback name. Play routes are not subject to any of this: they serve media to players.
+//! Without users in the config the API and the UI are only served to loopback clients, and
+//! the localhost client is an anonymous administrator. In that loopback-only mode every API
+//! and UI request (any method, including the WebSocket upgrade) must also carry a loopback
+//! `Host` (or the listener's own address), which stops DNS rebinding. With users, every API
+//! request except the public ones (health, login, logout, me) must be authenticated (session
+//! cookie or API token, see [`crate::auth`]) and its role must permit the route (the matrix in
+//! [`crate::auth::roles`]). In both modes mutating requests and the WebSocket upgrade check
+//! that `Origin`, when present, is the page's own host or a loopback name, and cookie-
+//! authenticated mutations need the session's CSRF token in `X-CSRF-Token`. Play routes are
+//! not subject to any of this: they have their own access policy (`auth.play`).
 //!
 //! The `revision` in API responses is the short form (first 16 hex characters, see
 //! [`gammity_config::Revision::short`]); `If-Match` accepts the short and the full form
@@ -19,7 +22,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{ConnectInfo, Path, Query, Request, State, WebSocketUpgrade},
     http::{HeaderMap, Method, StatusCode, header},
     middleware::{self, Next},
@@ -32,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
+use crate::auth::{self, ClientIp, Principal, Via, roles};
 use crate::dto::{
     ConfigView, ErrorDetail, LogLevel, LogLine, ReloadResponse, ReloadResult, SessionInfo,
 };
@@ -109,6 +113,9 @@ pub fn router_with_api(
         let routes: Router<AppState> = match api {
             Some(api) => Router::new()
                 .route("/health", get(health))
+                .route("/auth/login", post(auth::handlers::login))
+                .route("/auth/logout", post(auth::handlers::logout))
+                .route("/auth/me", get(auth::handlers::me))
                 .route("/config", get(get_config))
                 .route("/config/schema", get(get_schema))
                 .route("/config/reload", post(reload_config))
@@ -181,16 +188,12 @@ fn peer_of(request: &Request) -> Option<IpAddr> {
         .map(|c| c.0.ip().to_canonical())
 }
 
-/// Whether login (task 3.4: sessions, tokens, roles) is implemented.
-///
-/// Until it is, configured users cannot authenticate, so their presence must not open the
-/// API and the UI to non-loopback peers: the api/ui roles stay loopback-only (with the `Host`
-/// check against DNS rebinding) regardless of `users`. Task 3.4 flips this together with the
-/// authentication middleware.
-pub const AUTH_IMPLEMENTED: bool = false;
+/// Whether login (task 3.4: sessions, tokens, roles) is implemented. Kept for callers that
+/// word their warnings on it.
+pub const AUTH_IMPLEMENTED: bool = true;
 
-/// Whether the api/ui roles only serve loopback peers: always until login exists, and after
-/// that as long as the config has no users (Security Considerations).
+/// Whether the api/ui roles only serve loopback clients: as long as the config has no users
+/// (Security Considerations).
 #[must_use]
 pub fn loopback_only(users: usize) -> bool {
     !AUTH_IMPLEMENTED || users == 0
@@ -201,19 +204,21 @@ pub fn loopback_only(users: usize) -> bool {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ListenerAddr(pub(crate) SocketAddr);
 
-/// In loopback-only mode only loopback peers may use the API and the UI. A request without a
-/// known peer (no `ConnectInfo`) is denied as well.
-fn loopback_only_violation(api: &ApiState, peer: Option<IpAddr>) -> Option<Response> {
+/// In loopback-only mode only loopback clients may use the API and the UI. The client is the
+/// peer, or the forwarded client when the peer is a trusted proxy (so a local reverse proxy
+/// does not open the API to the network). A request without a known peer (no `ConnectInfo`)
+/// is denied as well.
+fn loopback_only_violation(api: &ApiState, client: Option<IpAddr>) -> Option<Response> {
     let users = api.config().config().users.len();
-    if !loopback_only(users) || peer.is_some_and(|p| p.is_loopback()) {
+    if !loopback_only(users) || client.is_some_and(|p| p.is_loopback()) {
         return None;
     }
-    let message = if users == 0 {
-        "no users are configured yet: the API is only reachable via localhost"
-    } else {
-        "login is not supported yet: the API is only reachable via localhost"
-    };
-    Some(fail(StatusCode::FORBIDDEN, "forbidden", message, &[]))
+    Some(fail(
+        StatusCode::FORBIDDEN,
+        "forbidden",
+        "no users are configured yet: the API is only reachable via localhost",
+        &[],
+    ))
 }
 
 /// The host name of a `Host` value or URL authority: without port and IPv6 brackets,
@@ -300,16 +305,24 @@ fn origin_allowed(headers: &HeaderMap) -> bool {
 const HEALTH_PATH: &str = "/health";
 const WS_PATH: &str = "/ws";
 
-async fn guard(State(api): State<ApiState>, request: Request, next: Next) -> Response {
-    let path = request.uri().path();
+async fn guard(State(api): State<ApiState>, mut request: Request, next: Next) -> Response {
+    let path = request.uri().path().to_owned();
     if path == HEALTH_PATH {
         return next.run(request).await;
     }
-    if let Some(denied) = loopback_only_violation(&api, peer_of(&request)) {
-        return denied;
-    }
-    if let Some(denied) = host_violation(&api, &request) {
-        return denied;
+    let peer = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0);
+    let client = api.auth().client_ip(peer, request.headers());
+    let loopback = loopback_only(api.config().config().users.len());
+    if loopback {
+        if let Some(denied) = loopback_only_violation(&api, client) {
+            return denied;
+        }
+        if let Some(denied) = host_violation(&api, &request) {
+            return denied;
+        }
     }
     let safe = matches!(
         *request.method(),
@@ -323,6 +336,57 @@ async fn guard(State(api): State<ApiState>, request: Request, next: Next) -> Res
             "the Origin address is not allowed",
             &[],
         );
+    }
+
+    let principal = match api.auth().identify(request.headers(), client) {
+        Ok(p) => p,
+        Err(auth::AuthError::InvalidToken) => {
+            return fail(
+                StatusCode::UNAUTHORIZED,
+                "invalid_token",
+                "the API token is not valid",
+                &[],
+            );
+        }
+    };
+    let principal = principal.or_else(|| loopback.then(Principal::loopback));
+    let level = roles::required(request.method(), &path);
+    if level != roles::Level::Public {
+        let Some(p) = &principal else {
+            return fail(
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+                "login required",
+                &[],
+            );
+        };
+        if !roles::permits(p.role, level) {
+            return fail(
+                StatusCode::FORBIDDEN,
+                "forbidden_role",
+                "your role does not allow this",
+                &[],
+            );
+        }
+        if !safe
+            && let Via::Session { csrf, .. } = &p.via
+            && !request
+                .headers()
+                .get(auth::CSRF_HEADER)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| auth::crypto::ct_eq(v.as_bytes(), csrf.as_bytes()))
+        {
+            return fail(
+                StatusCode::FORBIDDEN,
+                "csrf_failed",
+                "missing or wrong X-CSRF-Token header",
+                &[],
+            );
+        }
+    }
+    request.extensions_mut().insert(ClientIp(client));
+    if let Some(p) = principal {
+        request.extensions_mut().insert(p);
     }
     next.run(request).await
 }
@@ -523,12 +587,41 @@ async fn logs(State(api): State<ApiState>, Query(query): Query<LogQuery>) -> Res
     ok(&api, &lines)
 }
 
-async fn ws_upgrade(State(api): State<ApiState>, upgrade: WebSocketUpgrade) -> Response {
+/// How often an open WebSocket re-checks that its credentials are still valid.
+const WS_RECHECK: Duration = Duration::from_secs(5);
+
+async fn ws_upgrade(
+    State(api): State<ApiState>,
+    Extension(principal): Extension<Principal>,
+    upgrade: WebSocketUpgrade,
+) -> Response {
     upgrade
         .max_message_size(ws::MAX_CLIENT_MESSAGE)
         .on_upgrade(move |socket| async move {
             let limits = api.ws_limits();
-            let reason = ws::run_connection(socket, &api, limits, api.cancel().clone()).await;
+            let cancel = api.cancel().child_token();
+            // A logout, an expired session or a removed/disabled user ends the connection.
+            let watch = {
+                let auth = api.auth().clone();
+                let cancel = cancel.clone();
+                let principal = principal.clone();
+                tokio::spawn(async move {
+                    let mut tick = tokio::time::interval(WS_RECHECK);
+                    loop {
+                        tokio::select! {
+                            () = cancel.cancelled() => break,
+                            _ = tick.tick() => if !auth.still_valid(&principal) {
+                                cancel.cancel();
+                                break;
+                            },
+                        }
+                    }
+                })
+            };
+            let role = auth::user_role(principal.role);
+            let reason = ws::run_connection_as(socket, &api, limits, cancel.clone(), role).await;
+            cancel.cancel();
+            watch.abort();
             tracing::debug!(?reason, "websocket connection ended");
         })
 }
@@ -538,7 +631,16 @@ async fn ws_upgrade(State(api): State<ApiState>, upgrade: WebSocketUpgrade) -> R
 /// Unknown `/api` paths are a JSON 404 (never the SPA); play paths go to the play router;
 /// everything else is the SPA.
 async fn fallback(State(state): State<AppState>, request: Request) -> Response {
-    let peer = peer_of(&request);
+    let client = match &state.api {
+        Some(api) => {
+            let connect = request
+                .extensions()
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|c| c.0);
+            api.auth().client_ip(connect, request.headers())
+        }
+        None => peer_of(&request),
+    };
     // Only applied to the UI below, never to play paths.
     let host_denied = state
         .api
@@ -554,7 +656,9 @@ async fn fallback(State(state): State<AppState>, request: Request) -> Response {
             .extensions
             .get::<ConnectInfo<SocketAddr>>()
             .map(|c| c.0);
-        if let Some(response) = play::serve(play, &parts.method, &parts.uri, &parts.headers, peer) {
+        if let Some(response) =
+            play::serve(play, &parts.method, &parts.uri, &parts.headers, peer).await
+        {
             return response;
         }
     }
@@ -562,7 +666,7 @@ async fn fallback(State(state): State<AppState>, request: Request) -> Response {
         return (StatusCode::NOT_FOUND, "not found\n").into_response();
     }
     if let Some(api) = &state.api
-        && let Some(denied) = loopback_only_violation(api, peer)
+        && let Some(denied) = loopback_only_violation(api, client)
     {
         return denied;
     }
@@ -634,10 +738,9 @@ mod tests {
     }
 
     #[test]
-    fn auth_gate_keeps_loopback_only_until_login_exists() {
-        // Task 3.4 updates this test together with `AUTH_IMPLEMENTED`.
+    fn loopback_only_without_users() {
         assert!(loopback_only(0));
-        assert!(loopback_only(3));
+        assert!(!loopback_only(3));
     }
 
     #[test]

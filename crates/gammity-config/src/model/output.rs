@@ -6,6 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
+    auth::PlayPolicy,
     defaults::{self as d, is_default, is_false},
     input::SrtMode,
 };
@@ -149,6 +150,9 @@ pub struct HttpTsOutput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub client_buffer_kb: Option<u32>,
+    /// Access policy for this output; replaces the stream's `play` and `auth.play`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play: Option<PlayPolicy>,
 }
 
 /// Segment container of an HLS output.
@@ -277,6 +281,10 @@ pub struct SrtOutput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub max_clients: Option<u32>,
+    /// Access policy for callers of this listener; replaces the stream's `play` and
+    /// `auth.play`. Only `allow`/`deny` apply to SRT for now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play: Option<PlayPolicy>,
 }
 
 /// When preview images are produced.

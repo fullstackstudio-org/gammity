@@ -42,6 +42,11 @@ enum Command {
     Schema,
     /// Hash a password for use in the configuration file.
     HashPassword,
+    /// API tokens and signed play URLs.
+    Token {
+        #[command(subcommand)]
+        command: TokenCommand,
+    },
     /// Write a starter configuration file.
     Init {
         /// Where to write the configuration file.
@@ -49,6 +54,51 @@ enum Command {
     },
     /// Print the version.
     Version,
+}
+
+#[derive(Debug, Subcommand)]
+enum TokenCommand {
+    /// Create an API token: prints the token once and the `api_tokens` entry to add.
+    Create {
+        /// Name of the token (unique).
+        #[arg(long)]
+        name: String,
+        /// Role of the token.
+        #[arg(long, value_enum, default_value = "observer")]
+        role: RoleArg,
+    },
+    /// Print `token=...&expires=...` for a stream with `play.require = "token"`. The secret
+    /// comes from GAMMITY_TOKEN_SECRET or stdin.
+    Sign {
+        /// Stream id.
+        #[arg(long)]
+        stream: String,
+        /// Validity in seconds.
+        #[arg(long, default_value_t = 3600)]
+        ttl: u64,
+        /// Bind the token to this client address (for `token_bind_ip`).
+        #[arg(long)]
+        ip: Option<std::net::IpAddr>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum RoleArg {
+    Admin,
+    Operator,
+    Observer,
+    Stream,
+}
+
+impl From<RoleArg> for gammity_config::model::Role {
+    fn from(r: RoleArg) -> Self {
+        match r {
+            RoleArg::Admin => Self::Admin,
+            RoleArg::Operator => Self::Operator,
+            RoleArg::Observer => Self::Observer,
+            RoleArg::Stream => Self::Stream,
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -63,6 +113,10 @@ fn main() -> ExitCode {
         Command::Schema => report(cli::schema::run().map_err(Into::into)),
         Command::HashPassword => report(cli::hash_password::run()),
         Command::Init { path } => report(cli::init::run(&path)),
+        Command::Token { command } => match command {
+            TokenCommand::Create { name, role } => report(cli::token::create(&name, role.into())),
+            TokenCommand::Sign { stream, ttl, ip } => report(cli::token::sign(&stream, ttl, ip)),
+        },
     }
 }
 

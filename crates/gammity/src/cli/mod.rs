@@ -6,6 +6,7 @@ pub mod check;
 pub mod hash_password;
 pub mod init;
 pub mod schema;
+pub mod token;
 
 /// Print findings to stderr, errors first-class and warnings marked as such.
 pub fn print_issues(issues: &[Issue]) {
