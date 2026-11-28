@@ -12,7 +12,7 @@ const PLACEHOLDER: &str = r#"<!doctype html>
 <title>gammity</title>
 </head>
 <body>
-<p>gammity &mdash; UI niet gebouwd, draai npm run build in ui/</p>
+<p>gammity &mdash; UI not built, run npm run build in ui/</p>
 </body>
 </html>
 "#;

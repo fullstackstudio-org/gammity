@@ -22,8 +22,7 @@ fn generate_password() -> Result<String> {
     let mut password = String::with_capacity(PASSWORD_LEN);
     let mut buf = [0u8; 64];
     while password.len() < PASSWORD_LEN {
-        getrandom::fill(&mut buf)
-            .map_err(|e| anyhow!("geen willekeurige bytes beschikbaar: {e}"))?;
+        getrandom::fill(&mut buf).map_err(|e| anyhow!("no random bytes available: {e}"))?;
         for &byte in &buf {
             if usize::from(byte) < limit && password.len() < PASSWORD_LEN {
                 password.push(char::from(ALPHABET[usize::from(byte) % ALPHABET.len()]));
@@ -60,7 +59,7 @@ pub fn run(path: &Path) -> Result<()> {
     let config = starter_config(hash_password::hash(&password)?)?;
     let issues = gammity_config::validate(&config);
     if gammity_config::has_errors(&issues) {
-        bail!("interne fout: de startconfiguratie is ongeldig: {issues:?}");
+        bail!("internal error: the starter configuration is invalid: {issues:?}");
     }
 
     let mut file = OpenOptions::new()
@@ -70,18 +69,18 @@ pub fn run(path: &Path) -> Result<()> {
         .open(path)
         .map_err(|e| match e.kind() {
             ErrorKind::AlreadyExists => {
-                anyhow!("{} bestaat al, er is niets overschreven", path.display())
+                anyhow!("{} already exists, nothing was overwritten", path.display())
             }
-            _ => anyhow!(e).context(format!("kan {} niet aanmaken", path.display())),
+            _ => anyhow!(e).context(format!("cannot create {}", path.display())),
         })?;
     file.write_all(config.to_canonical_json().as_bytes())
-        .with_context(|| format!("kan niet schrijven naar {}", path.display()))?;
+        .with_context(|| format!("cannot write to {}", path.display()))?;
     file.sync_all()?;
 
-    println!("Configuratie geschreven naar {}", path.display());
-    println!("Gebruiker: admin");
-    println!("Wachtwoord: {password}");
-    println!("Dit wachtwoord wordt maar één keer getoond; bewaar het nu.");
+    println!("Configuration written to {}", path.display());
+    println!("User: admin");
+    println!("Password: {password}");
+    println!("This password is shown only once; save it now.");
     Ok(())
 }
 
@@ -120,7 +119,7 @@ mod tests {
         assert!(gammity_config::load_str(&written).is_ok());
 
         let err = run(&path).unwrap_err().to_string();
-        assert!(err.contains("bestaat al"), "{err}");
+        assert!(err.contains("already exists"), "{err}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
 
         use std::os::unix::fs::PermissionsExt;

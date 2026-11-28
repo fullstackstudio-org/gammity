@@ -120,7 +120,7 @@ impl ConfigProblem {
                 message,
             } => vec![Self {
                 path: String::new(),
-                message: format!("ongeldige JSON op regel {line}, kolom {column}: {message}"),
+                message: format!("invalid JSON at line {line}, column {column}: {message}"),
                 line: Some(*line),
                 column: Some(*column),
             }],
@@ -510,7 +510,7 @@ fn decode(bytes: &[u8]) -> Result<String, ConfigError> {
     String::from_utf8(bytes.to_vec()).map_err(|e| ConfigError::Syntax {
         line: 1,
         column: 1,
-        message: format!("het bestand is geen geldige UTF-8: {e}"),
+        message: format!("the file is not valid UTF-8: {e}"),
     })
 }
 
@@ -671,7 +671,7 @@ mod tests {
             Err(MutationError::NotImplemented)
         );
         let invalid = store.apply_mutation(rev.short(), |c: &mut Config| {
-            c.streams[0].id = "Ongeldig Id".to_owned();
+            c.streams[0].id = "Invalid Id".to_owned();
             Ok(())
         });
         assert!(matches!(invalid, Err(MutationError::Invalid(_))));

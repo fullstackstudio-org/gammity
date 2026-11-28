@@ -1,68 +1,68 @@
-# Onderzoek: Cesbo Astra (november 2026)
+# Research: Cesbo Astra (November 2026)
 
-Bronnen: [astra.cesbo.com](https://astra.cesbo.com/en/), [llms-full.txt](https://astra.cesbo.com/llms-full.txt),
+Sources: [astra.cesbo.com](https://astra.cesbo.com/en/), [llms-full.txt](https://astra.cesbo.com/llms-full.txt),
 [streams](https://astra.cesbo.com/en/streams/), [changelog](https://astra.cesbo.com/en/changelog/),
 [SRT input](https://astra.cesbo.com/en/receiving/srt/), [remap](https://astra.cesbo.com/en/streams/processing/remap/),
-[CC-errors](https://astra.cesbo.com/en/troubleshooting/stream/cc-error/).
+[CC errors](https://astra.cesbo.com/en/troubleshooting/stream/cc-error/).
 
-Astra is een Linux-applicatie (één binary, Lua intern, gesloten bron, licentie met online check) die op
-**MPEG-TS-niveau** werkt: geen transcoding, wel demux/remux, PID-bewerking, descrambling en monitoring.
+Astra is a Linux application (one binary, Lua inside, closed source, licence with an online check) that works at
+the **MPEG-TS level**: no transcoding, but demux/remux, PID editing, descrambling and monitoring.
 
 ## Inputs
-Adresformaat: `scheme://...#optie1&optie2=waarde`.
+Address format: `scheme://...#option1&option2=value`.
 
-| Type | Adres | Belangrijke opties |
+| Type | Address | Important options |
 |---|---|---|
-| UDP/RTP (multicast/unicast) | `udp://[iface@]addr[:port]` (standaard 1234) | `src` (IGMPv3 SSM), `sync`, `renew`, `socket_size`, `pnr` |
+| UDP/RTP (multicast/unicast) | `udp://[iface@]addr[:port]` (default 1234) | `src` (IGMPv3 SSM), `sync`, `renew`, `socket_size`, `pnr` |
 | HTTP(S) MPEG-TS | `http://…` | user-agent, timeouts, `referrer` |
-| HLS | `http://….m3u8` | bandwidth-keuze (variant), segmenttimeouts |
+| HLS | `http://….m3u8` | bandwidth choice (variant), segment timeouts |
 | SRT caller | `srt://addr:port` | `latency` (120 ms), `passphrase`, `pbkeylen`, `streamid`, `timeout` (5 s), `packetfilter` (FEC), `oheadbw` |
-| SRT listener | `srt://[iface]@:port` | idem (geen streamid) |
+| SRT listener | `srt://[iface]@:port` | same (no streamid) |
 | RTSP | `rtsp://…` | interleaved TCP, user-agent |
 | File | `file://…` | looping |
 | DVB-S/S2/T/T2/C, ATSC, ISDB-T | `dvb://<adapter-id>` | tuning, LNB/DiSEqC, BISS, CI/CAM, T2-MI, SAT>IP |
 
-## Redundantie (per stream, meerdere inputs)
-- **Active backup** (standaard): wissel bij uitval, blijf primaire input analyseren, keer terug na `return_delay`.
-  Alles uit → blijf laatste input streamen (variant: stop dan met streamen).
-- **Passive**: wissel en stop vorige; na de laatste weer naar de eerste.
-- **Disabled**: alleen handmatig via UI/API.
-- Vertragingen: initial delay (UDP/SRT 5 s, HTTP/HLS/RTSP 10 s, DVB 120 s), start delay 5 s, return delay.
-- PID-remap op alle inputs gelijk maken zodat de wissel naadloos is.
+## Redundancy (per stream, multiple inputs)
+- **Active backup** (default): switch on failure, keep analysing the primary input, return after `return_delay`.
+  All down → keep streaming the last input (variant: stop streaming then).
+- **Passive**: switch and stop the previous one; after the last one go back to the first.
+- **Disabled**: manual only, via UI/API.
+- Delays: initial delay (UDP/SRT 5 s, HTTP/HLS/RTSP 10 s, DVB 120 s), start delay 5 s, return delay.
+- Make the PID remap equal on all inputs so the switch is seamless.
 
-## Verwerking
-SPTS (één programma) of MPTS (meerdere). Demux op `pnr`, PID-filter, PID-remap (32–8190), service-naam/provider
-(SDT), PMT/SDT-versies bijhouden, MPTS bouwen met NIT/SDT/LCN/EPG, EPG-export, CBR met null-packets,
-descrambling (BISS, newcamd-softcam, DVB-CI), Simulcrypt-encryptie (ECMG/EMMG). **Geen transcoding, geen DVR.**
+## Processing
+SPTS (one program) or MPTS (several). Demux on `pnr`, PID filter, PID remap (32–8190), service name/provider
+(SDT), keep PMT/SDT versions up to date, build an MPTS with NIT/SDT/LCN/EPG, EPG export, CBR with null packets,
+descrambling (BISS, newcamd softcam, DVB-CI), Simulcrypt encryption (ECMG/EMMG). **No transcoding, no DVR.**
 
 ## Outputs
 - UDP/RTP multicast: `ttl` (32), `cbr`, `sap`, `join`, `reload=HHMM`, `ts_size=204`, localaddr.
-- HTTP MPEG-TS en HLS (segment 3 s, playlist 4 segmenten, naam op PCR-hash of volgnummer) via "HTTP Play"
-  met M3U-playlist, categorieën, logo's.
+- HTTP MPEG-TS and HLS (segment 3 s, playlist of 4 segments, named by PCR hash or sequence number) via "HTTP Play"
+  with M3U playlist, categories, logos.
 - SRT caller/listener (`streamid`, `statsout`).
-- DVB-modulators (HiDes, RESI, TBS).
-- Mosaic/screenshots in het dashboard. **Geen DASH** gevonden.
+- DVB modulators (HiDes, RESI, TBS).
+- Mosaic/screenshots in the dashboard. **No DASH** found.
 
-## Toegang
-Gebruikers (rollen: control / observer / alleen streamen), IP allow/deny (CIDR), securetoken, externe
-auth-backend (HTTP), middleware (Ministra, Smarty, IPTVPortal), sessielijst met sluiten, rate-limit op login,
-`trusted_proxies` voor X-Forwarded-For.
+## Access
+Users (roles: control / observer / stream only), IP allow/deny (CIDR), securetoken, external
+auth backend (HTTP), middleware (Ministra, Smarty, IPTVPortal), session list with close, rate limit on login,
+`trusted_proxies` for X-Forwarded-For.
 
 ## Monitoring
-Per stream: onair, bitrate, packets, CC-, PES-, scrambled- en PCR-fouten. PSI-analyzer (PAT/PMT/CAT/NIT/SDT/EIT
-met descriptors). Adapterstatus (signal/SNR/BER/UNC). Logs (ringbuffer 2000, bestand, syslog). Export naar
-InfluxDB/Grafana/Zabbix. Geen Prometheus of webhooks gevonden.
+Per stream: onair, bitrate, packets, CC, PES, scrambled and PCR errors. PSI analyzer (PAT/PMT/CAT/NIT/SDT/EIT
+with descriptors). Adapter status (signal/SNR/BER/UNC). Logs (ring buffer 2000, file, syslog). Export to
+InfluxDB/Grafana/Zabbix. No Prometheus or webhooks found.
 
-## Config en API
-- Eén JSON-bestand (`-c`): `settings`, `users`, `auth`, `log`, `dvb_tune` (adapters), `make_stream` (streams),
+## Config and API
+- One JSON file (`-c`): `settings`, `users`, `auth`, `log`, `dvb_tune` (adapters), `make_stream` (streams),
   `softcam`, `cas`, `categories`, `servers`.
-- Wijzigingen via UI/API worden ~1 s later naar het bestand geschreven; per stream herstart alleen die stream.
-- API: `POST /control/ {"cmd": …}` en `GET /api/<cmd>/<id>`; WebSocket voor live events.
-  Commando's o.a. `set-stream`, `toggle-stream`, `restart-stream`, `set-stream-input`, `stream-status`,
+- Changes via UI/API are written to the file ~1 s later; per stream only that stream restarts.
+- API: `POST /control/ {"cmd": …}` and `GET /api/<cmd>/<id>`; WebSocket for live events.
+  Commands include `set-stream`, `toggle-stream`, `restart-stream`, `set-stream-input`, `stream-status`,
   `sessions`, `close-session`, `set-auth`, `restart`.
 
-## Wat wij anders/extra willen (gammity)
-- Rust, open eigen codebase, config **volledig** declaratief in JSON (bestand is bron van waarheid, hot reload).
-- Outputs die Astra niet heeft: **DASH**, **JPEG-preview** als eigen output.
-- **EPG uit XMLTV** (lokaal bestand of URL) per stream injecteren als EIT.
-- DVB later: input-trait moet daar ruimte voor laten.
+## What we want to do differently/extra (gammity)
+- Rust, open own codebase, config **fully** declarative in JSON (the file is the source of truth, hot reload).
+- Outputs that Astra does not have: **DASH**, **JPEG preview** as its own output.
+- **EPG from XMLTV** (local file or URL) injected per stream as EIT.
+- DVB later: the input trait must leave room for that.

@@ -41,7 +41,7 @@ impl FromStr for PidSelector {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let bad = || {
             format!(
-                "ongeldige PID-selector {s:?} (gebruik een getal of pmt, pcr, video, audio, audio:<taal>, audio#<n>, subtitle:<taal>, teletext)"
+                "invalid PID selector {s:?} (use a number or pmt, pcr, video, audio, audio:<language>, audio#<n>, subtitle:<language>, teletext)"
             )
         };
         match s {

@@ -10,11 +10,7 @@ pub mod schema;
 /// Print findings to stderr, errors first-class and warnings marked as such.
 pub fn print_issues(issues: &[Issue]) {
     for issue in issues {
-        let label = if issue.is_error() {
-            "fout"
-        } else {
-            "waarschuwing"
-        };
+        let label = if issue.is_error() { "error" } else { "warning" };
         eprintln!("{label}: {issue}");
     }
 }

@@ -1,73 +1,73 @@
-# API v1 en dashboard
+# API v1 and dashboard
 
-De API staat onder `/api/v1` (rol `api` van een listener), het dashboard op dezelfde listener (rol `ui`).
-Zolang er geen gebruikers in de config staan, accepteren beide rollen alleen verbindingen vanaf localhost
-(`/api/v1/health` is altijd open) en waarschuwt gammity in de log als zo'n listener aan een ander adres gebonden is.
-Muterende verzoeken en de WebSocket-upgrade controleren `Origin` (zelfde host of een loopback-naam).
+The API lives under `/api/v1` (role `api` of a listener), the dashboard on the same listener (role `ui`).
+As long as there are no users in the config, both roles only accept connections from localhost
+(`/api/v1/health` is always open), and gammity warns in the log when such a listener is bound to another address.
+Mutating requests and the WebSocket upgrade check `Origin` (same host or a loopback name).
 
-## Antwoorden
+## Responses
 
-Succes: `{ "ok": true, "data": ..., "revision": "<revisie van de draaiende config>" }`.
-Fout: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "message" }] } }`.
-`GET /api/v1/health` geeft alleen `{ "ok": true }`.
+Success: `{ "ok": true, "data": ..., "revision": "<revision of the running config>" }`.
+Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "message" }] } }`.
+`GET /api/v1/health` only returns `{ "ok": true }`.
 
 ## REST
 
-| Pad | Doel |
+| Path | Purpose |
 |---|---|
-| `GET /config` | draaiende config (geheimen als `***`), status van het bestand, herstart-nodig, waarschuwingen |
-| `GET /config/schema` | JSON Schema van de config |
-| `POST /config/reload` | bestand opnieuw lezen; 422 `config_invalid` met de problemen als het ongeldig is |
-| `GET /streams` | alle streams uit de config met status, actieve input, bitrate, fouten, sessies |
-| `GET /streams/{id}/status` | inputs, outputs, analyzer-cijfers, PID-tabel, PAT/PMT-model, sessies |
-| `POST /streams/{id}/restart` | stream herstarten (schrijft niets) |
-| `GET /sessions`, `DELETE /sessions/{id}` | sessies tonen en sluiten |
-| `GET /system` | versie, uptime, CPU, geheugen, threads, load, netwerk, ffmpeg aanwezig |
-| `GET /history?minutes=60` | geschiedenis per minuut van het laatste uur (1 tot 60 minuten), zie hieronder |
-| `GET /logs?stream=&level=&limit=` | uit de ringbuffer (`logging.ring_size`) |
+| `GET /config` | running config (secrets as `***`), status of the file, restart needed, warnings |
+| `GET /config/schema` | JSON Schema of the config |
+| `POST /config/reload` | re-read the file; 422 `config_invalid` with the problems if it is invalid |
+| `GET /streams` | all streams from the config with status, active input, bitrate, errors, sessions |
+| `GET /streams/{id}/status` | inputs, outputs, analyzer numbers, PID table, PAT/PMT model, sessions |
+| `POST /streams/{id}/restart` | restart a stream (writes nothing) |
+| `GET /sessions`, `DELETE /sessions/{id}` | list and close sessions |
+| `GET /system` | version, uptime, CPU, memory, threads, load, network, ffmpeg present |
+| `GET /history?minutes=60` | per-minute history of the last hour (1 to 60 minutes), see below |
+| `GET /logs?stream=&level=&limit=` | from the ring buffer (`logging.ring_size`) |
 
-CPU, geheugen, threads, load en netwerk komen uit `/proc` en ontbreken buiten Linux.
+CPU, memory, threads, load and network come from `/proc` and are missing outside Linux.
 
 ## WebSocket `/api/v1/ws`
 
-Client naar server: `{"type":"subscribe","topics":["streams","system","logs","history"]}`, `unsubscribe`, `ping`.
-Server naar client: `hello`, `streams.snapshot`, `streams.update` (1 Hz, volledige rijen van gewijzigde streams plus
-`removed`), `system.stats` (1 Hz), `log` (gebundeld, max 10 Hz, met `dropped`), `history.tick` (1 per minuut, alleen met
+Client to server: `{"type":"subscribe","topics":["streams","system","logs","history"]}`, `unsubscribe`, `ping`.
+Server to client: `hello`, `streams.snapshot`, `streams.update` (1 Hz, full rows of changed streams plus
+`removed`), `system.stats` (1 Hz), `log` (batched, max 10 Hz, with `dropped`), `history.tick` (1 per minute, only with
 topic `history`), `config.changed`, `config.invalid`, `error`, `pong`.
 
-Per verbinding is er een begrensde wachtrij. Cijfers zijn "laatste wint": als de wachtrij vol is vervalt een
-`streams.update` en volgt later een volledige `streams.snapshot`. Logregels die niet passen worden geteld in
-`dropped`. Een client die de wachtrij 10 s vol houdt (of waarvan de socket 15 s niets accepteert) wordt verbroken.
+Each connection has a bounded queue. Numbers are "last one wins": when the queue is full a `streams.update` is
+dropped and a full `streams.snapshot` follows later. Log lines that do not fit are counted in `dropped`. A client
+that keeps the queue full for 10 s (or whose socket accepts nothing for 15 s) is disconnected.
 
-## Geschiedenis
+## History
 
-De `StatsHub` bewaart per minuut een bucket, maximaal 60 (een uur, alleen in het geheugen). Een bucket sluit na 60
-ticks van 1 s en bevat:
+The `StatsHub` keeps one bucket per minute, at most 60 (one hour, in memory only). A bucket closes after 60
+ticks of 1 s and contains:
 
-- `fleet`: `onair` (waarde van de laatste seconde), `errors` (piek van de minuut), `clients`, `in_bps` en `out_bps`
-  (gemiddelden). `in_bps` is de som van de bitrates van de actieve inputs. `out_bps` telt bij UDP- en SRT-uitgangen de
-  bytes die van de stream-bus zijn genomen (niet exact wat op de lijn gaat: SRT-retransmissies en protocol-overhead
-  ontbreken) en bij HTTP-uitgangen de bytes die per kijker-sessie zijn afgeleverd. HLS-, DASH- en preview-uitgangen
-  tellen niet mee.
-- `streams`: alleen streams met continuity-fouten of signaalverlies in die minuut (`cc_errors`,
-  `no_signal_seconds`, `avg_bitrate_bps`). Schone streams staan er niet in, zodat het geheugen (en de JSON) bij 500
-  kanalen klein blijft. De UI leidt het aantal schone kanalen af uit het totaal.
+- `fleet`: `onair` (value of the last second), `errors` (peak of the minute), `clients`, `in_bps` and `out_bps`
+  (averages). `in_bps` is the sum of the bitrates of the active inputs. `out_bps` counts, for UDP and SRT outputs, the
+  bytes taken from the stream bus (not exactly what goes on the wire: SRT retransmissions and protocol overhead
+  are missing) and, for HTTP outputs, the bytes delivered per viewer session. HLS, DASH and preview outputs
+  are not counted.
+- `streams`: only streams with continuity errors or signal loss in that minute (`cc_errors`,
+  `no_signal_seconds`, `avg_bitrate_bps`). Clean streams are not included, which keeps memory (and the JSON) small
+  with 500 channels. The UI derives the number of clean channels from the total.
 
-`GET /history` geeft de gesloten buckets, oudste eerst, met `interval_s`. De lopende minuut zit er nog niet in. Een
-client haalt eerst `/history` op en voegt daarna de `history.tick`-berichten toe (op `ts_ms` ontdubbelen). Na een
-herstart van gammity begint de geschiedenis leeg.
+`GET /history` returns the closed buckets, oldest first, with `interval_s`. The current minute is not included. A
+client first fetches `/history` and then appends the `history.tick` messages (deduplicate on `ts_ms`). After a
+restart of gammity the history starts empty.
 
-## Typen voor de UI
+## Types for the UI
 
-De API-typen staan in `crates/gammity-api/src/dto.rs` en derive `JsonSchema`. Na een wijziging:
+The API types live in `crates/gammity-api/src/dto.rs` and derive `JsonSchema`. After a change:
 
 ```sh
-scripts/gen-ui-types.sh   # schrijft schema/gammity-api.schema.json en ui/src/lib/api-types.ts
+scripts/gen-ui-types.sh   # writes schema/gammity-api.schema.json and ui/src/lib/api-types.ts
 ```
 
-De test `checked_in_api_schema_is_up_to_date` faalt als het schema niet meer bij de code past.
+The test `checked_in_api_schema_is_up_to_date` fails when the schema no longer matches the code.
 
 ## Demo
 
-`cargo run -p gammity -- run -c examples/demo-20.json` draait 20 file-streams; open <http://127.0.0.1:8000>.
-(De CC-fouten lopen daar op: de fixtures zijn 2 seconden en worden herhaald, wat een continuity-sprong geeft.)
+`cargo run -p gammity -- run -c examples/demo-20.json` runs 20 file streams; open <http://127.0.0.1:8000>.
+(The CC errors keep growing there: the fixtures are 2 seconds long and repeated, which causes a continuity jump.)

@@ -9,7 +9,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const [, , input, output] = process.argv;
 if (!input || !output) {
-  console.error('gebruik: schema-to-ts.mjs <schema.json> <out.ts>');
+  console.error('usage: schema-to-ts.mjs <schema.json> <out.ts>');
   process.exit(2);
 }
 

@@ -143,7 +143,7 @@ pub fn build_stream(
     let enabled = stream.inputs.iter().filter(|i| i.enabled()).count();
     if enabled > 1 {
         warnings.push(format!(
-            "{base}.inputs: redundantie wordt nog niet ondersteund; alleen de eerste bruikbare input wordt gebruikt"
+            "{base}.inputs: redundancy is not supported yet; only the first usable input is used"
         ));
     }
     let status = if chosen.is_some() {
@@ -155,7 +155,7 @@ pub fn build_stream(
             .collect();
         StreamStatus::Failed {
             reason: if reasons.is_empty() {
-                "geen ingeschakelde input".to_owned()
+                "no enabled input".to_owned()
             } else {
                 format!("no usable input ({})", reasons.join("; "))
             },
@@ -230,7 +230,7 @@ pub fn processing_spec(
             match sel {
                 PidSelector::Pid(pid) => out.push(*pid),
                 other => warnings.push(format!(
-                    "{base}.{name}[{k}]: selector \"{other}\" wordt nog niet ondersteund en genegeerd"
+                    "{base}.{name}[{k}]: selector \"{other}\" is not supported yet and is ignored"
                 )),
             }
         }
@@ -243,7 +243,7 @@ pub fn processing_spec(
         match entry.from {
             PidSelector::Pid(from) => pid_map.push(PidMapping { from, to: entry.to }),
             ref other => warnings.push(format!(
-                "{base}.pid_map[{k}].from: selector \"{other}\" wordt nog niet ondersteund en genegeerd"
+                "{base}.pid_map[{k}].from: selector \"{other}\" is not supported yet and is ignored"
             )),
         }
     }
@@ -251,7 +251,7 @@ pub fn processing_spec(
     let mut unsupported = |set: bool, name: &str| {
         if set {
             warnings.push(format!(
-                "{base}.{name}: wordt nog niet ondersteund en genegeerd"
+                "{base}.{name}: is not supported yet and is ignored"
             ));
         }
     };
@@ -283,18 +283,14 @@ pub fn processing_spec(
 fn unsupported_stream_fields(stream: &Stream, base: &str, warnings: &mut Vec<String>) {
     if stream.on_demand.is_some() {
         warnings.push(format!(
-            "{base}.on_demand: wordt nog niet ondersteund; de stream draait altijd"
+            "{base}.on_demand: is not supported yet; the stream always runs"
         ));
     }
     if stream.epg.is_some() {
-        warnings.push(format!(
-            "{base}.epg: wordt nog niet ondersteund en genegeerd"
-        ));
+        warnings.push(format!("{base}.epg: is not supported yet and is ignored"));
     }
     if stream.play.is_some() {
-        warnings.push(format!(
-            "{base}.play: toegangsbeleid wordt nog niet afgedwongen"
-        ));
+        warnings.push(format!("{base}.play: access policy is not enforced yet"));
     }
 }
 
@@ -374,7 +370,7 @@ mod tests {
                 .runtime
                 .warnings
                 .iter()
-                .any(|w| w.contains("redundantie"))
+                .any(|w| w.contains("redundancy"))
         );
 
         let none = stream(

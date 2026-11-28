@@ -347,7 +347,7 @@ async fn hot_reload_touches_only_what_changed() {
         panic!("expected invalid, got {outcome:?}");
     };
     assert_eq!(problems[0].line, Some(2), "{problems:?}");
-    assert!(problems[0].message.contains("regel 2"));
+    assert!(problems[0].message.contains("line 2"));
     assert_eq!(store.revision(), rev);
     assert!(!store.status().is_valid());
     // The engine is not touched (the reconciler only applies on Changed): diff is empty.

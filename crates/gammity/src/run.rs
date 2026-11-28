@@ -38,13 +38,13 @@ pub fn run(config_path: &Path) -> Result<()> {
         Ok(store) => store,
         Err(err) => {
             for issue in err.issues() {
-                eprintln!("fout: {issue}");
+                eprintln!("error: {issue}");
             }
-            anyhow::bail!("{}: configuratie is ongeldig", config_path.display());
+            anyhow::bail!("{}: configuration is invalid", config_path.display());
         }
     };
     for w in store.snapshot().warnings.iter() {
-        eprintln!("waarschuwing: {w}");
+        eprintln!("warning: {w}");
     }
     let config = store.config();
     let logs = gammity_api::LogBuffer::new(
@@ -107,10 +107,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     if listeners.bound().is_empty() {
         engine.shutdown().await;
         let reasons: Vec<String> = failed.iter().map(|(b, r)| format!("{b}: {r}")).collect();
-        anyhow::bail!(
-            "geen enkele HTTP-listener kon starten ({})",
-            reasons.join("; ")
-        );
+        anyhow::bail!("no HTTP listener could start ({})", reasons.join("; "));
     }
 
     let _watcher = match store.watch() {
@@ -273,9 +270,9 @@ impl LogControl {
 
 fn warn_unsupported(logging: &Logging) {
     if logging.format == LogFormat::Json {
-        tracing::warn!("logging.format = \"json\" wordt nog niet ondersteund");
+        tracing::warn!("logging.format = \"json\" is not supported yet");
     }
     if logging.file.is_some() {
-        tracing::warn!("logging.file wordt nog niet ondersteund");
+        tracing::warn!("logging.file is not supported yet");
     }
 }

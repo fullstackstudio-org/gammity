@@ -197,9 +197,9 @@ fn loopback_only_violation(api: &ApiState, peer: Option<IpAddr>) -> Option<Respo
         return None;
     }
     let message = if users == 0 {
-        "er zijn nog geen gebruikers ingesteld: de API is alleen bereikbaar via localhost"
+        "no users are configured yet: the API is only reachable via localhost"
     } else {
-        "inloggen wordt nog niet ondersteund: de API is alleen bereikbaar via localhost"
+        "login is not supported yet: the API is only reachable via localhost"
     };
     Some(fail(StatusCode::FORBIDDEN, "forbidden", message, &[]))
 }
@@ -258,7 +258,7 @@ fn host_violation(api: &ApiState, request: &Request) -> Option<Response> {
     Some(fail(
         StatusCode::FORBIDDEN,
         "forbidden_host",
-        "het Host-adres is niet toegestaan: gebruik localhost of 127.0.0.1",
+        "the Host address is not allowed: use localhost or 127.0.0.1",
         &[],
     ))
 }
@@ -308,7 +308,7 @@ async fn guard(State(api): State<ApiState>, request: Request, next: Next) -> Res
         return fail(
             StatusCode::FORBIDDEN,
             "forbidden_origin",
-            "het Origin-adres is niet toegestaan",
+            "the Origin address is not allowed",
             &[],
         );
     }
@@ -376,7 +376,7 @@ async fn reload_config(State(api): State<ApiState>) -> Response {
             fail(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "config_invalid",
-                "het configuratiebestand is ongeldig; de vorige configuratie blijft actief",
+                "the configuration file is invalid; the previous configuration stays active",
                 &details,
             )
         }
@@ -397,7 +397,7 @@ fn stream_not_found(id: &str) -> Response {
     fail(
         StatusCode::NOT_FOUND,
         "stream_not_found",
-        &format!("stream '{id}' bestaat niet"),
+        &format!("stream '{id}' does not exist"),
         &[],
     )
 }
@@ -418,7 +418,7 @@ async fn restart_stream(State(api): State<ApiState>, Path(id): Path<String>) -> 
         return fail(
             StatusCode::CONFLICT,
             "stream_disabled",
-            "de stream staat uit; er is niets om te herstarten",
+            "the stream is disabled; there is nothing to restart",
             &[],
         );
     }
@@ -433,7 +433,7 @@ async fn restart_stream(State(api): State<ApiState>, Path(id): Path<String>) -> 
         return fail(
             StatusCode::SERVICE_UNAVAILABLE,
             "unavailable",
-            "de engine is niet bereikbaar",
+            "the engine is not reachable",
             &[],
         );
     }
@@ -443,7 +443,7 @@ async fn restart_stream(State(api): State<ApiState>, Path(id): Path<String>) -> 
         Ok(Err(_)) | Err(_) => fail(
             StatusCode::GATEWAY_TIMEOUT,
             "timeout",
-            "de engine antwoordde niet op tijd",
+            "the engine did not answer in time",
             &[],
         ),
     }
@@ -474,7 +474,7 @@ async fn close_session(State(api): State<ApiState>, Path(id): Path<String>) -> R
         None => fail(
             StatusCode::NOT_FOUND,
             "session_not_found",
-            &format!("sessie '{id}' bestaat niet (meer)"),
+            &format!("session '{id}' does not exist (any more)"),
             &[],
         ),
     }

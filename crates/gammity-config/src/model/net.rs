@@ -69,11 +69,11 @@ impl FromStr for Cidr {
         };
         let addr: IpAddr = addr_text
             .parse()
-            .map_err(|_| format!("ongeldig IP-adres in {s:?}"))?;
+            .map_err(|_| format!("invalid IP address in {s:?}"))?;
         let prefix = match prefix_text {
             Some(p) => p
                 .parse::<u8>()
-                .map_err(|_| format!("ongeldige prefixlengte in {s:?}"))?,
+                .map_err(|_| format!("invalid prefix length in {s:?}"))?,
             None => max_prefix(addr),
         };
         Self::new(addr, prefix).ok_or_else(|| format!("prefixlengte te groot in {s:?}"))

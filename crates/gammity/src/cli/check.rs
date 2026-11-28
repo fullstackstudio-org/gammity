@@ -12,7 +12,7 @@ pub fn run(path: &Path) -> ExitCode {
             let streams = loaded.config.streams.len();
             let warnings = loaded.warnings.len();
             println!(
-                "{}: configuratie is geldig ({streams} streams, {warnings} waarschuwingen)",
+                "{}: configuration is valid ({streams} streams, {warnings} warnings)",
                 path.display()
             );
             ExitCode::SUCCESS
@@ -21,7 +21,7 @@ pub fn run(path: &Path) -> ExitCode {
             print_config_error(&err);
             let errors = err.issues().iter().filter(|i| i.is_error()).count();
             eprintln!(
-                "{}: configuratie is ongeldig ({errors} fouten)",
+                "{}: configuration is invalid ({errors} errors)",
                 path.display()
             );
             ExitCode::FAILURE

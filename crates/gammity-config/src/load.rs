@@ -60,7 +60,7 @@ impl ConfigError {
                 message,
             } => vec![Issue::error(
                 "",
-                format!("ongeldige JSON op regel {line}, kolom {column}: {message}"),
+                format!("invalid JSON at line {line}, column {column}: {message}"),
             )],
             Self::Parse(issue) => vec![issue.clone()],
             Self::Invalid(issues) => issues.clone(),

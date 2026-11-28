@@ -9,7 +9,7 @@ use argon2::{Argon2, password_hash::PasswordHasher};
 /// The result is a PHC string such as `$argon2id$v=19$m=19456,t=2,p=1$...`.
 pub fn hash(password: &str) -> Result<String> {
     if password.is_empty() {
-        bail!("een leeg wachtwoord is niet toegestaan");
+        bail!("an empty password is not allowed");
     }
     let hash = Argon2::default()
         .hash_password(password.as_bytes())
@@ -21,10 +21,10 @@ pub fn hash(password: &str) -> Result<String> {
 /// print the hash to stdout.
 pub fn run() -> Result<()> {
     let password = if std::io::stdin().is_terminal() {
-        let first = rpassword::prompt_password("Wachtwoord: ")?;
-        let second = rpassword::prompt_password("Herhaal wachtwoord: ")?;
+        let first = rpassword::prompt_password("Password: ")?;
+        let second = rpassword::prompt_password("Repeat password: ")?;
         if first != second {
-            bail!("de wachtwoorden zijn niet gelijk");
+            bail!("the passwords do not match");
         }
         first
     } else {

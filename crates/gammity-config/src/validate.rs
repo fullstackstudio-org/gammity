@@ -84,7 +84,7 @@ pub fn validate(config: &Config) -> Vec<Issue> {
     v.issues
 }
 
-const NOT_SUPPORTED: &str = "nog niet ondersteund";
+const NOT_SUPPORTED: &str = "not supported yet";
 
 #[derive(Default)]
 struct Validator {
@@ -104,9 +104,9 @@ impl Validator {
     fn range(&mut self, path: &str, value: u64, min: u64, max: u64) {
         if value < min || value > max {
             let message = if max == u64::MAX {
-                format!("moet minimaal {min} zijn (nu {value})")
+                format!("must be at least {min} (got {value})")
             } else {
-                format!("moet tussen {min} en {max} liggen (nu {value})")
+                format!("must be between {min} and {max} (got {value})")
             };
             self.error(path, message);
         }
@@ -121,11 +121,11 @@ impl Validator {
             SecretKind::Literal => {}
             SecretKind::Invalid => self.error(
                 path,
-                "ongeldige verwijzing, gebruik de vorm ${env:NAAM} met NAAM uit letters, cijfers en _",
+                "invalid reference, use the form ${env:NAME} where NAME consists of letters, digits and _",
             ),
             SecretKind::Env(name) => {
                 if std::env::var_os(name).is_none() {
-                    self.warn(path, format!("omgevingsvariabele {name} is niet gezet"));
+                    self.warn(path, format!("environment variable {name} is not set"));
                 }
             }
         }
@@ -136,7 +136,7 @@ impl Validator {
             self.error(
                 "version",
                 format!(
-                    "schemaversie {} wordt niet ondersteund, verwacht {SCHEMA_VERSION}",
+                    "schema version {} is not supported, expected {SCHEMA_VERSION}",
                     c.version
                 ),
             );
@@ -161,7 +161,7 @@ impl Validator {
         self.min("settings.stream_bus_chunks", s.stream_bus_chunks, 16);
         self.min("settings.preview_concurrency", s.preview_concurrency, 1);
         if s.ffmpeg_path.as_deref().is_some_and(str::is_empty) {
-            self.error("settings.ffmpeg_path", "mag niet leeg zijn");
+            self.error("settings.ffmpeg_path", "must not be empty");
         }
     }
 
@@ -170,14 +170,14 @@ impl Validator {
         for (i, l) in listeners.iter().enumerate() {
             let base = format!("http.listeners[{i}]");
             if l.roles.is_empty() {
-                self.error(&format!("{base}.roles"), "minstens één rol is nodig");
+                self.error(&format!("{base}.roles"), "at least one role is required");
             }
             if let Some(tls) = &l.tls {
                 if tls.cert.is_empty() {
-                    self.error(&format!("{base}.tls.cert"), "mag niet leeg zijn");
+                    self.error(&format!("{base}.tls.cert"), "must not be empty");
                 }
                 if tls.key.is_empty() {
-                    self.error(&format!("{base}.tls.key"), "mag niet leeg zijn");
+                    self.error(&format!("{base}.tls.key"), "must not be empty");
                 }
             }
             if let Some(j) = listeners[..i]
@@ -187,7 +187,7 @@ impl Validator {
                 self.error(
                     &format!("{base}.bind"),
                     format!(
-                        "adres {} botst met http.listeners[{j}] ({})",
+                        "address {} conflicts with http.listeners[{j}] ({})",
                         l.bind, listeners[j].bind
                     ),
                 );
@@ -199,7 +199,7 @@ impl Validator {
         {
             self.warn(
                 "http.listeners",
-                "geen listener met de rol api: de API en het dashboard zijn niet bereikbaar",
+                "no listener with the api role: the API and the dashboard are unreachable",
             );
         }
     }
@@ -217,20 +217,17 @@ impl Validator {
         for (i, u) in c.users.iter().enumerate() {
             let base = format!("users[{i}]");
             if u.name.is_empty() {
-                self.error(&format!("{base}.name"), "mag niet leeg zijn");
+                self.error(&format!("{base}.name"), "must not be empty");
             } else if let Some(first) = seen.insert(&u.name, i) {
                 self.error(
                     &format!("{base}.name"),
-                    format!(
-                        "gebruikersnaam {:?} komt ook voor in users[{first}]",
-                        u.name
-                    ),
+                    format!("username {:?} also appears in users[{first}]", u.name),
                 );
             }
             if !is_argon2id_hash(&u.password_hash) {
                 self.error(
                     &format!("{base}.password_hash"),
-                    "geen geldige argon2id-hash, maak er een met `gammity hash-password`",
+                    "not a valid argon2id hash, create one with `gammity hash-password`",
                 );
             }
         }
@@ -239,12 +236,12 @@ impl Validator {
         for (i, t) in c.api_tokens.iter().enumerate() {
             let base = format!("api_tokens[{i}]");
             if t.name.is_empty() {
-                self.error(&format!("{base}.name"), "mag niet leeg zijn");
+                self.error(&format!("{base}.name"), "must not be empty");
             } else if let Some(first) = seen.insert(&t.name, i) {
                 self.error(
                     &format!("{base}.name"),
                     format!(
-                        "tokennaam {:?} komt ook voor in api_tokens[{first}]",
+                        "token name {:?} also appears in api_tokens[{first}]",
                         t.name
                     ),
                 );
@@ -252,7 +249,7 @@ impl Validator {
             if t.token_hash.len() != 64 || !t.token_hash.bytes().all(|b| b.is_ascii_hexdigit()) {
                 self.error(
                     &format!("{base}.token_hash"),
-                    "moet een SHA-256 zijn van 64 hexadecimale tekens",
+                    "must be a SHA-256 of 64 hexadecimal characters",
                 );
             }
         }
@@ -266,7 +263,7 @@ impl Validator {
         if p.require == PlayRequire::Token && p.token_secret.is_none() {
             self.error(
                 &format!("{base}.token_secret"),
-                "is verplicht als require = \"token\"",
+                "is required when require = \"token\"",
             );
         }
     }
@@ -275,7 +272,7 @@ impl Validator {
         self.min("logging.ring_size", c.logging.ring_size, 1);
         if let Some(file) = &c.logging.file {
             if file.path.is_empty() {
-                self.error("logging.file.path", "mag niet leeg zijn");
+                self.error("logging.file.path", "must not be empty");
             }
             self.min("logging.file.max_size_mb", file.max_size_mb, 1);
         }
@@ -290,12 +287,12 @@ impl Validator {
             } else if let Some(first) = seen.insert(&s.id, i) {
                 self.error(
                     &format!("{base}.id"),
-                    format!("id {:?} komt ook voor in epg.sources[{first}]", s.id),
+                    format!("id {:?} also appears in epg.sources[{first}]", s.id),
                 );
             }
             match (&s.url, &s.path) {
-                (Some(_), Some(_)) => self.error(&base, "url en path sluiten elkaar uit"),
-                (None, None) => self.error(&base, "geef een url of een path op"),
+                (Some(_), Some(_)) => self.error(&base, "url and path are mutually exclusive"),
+                (None, None) => self.error(&base, "specify a url or a path"),
                 (Some(url), None) => {
                     if !is_http_url(url) {
                         self.error(&format!("{base}.url"), URL_RULE);
@@ -303,7 +300,7 @@ impl Validator {
                 }
                 (None, Some(path)) => {
                     if path.is_empty() {
-                        self.error(&format!("{base}.path"), "mag niet leeg zijn");
+                        self.error(&format!("{base}.path"), "must not be empty");
                     }
                 }
             }
@@ -315,7 +312,7 @@ impl Validator {
             );
             self.min(&format!("{base}.timeout_s"), s.timeout_s, 1);
             if s.timezone.as_deref().is_some_and(str::is_empty) {
-                self.error(&format!("{base}.timezone"), "mag niet leeg zijn");
+                self.error(&format!("{base}.timezone"), "must not be empty");
             }
         }
         self.epg_defaults("epg.defaults", &c.epg.defaults);
@@ -337,7 +334,7 @@ impl Validator {
         if !is_lang(lang) {
             self.error(
                 path,
-                "moet een taalcode van 3 kleine letters zijn (ISO 639-2), bijvoorbeeld nld",
+                "must be a language code of 3 lowercase letters (ISO 639-2), for example nld",
             );
         }
     }
@@ -351,7 +348,7 @@ impl Validator {
             } else if let Some(first) = seen.insert(&s.id, i) {
                 self.error(
                     &format!("{base}.id"),
-                    format!("stream-id {:?} komt ook voor in streams[{first}]", s.id),
+                    format!("stream id {:?} also appears in streams[{first}]", s.id),
                 );
             }
             self.stream(c, &base, s);
@@ -368,7 +365,7 @@ impl Validator {
         }
 
         if s.inputs.is_empty() {
-            self.error(&format!("{base}.inputs"), "minstens één input is nodig");
+            self.error(&format!("{base}.inputs"), "at least one input is required");
         }
         let mut seen: HashMap<&str, usize> = HashMap::new();
         for (j, input) in s.inputs.iter().enumerate() {
@@ -379,7 +376,7 @@ impl Validator {
                 self.error(
                     &format!("{ibase}.id"),
                     format!(
-                        "input-id {:?} komt ook voor in {base}.inputs[{first}]",
+                        "input id {:?} also appears in {base}.inputs[{first}]",
                         input.id()
                     ),
                 );
@@ -412,7 +409,7 @@ impl Validator {
                 self.error(
                     &format!("{obase}.id"),
                     format!(
-                        "output-id {:?} komt ook voor in {base}.outputs[{first}]",
+                        "output id {:?} also appears in {base}.outputs[{first}]",
                         output.id()
                     ),
                 );
@@ -429,11 +426,11 @@ impl Validator {
         if !c.epg.sources.iter().any(|s| s.id == epg.source) {
             self.error(
                 &format!("{base}.source"),
-                format!("epg-source {:?} bestaat niet in epg.sources", epg.source),
+                format!("epg source {:?} does not exist in epg.sources", epg.source),
             );
         }
         if epg.channel.is_empty() {
-            self.error(&format!("{base}.channel"), "mag niet leeg zijn");
+            self.error(&format!("{base}.channel"), "must not be empty");
         }
         if let Some(lang) = &epg.language {
             self.lang(&format!("{base}.language"), lang);
@@ -455,11 +452,11 @@ impl Validator {
             Input::File(i) => self.file_input(base, i),
             Input::Dvb(_) => self.error(
                 &format!("{base}.type"),
-                format!("invoertype \"dvb\" is {NOT_SUPPORTED} (fase 7)"),
+                format!("input type \"dvb\" is {NOT_SUPPORTED} (phase 7)"),
             ),
             Input::Stream(_) => self.error(
                 &format!("{base}.type"),
-                format!("invoertype \"stream\" is {NOT_SUPPORTED}"),
+                format!("input type \"stream\" is {NOT_SUPPORTED}"),
             ),
         }
     }
@@ -469,17 +466,17 @@ impl Validator {
             if !i.address.is_multicast() {
                 self.error(
                     &format!("{base}.source"),
-                    "een bronadres (SSM) kan alleen bij een multicastadres",
+                    "a source address (SSM) is only allowed with a multicast address",
                 );
             } else if source.is_ipv4() != i.address.is_ipv4() {
                 self.error(
                     &format!("{base}.source"),
-                    "bronadres en groep moeten dezelfde IP-versie hebben",
+                    "source address and group must have the same IP version",
                 );
             }
         }
         if i.port == 0 {
-            self.error(&format!("{base}.port"), "poort 0 is niet toegestaan");
+            self.error(&format!("{base}.port"), "port 0 is not allowed");
         }
         if let Some(kb) = i.socket_buffer_kb {
             self.min(&format!("{base}.socket_buffer_kb"), kb, 1);
@@ -516,7 +513,7 @@ impl Validator {
 
     fn file_input(&mut self, base: &str, i: &FileInput) {
         if i.path.is_empty() {
-            self.error(&format!("{base}.path"), "mag niet leeg zijn");
+            self.error(&format!("{base}.path"), "must not be empty");
         }
     }
 
@@ -536,17 +533,20 @@ impl Validator {
 
     fn srt_common(&mut self, base: &str, c: SrtCommon<'_>) {
         if c.port == 0 {
-            self.error(&format!("{base}.port"), "poort 0 is niet toegestaan");
+            self.error(&format!("{base}.port"), "port 0 is not allowed");
         }
         match (c.mode, c.host) {
             (SrtMode::Caller, None) => {
                 self.error(
                     &format!("{base}.host"),
-                    "is verplicht bij mode = \"caller\"",
+                    "is required when mode = \"caller\"",
                 );
             }
             (_, Some(host)) if host.is_empty() || host.chars().any(char::is_whitespace) => {
-                self.error(&format!("{base}.host"), "geen geldige hostnaam of IP-adres");
+                self.error(
+                    &format!("{base}.host"),
+                    "not a valid hostname or IP address",
+                );
             }
             _ => {}
         }
@@ -557,18 +557,18 @@ impl Validator {
             {
                 self.error(
                     &format!("{base}.passphrase"),
-                    "moet tussen 10 en 79 tekens lang zijn",
+                    "must be between 10 and 79 characters long",
                 );
             }
         }
         if let Some(len) = c.pbkeylen {
             if !matches!(len, 16 | 24 | 32) {
-                self.error(&format!("{base}.pbkeylen"), "moet 16, 24 of 32 zijn");
+                self.error(&format!("{base}.pbkeylen"), "must be 16, 24 or 32");
             }
             if c.passphrase.is_none() {
                 self.error(
                     &format!("{base}.pbkeylen"),
-                    "kan alleen samen met een passphrase",
+                    "is only allowed together with a passphrase",
                 );
             }
         }
@@ -602,13 +602,13 @@ impl Validator {
                 if o.mode != PreviewMode::Enabled && o.interval_s != 30 {
                     self.warn(
                         &format!("{base}.interval_s"),
-                        "wordt genegeerd: alleen van belang bij mode = \"enabled\"",
+                        "is ignored: only relevant when mode = \"enabled\"",
                     );
                 }
                 if o.mode != PreviewMode::OnDemand && o.cache_s != 10 {
                     self.warn(
                         &format!("{base}.cache_s"),
-                        "wordt genegeerd: alleen van belang bij mode = \"on_demand\"",
+                        "is ignored: only relevant when mode = \"on_demand\"",
                     );
                 }
             }
@@ -622,7 +622,7 @@ impl Validator {
 
     fn udp_output(&mut self, base: &str, o: &UdpOutput) {
         if o.port == 0 {
-            self.error(&format!("{base}.port"), "poort 0 is niet toegestaan");
+            self.error(&format!("{base}.port"), "port 0 is not allowed");
         }
         self.range(&format!("{base}.ttl"), o.ttl.into(), 1, 255);
         self.range(
@@ -655,7 +655,7 @@ impl Validator {
             if o.mode == SrtMode::Caller {
                 self.error(
                     &format!("{base}.max_clients"),
-                    "kan alleen bij mode = \"listener\"",
+                    "is only allowed when mode = \"listener\"",
                 );
             }
             self.min(&format!("{base}.max_clients"), n, 1);
@@ -679,7 +679,7 @@ impl Validator {
                 {
                     self.error(
                         &format!("{here}.path"),
-                        format!("pad {path} is al in gebruik door {first}"),
+                        format!("path {path} is already used by {first}"),
                     );
                 }
                 match o {
@@ -688,7 +688,7 @@ impl Validator {
                             self.error(
                                 &format!("{here}.port"),
                                 format!(
-                                    "doel {}:{} is al in gebruik door {first}",
+                                    "destination {}:{} is already used by {first}",
                                     u.address, u.port
                                 ),
                             );
@@ -698,7 +698,7 @@ impl Validator {
                         if let Some(first) = srt_ports.insert(srt.port, here.clone()) {
                             self.error(
                                 &format!("{here}.port"),
-                                format!("SRT-poort {} is al in gebruik door {first}", srt.port),
+                                format!("SRT port {} is already used by {first}", srt.port),
                             );
                         }
                     }
@@ -733,7 +733,7 @@ impl Validator {
                 self.error(
                     &format!("{ebase}.to"),
                     format!(
-                        "PID {} valt buiten 32..=8190 (0..31 en 8191 zijn gereserveerd)",
+                        "PID {} is outside 32..=8190 (0..31 and 8191 are reserved)",
                         entry.to
                     ),
                 );
@@ -741,13 +741,13 @@ impl Validator {
             if let Some(first) = p.pid_map[..k].iter().position(|e| e.to == entry.to) {
                 self.error(
                     &format!("{ebase}.to"),
-                    format!("PID {} komt ook voor in pid_map[{first}]", entry.to),
+                    format!("PID {} also appears in pid_map[{first}]", entry.to),
                 );
             }
             if let Some(first) = p.pid_map[..k].iter().position(|e| e.from == entry.from) {
                 self.error(
                     &format!("{ebase}.from"),
-                    format!("{} komt ook voor in pid_map[{first}]", entry.from),
+                    format!("{} also appears in pid_map[{first}]", entry.from),
                 );
             }
         }
@@ -763,7 +763,7 @@ impl Validator {
                 self.error(
                     &format!("{base}.pid_map[{k}].to"),
                     format!(
-                        "PID {} wordt ook ongewijzigd doorgegeven (keep_pids[{i}]); twee PID's zouden samenvallen",
+                        "PID {} is also passed through unchanged (keep_pids[{i}]); two PIDs would collide",
                         entry.to
                     ),
                 );
@@ -773,7 +773,7 @@ impl Validator {
         if !p.keep_pids.is_empty() && !p.drop_pids.is_empty() {
             self.error(
                 &format!("{base}.keep_pids"),
-                "kan niet samen met drop_pids: kies de een of de ander",
+                "cannot be combined with drop_pids: choose one or the other",
             );
         }
 
@@ -782,7 +782,7 @@ impl Validator {
         }
 
         if p.psi.mode == PsiMode::Passthrough {
-            let msg = "werkt niet met psi.mode = \"passthrough\" (alleen drop_pids werkt dan)";
+            let msg = "does not work with psi.mode = \"passthrough\" (only drop_pids works then)";
             let mut conflicts: Vec<&str> = Vec::new();
             if !p.pid_map.is_empty() {
                 conflicts.push("pid_map");
@@ -824,7 +824,7 @@ impl Validator {
             if len > 0 {
                 self.error(
                     name,
-                    format!("sectie {name:?} is {NOT_SUPPORTED}: laat de lijst leeg"),
+                    format!("section {name:?} is {NOT_SUPPORTED}: leave the list empty"),
                 );
             }
         }
@@ -842,8 +842,8 @@ struct SrtCommon<'a> {
 }
 
 const ID_RULE: &str =
-    "ongeldig id: gebruik a-z, 0-9, _ en -, begin met een letter of cijfer, maximaal 64 tekens";
-const URL_RULE: &str = "moet een http:// of https:// URL met een host zijn";
+    "invalid id: use a-z, 0-9, _ and -, start with a letter or digit, at most 64 characters";
+const URL_RULE: &str = "must be an http:// or https:// URL with a host";
 
 /// `^[a-z0-9][a-z0-9_-]{0,63}$`
 fn valid_id(id: &str) -> bool {
@@ -882,22 +882,22 @@ fn is_argon2id_hash(hash: &str) -> bool {
 
 fn http_path_problem(path: &str) -> Option<String> {
     if !path.starts_with('/') {
-        return Some("moet met / beginnen".to_owned());
+        return Some("must start with /".to_owned());
     }
     if path.len() > 256 {
-        return Some("is te lang (maximaal 256 tekens)".to_owned());
+        return Some("is too long (at most 256 characters)".to_owned());
     }
     if path
         .chars()
         .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '?' | '#'))
     {
-        return Some("mag geen spaties, ? of # bevatten".to_owned());
+        return Some("must not contain spaces, ? or #".to_owned());
     }
     if path.split('/').any(|seg| seg == "..") {
-        return Some("mag geen .. bevatten".to_owned());
+        return Some("must not contain ..".to_owned());
     }
     if path.contains('{') || path.contains('}') {
-        return Some("alleen de plaatshouder {id} is toegestaan".to_owned());
+        return Some("only the {id} placeholder is allowed".to_owned());
     }
     None
 }

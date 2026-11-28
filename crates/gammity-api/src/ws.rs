@@ -218,7 +218,7 @@ impl Conn<'_> {
             Ok(ClientMessage::Ping) => {
                 self.send(&ServerMessage::Pong);
             }
-            Err(e) => self.error("bad_message", format!("ongeldig bericht: {e}")),
+            Err(e) => self.error("bad_message", format!("invalid message: {e}")),
         }
     }
 

@@ -216,9 +216,9 @@ impl Engine {
         let config = Arc::clone(&self.applied);
         let stream = config
             .stream(id)
-            .ok_or_else(|| format!("stream '{id}' bestaat niet"))?;
+            .ok_or_else(|| format!("stream '{id}' does not exist"))?;
         if !stream.enabled {
-            return Err("de stream staat uit".to_owned());
+            return Err("the stream is disabled".to_owned());
         }
         let sid = StreamId::new(id);
         let settings = wiring::stream_settings(&self.boot, &config.settings);

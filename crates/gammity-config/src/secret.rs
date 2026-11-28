@@ -33,9 +33,9 @@ impl fmt::Display for SecretError {
         match self {
             Self::InvalidReference => write!(
                 f,
-                "ongeldige verwijzing, gebruik de vorm ${{env:NAAM}} met NAAM uit letters, cijfers en _"
+                "invalid reference, use the form ${{env:NAME}} where NAME consists of letters, digits and _"
             ),
-            Self::EnvNotSet(name) => write!(f, "omgevingsvariabele {name} is niet gezet"),
+            Self::EnvNotSet(name) => write!(f, "environment variable {name} is not set"),
         }
     }
 }

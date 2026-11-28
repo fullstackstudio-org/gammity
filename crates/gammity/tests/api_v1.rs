@@ -619,7 +619,7 @@ async fn websocket_flow_snapshot_updates_and_config_events() {
         gammity_api::dto::LogLevel::Info,
         "t",
         None,
-        "voor het abonneren".into(),
+        "before subscribing".into(),
     );
     send(
         &mut client,
@@ -644,7 +644,7 @@ async fn websocket_flow_snapshot_updates_and_config_events() {
         backlog
             .lines
             .iter()
-            .any(|l| l.message == "voor het abonneren")
+            .any(|l| l.message == "before subscribing")
     );
 
     // Once a second: streams.update (also while nothing changed) and system.stats.
