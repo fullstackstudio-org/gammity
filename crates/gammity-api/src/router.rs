@@ -196,6 +196,10 @@ pub fn router_with_api(
                 .route("/streams/{id}/restart", post(restart_stream))
                 .route("/streams/{id}/input", post(select_input))
                 .route(
+                    "/streams/{id}/scte35",
+                    get(crate::scte35::get).post(crate::scte35::insert),
+                )
+                .route(
                     "/adapters",
                     get(routes::adapters::list).post(routes::adapters::create),
                 )
@@ -627,7 +631,7 @@ async fn list_streams(State(api): State<ApiState>) -> Response {
     ok(&api, &api.hub().rows())
 }
 
-fn stream_not_found(id: &str) -> Response {
+pub(crate) fn stream_not_found(id: &str) -> Response {
     fail(
         StatusCode::NOT_FOUND,
         "stream_not_found",

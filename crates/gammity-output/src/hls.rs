@@ -61,12 +61,14 @@ use gammity_segment::{
 };
 use tokio_util::sync::CancellationToken;
 
+use crate::ad_markers::{AdMarkers, SharedTimeline, hls_style};
 use crate::segmented::{
     ClientSessions, CmafPipeline, SegmentAdmission, SegmentClient, base_path, first_sequence,
     parse_sequence, ready_segments, subtitle_pipeline, subtitle_selection, ts_window,
     valid_track_key,
 };
 use crate::{OutputBuildError, PlayRegistry};
+use gammity_segment::scte35::HlsMarkers;
 
 pub use crate::segmented::CLOSED_LINGER;
 
@@ -192,6 +194,8 @@ pub struct HlsEndpoint {
     segment_s: u32,
     cancel: CancellationToken,
     clients: ClientSessions,
+    /// SCTE-35 ad markers in the media playlists.
+    ads: Option<(HlsMarkers, SharedTimeline)>,
 }
 
 impl HlsEndpoint {
@@ -330,7 +334,14 @@ impl HlsEndpoint {
                         &client.uri_suffix(),
                     ))
                 } else {
-                    HlsReply::Playlist(hls_playlist::render(&segments, &client.uri_suffix()))
+                    HlsReply::Playlist(match &self.ads {
+                        Some((style, timeline)) => {
+                            hls_playlist::render_with(&segments, &client.uri_suffix(), &|seq| {
+                                timeline.hls_lines(seq, *style)
+                            })
+                        }
+                        None => hls_playlist::render(&segments, &client.uri_suffix()),
+                    })
                 }
             }
             HlsResource::Segment(sequence) => match self.store.get(sequence) {
@@ -374,10 +385,16 @@ impl HlsEndpoint {
                 None => self.not_ready(),
             },
             HlsResource::MediaPlaylist(name) => match ready_segments(&fmp4.store, MIN_SEGMENTS) {
-                Some(segments) => {
-                    hls_playlist::render_cmaf_media(&segments, &name, &client.uri_suffix())
-                        .map_or(HlsReply::NotFound, HlsReply::Playlist)
+                Some(segments) => match &self.ads {
+                    Some((style, timeline)) => hls_playlist::render_cmaf_media_with(
+                        &segments,
+                        &name,
+                        &client.uri_suffix(),
+                        &|seq| timeline.hls_lines(seq, *style),
+                    ),
+                    None => hls_playlist::render_cmaf_media(&segments, &name, &client.uri_suffix()),
                 }
+                .map_or(HlsReply::NotFound, HlsReply::Playlist),
                 None => self.not_ready(),
             },
             HlsResource::Init(track) => fmp4
@@ -504,6 +521,8 @@ pub struct HlsFactory {
     container: HlsContainer,
     subtitles: Option<Selection>,
     registry: PlayRegistry,
+    ad_markers: HlsMarkers,
+    split_at_cues: bool,
 }
 
 impl HlsFactory {
@@ -528,6 +547,8 @@ impl HlsFactory {
             container: cfg.container,
             subtitles: subtitle_selection(&cfg.subtitles),
             registry,
+            ad_markers: hls_style(cfg.ad_markers),
+            split_at_cues: cfg.split_at_cues,
         })
     }
 
@@ -571,6 +592,12 @@ impl Output for HlsTask {
         });
         let mut subs = subtitle_pipeline(f.subtitles.as_ref(), f.window);
         let subtitles = subs.as_ref().map(|p| Arc::clone(p.store()));
+        let mut ads = (f.ad_markers != HlsMarkers::None || f.split_at_cues)
+            .then(|| AdMarkers::new(f.window, f.split_at_cues));
+        let shared = ads
+            .as_ref()
+            .filter(|_| f.ad_markers != HlsMarkers::None)
+            .map(|a| (f.ad_markers, a.timeline()));
         let mut pipeline = fmp4.as_ref().map(|m| {
             CmafPipeline::new(
                 f.segment_s,
@@ -578,6 +605,7 @@ impl Output for HlsTask {
                 Arc::clone(&m.unsupported),
             )
             .with_subtitles(subs.take())
+            .with_ad_markers(ads.take())
         });
         let endpoint = Arc::new(HlsEndpoint {
             base: f.base.clone(),
@@ -588,6 +616,7 @@ impl Output for HlsTask {
             subtitles,
             segment_s: f.segment_s,
             cancel: cancel.clone(),
+            ads: shared,
             clients: ClientSessions::new(
                 f.stream.clone(),
                 f.output.clone(),
@@ -618,7 +647,12 @@ impl Output for HlsTask {
                 _ = sweep.tick() => endpoint.expire_sessions(Instant::now()),
                 received = bus.recv() => match (received, pipeline.as_mut()) {
                     (Ok(chunk), Some(p)) => p.push(chunk.data(), chunk.recv()),
-                    (Ok(chunk), None) => cutter.push(chunk.data(), chunk.recv(), &mut finished),
+                    (Ok(chunk), None) => {
+                        if let Some(a) = ads.as_mut() {
+                            a.push(chunk.data(), &mut cutter);
+                        }
+                        cutter.push(chunk.data(), chunk.recv(), &mut finished);
+                    }
                     (Err(RecvError::Lagged(n)), p) => {
                         stats.lag_events.inc();
                         stats.dropped_chunks.add(n);
@@ -634,14 +668,19 @@ impl Output for HlsTask {
                 Some(p) => p.drain(&status),
                 None => {
                     for segment in finished.drain(..) {
-                        match subs.as_mut() {
-                            Some(p) => {
+                        match (subs.as_mut(), ads.as_ref()) {
+                            (None, None) => {
+                                store.push(segment);
+                            }
+                            (subs, ads) => {
                                 let window = ts_window(&segment);
                                 let sequence = store.push(segment.clone());
-                                p.push(&segment, sequence, window);
-                            }
-                            None => {
-                                store.push(segment);
+                                if let Some(a) = ads {
+                                    a.on_segment(sequence, &segment);
+                                }
+                                if let Some(p) = subs {
+                                    p.push(&segment, sequence, window);
+                                }
                             }
                         }
                     }

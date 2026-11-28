@@ -59,6 +59,8 @@ pub enum PidRef {
     Teletext,
     /// Every stream of this codec.
     Codec(Codec),
+    /// Every SCTE-35 cue stream (stream type `0x86`).
+    Scte35,
 }
 
 impl From<u16> for PidRef {
@@ -204,6 +206,9 @@ impl<'a> Facts<'a> {
             }
             PidRef::Teletext => kind == Some(StreamKind::Teletext),
             PidRef::Codec(c) => self.codecs.get(i) == Some(&c),
+            PidRef::Scte35 => {
+                self.codecs.get(i) == Some(&Codec::Other(gammity_ts::scte35::STREAM_TYPE))
+            }
             PidRef::Pid(_) | PidRef::Pmt | PidRef::Pcr | PidRef::AudioIndex(_) => false,
         }
     }

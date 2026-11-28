@@ -19,6 +19,7 @@
 //! - [`teletext`]: EBU teletext subtitle page decoding.
 //! - [`cea608`]: CEA-608 closed captions from video SEI / user data.
 //! - [`keyframe`]: packet-by-packet keyframe detection for H.264, HEVC and MPEG-2 video.
+//! - [`scte35`]: SCTE-35 splice information sections (ad cues): parse, serialize, `pts_adjustment`.
 //!
 //! Everything here is synchronous, allocation-aware and never panics on untrusted input:
 //! parsers return `Result`/`Option` instead.
@@ -35,6 +36,7 @@ pub mod packet;
 pub mod pcr;
 pub mod pes;
 pub mod psi;
+pub mod scte35;
 pub mod section;
 pub mod subtitle;
 pub mod teletext;

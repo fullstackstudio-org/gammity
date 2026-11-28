@@ -33,6 +33,8 @@
   import OutputStatus from '../lib/components/OutputStatus.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
   import PidTable from '../lib/components/PidTable.svelte';
+  import AdBreakControl from '../lib/components/AdBreakControl.svelte';
+  import Scte35Cues from '../lib/components/Scte35Cues.svelte';
   import PsiTreeView from '../lib/components/PsiTreeView.svelte';
   import PictureControl from '../lib/components/PictureControl.svelte';
   import PreviewFrame from '../lib/components/PreviewFrame.svelte';
@@ -267,6 +269,7 @@
     cw_timeout: 'ECM timeout',
     ecmg_down: 'ECMG down',
     cp_extended: 'Crypto period extended',
+    scte35: 'SCTE-35 cue',
   };
 
   /** Microseconds as milliseconds with one decimal. */
@@ -486,6 +489,10 @@
 
         <!-- Quality: mount <QualityPanel stream={row} /> here. -->
 
+        {#if auth.canOperate && watched && cfg?.processing?.scte35?.insert}
+          <AdBreakControl streamId={watched} {events} />
+        {/if}
+
         {#if detail}
         {#if detail.warnings.length > 0}
           <div class="panel warnbox">
@@ -586,7 +593,7 @@
             <div class="panel-head">Events</div>
             {#if events.length > 0}
               <ol class="evlist">
-                {#each events as e (`${e.at_ms}-${e.kind}-${e.input ?? ''}`)}
+                {#each events as e (`${e.at_ms}-${e.kind}-${e.input ?? ''}-${e.scte35?.seq ?? ''}`)}
                   <li>
                     <span class="num t-small">{dateTime(e.at_ms)}</span>
                     <span class="evkind" class:bad={e.kind === 'all_failed' || e.kind === 'input_down' || e.kind === 'bad_key' || e.kind === 'cam_down' || e.kind === 'ecmg_down'} class:ok={e.kind === 'input_up'}>{eventText[e.kind] ?? e.kind}</span>
@@ -730,6 +737,9 @@
           </div>
         {/if}
       </div>
+      {#if source === 'out' && watched}
+        <Scte35Cues streamId={watched} {events} />
+      {/if}
       <div class="charts">
         <div class="panel chart">
           <div class="panel-head">Bit rate, last 10 minutes</div>

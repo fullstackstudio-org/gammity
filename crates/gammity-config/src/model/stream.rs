@@ -480,4 +480,27 @@ pub struct Processing {
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<CaMode>)]
     pub ca: CaMode,
+    /// SCTE-35 ad cues. SCTE-35 PIDs of the input always pass through; this section enables
+    /// manual cue insertion (`POST /api/v1/streams/{id}/scte35`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scte35: Option<Scte35>,
+}
+
+/// SCTE-35 cue insertion (`processing.scte35`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Scte35 {
+    /// PID of the SCTE-35 stream cues are inserted on. When the output has no SCTE-35 stream
+    /// on this PID, one is added to the PMT (stream type `0x86`, `CUEI` registration
+    /// descriptor). Needs `processing.psi.mode` `regenerate`.
+    #[serde(
+        default = "d::scte35_pid::get",
+        skip_serializing_if = "d::scte35_pid::is"
+    )]
+    #[schemars(transform = d::scte35_pid::schema)]
+    #[schemars(range(min = 16, max = 8190))]
+    pub pid: u16,
+    /// Allow operators to insert cues through the API and the dashboard.
+    #[serde(default, skip_serializing_if = "d::is_false")]
+    pub insert: bool,
 }

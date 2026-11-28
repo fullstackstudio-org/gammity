@@ -395,6 +395,7 @@ pub(crate) struct CmafPipeline {
     /// Why the program cannot be remuxed (shared with the endpoint).
     unsupported: Arc<RwLock<Option<String>>>,
     subtitles: Option<SubtitlePipeline>,
+    ads: Option<crate::ad_markers::AdMarkers>,
 }
 
 impl CmafPipeline {
@@ -412,7 +413,14 @@ impl CmafPipeline {
             finished: Vec::new(),
             unsupported,
             subtitles: None,
+            ads: None,
         }
+    }
+
+    /// Adds SCTE-35 ad markers (and split points).
+    pub(crate) fn with_ad_markers(mut self, ads: Option<crate::ad_markers::AdMarkers>) -> Self {
+        self.ads = ads;
+        self
     }
 
     /// Adds subtitles: every remuxed segment's subtitles go into the pipeline's store.
@@ -423,6 +431,9 @@ impl CmafPipeline {
 
     /// Feeds a chunk of the stream.
     pub(crate) fn push(&mut self, data: &Bytes, recv: Instant) {
+        if let Some(ads) = &mut self.ads {
+            ads.push(data, &mut self.cutter);
+        }
         self.cutter.push(data, recv, &mut self.finished);
     }
 
@@ -436,6 +447,9 @@ impl CmafPipeline {
         for segment in std::mem::take(&mut self.finished) {
             let sequence = self.next_sequence;
             self.next_sequence += 1;
+            if let Some(ads) = &self.ads {
+                ads.on_segment(sequence, &segment);
+            }
             let mut window = None;
             match self.packager.push(&segment, sequence, SystemTime::now()) {
                 Packaged::Segment(s) => {

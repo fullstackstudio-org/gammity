@@ -2044,6 +2044,126 @@ export interface ScrambleInfo {
 /** State of the Simulcrypt scrambling of a stream or multiplex service. */
 export type ScrambleStateInfo = "scrambling" | "fail_closed" | "clear";
 
+/** When an inserted cue takes effect: `"now"` or a PTS (90 kHz, 33 bits). */
+export type Scte35At = Scte35Now | number;
+
+/** One SCTE-35 cue seen in the outgoing stream. */
+export interface Scte35CueInfo {
+  /** When it was seen, Unix milliseconds. */
+  at_ms: number;
+  /** A cancellation (`splice_event_cancel_indicator`). */
+  cancel: boolean;
+  /** `splice_insert`, `time_signal`, `splice_schedule`, `private_command`, ...;
+   * `encrypted` for an encrypted section. */
+  command: string;
+  /** Planned break duration in milliseconds. */
+  duration_ms?: number | null;
+  /** The section is encrypted (not decoded). */
+  encrypted: boolean;
+  /** Event id (`splice_event_id`, else the first `segmentation_event_id`). */
+  event_id?: number | null;
+  /** A `splice_insert` without a splice time (immediate). */
+  immediate: boolean;
+  /** `out` or `in` for a cue that starts or ends an ad break. */
+  kind?: Scte35CueType | null;
+  /** PID. */
+  pid: number;
+  /** Splice PTS with `pts_adjustment` applied. */
+  pts?: number | null;
+  /** `pts_adjustment`. */
+  pts_adjustment: number;
+  /** The section, upper-case hex with `0x`. */
+  section: string;
+  /** Segmentation descriptors. */
+  segmentations: Scte35Segmentation[];
+  /** Increases with every cue of the stream's analyzer. */
+  seq: number;
+  /** One line for people. */
+  summary: string;
+}
+
+/** Out of an ad break or back in. */
+export type Scte35CueType = "out" | "in";
+
+/** Command of an inserted cue. */
+export type Scte35InsertCommand = "splice_insert" | "time_signal";
+
+/** `POST /streams/{id}/scte35`: insert a cue into the stream (needs
+ * `processing.scte35.insert`). */
+export interface Scte35InsertRequest {
+  /** When. Default: `"now"`. */
+  at?: Scte35At | null;
+  /** Command. Default: `splice_insert`. */
+  command?: Scte35InsertCommand | null;
+  /** Planned break duration in seconds (out cues). */
+  duration_s?: number | null;
+  /** Event id. Default: a new one for `out`, the last `out` cue's for `in`. */
+  event_id?: number | null;
+  /** `out` starts an ad break, `in` ends it. */
+  type: Scte35CueType;
+}
+
+/** Answer of `POST /streams/{id}/scte35`. */
+export interface Scte35InsertResult {
+  /** `splice_insert` or `time_signal`. */
+  command: string;
+  /** The event id used. */
+  event_id: number;
+  /** The PID it goes out on. */
+  pid: number;
+  /** The splice PTS; `null` for an immediate cue. */
+  pts?: number | null;
+  /** The section, upper-case hex with `0x`. */
+  section: string;
+}
+
+/** State of manual insertion. */
+export interface Scte35InsertState {
+  /** PID cues go out on. */
+  pid: number;
+  /** The output PMT has the SCTE-35 stream, so cues can go out now. */
+  ready: boolean;
+}
+
+/** The keyword `now`. */
+export type Scte35Now = "now";
+
+/** `GET /streams/{id}/scte35`: the latest cues of the outgoing stream. */
+export interface Scte35Response {
+  /** Sections seen per command (repeats not counted). */
+  counts: Record<string, number>;
+  /** The latest cues, newest first (at most 50). */
+  cues: Scte35CueInfo[];
+  /** Manual insertion, when `processing.scte35.insert` is on. */
+  insert?: Scte35InsertState | null;
+  /** Stream id. */
+  stream: string;
+}
+
+/** A segmentation descriptor of a cue. */
+export interface Scte35Segmentation {
+  /** The event is cancelled. */
+  cancel: boolean;
+  /** `segmentation_duration` in milliseconds. */
+  duration_ms?: number | null;
+  /** `segmentation_event_id`. */
+  event_id: number;
+  /** `segment_num`. */
+  segment_num: number;
+  /** `segments_expected`. */
+  segments_expected: number;
+  /** `segmentation_type_id`. */
+  type_id: number;
+  /** Its name (`Provider Placement Opportunity Start`, ...). */
+  type_name: string;
+  /** The UPID in a readable form (empty when none). */
+  upid: string;
+  /** `segmentation_upid_type`. */
+  upid_type: number;
+  /** Its name (`Ad-ID`, `EIDR`, ...). */
+  upid_type_name: string;
+}
+
 /** An SDT (actual or other). */
 export interface SdtInfo {
   /** SDT actual (`0x42`) or other (`0x46`). */
@@ -2410,7 +2530,7 @@ export interface StreamDetail {
 }
 
 /** An event of one stream (`stream.event`): input switches with their reason, inputs that go
- * down or come back, all inputs failed, manual selections. */
+ * down or come back, all inputs failed, manual selections, SCTE-35 cues. */
 export interface StreamEventInfo {
   /** When, Unix milliseconds. */
   at_ms: number;
@@ -2418,11 +2538,14 @@ export interface StreamEventInfo {
   from?: string | null;
   /** The input concerned (the new input of a switch). */
   input?: string | null;
-  /** `input_switch`, `input_down`, `input_up`, `all_failed`, `stopped` or `manual`; for
-   * descrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and `cam_down`. */
+  /** `input_switch`, `input_down`, `input_up`, `all_failed`, `stopped`, `manual` or
+   * `scte35`; for descrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and
+   * `cam_down`. */
   kind: string;
   /** Why, for people. */
   reason: string;
+  /** The cue of a `scte35` event. */
+  scte35?: Scte35CueInfo | null;
   /** Stream id. */
   stream: string;
 }

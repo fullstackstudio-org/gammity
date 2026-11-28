@@ -598,3 +598,91 @@ async fn subtitles_off_keeps_the_media_playlist() {
     assert!(text.contains("#EXTINF"), "{text}");
     out.stop().await;
 }
+
+fn scte35_fixture() -> Vec<u8> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/scte35_spts.ts");
+    std::fs::read(path).unwrap()
+}
+
+#[tokio::test]
+async fn scte35_markers_in_ts_and_fmp4_playlists() {
+    let out = Running::start(serde_json::json!({
+        "segment_s": 6, "window": 8, "ad_markers": "both", "split_at_cues": true
+    }))
+    .await;
+    let ep = out.endpoint();
+    out.send(&scte35_fixture()).await;
+    out.wait_segments(4).await;
+    let HlsReply::Playlist(text) = ep.serve(HlsResource::Playlist, client("10.0.0.1", "a"), false)
+    else {
+        panic!("no playlist");
+    };
+    // Segments start at the splice points: 2 s, 4 s, 2 s, 2 s.
+    let infs: Vec<&str> = text.lines().filter(|l| l.starts_with("#EXTINF")).collect();
+    assert_eq!(
+        infs,
+        vec![
+            "#EXTINF:2.000,",
+            "#EXTINF:4.000,",
+            "#EXTINF:2.000,",
+            "#EXTINF:2.000,"
+        ],
+        "{text}"
+    );
+    let blocks: Vec<&str> = text.split("#EXTINF").collect();
+    assert!(blocks[1].contains("#EXT-X-CUE-OUT:4.000\n"), "{text}");
+    assert!(blocks[1].contains("SCTE35-OUT=0xFC30"), "{text}");
+    assert!(blocks[2].contains("#EXT-X-CUE-IN\n"), "{text}");
+    assert!(
+        blocks[2].contains("DURATION=4.000,SCTE35-IN=0xFC30"),
+        "{text}"
+    );
+    assert!(blocks[3].contains("#EXT-X-CUE-OUT:2.000\n"), "{text}");
+    assert_eq!(
+        text.matches("#EXT-X-PROGRAM-DATE-TIME:").count(),
+        4,
+        "{text}"
+    );
+    out.stop().await;
+
+    let out = Running::start(serde_json::json!({
+        "segment_s": 2, "window": 8, "ad_markers": "cue", "container": "fmp4"
+    }))
+    .await;
+    let ep = out.endpoint();
+    out.send(&scte35_fixture()).await;
+    assert!(
+        wait_until(Duration::from_secs(5), || ep
+            .cmaf_store()
+            .is_some_and(|s| s.len() >= 5))
+        .await
+    );
+    let HlsReply::Playlist(text) = ep.serve(
+        HlsResource::MediaPlaylist("video".into()),
+        client("10.0.0.1", "a"),
+        false,
+    ) else {
+        panic!("no playlist");
+    };
+    assert!(text.contains("#EXT-X-CUE-OUT:4.000\n"), "{text}");
+    assert!(text.contains("#EXT-X-CUE-OUT-CONT:2.000/4.000\n"), "{text}");
+    assert!(text.contains("#EXT-X-CUE-IN\n"), "{text}");
+    assert!(!text.contains("DATERANGE"), "{text}");
+    out.stop().await;
+
+    // Default: no markers.
+    let out = Running::start(serde_json::json!({ "segment_s": 2, "window": 8 })).await;
+    let ep = out.endpoint();
+    out.send(&scte35_fixture()).await;
+    out.wait_segments(3).await;
+    let HlsReply::Playlist(text) = ep.serve(HlsResource::Playlist, client("10.0.0.1", "a"), false)
+    else {
+        panic!("no playlist");
+    };
+    assert!(
+        !text.contains("CUE") && !text.contains("DATERANGE"),
+        "{text}"
+    );
+    out.stop().await;
+}

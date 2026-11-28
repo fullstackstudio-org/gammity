@@ -641,6 +641,7 @@ impl CasHub {
             from,
             reason,
             at_ms: now_ms(),
+            scte35: None,
         }));
     }
 

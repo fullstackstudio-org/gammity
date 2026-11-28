@@ -286,6 +286,17 @@ fn adaptation_set(
 /// Renders the manifest for `segments` (oldest first, as returned by
 /// [`CmafStore::playlist_segments`](crate::cmaf::CmafStore::playlist_segments)).
 pub fn render(segments: &[Arc<CmafSegment>], opts: &MpdOptions<'_>) -> String {
+    render_with(segments, opts, &|_, _| String::new())
+}
+
+/// [`render`] with extra elements at the start of every `Period` (an SCTE-35
+/// `EventStream`): `period_head` gets the period and its listed segments and returns whole
+/// lines (or nothing).
+pub fn render_with(
+    segments: &[Arc<CmafSegment>],
+    opts: &MpdOptions<'_>,
+    period_head: &dyn Fn(&Period, &[&Arc<CmafSegment>]) -> String,
+) -> String {
     let mut out = String::with_capacity(2048 + segments.len() * 200);
     let ast = segments.last().map_or(opts.now, |s| s.availability_start);
     let segment_s = f64::from(opts.segment_s.max(1));
@@ -319,6 +330,7 @@ pub fn render(segments: &[Arc<CmafSegment>], opts: &MpdOptions<'_>) -> String {
             period.id,
             xs_duration(period.start_secs())
         );
+        out.push_str(&period_head(period, &group));
         for (index, track) in period.tracks.iter().enumerate() {
             adaptation_set(
                 &mut out,

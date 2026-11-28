@@ -26,6 +26,7 @@ mod preview_http;
 mod psi_detail;
 mod router;
 mod routes;
+pub mod scte35;
 pub mod session_stats;
 pub mod snapshot;
 pub mod stats_hub;
@@ -99,6 +100,7 @@ struct ApiInner {
     previews: Option<PreviewRegistry>,
     adapters: Option<AdapterHub>,
     cas: Option<CasHub>,
+    scte35: scte35::Scte35Hub,
     auth: AuthState,
     metrics: metrics::Metrics,
     session_stats: session_stats::SessionStats,
@@ -124,6 +126,7 @@ impl ApiState {
         let hub = StatsHub::new(runtime.clone(), config.clone());
         let auth = AuthState::new(config.clone());
         let session_stats = session_stats::SessionStats::new(config.clone());
+        let scte35 = scte35::Scte35Hub::new(runtime.clone());
         let state = Self {
             inner: Arc::new(ApiInner {
                 runtime,
@@ -137,6 +140,7 @@ impl ApiState {
                 previews: None,
                 adapters: None,
                 cas: None,
+                scte35,
                 auth,
                 metrics: metrics::Metrics::default(),
                 session_stats,
@@ -162,6 +166,7 @@ impl ApiState {
                 previews: inner.previews.clone(),
                 adapters: inner.adapters.clone(),
                 cas: inner.cas.clone(),
+                scte35: inner.scte35.clone(),
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
@@ -186,6 +191,7 @@ impl ApiState {
                 previews: inner.previews.clone(),
                 adapters: inner.adapters.clone(),
                 cas: inner.cas.clone(),
+                scte35: inner.scte35.clone(),
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
@@ -212,6 +218,7 @@ impl ApiState {
                 previews: Some(previews),
                 adapters: inner.adapters.clone(),
                 cas: inner.cas.clone(),
+                scte35: inner.scte35.clone(),
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
@@ -236,6 +243,7 @@ impl ApiState {
                 previews: inner.previews.clone(),
                 adapters: Some(AdapterHub::new(manager, inner.config.clone())),
                 cas: inner.cas.clone(),
+                scte35: inner.scte35.clone(),
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
@@ -263,6 +271,7 @@ impl ApiState {
                 previews: inner.previews.clone(),
                 adapters: inner.adapters.clone(),
                 cas: Some(cas),
+                scte35: inner.scte35.clone(),
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
@@ -274,6 +283,12 @@ impl ApiState {
     #[must_use]
     pub fn cas(&self) -> Option<&CasHub> {
         self.inner.cas.as_ref()
+    }
+
+    /// The SCTE-35 cue events.
+    #[must_use]
+    pub fn scte35(&self) -> &scte35::Scte35Hub {
+        &self.inner.scte35
     }
 
     /// The DVB adapters, when the server runs a manager.
@@ -308,6 +323,7 @@ impl ApiState {
         if let Some(cas) = &self.inner.cas {
             cas.spawn(self.inner.cancel.clone());
         }
+        self.inner.scte35.spawn(self.inner.cancel.clone());
         self.inner.hub.spawn(self.inner.cancel.clone())
     }
 

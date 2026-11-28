@@ -45,6 +45,7 @@ use gammity_segment::subtitles::{Selection, SubtitleStore, wvtt};
 use gammity_segment::{CmafStore, CmafStoreConfig};
 use tokio_util::sync::CancellationToken;
 
+use crate::ad_markers::{AdMarkers, SharedTimeline, dash_events};
 use crate::segmented::{
     Based, ClientSessions, CmafPipeline, PathRegistry, Registration, SegmentClient, base_path,
     parse_sequence, ready_segments, subtitle_pipeline, subtitle_selection, valid_track_key,
@@ -126,6 +127,8 @@ pub struct DashEndpoint {
     unsupported: Arc<RwLock<Option<String>>>,
     subtitles: Option<Arc<SubtitleStore>>,
     clients: ClientSessions,
+    /// SCTE-35 cues for the `EventStream`s.
+    ads: Option<SharedTimeline>,
 }
 
 impl Based for DashEndpoint {
@@ -217,17 +220,24 @@ impl DashEndpoint {
                             .as_ref()
                             .map(|s| (s.tracks(), s.segments()))
                             .unwrap_or_default();
-                        DashReply::Manifest(mpd::render(
-                            &segments,
-                            &MpdOptions {
-                                segment_s: self.segment_s,
-                                window: self.window,
-                                now: SystemTime::now(),
-                                uri_suffix: &suffix,
-                                subtitle_tracks: &tracks,
-                                subtitle_segments: &texts,
-                            },
-                        ))
+                        let opts = MpdOptions {
+                            segment_s: self.segment_s,
+                            window: self.window,
+                            now: SystemTime::now(),
+                            uri_suffix: &suffix,
+                            subtitle_tracks: &tracks,
+                            subtitle_segments: &texts,
+                        };
+                        DashReply::Manifest(match &self.ads {
+                            Some(timeline) => {
+                                mpd::render_with(&segments, &opts, &|period, group| {
+                                    gammity_segment::scte35::event_stream(period, group, &|seq| {
+                                        timeline.marks(seq)
+                                    })
+                                })
+                            }
+                            None => mpd::render(&segments, &opts),
+                        })
                     }
                 }
             }
@@ -321,6 +331,8 @@ pub struct DashFactory {
     window: usize,
     subtitles: Option<Selection>,
     registry: PlayRegistry,
+    events: bool,
+    split_at_cues: bool,
 }
 
 impl DashFactory {
@@ -344,6 +356,8 @@ impl DashFactory {
             window: cfg.window as usize,
             subtitles: subtitle_selection(&cfg.subtitles),
             registry,
+            events: dash_events(cfg.ad_markers),
+            split_at_cues: cfg.split_at_cues,
         })
     }
 
@@ -381,6 +395,8 @@ impl Output for DashTask {
         let unsupported = Arc::new(RwLock::new(None));
         let subs = subtitle_pipeline(f.subtitles.as_ref(), f.window);
         let subtitles = subs.as_ref().map(|p| Arc::clone(p.store()));
+        let ads = (f.events || f.split_at_cues).then(|| AdMarkers::new(f.window, f.split_at_cues));
+        let shared = ads.as_ref().filter(|_| f.events).map(AdMarkers::timeline);
         let endpoint = Arc::new(DashEndpoint {
             base: f.base.clone(),
             stream: f.stream.clone(),
@@ -391,6 +407,7 @@ impl Output for DashTask {
             cancel: cancel.clone(),
             unsupported: Arc::clone(&unsupported),
             subtitles,
+            ads: shared,
             clients: ClientSessions::new(
                 f.stream.clone(),
                 f.output.clone(),
@@ -408,7 +425,9 @@ impl Output for DashTask {
             .map_err(|e| OutputError::Other(e.to_string()))?;
         status.send_replace(OutputStatus::Running);
 
-        let mut pipeline = CmafPipeline::new(f.segment_s, store, unsupported).with_subtitles(subs);
+        let mut pipeline = CmafPipeline::new(f.segment_s, store, unsupported)
+            .with_subtitles(subs)
+            .with_ad_markers(ads);
         let mut sweep = tokio::time::interval(SWEEP_INTERVAL);
         sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {

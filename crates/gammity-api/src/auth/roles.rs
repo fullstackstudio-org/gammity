@@ -63,6 +63,9 @@ const MATRIX: &[(On, &str, Level)] = &[
     // actions, like restart.
     (On::Post, "/streams/*/restart", Level::Operate),
     (On::Post, "/streams/*/input", Level::Operate),
+    // Inserting an SCTE-35 cue (an ad break now) is a stream action; reading the cues is for
+    // every dashboard role through the default.
+    (On::Post, "/streams/*/scte35", Level::Operate),
     (On::Post, "/streams/*/enable", Level::Operate),
     (On::Post, "/streams/*/disable", Level::Operate),
     // The picture of a stream: uploading or removing it writes `image` back to the file but

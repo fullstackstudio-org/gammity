@@ -421,6 +421,43 @@ pub struct HlsOutput {
     /// Subtitle renditions (WebVTT). Default: `"auto"`.
     #[serde(default, skip_serializing_if = "is_default")]
     pub subtitles: Subtitles,
+    /// SCTE-35 ad markers in the media playlists. Default: `none`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<HlsAdMarkers>)]
+    pub ad_markers: HlsAdMarkers,
+    /// Cut a segment at the splice point of an SCTE-35 cue when a keyframe is there (within
+    /// a quarter second), so ad boundaries fall on segment boundaries. Never cuts without a
+    /// keyframe; segments stay at least one second long.
+    #[serde(default, skip_serializing_if = "d::is_false")]
+    pub split_at_cues: bool,
+}
+
+/// How an HLS output marks SCTE-35 ad breaks in its media playlists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HlsAdMarkers {
+    /// No markers.
+    #[default]
+    None,
+    /// `#EXT-X-DATERANGE` with `SCTE35-OUT`/`SCTE35-IN`/`SCTE35-CMD` (RFC 8216bis), plus
+    /// `#EXT-X-PROGRAM-DATE-TIME` on every segment.
+    Daterange,
+    /// `#EXT-X-CUE-OUT`, `#EXT-X-CUE-OUT-CONT` and `#EXT-X-CUE-IN`.
+    Cue,
+    /// Both.
+    Both,
+}
+
+/// How a DASH output carries SCTE-35 ad cues.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DashAdMarkers {
+    /// No events.
+    #[default]
+    None,
+    /// An `EventStream` per period with scheme `urn:scte:scte35:2014:xml+bin` (the section,
+    /// base64, in a `Signal`/`Binary` element).
+    EventStream,
 }
 
 /// DASH output.
@@ -455,6 +492,14 @@ pub struct DashOutput {
     /// Subtitle adaptation sets (WebVTT in fMP4). Default: `"auto"`.
     #[serde(default, skip_serializing_if = "is_default")]
     pub subtitles: Subtitles,
+    /// SCTE-35 ad cues in the manifest. Default: `none`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<DashAdMarkers>)]
+    pub ad_markers: DashAdMarkers,
+    /// Cut a segment at the splice point of an SCTE-35 cue when a keyframe is there (see the
+    /// HLS output).
+    #[serde(default, skip_serializing_if = "d::is_false")]
+    pub split_at_cues: bool,
 }
 
 /// SRT output.

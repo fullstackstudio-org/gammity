@@ -303,3 +303,43 @@ async fn explicit_caption_track_is_a_text_adaptation_set() {
     );
     out.stop().await;
 }
+
+#[tokio::test]
+async fn scte35_cues_become_an_event_stream() {
+    let out = Running::start(serde_json::json!({
+        "segment_s": 2, "window": 8, "ad_markers": "event_stream", "split_at_cues": true
+    }))
+    .await;
+    let ep = out.endpoint();
+    out.send(&read_fixture("scte35_spts.ts"), 1).await;
+    assert!(wait_until(Duration::from_secs(5), || ep.store().len() >= 5).await);
+    let DashReply::Manifest(mpd) = ep.serve(DashResource::Manifest, client("10.0.0.1", "a"), false)
+    else {
+        panic!("no manifest");
+    };
+    assert!(
+        mpd.contains(
+            "<EventStream schemeIdUri=\"urn:scte:scte35:2014:xml+bin\" timescale=\"90000\""
+        ),
+        "{mpd}"
+    );
+    assert_eq!(mpd.matches("<Event presentationTime=").count(), 3, "{mpd}");
+    assert!(mpd.contains("duration=\"360000\""), "{mpd}");
+    assert!(
+        mpd.find("<EventStream").unwrap() < mpd.find("<AdaptationSet").unwrap(),
+        "EventStream comes first in the Period"
+    );
+    out.stop().await;
+
+    // Without ad_markers the manifest is unchanged.
+    let out = Running::start(serde_json::json!({ "segment_s": 2, "window": 8 })).await;
+    let ep = out.endpoint();
+    out.send(&read_fixture("scte35_spts.ts"), 1).await;
+    assert!(wait_until(Duration::from_secs(5), || ep.store().len() >= 2).await);
+    let DashReply::Manifest(mpd) = ep.serve(DashResource::Manifest, client("10.0.0.1", "a"), false)
+    else {
+        panic!("no manifest");
+    };
+    assert!(!mpd.contains("EventStream"), "{mpd}");
+    out.stop().await;
+}

@@ -97,6 +97,8 @@ struct Shared {
     pids: ArcSwap<Vec<PidSnapshot>>,
     psi: watch::Sender<Option<Arc<PsiSnapshot>>>,
     tree: watch::Sender<Option<Arc<PsiTreeSnapshot>>>,
+    /// SCTE-35 cues (locked only when a cue arrives or is read).
+    scte35: std::sync::Mutex<crate::scte35::Scte35Log>,
 }
 
 impl fmt::Debug for AnalyzerHandle {
@@ -136,7 +138,35 @@ impl AnalyzerHandle {
             pids: ArcSwap::from_pointee(Vec::new()),
             psi: watch::Sender::new(None),
             tree: watch::Sender::new(None),
+            scte35: std::sync::Mutex::default(),
         }))
+    }
+
+    fn scte35_log(&self) -> std::sync::MutexGuard<'_, crate::scte35::Scte35Log> {
+        self.0
+            .scte35
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The latest SCTE-35 cues, oldest first (see [`crate::scte35`]).
+    pub fn scte35_recent(&self) -> Vec<Arc<crate::scte35::Scte35Record>> {
+        self.scte35_log().recent()
+    }
+
+    /// The SCTE-35 cues recorded after sequence number `seq`, oldest first.
+    pub fn scte35_after(&self, seq: u64) -> Vec<Arc<crate::scte35::Scte35Record>> {
+        self.scte35_log().after(seq)
+    }
+
+    /// Sequence number of the newest SCTE-35 cue (0 when none).
+    pub fn scte35_last_seq(&self) -> u64 {
+        self.scte35_log().last_seq()
+    }
+
+    /// Distinct SCTE-35 sections seen, per command name.
+    pub fn scte35_counts(&self) -> Vec<(&'static str, u64)> {
+        self.scte35_log().counts()
     }
 
     /// Copies the counters and the latest published tables.
@@ -300,6 +330,8 @@ pub struct Analyzer {
     captions: Vec<CaptionProbe>,
     /// Scratch space for caption triplets.
     triplets: Vec<gammity_ts::cea608::CcTriplet>,
+    /// Section reassembly per SCTE-35 PID of the PMTs.
+    scte35: Vec<(u16, gammity_ts::SectionAssembler)>,
 }
 
 /// Windows a caption channel stays listed after it was last seen.
@@ -378,6 +410,7 @@ impl Analyzer {
             epoch: Instant::now(),
             captions: Vec::new(),
             triplets: Vec::new(),
+            scte35: Vec::new(),
         }
     }
 
@@ -525,6 +558,19 @@ impl Analyzer {
             self.tree_dirty |= self.si.push(&p);
         } else if pid >= FIRST_ES_PID && pid != PID_NULL {
             t.es += 1;
+            if !self.scte35.is_empty()
+                && let Some((_, asm)) = self.scte35.iter_mut().find(|(p, _)| *p == pid)
+            {
+                let handle = &self.handle;
+                asm.push(&p, |section| {
+                    if section.first() == Some(&gammity_ts::scte35::TABLE_ID) {
+                        let at = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |d| d.as_millis() as u64);
+                        handle.scte35_log().push(pid, section, at);
+                    }
+                });
+            }
         }
     }
 
@@ -535,8 +581,12 @@ impl Analyzer {
             .set_nit_pid(self.psi.pat().and_then(gammity_ts::Pat::network_pid));
         self.pes_pids.clear();
         let mut video = Vec::new();
+        let mut scte = Vec::new();
         for (_, _, pmt) in self.psi.programs() {
             for es in pmt.iter().flat_map(|p| p.streams.iter()) {
+                if gammity_ts::scte35::is_scte35_stream(es) && !scte.contains(&es.pid) {
+                    scte.push(es.pid);
+                }
                 if carries_pes(es.stream_type) {
                     self.pes_pids.insert(es.pid);
                 }
@@ -549,6 +599,12 @@ impl Analyzer {
                 if video.len() < MAX_CAPTION_PIDS {
                     video.push((es.pid, codec));
                 }
+            }
+        }
+        self.scte35.retain(|(pid, _)| scte.contains(pid));
+        for pid in scte {
+            if !self.scte35.iter().any(|(p, _)| *p == pid) {
+                self.scte35.push((pid, gammity_ts::SectionAssembler::new()));
             }
         }
         self.captions.retain(|c| video.contains(&(c.pid, c.codec)));

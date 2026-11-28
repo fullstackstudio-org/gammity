@@ -54,6 +54,17 @@ pub fn segment_uri(sequence: u64) -> String {
 /// is appended to every segment URI as is (for example `?token=abc`; empty for none).
 #[must_use]
 pub fn render(segments: &[Arc<StoredSegment>], uri_suffix: &str) -> String {
+    render_with(segments, uri_suffix, &|_| String::new())
+}
+
+/// [`render`] with extra lines before each segment's tags (ad markers): `before` gets the
+/// sequence number and returns whole lines (or nothing).
+#[must_use]
+pub fn render_with(
+    segments: &[Arc<StoredSegment>],
+    uri_suffix: &str,
+    before: &dyn Fn(u64) -> String,
+) -> String {
     let mut out = String::with_capacity(160 + segments.len() * (48 + uri_suffix.len()));
     out.push_str("#EXTM3U\n#EXT-X-VERSION:3\n");
     let _ = writeln!(out, "#EXT-X-TARGETDURATION:{}", target_duration(segments));
@@ -71,6 +82,7 @@ pub fn render(segments: &[Arc<StoredSegment>], uri_suffix: &str) -> String {
         if s.segment.discontinuity {
             out.push_str("#EXT-X-DISCONTINUITY\n");
         }
+        out.push_str(&before(s.sequence));
         let ms = millis(s.segment.duration_90k);
         let _ = writeln!(out, "#EXTINF:{}.{:03},", ms / 1000, ms % 1000);
         let _ = writeln!(out, "{}{uri_suffix}", segment_uri(s.sequence));
@@ -291,6 +303,18 @@ pub fn render_cmaf_media(
     track_name: &str,
     uri_suffix: &str,
 ) -> Option<String> {
+    render_cmaf_media_with(segments, track_name, uri_suffix, &|_| String::new())
+}
+
+/// [`render_cmaf_media`] with extra lines before each segment (ad markers), as in
+/// [`render_with`].
+#[must_use]
+pub fn render_cmaf_media_with(
+    segments: &[Arc<CmafSegment>],
+    track_name: &str,
+    uri_suffix: &str,
+    before: &dyn Fn(u64) -> String,
+) -> Option<String> {
     let listed: Vec<(
         &Arc<CmafSegment>,
         &crate::cmaf::TrackInfo,
@@ -330,6 +354,7 @@ pub fn render_cmaf_media(
             let _ = writeln!(out, "#EXT-X-MAP:URI=\"{}/init.mp4{uri_suffix}\"", t.key);
             current = Some(s.period.id);
         }
+        out.push_str(&before(s.sequence));
         let d = ms(t, f);
         let _ = writeln!(out, "#EXTINF:{}.{:03},", d / 1000, d % 1000);
         let _ = writeln!(out, "{}/{}.m4s{uri_suffix}", t.key, s.sequence);

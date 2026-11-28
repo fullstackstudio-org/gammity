@@ -241,6 +241,16 @@ pub fn build_output_with_layout(
         }
     }
 
+    let mut program_descriptors = pmt.program_descriptors.clone();
+    if spec.scte35.insert {
+        add_scte35_stream(
+            spec.scte35.pid,
+            &mut streams,
+            &mut program_descriptors,
+            &mut used,
+        );
+    }
+
     let program_number = spec.set_pnr.unwrap_or(pmt.program_number);
     let transport_stream_id = spec.set_tsid.unwrap_or(input.transport_stream_id);
     let mut out_pmt = Pmt {
@@ -250,7 +260,7 @@ pub fn build_output_with_layout(
         section_number: 0,
         last_section_number: 0,
         pcr_pid: pcr_pid.unwrap_or(PID_NULL),
-        program_descriptors: pmt.program_descriptors.clone(),
+        program_descriptors,
         streams,
     };
     if scrambled && strip {
@@ -294,6 +304,51 @@ pub fn build_output_with_layout(
         },
         pcr_pid,
     )
+}
+
+/// Adds the SCTE-35 stream for cue insertion on `pid` (`processing.scte35.insert`): when no
+/// output stream uses `pid` yet, a stream type `0x86` entry; an existing SCTE-35 stream on
+/// `pid` (passed through from the input) is used as it is. Either way the program loop gets
+/// the `CUEI` registration descriptor when it lacks one. A PID taken by another stream (or
+/// reserved) disables insertion, with a warning.
+fn add_scte35_stream(
+    pid: u16,
+    streams: &mut Vec<PmtStream>,
+    program_descriptors: &mut Vec<gammity_ts::Descriptor>,
+    used: &mut PidSet,
+) {
+    use gammity_ts::scte35;
+    match streams.iter().find(|s| s.pid == pid) {
+        Some(s) if scte35::is_scte35_stream(s) => {}
+        Some(_) => {
+            tracing::warn!(
+                pid,
+                "processing.scte35.pid is used by another stream; no cue insertion"
+            );
+            return;
+        }
+        None if !usable_out_pid(pid) || used.contains(pid) => {
+            tracing::warn!(
+                pid,
+                "processing.scte35.pid is reserved or taken; no cue insertion"
+            );
+            return;
+        }
+        None => {
+            used.insert(pid);
+            streams.push(PmtStream {
+                stream_type: scte35::STREAM_TYPE,
+                pid,
+                descriptors: Vec::new(),
+            });
+        }
+    }
+    let registered = program_descriptors.iter().any(|d| {
+        d.tag == gammity_ts::descriptor::tag::REGISTRATION && d.data.get(..4) == Some(b"CUEI")
+    });
+    if !registered {
+        program_descriptors.push(scte35::cuei_registration());
+    }
 }
 
 /// Service settings from the config (`processing.service`), changeable while the stream runs.

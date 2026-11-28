@@ -558,6 +558,7 @@ pub(crate) fn stream_event(e: &gammity_core::StreamEvent) -> dto::StreamEventInf
         from: e.from.clone(),
         reason: e.reason.clone(),
         at_ms: e.at_ms,
+        scte35: None,
     }
 }
 
