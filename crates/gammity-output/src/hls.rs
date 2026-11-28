@@ -24,14 +24,16 @@
 //! then has the status `unsupported_codec` (see [`crate::dash`]).
 //!
 //! Subtitles (`subtitles`, default `"auto"`: every teletext subtitle page plus CC1, see
-//! [`gammity_segment::subtitles`]) are WebVTT renditions of the group `subs`:
+//! [`gammity_segment::subtitles`]) are, with the format `webvtt` (the default), WebVTT
+//! renditions of the group `subs`:
 //! `{base}/sub0.m3u8` is the playlist of a track and `{base}/sub0/{sequence}.vtt` a segment,
 //! with the sequence numbers and durations of the media segments and an `X-TIMESTAMP-MAP`
 //! onto the media timeline. With TS segments and at least one subtitle track,
 //! `{base}/index.m3u8` becomes a multivariant playlist whose one variant is the TS media
 //! playlist `{base}/media.m3u8` (always available); without subtitle tracks it stays the
 //! media playlist itself. DVB bitmap subtitles are not converted; their PID stays in the TS
-//! segments as it is.
+//! segments as it is. With the format `srt`, `{base}/sub0.srt?minutes=N` downloads the cues
+//! of the last minutes of a track as an SRT file. TTML is for DASH; HLS ignores it.
 //!
 //! HLS has no connection per viewer, so sessions are kept per client key: the `token` query
 //! parameter when present, else the client address plus its `User-Agent`. A session appears
@@ -62,9 +64,9 @@ use gammity_segment::{
 use tokio_util::sync::CancellationToken;
 
 use crate::segmented::{
-    ClientSessions, CmafPipeline, SegmentAdmission, SegmentClient, base_path, first_sequence,
-    parse_sequence, ready_segments, subtitle_pipeline, subtitle_selection, ts_window,
-    valid_track_key,
+    ClientSessions, CmafPipeline, SegmentAdmission, SegmentClient, SubtitleOffer, base_path,
+    first_sequence, parse_sequence, ready_segments, srt_download, subtitle_pipeline,
+    subtitle_selection, ts_window, valid_subtitle_name, valid_track_key,
 };
 use crate::{OutputBuildError, PlayRegistry};
 
@@ -92,6 +94,8 @@ pub enum HlsResource {
     MediaPlaylist(String),
     /// `{track}/{sequence}.vtt`: a WebVTT segment of a subtitle track.
     WebVtt(String, u64),
+    /// `{track}.srt`: the last minutes of a subtitle track as an SRT file.
+    Srt(String),
     /// `{track}/init.mp4` (fMP4).
     Init(String),
     /// `{track}/{sequence}.m4s` (fMP4).
@@ -107,6 +111,9 @@ impl HlsResource {
         }
         if name == hls_playlist::TS_MEDIA_PLAYLIST {
             return Some(Self::TsMedia);
+        }
+        if let Some(track) = name.strip_suffix(".srt") {
+            return valid_subtitle_name(track).then(|| Self::Srt(track.to_owned()));
         }
         if let Some(track) = name.strip_suffix(".m3u8") {
             // Logical track names: `video`, `audio0`, `audio1`, ...
@@ -160,6 +167,8 @@ pub enum HlsReply {
     Mp4(Bytes),
     /// A WebVTT segment.
     WebVtt(String),
+    /// An SRT file.
+    Srt(String),
     /// Fewer than [`MIN_SEGMENTS`] segments exist yet; retry after this many seconds.
     NotReady {
         /// Seconds to wait.
@@ -189,6 +198,7 @@ pub struct HlsEndpoint {
     store: Arc<SegmentStore>,
     fmp4: Option<Fmp4>,
     subtitles: Option<Arc<SubtitleStore>>,
+    offer: SubtitleOffer,
     segment_s: u32,
     cancel: CancellationToken,
     clients: ClientSessions,
@@ -256,6 +266,7 @@ impl HlsEndpoint {
                 | HlsReply::Segment { .. }
                 | HlsReply::Mp4(_)
                 | HlsReply::WebVtt(_)
+                | HlsReply::Srt(_)
         ) {
             return reply;
         }
@@ -266,29 +277,43 @@ impl HlsEndpoint {
             match &reply {
                 HlsReply::Segment { len, .. } => self.clients.sent(&session, *len),
                 HlsReply::Mp4(data) => self.clients.sent(&session, data.len()),
-                HlsReply::WebVtt(text) => self.clients.sent(&session, text.len()),
+                HlsReply::WebVtt(text) | HlsReply::Srt(text) => {
+                    self.clients.sent(&session, text.len());
+                }
                 _ => {}
             }
         }
         reply
     }
 
-    /// The subtitle tracks (empty when off or none found yet).
+    /// The subtitle tracks listed as renditions (empty when off, without the `webvtt`
+    /// format, or none found yet).
     fn subtitle_tracks(&self) -> Vec<gammity_segment::subtitles::SubtitleTrack> {
         self.subtitles
             .as_ref()
+            .filter(|_| self.offer.webvtt)
             .map(|s| s.tracks())
             .unwrap_or_default()
     }
 
-    /// A subtitle playlist (`sub0`) or WebVTT segment; `None` when `resource` is neither.
+    /// A subtitle playlist (`sub0`), WebVTT segment or SRT file; `None` when `resource` is
+    /// none of them.
     fn serve_subtitles(&self, resource: &HlsResource, client: &HlsClient) -> Option<HlsReply> {
+        if let HlsResource::Srt(name) = resource {
+            return Some(
+                self.subtitles
+                    .as_ref()
+                    .filter(|_| self.offer.srt)
+                    .and_then(|store| srt_download(store, name, client.raw_query.as_deref()))
+                    .map_or(HlsReply::NotFound, HlsReply::Srt),
+            );
+        }
         let (name, sequence) = match resource {
             HlsResource::MediaPlaylist(name) if name.starts_with("sub") => (name, None),
             HlsResource::WebVtt(name, sequence) => (name, Some(*sequence)),
             _ => return None,
         };
-        let Some(store) = &self.subtitles else {
+        let Some(store) = self.subtitles.as_ref().filter(|_| self.offer.webvtt) else {
             return Some(HlsReply::NotFound);
         };
         let Some(index) = store.track_index(name) else {
@@ -388,9 +413,10 @@ impl HlsEndpoint {
                 .store
                 .fragment(&track, sequence)
                 .map_or(HlsReply::NotFound, HlsReply::Mp4),
-            HlsResource::Segment(_) | HlsResource::TsMedia | HlsResource::WebVtt(..) => {
-                HlsReply::NotFound
-            }
+            HlsResource::Segment(_)
+            | HlsResource::TsMedia
+            | HlsResource::WebVtt(..)
+            | HlsResource::Srt(_) => HlsReply::NotFound,
         }
     }
 
@@ -503,6 +529,7 @@ pub struct HlsFactory {
     window: usize,
     container: HlsContainer,
     subtitles: Option<Selection>,
+    offer: SubtitleOffer,
     registry: PlayRegistry,
 }
 
@@ -526,7 +553,8 @@ impl HlsFactory {
             segment_s: cfg.segment_s,
             window: cfg.window as usize,
             container: cfg.container,
-            subtitles: subtitle_selection(&cfg.subtitles),
+            subtitles: subtitle_selection(&cfg.subtitles, false),
+            offer: SubtitleOffer::new(&cfg.subtitles, false),
             registry,
         })
     }
@@ -569,7 +597,7 @@ impl Output for HlsTask {
             store: Arc::new(CmafStore::new(CmafStoreConfig::new(f.window))),
             unsupported: Arc::new(RwLock::new(None)),
         });
-        let mut subs = subtitle_pipeline(f.subtitles.as_ref(), f.window);
+        let mut subs = subtitle_pipeline(f.subtitles.as_ref(), f.window, &f.stream);
         let subtitles = subs.as_ref().map(|p| Arc::clone(p.store()));
         let mut pipeline = fmp4.as_ref().map(|m| {
             CmafPipeline::new(
@@ -586,6 +614,7 @@ impl Output for HlsTask {
             store: Arc::clone(&store),
             fmp4,
             subtitles,
+            offer: f.offer,
             segment_s: f.segment_s,
             cancel: cancel.clone(),
             clients: ClientSessions::new(

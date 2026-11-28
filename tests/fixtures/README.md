@@ -50,6 +50,22 @@ ffmpeg -f lavfi -i "movie=subtitles_spts.ts[out0+subcc]" -map 0:1 -f srt -      
 tsp -I file subtitles_spts.ts -P teletext --page 888 -o ttx.srt -O drop          # teletext (TSDuck)
 ```
 
+## DVB bitmap subtitles: `dvbsub_spts.ts`
+
+`dvbsub_spts.ts` (10 s, about 370 KB) is `subtitles_spts.ts` with real DVB bitmap subtitles on PID `0x103`
+(composition page 1, `nld`): three cues drawn by gammity's own DVB renderer, with Dutch, French and German accents, a
+yellow second line and a cyan line at the top. The schedule is `CUES` in `crates/gammity-segment/tests/dvbsub_fixture.rs`;
+the minimal PES packets of the original PID are replaced and each cue travels at the place of the minimal PES before
+it, with its own PTS. Regenerate (after `subtitles_spts.ts`, or when the renderer changes):
+
+```sh
+GAMMITY_DVBSUB_OUT=$PWD/tests/fixtures/dvbsub_spts.ts \
+  cargo test -p gammity-segment --test dvbsub_fixture -- --ignored
+```
+
+ffmpeg's DVB subtitle decoder shows the cues (`ffmpeg -i dvbsub_spts.ts -filter_complex "[0:v][0:s:1]overlay" ...`).
+The OCR tests read it back with `GAMMITY_OCR_MODELS` set to a directory with the OCR models (`gammity models fetch --dir`).
+
 ## Regenerating `si_tables.ts`
 
 `si_tables.ts` does not come from `scripts/gen-fixtures.sh` but from TSDuck (tested with 3.45). Each XML file

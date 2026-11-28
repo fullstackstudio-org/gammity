@@ -60,13 +60,13 @@ pub use net::{Cidr, RtpMode};
 pub use output::{
     DashOutput, HlsContainer, HlsOutput, HttpTsOutput, ModulatorBackendKind, ModulatorModulation,
     ModulatorOutput, ModulatorStandard, Output, PreviewMode, PreviewOutput, SrtOutput,
-    SubtitleConfig, SubtitleFormat, SubtitleMode, SubtitleTrack, SubtitleTracks, Subtitles,
-    UdpOutput, check_packetfilter, parse_hhmm,
+    SubtitleConfig, SubtitleFormat, SubtitleInsert, SubtitleMode, SubtitleTrack, SubtitleTracks,
+    Subtitles, TsSubtitles, UdpOutput, check_packetfilter, parse_hhmm,
 };
 pub use pid::{CODEC_NAMES, MAX_PID, PidSelector};
 pub use settings::{
     HttpConfig, Listener, ListenerRole, LogFile, LogFormat, LogLevel, Logging, Playlist,
-    PlaylistOutput, Settings, Syslog, SyslogFacility, SyslogTarget, Tls,
+    PlaylistOutput, Settings, SubtitleSettings, Syslog, SyslogFacility, SyslogTarget, Tls,
 };
 pub use stream::{
     Backup, BackupMode, EffectiveFailover, FailOn, Failover, Languages, OnAllFailed, OnDemand,

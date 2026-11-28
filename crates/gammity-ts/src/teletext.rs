@@ -24,6 +24,9 @@
 //!   the boxed text is shown (start box/end box), as a television does; double height and
 //!   size codes are ignored, mosaic characters are shown as spaces.
 //!
+//! [`encode::encode_screen`] goes the other way: it turns a [`Screen`] into the packets of
+//! one subtitle page (boxed, centred rows with colours, accents through X/26 enhancements).
+//!
 //! Everything here is pure: no I/O, no panics on broken input.
 
 use crate::subtitle::{Colour, LineBuilder, Screen, ScreenUpdate};
@@ -37,7 +40,7 @@ const UNIT_LEN: usize = 44;
 /// Displayable rows of a page (1..=23; 24 is the navigation row).
 const ROWS: usize = 24;
 /// Characters per row.
-const COLS: usize = 40;
+pub(crate) const COLS: usize = 40;
 /// Most enhancement characters kept per page.
 const MAX_ENHANCEMENTS: usize = 256;
 
@@ -362,7 +365,7 @@ impl NationalSubset {
 }
 
 /// The Latin G2 supplementary set, 0x20..=0x7F (ETSI EN 300 706, table 37).
-const G2_LATIN: [char; 96] = [
+pub(crate) const G2_LATIN: [char; 96] = [
     ' ', '¡', '¢', '£', '$', '¥', '#', '§', '¤', '‘', '“', '«', '←', '↑', '→', '↓', //
     '°', '±', '²', '³', '×', 'µ', '¶', '·', '÷', '’', '”', '»', '¼', '½', '¾', '¿', //
     ' ', '`', '´', 'ˆ', '˜', '¯', '˘', '˙', '¨', '.', '˚', '¸', '_', '˝', '˛', 'ˇ', //
@@ -382,7 +385,7 @@ pub fn g2(code: u8) -> char {
 
 /// Precomposed letters per diacritical mark (index 1..=15 as in G2 column 4): the base
 /// letters and the composed letters, position by position.
-const COMPOSED: [(&str, &str); 15] = [
+pub(crate) const COMPOSED: [(&str, &str); 15] = [
     ("AEIOUaeiou", "ÀÈÌÒÙàèìòù"),                             // 1 grave
     ("AEIOUYaeiouyCcNnSsZzLlRr", "ÁÉÍÓÚÝáéíóúýĆćŃńŚśŹźĹĺŔŕ"), // 2 acute
     ("AEIOUaeiouCcGgHhJjSsWwYy", "ÂÊÎÔÛâêîôûĈĉĜĝĤĥĴĵŜŝŴŵŶŷ"), // 3 circumflex
@@ -903,16 +906,18 @@ fn render(content: &Content, m29: Option<u8>) -> Screen {
     screen
 }
 
-/// Builders for teletext packets and PES, for tests and fixtures.
+/// Builders for teletext packets and PES packets (used by the subtitle page encoder
+/// [`encode_screen`](crate::teletext_encode::encode_screen), and by tests and fixtures).
 pub mod encode {
     use super::{hamming_8_4_encode, hamming_24_18_encode, with_odd_parity};
     use crate::pes::encode_timestamp;
+    pub use crate::teletext_encode::{encode_screen, pes_for_screen};
 
     /// One teletext packet: two address bytes and 40 data bytes, in transmission bit order
     /// before the DVB bit reversal.
     pub type Packet = [u8; 42];
 
-    fn address(magazine: u8, row: u8) -> [u8; 2] {
+    pub(crate) fn address(magazine: u8, row: u8) -> [u8; 2] {
         let m = magazine & 7;
         [
             hamming_8_4_encode(m | (row & 1) << 3),
@@ -997,8 +1002,10 @@ pub mod encode {
     }
 
     /// A complete teletext PES packet (`stream_id` 0xBD) with these packets as subtitle
-    /// data units, PTS `pts`, padded with stuffing units so it fills whole TS packets as
-    /// EN 300 472 asks (`PES_header_data_length` 0x24).
+    /// data units (`data_identifier` 0x10, data unit 0x03), PTS `pts`. As EN 300 472 asks,
+    /// `PES_header_data_length` is 0x24 and the packet is padded with stuffing data units
+    /// (id 0xFF) so that it fills whole TS packets; the last stuffing unit is shortened to
+    /// fit exactly, so every unit in the payload is well-formed.
     #[must_use]
     pub fn pes(pts: u64, packets: &[Packet]) -> Vec<u8> {
         let mut payload = vec![0x10u8]; // data_identifier: EBU data
@@ -1013,13 +1020,23 @@ pub mod encode {
         }
         // 9 bytes of PES header + 0x24 header data + payload, padded to N * 184.
         let header = 9 + 0x24;
-        let total = (header + payload.len()).div_ceil(184) * 184;
-        while header + payload.len() < total {
-            payload.push(0xFF);
-            payload.push(0x2C);
-            payload.extend([0xFFu8; 44]);
+        let mut total = (header + payload.len()).div_ceil(184) * 184;
+        let mut pad = total - header - payload.len();
+        if pad == 1 {
+            // A stuffing unit needs at least two bytes (id and length).
+            total += 184;
+            pad += 184;
         }
-        payload.truncate(total - header);
+        while pad > 0 {
+            let mut unit = pad.min(46);
+            if pad - unit == 1 {
+                unit -= 1;
+            }
+            payload.push(0xFF);
+            payload.push(u8::try_from(unit - 2).unwrap_or(0x2C));
+            payload.extend(std::iter::repeat_n(0xFFu8, unit - 2));
+            pad -= unit;
+        }
         let mut out = Vec::with_capacity(total);
         out.extend_from_slice(&[0, 0, 1, 0xBD]);
         let len = u16::try_from(total - 6).unwrap_or(u16::MAX);

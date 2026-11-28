@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
-use gammity_config::model::{SubtitleMode, SubtitleTrack, SubtitleTracks, Subtitles};
+use gammity_config::model::{
+    SubtitleFormat, SubtitleMode, SubtitleTrack, SubtitleTracks, Subtitles,
+};
 use gammity_core::access::{AccessRequest, Decision, supervise};
 use gammity_core::session::REASON_STREAM_STOPPED;
 use gammity_core::stats::OutputStats;
@@ -16,7 +18,8 @@ use gammity_core::{
     StreamId,
 };
 use gammity_segment::subtitles::{
-    Selection, Source, SubtitlePipeline, SubtitleStore, SubtitleStoreConfig, TrackSpec, Window,
+    self, Selection, Source, SubtitlePipeline, SubtitleStore, SubtitleStoreConfig, TrackSpec,
+    Window,
 };
 use gammity_segment::{
     CmafSegment, CmafStore, Cutter, CutterConfig, Packaged, Packager, PackagerConfig, Segment,
@@ -298,9 +301,38 @@ pub(crate) fn parse_sequence(name: &str, suffix: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
-/// The subtitle selection of an output's `subtitles` setting (`None`: off).
-pub(crate) fn subtitle_selection(cfg: &Subtitles) -> Option<Selection> {
-    if cfg.is_off() {
+/// Which subtitle formats an output offers (the `formats` of its `subtitles` setting, as far
+/// as the protocol has them).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SubtitleOffer {
+    /// WebVTT renditions (HLS) or `wvtt` adaptation sets (DASH).
+    pub webvtt: bool,
+    /// TTML in fMP4 (`stpp`) adaptation sets (DASH only).
+    pub ttml: bool,
+    /// The `{base}/sub0.srt` downloads.
+    pub srt: bool,
+}
+
+impl SubtitleOffer {
+    /// What `cfg` asks for from an HLS (`dash == false`) or DASH output.
+    pub(crate) fn new(cfg: &Subtitles, dash: bool) -> Self {
+        let formats = cfg.formats();
+        Self {
+            webvtt: formats.contains(&SubtitleFormat::Webvtt),
+            ttml: dash && formats.contains(&SubtitleFormat::Ttml),
+            srt: formats.contains(&SubtitleFormat::Srt),
+        }
+    }
+
+    fn any(self) -> bool {
+        self.webvtt || self.ttml || self.srt
+    }
+}
+
+/// The subtitle selection of an output's `subtitles` setting (`None`: off, or no format
+/// that this kind of output offers).
+pub(crate) fn subtitle_selection(cfg: &Subtitles, dash: bool) -> Option<Selection> {
+    if cfg.is_off() || !SubtitleOffer::new(cfg, dash).any() {
         return None;
     }
     Some(match cfg.tracks() {
@@ -317,20 +349,64 @@ pub(crate) fn subtitle_selection(cfg: &Subtitles) -> Option<Selection> {
                         source: Source::Cea608 { channel },
                         language,
                     },
+                    SubtitleTrack::Dvb { pid, language, .. } => TrackSpec {
+                        source: Source::DvbSubtitle {
+                            pid: pid.unwrap_or(0),
+                            composition_page: 0,
+                        },
+                        language,
+                    },
                 })
                 .collect(),
         ),
     })
 }
 
+/// A logical subtitle track name: `sub` and one or two digits (`sub0`).
+pub(crate) fn valid_subtitle_name(name: &str) -> bool {
+    name.strip_prefix("sub")
+        .is_some_and(|n| !n.is_empty() && n.len() <= 2 && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Minutes of an SRT download when the request names none.
+pub(crate) const SRT_DEFAULT_MINUTES: u32 = 5;
+/// The most minutes an SRT download covers.
+pub(crate) const SRT_MAX_MINUTES: u32 = 30;
+
+/// The `minutes` query parameter of an SRT request: 1 to 30 (values outside are clamped),
+/// else the default.
+pub(crate) fn srt_minutes(query: Option<&str>) -> u32 {
+    query
+        .into_iter()
+        .flat_map(|q| q.split('&'))
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(k, _)| *k == "minutes")
+        .and_then(|(_, v)| v.parse::<u32>().ok())
+        .map_or(SRT_DEFAULT_MINUTES, |m| m.clamp(1, SRT_MAX_MINUTES))
+}
+
+/// The SRT file of subtitle track `name` for a request with this query; `None` when the
+/// store has no such track.
+pub(crate) fn srt_download(
+    store: &SubtitleStore,
+    name: &str,
+    query: Option<&str>,
+) -> Option<String> {
+    let index = store.track_index(name)?;
+    Some(subtitles::srt::from_cues(
+        &store.srt_cues(index, srt_minutes(query)),
+    ))
+}
+
 /// A subtitle store and pipeline for `selection`, keeping `window` segments listed.
 pub(crate) fn subtitle_pipeline(
     selection: Option<&Selection>,
     window: usize,
+    stream: &StreamId,
 ) -> Option<SubtitlePipeline> {
     selection.map(|s| {
         let store = Arc::new(SubtitleStore::new(SubtitleStoreConfig::new(window)));
-        SubtitlePipeline::new(s.clone(), store)
+        SubtitlePipeline::new(s.clone(), store).with_stream(stream.as_str())
     })
 }
 
@@ -579,5 +655,21 @@ mod tests {
         );
         assert!(base_path(Some("/api/x"), "/dash/{id}", "tv1", "DASH").is_err());
         assert!(base_path(Some("x"), "/dash/{id}", "tv1", "DASH").is_err());
+    }
+
+    #[test]
+    fn srt_query_and_names() {
+        assert_eq!(srt_minutes(None), 5);
+        assert_eq!(srt_minutes(Some("token=a")), 5);
+        assert_eq!(srt_minutes(Some("minutes=12")), 12);
+        assert_eq!(srt_minutes(Some("token=a&minutes=30")), 30);
+        assert_eq!(srt_minutes(Some("minutes=0")), 1);
+        assert_eq!(srt_minutes(Some("minutes=99")), 30);
+        assert_eq!(srt_minutes(Some("minutes=x")), 5);
+        assert!(valid_subtitle_name("sub0"));
+        assert!(valid_subtitle_name("sub12"));
+        for bad in ["sub", "sub123", "subx", "audio0", "xsub0"] {
+            assert!(!valid_subtitle_name(bad), "{bad}");
+        }
     }
 }

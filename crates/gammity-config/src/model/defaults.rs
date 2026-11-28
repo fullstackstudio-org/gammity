@@ -48,6 +48,7 @@ default_value!(udp_flush_ms: u32 = 4);
 default_value!(source_bus_chunks: u32 = 512);
 default_value!(stream_bus_chunks: u32 = 1024);
 default_value!(preview_concurrency: u32 = 2);
+default_value!(ocr_threads: u32 = 1);
 default_value!(yes: bool = true);
 
 // http

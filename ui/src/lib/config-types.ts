@@ -1306,6 +1306,8 @@ export type Output = {
   scramble?: OutputScramble | null;
   /** Socket send buffer in KiB. */
   socket_buffer_kb?: number | null;
+  /** Subtitle PIDs to add (teletext or DVB subtitles re-encoded from a subtitle track). */
+  subtitles?: TsSubtitles;
   /** Bytes per TS packet on the wire: 188, or 204 (each packet followed by 16 zero bytes,
    * for ISDB-T equipment that expects 204-byte packets). */
   ts_size?: number;
@@ -1325,6 +1327,8 @@ export type Output = {
   path?: string | null;
   /** Access policy for this output; replaces the stream's `play` and `auth.play`. */
   play?: PlayPolicy | null;
+  /** Subtitle PIDs to add (teletext or DVB subtitles re-encoded from a subtitle track). */
+  subtitles?: TsSubtitles;
   type: "http_ts";
 } | {
   /** Segment container. */
@@ -1402,6 +1406,8 @@ export type Output = {
   statsout_s?: number | null;
   /** SRT stream id (access control string). */
   streamid?: string | null;
+  /** Subtitle PIDs to add (teletext or DVB subtitles re-encoded from a subtitle track). */
+  subtitles?: TsSubtitles;
   type: "srt";
 } | {
   /** Seconds a generated image stays valid (mode `on_demand` only). */
@@ -1711,6 +1717,8 @@ export interface Settings {
   source_bus_chunks?: number;
   /** Capacity of a stream bus, in chunks. */
   stream_bus_chunks?: number;
+  /** Subtitle conversion: OCR of DVB bitmap subtitles. */
+  subtitles?: SubtitleSettings;
   /** Number of tokio worker threads. Default: the number of CPU cores. */
   threads?: number | null;
   /** UDP outputs without `cbr_kbps` send at most one batch of datagrams per this many
@@ -1877,17 +1885,57 @@ export interface StreamEpg {
 
 /** The long form of [`Subtitles`]. */
 export interface SubtitleConfig {
-  /** Output formats. Default: `["webvtt"]`. */
+  /** Output formats; each at most once. Default: `["webvtt"]`. An empty list turns
+   * subtitles off. */
   formats?: SubtitleFormat[];
+  /** Subtitle PIDs to add to the TS segments (HLS with TS segments only). */
+  insert?: SubtitleInsert[];
   /** `"auto"`, `"off"` or a list of tracks. Default: `"auto"`. */
   tracks?: SubtitleTracks;
 }
 
-/** A subtitle output format. */
-export type SubtitleFormat = "webvtt";
+/** A subtitle output format. Formats are chosen per output. */
+export type SubtitleFormat = "webvtt" | "ttml" | "srt";
+
+/** A subtitle PID added to a TS output, re-encoded from a subtitle track of the stream.
+ * The `as` key selects the format. The PMT gets the PID with its descriptor (0x56 for
+ * teletext, 0x59 for DVB subtitles). */
+export type SubtitleInsert = {
+  as: "teletext";
+  /** The track to read the text from (teletext, CEA-608, or DVB subtitles with OCR). */
+  from: SubtitleTrack;
+  /** ISO 639-2 language for the descriptor and the character set. Default: the
+   * language of the source track, else `und`. */
+  language?: string | null;
+  /** Teletext page, 100 to 899. Default: 888. */
+  page?: number;
+  /** PID to send it on. Default: the first free PID after the program's streams. */
+  pid?: number | null;
+} | {
+  as: "dvb";
+  /** The track to read the text from (teletext or CEA-608). */
+  from: SubtitleTrack;
+  /** ISO 639-2 language for the descriptor. Default: the language of the source
+   * track, else `und`. */
+  language?: string | null;
+  /** PID to send it on. Default: the first free PID after the program's streams. */
+  pid?: number | null;
+};
 
 /** `auto` or `off`. */
 export type SubtitleMode = "auto" | "off";
+
+/** `settings.subtitles`. */
+export interface SubtitleSettings {
+  /** With `subtitles: "auto"`, also offer the DVB bitmap subtitles of a stream as text
+   * tracks, read with OCR. Off by default: OCR costs CPU. Needs the OCR models in
+   * `<data_dir>/models` (`gammity models fetch`). Tracks listed with `"source": "dvb"`
+   * use OCR whatever this setting says. */
+  ocr?: boolean;
+  /** Worker threads for OCR, shared by all streams. A subtitle that finds every worker
+   * busy is skipped (counted), so OCR never holds up a stream. Read at start-up. */
+  ocr_threads?: number;
+}
 
 /** One subtitle track. The `source` key selects the variant. */
 export type SubtitleTrack = {
@@ -1903,6 +1951,15 @@ export type SubtitleTrack = {
   /** ISO 639-2 language to announce (three lowercase letters). */
   language?: string | null;
   source: "cea608";
+} | {
+  /** ISO 639-2 language to announce (three lowercase letters). Default: the
+   * language of the subtitling descriptor. */
+  language?: string | null;
+  /** Read the bitmaps with OCR. Must be `true` (the default) for a text track. */
+  ocr?: boolean;
+  /** The subtitle PID. Default: the first DVB subtitle PID of the PMT. */
+  pid?: number | null;
+  source: "dvb";
 };
 
 /** The track part of [`Subtitles`]. */
@@ -1912,10 +1969,10 @@ export type SubtitleTracks = SubtitleMode | SubtitleTrack[];
  * 
  * Shorthands: `"auto"` (the default: every teletext subtitle page of the PMT plus CC1
  * when the video carries it), `"off"`, or a list of tracks. The long form
- * `{ "tracks": ..., "formats": [...] }` also names the output formats; `webvtt` is the only
- * one so far (WebVTT segments for HLS, WebVTT in fMP4 for DASH). DVB bitmap subtitles are
- * never converted (that would need OCR); in TS outputs and HLS with TS segments their PID
- * passes through untouched. */
+ * `{ "tracks": ..., "formats": [...] }` also names the output formats (`webvtt`, `ttml`
+ * and `srt`, see [`SubtitleFormat`]; the shorthands mean `["webvtt"]`). DVB bitmap
+ * subtitles are never converted (that would need OCR); in TS outputs and HLS with TS
+ * segments their PID passes through untouched. */
 export type Subtitles = SubtitleMode | SubtitleTrack[] | SubtitleConfig;
 
 /** Simulcrypt super_CAS_id: exactly eight hex digits (CA_system_id and CA_subsystem_id), for example `7F010000`. */
@@ -1964,6 +2021,12 @@ export type TransmissionMode = "auto" | "1k" | "2k" | "4k" | "8k" | "16k" | "32k
 
 /** Terrestrial transmission mode. */
 export type TransmissionMode2 = "2k" | "8k" | "4k";
+
+/** The `subtitles` setting of TS outputs (UDP, HTTP-TS, SRT). */
+export interface TsSubtitles {
+  /** Subtitle PIDs to add to the stream, re-encoded from a subtitle track of it. */
+  insert?: SubtitleInsert[];
+}
 
 /** What an adapter tunes to. The `system` key selects the variant. */
 export type Tune = {

@@ -41,6 +41,7 @@ export type Kind =
   | 'rtp'
   | 'hls_variant'
   | 'subtitles'
+  | 'ts_subtitles'
   | 'object'
   | 'map'
   | 'array'
@@ -122,6 +123,7 @@ export class SchemaModel {
     if (ref === 'RtpMode') return { kind: 'rtp', node, ref, nullable };
     if (ref === 'HlsVariant') return { kind: 'hls_variant', node, ref, nullable };
     if (ref === 'Subtitles') return { kind: 'subtitles', node, ref, nullable };
+    if (ref === 'TsSubtitles') return { kind: 'ts_subtitles', node, ref, nullable };
 
     if (node.enum) {
       return { kind: 'enum', node, ref, nullable, options: node.enum.map((v) => ({ value: String(v) })) };

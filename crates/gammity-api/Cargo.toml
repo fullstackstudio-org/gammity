@@ -20,6 +20,7 @@ futures-core.workspace = true
 futures-util.workspace = true
 gammity-cas.workspace = true
 gammity-config.workspace = true
+gammity-ocr.workspace = true
 gammity-core.workspace = true
 gammity-dvb.workspace = true
 gammity-epg.workspace = true

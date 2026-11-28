@@ -6,10 +6,16 @@
 //! - CEA-608: the first video PID (H.264, HEVC, MPEG-2). Only the start of every video PES
 //!   is looked at (the SEI or user data comes before the first slice), and the caption data
 //!   of the frames is reordered into presentation order before decoding (B-frames).
-//! - DVB bitmap subtitles are listed (for detection) but not decoded.
+//! - DVB bitmap subtitles: every PID the PMT lists with a subtitling descriptor; each of
+//!   its composition pages is a source. Wanted pages are decoded into display sets
+//!   ([`gammity_ts::dvbsub`]) and read by the OCR service ([`gammity_ocr`]) off the stream
+//!   path; [`Extractor::poll`] collects the recognised screens in display order. Without
+//!   the OCR models the pages stay listed but produce nothing ([`Extractor::ocr_status`]).
 
+use gammity_ocr::OcrClient;
 use gammity_ts::cea608::{self, CcCodec, CcTriplet, Cea608Decoder, ChannelProbe};
 use gammity_ts::descriptor::tag;
+use gammity_ts::dvbsub::{DisplaySet, DvbSubDecoder};
 use gammity_ts::packet::TS_PACKET_SIZE;
 use gammity_ts::subtitle::ScreenUpdate;
 use gammity_ts::teletext::{PageId, TeletextDecoder};
@@ -21,6 +27,8 @@ use crate::psi::PsiTracker;
 
 /// Largest teletext PES accepted.
 const MAX_TELETEXT_PES: usize = 64 << 10;
+/// Largest DVB subtitle PES accepted (an HD display set with several regions).
+const MAX_DVB_PES: usize = 512 << 10;
 /// Bytes of a video PES looked at for caption data.
 const VIDEO_HEAD: usize = 8 << 10;
 /// Frames whose caption data waits for reordering at most.
@@ -76,6 +84,35 @@ pub struct Wanted {
     pub pages: Vec<u16>,
     /// These caption channels (1..=4).
     pub cc: Vec<u8>,
+    /// Every DVB subtitle page of the PMT (read with OCR).
+    pub all_dvb: bool,
+    /// These DVB subtitle sources (patterns: `pid` 0 or `composition_page` 0 match any;
+    /// see [`Source::matches`]).
+    pub dvb: Vec<Source>,
+}
+
+/// One DVB subtitle composition page being read.
+struct DvbTrack {
+    source: Source,
+    decoder: DvbSubDecoder,
+    client: Option<OcrClient>,
+    /// PTS at which the page times out unless a new display set replaces it.
+    expires: Option<u64>,
+}
+
+impl std::fmt::Debug for DvbTrack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DvbTrack")
+            .field("source", &self.source)
+            .field("ocr", &self.client.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug)]
+struct DvbPid {
+    pid: u16,
+    tracks: Vec<DvbTrack>,
 }
 
 /// Finds and decodes subtitle sources; see the module documentation.
@@ -95,6 +132,12 @@ pub struct Extractor {
     cc_seen: [Option<u64>; 4],
     triplets: Vec<CcTriplet>,
     available: Vec<Available>,
+    dvb: Vec<DvbPid>,
+    sets: Vec<DisplaySet>,
+    /// Prefix of the OCR track keys (the stream id), for the shared OCR counters.
+    ocr_key: String,
+    /// Why OCR is not running, when a DVB page is wanted and it cannot.
+    ocr_error: Option<String>,
 }
 
 impl Extractor {
@@ -120,6 +163,63 @@ impl Extractor {
             cc_seen: [None; 4],
             triplets: Vec::new(),
             available: Vec::new(),
+            dvb: Vec::new(),
+            sets: Vec::new(),
+            ocr_key: String::new(),
+            ocr_error: None,
+        }
+    }
+
+    /// Names the stream for the OCR counters (`<key>/<pid>/<page>`); set it before the
+    /// first packet.
+    pub fn set_ocr_key(&mut self, key: &str) {
+        self.ocr_key = key.to_owned();
+    }
+
+    /// Why OCR is not running for the wanted DVB pages (`None`: running, or nothing wanted).
+    #[must_use]
+    pub fn ocr_status(&self) -> Option<&str> {
+        self.ocr_error.as_deref()
+    }
+
+    /// Whether any DVB subtitle page is read with OCR.
+    #[must_use]
+    pub fn ocr_active(&self) -> bool {
+        self.dvb
+            .iter()
+            .any(|p| p.tracks.iter().any(|t| t.client.is_some()))
+    }
+
+    /// Appends the screens OCR finished since the last call (in display order per page);
+    /// never blocks.
+    pub fn poll(&mut self, out: &mut Vec<SourceUpdate>) {
+        let mut updates = Vec::new();
+        for p in &mut self.dvb {
+            for t in &mut p.tracks {
+                if let Some(c) = &mut t.client {
+                    c.poll(&mut updates);
+                    out.extend(updates.drain(..).map(|update| SourceUpdate {
+                        source: t.source,
+                        update,
+                    }));
+                }
+            }
+        }
+    }
+
+    /// Waits up to `limit` for outstanding OCR results (tests and tools).
+    pub fn drain(&mut self, limit: std::time::Duration, out: &mut Vec<SourceUpdate>) {
+        let mut updates = Vec::new();
+        for p in &mut self.dvb {
+            for t in &mut p.tracks {
+                if let Some(c) = &mut t.client {
+                    c.drain(limit, &mut updates);
+                    out.extend(updates.drain(..).map(|update| SourceUpdate {
+                        source: t.source,
+                        update,
+                    }));
+                }
+            }
         }
     }
 
@@ -138,6 +238,12 @@ impl Extractor {
         }
         for (_, d) in &mut self.decoders {
             d.reset();
+        }
+        for p in &mut self.dvb {
+            for t in &mut p.tracks {
+                t.decoder.reset();
+                t.expires = None;
+            }
         }
         self.reorder.clear();
         if let Some(v) = &mut self.video {
@@ -161,6 +267,39 @@ impl Extractor {
             self.video_packet(&packet, out);
             return;
         }
+        if self.dvb.iter().any(|p| p.pid == pid) {
+            self.demux.push(raw, &mut self.pes);
+            for pes in std::mem::take(&mut self.pes) {
+                let Some(p) = self.dvb.iter_mut().find(|p| p.pid == pes.pid) else {
+                    continue;
+                };
+                for t in &mut p.tracks {
+                    // A page that timed out before this PES: clear it at its time-out.
+                    if let (Some(exp), Some(pts)) = (t.expires, pes.pts)
+                        && ahead(pts, exp) >= 0
+                    {
+                        t.expires = None;
+                        if let Some(c) = &mut t.client {
+                            c.submit(DisplaySet {
+                                pts: exp,
+                                timeout_s: 0,
+                                display: Default::default(),
+                                regions: Vec::new(),
+                            });
+                        }
+                    }
+                    t.decoder.push_pes(pes.pts, &pes.data, &mut self.sets);
+                    for set in self.sets.drain(..) {
+                        t.expires = (!set.is_empty() && set.timeout_s > 0)
+                            .then(|| (set.pts + u64::from(set.timeout_s) * 90_000) & PTS_MASK);
+                        if let Some(c) = &mut t.client {
+                            c.submit(set);
+                        }
+                    }
+                }
+            }
+            return;
+        }
         if self.teletext.iter().any(|t| t.pid == pid) {
             self.demux.push(raw, &mut self.pes);
             for pes in std::mem::take(&mut self.pes) {
@@ -180,6 +319,7 @@ impl Extractor {
         self.pmt = self.psi.pmt().cloned();
         let Some(pmt) = &self.pmt else {
             self.teletext.clear();
+            self.dvb.clear();
             self.video = None;
             self.demux.set_pids(&[]);
             self.refresh_available();
@@ -241,6 +381,7 @@ impl Extractor {
             .teletext
             .iter()
             .map(|t| (t.pid, MAX_TELETEXT_PES))
+            .chain(self.dvb.iter().map(|p| (p.pid, MAX_DVB_PES)))
             .collect();
         self.demux.set_pids(&pids);
         // The first video stream, for captions.
@@ -266,7 +407,85 @@ impl Extractor {
                 last_cc: 0,
             });
         }
+        self.dvb_from_pmt();
+        let pids: Vec<(u16, usize)> = self
+            .teletext
+            .iter()
+            .map(|t| (t.pid, MAX_TELETEXT_PES))
+            .chain(self.dvb.iter().map(|p| (p.pid, MAX_DVB_PES)))
+            .collect();
+        self.demux.set_pids(&pids);
         self.refresh_available();
+    }
+
+    /// Follows the wanted DVB subtitle pages of the PMT (keeping decoders and OCR clients of
+    /// pages that stay).
+    fn dvb_from_pmt(&mut self) {
+        let Some(pmt) = &self.pmt else {
+            self.dvb.clear();
+            return;
+        };
+        let mut old = std::mem::take(&mut self.dvb);
+        let mut new: Vec<DvbPid> = Vec::new();
+        for s in &pmt.streams {
+            for d in &s.descriptors {
+                let Ok(Some(KnownDescriptor::Subtitling(entries))) = d.known() else {
+                    continue;
+                };
+                for e in entries {
+                    let source = Source::DvbSubtitle {
+                        pid: s.pid,
+                        composition_page: e.composition_page_id,
+                    };
+                    let wanted =
+                        self.wanted.all_dvb || self.wanted.dvb.iter().any(|w| w.matches(&source));
+                    if !wanted {
+                        continue;
+                    }
+                    let reuse = old.iter_mut().find(|p| p.pid == s.pid).and_then(|p| {
+                        p.tracks
+                            .iter()
+                            .position(|t| t.source == source)
+                            .map(|i| p.tracks.swap_remove(i))
+                    });
+                    let track = match reuse {
+                        Some(t) => t,
+                        None => {
+                            let client = match gammity_ocr::service::global() {
+                                Ok(svc) => {
+                                    self.ocr_error = None;
+                                    Some(svc.client(&format!(
+                                        "{}/{}/{}",
+                                        self.ocr_key, s.pid, e.composition_page_id
+                                    )))
+                                }
+                                Err(reason) => {
+                                    self.ocr_error = Some(reason);
+                                    None
+                                }
+                            };
+                            DvbTrack {
+                                source,
+                                decoder: DvbSubDecoder::new(
+                                    e.composition_page_id,
+                                    Some(e.ancillary_page_id),
+                                ),
+                                client,
+                                expires: None,
+                            }
+                        }
+                    };
+                    match new.iter_mut().find(|p| p.pid == s.pid) {
+                        Some(p) => p.tracks.push(track),
+                        None => new.push(DvbPid {
+                            pid: s.pid,
+                            tracks: vec![track],
+                        }),
+                    }
+                }
+            }
+        }
+        self.dvb = new;
     }
 
     fn refresh_available(&mut self) {
@@ -452,6 +671,8 @@ fn ahead(pts: u64, clock: u64) -> i64 {
         d as i64
     }
 }
+
+const PTS_MASK: u64 = (1 << 33) - 1;
 
 fn language(code: [u8; 3]) -> Option<String> {
     let s: String = code

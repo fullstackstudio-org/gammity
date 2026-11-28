@@ -465,6 +465,18 @@ impl Validator {
                     continue;
                 }
             }
+            let inserts = match output {
+                Output::Udp(o) => !o.subtitles.is_empty(),
+                Output::HttpTs(o) => !o.subtitles.is_empty(),
+                Output::Srt(o) => !o.subtitles.is_empty(),
+                _ => false,
+            };
+            if inserts {
+                self.error(
+                    &format!("{obase}.subtitles"),
+                    "is not supported in a multiplex: insert subtitles in the outputs of a stream",
+                );
+            }
             self.output(&obase, &m.id, output);
         }
     }

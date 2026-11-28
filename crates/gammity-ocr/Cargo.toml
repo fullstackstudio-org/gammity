@@ -1,0 +1,22 @@
+[package]
+name = "gammity-ocr"
+description = "OCR of DVB bitmap subtitles (ocrs on the rten runtime) for gammity."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gammity-ts.workspace = true
+ocrs.workspace = true
+reqwest.workspace = true
+rten.workspace = true
+rten-imageproc.workspace = true
+rustls.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

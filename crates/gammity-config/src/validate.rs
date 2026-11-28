@@ -12,11 +12,12 @@ use std::{
 use crate::{
     model::{
         AuthBackend, Config, EpgChannels, EpgDefaults, EpgExport, EpgServices, EpgSource,
-        EpgSourceType, Exporter, FileInput, HlsInput, HttpAuthBackend, HttpInput, InfluxApi,
-        InfluxExporter, Input, ListenerRole, MiddlewareAuthBackend, Output, PidLayout, PlayPolicy,
-        PlayRequire, PreviewMode, Processing, Promo, PsiMode, RtspInput, RtspTransport,
+        EpgSourceType, Exporter, FileInput, HlsContainer, HlsInput, HttpAuthBackend, HttpInput,
+        InfluxApi, InfluxExporter, Input, ListenerRole, MiddlewareAuthBackend, Output, PidLayout,
+        PlayPolicy, PlayRequire, PreviewMode, Processing, Promo, PsiMode, RtspInput, RtspTransport,
         SCHEMA_VERSION, ServiceInfo, SrtInput, SrtMode, SrtOutput, StaticAuthBackend, Stream,
-        StreamEpg, SubtitleTrack, SubtitleTracks, Subtitles, UdpInput, UdpOutput, WebhookExporter,
+        StreamEpg, SubtitleFormat, SubtitleInsert, SubtitleTrack, SubtitleTracks, Subtitles,
+        UdpInput, UdpOutput, WebhookExporter,
     },
     secret::{Secret, SecretKind},
 };
@@ -1352,16 +1353,28 @@ impl Validator {
         self.min(&format!("{base}.connect_timeout_s"), c.connect_timeout_s, 1);
     }
 
-    fn subtitles(&mut self, base: &str, subs: &Subtitles) {
-        let SubtitleTracks::List(tracks) = subs.tracks() else {
-            if let Subtitles::Full(c) = subs
-                && c.formats.is_empty()
-            {
+    /// Checks the `subtitles` setting of an HLS (`dash == false`) or DASH output.
+    fn subtitles(&mut self, base: &str, subs: &Subtitles, dash: bool) {
+        if let Subtitles::Full(c) = subs {
+            if c.formats.is_empty() {
                 self.warn(
                     &format!("{base}.formats"),
                     "is empty: no subtitles are offered",
                 );
             }
+            for (i, f) in c.formats.iter().enumerate() {
+                if c.formats[..i].contains(f) {
+                    self.error(&format!("{base}.formats[{i}]"), "is listed twice");
+                }
+            }
+            if !dash && c.formats.contains(&SubtitleFormat::Ttml) {
+                self.warn(
+                    &format!("{base}.formats"),
+                    "ttml is ignored by HLS outputs (it is served by DASH outputs)",
+                );
+            }
+        }
+        let SubtitleTracks::List(tracks) = subs.tracks() else {
             return;
         };
         let path = |i: usize| match subs {
@@ -1371,31 +1384,7 @@ impl Validator {
         let mut seen: Vec<(u8, u16)> = Vec::new();
         for (i, t) in tracks.iter().enumerate() {
             let p = path(i);
-            let (key, language) = match t {
-                SubtitleTrack::Teletext { page, language } => {
-                    if !(100..=899).contains(page) {
-                        self.error(
-                            &format!("{p}.page"),
-                            "must be a teletext page from 100 to 899",
-                        );
-                    }
-                    ((0, *page), language)
-                }
-                SubtitleTrack::Cea608 { channel, language } => {
-                    if !(1..=4).contains(channel) {
-                        self.error(&format!("{p}.channel"), "must be 1 to 4 (CC1..CC4)");
-                    }
-                    ((1, u16::from(*channel)), language)
-                }
-            };
-            if let Some(l) = language
-                && !(l.len() == 3 && l.bytes().all(|b| b.is_ascii_lowercase()))
-            {
-                self.error(
-                    &format!("{p}.language"),
-                    "must be an ISO 639-2 code of three lowercase letters (\"nld\")",
-                );
-            }
+            let key = self.subtitle_track(&p, t);
             if seen.contains(&key) {
                 self.error(&p, "is listed twice");
             }
@@ -1403,9 +1392,127 @@ impl Validator {
         }
     }
 
+    /// Checks one subtitle track; returns a key that identifies it (for duplicates).
+    fn subtitle_track(&mut self, p: &str, t: &SubtitleTrack) -> (u8, u16) {
+        let key = match t {
+            SubtitleTrack::Teletext { page, .. } => {
+                if !(100..=899).contains(page) {
+                    self.error(
+                        &format!("{p}.page"),
+                        "must be a teletext page from 100 to 899",
+                    );
+                }
+                (0, *page)
+            }
+            SubtitleTrack::Cea608 { channel, .. } => {
+                if !(1..=4).contains(channel) {
+                    self.error(&format!("{p}.channel"), "must be 1 to 4 (CC1..CC4)");
+                }
+                (1, u16::from(*channel))
+            }
+            SubtitleTrack::Dvb { pid, ocr, .. } => {
+                if let Some(pid) = pid
+                    && !(0x20..=0x1FFE).contains(pid)
+                {
+                    self.error(&format!("{p}.pid"), "must be a PID from 32 to 8190");
+                }
+                if !ocr {
+                    self.error(
+                        &format!("{p}.ocr"),
+                        "must be true: DVB subtitles become text only with OCR",
+                    );
+                }
+                (2, pid.unwrap_or(0))
+            }
+        };
+        if let Some(l) = t.language()
+            && !(l.len() == 3 && l.bytes().all(|b| b.is_ascii_lowercase()))
+        {
+            self.error(
+                &format!("{p}.language"),
+                "must be an ISO 639-2 code of three lowercase letters (\"nld\")",
+            );
+        }
+        key
+    }
+
+    /// Checks `subtitles.insert` of an output; `can_carry` is false for outputs that do not
+    /// send the stream as MPEG-TS.
+    fn subtitle_inserts(&mut self, base: &str, inserts: &[SubtitleInsert], can_carry: bool) {
+        if inserts.is_empty() {
+            return;
+        }
+        if !can_carry {
+            self.error(
+                base,
+                "this output cannot carry inserted subtitle PIDs: only TS outputs can \
+                 (udp, http_ts, srt and hls with TS segments)",
+            );
+            return;
+        }
+        let mut pids: Vec<u16> = Vec::new();
+        let mut pages: Vec<u16> = Vec::new();
+        for (i, ins) in inserts.iter().enumerate() {
+            let p = format!("{base}[{i}]");
+            self.subtitle_track(&format!("{p}.from"), ins.from());
+            match ins {
+                SubtitleInsert::Teletext { page, from, .. } => {
+                    if !(100..=899).contains(page) {
+                        self.error(
+                            &format!("{p}.page"),
+                            "must be a teletext page from 100 to 899",
+                        );
+                    }
+                    if pages.contains(page) {
+                        self.error(&format!("{p}.page"), "is inserted twice");
+                    }
+                    pages.push(*page);
+                    if matches!(from, SubtitleTrack::Teletext { .. }) {
+                        self.error(
+                            &format!("{p}.from"),
+                            "is teletext already: its PID passes through the output unchanged",
+                        );
+                    }
+                }
+                SubtitleInsert::Dvb { from, .. } => {
+                    if matches!(from, SubtitleTrack::Dvb { .. }) {
+                        self.error(
+                            &format!("{p}.from"),
+                            "is DVB subtitles already: its PID passes through the output unchanged",
+                        );
+                    }
+                }
+            }
+            if let Some(l) = ins.language()
+                && !(l.len() == 3 && l.bytes().all(|b| b.is_ascii_lowercase()))
+            {
+                self.error(
+                    &format!("{p}.language"),
+                    "must be an ISO 639-2 code of three lowercase letters (\"nld\")",
+                );
+            }
+            if let Some(pid) = ins.pid() {
+                if !(0x20..=0x1FFE).contains(&pid) {
+                    self.error(&format!("{p}.pid"), "must be a PID from 32 to 8190");
+                }
+                if pids.contains(&pid) {
+                    self.error(&format!("{p}.pid"), "is used twice");
+                }
+                pids.push(pid);
+            }
+        }
+    }
+
     fn output(&mut self, base: &str, stream_id: &str, output: &Output) {
         match output {
-            Output::Udp(o) => self.udp_output(base, o),
+            Output::Udp(o) => {
+                self.udp_output(base, o);
+                self.subtitle_inserts(
+                    &format!("{base}.subtitles.insert"),
+                    &o.subtitles.insert,
+                    true,
+                );
+            }
             Output::Modulator(o) => self.modulator_output(base, o),
             Output::HttpTs(o) => {
                 if let Some(play) = &o.play {
@@ -1417,19 +1524,40 @@ impl Validator {
                 if let Some(kb) = o.client_buffer_kb {
                     self.min(&format!("{base}.client_buffer_kb"), kb, 1);
                 }
+                self.subtitle_inserts(
+                    &format!("{base}.subtitles.insert"),
+                    &o.subtitles.insert,
+                    true,
+                );
             }
             Output::Hls(o) => {
                 self.min(&format!("{base}.segment_s"), o.segment_s, 1);
                 self.min(&format!("{base}.window"), o.window, 1);
-                self.subtitles(&format!("{base}.subtitles"), &o.subtitles);
+                self.subtitles(&format!("{base}.subtitles"), &o.subtitles, false);
+                let ts = o.container == HlsContainer::Ts;
+                self.subtitle_inserts(
+                    &format!("{base}.subtitles.insert"),
+                    o.subtitles.insert(),
+                    ts,
+                );
             }
             Output::Dash(o) => {
                 self.min(&format!("{base}.segment_s"), o.segment_s, 1);
                 self.min(&format!("{base}.window"), o.window, 1);
-                self.subtitles(&format!("{base}.subtitles"), &o.subtitles);
+                self.subtitles(&format!("{base}.subtitles"), &o.subtitles, true);
+                self.subtitle_inserts(
+                    &format!("{base}.subtitles.insert"),
+                    o.subtitles.insert(),
+                    false,
+                );
             }
             Output::Srt(o) => {
                 self.srt_output(base, o);
+                self.subtitle_inserts(
+                    &format!("{base}.subtitles.insert"),
+                    &o.subtitles.insert,
+                    true,
+                );
                 if let Some(play) = &o.play {
                     self.play_policy(&format!("{base}.play"), play);
                     if play.require != PlayRequire::None {

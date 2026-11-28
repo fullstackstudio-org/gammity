@@ -1548,6 +1548,25 @@ export interface NitTransportInfo {
   transport_stream_id: number;
 }
 
+/** OCR of a DVB subtitle track. */
+export interface OcrInfo {
+  /** Average recognition time, microseconds. */
+  average_us?: number | null;
+  /** Subtitles recognised. */
+  events: number;
+  /** The last line(s) recognised. */
+  last_text?: string | null;
+  /** Time the last recognition took, microseconds. */
+  last_us?: number | null;
+  /** Subtitles answered from the cache or repeated. */
+  reused: number;
+  /** Subtitles skipped because every OCR worker was busy. */
+  skipped: number;
+  /** `active` (an output reads it), `off` (no output asks for it), or
+   * `unavailable: ...` with the reason (`run gammity models fetch`). */
+  status: string;
+}
+
 /** One output of a stream, in the stream detail. */
 export interface OutputInfo {
   /** Bytes taken from the stream bus. */
@@ -2512,7 +2531,10 @@ export type SubtitleKind = "teletext" | "cea608" | "cea708" | "dvb_subtitle";
 export interface SubtitleTrackRow {
   /** Caption channel 1..=4 (CC1..CC4). */
   channel?: number | null;
-  /** HLS and DASH outputs can offer it as WebVTT (teletext and CEA-608). */
+  /** DVB subtitles: the composition page. */
+  composition_page?: number | null;
+  /** HLS and DASH outputs can offer it as text (teletext and CEA-608; DVB subtitles when
+   * the OCR models are installed). */
   convertible: boolean;
   /** Subtitles for the hard of hearing. */
   hearing_impaired: boolean;
@@ -2520,6 +2542,8 @@ export interface SubtitleTrackRow {
   kind: SubtitleKind;
   /** ISO 639 language from the PMT. */
   language?: string | null;
+  /** DVB subtitles: OCR status, last recognised text and timing. */
+  ocr?: OcrInfo | null;
   /** Teletext page (`888`). */
   page?: number | null;
   /** The PID that carries it (the video PID for captions). */

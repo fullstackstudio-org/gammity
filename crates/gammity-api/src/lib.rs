@@ -58,6 +58,7 @@ pub use router::{
     AUTH_IMPLEMENTED, Roles, loopback_only, router, router_with_api, router_with_play,
     router_with_roles,
 };
+pub use routes::image::data_dir;
 pub use stats_hub::StatsHub;
 pub use ws::{CloseReason, WsLimits};
 

@@ -169,7 +169,10 @@ carries subtitles.
 
 Every `AnalyzerInfo` (stream detail, `GET /streams/{id}/pids`) lists the subtitle tracks it found in `subtitles`:
 `kind` (`teletext`, `cea608`, `cea708`, `dvb_subtitle`), `program`, `pid`, the teletext `page` or caption `channel`,
-`language`, `hearing_impaired` and `convertible` (HLS and DASH outputs can offer it as WebVTT). The subtitle
+`language`, `hearing_impaired` and `convertible` (HLS and DASH outputs can offer it as text; for DVB subtitles when the
+OCR models are installed). DVB subtitle tracks also carry `composition_page` and `ocr`: `status` (`active`, `off` or
+`unavailable: ...`), `last_text`, `last_us` and `average_us` (recognition time in microseconds), and the counters
+`events`, `reused` and `skipped`. The subtitle
 renditions of the HLS and DASH outputs themselves are described in [subtitles.md](subtitles.md).
 
 The `status` of a stream row is one of `onair`, `starting`, `error`, `off` and `idle`. `idle` is an on-demand stream

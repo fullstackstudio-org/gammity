@@ -12,11 +12,17 @@
 //! - `{base}/{track}/init.mp4`: the init segment of a track;
 //! - `{base}/{track}/{sequence}.m4s`: a media segment.
 //!
-//! Subtitles (`subtitles`, default `"auto"`) are text adaptation sets with WebVTT in fMP4
-//! (`wvtt`, ISO/IEC 14496-30): `{base}/sub0_{period}/init.mp4` and
-//! `{base}/sub0_{period}/{sequence}.m4s`, cut along the media segments (see
-//! [`gammity_segment::subtitles`]). DVB bitmap subtitles cannot be carried in fMP4 and are
-//! left out.
+//! Subtitles (`subtitles`, default `"auto"`) are text adaptation sets, cut along the media
+//! segments (see [`gammity_segment::subtitles`]), per format of the output:
+//!
+//! - `webvtt` (the default): WebVTT in fMP4 (`wvtt`, ISO/IEC 14496-30):
+//!   `{base}/sub0_{period}/init.mp4` and `{base}/sub0_{period}/{sequence}.m4s`;
+//! - `ttml`: TTML (IMSC1 text profile) in fMP4 (`stpp`): `{base}/sub0t_{period}/init.mp4`
+//!   and `{base}/sub0t_{period}/{sequence}.m4s`;
+//! - `srt`: `{base}/sub0.srt?minutes=N` downloads the cues of the last minutes of a track
+//!   (1 to 30, default 5) as an SRT file.
+//!
+//! DVB bitmap subtitles cannot be carried in fMP4 and are left out.
 //!
 //! `{track}` is the key of a track in its period (`video_1764300000`, `audio0_1764300000`),
 //! so URLs stay unique over periods and output restarts and segments can be cached for a
@@ -40,14 +46,15 @@ use gammity_core::{
     Output, OutputCtx, OutputError, OutputFactory, OutputId, OutputStatus, RecvError,
     SessionProtocol, StreamId,
 };
-use gammity_segment::mpd::{self, MpdOptions};
-use gammity_segment::subtitles::{Selection, SubtitleStore, wvtt};
+use gammity_segment::mpd::{self, MpdOptions, TextFormat};
+use gammity_segment::subtitles::{Selection, SubtitleStore, stpp, wvtt};
 use gammity_segment::{CmafStore, CmafStoreConfig};
 use tokio_util::sync::CancellationToken;
 
 use crate::segmented::{
-    Based, ClientSessions, CmafPipeline, PathRegistry, Registration, SegmentClient, base_path,
-    parse_sequence, ready_segments, subtitle_pipeline, subtitle_selection, valid_track_key,
+    Based, ClientSessions, CmafPipeline, PathRegistry, Registration, SegmentClient, SubtitleOffer,
+    base_path, parse_sequence, ready_segments, srt_download, subtitle_pipeline, subtitle_selection,
+    valid_subtitle_name, valid_track_key,
 };
 use crate::{OutputBuildError, PlayRegistry, PlayRegistryError};
 
@@ -72,6 +79,8 @@ pub enum DashResource {
     Init(String),
     /// `{track}/{sequence}.m4s`.
     Segment(String, u64),
+    /// `{track}.srt`: the last minutes of a subtitle track as an SRT file.
+    Srt(String),
 }
 
 impl DashResource {
@@ -79,6 +88,9 @@ impl DashResource {
     pub fn parse(rest: &str) -> Option<Self> {
         if rest == MANIFEST_NAME {
             return Some(Self::Manifest);
+        }
+        if let Some(track) = rest.strip_suffix(".srt") {
+            return valid_subtitle_name(track).then(|| Self::Srt(track.to_owned()));
         }
         let (track, name) = rest.split_once('/')?;
         if !valid_track_key(track) {
@@ -100,6 +112,8 @@ pub enum DashReply {
     Init(Bytes),
     /// A media segment.
     Segment(Bytes),
+    /// An SRT file.
+    Srt(String),
     /// Fewer than [`MIN_SEGMENTS`] segments exist yet; retry after this many seconds.
     NotReady {
         /// Seconds to wait.
@@ -125,6 +139,7 @@ pub struct DashEndpoint {
     cancel: CancellationToken,
     unsupported: Arc<RwLock<Option<String>>>,
     subtitles: Option<Arc<SubtitleStore>>,
+    offer: SubtitleOffer,
     clients: ClientSessions,
 }
 
@@ -174,15 +189,27 @@ impl DashEndpoint {
         self.subtitles.as_ref()
     }
 
-    /// A subtitle init or media segment (`sub0_{period}`); `None` when `key` is not one.
+    /// A subtitle init or media segment (`sub0_{period}` for WebVTT, `sub0t_{period}` for
+    /// TTML); `None` when `key` is not one. A format the output does not offer is not found.
     fn serve_subtitle(&self, key: &str, sequence: Option<u64>) -> Option<DashReply> {
-        let (name, _period) = mpd::parse_subtitle_key(key)?;
+        let (name, format, _period) = mpd::parse_text_key(key)?;
         let store = self.subtitles.as_ref()?;
-        let index = store.track_index(name)?;
+        let offered = match format {
+            TextFormat::Wvtt => self.offer.webvtt,
+            TextFormat::Ttml => self.offer.ttml,
+        };
+        let index = store.track_index(name).filter(|_| offered)?;
+        let track = &store.tracks()[index];
         Some(match sequence {
-            None => DashReply::Init(Bytes::from(wvtt::init(&store.tracks()[index]))),
+            None => DashReply::Init(Bytes::from(match format {
+                TextFormat::Wvtt => wvtt::init(track),
+                TextFormat::Ttml => stpp::init(track),
+            })),
             Some(n) => match store.get(n) {
-                Some(s) => DashReply::Segment(Bytes::from(wvtt::fragment(&s, index))),
+                Some(s) => DashReply::Segment(Bytes::from(match format {
+                    TextFormat::Wvtt => wvtt::fragment(&s, index),
+                    TextFormat::Ttml => stpp::media(&s, index, track.language_tag().as_deref()),
+                })),
                 None => DashReply::NotFound,
             },
         })
@@ -225,12 +252,23 @@ impl DashEndpoint {
                                 now: SystemTime::now(),
                                 uri_suffix: &suffix,
                                 subtitle_tracks: &tracks,
+                                text_wvtt: self.offer.webvtt,
+                                text_ttml: self.offer.ttml,
                                 subtitle_segments: &texts,
                             },
                         ))
                     }
                 }
             }
+            DashResource::Srt(name) => match self
+                .subtitles
+                .as_ref()
+                .filter(|_| self.offer.srt)
+                .and_then(|store| srt_download(store, &name, client.raw_query.as_deref()))
+            {
+                Some(text) => DashReply::Srt(text),
+                None => return DashReply::NotFound,
+            },
             DashResource::Init(track) => match self.serve_subtitle(&track, None) {
                 Some(DashReply::NotFound) => return DashReply::NotFound,
                 Some(reply) => reply,
@@ -253,10 +291,14 @@ impl DashEndpoint {
         let Some(session) = self.clients.touch(client) else {
             return DashReply::SessionClosed;
         };
-        if let DashReply::Segment(data) | DashReply::Init(data) = &reply
-            && !head
-        {
-            self.clients.sent(&session, data.len());
+        if !head {
+            match &reply {
+                DashReply::Segment(data) | DashReply::Init(data) => {
+                    self.clients.sent(&session, data.len());
+                }
+                DashReply::Srt(text) => self.clients.sent(&session, text.len()),
+                _ => {}
+            }
         }
         reply
     }
@@ -320,6 +362,7 @@ pub struct DashFactory {
     segment_s: u32,
     window: usize,
     subtitles: Option<Selection>,
+    offer: SubtitleOffer,
     registry: PlayRegistry,
 }
 
@@ -342,7 +385,8 @@ impl DashFactory {
             base,
             segment_s: cfg.segment_s,
             window: cfg.window as usize,
-            subtitles: subtitle_selection(&cfg.subtitles),
+            subtitles: subtitle_selection(&cfg.subtitles, true),
+            offer: SubtitleOffer::new(&cfg.subtitles, true),
             registry,
         })
     }
@@ -379,7 +423,7 @@ impl Output for DashTask {
         } = ctx;
         let store = Arc::new(CmafStore::new(CmafStoreConfig::new(f.window)));
         let unsupported = Arc::new(RwLock::new(None));
-        let subs = subtitle_pipeline(f.subtitles.as_ref(), f.window);
+        let subs = subtitle_pipeline(f.subtitles.as_ref(), f.window, &f.stream);
         let subtitles = subs.as_ref().map(|p| Arc::clone(p.store()));
         let endpoint = Arc::new(DashEndpoint {
             base: f.base.clone(),
@@ -391,6 +435,7 @@ impl Output for DashTask {
             cancel: cancel.clone(),
             unsupported: Arc::clone(&unsupported),
             subtitles,
+            offer: f.offer,
             clients: ClientSessions::new(
                 f.stream.clone(),
                 f.output.clone(),

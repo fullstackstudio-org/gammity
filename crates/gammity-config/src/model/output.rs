@@ -168,6 +168,9 @@ pub struct UdpOutput {
     /// Scramble the output with BISS. Not supported yet by the runtime: validation rejects it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scramble: Option<OutputScramble>,
+    /// Subtitle PIDs to add (teletext or DVB subtitles re-encoded from a subtitle track).
+    #[serde(default, skip_serializing_if = "TsSubtitles::is_empty")]
+    pub subtitles: TsSubtitles,
 }
 
 impl UdpOutput {
@@ -244,6 +247,9 @@ pub struct HttpTsOutput {
     /// Access policy for this output; replaces the stream's `play` and `auth.play`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play: Option<PlayPolicy>,
+    /// Subtitle PIDs to add (teletext or DVB subtitles re-encoded from a subtitle track).
+    #[serde(default, skip_serializing_if = "TsSubtitles::is_empty")]
+    pub subtitles: TsSubtitles,
 }
 
 /// Segment container of an HLS output.
@@ -262,10 +268,10 @@ pub enum HlsContainer {
 ///
 /// Shorthands: `"auto"` (the default: every teletext subtitle page of the PMT plus CC1
 /// when the video carries it), `"off"`, or a list of tracks. The long form
-/// `{ "tracks": ..., "formats": [...] }` also names the output formats; `webvtt` is the only
-/// one so far (WebVTT segments for HLS, WebVTT in fMP4 for DASH). DVB bitmap subtitles are
-/// never converted (that would need OCR); in TS outputs and HLS with TS segments their PID
-/// passes through untouched.
+/// `{ "tracks": ..., "formats": [...] }` also names the output formats (`webvtt`, `ttml`
+/// and `srt`, see [`SubtitleFormat`]; the shorthands mean `["webvtt"]`). DVB bitmap
+/// subtitles are never converted (that would need OCR); in TS outputs and HLS with TS
+/// segments their PID passes through untouched.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Subtitles {
@@ -300,6 +306,15 @@ impl Subtitles {
         match self {
             Self::Full(c) => c.formats.clone(),
             _ => vec![SubtitleFormat::Webvtt],
+        }
+    }
+
+    /// Subtitle PIDs to insert into TS segments (the long form only).
+    #[must_use]
+    pub fn insert(&self) -> &[SubtitleInsert] {
+        match self {
+            Self::Full(c) => &c.insert,
+            _ => &[],
         }
     }
 
@@ -345,21 +360,123 @@ pub struct SubtitleConfig {
     /// `"auto"`, `"off"` or a list of tracks. Default: `"auto"`.
     #[serde(default)]
     pub tracks: SubtitleTracks,
-    /// Output formats. Default: `["webvtt"]`.
+    /// Output formats; each at most once. Default: `["webvtt"]`. An empty list turns
+    /// subtitles off.
     #[serde(default = "default_subtitle_formats")]
     pub formats: Vec<SubtitleFormat>,
+    /// Subtitle PIDs to add to the TS segments (HLS with TS segments only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub insert: Vec<SubtitleInsert>,
+}
+
+/// The `subtitles` setting of TS outputs (UDP, HTTP-TS, SRT).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TsSubtitles {
+    /// Subtitle PIDs to add to the stream, re-encoded from a subtitle track of it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub insert: Vec<SubtitleInsert>,
+}
+
+impl TsSubtitles {
+    /// Whether nothing is inserted.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.insert.is_empty()
+    }
+}
+
+/// A subtitle PID added to a TS output, re-encoded from a subtitle track of the stream.
+/// The `as` key selects the format. The PMT gets the PID with its descriptor (0x56 for
+/// teletext, 0x59 for DVB subtitles).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "as", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SubtitleInsert {
+    /// EBU teletext subtitles (EN 300 706), for receivers that only read teletext.
+    Teletext {
+        /// Teletext page, 100 to 899. Default: 888.
+        #[serde(
+            default = "default_insert_page",
+            skip_serializing_if = "is_default_insert_page"
+        )]
+        page: u16,
+        /// The track to read the text from (teletext, CEA-608, or DVB subtitles with OCR).
+        from: SubtitleTrack,
+        /// ISO 639-2 language for the descriptor and the character set. Default: the
+        /// language of the source track, else `und`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        language: Option<String>,
+        /// PID to send it on. Default: the first free PID after the program's streams.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(range(min = 32, max = 8190))]
+        pid: Option<u16>,
+    },
+    /// DVB bitmap subtitles (EN 300 743), rendered with an embedded font.
+    Dvb {
+        /// The track to read the text from (teletext or CEA-608).
+        from: SubtitleTrack,
+        /// ISO 639-2 language for the descriptor. Default: the language of the source
+        /// track, else `und`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        language: Option<String>,
+        /// PID to send it on. Default: the first free PID after the program's streams.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(range(min = 32, max = 8190))]
+        pid: Option<u16>,
+    },
+}
+
+impl SubtitleInsert {
+    /// The source track.
+    #[must_use]
+    pub fn from(&self) -> &SubtitleTrack {
+        match self {
+            Self::Teletext { from, .. } | Self::Dvb { from, .. } => from,
+        }
+    }
+
+    /// The configured PID.
+    #[must_use]
+    pub fn pid(&self) -> Option<u16> {
+        match self {
+            Self::Teletext { pid, .. } | Self::Dvb { pid, .. } => *pid,
+        }
+    }
+
+    /// The configured language.
+    #[must_use]
+    pub fn language(&self) -> Option<&str> {
+        match self {
+            Self::Teletext { language, .. } | Self::Dvb { language, .. } => language.as_deref(),
+        }
+    }
+}
+
+fn default_insert_page() -> u16 {
+    888
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_default_insert_page(page: &u16) -> bool {
+    *page == 888
 }
 
 fn default_subtitle_formats() -> Vec<SubtitleFormat> {
     vec![SubtitleFormat::Webvtt]
 }
 
-/// A subtitle output format.
+/// A subtitle output format. Formats are chosen per output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SubtitleFormat {
     /// WebVTT: segments with `X-TIMESTAMP-MAP` for HLS, WebVTT in fMP4 (`wvtt`) for DASH.
     Webvtt,
+    /// TTML (IMSC1 text profile) in fMP4 (`stpp`) for DASH, next to or instead of WebVTT.
+    /// HLS has no TTML rendition in this version and ignores it.
+    Ttml,
+    /// SRT: `{base}/sub0.srt` downloads the cues of the last minutes (`?minutes=N`, 1 to
+    /// 30, default 5) as a SubRip file. Offered by HLS and DASH outputs.
+    Srt,
 }
 
 /// One subtitle track. The `source` key selects the variant.
@@ -383,6 +500,33 @@ pub enum SubtitleTrack {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         language: Option<String>,
     },
+    /// DVB bitmap subtitles (EN 300 743), read with OCR. Needs the OCR models
+    /// (`gammity models fetch`); without them the track stays empty.
+    Dvb {
+        /// The subtitle PID. Default: the first DVB subtitle PID of the PMT.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pid: Option<u16>,
+        /// ISO 639-2 language to announce (three lowercase letters). Default: the
+        /// language of the subtitling descriptor.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        language: Option<String>,
+        /// Read the bitmaps with OCR. Must be `true` (the default) for a text track.
+        #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+        #[schemars(transform = d::yes::schema)]
+        ocr: bool,
+    },
+}
+
+impl SubtitleTrack {
+    /// The configured language.
+    #[must_use]
+    pub fn language(&self) -> Option<&str> {
+        match self {
+            Self::Teletext { language, .. }
+            | Self::Cea608 { language, .. }
+            | Self::Dvb { language, .. } => language.as_deref(),
+        }
+    }
 }
 
 /// HLS output.
@@ -538,6 +682,9 @@ pub struct SrtOutput {
     /// Scramble the output with BISS. Not supported yet by the runtime: validation rejects it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scramble: Option<OutputScramble>,
+    /// Subtitle PIDs to add (teletext or DVB subtitles re-encoded from a subtitle track).
+    #[serde(default, skip_serializing_if = "TsSubtitles::is_empty")]
+    pub subtitles: TsSubtitles,
 }
 
 /// When preview images are produced.
