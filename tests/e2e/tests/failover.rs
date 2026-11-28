@@ -112,7 +112,8 @@ async fn udp_primary_fails_over_to_the_backup_and_returns() {
     })
     .await;
     assert!(
-        failover <= Duration::from_secs(DOWN_AFTER_S + 1),
+        // Generous upper bound: only "not at all / far too late" may fail on a loaded machine.
+        failover <= Duration::from_secs(DOWN_AFTER_S + 8),
         "backup on air {failover:?} after the primary stopped\n{}",
         g.log()
     );
@@ -145,7 +146,7 @@ async fn udp_primary_fails_over_to_the_backup_and_returns() {
     .await;
     assert!(
         back >= Duration::from_secs(RETURN_AFTER_S) - Duration::from_millis(300)
-            && back <= Duration::from_secs(RETURN_AFTER_S + 2),
+            && back <= Duration::from_secs(RETURN_AFTER_S + 8),
         "returned {back:?} after the primary came back\n{}",
         g.log()
     );

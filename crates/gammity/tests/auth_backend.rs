@@ -161,6 +161,21 @@ impl Harness {
             .access()
             .set(Arc::new(gammity_api::PolicyDecider::new(store.clone())));
         engine.apply(store.config()).await;
+        // `apply` returns before the output tasks have registered their play paths; a request
+        // that arrives earlier gets a 404. Wait until every path is served.
+        let registry = engine.play().clone();
+        let paths = [
+            "/play/a",
+            "/play/down",
+            "/play/open",
+            "/play/st",
+            "/play/pub",
+        ];
+        assert!(
+            wait_until(|| paths.iter().all(|p| registry.lookup(p).is_some())).await,
+            "play paths not registered: {:?}",
+            registry.paths()
+        );
         let sessions = engine.play().sessions().clone();
         let play = PlayState::new(engine.play().clone(), engine.view());
         let app = router_with_api(Roles::ALL, Some(play), None);
@@ -189,8 +204,11 @@ impl Harness {
         let deadline = tokio::time::Instant::now() + WAIT;
         loop {
             let r = self.play(uri).await;
-            if r.status() != StatusCode::SERVICE_UNAVAILABLE
-                || tokio::time::Instant::now() > deadline
+            // 404 only occurs while an output has not registered its path yet.
+            if !matches!(
+                r.status(),
+                StatusCode::SERVICE_UNAVAILABLE | StatusCode::NOT_FOUND
+            ) || tokio::time::Instant::now() > deadline
             {
                 return (r.status(), r);
             }
