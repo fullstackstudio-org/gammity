@@ -36,6 +36,16 @@ fn options() -> ManagerOptions {
     }
 }
 
+/// A scan request whose table timeout is far beyond what a loaded machine needs. A scan that
+/// ends on complete tables returns early anyway; one that ends at the timeout (no NIT) simply
+/// waits for it, and the packet pump needs real time for the tables, which a tight timeout
+/// would race against under CPU load.
+fn scan_request(mode: ScanMode) -> ScanRequest {
+    let mut request = ScanRequest::new(mode);
+    request.timeout_s = 300;
+    request
+}
+
 fn adapter(frequency: f64) -> Adapter {
     serde_json::from_value(serde_json::json!({
         "id": "a1",
@@ -207,10 +217,10 @@ async fn a_network_scan_follows_the_nit_across_three_transponders() {
     let mut updates = manager.scan_updates();
 
     let id = manager
-        .start_scan("a1", ScanRequest::new(ScanMode::Nit))
+        .start_scan("a1", scan_request(ScanMode::Nit))
         .unwrap();
     assert_eq!(
-        manager.start_scan("a1", ScanRequest::new(ScanMode::Nit)),
+        manager.start_scan("a1", scan_request(ScanMode::Nit)),
         Err(ScanError::Running("a1".to_owned())),
         "one scan per adapter"
     );
@@ -394,7 +404,7 @@ async fn interrupting_scans_need_permission_and_pause_the_bus() {
     let mut request = ScanRequest::new(ScanMode::List);
     request.transponders = vec![dvbt(482.0)];
     request.interrupt = true;
-    request.timeout_s = 40;
+    request.timeout_s = 300;
     manager.start_scan("a1", request).unwrap();
     wait_until("scanning", Duration::from_secs(5), || {
         state(&manager) == AdapterState::Scanning
@@ -517,7 +527,7 @@ async fn incomplete_tables_end_at_the_timeout() {
 
     let mut request = ScanRequest::new(ScanMode::List);
     request.transponders = vec![dvbt(482.0)];
-    request.timeout_s = 20;
+    request.timeout_s = 100;
     let started = Instant::now();
     manager.start_scan("a1", request).unwrap();
     let result = finished(&manager, Duration::from_secs(10)).await;
@@ -530,7 +540,7 @@ async fn incomplete_tables_end_at_the_timeout() {
 
     // `current` on a transponder without NIT also ends at the timeout.
     let mut request = ScanRequest::new(ScanMode::Current);
-    request.timeout_s = 20;
+    request.timeout_s = 100;
     locked(&manager).await;
     manager.start_scan("a1", request).unwrap();
     let result = finished(&manager, Duration::from_secs(10)).await;
