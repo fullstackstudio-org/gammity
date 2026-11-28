@@ -268,10 +268,15 @@ pub async fn eit_source_from_signal(fx: &str) {
         .map(|c| (c["id"].as_str().unwrap_or_default().to_owned(), c.clone()))
         .collect();
     let starts = starts(now);
-    let on_air = starts
-        .iter()
-        .position(|&s| s <= now && now < s + EVENT_S)
-        .expect("an event on air") as i64;
+    // The events are 30 minutes long and aligned to the half hour, so a slow run can cross an
+    // event boundary between writing the fixture and asking for now/next: take the event on air
+    // at the moment of the query.
+    let on_air_at = |t: i64| {
+        starts
+            .iter()
+            .position(|&s| s <= t && t < s + EVENT_S)
+            .expect("an event on air") as i64
+    };
     for (id, name) in SERVICES {
         let channel_id = format!("{id}.{TSID}.{ONID}");
         let c = by_id
@@ -279,6 +284,11 @@ pub async fn eit_source_from_signal(fx: &str) {
             .unwrap_or_else(|| panic!("channel {channel_id} missing: {channels}"));
         assert_eq!(c["names"][0]["text"], name);
         assert_eq!(c["events"], EVENTS, "{c}");
+        let asked = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_secs() as i64;
+        let on_air = on_air_at(asked);
         let nn = api(
             &g,
             &format!("/api/v1/epg/channels/{channel_id}/now?source=sig"),
