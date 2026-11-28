@@ -6,7 +6,10 @@
   import { auth } from '../lib/auth.svelte';
   import { live } from '../lib/live.svelte';
   import { toasts } from '../lib/toast.svelte';
+  import { Selection } from '../lib/selection.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
+  import EntityBulkBar from '../lib/components/EntityBulkBar.svelte';
+  import SelectCheck from '../lib/components/SelectCheck.svelte';
   import Icon from '../lib/components/Icon.svelte';
   import Modal from '../lib/components/Modal.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
@@ -29,6 +32,9 @@
   let busy = $state(false);
 
   const editable = $derived(live.canEditConfig);
+  const sel = new Selection();
+  const order = $derived(users.map((u) => u.name));
+  $effect(() => sel.prune(users.map((u) => u.name)));
 
   async function load() {
     try {
@@ -205,10 +211,12 @@
         {#if editable}<button type="button" class="btn primary" onclick={openAdd}>Add the first administrator</button>{/if}
       </div>
     {:else if users.length > 0}
+      <EntityBulkBar selection={sel} entity="users" noun="user" {order} onsaved={() => void load()} />
       <div class="panel scroll">
         <table class="tbl">
           <thead>
             <tr>
+              <th class="chk"><SelectCheck selection={sel} {order} label="Select all users" /></th>
               <th>User</th>
               <th>Role</th>
               <th>Allowed from</th>
@@ -219,6 +227,7 @@
           <tbody>
             {#each users as u (u.name)}
               <tr>
+                <td class="chk"><SelectCheck selection={sel} {order} id={u.name} label="Select {u.name}" /></td>
                 <td>
                   <strong>{u.name}</strong>
                   {#if u.name === auth.user}<span class="tag">you</span>{/if}
@@ -328,6 +337,11 @@
 </Modal>
 
 <style>
+  .tbl th.chk,
+  .tbl td.chk {
+    width: 40px;
+    padding-right: 0;
+  }
   .alert {
     padding: 14px 16px;
     color: var(--alarm);

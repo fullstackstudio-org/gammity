@@ -185,7 +185,18 @@ impl Validator {
                 continue;
             }
             match c.softcam(id) {
-                None => self.error(&path, format!("softcam {id:?} does not exist in softcam")),
+                None => {
+                    let ids: Vec<&str> = c.softcam.iter().map(|s| s.id.as_str()).collect();
+                    self.error(
+                        &path,
+                        super::unknown_reference(
+                            id,
+                            "a softcam",
+                            "Settings \u{2192} Conditional access",
+                            &ids,
+                        ),
+                    );
+                }
                 Some(s) if !s.enabled => self.warn(
                     &path,
                     format!("softcam {id:?} is disabled: it is never asked for control words"),

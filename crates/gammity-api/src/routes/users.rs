@@ -116,7 +116,7 @@ fn find<'a>(config: &'a mut Config, name: &str) -> Result<&'a mut User, Mutation
 }
 
 /// With users left, at least one must be an enabled admin.
-fn keeps_an_admin(config: &Config) -> Result<(), MutationError> {
+pub(super) fn keeps_an_admin(config: &Config) -> Result<(), MutationError> {
     if config.users.is_empty()
         || config
             .users

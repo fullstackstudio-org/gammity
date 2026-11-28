@@ -1312,6 +1312,141 @@
         }
       ]
     },
+    "BulkItemResult": {
+      "description": "The outcome for one entity of a bulk action that is not a config change.",
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApiError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What went wrong, when it did not."
+        },
+        "id": {
+          "description": "The id the action was asked for.",
+          "type": "string"
+        },
+        "ok": {
+          "description": "Whether it worked.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "ok"
+      ],
+      "type": "object"
+    },
+    "BulkRequest": {
+      "additionalProperties": false,
+      "description": "Body of `POST /bulk/{entity}` and `POST /bulk/{entity}/plan`: one action on many entities.\n\nThe revision the change is based on goes in `If-Match` (or a `\"revision\"` field), as for\nevery config change; the actions on sessions need none.",
+      "properties": {
+        "action": {
+          "description": "What to do. Streams: `enable`, `disable`, `delete`, `set_tags`, `add_tags`,\n`remove_tags`, `set_category`. Multiplexes and adapters: `enable`, `disable`, `delete`.\nUsers: `enable`, `disable`, `delete`. Sessions: `disconnect`.",
+          "type": "string"
+        },
+        "category": {
+          "default": null,
+          "description": "The category of `set_category`; absent, `null` or empty clears it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ids": {
+          "description": "The ids (user names for users; session ids may also be sent as numbers). Must not be\nempty; an id that does not exist refuses the whole change, except for sessions, where\nevery id gets its own result.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tags": {
+          "default": [],
+          "description": "The tags of `set_tags`, `add_tags` and `remove_tags`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "action",
+        "ids"
+      ],
+      "type": "object"
+    },
+    "BulkSessionsResult": {
+      "description": "Data of `POST /bulk/sessions`: one result per session id; the request itself succeeds even\nwhen some of them do not.",
+      "properties": {
+        "action": {
+          "description": "The action (`disconnect`).",
+          "type": "string"
+        },
+        "done": {
+          "description": "How many worked.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "description": "How many did not.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "results": {
+          "description": "The outcome per id, in the order given.",
+          "items": {
+            "$ref": "#/$defs/BulkItemResult"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "action",
+        "results",
+        "done",
+        "failed"
+      ],
+      "type": "object"
+    },
+    "BulkWrite": {
+      "description": "Data of a successful bulk change of the config (streams, multiplexes, adapters, users).",
+      "properties": {
+        "action": {
+          "description": "The action that was applied.",
+          "type": "string"
+        },
+        "count": {
+          "description": "How many entities that is.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ids": {
+          "description": "The ids it was applied to, each once, in the order given.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "description": "The new short revision.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "ids",
+        "count",
+        "revision"
+      ],
+      "type": "object"
+    },
     "CaBadge": {
       "description": "Conditional access of a stream at a glance (`ca` in the stream rows).",
       "oneOf": [
@@ -10838,6 +10973,15 @@
     "adapter_write": {
       "$ref": "#/$defs/AdapterWrite"
     },
+    "bulk_request": {
+      "$ref": "#/$defs/BulkRequest"
+    },
+    "bulk_sessions": {
+      "$ref": "#/$defs/BulkSessionsResult"
+    },
+    "bulk_write": {
+      "$ref": "#/$defs/BulkWrite"
+    },
     "cas_snapshot": {
       "$ref": "#/$defs/CasSnapshot"
     },
@@ -11032,6 +11176,9 @@
     "change_password",
     "user_write",
     "stream_write",
+    "bulk_request",
+    "bulk_write",
+    "bulk_sessions",
     "adapter_row",
     "adapter_detail",
     "adapter_services",

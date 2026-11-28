@@ -3,7 +3,12 @@
   // WebSocket (a snapshot, then changes once a second), so nothing here polls. With `streamId` the
   // list shows only that stream's sessions (the stream page); without it, all of them with a
   // stream filter and an optional grouping by stream.
-  import type { SessionInfo } from '../api-types';
+  import type { BulkSessionsResult, SessionInfo } from '../api-types';
+  import { countOf, Runner } from '../bulk.svelte';
+  import SearchableSelect from '../form/SearchableSelect.svelte';
+  import { Selection } from '../selection.svelte';
+  import BulkBar from './BulkBar.svelte';
+  import SelectCheck from './SelectCheck.svelte';
   import { api, errorText } from '../api';
   import { auth } from '../auth.svelte';
   import { bitrate, bytes, dateTime, duration, int } from '../format';
@@ -17,6 +22,7 @@
   let search = $state('');
   let streamFilter = $state('');
   let protocolFilter = $state('');
+  let userFilter = $state<string | undefined>(undefined);
   let grouped = $state(false);
 
   const PROTOCOLS: Record<string, string> = { http_ts: 'HTTP-TS', hls: 'HLS', dash: 'DASH', srt: 'SRT' };
@@ -58,6 +64,7 @@
       (s) =>
         (!streamFilter || s.stream === streamFilter) &&
         (!protocolFilter || s.protocol === protocolFilter) &&
+        (!userFilter || s.user === userFilter) &&
         matches(s, q),
     );
   });
@@ -79,8 +86,39 @@
 
   const totalBytes = $derived(visible.reduce((sum, s) => sum + s.bytes_sent, 0));
   const totalRate = $derived(visible.reduce((sum, s) => sum + s.bitrate_bps, 0));
-  const filtering = $derived(search.trim() !== '' || streamFilter !== '' || protocolFilter !== '');
-  const columns = $derived(streamId ? 9 : 10);
+  const filtering = $derived(search.trim() !== '' || streamFilter !== '' || protocolFilter !== '' || !!userFilter);
+  const columns = $derived((streamId ? 9 : 10) + (auth.canOperate ? 1 : 0));
+
+  const streamChoices = $derived(streamCounts.map(([id, n]) => ({ value: id, detail: `${names[id] ?? id}, ${countOf(n, 'session')}` })));
+  const userChoices = $derived(
+    countBy(scoped.filter((s) => s.user), (s) => s.user ?? '').map(([user, n]) => ({ value: user, detail: countOf(n, 'session') })),
+  );
+
+  // ---- bulk: disconnect what is ticked ------------------------------------------------------
+  const sel = new Selection();
+  const runner = new Runner();
+  /** The listed sessions: what "select all" ticks, so the filters decide (all sessions of a user, of an IP). */
+  const order = $derived(visible.map((s) => String(s.id)));
+  $effect(() => sel.prune(live.sessions.map((s) => String(s.id))));
+
+  async function disconnectSelected() {
+    const ids = [...sel.ids];
+    runner.running = true;
+    runner.label = 'Disconnecting';
+    runner.total = ids.length;
+    runner.done = 0;
+    try {
+      const result = await api.post<BulkSessionsResult>('/bulk/sessions', { action: 'disconnect', ids });
+      for (const r of result.results) if (r.ok) live.removeSession(Number(r.id));
+      runner.results = result.results.map((r) => ({ id: r.id, ok: r.ok, error: r.error?.message }));
+      sel.ids = new Set(result.results.filter((r) => !r.ok).map((r) => r.id));
+      if (result.done > 0) toasts.show(result.failed === 0 ? 'ok' : 'warn', `${countOf(result.done, 'session')} disconnected.`);
+    } catch (e) {
+      toasts.show('bad', `Could not disconnect the sessions. ${errorText(e)}`);
+    } finally {
+      runner.running = false;
+    }
+  }
 
   /** How long a session has been open, counted up in the browser between server updates. */
   function age(s: SessionInfo): number {
@@ -91,6 +129,7 @@
     search = '';
     streamFilter = '';
     protocolFilter = '';
+    userFilter = undefined;
   }
 
   async function close(s: SessionInfo) {
@@ -123,14 +162,26 @@
     {#if !streamId}
       <label class="pick">
         <span class="t-label">Stream</span>
-        <select class="field" bind:value={streamFilter}>
-          <option value="">All streams</option>
-          {#each streamCounts as [id, n] (id)}
-            <option value={id}>{names[id] ?? id} ({n})</option>
-          {/each}
-        </select>
+        <span class="pickbox">
+          <SearchableSelect
+            id="sessions-stream"
+            label="Stream"
+            options={streamChoices}
+            bind:value={() => streamFilter || undefined, (v) => (streamFilter = v ?? '')}
+            clearable
+            noneLabel="All streams"
+            placeholder="All streams"
+            mono
+          />
+        </span>
       </label>
     {/if}
+    <label class="pick">
+      <span class="t-label">User</span>
+      <span class="pickbox">
+        <SearchableSelect id="sessions-user" label="User" options={userChoices} bind:value={userFilter} clearable noneLabel="All users" placeholder="All users" />
+      </span>
+    </label>
 
     <div class="chips" role="group" aria-label="Filter by protocol">
       <button type="button" class="chip" aria-pressed={protocolFilter === ''} onclick={() => (protocolFilter = '')}>
@@ -162,10 +213,24 @@
     </div>
   </div>
 
+  {#if auth.canOperate}
+    <BulkBar selection={sel} noun="session" {order} {runner}>
+      <ConfirmButton
+        label="Disconnect {countOf(sel.count, 'session')}"
+        confirmText="Disconnect {countOf(sel.count, 'session')}?"
+        danger
+        small
+        busy={runner.running}
+        onconfirm={disconnectSelected}
+      />
+    </BulkBar>
+  {/if}
+
   <div class="panel scroll">
     <table class="tbl">
       <thead>
         <tr>
+          {#if auth.canOperate}<th class="chk"><SelectCheck selection={sel} {order} label="Select all listed sessions" /></th>{/if}
           {#if !streamId}<th>Stream</th>{/if}
           <th>Protocol</th><th>IP address</th><th>Player</th><th>User</th><th>Output</th>
           <th class="r">Duration</th><th class="r">Sent</th><th class="r">Rate</th><th class="r">Action</th>
@@ -186,6 +251,9 @@
           {:else}
             {@const s = row.s}
             <tr>
+              {#if auth.canOperate}
+                <td class="chk"><SelectCheck selection={sel} {order} id={String(s.id)} label="Select session {s.id}" /></td>
+              {/if}
               {#if !streamId}
                 <td>
                   <a href={streamHref(s.stream)} class="sname">{names[s.stream] ?? s.stream}</a>
@@ -234,6 +302,14 @@
 </div>
 
 <style>
+  .pickbox {
+    display: inline-block;
+    min-width: 200px;
+  }
+  .tbl th.chk,
+  .tbl td.chk {
+    width: 40px;
+  }
   .sessions {
     display: flex;
     flex-direction: column;

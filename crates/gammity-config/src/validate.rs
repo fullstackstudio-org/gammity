@@ -27,6 +27,54 @@ mod modulator;
 mod simulcrypt;
 mod ui;
 
+/// Longest list of ids a "does not exist" problem still spells out.
+const LIST_IDS_UP_TO: usize = 10;
+
+/// Whether a value typed into an id field looks like a URL or a file path instead of an id.
+fn looks_like_url_or_path(value: &str) -> bool {
+    value.contains("://") || value.contains('/') || value.contains('\\') || value.starts_with('~')
+}
+
+/// The problem of a reference to something that is not defined: names what the field takes
+/// (`what`, "a DVB adapter"), where such things are defined (`defined_in`, "Adapters") and, when
+/// there are few, which ids are available.
+pub(crate) fn unknown_reference(
+    value: &str,
+    what: &str,
+    defined_in: &str,
+    available: &[&str],
+) -> String {
+    if available.is_empty() {
+        format!("{value:?} is not {what}: none is defined yet. Add one under {defined_in} first.")
+    } else if available.len() <= LIST_IDS_UP_TO {
+        format!(
+            "{value:?} is not {what}. Pick one of those under {defined_in} ({}), or add it there first.",
+            available.join(", ")
+        )
+    } else {
+        format!(
+            "{value:?} is not {what}. Pick the id of one defined under {defined_in}, or add it there first."
+        )
+    }
+}
+
+/// The problem of a bad reference to an EPG source: `field` is the setting that takes its id
+/// (`epg.source`). A URL or a file path gets its own advice, because that is the usual mistake.
+pub(crate) fn unknown_epg_source(field: &str, value: &str, available: &[&str]) -> String {
+    if looks_like_url_or_path(value) {
+        let kind = if value.contains("://") {
+            "a URL"
+        } else {
+            "a file path"
+        };
+        format!(
+            "{field} takes the id of an EPG source, not {kind}. Add {value:?} under Settings \u{2192} EPG sources and use its id here."
+        )
+    } else {
+        unknown_reference(value, "an EPG source", "Settings \u{2192} EPG", available)
+    }
+}
+
 /// How serious an [`Issue`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
@@ -117,6 +165,12 @@ struct Validator {
 }
 
 impl Validator {
+    /// The problem of a reference to a stream that is not in `streams`.
+    fn unknown_stream(&self, id: &str) -> String {
+        let ids: Vec<&str> = self.stream_ids.iter().map(String::as_str).collect();
+        unknown_reference(id, "a stream", "Streams", &ids)
+    }
+
     fn error(&mut self, path: &str, message: impl Into<String>) {
         self.issues.push(Issue::error(path, message));
     }
@@ -549,10 +603,8 @@ impl Validator {
         for (name, streams) in &s.packages {
             for stream in streams {
                 if !self.stream_ids.iter().any(|id| id == stream) {
-                    self.warn(
-                        &format!("{base}.packages.{name}"),
-                        format!("stream {stream:?} does not exist"),
-                    );
+                    let message = self.unknown_stream(stream);
+                    self.warn(&format!("{base}.packages.{name}"), message);
                 }
             }
         }
@@ -587,23 +639,25 @@ impl Validator {
         for (path, streams, packages) in grants {
             for stream in streams {
                 if !self.stream_ids.iter().any(|id| id == stream) {
-                    self.warn(
-                        &format!("{path}.streams"),
-                        format!("stream {stream:?} does not exist"),
-                    );
+                    let message = self.unknown_stream(stream);
+                    self.warn(&format!("{path}.streams"), message);
                 }
             }
             for package in packages {
                 if !s.packages.contains_key(package)
                     && !self.stream_packages.iter().any(|p| p == package)
                 {
-                    self.error(
-                        &format!("{path}.packages"),
-                        format!(
-                            "package {package:?} is neither defined in {base}.packages nor \
-                             declared by a stream"
-                        ),
+                    let mut known: Vec<&str> = s.packages.keys().map(String::as_str).collect();
+                    known.extend(self.stream_packages.iter().map(String::as_str));
+                    known.sort_unstable();
+                    known.dedup();
+                    let message = unknown_reference(
+                        package,
+                        "a package",
+                        "this backend's packages or a stream's access settings",
+                        &known,
                     );
+                    self.error(&format!("{path}.packages"), message);
                 }
             }
         }
@@ -614,10 +668,10 @@ impl Validator {
         if let Some(id) = &p.backend
             && !self.backend_ids.iter().any(|b| b == id)
         {
-            self.error(
-                &format!("{base}.backend"),
-                format!("backend {id:?} is not defined in auth.backends"),
-            );
+            let ids: Vec<&str> = self.backend_ids.iter().map(String::as_str).collect();
+            let message =
+                unknown_reference(id, "an access backend", "Settings \u{2192} Access", &ids);
+            self.error(&format!("{base}.backend"), message);
         }
     }
 
@@ -667,10 +721,15 @@ impl Validator {
                 self.error(base, "set exactly one of `stream` and `url`");
             }
             (Some(stream), None) => match self.promo_targets.iter().find(|(id, _)| id == stream) {
-                None => self.error(
-                    &format!("{base}.stream"),
-                    format!("stream {stream:?} does not exist"),
-                ),
+                None => {
+                    let ids: Vec<&str> = self
+                        .promo_targets
+                        .iter()
+                        .map(|(id, _)| id.as_str())
+                        .collect();
+                    let message = unknown_reference(stream, "a stream", "Streams", &ids);
+                    self.error(&format!("{base}.stream"), message);
+                }
                 Some((_, None)) => self.error(
                     &format!("{base}.stream"),
                     format!("stream {stream:?} has no enabled http_ts output to redirect to"),
@@ -946,10 +1005,13 @@ impl Validator {
                 "give either a stream or an adapter, not both",
             ),
             (None, Some(adapter_id)) => match c.adapters.iter().find(|a| a.id == adapter_id) {
-                None => self.error(
-                    &format!("{base}.adapter"),
-                    format!("adapter {adapter_id:?} does not exist"),
-                ),
+                None => {
+                    let ids: Vec<&str> = c.adapters.iter().map(|a| a.id.as_str()).collect();
+                    self.error(
+                        &format!("{base}.adapter"),
+                        unknown_reference(adapter_id, "a DVB adapter", "Adapters", &ids),
+                    );
+                }
                 Some(a) if !a.enabled => self.warn(
                     &format!("{base}.adapter"),
                     format!("adapter {adapter_id:?} is disabled; the source stays empty"),
@@ -957,10 +1019,13 @@ impl Validator {
                 Some(_) => {}
             },
             (Some(stream_id), None) => match c.stream(stream_id) {
-                None => self.error(
-                    &format!("{base}.stream"),
-                    format!("stream {stream_id:?} does not exist"),
-                ),
+                None => {
+                    let ids: Vec<&str> = c.streams.iter().map(|s| s.id.as_str()).collect();
+                    self.error(
+                        &format!("{base}.stream"),
+                        unknown_reference(stream_id, "a stream", "Streams", &ids),
+                    );
+                }
                 Some(stream) => {
                     if !stream.enabled {
                         self.warn(
@@ -999,9 +1064,10 @@ impl Validator {
         let mut seen: HashMap<&str, usize> = HashMap::new();
         for (j, id) in e.sources.iter().enumerate() {
             if !c.epg.sources.iter().any(|s| &s.id == id) {
+                let ids: Vec<&str> = c.epg.sources.iter().map(|s| s.id.as_str()).collect();
                 self.error(
                     &format!("{base}.sources[{j}]"),
-                    format!("epg source {id:?} does not exist in epg.sources"),
+                    unknown_epg_source("epg.exports[].sources", id, &ids),
                 );
             }
             if let Some(first) = seen.insert(id, j) {
@@ -1237,9 +1303,10 @@ impl Validator {
 
     fn stream_epg(&mut self, c: &Config, base: &str, epg: &StreamEpg) {
         if !c.epg.sources.iter().any(|s| s.id == epg.source) {
+            let ids: Vec<&str> = c.epg.sources.iter().map(|s| s.id.as_str()).collect();
             self.error(
                 &format!("{base}.source"),
-                format!("epg source {:?} does not exist in epg.sources", epg.source),
+                unknown_epg_source("epg.source", &epg.source, &ids),
             );
         }
         if epg.channel.is_empty() {

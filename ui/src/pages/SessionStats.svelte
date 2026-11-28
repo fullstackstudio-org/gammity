@@ -9,6 +9,7 @@
   import { bytes, dateTime, duration, int } from '../lib/format';
   import { live } from '../lib/live.svelte';
   import { toasts } from '../lib/toast.svelte';
+  import SearchableSelect from '../lib/form/SearchableSelect.svelte';
   import Chart, { type ChartSeries } from '../lib/components/Chart.svelte';
 
   type Dim = 'day' | 'stream' | 'user' | 'package' | 'protocol';
@@ -326,12 +327,18 @@
     <div class="row">
       <label class="pick">
         <span class="t-label">Stream</span>
-        <select class="field" bind:value={stream} aria-label="Stream">
-          <option value="">All streams</option>
-          {#each streamOptions as s (s.id)}
-            <option value={s.id}>{s.name || s.id}</option>
-          {/each}
-        </select>
+        <span class="pickbox">
+          <SearchableSelect
+            id="stats-stream"
+            label="Stream"
+            options={streamOptions.map((s) => ({ value: s.id, detail: s.name && s.name !== s.id ? s.name : undefined }))}
+            bind:value={() => stream || undefined, (v) => (stream = v ?? '')}
+            clearable
+            noneLabel="All streams"
+            placeholder="All streams"
+            mono
+          />
+        </span>
       </label>
       <label class="pick">
         <span class="t-label">Protocol</span>
@@ -499,6 +506,10 @@
   }
   .grow {
     flex: 1;
+  }
+  .pickbox {
+    display: inline-block;
+    min-width: 200px;
   }
   .pick {
     display: inline-flex;

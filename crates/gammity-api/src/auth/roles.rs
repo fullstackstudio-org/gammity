@@ -78,6 +78,11 @@ const MATRIX: &[(On, &str, Level)] = &[
     (On::Post, "/multiplexes/*/enable", Level::Operate),
     (On::Post, "/multiplexes/*/disable", Level::Operate),
     (On::Delete, "/sessions/*", Level::Operate),
+    // Bulk actions: the route needs an operator; the actions that edit the config beyond
+    // turning streams and multiplexes on or off check for an admin themselves
+    // (`routes::bulk`). The dry runs follow the write they simulate.
+    (On::Post, "/bulk/*", Level::Operate),
+    (On::Post, "/bulk/*/plan", Level::Operate),
     // Session statistics: the summary holds numbers only (every dashboard role); the raw
     // records and their CSV export hold client IP addresses and User-Agents, so they are for
     // operators and admins.
@@ -177,6 +182,11 @@ mod tests {
             Level::Operate
         );
         assert_eq!(required(&Method::DELETE, "/sessions/7"), Level::Operate);
+        assert_eq!(required(&Method::POST, "/bulk/sessions"), Level::Operate);
+        assert_eq!(
+            required(&Method::POST, "/bulk/streams/plan"),
+            Level::Operate
+        );
         // Session statistics: aggregates for everybody, raw records for operators.
         assert_eq!(required(&Method::GET, "/stats/summary"), Level::Read);
         assert_eq!(required(&Method::GET, "/stats/sessions"), Level::Operate);

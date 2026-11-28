@@ -1,6 +1,7 @@
 // DVB pages against a real `gammity run` with the fake DVB backend (`GAMMITY_DVB_BACKEND=fake:...`,
 // see e2e/serve.mjs and e2e/dvb/make-ts.mjs): adapter list and detail, the scan wizard and the
 // editors. No DVB card is needed. The tests run in file order and share one config file.
+import { pick } from './pick';
 import { expect, test, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -101,7 +102,7 @@ test('an adapter and a DVB stream are made through the editors', async ({ page }
   // Adapter 0 is the terrestrial tuner of t1; the cable tuner of the scenario is adapter 2.
   await page.getByLabel('Adapter', { exact: true }).fill('2');
   await page.getByRole('navigation', { name: 'Adapter sections' }).getByRole('link', { name: /^Tuning/ }).click();
-  await page.getByLabel('Delivery system').selectOption({ label: 'DVB-C (cable)' });
+  await pick(page, page.getByLabel('Delivery system'), /DVB-C \(cable\)/);
   await page.getByLabel('Frequency (MHz)').fill('346');
   await page.getByLabel('Symbol rate').fill('6875');
   await page.getByRole('button', { name: 'Create adapter' }).click();

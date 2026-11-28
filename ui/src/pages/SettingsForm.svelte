@@ -5,7 +5,8 @@
   // server puts the stored value back). Saving first shows the diff and, when the server can plan
   // the change, what it does to the running channels. A 409 offers to re-apply the edits on the
   // latest config; problems from the server (422) appear at their fields.
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
+  import { describePath } from '../lib/pathlabel';
   import type { ConfigView, WriteResult } from '../lib/api-types';
   import { api, ApiFailure, errorText } from '../lib/api';
   import { live } from '../lib/live.svelte';
@@ -86,6 +87,7 @@
   $effect(() => {
     if (ctx) {
       ctx.issues = shown;
+      ctx.options = { 'auth-backends': backendIds.map((value) => ({ value })) };
       ctx.readonly = !editable || saving;
     }
   });
@@ -351,10 +353,6 @@
       </div>
     {/if}
 
-    <datalist id="auth-backends">
-      {#each backendIds as b (b)}<option value={b}></option>{/each}
-    </datalist>
-
     <form
       class="body"
       novalidate
@@ -411,6 +409,7 @@
       planBody={fullBody}
       {saving}
       onconfirm={() => save()}
+      describe={(path) => ({ label: describePath(path, live.configRaw), go: () => void tick().then(() => window.setTimeout(() => ctx?.focus(path), 60)) })}
     />
   {/if}
 </div>

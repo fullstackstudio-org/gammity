@@ -14,6 +14,7 @@
   import { EditSession } from '../lib/editsession.svelte';
   import { muxKind } from '../lib/editkinds';
   import Field from '../lib/form/Field.svelte';
+  import SearchableSelect from '../lib/form/SearchableSelect.svelte';
   import FormScope from '../lib/form/FormScope.svelte';
   import { live } from '../lib/live.svelte';
   import { deleteMux, muxSwitchReason, restartMux, setMuxEnabled } from '../lib/muxactions';
@@ -505,21 +506,17 @@
                 {:else}
                   <div class="f">
                     <label for="svc-{i}-stream">Stream<span class="req" aria-label="(required)">*</span></label>
-                    <select
+                    <SearchableSelect
                       id="svc-{i}-stream"
-                      class="field"
+                      label="Stream of service {i + 1}"
+                      options={streamOptions.map((o) => ({ value: o.id, detail: o.name !== o.id ? o.name : undefined }))}
+                      value={service.stream}
+                      onchange={(v) => (s.draft.services[i].stream = v ?? '')}
+                      placeholder="Pick a stream"
                       disabled={s.saving}
-                      aria-invalid={(s.ctx?.at(`${at}.stream`).length ?? 0) > 0}
-                      onchange={(e) => (s.draft.services[i].stream = e.currentTarget.value)}
-                    >
-                      <option value="" selected={!service.stream} disabled>Pick a stream</option>
-                      {#each streamOptions as o (o.id)}
-                        <option value={o.id} selected={service.stream === o.id}>{streamLabel(o.id)}</option>
-                      {/each}
-                      {#if service.stream && !streamOptions.some((o) => o.id === service.stream)}
-                        <option value={service.stream} selected>{service.stream} (not in the config)</option>
-                      {/if}
-                    </select>
+                      invalid={(s.ctx?.at(`${at}.stream`).length ?? 0) > 0}
+                      mono
+                    />
                     {#if (s.ctx?.at(`${at}.stream`).length ?? 0) > 0}<p class="err">{s.ctx?.at(`${at}.stream`).join(' ')}</p>{/if}
                   </div>
                 {/if}

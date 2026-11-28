@@ -1,0 +1,404 @@
+//! Bulk actions: one action on many entities in one request.
+//!
+//! `POST /bulk/{entity}` with `{ "action": ..., "ids": [...] }` where `entity` is `streams`,
+//! `multiplexes`, `adapters`, `users` or `sessions`.
+//!
+//! - Config actions (`enable`, `disable`, `delete`, `set_tags`, ...) are ONE config change: the
+//!   revision (`If-Match` or `"revision"`) is required, the whole change is validated and
+//!   either applied or refused (an unknown id, a reference that would break, the last admin),
+//!   and the answer is the usual `{ ok, data, revision, plan }`. `POST /bulk/{entity}/plan` is
+//!   the dry run: the same change on a copy, answered with its [`crate::dto::ChangePlan`].
+//! - Session actions (`disconnect`) are runtime-only: every id gets its own result, so a
+//!   session that has ended meanwhile is one failed item, not a failed request.
+//!
+//! Roles: the route needs an operator (see `auth::roles`); the actions that edit the config
+//! beyond turning streams and multiplexes on or off need an admin, which is checked here
+//! because it depends on the action.
+
+#![allow(
+    clippy::result_large_err,
+    reason = "errors are ready HTTP responses handed straight back to axum, once per request"
+)]
+
+use std::collections::HashSet;
+
+use axum::Extension;
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use gammity_config::MutationError;
+use gammity_config::model::Config;
+use gammity_core::session::REASON_ADMIN;
+
+use super::mutate::{self, Mode};
+use super::users::keeps_an_admin;
+use crate::ApiState;
+use crate::auth::Principal;
+use crate::auth::roles::{self, Level};
+use crate::dto::{ApiError, BulkItemResult, BulkRequest, BulkSessionsResult, BulkWrite};
+use crate::router::{fail, ok};
+
+/// What a bulk request is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Entity {
+    Streams,
+    Multiplexes,
+    Adapters,
+    Users,
+    Sessions,
+}
+
+impl Entity {
+    fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "streams" => Self::Streams,
+            "multiplexes" => Self::Multiplexes,
+            "adapters" => Self::Adapters,
+            "users" => Self::Users,
+            "sessions" => Self::Sessions,
+            _ => return None,
+        })
+    }
+
+    /// Singular, for messages and error codes.
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Streams => "stream",
+            Self::Multiplexes => "multiplex",
+            Self::Adapters => "adapter",
+            Self::Users => "user",
+            Self::Sessions => "session",
+        }
+    }
+}
+
+/// The role an action of an entity needs, or `None` for an unknown action.
+fn level_of(entity: Entity, action: &str) -> Option<Level> {
+    let enable_disable = matches!(action, "enable" | "disable");
+    match entity {
+        // Like the per-entity routes: turning on and off is a stream action for operators.
+        Entity::Streams | Entity::Multiplexes if enable_disable => Some(Level::Operate),
+        Entity::Streams
+            if matches!(
+                action,
+                "delete" | "set_tags" | "add_tags" | "remove_tags" | "set_category"
+            ) =>
+        {
+            Some(Level::Admin)
+        }
+        Entity::Multiplexes | Entity::Adapters | Entity::Users
+            if enable_disable || action == "delete" =>
+        {
+            Some(Level::Admin)
+        }
+        Entity::Sessions if action == "disconnect" => Some(Level::Operate),
+        _ => None,
+    }
+}
+
+fn bad_request(message: &str) -> Response {
+    fail(StatusCode::BAD_REQUEST, "bad_request", message, &[])
+}
+
+/// The ids once each, in the order given; none or an empty one is a ready `400`.
+fn distinct(ids: Vec<String>) -> Result<Vec<String>, Response> {
+    if ids.is_empty() {
+        return Err(bad_request("ids must not be empty"));
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        if id.is_empty() {
+            return Err(bad_request("ids must not contain an empty id"));
+        }
+        if seen.insert(id.clone()) {
+            out.push(id);
+        }
+    }
+    Ok(out)
+}
+
+/// Refuses the change (404) when one of `ids` is not among `existing`.
+fn all_exist<'a>(
+    entity: Entity,
+    ids: &[String],
+    existing: impl Iterator<Item = &'a str>,
+) -> Result<(), MutationError> {
+    let have: HashSet<&str> = existing.collect();
+    let missing: Vec<String> = ids
+        .iter()
+        .filter(|id| !have.contains(id.as_str()))
+        .map(|id| format!("'{id}'"))
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let noun = entity.noun();
+    let list = missing.join(", ");
+    let message = if missing.len() == 1 {
+        format!("{noun} {list} does not exist; nothing was changed")
+    } else {
+        format!("{noun}s {list} do not exist; nothing was changed")
+    };
+    Err(MutationError::rejected(
+        404,
+        &format!("{noun}_not_found"),
+        message,
+    ))
+}
+
+/// The tags of a request: trimmed, no empty ones, each once.
+fn clean_tags(tags: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for tag in tags {
+        let tag = tag.trim();
+        if !tag.is_empty() && !out.iter().any(|t| t == tag) {
+            out.push(tag.to_owned());
+        }
+    }
+    out
+}
+
+/// `POST /bulk/{entity}`.
+pub(crate) async fn run(
+    State(api): State<ApiState>,
+    Path(entity): Path<String>,
+    principal: Option<Extension<Principal>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    handle(&api, &entity, principal, &headers, &body, false).await
+}
+
+/// `POST /bulk/{entity}/plan`: the dry run of [`run`].
+pub(crate) async fn plan(
+    State(api): State<ApiState>,
+    Path(entity): Path<String>,
+    principal: Option<Extension<Principal>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    handle(&api, &entity, principal, &headers, &body, true).await
+}
+
+async fn handle(
+    api: &ApiState,
+    entity: &str,
+    principal: Option<Extension<Principal>>,
+    headers: &HeaderMap,
+    body: &Bytes,
+    dry_run: bool,
+) -> Response {
+    let Some(entity) = Entity::parse(entity) else {
+        return fail(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            &format!(
+                "there are no bulk actions on '{entity}'; use streams, multiplexes, adapters, \
+                 users or sessions"
+            ),
+            &[],
+        );
+    };
+    let mut value = match mutate::json_body(body) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let mode = if entity == Entity::Sessions {
+        None
+    } else {
+        match Mode::of(dry_run, headers, Some(&mut value)) {
+            Ok(m) => Some(m),
+            Err(r) => return r,
+        }
+    };
+    let request: BulkRequest = match serde_json::from_value(value) {
+        Ok(r) => r,
+        Err(e) => return bad_request(&e.to_string()),
+    };
+    let Some(level) = level_of(entity, &request.action) else {
+        return bad_request(&format!(
+            "unknown action '{}' for {}s",
+            request.action,
+            entity.noun()
+        ));
+    };
+    let allowed = principal
+        .as_ref()
+        .is_some_and(|Extension(p)| roles::permits(p.role, level));
+    if !allowed {
+        return fail(
+            StatusCode::FORBIDDEN,
+            "forbidden_role",
+            "your role does not allow this",
+            &[],
+        );
+    }
+    let ids = match distinct(request.ids.clone()) {
+        Ok(ids) => ids,
+        Err(r) => return r,
+    };
+    let Some(mode) = mode else {
+        if dry_run {
+            return bad_request("closing sessions changes no config, so there is no plan");
+        }
+        return disconnect(api, &request.action, &ids);
+    };
+    let action = request.action.clone();
+    let reply_ids = ids.clone();
+    let count = ids.len();
+    mutate::execute(
+        api,
+        mode,
+        move |config| apply(config, entity, &request, &ids),
+        move |revision| BulkWrite {
+            action,
+            ids: reply_ids,
+            count,
+            revision: revision.short().to_owned(),
+        },
+    )
+    .await
+}
+
+/// Makes the change of `request` on `config`.
+fn apply(
+    config: &mut Config,
+    entity: Entity,
+    request: &BulkRequest,
+    ids: &[String],
+) -> Result<(), MutationError> {
+    let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let action = request.action.as_str();
+    let enabled = action == "enable";
+    match entity {
+        Entity::Streams => {
+            all_exist(entity, ids, config.streams.iter().map(|s| s.id.as_str()))?;
+            if action == "delete" {
+                config.streams.retain(|s| !wanted.contains(s.id.as_str()));
+                return Ok(());
+            }
+            let tags = clean_tags(&request.tags);
+            let category = request
+                .category
+                .as_deref()
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .map(str::to_owned);
+            for stream in config
+                .streams
+                .iter_mut()
+                .filter(|s| wanted.contains(s.id.as_str()))
+            {
+                match action {
+                    "enable" | "disable" => stream.enabled = enabled,
+                    "set_tags" => stream.tags.clone_from(&tags),
+                    "add_tags" => {
+                        for tag in &tags {
+                            if !stream.tags.contains(tag) {
+                                stream.tags.push(tag.clone());
+                            }
+                        }
+                    }
+                    "remove_tags" => stream.tags.retain(|t| !tags.contains(t)),
+                    _ => stream.category.clone_from(&category),
+                }
+            }
+        }
+        Entity::Multiplexes => {
+            all_exist(
+                entity,
+                ids,
+                config.multiplexes.iter().map(|m| m.id.as_str()),
+            )?;
+            if action == "delete" {
+                config
+                    .multiplexes
+                    .retain(|m| !wanted.contains(m.id.as_str()));
+            } else {
+                for mux in config
+                    .multiplexes
+                    .iter_mut()
+                    .filter(|m| wanted.contains(m.id.as_str()))
+                {
+                    mux.enabled = enabled;
+                }
+            }
+        }
+        Entity::Adapters => {
+            all_exist(entity, ids, config.adapters.iter().map(|a| a.id.as_str()))?;
+            if action == "delete" {
+                config.adapters.retain(|a| !wanted.contains(a.id.as_str()));
+            } else {
+                for adapter in config
+                    .adapters
+                    .iter_mut()
+                    .filter(|a| wanted.contains(a.id.as_str()))
+                {
+                    adapter.enabled = enabled;
+                }
+            }
+        }
+        Entity::Users => {
+            all_exist(entity, ids, config.users.iter().map(|u| u.name.as_str()))?;
+            if action == "delete" {
+                config.users.retain(|u| !wanted.contains(u.name.as_str()));
+            } else {
+                for user in config
+                    .users
+                    .iter_mut()
+                    .filter(|u| wanted.contains(u.name.as_str()))
+                {
+                    user.enabled = enabled;
+                }
+            }
+            keeps_an_admin(config)?;
+        }
+        Entity::Sessions => {}
+    }
+    Ok(())
+}
+
+/// Closes the sessions; every id has its own result.
+fn disconnect(api: &ApiState, action: &str, ids: &[String]) -> Response {
+    let registry = api.runtime().session_registry();
+    let live = registry.snapshots();
+    let mut results = Vec::with_capacity(ids.len());
+    for id in ids {
+        let found = id
+            .parse::<u64>()
+            .ok()
+            .and_then(|n| live.iter().find(|s| s.id.get() == n));
+        results.push(match found {
+            Some(session) => {
+                registry.close(session.id, REASON_ADMIN);
+                BulkItemResult {
+                    id: id.clone(),
+                    ok: true,
+                    error: None,
+                }
+            }
+            None => BulkItemResult {
+                id: id.clone(),
+                ok: false,
+                error: Some(ApiError {
+                    code: "session_not_found".to_owned(),
+                    message: format!("session '{id}' does not exist (any more)"),
+                    details: Vec::new(),
+                }),
+            },
+        });
+    }
+    let done = results.iter().filter(|r| r.ok).count();
+    let failed = results.len() - done;
+    ok(
+        api,
+        &BulkSessionsResult {
+            action: action.to_owned(),
+            results,
+            done,
+            failed,
+        },
+    )
+}

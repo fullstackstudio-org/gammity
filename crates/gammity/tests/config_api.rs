@@ -1512,3 +1512,637 @@ async fn renaming_a_stream_moves_every_reference() {
         "{item}"
     );
 }
+
+/// One bulk request as `token`, based on the running revision.
+async fn bulk(h: &Harness, token: &str, entity: &str, plan: bool, body: Value) -> Reply {
+    let rev = h.revision();
+    let uri = format!("/api/v1/bulk/{entity}{}", if plan { "/plan" } else { "" });
+    h.as_token(token, Method::POST, &uri, Some(&rev), Some(body))
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bulk_actions_on_streams_are_one_change_with_a_plan_and_a_revision() {
+    let h = Harness::start("bulk-streams", false).await;
+    let admin = h.tokens.admin.clone();
+    let b_before = h.stats_of("b").expect("b runs");
+
+    // The dry run says what saving does and writes nothing.
+    let file_before = h.file();
+    let revision_before = h.revision();
+    let r = bulk(
+        &h,
+        &admin,
+        "streams",
+        true,
+        json!({ "action": "disable", "ids": ["a", "b"] }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["validation"]["valid"], true, "{}", r.body);
+    assert_ne!(r.body["data"]["severity"], "none", "{}", r.body);
+    assert_eq!(h.file(), file_before);
+    assert_eq!(h.revision(), revision_before);
+
+    // The write: both streams in one change, one new revision.
+    let r = bulk(
+        &h,
+        &admin,
+        "streams",
+        false,
+        json!({ "action": "disable", "ids": ["a", "b", "a"] }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["count"], 2, "an id is counted once");
+    assert_eq!(r.body["data"]["ids"], json!(["a", "b"]));
+    assert_ne!(h.revision(), revision_before);
+    assert_eq!(r.body["revision"], r.body["data"]["revision"]);
+    let file = h.file_json();
+    assert_eq!(file["streams"][0]["enabled"], false);
+    assert_eq!(file["streams"][1]["enabled"], false);
+    h.wait_for("both streams to stop", || {
+        h.stats_of("a").is_none() && h.stats_of("b").is_none()
+    })
+    .await;
+
+    // Back on, as an operator (turning streams on and off is an operator action).
+    let operator = h.tokens.operator.clone();
+    let r = bulk(
+        &h,
+        &operator,
+        "streams",
+        false,
+        json!({ "action": "enable", "ids": ["a", "b"] }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(h.file_json()["streams"][0].get("enabled").is_none());
+    h.wait_for("both streams to start", || {
+        h.stats_of("a").is_some() && h.stats_of("b").is_some()
+    })
+    .await;
+    assert_ne!(
+        h.stats_of("b"),
+        Some(b_before),
+        "b restarted after being off"
+    );
+
+    // Tags and category.
+    let r = bulk(
+        &h,
+        &admin,
+        "streams",
+        false,
+        json!({ "action": "add_tags", "ids": ["a", "b"], "tags": ["news", " hd ", "news", ""] }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(h.file_json()["streams"][0]["tags"], json!(["news", "hd"]));
+    let r = bulk(
+        &h,
+        &admin,
+        "streams",
+        false,
+        json!({ "action": "remove_tags", "ids": ["a"], "tags": ["news"] }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let file = h.file_json();
+    assert_eq!(file["streams"][0]["tags"], json!(["hd"]));
+    assert_eq!(file["streams"][1]["tags"], json!(["news", "hd"]));
+    let r = bulk(
+        &h,
+        &admin,
+        "streams",
+        false,
+        json!({ "action": "set_tags", "ids": ["b"], "tags": ["only"] }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(h.file_json()["streams"][1]["tags"], json!(["only"]));
+    let r = bulk(
+        &h,
+        &admin,
+        "streams",
+        false,
+        json!({ "action": "set_category", "ids": ["a", "b"], "category": "Sports" }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(h.file_json()["streams"][0]["category"], "Sports");
+    let r = bulk(
+        &h,
+        &admin,
+        "streams",
+        false,
+        json!({ "action": "set_category", "ids": ["a"] }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(h.file_json()["streams"][0].get("category").is_none());
+
+    // A change that changes nothing is a plan without items.
+    let r = bulk(
+        &h,
+        &admin,
+        "streams",
+        true,
+        json!({ "action": "add_tags", "ids": ["b"], "tags": ["only"] }),
+    )
+    .await;
+    assert_eq!(r.body["data"]["severity"], "none", "{}", r.body);
+
+    // Delete.
+    let r = bulk(
+        &h,
+        &admin,
+        "streams",
+        false,
+        json!({ "action": "delete", "ids": ["a", "b"] }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(
+        h.file_json()
+            .get("streams")
+            .is_none_or(|v| v.as_array().unwrap().is_empty())
+    );
+    h.wait_for("both streams to be gone", || {
+        h.stats_of("a").is_none() && h.stats_of("b").is_none()
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bulk_change_that_cannot_be_applied_changes_nothing() {
+    let h = Harness::start("bulk-refused", false).await;
+    let admin = h.tokens.admin.clone();
+    let file_before = h.file();
+
+    // An unknown id refuses the whole change, naming the ids.
+    let r = bulk(
+        &h,
+        &admin,
+        "streams",
+        false,
+        json!({ "action": "disable", "ids": ["a", "ghost", "ghost2"] }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    assert_eq!(r.body["error"]["code"], "stream_not_found");
+    let message = r.body["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("'ghost'") && message.contains("'ghost2'"),
+        "{message}"
+    );
+    assert!(message.contains("nothing was changed"), "{message}");
+    assert_eq!(h.file(), file_before);
+
+    // The same in the dry run.
+    let r = bulk(
+        &h,
+        &admin,
+        "streams",
+        true,
+        json!({ "action": "disable", "ids": ["ghost"] }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+
+    // Bad requests.
+    for body in [
+        json!({ "action": "disable", "ids": [] }),
+        json!({ "action": "disable", "ids": [""] }),
+        json!({ "action": "explode", "ids": ["a"] }),
+        json!({ "action": "disable" }),
+        json!({ "action": "disable", "ids": ["a"], "surprise": 1 }),
+        json!({ "action": "disable", "ids": [{ "x": 1 }] }),
+    ] {
+        let r = bulk(&h, &admin, "streams", false, body.clone()).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{body}: {}", r.body);
+        assert_eq!(r.body["error"]["code"], "bad_request");
+    }
+    let r = bulk(
+        &h,
+        &admin,
+        "nonsense",
+        false,
+        json!({ "action": "x", "ids": ["a"] }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    assert_eq!(h.file(), file_before);
+
+    // A stale revision is the usual conflict, and a missing one is a 428; a plan needs none.
+    let stale = h.revision();
+    let r = h
+        .as_token(
+            &admin,
+            Method::POST,
+            "/api/v1/bulk/streams",
+            Some(&stale),
+            Some(json!({ "action": "add_tags", "ids": ["a"], "tags": ["x"] })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = h
+        .as_token(
+            &admin,
+            Method::POST,
+            "/api/v1/bulk/streams",
+            Some(&stale),
+            Some(json!({ "action": "add_tags", "ids": ["a"], "tags": ["y"] })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert_eq!(r.body["error"]["code"], "revision_conflict");
+    let r = h
+        .as_token(
+            &admin,
+            Method::POST,
+            "/api/v1/bulk/streams",
+            None,
+            Some(json!({ "action": "add_tags", "ids": ["a"], "tags": ["y"] })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::PRECONDITION_REQUIRED, "{}", r.body);
+    let r = h
+        .as_token(
+            &admin,
+            Method::POST,
+            "/api/v1/bulk/streams/plan",
+            None,
+            Some(json!({ "action": "add_tags", "ids": ["a"], "tags": ["y"] })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    // Deleting a stream a multiplex uses is refused with the validation problems.
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/multiplexes",
+            Some(mux_body("m", 20000)),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let file_with_mux = h.file();
+    let r = bulk(
+        &h,
+        &admin,
+        "streams",
+        true,
+        json!({ "action": "delete", "ids": ["a"] }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["validation"]["valid"], false, "{}", r.body);
+    let problem = &r.body["data"]["validation"]["problems"][0];
+    assert_eq!(problem["path"], "multiplexes[0].services[0].stream");
+    assert!(
+        problem["message"]
+            .as_str()
+            .unwrap()
+            .contains("is not a stream"),
+        "{problem}"
+    );
+    let r = bulk(
+        &h,
+        &admin,
+        "streams",
+        false,
+        json!({ "action": "delete", "ids": ["a"] }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.body["error"]["code"], "config_invalid");
+    assert_eq!(h.file(), file_with_mux);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bulk_actions_follow_the_roles_of_the_single_actions() {
+    let h = Harness::start("bulk-roles", false).await;
+    let admin = h.tokens.admin.clone();
+    let operator = h.tokens.operator.clone();
+    let observer = h.tokens.observer.clone();
+    let ok = StatusCode::OK;
+    let no = StatusCode::FORBIDDEN;
+    let bad = StatusCode::BAD_REQUEST;
+    let missing = StatusCode::NOT_FOUND;
+    // (entity, plan, body, [admin, operator, observer]); every call leaves the config as it was.
+    let cases: Vec<(&str, bool, Value, [StatusCode; 3])> = vec![
+        (
+            "streams",
+            false,
+            json!({ "action": "enable", "ids": ["a"] }),
+            [ok, ok, no],
+        ),
+        (
+            "streams",
+            true,
+            json!({ "action": "disable", "ids": ["a"] }),
+            [ok, ok, no],
+        ),
+        (
+            "streams",
+            true,
+            json!({ "action": "delete", "ids": ["a"] }),
+            [ok, no, no],
+        ),
+        (
+            "streams",
+            false,
+            json!({ "action": "set_tags", "ids": ["a"], "tags": [] }),
+            [ok, no, no],
+        ),
+        (
+            "streams",
+            false,
+            json!({ "action": "set_category", "ids": ["a"] }),
+            [ok, no, no],
+        ),
+        (
+            "multiplexes",
+            false,
+            json!({ "action": "enable", "ids": [] }),
+            [bad, bad, no],
+        ),
+        (
+            "adapters",
+            false,
+            json!({ "action": "enable", "ids": ["x"] }),
+            [missing, no, no],
+        ),
+        (
+            "users",
+            false,
+            json!({ "action": "enable", "ids": ["olga"] }),
+            [ok, no, no],
+        ),
+        (
+            "sessions",
+            false,
+            json!({ "action": "disconnect", "ids": ["1"] }),
+            [ok, ok, no],
+        ),
+    ];
+    for (entity, plan, body, expected) in cases {
+        for (token, want) in [&admin, &operator, &observer].into_iter().zip(expected) {
+            let r = bulk(&h, token, entity, plan, body.clone()).await;
+            assert_eq!(r.status, want, "{entity} {body}: {}", r.body);
+            if want == no {
+                assert_eq!(r.body["error"]["code"], "forbidden_role");
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bulk_actions_on_users_keep_an_admin_and_on_the_others_work() {
+    let h = Harness::start("bulk-users", false).await;
+    let admin = h.tokens.admin.clone();
+
+    // Every admin disabled is refused, with nothing changed.
+    let file_before = h.file();
+    let r = bulk(
+        &h,
+        &admin,
+        "users",
+        false,
+        json!({ "action": "disable", "ids": ["ann"] }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert_eq!(r.body["error"]["code"], "last_admin");
+    let r = bulk(
+        &h,
+        &admin,
+        "users",
+        false,
+        json!({ "action": "delete", "ids": ["ann", "olga"] }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert_eq!(h.file(), file_before);
+
+    let r = bulk(
+        &h,
+        &admin,
+        "users",
+        false,
+        json!({ "action": "disable", "ids": ["oscar", "olga"] }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let users = h.file_json()["users"].clone();
+    assert_eq!(users[1]["enabled"], false);
+    assert_eq!(users[2]["enabled"], false);
+    let r = bulk(
+        &h,
+        &admin,
+        "users",
+        false,
+        json!({ "action": "delete", "ids": ["oscar", "olga"] }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(h.file_json()["users"].as_array().unwrap().len(), 1);
+    let r = bulk(
+        &h,
+        &admin,
+        "users",
+        false,
+        json!({ "action": "delete", "ids": ["oscar"] }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    assert_eq!(r.body["error"]["code"], "user_not_found");
+
+    // Multiplexes and adapters: off and gone.
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/multiplexes",
+            Some(mux_body("m1", 20000)),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/adapters",
+            Some(adapter_body("ad1", 11778)),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    for (entity, id) in [("multiplexes", "m1"), ("adapters", "ad1")] {
+        let r = bulk(
+            &h,
+            &admin,
+            entity,
+            false,
+            json!({ "action": "disable", "ids": [id] }),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::OK, "{entity}: {}", r.body);
+        assert_eq!(h.file_json()[entity][0]["enabled"], false);
+        let r = bulk(
+            &h,
+            &admin,
+            entity,
+            false,
+            json!({ "action": "delete", "ids": [id] }),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::OK, "{entity}: {}", r.body);
+        assert!(
+            h.file_json()
+                .get(entity)
+                .is_none_or(|v| v.as_array().unwrap().is_empty())
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bulk_session_actions_report_every_id_and_read_only_config_blocks_config_actions() {
+    let h = Harness::start("bulk-sessions", false).await;
+    let operator = h.tokens.operator.clone();
+    // Sessions that do not exist: the request works, each id says what happened.
+    let r = bulk(
+        &h,
+        &operator,
+        "sessions",
+        false,
+        json!({ "action": "disconnect", "ids": [12345, "67890", "abc", 12345] }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["done"], 0);
+    assert_eq!(r.body["data"]["failed"], 3);
+    let results = r.body["data"]["results"].as_array().unwrap();
+    assert_eq!(results.len(), 3);
+    assert_eq!(results[0]["id"], "12345");
+    assert_eq!(results[0]["ok"], false);
+    assert_eq!(results[0]["error"]["code"], "session_not_found");
+    // There is no plan of a runtime action.
+    let r = bulk(
+        &h,
+        &operator,
+        "sessions",
+        true,
+        json!({ "action": "disconnect", "ids": ["1"] }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+
+    let ro = Harness::start("bulk-ro", true).await;
+    let r = bulk(
+        &ro,
+        &ro.tokens.admin.clone(),
+        "streams",
+        false,
+        json!({ "action": "disable", "ids": ["a"] }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    assert_eq!(r.body["error"]["code"], "config_read_only");
+    // Runtime actions still work.
+    let r = bulk(
+        &ro,
+        &ro.tokens.operator.clone(),
+        "sessions",
+        false,
+        json!({ "action": "disconnect", "ids": ["1"] }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stream_write_can_add_the_epg_source_it_points_at_in_the_same_change() {
+    let h = Harness::start("new-epg-source", false).await;
+    let admin = h.tokens.admin.clone();
+    let mut stream = h.file_json()["streams"][0].clone();
+    stream["epg"] = json!({ "source": "npo", "channel": "npo1.nl" });
+    let source = json!({ "id": "npo", "url": "https://epg.example.net/npo.xml" });
+
+    // Without the source the reference is a plain, actionable problem.
+    let r = h
+        .as_token(
+            &admin,
+            Method::PUT,
+            "/api/v1/streams/a",
+            Some(&h.revision()),
+            Some(stream.clone()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    let detail = &r.body["error"]["details"][0];
+    assert_eq!(detail["path"], "streams[0].epg.source");
+    assert!(
+        detail["message"]
+            .as_str()
+            .unwrap()
+            .contains("is not an EPG source"),
+        "{detail}"
+    );
+
+    // With it, one change writes both; the plan is a dry run of the same.
+    let mut body = stream.clone();
+    body["new_epg_sources"] = json!([source]);
+    let before = h.file();
+    let r = h
+        .as_token(
+            &admin,
+            Method::POST,
+            "/api/v1/streams/a/plan",
+            None,
+            Some(body.clone()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["validation"]["valid"], true, "{}", r.body);
+    assert_eq!(h.file(), before);
+    let r = h
+        .as_token(
+            &admin,
+            Method::PUT,
+            "/api/v1/streams/a",
+            Some(&h.revision()),
+            Some(body.clone()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let file = h.file_json();
+    assert_eq!(file["epg"]["sources"][0]["id"], "npo");
+    assert_eq!(file["streams"][0]["epg"]["source"], "npo");
+    assert!(file["streams"][0].get("new_epg_sources").is_none());
+
+    // The id is taken now.
+    let r = h
+        .as_token(
+            &admin,
+            Method::PUT,
+            "/api/v1/streams/a",
+            Some(&h.revision()),
+            Some(body),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert_eq!(r.body["error"]["code"], "epg_source_exists");
+
+    // Not a list of sources.
+    let mut bad = stream;
+    bad["new_epg_sources"] = json!("npo");
+    let r = h
+        .as_token(
+            &admin,
+            Method::PUT,
+            "/api/v1/streams/a",
+            Some(&h.revision()),
+            Some(bad),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+}

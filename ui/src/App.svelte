@@ -115,6 +115,8 @@
         <Sessions />
       {:else if router.path === '/epg'}
         <Epg />
+      {:else if router.path === '/logs'}
+        <Logs />
       {:else if router.path === '/cas'}
         <SettingsShell current="cas">
           <Cas />
@@ -138,8 +140,6 @@
                 {/await}
               {:else if section.key === 'system'}
                 <System />
-              {:else if section.key === 'logs'}
-                <Logs />
               {:else if section.key === 'import'}
                 {#await import('./pages/Import.svelte')}
                   <div class="loading" aria-busy="true">Loading the import.</div>

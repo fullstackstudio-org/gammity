@@ -399,6 +399,60 @@ export interface BackupInfo {
 /** How a stream chooses its active input. */
 export type BackupModeInfo = "active" | "passive" | "disabled";
 
+/** The outcome for one entity of a bulk action that is not a config change. */
+export interface BulkItemResult {
+  /** What went wrong, when it did not. */
+  error?: ApiError | null;
+  /** The id the action was asked for. */
+  id: string;
+  /** Whether it worked. */
+  ok: boolean;
+}
+
+/** Body of `POST /bulk/{entity}` and `POST /bulk/{entity}/plan`: one action on many entities.
+ * 
+ * The revision the change is based on goes in `If-Match` (or a `"revision"` field), as for
+ * every config change; the actions on sessions need none. */
+export interface BulkRequest {
+  /** What to do. Streams: `enable`, `disable`, `delete`, `set_tags`, `add_tags`,
+   * `remove_tags`, `set_category`. Multiplexes and adapters: `enable`, `disable`, `delete`.
+   * Users: `enable`, `disable`, `delete`. Sessions: `disconnect`. */
+  action: string;
+  /** The category of `set_category`; absent, `null` or empty clears it. */
+  category?: string | null;
+  /** The ids (user names for users; session ids may also be sent as numbers). Must not be
+   * empty; an id that does not exist refuses the whole change, except for sessions, where
+   * every id gets its own result. */
+  ids: string[];
+  /** The tags of `set_tags`, `add_tags` and `remove_tags`. */
+  tags?: string[];
+}
+
+/** Data of `POST /bulk/sessions`: one result per session id; the request itself succeeds even
+ * when some of them do not. */
+export interface BulkSessionsResult {
+  /** The action (`disconnect`). */
+  action: string;
+  /** How many worked. */
+  done: number;
+  /** How many did not. */
+  failed: number;
+  /** The outcome per id, in the order given. */
+  results: BulkItemResult[];
+}
+
+/** Data of a successful bulk change of the config (streams, multiplexes, adapters, users). */
+export interface BulkWrite {
+  /** The action that was applied. */
+  action: string;
+  /** How many entities that is. */
+  count: number;
+  /** The ids it was applied to, each once, in the order given. */
+  ids: string[];
+  /** The new short revision. */
+  revision: string;
+}
+
 /** Conditional access of a stream at a glance (`ca` in the stream rows). */
 export type CaBadge = "clear" | "descrambled" | "scrambled_out" | "key_problem";
 

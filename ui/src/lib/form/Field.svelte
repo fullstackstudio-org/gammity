@@ -5,7 +5,11 @@
   import { getContext, type Snippet } from 'svelte';
   import Field from './Field.svelte';
   import SecretInput from './SecretInput.svelte';
+  import SearchableSelect, { type Choice } from './SearchableSelect.svelte';
   import SecretList from './SecretList.svelte';
+  import EpgSourceField from './EpgSourceField.svelte';
+  import { refOptions, refSpec } from './refs';
+  import { live } from '../live.svelte';
   import SubtitlesInput from './SubtitlesInput.svelte';
   import TagList from './TagList.svelte';
   import Icon from '../components/Icon.svelte';
@@ -54,6 +58,15 @@
 
   const ctx = getContext<FormContext>(FORM);
   const uid = $props.id();
+
+  // Lets the review dialog take the person to this setting ("Go to field").
+  $effect(() => {
+    const at = path;
+    ctx.ids.set(at, uid);
+    return () => {
+      if (ctx.ids.get(at) === uid) ctx.ids.delete(at);
+    };
+  });
 
   const shape = $derived(ctx.model.shape(node));
   const def = $derived(shape.node.default);
@@ -152,8 +165,25 @@
 
   // The suggestion list of a PID selector field.
   const PID_WORDS = ['pmt', 'pcr', 'video', 'audio', 'audio#0', 'subtitle', 'teletext', 'codec:h264', 'codec:hevc', 'codec:aac', 'codec:ac3'];
-  const pidList = $derived([...PID_WORDS, ...(ctx.lists.pids ?? [])]);
-  const wantsPids = $derived(shape.kind === 'pid' || (shape.kind === 'array' && itemShape?.kind === 'pid'));
+  const pidChoices = $derived<Choice[]>([...PID_WORDS, ...(ctx.lists.pids ?? [])].map((value) => ({ value })));
+
+  /** The list this setting takes its value from (an EPG source, an adapter, a stream, ...). */
+  const ref = $derived(
+    shape.kind === 'string' || shape.kind === 'integer' || shape.kind === 'number'
+      ? refSpec(path, false, shape.kind)
+      : shape.kind === 'array' && itemShape?.kind === 'string'
+        ? refSpec(path, true)
+        : null,
+  );
+  const refChoices = $derived<Choice[]>(ref ? (ctx.options[ref.list] ?? refOptions(ref.list, live.configRaw)) : []);
+  const noun = (n: string) => `Pick ${/^[aeiou]/i.test(n) ? 'an' : 'a'} ${n}`;
+  /** An enum with many options is a searchable select; a short one stays a native select. */
+  const enumChoices = $derived<Choice[]>(
+    (shape.options ?? []).map((o) => ({
+      value: o.value,
+      detail: o.value === def ? 'default' : o.description?.split(/(?<=\.)\s/)[0]?.slice(0, 90),
+    })),
+  );
 
   function pidInput(e: Event) {
     const v = (e.currentTarget as HTMLInputElement).value.trim();
@@ -296,12 +326,6 @@
   {/if}
 {/snippet}
 
-{#if wantsPids}
-  <datalist id="{uid}-dl">
-    {#each pidList as opt (opt)}<option value={opt}></option>{/each}
-  </datalist>
-{/if}
-
 {#if plain && plainLeaf}
   {#if plainText !== null}
     <div class="f plain" class:wide={shape.kind === 'map' || shape.kind === 'array'}>
@@ -335,10 +359,30 @@
     {@render message()}
   </div>
 {:else if shape.kind === 'string' || shape.kind === 'integer' || shape.kind === 'number'}
-  {@const dataList = keyName === 'source' && path.startsWith('epg') ? 'epg-sources' : keyName === 'channel' && path.startsWith('epg') ? 'epg-channels' : keyName === 'backend' ? 'auth-backends' : keyName === 'multiplex' ? 'mux-ids' : keyName === 'adapter' && path.startsWith('inputs') ? 'dvb-adapters' : keyName === 'pnr' && path.startsWith('inputs') ? 'dvb-pnrs' : undefined}
   <div class="f">
     {@render caption()}
-    {#if shape.kind === 'string'}
+    {#if ref && ref.list === 'epg-sources'}
+      <EpgSourceField id={uid} bind:value label={text} {invalid} describedby={describedby} disabled={off} />
+    {:else if ref}
+      <SearchableSelect
+        id={uid}
+        label={text}
+        options={refChoices}
+        bind:value={
+          () => (value === undefined || value === null ? undefined : String(value)),
+          (v) => (value = v === undefined || v === '' ? undefined : ref.numeric && /^\d+$/.test(v) ? Number(v) : v)
+        }
+        placeholder={noun(ref.noun)}
+        clearable={ref.clearable || !required}
+        noneLabel="None"
+        free={ref.free}
+        mono
+        disabled={off}
+        {invalid}
+        {describedby}
+        onopen={() => ctx.onWant?.(ref.list, String(value ?? ''))}
+      />
+    {:else if shape.kind === 'string'}
       <input
         id={uid}
         class="field"
@@ -346,13 +390,11 @@
         value={value ?? ''}
         disabled={off}
         placeholder={def !== undefined ? String(def) : shape.node.examples?.[0] !== undefined ? String(shape.node.examples[0]) : undefined}
-        list={dataList}
         autocomplete="off"
         spellcheck="false"
         aria-invalid={invalid}
         aria-describedby={describedby}
         oninput={stringInput}
-        onfocus={() => dataList && ctx.onWant?.(dataList, String(value ?? ''))}
       />
     {:else}
       <input
@@ -364,7 +406,6 @@
         max={shape.node.maximum}
         value={value ?? ''}
         disabled={off}
-        list={dataList}
         placeholder={def !== undefined ? String(def) : undefined}
         aria-invalid={invalid}
         aria-describedby={describedby}
@@ -377,6 +418,22 @@
   <div class="f">
     {@render caption()}
     <SecretInput bind:value id={uid} label={text} {invalid} {describedby} disabled={off} />
+    {@render message()}
+  </div>
+{:else if shape.kind === 'enum' && (shape.options?.length ?? 0) > 5}
+  <div class="f">
+    {@render caption()}
+    <SearchableSelect
+      id={uid}
+      label={text}
+      options={enumChoices}
+      bind:value={() => (value ?? def ?? undefined) as string | undefined, (v) => (value = v === undefined || v === '' ? undefined : v)}
+      clearable={!required && def === undefined}
+      noneLabel="Not set"
+      {invalid}
+      {describedby}
+      disabled={off}
+    />
     {@render message()}
   </div>
 {:else if shape.kind === 'enum'}
@@ -395,17 +452,20 @@
 {:else if shape.kind === 'pid'}
   <div class="f">
     {@render caption()}
-    <input
+    <SearchableSelect
       id={uid}
-      class="field mono"
-      type="text"
-      list="{uid}-dl"
-      value={value ?? ''}
+      label={text}
+      options={pidChoices}
+      bind:value={
+        () => (value === undefined || value === null ? undefined : String(value)),
+        (v) => (value = v === undefined || v === '' ? undefined : /^\d+$/.test(v) ? Number(v) : v)
+      }
+      placeholder="A PID or selector"
+      free
+      mono
+      {invalid}
+      {describedby}
       disabled={off}
-      autocomplete="off"
-      aria-invalid={invalid}
-      aria-describedby={describedby}
-      oninput={pidInput}
     />
     {@render message()}
   </div>
@@ -463,8 +523,9 @@
       id={uid}
       label={text}
       numeric={itemShape.kind === 'pid'}
-      suggestions={itemShape.kind === 'pid' ? `${uid}-dl` : undefined}
-      placeholder={itemShape.kind === 'pid' ? 'Add a PID or selector' : 'Add a value'}
+      options={itemShape.kind === 'pid' ? pidChoices : refChoices}
+      free={itemShape.kind === 'pid' || !ref || ref.creatable === true || ref.list === 'tag-ids'}
+      placeholder={itemShape.kind === 'pid' ? 'Add a PID or selector' : ref ? `Add ${/^[aeiou]/i.test(ref.noun) ? 'an' : 'a'} ${ref.noun}` : 'Add a value'}
       {invalid}
       {describedby}
       disabled={off}
@@ -516,14 +577,17 @@
             <strong class="ctitle">{TYPE_LABEL[item?.type] ?? item?.type}{item?.id ? ` ${item.id}` : ''}</strong>
             {#if item?.enabled === false}<span class="tag">Off</span>{/if}
           {:else}
-          <label class="sr-only" for="{uid}-t{i}">Type of {singular} {i + 1}</label>
-          <select id="{uid}-t{i}" class="field typesel" disabled={off} onchange={(e) => retype(i, e.currentTarget.value)}>
-            {#each itemShape.variants ?? [] as v (v.tag)}
-              {#if offered.includes(v.tag) || v.tag === item?.type}
-                <option value={v.tag} selected={item?.type === v.tag}>{TYPE_LABEL[v.tag] ?? v.tag}</option>
-              {/if}
-            {/each}
-          </select>
+          <div class="typesel">
+            <SearchableSelect
+              id="{uid}-t{i}"
+              label="Type of {singular} {i + 1}"
+              options={(itemShape.variants ?? []).filter((v) => offered.includes(v.tag) || v.tag === item?.type).map((v) => ({ value: v.tag, detail: TYPE_LABEL[v.tag] }))}
+              value={item?.type}
+              onchange={(v) => v && retype(i, v)}
+              disabled={off}
+              mono
+            />
+          </div>
           {/if}
           {#if !plain && hasEnabled(item)}
             <label class="inl">
@@ -557,10 +621,16 @@
     {#if !plain}
     <div class="addrow">
       {#if offered.length > 1}
-        <label class="sr-only" for="{uid}-add">Type of the new {singular}</label>
-        <select id="{uid}-add" class="field" bind:value={adding} disabled={off}>
-          {#each offered as tag (tag)}<option value={tag}>{TYPE_LABEL[tag] ?? tag}</option>{/each}
-        </select>
+        <div class="typesel">
+          <SearchableSelect
+            id="{uid}-add"
+            label="Type of the new {singular}"
+            options={offered.map((tag) => ({ value: tag, detail: TYPE_LABEL[tag] }))}
+            bind:value={adding}
+            disabled={off}
+            mono
+          />
+        </div>
       {/if}
       <button type="button" class="btn" disabled={off} onclick={addItem}>
         <Icon name="plus" size={15} /> Add {singular}
@@ -678,22 +748,21 @@
     <legend>
       <label class="inl" for="{uid}-t">{text}</label>
     </legend>
-    <select
-      id="{uid}-t"
-      class="field typesel"
-      disabled={off}
-      aria-describedby={describedby}
-      value={value?.[shape.tagKey ?? 'type'] ?? ''}
-      onchange={(e) => {
-        const tag = e.currentTarget.value;
-        value = tag === '' ? undefined : retag(ctx.model, shape.node, shape.tagKey ?? 'type', tag, value);
-      }}
-    >
-      {#if shape.nullable || !value}<option value="">{shape.nullable ? 'None' : 'Choose a type'}</option>{/if}
-      {#each shape.variants ?? [] as v (v.tag)}
-        <option value={v.tag}>{TYPE_LABEL[v.tag] ?? v.tag}</option>
-      {/each}
-    </select>
+    <div class="typesel">
+      <SearchableSelect
+        id="{uid}-t"
+        label={text}
+        options={(shape.variants ?? []).map((v) => ({ value: v.tag, detail: TYPE_LABEL[v.tag] }))}
+        value={value?.[shape.tagKey ?? 'type']}
+        onchange={(tag) => (value = tag === undefined || tag === '' ? undefined : retag(ctx.model, shape.node, shape.tagKey ?? 'type', tag, value))}
+        clearable={shape.nullable}
+        noneLabel="None"
+        placeholder="Choose a type"
+        disabled={off}
+        {describedby}
+        mono
+      />
+    </div>
     {#if invalid}<p class="err" id="{uid}-m">{messages.join(' ')}</p>{:else if hint}<p class="hint" id="{uid}-m">{hint}</p>{/if}
     {#if value?.[shape.tagKey ?? 'type']}{@render fields(true)}{/if}
   </fieldset>
@@ -867,8 +936,8 @@
     font-weight: 600;
   }
   .typesel {
-    min-height: 30px;
-    padding: 2px 8px;
+    min-width: 200px;
+    flex: 0 1 260px;
   }
   .sp {
     flex: 1;
