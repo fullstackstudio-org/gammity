@@ -97,3 +97,8 @@ opt-level = 3
 
 [profile.dev.package.blake2]
 opt-level = 3
+
+# The CSA cipher runs per packet; unoptimised it is ~20x slower, which makes the real-time
+# softcam closed-loop tests CPU-bound (and late) on slower machines.
+[profile.dev.package.gammity-csa]
+opt-level = 3

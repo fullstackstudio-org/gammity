@@ -12,6 +12,7 @@ import type {
   PsiDetail,
   ServerMessage,
   SessionInfo,
+  SoftcamInfo,
   StreamEventInfo,
   StreamRow,
   StreamStatus,
@@ -144,6 +145,10 @@ class LiveState {
   psi = $state.raw<Record<string, Record<string, PsiDetail | null>>>({});
   /** Stream events per stream, newest first. */
   events = $state.raw<Record<string, StreamEventInfo[]>>({});
+  /** The softcams (topic `cas`, while a page watches it). */
+  softcams = $state.raw<SoftcamInfo[]>([]);
+  /** True once the first `cas.snapshot` arrived (or the server has no softcam support). */
+  softcamsLoaded = $state(false);
 
   private ws: WebSocket | null = null;
   private attempt = 0;
@@ -155,6 +160,8 @@ class LiveState {
   private watched = new Map<string, number>();
   /** Multiplexes with an open detail page, with how many pages watch them. */
   private watchedMux = new Map<string, number>();
+  /** Pages that watch the softcams. */
+  private casWatchers = 0;
 
   /** Config changes are possible: an admin, and the server may write the file. */
   get canEditConfig(): boolean {
@@ -235,6 +242,18 @@ class LiveState {
     } else {
       this.watchedMux.set(id, n - 1);
     }
+  }
+
+  /** Starts the softcam updates (`cas`); pair with `unwatchCas`. */
+  watchCas() {
+    this.casWatchers += 1;
+    if (this.casWatchers === 1) this.sendTopics('subscribe', ['cas']);
+  }
+
+  /** Stops the softcam updates when no page watches them any more. */
+  unwatchCas() {
+    this.casWatchers = Math.max(0, this.casWatchers - 1);
+    if (this.casWatchers === 0) this.sendTopics('unsubscribe', ['cas']);
   }
 
   /** Seeds the detail of a multiplex from the first REST load, until the socket delivers. */
@@ -341,6 +360,7 @@ class LiveState {
         ...[...this.watched.keys()].map((id) => `stream:${id}`),
         ...[...this.watchedMux.keys()].map((id) => `multiplex:${id}`),
       ];
+      if (this.casWatchers > 0) details.push('cas');
       if (details.length > 0) ws.send(JSON.stringify({ type: 'subscribe', topics: details }));
       void this.loadHistory();
       void this.loadConfig();
@@ -508,7 +528,13 @@ class LiveState {
         };
         toasts.show('bad', 'The config file is invalid. The previous config stays active.', 9000);
         break;
+      case 'cas.snapshot':
+      case 'cas.update':
+        this.softcams = m.softcams;
+        this.softcamsLoaded = true;
+        break;
       case 'error':
+        if (m.code === 'cas_unavailable') this.softcamsLoaded = true;
         console.warn('server error', m.code, m.message);
         break;
       case 'pong':

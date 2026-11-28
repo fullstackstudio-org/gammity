@@ -8,7 +8,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+mod cas;
 mod mux;
+pub use cas::*;
 pub use mux::*;
 
 /// Overall state of a stream, as shown in the dashboard.
@@ -137,6 +139,9 @@ pub struct StreamRow {
     pub cc_errors_1m: u64,
     /// A scrambled packet was seen in the last second.
     pub scrambled: bool,
+    /// Conditional access at a glance, while the stream has an input on air.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub ca: Option<CaBadge>,
     /// Number of client sessions.
     pub sessions: u32,
     /// Times the stream task restarted after a failure.
@@ -662,6 +667,9 @@ pub struct InputInfo {
     /// Numbers of the raw TS of this input.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub analyzer: Option<AnalyzerInfo>,
+    /// Descrambling of this input, when it has `descramble`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub descramble: Option<DescrambleInfo>,
 }
 
 /// Health of an input as the failover controller sees it.
@@ -751,7 +759,8 @@ pub struct SelectInputRequest {
 pub struct StreamEventInfo {
     /// Stream id.
     pub stream: String,
-    /// `input_switch`, `input_down`, `input_up`, `all_failed`, `stopped` or `manual`.
+    /// `input_switch`, `input_down`, `input_up`, `all_failed`, `stopped` or `manual`; for
+    /// descrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and `cam_down`.
     pub kind: String,
     /// The input concerned (the new input of a switch).
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -1292,6 +1301,12 @@ pub enum ServerMessage {
     /// Something happened to an adapter, at once (topics `adapters` and `adapter:<id>`).
     #[serde(rename = "adapter.event")]
     AdapterEvent(AdapterEventInfo),
+    /// All softcams; sent after subscribing to `cas` and after a resync.
+    #[serde(rename = "cas.snapshot")]
+    CasSnapshot(CasSnapshot),
+    /// All softcams, once per second while something changed (topic `cas`).
+    #[serde(rename = "cas.update")]
+    CasUpdate(CasSnapshot),
     /// Answer to `ping`.
     #[serde(rename = "pong")]
     Pong,
@@ -2122,6 +2137,8 @@ struct ApiTypes {
     mux_write: MuxWrite,
     write_result: WriteResult,
     validation: ValidationResult,
+    softcam: SoftcamInfo,
+    cas_snapshot: CasSnapshot,
 }
 
 /// The JSON schema of all API types (REST data and WebSocket messages).

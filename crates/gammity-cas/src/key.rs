@@ -17,6 +17,10 @@ pub struct KeyState {
     pub seq: u64,
     /// When the keys were last changed.
     pub since: Instant,
+    /// Where the keys come from: an opaque identity of the softcam connection and ECM PID
+    /// that delivered them (`None`: a fixed key or an unknown source). A changed half from the
+    /// source of an already verified key is trusted provisionally (lead decision 6).
+    pub source: Option<u64>,
 }
 
 impl fmt::Debug for KeyState {
@@ -25,6 +29,7 @@ impl fmt::Debug for KeyState {
         f.debug_struct("KeyState")
             .field("keys", &self.keys)
             .field("seq", &self.seq)
+            .field("source", &self.source)
             .finish_non_exhaustive()
     }
 }
@@ -54,10 +59,22 @@ impl KeySlot {
         slot
     }
 
-    #[allow(clippy::needless_pass_by_value)] // keys are moved in on every path but one
-    /// Takes new keys (CAS-AD-5). A half that is missing in `keys` keeps the current one; when
-    /// neither half differs from what the slot holds, nothing changes (no new `seq`).
+    /// Takes new keys (CAS-AD-5) from an unknown source. A half that is missing in `keys`
+    /// keeps the current one; when neither half differs from what the slot holds, nothing
+    /// changes (no new `seq`).
     pub fn set(&self, keys: KeyPair) {
+        self.store(keys, None);
+    }
+
+    /// Like [`KeySlot::set`], with the identity of the source that delivered the keys (see
+    /// [`KeyState::source`]). Keys that equal the current ones change nothing, also not the
+    /// source.
+    pub fn set_from(&self, keys: KeyPair, source: u64) {
+        self.store(keys, Some(source));
+    }
+
+    #[allow(clippy::needless_pass_by_value)] // keys are moved in on every path but one
+    fn store(&self, keys: KeyPair, source: Option<u64>) {
         let current = self.0.load_full();
         let (even, odd, seq) = match current.as_deref() {
             Some(cur) => {
@@ -75,6 +92,7 @@ impl KeySlot {
             keys: KeyPair { even, odd },
             seq,
             since: Instant::now(),
+            source,
         })));
     }
 

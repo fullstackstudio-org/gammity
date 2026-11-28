@@ -195,6 +195,8 @@ pub fn router_with_api(
                 )
                 .route("/adapters/{id}/services", get(routes::adapters::services))
                 .route("/adapters/{id}/restart", post(routes::adapters::restart))
+                .route("/softcams", get(routes::cas::list))
+                .route("/softcams/{id}/reconnect", post(routes::cas::reconnect))
                 .route("/sessions", get(list_sessions))
                 .route("/sessions/{id}", delete(close_session))
                 .route("/epg/sources", get(routes::epg::list_sources))

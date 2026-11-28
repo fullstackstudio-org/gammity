@@ -73,6 +73,7 @@ impl Server {
             LogBuffer::new(100),
             cancel.child_token(),
         );
+        let api = api.with_cas(engine.cas().clone());
         engine
             .play()
             .sessions()

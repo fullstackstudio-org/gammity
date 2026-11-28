@@ -22,6 +22,7 @@ pub mod cam;
 pub mod descramble;
 pub mod key;
 pub mod newcamd;
+pub mod registry;
 pub mod status;
 #[cfg(feature = "test-util")]
 pub mod testing;
@@ -30,4 +31,5 @@ pub use cam::{CamInputSpec, CamOptions, CamProvider, CamService};
 
 pub use descramble::{BuiltDescramble, DescrambleFactory, DescrambleStage, InputDescramble};
 pub use key::{FixedKey, KeyProvider, KeyRouting, KeySlot, KeyState};
-pub use status::{DescrambleMode, DescrambleSnapshot, DescrambleState, DescrambleStats};
+pub use registry::{CasRegistry, InputCas};
+pub use status::{DescrambleMode, DescrambleSnapshot, DescrambleState, DescrambleStats, KeyStatus};

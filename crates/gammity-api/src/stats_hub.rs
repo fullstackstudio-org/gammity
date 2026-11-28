@@ -97,6 +97,8 @@ struct Inner {
     rates: Mutex<sys::Rates>,
     /// The preview outputs, once the server has set them up.
     previews: OnceLock<PreviewRegistry>,
+    /// Conditional access, once the server has set it up.
+    cas: OnceLock<crate::CasHub>,
     /// Decoded PSI/SI trees of the multiplexes, by id, with the revision they were made from.
     mux_trees: Mutex<HashMap<String, (u64, Arc<PsiDetail>)>>,
 }
@@ -122,6 +124,7 @@ impl StatsHub {
                 state: RwLock::new(HubState::default()),
                 rates: Mutex::new(sys::Rates::new()),
                 previews: OnceLock::new(),
+                cas: OnceLock::new(),
                 mux_trees: Mutex::new(HashMap::new()),
             }),
         }
@@ -131,6 +134,12 @@ impl StatsHub {
     /// `ffmpeg` in use. Only the first registry set counts.
     pub fn set_previews(&self, previews: PreviewRegistry) {
         let _ = self.inner.previews.set(previews);
+    }
+
+    /// Lets the rows show the `ca` badge and the stream status the `descramble` blocks. Only
+    /// the first hub set counts.
+    pub fn set_cas(&self, cas: crate::CasHub) {
+        let _ = self.inner.cas.set(cas);
     }
 
     /// The registry set with [`StatsHub::set_previews`].
@@ -347,6 +356,7 @@ impl StatsHub {
                 sessions,
                 now.saturating_duration_since(first_seen),
                 self.inner.previews.get(),
+                self.inner.cas.get(),
             );
             if row.status == StreamState::Onair {
                 row.online_since_ms = Some(
@@ -576,6 +586,10 @@ impl StatsHub {
         let sessions: Vec<SessionInfo> = self.session_infos(&runtime.sessions(&sid));
 
         let backup = rt.as_ref().map(|rt| rt.backup.status());
+        let cas_inputs = self.inner.cas.get().and_then(|c| c.stream(id));
+        let out_scrambled = rt
+            .as_ref()
+            .is_some_and(|rt| rt.output_analyzer.snapshot().scrambled);
         let inputs = cfg
             .inputs
             .iter()
@@ -622,6 +636,15 @@ impl StatsHub {
                     health_since_s: state.and_then(|s| s.since_ms).map(|ms| ms / 1000),
                     signal: analyzer.as_ref().is_some_and(|a| a.onair),
                     error: irt.and_then(|i| i.error.clone()),
+                    descramble: cas_inputs.as_deref().and_then(|list| {
+                        list.iter().find(|c| c.input == input.id()).map(|c| {
+                            crate::cas::descramble_info(
+                                c,
+                                analyzer.as_ref().is_some_and(|a| a.scrambled),
+                                active.as_deref() == Some(input.id()) && out_scrambled,
+                            )
+                        })
+                    }),
                     analyzer,
                 }
             })
@@ -833,6 +856,7 @@ fn build_row(
     sessions: u32,
     age: Duration,
     previews: Option<&PreviewRegistry>,
+    cas: Option<&crate::CasHub>,
 ) -> (StreamRow, u64) {
     let sid = StreamId::new(&cfg.id);
     let rt = runtime.get(&sid);
@@ -877,6 +901,17 @@ fn build_row(
         .or(out_snap.as_ref())
         .map_or(0, |s| s.cc_errors);
     let idle = status == StreamState::Idle;
+    let ca = active.as_ref().filter(|_| !idle).map(|a| {
+        let inputs = cas.and_then(|c| c.stream(&cfg.id));
+        let this = inputs
+            .as_deref()
+            .and_then(|list| list.iter().find(|i| i.input == a.id));
+        crate::cas::badge(
+            this,
+            in_snap.as_ref().is_some_and(|s| s.scrambled),
+            out_snap.as_ref().is_some_and(|s| s.scrambled),
+        )
+    });
     let row = StreamRow {
         id: cfg.id.clone(),
         name: cfg.name.clone().unwrap_or_else(|| cfg.id.clone()),
@@ -908,6 +943,7 @@ fn build_row(
             .as_ref()
             .or(out_snap.as_ref())
             .is_some_and(|s| s.scrambled),
+        ca,
         sessions,
         restarts: info.as_ref().map_or(0, |i| i.stats.restarts.get()),
         video_codec: out_snap

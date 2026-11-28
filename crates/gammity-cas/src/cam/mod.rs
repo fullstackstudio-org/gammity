@@ -116,6 +116,8 @@ pub struct CamInputStats {
     emm_sent: AtomicU64,
     cam_switches: AtomicU64,
     last_ms: AtomicU64,
+    /// ECM in charge: bit 32 set when known, CAID in bits 16..32, PID in bits 0..16.
+    ecm: AtomicU64,
     active: ArcSwapOption<String>,
 }
 
@@ -150,6 +152,10 @@ pub struct CamInputSnapshot {
     pub last_ms: Option<u64>,
     /// The softcam in charge.
     pub active_cam: Option<String>,
+    /// ECM PID of the last answer written into a key slot.
+    pub ecm_pid: Option<u16>,
+    /// CAID of that ECM.
+    pub caid: Option<u16>,
 }
 
 fn inc(c: &AtomicU64) {
@@ -161,6 +167,8 @@ impl CamInputStats {
     pub fn snapshot(&self) -> CamInputSnapshot {
         let get = |c: &AtomicU64| c.load(Ordering::Relaxed);
         let last = get(&self.last_ms);
+        let ecm = get(&self.ecm);
+        let known = ecm & (1 << 32) != 0;
         CamInputSnapshot {
             requests: get(&self.requests),
             ok: get(&self.ok),
@@ -176,6 +184,8 @@ impl CamInputStats {
             cam_switches: get(&self.cam_switches),
             last_ms: (last > 0).then(|| last - 1),
             active_cam: self.active.load_full().map(|s| (*s).clone()),
+            ecm_pid: known.then_some((ecm & 0xFFFF) as u16),
+            caid: known.then_some(((ecm >> 16) & 0xFFFF) as u16),
         }
     }
 }
@@ -681,6 +691,15 @@ struct Task {
     cancel: CancellationToken,
 }
 
+/// The identity of a key source: softcam id and ECM PID (FNV-1a; never zero by construction
+/// of the PID marker bit).
+fn source_id(cam: &str, pid: u16) -> u64 {
+    let h = cam.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    (h ^ (u64::from(pid) << 48)).wrapping_mul(0x0100_0000_01b3) | 1
+}
+
 /// The key pair of an answer: even half first; an all-zero half is "not given".
 fn key_pair(cw: &[u8; 16]) -> KeyPair {
     let half = |b: &[u8]| {
@@ -738,6 +757,11 @@ impl Task {
         unstall.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
+                // Control messages first: an input registers (on the control channel) before
+                // its first ECM (on the work channel), and an ECM handled before the
+                // registration would be dropped; the stage sends an ECM only once, so that
+                // cryptoperiod would go without key.
+                biased;
                 () = self.cancel.cancelled() => break,
                 Some(c) = self.ctl_rx.recv() => self.on_ctl(c),
                 Some(w) = self.work_rx.recv() => self.on_work(w),
@@ -915,7 +939,8 @@ impl Task {
         let stats = Arc::clone(&st.stats);
         if use_cache && let Some(cw) = self.cache.get(&key, now) {
             inc(&stats.cache_hits);
-            self.apply(waiter, key, &cw, None);
+            let cam = st.spec.cams.get(st.active).cloned();
+            self.apply(waiter, key, &cw, None, cam.as_deref());
             return;
         }
         if let Some(f) = self.inflight.get_mut(&key) {
@@ -983,7 +1008,16 @@ impl Task {
     }
 
     /// Writes an answer into a waiter's slot, unless the waiter has moved on to newer ECMs.
-    fn apply(&mut self, (iid, gid): (u64, u64), key: EcmKey, cw: &[u8; 16], ms: Option<u64>) {
+    /// The keys carry the identity of their source (softcam `cam` and ECM PID), so the stage
+    /// can trust a changed half from a source that already proved itself (lead decision 6).
+    fn apply(
+        &mut self,
+        (iid, gid): (u64, u64),
+        key: EcmKey,
+        cw: &[u8; 16],
+        ms: Option<u64>,
+        cam: Option<&str>,
+    ) {
         let Some(st) = self.inputs.get_mut(&iid) else {
             return;
         };
@@ -997,7 +1031,21 @@ impl Task {
         if !gs.recent.contains(&key) {
             return;
         }
-        gs.group.slot.set(key_pair(cw));
+        let pid = gs
+            .latest
+            .iter()
+            .find(|(_, l)| l.key == key)
+            .map(|(p, _)| *p);
+        if let Some(pid) = pid {
+            st.stats.ecm.store(
+                (u64::from(key.caid) << 16) | u64::from(pid) | (1 << 32),
+                Ordering::Relaxed,
+            );
+        }
+        match (cam, pid) {
+            (Some(cam), Some(pid)) => gs.group.slot.set_from(key_pair(cw), source_id(cam, pid)),
+            _ => gs.group.slot.set(key_pair(cw)),
+        }
         gs.applied = Some(key);
         gs.stalled = false;
     }
@@ -1185,7 +1233,7 @@ impl Task {
                     {
                         st.fails = 0;
                     }
-                    self.apply(w, key, &cw, Some(ms));
+                    self.apply(w, key, &cw, Some(ms), Some(&f.cam));
                 }
             }
             EcmOutcome::Superseded => {}

@@ -66,6 +66,45 @@ impl DescrambleState {
     }
 }
 
+/// Trust in the key of the packets last seen scrambled (lead decision 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyStatus {
+    /// No key for that parity.
+    Missing,
+    /// A key that has not produced a PES start yet (first key of a slot, after `bad_key` or
+    /// after a source switch): its packets are held back as missing a key.
+    Unverified,
+    /// A changed half from an already verified source, applied before its first PES start.
+    Provisional,
+    /// The key produced a PES start.
+    Verified,
+    /// The key was recognised as wrong.
+    Bad,
+}
+
+impl KeyStatus {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Unverified,
+            2 => Self::Provisional,
+            3 => Self::Verified,
+            4 => Self::Bad,
+            _ => Self::Missing,
+        }
+    }
+
+    pub(crate) fn to_u8(self) -> u8 {
+        match self {
+            Self::Missing => 0,
+            Self::Unverified => 1,
+            Self::Provisional => 2,
+            Self::Verified => 3,
+            Self::Bad => 4,
+        }
+    }
+}
+
 /// Live counters of one input's descrambling; shared between the stage and the API. Lock-free.
 #[derive(Debug, Default)]
 pub struct DescrambleStats {
@@ -77,6 +116,10 @@ pub struct DescrambleStats {
     bad_key: AtomicU64,
     cw_changes: AtomicU64,
     ecm_sections: AtomicU64,
+    key: AtomicU8,
+    provisional: AtomicU64,
+    /// Unix time in ms of the last key change, plus one (0: none yet).
+    last_cw_change: AtomicU64,
 }
 
 /// A copy of [`DescrambleStats`] at one moment.
@@ -98,6 +141,12 @@ pub struct DescrambleSnapshot {
     pub cw_changes: u64,
     /// ECM sections with new content.
     pub ecm_sections: u64,
+    /// Trust in the key of the packets last seen scrambled.
+    pub key: KeyStatus,
+    /// Key halves applied provisionally (lead decision 6).
+    pub provisional: u64,
+    /// Unix time in ms of the last key change.
+    pub last_cw_change_ms: Option<u64>,
 }
 
 fn add(c: &AtomicU64, n: u64) {
@@ -146,6 +195,21 @@ impl DescrambleStats {
         add(&self.ecm_sections, 1);
     }
 
+    pub(crate) fn set_key(&self, key: KeyStatus) {
+        self.key.store(key.to_u8(), Ordering::Relaxed);
+    }
+
+    pub(crate) fn provisional_key(&self) {
+        add(&self.provisional, 1);
+    }
+
+    pub(crate) fn cw_changed_now(&self) {
+        let ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX - 1));
+        self.last_cw_change.store(ms + 1, Ordering::Relaxed);
+    }
+
     /// A copy of the counters.
     pub fn snapshot(&self) -> DescrambleSnapshot {
         let get = |c: &AtomicU64| c.load(Ordering::Relaxed);
@@ -158,6 +222,12 @@ impl DescrambleStats {
             bad_key: get(&self.bad_key),
             cw_changes: get(&self.cw_changes),
             ecm_sections: get(&self.ecm_sections),
+            key: KeyStatus::from_u8(self.key.load(Ordering::Relaxed)),
+            provisional: get(&self.provisional),
+            last_cw_change_ms: match get(&self.last_cw_change) {
+                0 => None,
+                v => Some(v - 1),
+            },
         }
     }
 }

@@ -521,6 +521,31 @@
     {#if invalid}<p class="err">{messages.join(' ')}</p>{/if}
     {@render fields(true)}
   </fieldset>
+{:else if shape.kind === 'union'}
+  <!-- A single tagged union (for example an input's `descramble`): choose the type, then its fields. -->
+  <fieldset class="f wide fset">
+    <legend>
+      <label class="inl" for="{uid}-t">{text}</label>
+    </legend>
+    <select
+      id="{uid}-t"
+      class="field typesel"
+      disabled={off}
+      aria-describedby={describedby}
+      value={value?.type ?? ''}
+      onchange={(e) => {
+        const tag = e.currentTarget.value;
+        value = tag === '' ? undefined : { type: tag };
+      }}
+    >
+      {#if shape.nullable || !value}<option value="">{shape.nullable ? 'None' : 'Choose a type'}</option>{/if}
+      {#each shape.variants ?? [] as v (v.tag)}
+        <option value={v.tag}>{TYPE_LABEL[v.tag] ?? v.tag}</option>
+      {/each}
+    </select>
+    {#if invalid}<p class="err" id="{uid}-m">{messages.join(' ')}</p>{:else if hint}<p class="hint" id="{uid}-m">{hint}</p>{/if}
+    {#if value?.type}{@render fields(true)}{/if}
+  </fieldset>
 {:else}
   <div class="f wide">
     <span class="t-label">{text}</span>

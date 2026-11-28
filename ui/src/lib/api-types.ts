@@ -330,6 +330,18 @@ export interface BackupInfo {
 /** How a stream chooses its active input. */
 export type BackupModeInfo = "active" | "passive" | "disabled";
 
+/** Conditional access of a stream at a glance (`ca` in the stream rows). */
+export type CaBadge = "clear" | "descrambled" | "scrambled_out" | "key_problem";
+
+/** All softcams (`cas.snapshot` after subscribing to `cas`, and `cas.update` once per second
+ * while something changed). */
+export interface CasSnapshot {
+  /** Softcams in id order. */
+  softcams: SoftcamInfo[];
+  /** Server time, Unix milliseconds. */
+  time_ms: number;
+}
+
 /** The CAT. */
 export interface CatInfo {
   /** Descriptors (CA descriptors name the EMM PIDs). */
@@ -445,6 +457,82 @@ export interface CreateUserRequest {
   /** Role. */
   role: Role;
 }
+
+/** Softcam numbers of one `cam` input. */
+export interface DescrambleEcmInfo {
+  /** ECMs answered from the cache. */
+  cache_hits: number;
+  /** Changes of the softcam in charge. */
+  cam_switches: number;
+  /** Empty answers. */
+  empty: number;
+  /** Requests lost to a connection that went down. */
+  failed: number;
+  /** ECMs that joined a request already in flight. */
+  joined: number;
+  /** Response time of the last answer, in ms. */
+  last_ms?: number | null;
+  /** ECMs without a connected softcam that fits. */
+  no_cam: number;
+  /** Answers with control words (cache hits included). */
+  ok: number;
+  /** Requests sent to a softcam (retries included). */
+  requests: number;
+  /** ECMs not sent because of `skip_ecm`. */
+  skipped: number;
+  /** Requests that timed out. */
+  timeouts: number;
+}
+
+/** The descrambling of one input (`descramble` in an input of the stream status). */
+export interface DescrambleInfo {
+  /** The softcam in charge. */
+  active_cam?: string | null;
+  /** Times a key was recognised as wrong. */
+  bad_key: number;
+  /** CAID of that ECM (softcam). */
+  caid?: number | null;
+  /** The softcams of a `cam` input, in order of preference. */
+  cams?: string[];
+  /** Key changes. */
+  cw_changes: number;
+  /** Packets descrambled. */
+  descrambled_packets: number;
+  /** Of those, removed (`on_missing_key = "drop"`). */
+  dropped_packets: number;
+  /** Softcam numbers of a `cam` input. */
+  ecm?: DescrambleEcmInfo | null;
+  /** ECM PID of the key in use (softcam). */
+  ecm_pid?: number | null;
+  /** ECM sections with new content. */
+  ecm_sections: number;
+  /** Whether the mode was verified against real equipment (BISS mode E is not). */
+  hardware_verified: boolean;
+  /** Trust in the key in use. */
+  key: KeyStateInfo;
+  /** The last key change, Unix milliseconds. */
+  last_cw_change_ms?: number | null;
+  /** Scrambled packets without a usable key (missing, unverified or wrong). */
+  missing_key_packets: number;
+  /** Mode. */
+  mode: DescrambleModeInfo;
+  /** Key halves used provisionally (from the source of an already verified key). */
+  provisional_keys: number;
+  /** The outgoing stream still carries scrambled packets. */
+  scrambled_after: boolean;
+  /** The input's raw TS carries scrambled packets. */
+  scrambled_before: boolean;
+  /** Scrambled packets that reached the descrambler. */
+  scrambled_packets: number;
+  /** State. */
+  state: DescrambleStateInfo;
+}
+
+/** How an input descrambles. */
+export type DescrambleModeInfo = "biss" | "biss_e" | "cam" | "ci";
+
+/** State of the descrambling of an input. */
+export type DescrambleStateInfo = "off" | "waiting_key" | "descrambling" | "bad_key" | "not_supported";
 
 /** One decoded field of a descriptor. */
 export interface DescriptorField {
@@ -796,6 +884,8 @@ export interface InputInfo {
   adapter?: string | null;
   /** Numbers of the raw TS of this input. */
   analyzer?: AnalyzerInfo | null;
+  /** Descrambling of this input, when it has `descramble`. */
+  descramble?: DescrambleInfo | null;
   /** Enabled in the config. */
   enabled: boolean;
   /** Why the input cannot be used. */
@@ -828,6 +918,9 @@ export interface InputRef {
   /** Input type (`udp`, `http`, `file`, ...). */
   kind: string;
 }
+
+/** Trust in the key of the packets last seen scrambled. */
+export type KeyStateInfo = "missing" | "unverified" | "provisional" | "verified" | "bad";
 
 /** A batch of log lines (`log`). */
 export interface LogBatch {
@@ -1517,6 +1610,10 @@ export type ServerMessage = (Hello & {
   type: "adapter.detail";
 }) | (AdapterEventInfo & {
   type: "adapter.event";
+}) | (CasSnapshot & {
+  type: "cas.snapshot";
+}) | (CasSnapshot & {
+  type: "cas.update";
 }) | {
   type: "pong";
 };
@@ -1593,6 +1690,80 @@ export interface SetPasswordRequest {
   password: string;
 }
 
+/** ECM numbers of a softcam (all its connections). */
+export interface SoftcamEcmStats {
+  /** Mean response time, in ms. */
+  avg_ms?: number | null;
+  /** Empty answers. */
+  empty: number;
+  /** Response time of the last answer, in ms. */
+  last_ms?: number | null;
+  /** Answers with control words. */
+  ok: number;
+  /** 95th percentile of the last 128 response times, in ms. */
+  p95_ms?: number | null;
+  /** ECM requests sent. */
+  requests: number;
+  /** Requests without an answer in time. */
+  timeouts: number;
+}
+
+/** One softcam (`GET /softcams`, `cas.snapshot`, `cas.update`). */
+export interface SoftcamInfo {
+  /** CAID of the card. */
+  caid?: number | null;
+  /** Open connections (more than one with `split_cam`). */
+  connections: number;
+  /** Successful logins. */
+  connects: number;
+  /** ECM numbers. */
+  ecm: SoftcamEcmStats;
+  /** Response time of the last answer in each second of the last minute, in ms (oldest
+   * first; 0 = no answer in that second). */
+  ecm_ms_history: number[];
+  /** EMMs sent. */
+  emm_sent: number;
+  /** Enabled in the config. */
+  enabled: boolean;
+  /** Server host. */
+  host: string;
+  /** Softcam id. */
+  id: string;
+  /** Protocol (`newcamd`). */
+  kind: string;
+  /** Last error. */
+  last_error?: string | null;
+  /** Display name. */
+  name?: string | null;
+  /** Server port. */
+  port: number;
+  /** Provider idents of the card. */
+  providers: number[];
+  /** One connection per input. */
+  split_cam: boolean;
+  /** Connection state (of the first connection with `split_cam`). */
+  state: SoftcamState;
+  /** The inputs that name this softcam. */
+  users: SoftcamUser[];
+}
+
+/** Connection state of a softcam. */
+export type SoftcamState = "connecting" | "connected" | "login_failed" | "down" | "disabled";
+
+/** A stream input that uses a softcam. */
+export interface SoftcamUser {
+  /** This softcam is in charge for the input now. */
+  active: boolean;
+  /** The input is served by a later softcam because this one failed. */
+  failed_over: boolean;
+  /** Input id. */
+  input: string;
+  /** Position of this softcam in the input's `cams` (0 = first choice). */
+  rank: number;
+  /** Stream id. */
+  stream: string;
+}
+
 /** Datapath counters of a stream. */
 export interface StreamCounters {
   /** Input chunks missed because the stream task lagged. */
@@ -1629,7 +1800,8 @@ export interface StreamEventInfo {
   from?: string | null;
   /** The input concerned (the new input of a switch). */
   input?: string | null;
-  /** `input_switch`, `input_down`, `input_up`, `all_failed`, `stopped` or `manual`. */
+  /** `input_switch`, `input_down`, `input_up`, `all_failed`, `stopped` or `manual`; for
+   * descrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and `cam_down`. */
   kind: string;
   /** Why, for people. */
   reason: string;
@@ -1665,6 +1837,8 @@ export interface StreamRow {
   active_input?: InputRef | null;
   /** Bitrate of the outgoing transport stream, bits per second. */
   bitrate_bps: number;
+  /** Conditional access at a glance, while the stream has an input on air. */
+  ca?: CaBadge | null;
   /** Continuity errors since the stream was applied (active input). */
   cc_errors: number;
   /** Continuity errors in the last 60 seconds. */

@@ -81,6 +81,11 @@ const MATRIX: &[(On, &str, Level)] = &[
     (On::Get, "/adapters/*", Level::Read),
     (On::Get, "/adapters/*/services", Level::Read),
     (On::Post, "/adapters/*/restart", Level::Admin),
+    // Softcams: reading is for every dashboard role; a reconnect is a stream action (it
+    // interrupts descrambling briefly, like a stream restart). Softcam settings change through
+    // `PUT /config` (admin).
+    (On::Get, "/softcams", Level::Read),
+    (On::Post, "/softcams/*/reconnect", Level::Operate),
     // Config and users. Validation is admin-only as well: only admins edit the config.
     // `PUT /config`, stream create/replace/patch/delete and user changes are admin through
     // the default for mutating methods.
@@ -183,6 +188,13 @@ mod tests {
             Role::Observer,
             required(&Method::POST, "/adapters/a1/restart")
         ));
+        // Softcams (task 8.7): read for every dashboard role, reconnect for operators.
+        assert_eq!(required(&Method::GET, "/softcams"), Level::Read);
+        assert_eq!(
+            required(&Method::POST, "/softcams/cam1/reconnect"),
+            Level::Operate
+        );
+        assert!(!permits(Role::Stream, required(&Method::GET, "/softcams")));
         // Multiplexes (task 6.2g).
         assert_eq!(required(&Method::GET, "/multiplexes"), Level::Read);
         assert_eq!(required(&Method::GET, "/multiplexes/m/status"), Level::Read);

@@ -10,6 +10,7 @@
 
 mod adapters;
 pub mod auth;
+pub mod cas;
 mod convert;
 pub mod dto;
 mod epg_http;
@@ -48,6 +49,7 @@ pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 pub use adapters::AdapterHub;
 pub use auth::{AuthState, PolicyDecider, Principal};
 pub use axum::Router;
+pub use cas::CasHub;
 pub use logs::{LogBuffer, LogFilter, LogLayer};
 pub use play::PlayState;
 pub use router::{
@@ -93,6 +95,7 @@ struct ApiInner {
     epg: Option<EpgManager>,
     previews: Option<PreviewRegistry>,
     adapters: Option<AdapterHub>,
+    cas: Option<CasHub>,
     auth: AuthState,
     metrics: metrics::Metrics,
 }
@@ -128,6 +131,7 @@ impl ApiState {
                 epg: None,
                 previews: None,
                 adapters: None,
+                cas: None,
                 auth,
                 metrics: metrics::Metrics::default(),
             }),
@@ -151,6 +155,7 @@ impl ApiState {
                 epg: inner.epg.clone(),
                 previews: inner.previews.clone(),
                 adapters: inner.adapters.clone(),
+                cas: inner.cas.clone(),
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
             }),
@@ -173,6 +178,7 @@ impl ApiState {
                 epg: Some(epg),
                 previews: inner.previews.clone(),
                 adapters: inner.adapters.clone(),
+                cas: inner.cas.clone(),
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
             }),
@@ -197,6 +203,7 @@ impl ApiState {
                 epg: inner.epg.clone(),
                 previews: Some(previews),
                 adapters: inner.adapters.clone(),
+                cas: inner.cas.clone(),
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
             }),
@@ -219,10 +226,43 @@ impl ApiState {
                 epg: inner.epg.clone(),
                 previews: inner.previews.clone(),
                 adapters: Some(AdapterHub::new(manager, inner.config.clone())),
+                cas: inner.cas.clone(),
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
             }),
         }
+    }
+
+    /// The same state with the softcam routes, the `cas` topic and the `descramble` blocks
+    /// served from `registry` (the engine's).
+    #[must_use]
+    pub fn with_cas(&self, registry: gammity_cas::CasRegistry) -> Self {
+        let inner = &*self.inner;
+        let cas = CasHub::new(registry, inner.config.clone());
+        inner.hub.set_cas(cas.clone());
+        Self {
+            inner: Arc::new(ApiInner {
+                runtime: inner.runtime.clone(),
+                config: inner.config.clone(),
+                hub: inner.hub.clone(),
+                logs: inner.logs.clone(),
+                control: inner.control.clone(),
+                cancel: inner.cancel.clone(),
+                ws_limits: inner.ws_limits,
+                epg: inner.epg.clone(),
+                previews: inner.previews.clone(),
+                adapters: inner.adapters.clone(),
+                cas: Some(cas),
+                auth: inner.auth.clone(),
+                metrics: inner.metrics.clone(),
+            }),
+        }
+    }
+
+    /// Conditional access (descrambling, softcams), when the server publishes it.
+    #[must_use]
+    pub fn cas(&self) -> Option<&CasHub> {
+        self.inner.cas.as_ref()
     }
 
     /// The DVB adapters, when the server runs a manager.
@@ -250,6 +290,9 @@ impl ApiState {
             .spawn(self.inner.runtime.events(), self.inner.cancel.clone());
         if let Some(adapters) = &self.inner.adapters {
             adapters.spawn(self.inner.cancel.clone());
+        }
+        if let Some(cas) = &self.inner.cas {
+            cas.spawn(self.inner.cancel.clone());
         }
         self.inner.hub.spawn(self.inner.cancel.clone())
     }
