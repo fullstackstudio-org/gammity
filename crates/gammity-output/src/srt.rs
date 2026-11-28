@@ -19,7 +19,9 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use gammity_config::model::{SrtMode, SrtOutput};
-use gammity_core::session::{REASON_CLIENT_CLOSED, REASON_SLOW_CONSUMER, REASON_STREAM_STOPPED};
+use gammity_core::session::{
+    REASON_CLIENT_CLOSED, REASON_SLOW_CONSUMER, REASON_STREAM_STOPPED, SessionProtocol,
+};
 use gammity_core::stats::Counter;
 use gammity_core::{
     NewSession, Output, OutputCtx, OutputError, OutputEvent, OutputFactory, OutputId, OutputStatus,
@@ -381,7 +383,11 @@ impl SrtOutputTask {
                 stream: f.stream.clone(),
                 output: f.output.clone(),
                 remote: Some(peer),
-                user_agent: stream_id,
+                user_agent: None,
+                protocol: SessionProtocol::Srt,
+                peer_info: stream_id.map(|id| format!("streamid={id}")),
+                user: None,
+                query: Vec::new(),
                 parent_cancel: ctx.cancel.clone(),
             },
             f.cfg.max_clients.map(|n| n as usize),

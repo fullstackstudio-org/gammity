@@ -147,10 +147,10 @@ async fn listener_serves_several_callers_as_sessions() {
     assert_eq!(sessions.len(), 2);
     let mut agents: Vec<_> = sessions
         .iter()
-        .map(|s| s.user_agent.clone().unwrap_or_default())
+        .map(|s| s.peer_info.clone().unwrap_or_default())
         .collect();
     agents.sort();
-    assert_eq!(agents, ["viewer-a", "viewer-b"]);
+    assert_eq!(agents, ["streamid=viewer-a", "streamid=viewer-b"]);
     assert!(
         sessions
             .iter()
@@ -263,7 +263,7 @@ async fn stalled_caller_is_dropped_without_hindering_others() {
     // libsrt drops the silent peer after the peer idle timeout (5 s); its session goes.
     assert!(wait_until(Duration::from_secs(15), || run.sessions.len() == 1).await);
     let left = run.sessions.snapshots();
-    assert_eq!(left[0].user_agent.as_deref(), Some("healthy"));
+    assert_eq!(left[0].peer_info.as_deref(), Some("streamid=healthy"));
     receive(&mut healthy, 100_000).await;
     run.stop().await;
 }
