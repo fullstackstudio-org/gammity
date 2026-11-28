@@ -142,6 +142,17 @@ impl Drop for ChildGuard {
     }
 }
 
+/// Extras for [`Gammity::start_with`].
+#[derive(Debug, Default)]
+pub struct StartOptions {
+    /// The `settings` section of the config.
+    pub settings: Option<serde_json::Value>,
+    /// Environment variables of the process (`PATH` included), on top of the inherited ones.
+    pub env: Vec<(String, std::ffi::OsString)>,
+    /// More top-level config sections, merged into the config (for example `{"epg": {...}}`).
+    pub extra: Option<serde_json::Value>,
+}
+
 /// A running `gammity run` process with a temporary config.
 #[derive(Debug)]
 pub struct Gammity {
@@ -155,12 +166,11 @@ impl Gammity {
     /// Starts gammity with the given `streams` (a JSON array) and an HTTP listener on a free
     /// loopback port, and waits until that listener accepts connections.
     pub fn start(streams: serde_json::Value) -> Self {
-        Self::start_with(serde_json::json!({}), streams)
+        Self::start_with(streams, StartOptions::default())
     }
 
-    /// Like [`Gammity::start`], with more top-level config sections (`extra` is a JSON object
-    /// merged into the config, for example `{"epg": {...}}`).
-    pub fn start_with(extra: serde_json::Value, streams: serde_json::Value) -> Self {
+    /// Like [`Gammity::start`], with a `settings` section and environment variables.
+    pub fn start_with(streams: serde_json::Value, options: StartOptions) -> Self {
         let dir = TempDir::new("run");
         let http_port = tcp_port();
         let mut config = serde_json::json!({
@@ -168,7 +178,13 @@ impl Gammity {
             "http": { "listeners": [{ "bind": format!("127.0.0.1:{http_port}") }] },
             "streams": streams,
         });
-        if let (Some(config), Some(extra)) = (config.as_object_mut(), extra.as_object()) {
+        if let Some(settings) = options.settings {
+            config["settings"] = settings;
+        }
+        if let (Some(config), Some(extra)) = (
+            config.as_object_mut(),
+            options.extra.as_ref().and_then(|e| e.as_object()),
+        ) {
             for (k, v) in extra {
                 config.insert(k.clone(), v.clone());
             }
@@ -180,12 +196,17 @@ impl Gammity {
         )
         .expect("write config");
         let log = std::fs::File::create(dir.path().join("gammity.log")).expect("log file");
-        let child = Command::new(gammity_binary())
+        let mut command = Command::new(gammity_binary());
+        command
             .arg("run")
             .arg("-c")
             .arg(&config_path)
             .current_dir(workspace_root())
-            .env("NO_COLOR", "1")
+            .env("NO_COLOR", "1");
+        for (name, value) in &options.env {
+            command.env(name, value);
+        }
+        let child = command
             .stdin(Stdio::null())
             .stdout(Stdio::from(log.try_clone().expect("clone log")))
             .stderr(Stdio::from(log))

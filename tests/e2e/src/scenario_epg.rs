@@ -10,7 +10,7 @@ use serde_json::json;
 
 use crate::capture::{Capture, play};
 use crate::config::{file_input, http_output};
-use crate::process::{Gammity, TempDir, fixture};
+use crate::process::{Gammity, StartOptions, TempDir, fixture};
 use crate::scenario_processing::sdts;
 use crate::tools;
 
@@ -135,7 +135,6 @@ pub async fn xmltv_to_eit(fx: &str) {
     let mut input = file_input(fx);
     input["id"] = json!("in");
     let mut g = Gammity::start_with(
-        json!({ "epg": { "sources": [{ "id": "guide", "path": path }] } }),
         json!([{
             "id": "s1",
             "inputs": [input],
@@ -143,6 +142,10 @@ pub async fn xmltv_to_eit(fx: &str) {
             "processing": { "set_pnr": 7, "set_tsid": 70, "service": { "name": "EPG test" } },
             "epg": { "source": "guide", "channel": "ch1", "language": "nld", "schedule_days": 1 }
         }]),
+        StartOptions {
+            extra: Some(json!({ "epg": { "sources": [{ "id": "guide", "path": path }] } })),
+            ..StartOptions::default()
+        },
     );
 
     // At least two present/following repetitions (every 2 s) and one of the schedule (10 s

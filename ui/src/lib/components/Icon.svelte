@@ -21,6 +21,7 @@
     search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4',
     back: 'M19 12H5M11 6l-6 6 6 6',
     copy: 'M9 9h11v11H9zM5 15V4h11',
+    expand: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
   };
 </script>
 

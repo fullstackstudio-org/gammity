@@ -8,7 +8,7 @@
 //! snapshots for new connections and the REST endpoints are built.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::ws::Utf8Bytes;
@@ -18,15 +18,17 @@ use gammity_core::{
     RuntimeRegistry, SessionSnapshot, StreamId, StreamInfo, StreamRuntime,
     StreamStatus as CoreStatus,
 };
+use gammity_output::{PreviewRegistry, PreviewState as EpState};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 use crate::convert;
 use crate::dto::PidKind;
 use crate::dto::{
-    HistoryResponse, InputHealth, InputInfo, InputRef, OutputInfo, OutputState, ServerMessage,
-    SessionInfo, SessionsSnapshot, SessionsUpdate, StreamCounters, StreamRow, StreamState,
-    StreamStatus, StreamsSnapshot, StreamsUpdate, SystemInfo, SystemStats,
+    HistoryResponse, InputHealth, InputInfo, InputRef, OutputInfo, OutputState, PreviewInfo,
+    PreviewMode, PreviewState, ServerMessage, SessionInfo, SessionsSnapshot, SessionsUpdate,
+    StreamCounters, StreamRow, StreamState, StreamStatus, StreamsSnapshot, StreamsUpdate,
+    SystemInfo, SystemStats,
 };
 use crate::history::{BUCKET_SECONDS, FleetSecond, History, StreamSecond};
 use crate::sys;
@@ -86,6 +88,8 @@ struct Inner {
     tx: broadcast::Sender<Arc<HubFrame>>,
     state: RwLock<HubState>,
     rates: Mutex<sys::Rates>,
+    /// The preview outputs, once the server has set them up.
+    previews: OnceLock<PreviewRegistry>,
 }
 
 /// Collects and publishes statistics. Cheap to clone; clones share state.
@@ -108,8 +112,21 @@ impl StatsHub {
                 tx,
                 state: RwLock::new(HubState::default()),
                 rates: Mutex::new(sys::Rates::new()),
+                previews: OnceLock::new(),
             }),
         }
+    }
+
+    /// Lets the rows show the state of the preview outputs and `GET /system` report the
+    /// `ffmpeg` in use. Only the first registry set counts.
+    pub fn set_previews(&self, previews: PreviewRegistry) {
+        let _ = self.inner.previews.set(previews);
+    }
+
+    /// The registry set with [`StatsHub::set_previews`].
+    #[must_use]
+    pub fn previews(&self) -> Option<&PreviewRegistry> {
+        self.inner.previews.get()
     }
 
     /// Starts the collection task; it ends when `cancel` fires.
@@ -251,7 +268,10 @@ impl StatsHub {
     /// `GET /system`: static facts plus the live numbers.
     #[must_use]
     pub fn system_info(&self) -> SystemInfo {
-        let ffmpeg = sys::find_ffmpeg();
+        let ffmpeg = match self.inner.previews.get() {
+            Some(previews) => previews.runtime().ffmpeg_path(),
+            None => sys::find_ffmpeg(),
+        };
         SystemInfo {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             os: std::env::consts::OS.to_owned(),
@@ -306,6 +326,7 @@ impl StatsHub {
                 &runtime,
                 sessions,
                 now.saturating_duration_since(first_seen),
+                self.inner.previews.get(),
             );
             if row.status == StreamState::Onair {
                 row.online_since_ms = Some(
@@ -607,7 +628,11 @@ impl StatsHub {
 
 /// The default path of an HTTP-TS output without `path`.
 fn default_play_path(output: &serde_json::Value, stream: &str) -> Option<String> {
-    (output.get("type")?.as_str()? == "http_ts").then(|| format!("/play/{stream}"))
+    match output.get("type")?.as_str()? {
+        "http_ts" => Some(format!("/play/{stream}")),
+        "preview" => Some(format!("/preview/{stream}.jpg")),
+        _ => None,
+    }
 }
 
 /// Per-second view of the streams for the history ring; `deltas` is in `order`.
@@ -702,6 +727,7 @@ fn build_row(
     runtime: &RuntimeRegistry,
     sessions: u32,
     age: Duration,
+    previews: Option<&PreviewRegistry>,
 ) -> (StreamRow, u64) {
     let sid = StreamId::new(&cfg.id);
     let rt = runtime.get(&sid);
@@ -780,8 +806,67 @@ fn build_row(
             }),
         online_since_ms: None,
         spark: None,
+        preview: preview_info(cfg, info.as_ref(), previews),
     };
     (row, cc_total)
+}
+
+/// The preview of a stream: its first enabled preview output, with the state the endpoint
+/// reports (or, while the output is not running, what the output status says).
+fn preview_info(
+    cfg: &StreamConfig,
+    info: Option<&StreamInfo>,
+    previews: Option<&PreviewRegistry>,
+) -> Option<PreviewInfo> {
+    let output = cfg.outputs.iter().find_map(|o| match o {
+        gammity_config::model::Output::Preview(p) if p.enabled => Some(p),
+        _ => None,
+    })?;
+    let mode = match output.mode {
+        gammity_config::model::PreviewMode::Disabled => PreviewMode::Disabled,
+        gammity_config::model::PreviewMode::OnDemand => PreviewMode::OnDemand,
+        gammity_config::model::PreviewMode::Enabled => PreviewMode::Enabled,
+    };
+    let endpoint = previews.and_then(|p| {
+        p.endpoint(
+            &StreamId::new(&cfg.id),
+            &gammity_core::OutputId::new(&output.id),
+        )
+    });
+    let latest = endpoint.as_ref().and_then(|e| e.latest());
+    let (state, reason) = match endpoint.as_ref().map(|e| e.state()) {
+        Some(EpState::Disabled) => (PreviewState::Disabled, None),
+        Some(EpState::Unavailable) => (PreviewState::Unavailable, None),
+        Some(EpState::Waiting) => (PreviewState::Waiting, None),
+        Some(EpState::Ready) => (PreviewState::Ready, None),
+        Some(EpState::Error(e)) => (PreviewState::Error, Some(e)),
+        None if mode == PreviewMode::Disabled => (PreviewState::Disabled, None),
+        None => {
+            let status = info.and_then(|i| {
+                i.outputs
+                    .iter()
+                    .find(|o| o.id.as_str() == output.id)
+                    .map(|o| o.status.borrow().clone())
+            });
+            match status {
+                Some(gammity_core::OutputStatus::Unavailable { .. }) => {
+                    (PreviewState::Unavailable, None)
+                }
+                Some(gammity_core::OutputStatus::Failed { reason }) => {
+                    (PreviewState::Error, Some(reason))
+                }
+                _ => (PreviewState::Waiting, None),
+            }
+        }
+    };
+    Some(PreviewInfo {
+        output: output.id.clone(),
+        mode,
+        state,
+        reason,
+        etag: latest.as_ref().map(|i| i.etag.clone()),
+        time_ms: latest.as_ref().map(|i| i.time_ms),
+    })
 }
 
 /// What changed between two ticks: sessions that were added, sessions whose numbers changed,

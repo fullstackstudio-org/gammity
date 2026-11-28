@@ -15,5 +15,8 @@ gammity-ts.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["io-util", "sync", "rt-multi-thread", "net", "time", "macros"] }
 
+[dev-dependencies]
+gammity-output.workspace = true
+
 [lints]
 workspace = true

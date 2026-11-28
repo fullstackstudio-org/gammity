@@ -105,7 +105,9 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         .with_auth(api.auth().clone());
     // The EPG sources load and refresh on their own; the API serves their store.
     let epg = epg::start(&tracker, &cancel);
-    let api = api.with_epg(epg.clone());
+    let api = api
+        .with_epg(epg.clone())
+        .with_previews(engine.play().previews().clone());
     let mut eit = epg::EitGenerators::new(epg.store().clone(), &tracker, &cancel);
     api.start();
     let mut listeners = Listeners::new(play.clone(), Some(api.clone()));

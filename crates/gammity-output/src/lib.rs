@@ -9,6 +9,9 @@
 //!   listener callers are sessions in the session registry of the [`PlayRegistry`].
 //! - [`HttpTsFactory`]: MPEG-TS over HTTP. The output does not listen itself; it registers its
 //!   URL path in a [`PlayRegistry`] that the play router of `gammity-api` serves from.
+//! - [`PreviewFactory`]: JPEG pictures of the stream made with `ffmpeg` (mode `disabled`,
+//!   `on_demand` or `enabled`); registers its path in the [`PreviewRegistry`] of the
+//!   [`PlayRegistry`].
 //! - [`HlsFactory`]: HLS with TS segments kept in memory; registers its base path in the
 //!   [`HlsRegistry`] of the [`PlayRegistry`] (playlist and segments are served by the play
 //!   router), with one session per HLS client.
@@ -20,6 +23,7 @@ pub mod hls;
 pub mod http_ts;
 #[allow(unsafe_code)] // Interface lookups (`getifaddrs`, `if_nametoindex`) need libc; see `net`.
 mod net;
+pub mod preview;
 mod rtp;
 mod srt;
 #[cfg(any(test, feature = "test-util"))]
@@ -36,6 +40,10 @@ pub use hls::{
 };
 pub use http_ts::{
     ClientRequest, ClientStream, HttpTsFactory, PlayEndpoint, PlayRegistry, PlayRegistryError,
+};
+pub use preview::{
+    FfmpegDecoder, PreviewDecoder, PreviewEndpoint, PreviewError, PreviewEvent, PreviewFactory,
+    PreviewImage, PreviewParams, PreviewRegistry, PreviewReply, PreviewRuntime, PreviewState,
 };
 #[cfg(any(test, feature = "test-util"))]
 pub use rtp::{RtpHeader, parse_rtp};
@@ -55,7 +63,7 @@ pub enum OutputBuildError {
 
 /// Builds the output factory for one configured output of stream `stream_id`.
 ///
-/// Supports `udp` (including RTP), `http_ts`, `hls` (TS container) and `srt`; other output types return
+/// Supports `udp` (including RTP), `http_ts`, `hls` (TS container), `srt` and `preview`; other output types return
 /// [`OutputBuildError::Unsupported`]. HTTP-TS outputs register their path in `play`; SRT
 /// listener callers are recorded in the session registry of `play`.
 pub fn factory_for(
@@ -67,6 +75,11 @@ pub fn factory_for(
         Output::Udp(o) => Ok(Arc::new(UdpOutputFactory::new(o)?)),
         Output::HttpTs(o) => Ok(Arc::new(HttpTsFactory::new(stream_id, o, play.clone())?)),
         Output::Hls(o) => Ok(Arc::new(HlsFactory::new(stream_id, o, play.clone())?)),
+        Output::Preview(o) => Ok(Arc::new(PreviewFactory::new(
+            stream_id,
+            o,
+            play.previews().clone(),
+        )?)),
         Output::Srt(o) => Ok(Arc::new(SrtOutputFactory::new(
             stream_id,
             o,

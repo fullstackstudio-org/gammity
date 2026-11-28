@@ -441,7 +441,7 @@ export interface OutputInfo {
 }
 
 /** State of an output. */
-export type OutputState = "idle" | "starting" | "running" | "failed" | "stopped" | "disabled";
+export type OutputState = "idle" | "starting" | "running" | "failed" | "stopped" | "unavailable" | "disabled";
 
 /** Broad role of a PID, for the PID table. */
 export type PidKind = "video" | "audio" | "subtitle" | "teletext" | "data" | "psi" | "null" | "unknown";
@@ -463,6 +463,28 @@ export interface PidRow {
   /** A scrambled packet was seen in the last second. */
   scrambled: boolean;
 }
+
+/** The preview of a stream; only present when the stream has an enabled preview output. */
+export interface PreviewInfo {
+  /** Entity tag of the latest picture, when there is one. */
+  etag?: string | null;
+  /** When pictures are made. */
+  mode: PreviewMode;
+  /** Id of the preview output. */
+  output: string;
+  /** Why it is in the `error` state. */
+  reason?: string | null;
+  /** How it is doing. */
+  state: PreviewState;
+  /** When the latest picture was made, Unix milliseconds. */
+  time_ms?: number | null;
+}
+
+/** When the preview pictures of a stream are made (`mode` of the preview output). */
+export type PreviewMode = "disabled" | "on_demand" | "enabled";
+
+/** How the preview of a stream is doing. */
+export type PreviewState = "disabled" | "unavailable" | "waiting" | "ready" | "error";
 
 /** One program of the PAT with its PMT (when received). */
 export interface ProgramRow {
@@ -538,6 +560,8 @@ export type ServerMessage = (Hello & {
   type: "error";
 }) | (StreamEventInfo & {
   type: "stream.event";
+}) | (StreamPreview & {
+  type: "stream.preview";
 }) | (HistoryBucket & {
   type: "history.tick";
 }) | {
@@ -643,6 +667,17 @@ export interface StreamEventInfo {
   stream: string;
 }
 
+/** A new preview picture exists (`stream.preview`, topic `streams`). Fetch it from
+ * `/api/v1/streams/{stream}/preview.jpg`. */
+export interface StreamPreview {
+  /** Entity tag of the picture. */
+  etag: string;
+  /** Stream id. */
+  stream: string;
+  /** When the picture was made, Unix milliseconds. */
+  time_ms: number;
+}
+
 /** One row of the stream table. */
 export interface StreamRow {
   /** The input the stream currently uses. */
@@ -676,6 +711,8 @@ export interface StreamRow {
   outputs_running: number;
   /** Number of configured outputs. */
   outputs_total: number;
+  /** The preview picture of the stream, when it has a preview output. */
+  preview?: PreviewInfo | null;
   /** Times the stream task restarted after a failure. */
   restarts: number;
   /** A scrambled packet was seen in the last second. */

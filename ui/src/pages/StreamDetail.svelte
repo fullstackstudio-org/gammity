@@ -163,6 +163,7 @@
     starting: 'Waiting',
     idle: 'Idle, no viewers',
     stopped: 'Stopped',
+    unavailable: 'Not available',
     disabled: 'Off',
   } as const;
 
@@ -255,7 +256,6 @@
       <div class="hero">
         <div class="preview">
           <PreviewFrame {row} large />
-          <p class="t-small pnote">Live preview comes in phase 3.</p>
         </div>
 
         <div class="panel health">
@@ -606,9 +606,6 @@
     grid-template-columns: minmax(300px, 480px) minmax(0, 1fr);
     gap: 16px;
     align-items: start;
-  }
-  .pnote {
-    margin: 6px 0 0;
   }
   .health {
     display: flex;

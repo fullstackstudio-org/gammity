@@ -37,6 +37,8 @@ use crate::auth::AuthState;
 
 #[path = "play_hls.rs"]
 mod hls;
+#[path = "play_preview.rs"]
+mod preview;
 
 /// Path prefix of the default play routes; an unknown path below it is a 404, not the SPA.
 const PLAY_PREFIX: &str = "/play/";
@@ -116,6 +118,9 @@ pub(crate) async fn serve(
             .and_then(|p| state.registry.lookup(p))
     });
     let Some(endpoint) = endpoint else {
+        if let Some(response) = preview::serve(state, method, uri, headers, peer).await {
+            return Some(response);
+        }
         if let Some(response) = hls::serve(state, method, uri, headers, peer).await {
             return Some(response);
         }

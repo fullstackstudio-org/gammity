@@ -97,7 +97,7 @@
               <strong class="ok">Found</strong> <span class="mono muted">{info.ffmpeg_path}</span>
             {:else}
               <strong class="warn">Not found</strong>
-              <span class="muted">Install ffmpeg to get previews (phase 3).</span>
+              <span class="muted">Previews need ffmpeg. Install it or set settings.ffmpeg_path.</span>
             {/if}
           {:else}-{/if}
         </dd>

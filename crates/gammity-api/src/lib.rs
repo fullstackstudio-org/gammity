@@ -14,6 +14,7 @@ pub mod dto;
 pub mod history;
 pub mod logs;
 pub mod play;
+mod preview_http;
 mod router;
 mod routes;
 pub mod stats_hub;
@@ -27,6 +28,7 @@ use axum::serve::ListenerExt;
 use gammity_config::ConfigStore;
 use gammity_core::RuntimeRegistry;
 use gammity_epg::EpgManager;
+use gammity_output::PreviewRegistry;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -72,6 +74,7 @@ struct ApiInner {
     cancel: CancellationToken,
     ws_limits: WsLimits,
     epg: Option<EpgManager>,
+    previews: Option<PreviewRegistry>,
     auth: AuthState,
 }
 
@@ -104,6 +107,7 @@ impl ApiState {
                 cancel,
                 ws_limits: WsLimits::default(),
                 epg: None,
+                previews: None,
                 auth,
             }),
         };
@@ -124,6 +128,7 @@ impl ApiState {
                 cancel: inner.cancel.clone(),
                 ws_limits,
                 epg: inner.epg.clone(),
+                previews: inner.previews.clone(),
                 auth: inner.auth.clone(),
             }),
         }
@@ -143,9 +148,38 @@ impl ApiState {
                 cancel: inner.cancel.clone(),
                 ws_limits: inner.ws_limits,
                 epg: Some(epg),
+                previews: inner.previews.clone(),
                 auth: inner.auth.clone(),
             }),
         }
+    }
+
+    /// The same state with the preview routes and the `stream.preview` events served from
+    /// `previews`; the stream rows and `GET /system` follow it too.
+    #[must_use]
+    pub fn with_previews(&self, previews: PreviewRegistry) -> Self {
+        let inner = &*self.inner;
+        inner.hub.set_previews(previews.clone());
+        Self {
+            inner: Arc::new(ApiInner {
+                runtime: inner.runtime.clone(),
+                config: inner.config.clone(),
+                hub: inner.hub.clone(),
+                logs: inner.logs.clone(),
+                control: inner.control.clone(),
+                cancel: inner.cancel.clone(),
+                ws_limits: inner.ws_limits,
+                epg: inner.epg.clone(),
+                previews: Some(previews),
+                auth: inner.auth.clone(),
+            }),
+        }
+    }
+
+    /// The preview outputs, when the server serves previews.
+    #[must_use]
+    pub fn previews(&self) -> Option<&PreviewRegistry> {
+        self.inner.previews.as_ref()
     }
 
     /// The EPG manager and store, when the server runs one.

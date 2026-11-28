@@ -6,13 +6,14 @@
   import { auth } from '../lib/auth.svelte';
   import { bitrate, capital, duration, int } from '../lib/format';
   import { live } from '../lib/live.svelte';
-  import { prefs, type StreamFilter } from '../lib/prefs.svelte';
+  import { prefs, type StreamFilter, type TileSize } from '../lib/prefs.svelte';
   import { streamHref } from '../lib/router.svelte';
   import { kindLabel, processingLines, targetOf } from '../lib/streamcfg';
   import { toasts } from '../lib/toast.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
   import Icon from '../lib/components/Icon.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
+  import PreviewFrame from '../lib/components/PreviewFrame.svelte';
   import Sparkline from '../lib/components/Sparkline.svelte';
   import StatusMark from '../lib/components/StatusMark.svelte';
   import StreamTile from '../lib/components/StreamTile.svelte';
@@ -147,6 +148,32 @@
     }
   }
 
+  // The grid is a multiviewer when previews exist: bigger tiles, a size choice and a wall mode.
+  const hasPreviews = $derived(live.streams.some((s) => s.preview));
+  const tileSizes: { key: TileSize; label: string; min: number }[] = $derived([
+    { key: 's', label: 'Small', min: hasPreviews ? 200 : 236 },
+    { key: 'm', label: 'Medium', min: hasPreviews ? 290 : 236 },
+    { key: 'l', label: 'Large', min: hasPreviews ? 420 : 320 },
+  ]);
+  const tileMin = $derived(tileSizes.find((t) => t.key === prefs.tileSize)?.min ?? 290);
+  let wallEl = $state<HTMLDivElement>();
+  let wall = $state(false);
+
+  $effect(() => {
+    const onChange = () => (wall = document.fullscreenElement === wallEl && wallEl !== undefined);
+    document.addEventListener('fullscreenchange', onChange);
+    return () => document.removeEventListener('fullscreenchange', onChange);
+  });
+
+  async function toggleWall() {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await wallEl?.requestFullscreen();
+    } catch {
+      toasts.show('warn', 'The browser did not allow full screen.');
+    }
+  }
+
   function open(id: string) {
     window.location.hash = streamHref(id);
   }
@@ -206,6 +233,18 @@
         {selecting ? 'Done selecting' : 'Select'}
       </button>
     {/if}
+    {#if prefs.streamView === 'raster'}
+      <div class="seg" role="group" aria-label="Tile size">
+        {#each tileSizes as t (t.key)}
+          <button type="button" aria-pressed={prefs.tileSize === t.key} onclick={() => prefs.setTileSize(t.key)}>{t.label}</button>
+        {/each}
+      </div>
+      {#if hasPreviews}
+        <button type="button" class="btn" onclick={toggleWall} title="Show the grid full screen">
+          <Icon name="expand" size={16} /> Full screen
+        </button>
+      {/if}
+    {/if}
     <div class="seg" role="group" aria-label="View">
       <button type="button" aria-pressed={prefs.streamView === 'lijst'} onclick={() => prefs.setView('lijst')}>
         <Icon name="list" size={16} /> List
@@ -233,9 +272,9 @@
 
   {#if prefs.streamView === 'raster'}
     {#if visible.length > 0}
-      <div class="raster">
+      <div class="raster" class:wall bind:this={wallEl} style:--tile-min="{tileMin}px">
         {#each visible as s (s.id)}
-          <StreamTile row={s} />
+          <StreamTile row={s} {wall} />
         {/each}
       </div>
     {:else}
@@ -247,6 +286,7 @@
         <thead>
           <tr>
             {#if selecting}<th class="chk"><span class="sr-only">Select</span></th>{/if}
+            {#if hasPreviews}<th class="thumb wide"><span class="sr-only">Preview</span></th>{/if}
             <th aria-sort={ariaSort('name')}>
               <button type="button" onclick={() => sortBy('name')}>
                 Stream <span class="dir" aria-hidden="true">{sortKey === 'name' ? (sortDir === 1 ? '▲' : '▼') : ''}</span>
@@ -275,6 +315,11 @@
               {#if selecting}
                 <td class="chk" onclick={(e) => e.stopPropagation()}>
                   <input type="checkbox" aria-label="Select {s.name}" bind:checked={selected[s.id]} />
+                </td>
+              {/if}
+              {#if hasPreviews}
+                <td class="thumb wide">
+                  <div class="thumbbox"><PreviewFrame row={s} compact /></div>
                 </td>
               {/if}
               <td class="c-stream">
@@ -361,7 +406,7 @@
               </td>
             </tr>
           {:else}
-            <tr><td colspan="7" class="emptycell">{emptyText}</td></tr>
+            <tr><td colspan="8" class="emptycell">{emptyText}</td></tr>
           {/each}
         </tbody>
       </table>
@@ -421,8 +466,16 @@
   }
   .raster {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(236px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(var(--tile-min, 236px), 1fr));
     gap: 12px;
+  }
+  /* Full screen: the tiles fill the screen on a dark wall. */
+  .raster.wall {
+    align-content: start;
+    gap: 8px;
+    padding: 10px;
+    overflow-y: auto;
+    background: var(--paper);
   }
   .empty,
   .emptycell {
@@ -506,6 +559,14 @@
   }
   .c-stream {
     min-width: 200px;
+  }
+  .list .tbl th.thumb,
+  .list .tbl td.thumb {
+    width: 148px;
+    padding-right: 0;
+  }
+  .thumbbox {
+    width: 136px;
   }
   .c-src {
     min-width: 230px;

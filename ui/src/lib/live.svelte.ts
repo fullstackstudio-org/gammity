@@ -50,6 +50,8 @@ class LiveState {
   /** Closed minutes of the last hour, oldest first. */
   history = $state.raw<HistoryBucket[]>([]);
   historyLoaded = $state(false);
+  /** The newest preview picture per stream, from `stream.preview` events. */
+  previews = $state.raw<Record<string, { etag: string; time_ms: number }>>({});
   /** Per-stream settings of the running config. */
   streamConfig = $state.raw<Record<string, CfgStream>>({});
   /** The running config as the server sent it (secrets redacted). */
@@ -209,6 +211,13 @@ class LiveState {
           spark[id] = next;
         }
         this.spark = spark;
+        break;
+      }
+      case 'stream.preview': {
+        const known = this.previews[m.stream];
+        if (!known || m.time_ms >= known.time_ms) {
+          this.previews = { ...this.previews, [m.stream]: { etag: m.etag, time_ms: m.time_ms } };
+        }
         break;
       }
       case 'sessions.snapshot':

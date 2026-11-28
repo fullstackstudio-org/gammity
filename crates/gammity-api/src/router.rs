@@ -122,6 +122,7 @@ pub fn router_with_api(
                 .route("/config/reload", post(reload_config))
                 .route("/streams", get(list_streams))
                 .route("/streams/{id}/status", get(stream_status))
+                .route("/streams/{id}/preview.jpg", get(routes::preview::get))
                 .route("/streams/{id}/restart", post(restart_stream))
                 .route("/streams/{id}/input", post(select_input))
                 .route("/sessions", get(list_sessions))

@@ -1,11 +1,39 @@
 <script lang="ts">
-  // A 16:9 video frame. Until previews exist (phase 3) it is a calm placeholder that shows the
-  // video codec and the bit rate; the status sits on the frame as shape plus word.
+  // A 16:9 video frame. With a preview output it shows the real picture of the stream; the
+  // picture refreshes when the server announces a new one (`stream.preview`), not by polling
+  // (a stream whose preview is made on demand asks for a new picture every 15 seconds while the
+  // frame is on screen). Without a picture it is a calm placeholder that says why: no preview
+  // output, preview off, ffmpeg missing, waiting for the first picture, or an error. The status
+  // sits on the frame as shape plus word.
+  import { untrack } from 'svelte';
   import type { StreamRow } from '../api-types';
   import { bitrate } from '../format';
+  import { live } from '../live.svelte';
   import StatusMark from './StatusMark.svelte';
 
-  let { row, large = false }: { row: StreamRow; large?: boolean } = $props();
+  let {
+    row,
+    large = false,
+    compact = false,
+  }: { row: StreamRow; large?: boolean; compact?: boolean } = $props();
+
+  /** How often a stream with `on_demand` previews gets a new picture while it is in view. */
+  const ON_DEMAND_MS = 15_000;
+
+  let frame = $state<HTMLDivElement>();
+  let visible = $state(false);
+  let tick = $state(0);
+  let shown = $state<{ src: string; etag: string; timeMs: number } | null>(null);
+  let failure = $state<string | null>(null);
+  let seq = 0;
+
+  const preview = $derived(row.preview ?? null);
+  /** The newest picture the server told us about (a `stream.preview` event or the row). */
+  const latest = $derived.by(() => {
+    const event = live.previews[row.id];
+    const fromRow = preview?.etag && preview.time_ms ? { etag: preview.etag, time_ms: preview.time_ms } : null;
+    return event && (!fromRow || event.time_ms > fromRow.time_ms) ? event : fromRow;
+  });
 
   const headline = $derived(
     row.status === 'error'
@@ -16,16 +44,142 @@
           ? 'Waiting for signal'
           : (row.video_codec ?? 'No video'),
   );
+
+  /** What to say on the frame when there is no picture. */
+  const note = $derived.by(() => {
+    if (!preview || shown) return null;
+    switch (preview.state) {
+      case 'disabled':
+        return 'Preview is off';
+      case 'unavailable':
+        return 'Previews need ffmpeg';
+      case 'error':
+        return failure ?? preview.reason ?? 'Preview failed';
+      default:
+        return failure ?? 'Waiting for the first picture';
+    }
+  });
+
+  /** Seconds since the picture was made, by the server clock. */
+  const age = $derived(
+    shown ? Math.max(0, Math.round((live.now + live.clockOffsetMs - shown.timeMs) / 1000)) : null,
+  );
+  const ageText = $derived(
+    age === null || age < 5 ? null : age < 90 ? `${age} s ago` : `${Math.round(age / 60)} min ago`,
+  );
+  /** The picture is old news: the stream is not on air. */
+  const dim = $derived(row.status !== 'onair');
+
+  async function load(url: string) {
+    const mine = ++seq;
+    try {
+      const response = await fetch(url, { credentials: 'same-origin' });
+      if (!response.ok) {
+        const code = await response
+          .json()
+          .then((b: { error?: { message?: string } }) => b.error?.message)
+          .catch(() => undefined);
+        throw new Error(code ?? `HTTP ${response.status}`);
+      }
+      const blob = await response.blob();
+      if (mine !== seq) return;
+      const previous = shown?.src;
+      shown = {
+        src: URL.createObjectURL(blob),
+        etag: response.headers.get('etag') ?? '',
+        timeMs: Number(response.headers.get('x-preview-time-ms')) || live.now + live.clockOffsetMs,
+      };
+      failure = null;
+      if (previous) URL.revokeObjectURL(previous);
+    } catch (e) {
+      if (mine === seq) failure = e instanceof Error ? e.message : 'Preview failed';
+    }
+  }
+
+  const url = $derived(`/api/v1/streams/${encodeURIComponent(row.id)}/preview.jpg`);
+
+  // Only frames that are on screen (or just below) load pictures: a wall of 100 tiles does not
+  // fetch 100 pictures at once, and a tab in the background fetches nothing new.
+  $effect(() => {
+    const el = frame;
+    if (!el) return;
+    const observer = new IntersectionObserver(([entry]) => (visible = entry.isIntersecting), {
+      rootMargin: '160px',
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
+
+  // `enabled`: fetch when a newer picture exists than the one shown.
+  $effect(() => {
+    if (!visible || preview?.mode !== 'enabled') return;
+    const etag = latest?.etag;
+    if (!etag) return;
+    untrack(() => {
+      if (shown?.etag !== etag) void load(url);
+    });
+  });
+
+  // `on_demand`: asking is what makes the picture.
+  $effect(() => {
+    if (!visible || preview?.mode !== 'on_demand' || preview.state === 'unavailable') return;
+    void tick;
+    untrack(() => void load(url));
+    const timer = window.setInterval(() => (tick += 1), ON_DEMAND_MS);
+    return () => window.clearInterval(timer);
+  });
+
+  // A preview that went away (config change, stream removed) leaves no stale picture behind.
+  $effect(() => {
+    if (preview && preview.state !== 'disabled' && preview.state !== 'unavailable') return;
+    untrack(() => {
+      if (shown) {
+        URL.revokeObjectURL(shown.src);
+        shown = null;
+      }
+    });
+  });
+
+  $effect(() => () => {
+    if (shown) URL.revokeObjectURL(shown.src);
+  });
 </script>
 
-<div class="frame" class:large class:error={row.status === 'error'} class:off={row.status === 'off'}>
+<div
+  bind:this={frame}
+  class="frame"
+  class:large
+  class:compact
+  class:error={row.status === 'error'}
+  class:off={row.status === 'off'}
+  class:pic={shown !== null}
+>
+  {#if shown}
+    <img class="picture" class:dim src={shown.src} alt="Preview of {row.name}" decoding="async" />
+  {/if}
   <div class="badge"><StatusMark status={row.status} size={large ? 12 : 10} /></div>
-  <div class="center">
-    <div class="head display">{headline}</div>
-    {#if row.status === 'onair'}
-      <div class="sub num">{bitrate(row.bitrate_bps)}</div>
+  {#if shown}
+    {#if dim}
+      <div class="center over"><div class="head display">{headline}</div></div>
     {/if}
-  </div>
+    {#if !compact}
+      <div class="chip num">
+        {#if row.video_codec}<span>{row.video_codec}</span>{/if}
+        {#if row.status === 'onair'}<span>{bitrate(row.bitrate_bps)}</span>{/if}
+        {#if ageText}<span class="age" title="Age of this picture">{ageText}</span>{/if}
+      </div>
+    {/if}
+  {:else}
+    <div class="center">
+      <div class="head display">{headline}</div>
+      {#if row.status === 'onair'}
+        <div class="sub num">{bitrate(row.bitrate_bps)}</div>
+      {/if}
+      {#if note && !compact}
+        <div class="note" class:bad={preview?.state === 'error'} title={preview?.reason ?? undefined}>{note}</div>
+      {/if}
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -46,6 +200,17 @@
   .frame.off {
     opacity: 0.7;
   }
+  .picture {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    background: var(--frame);
+  }
+  .picture.dim {
+    filter: grayscale(0.85) brightness(0.55);
+  }
   .badge {
     position: absolute;
     top: 7px;
@@ -64,6 +229,10 @@
     justify-content: center;
     gap: 2px;
     text-align: center;
+    padding: 0 10px;
+  }
+  .center.over {
+    pointer-events: none;
   }
   .head {
     font-size: 22px;
@@ -74,8 +243,40 @@
     font-size: 13.5px;
     color: var(--frame-muted);
   }
+  .note {
+    margin-top: 4px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12.5px;
+    color: var(--frame-muted);
+  }
+  .note.bad {
+    color: #ff8a78;
+  }
+  .chip {
+    position: absolute;
+    right: 7px;
+    bottom: 7px;
+    display: flex;
+    gap: 8px;
+    padding: 1px 7px;
+    border-radius: 3px;
+    background: rgb(0 0 0 / 0.62);
+    color: #f1f5f4;
+    font-size: 12px;
+    line-height: 18px;
+  }
+  .age {
+    color: #ffd27a;
+  }
   .error .head {
     color: #ff8a78;
+  }
+  .over .head {
+    color: #fff;
+    text-shadow: 0 1px 6px rgb(0 0 0 / 0.7);
   }
   .large .head {
     font-size: 34px;
@@ -88,5 +289,22 @@
     left: 11px;
     font-size: 14px;
     padding: 2px 9px 2px 8px;
+  }
+  .large .chip {
+    right: 10px;
+    bottom: 10px;
+    font-size: 14px;
+    line-height: 22px;
+  }
+  .compact .badge {
+    top: 3px;
+    left: 3px;
+    padding: 0 4px;
+  }
+  .compact .head {
+    font-size: 12px;
+  }
+  .compact .sub {
+    display: none;
   }
 </style>
