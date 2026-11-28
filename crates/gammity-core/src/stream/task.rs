@@ -533,7 +533,12 @@ impl Failover {
         }
         let from = self.on_air.map(|i| self.input_id(i));
         let to = self.input_id(t);
-        tracing::info!(stream = %self.id, from = from.as_deref().unwrap_or("-"), to = %to, "input on air");
+        if self.ctl.all_failed() {
+            // Trying the inputs one by one while none delivers: not news every time.
+            tracing::debug!(stream = %self.id, from = from.as_deref().unwrap_or("-"), to = %to, "input selected");
+        } else {
+            tracing::info!(stream = %self.id, from = from.as_deref().unwrap_or("-"), to = %to, "input on air");
+        }
         self.sub = Some(sub);
         self.on_air = Some(t);
         self.had_input = true;
@@ -543,6 +548,32 @@ impl Failover {
     }
 
     fn on_event(&mut self, event: BackupEvent) {
+        // While every input has failed, the controller keeps cycling through them; each try is
+        // a switch and an input-down event. Keep the state (last switch) but log at debug and
+        // send no stream events, so an outage is one "all inputs failed" and not a flood.
+        if self.ctl.all_failed() {
+            match event {
+                BackupEvent::Switch { from, to, reason }
+                    if matches!(reason, SwitchReason::Failover(_)) =>
+                {
+                    let from_id = from.map(|i| self.input_id(i));
+                    let to_id = self.input_id(to);
+                    tracing::debug!(stream = %self.id, from = from_id.as_deref().unwrap_or("-"), to = %to_id, reason = %reason, "trying input");
+                    self.last_switch = Some(SwitchRecord {
+                        from: from_id,
+                        to: to_id,
+                        reason: reason.to_string(),
+                        at_ms: unix_ms(),
+                    });
+                    return;
+                }
+                BackupEvent::InputDown { input, cause } => {
+                    tracing::debug!(stream = %self.id, input = %self.input_id(input), %cause, "input unavailable");
+                    return;
+                }
+                _ => {}
+            }
+        }
         let (kind, input, from, reason) = match event {
             BackupEvent::Switch { from, to, reason } => {
                 let from_id = from.map(|i| self.input_id(i));

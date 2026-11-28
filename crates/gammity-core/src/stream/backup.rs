@@ -349,6 +349,9 @@ pub struct BackupController {
     manual: Option<usize>,
     started: bool,
     all_failed: bool,
+    /// Passive failovers in a row without the active input becoming healthy in between; a full
+    /// round of them means every input failed.
+    quiet_failovers: usize,
     preparing: bool,
     events: Vec<BackupEvent>,
 }
@@ -379,9 +382,16 @@ impl BackupController {
             manual: None,
             started: false,
             all_failed: false,
+            quiet_failovers: 0,
             preparing: false,
             events: Vec::new(),
         }
+    }
+
+    /// True while every input has failed (and the controller keeps trying them).
+    #[must_use]
+    pub fn all_failed(&self) -> bool {
+        self.all_failed
     }
 
     /// Number of inputs.
@@ -679,6 +689,10 @@ impl BackupController {
             self.switch(self.order[0], SwitchReason::Recovered);
             return;
         };
+        if self.health(a, now) == Health::Healthy {
+            self.quiet_failovers = 0;
+            self.all_failed = false;
+        }
         let down = self.down_for(a, now);
         let prepare_after = self.policy.start_delay.min(self.policy.down_after);
         self.preparing = down.is_some_and(|d| d >= prepare_after);
@@ -702,7 +716,17 @@ impl BackupController {
                 }
             }
             if next != a {
+                let announced = self.all_failed;
+                self.quiet_failovers += 1;
                 self.switch(next, SwitchReason::Failover(cause));
+                // A whole round without data: every input failed. Keep cycling (passive never
+                // gives up), but say so once.
+                if self.quiet_failovers >= self.order.len() {
+                    self.all_failed = true;
+                    if !announced {
+                        self.events.push(BackupEvent::AllFailed);
+                    }
+                }
             }
         }
     }
@@ -1141,6 +1165,55 @@ mod tests {
         eq.run_to(8.0);
         assert_eq!(eq.ctl.active(), Some(1));
         assert!(!eq.ctl.wants_running(0));
+    }
+
+    #[test]
+    fn passive_reports_all_failed_once_per_outage_and_keeps_cycling() {
+        let mut c = BackupController::new(
+            &[1, 2, 3].map(|priority| InputDesc {
+                priority,
+                initial_delay: Duration::from_secs(1),
+            }),
+            BackupPolicy {
+                mode: BackupMode::Passive,
+                ..policy()
+            },
+        );
+        let t0 = Instant::now();
+        c.tick(t0);
+        let mut now = t0;
+        let mut all_failed = 0;
+        let mut switches = 0;
+        for _ in 0..200 {
+            now += Duration::from_millis(500);
+            if let Some(a) = c.active() {
+                c.report(
+                    a,
+                    Conditions {
+                        no_data: true,
+                        ..Conditions::default()
+                    },
+                    now,
+                );
+            }
+            c.tick(now);
+            for e in c.take_events() {
+                match e {
+                    BackupEvent::AllFailed => all_failed += 1,
+                    BackupEvent::Switch { .. } => switches += 1,
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(all_failed, 1, "one report per outage");
+        assert!(switches > 3, "passive keeps trying every input");
+        assert!(c.all_failed());
+        // Data on the active input ends the outage.
+        let a = c.active().unwrap();
+        now += Duration::from_millis(500);
+        c.report(a, Conditions::default(), now);
+        c.tick(now + Duration::from_secs(5));
+        assert!(!c.all_failed());
     }
 
     #[test]
