@@ -1359,8 +1359,15 @@ impl Pump {
     ) {
         let recv = Instant::now();
         // An interrupting scan has the device: what comes out is not the configured
-        // transponder, so the streams get nothing.
+        // transponder, so the streams get nothing. A read can span the start or the end of a
+        // scan, so the chunk is dropped if a scan was active when the read started (end of a
+        // scan: the device may not be back yet) or is active now (start of a scan: the read may
+        // have blocked across the scan's tune).
+        let scanning = scanning || self.shared.scanning.load(Ordering::SeqCst);
         let attachment = attachment.filter(|_| !scanning);
+        // Likewise for the tables: data read across a retune may belong to either tune, so it
+        // only counts when the generation did not change during the read.
+        let same_generation = self.shared.generation.load(Ordering::SeqCst) == generation;
         aligner.push(data, |run| {
             let bytes = match run {
                 Aligned::Input { offset, packets } => data.slice(offset..offset + packets.len()),
@@ -1372,7 +1379,7 @@ impl Pump {
                     .si_pids
                     .contains((u16::from(p[1] & 0x1F) << 8) | u16::from(p[2]))
             });
-            if si {
+            if si && same_generation {
                 // Full queue: the monitor misses a repetition, never the stream.
                 let _ = self.si.try_send((generation, chunk.clone()));
             }
