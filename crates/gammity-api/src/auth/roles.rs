@@ -96,7 +96,9 @@ const MATRIX: &[(On, &str, Level)] = &[
     (On::Get, "/cas/*", Level::Read),
     // Config and users. Validation is admin-only as well: only admins edit the config.
     // `PUT /config`, stream create/replace/patch/delete and user changes are admin through
-    // the default for mutating methods.
+    // the default for mutating methods. So are the dry runs of those writes
+    // (`POST /config/plan`, `POST /streams/*/plan`, `/multiplexes/*/plan`, `/adapters/*/plan`):
+    // a plan needs the role of the write it simulates.
     (On::Post, "/config/reload", Level::Admin),
     (On::Post, "/config/validate", Level::Admin),
     (On::Get, "/users", Level::Admin),
@@ -226,6 +228,12 @@ mod tests {
         assert_eq!(required(&Method::PUT, "/users/ann"), Level::Admin);
         assert_eq!(required(&Method::POST, "/users/ann/password"), Level::Admin);
         assert_eq!(required(&Method::POST, "/auth/password"), Level::Read);
+        // Change plans need the role of the write (admin).
+        assert_eq!(required(&Method::POST, "/config/plan"), Level::Admin);
+        assert_eq!(required(&Method::POST, "/streams/a/plan"), Level::Admin);
+        assert_eq!(required(&Method::POST, "/streams/a/rename"), Level::Admin);
+        assert_eq!(required(&Method::POST, "/multiplexes/m/plan"), Level::Admin);
+        assert_eq!(required(&Method::POST, "/adapters/a1/plan"), Level::Admin);
         // Unknown mutations default to admin, unknown reads to read.
         assert_eq!(required(&Method::PUT, "/streams/a"), Level::Admin);
         assert_eq!(

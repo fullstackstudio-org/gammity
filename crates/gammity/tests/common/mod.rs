@@ -40,6 +40,12 @@ pub struct Server {
     pub app: axum::Router,
     pub addr: SocketAddr,
     pub cancel: CancellationToken,
+    /// Lock-free view on the running streams of the engine.
+    pub view: gammity_core::SupervisorView,
+    /// The source registry of the engine (shared sources and their counters).
+    pub sources: gammity_core::SourceRegistry,
+    /// Per-stream runtime records (analyzers) of the engine.
+    pub runtime: gammity_core::RuntimeRegistry,
     _watcher: gammity_config::ConfigWatcher,
 }
 
@@ -85,6 +91,9 @@ impl Server {
         play.set_trusted_proxies(store.config().http.trusted_proxies.clone());
         let mut monitoring = MonitoringManager::new(api.clone(), cancel.child_token());
         engine.apply(store.config()).await;
+        let view = engine.view();
+        let sources = engine.sources().clone();
+        let runtime = engine.runtime().clone();
         monitoring.apply(&store.config().monitoring.exporters);
         let app = router_with_api(Roles::ALL, Some(play.clone()), Some(api.clone()));
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -128,6 +137,9 @@ impl Server {
             app,
             addr,
             cancel,
+            view,
+            sources,
+            runtime,
             _watcher: watcher,
         }
     }
@@ -168,6 +180,40 @@ impl Server {
             headers,
             text: String::from_utf8_lossy(&bytes).into_owned(),
         }
+    }
+
+    /// One request with a JSON body (and optionally `If-Match`) as the loopback client.
+    pub async fn call_json(
+        &self,
+        method: Method,
+        uri: &str,
+        if_match: Option<&str>,
+        body: &Value,
+    ) -> Reply {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/json");
+        if let Some(rev) = if_match {
+            builder = builder.header("if-match", rev);
+        }
+        let mut request = builder.body(Body::from(body.to_string())).unwrap();
+        let peer: SocketAddr = "127.0.0.1:50000".parse().unwrap();
+        request.extensions_mut().insert(ConnectInfo(peer));
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        Reply {
+            status,
+            headers,
+            text: String::from_utf8_lossy(&bytes).into_owned(),
+        }
+    }
+
+    /// The short revision of the running config.
+    pub fn revision(&self) -> String {
+        self.store.revision().short().to_owned()
     }
 
     /// `POST /api/v1/auth/login` as `peer`.

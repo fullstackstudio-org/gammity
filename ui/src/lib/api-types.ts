@@ -468,6 +468,22 @@ export interface ChangePasswordRequest {
   new_password: string;
 }
 
+/** What a config change does at runtime: answer of the `.../plan` routes (a dry run, nothing
+ * is written) and `plan` of every successful config write (what was applied). */
+export interface ChangePlan {
+  /** The short revision the plan was computed against (for a write: the revision before it). */
+  base_revision: string;
+  /** What happens, most severe first. */
+  items: PlanItem[];
+  /** The largest severity of the items (`none` without items). */
+  severity: PlanSeverity;
+  /** One plain English sentence for the confirm dialog. */
+  summary: string;
+  /** Validation of the changed config, like `POST /config/validate`. When it is not valid
+   * there are no items and nothing could be applied. */
+  validation: ValidationResult;
+}
+
 /** What happens to one program in the CI module. */
 export type CiProgramStateInfo = "waiting" | "descrambling" | "ci_limit";
 
@@ -1624,6 +1640,43 @@ export interface PidsResponse {
 
 /** Pilot symbols. */
 export type Pilot = "auto" | "on" | "off";
+
+/** One thing a config change does at runtime. */
+export interface PlanItem {
+  /** The action of the config diff: for streams `update_meta`, `reconcile_outputs`,
+   * `restart`, `add`, `remove` or `rename` (a new id, see `POST /streams/{id}/rename`); for
+   * multiplexes `update_meta`, `reconcile_outputs`,
+   * `update_live`, `restart`, `added` or `removed`; for services `added`, `removed`,
+   * `replaced` or `updated_si`; for adapters `added`, `removed`, `live`, `retune` or
+   * `restart`; for sections `live`, `rebind_listeners`, `restart_streams`,
+   * `process_restart_required`, `reconnect_cam` or `reconnect_cas`. */
+  action: string;
+  /** Multiplexes (not the item itself) that this item touches. */
+  affected_multiplexes: string[];
+  /** Other streams (not the item itself) that this item touches. */
+  affected_streams: string[];
+  /** What happens, in plain English for operators. */
+  description: string;
+  /** The changed config fields, as paths such as `streams[a].outputs[u]` or
+   * `settings.flush_ms`. */
+  fields: string[];
+  /** The id of the stream, multiplex, adapter or `<multiplex>/<service_id>`, or the section
+   * name. */
+  id: string;
+  /** Whether viewers or receivers of some output see a gap or are disconnected. */
+  interrupts: boolean;
+  /** What it is about. */
+  kind: PlanItemKind;
+  /** How far this item reaches. */
+  severity: PlanSeverity;
+}
+
+/** What a plan item is about. */
+export type PlanItemKind = "stream" | "multiplex" | "service" | "adapter" | "section";
+
+/** How far a config change reaches, from nothing to a process restart. Ordered: the top-level
+ * severity of a plan is the largest of its items. */
+export type PlanSeverity = "none" | "meta" | "local" | "wide" | "global" | "process_restart";
 
 /** Physical layer scrambling of a DVB-S2 transponder. */
 export interface Pls {

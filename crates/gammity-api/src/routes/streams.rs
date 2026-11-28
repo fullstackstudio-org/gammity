@@ -15,13 +15,13 @@
 )]
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use gammity_config::{MutationError, redact};
 use serde_json::{Map, Value};
 
-use super::mutate::{self, edit_json, merge_patch};
+use super::mutate::{self, Mode, PlanAction, PlanQuery, edit_json, merge_patch};
 use crate::ApiState;
 use crate::dto::StreamWrite;
 use crate::router::{fail, ok};
@@ -66,12 +66,12 @@ fn require_object(body: &Value) -> Result<(), Response> {
     }
 }
 
-/// Parses the body and takes the revision out of it.
-fn prepare(headers: &HeaderMap, body: &Bytes) -> Result<(Value, String), Response> {
+/// Parses the body and takes the revision out of it (optional for a plan).
+fn prepare(headers: &HeaderMap, body: &Bytes, plan: bool) -> Result<(Value, Mode), Response> {
     let mut body = mutate::json_body(body)?;
-    let revision = mutate::revision_of(headers, Some(&mut body))?;
+    let mode = Mode::of(plan, headers, Some(&mut body))?;
     require_object(&body)?;
-    Ok((body, revision))
+    Ok((body, mode))
 }
 
 /// Checks that a stream body names `id` (or no id, which is filled in).
@@ -99,14 +99,14 @@ fn with_id(mut stream: Value, id: &str) -> Result<Value, MutationError> {
 
 async fn write(
     api: &ApiState,
-    revision: String,
+    mode: Mode,
     id: String,
     edit: impl FnOnce(&mut Vec<Value>) -> Result<(), MutationError> + Send + 'static,
 ) -> Response {
     let reply_id = id.clone();
-    mutate::run(
+    mutate::execute(
         api,
-        revision,
+        mode,
         move |config| edit_json(config, move |next, _| edit(streams_mut(next)?)),
         move |revision| StreamWrite {
             id: reply_id,
@@ -133,10 +133,14 @@ pub(crate) async fn create(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (stream, revision) = match prepare(&headers, &body) {
+    let (stream, mode) = match prepare(&headers, &body, false) {
         Ok(v) => v,
         Err(r) => return r,
     };
+    create_with(&api, mode, stream).await
+}
+
+async fn create_with(api: &ApiState, mode: Mode, stream: Value) -> Response {
     let Some(id) = stream.get("id").and_then(Value::as_str).map(str::to_owned) else {
         return fail(
             StatusCode::BAD_REQUEST,
@@ -146,7 +150,7 @@ pub(crate) async fn create(
         );
     };
     let new_id = id.clone();
-    write(&api, revision, id, move |streams| {
+    write(api, mode, id, move |streams| {
         if position(streams, &new_id).is_some() {
             return Err(MutationError::rejected(
                 409,
@@ -167,12 +171,16 @@ pub(crate) async fn replace(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (stream, revision) = match prepare(&headers, &body) {
+    let (stream, mode) = match prepare(&headers, &body, false) {
         Ok(v) => v,
         Err(r) => return r,
     };
+    replace_with(&api, mode, id, stream).await
+}
+
+async fn replace_with(api: &ApiState, mode: Mode, id: String, stream: Value) -> Response {
     let target = id.clone();
-    write(&api, revision, id, move |streams| {
+    write(api, mode, id, move |streams| {
         let i = position(streams, &target).ok_or_else(|| not_found(&target))?;
         streams[i] = with_id(stream, &target)?;
         Ok(())
@@ -187,12 +195,16 @@ pub(crate) async fn patch(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (patch, revision) = match prepare(&headers, &body) {
+    let (patch, mode) = match prepare(&headers, &body, false) {
         Ok(v) => v,
         Err(r) => return r,
     };
+    patch_with(&api, mode, id, patch).await
+}
+
+async fn patch_with(api: &ApiState, mode: Mode, id: String, patch: Value) -> Response {
     let target = id.clone();
-    write(&api, revision, id, move |streams| {
+    write(api, mode, id, move |streams| {
         let i = position(streams, &target).ok_or_else(|| not_found(&target))?;
         let mut stream = std::mem::replace(&mut streams[i], Value::Object(Map::new()));
         merge_patch(&mut stream, &patch);
@@ -213,17 +225,165 @@ pub(crate) async fn delete(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let revision = match mutate::revision_of(&headers, Some(&mut body)) {
-        Ok(r) => r,
+    let mode = match Mode::of(false, &headers, Some(&mut body)) {
+        Ok(m) => m,
         Err(r) => return r,
     };
+    delete_with(&api, mode, id).await
+}
+
+async fn delete_with(api: &ApiState, mode: Mode, id: String) -> Response {
     let target = id.clone();
-    write(&api, revision, id, move |streams| {
+    write(api, mode, id, move |streams| {
         let i = position(streams, &target).ok_or_else(|| not_found(&target))?;
         streams.remove(i);
         Ok(())
     })
     .await
+}
+
+/// `POST /streams/{id}/rename`: gives the stream a new id. Body `{ "id": "<new>" }`, optionally
+/// with `"stream": { ... }` to replace the stream's settings in the same save (its `id` may be
+/// left out, or be the old or the new id). Every reference follows in the same config change
+/// (see [`crate::plan::stream_references`]); the new id must not be used by a stream or a
+/// multiplex (409 `stream_exists`). The stream restarts under the new id (removal plus
+/// addition), so its play URLs change; the answer's `plan` says so.
+pub(crate) async fn rename(
+    State(api): State<ApiState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let (body, mode) = match prepare(&headers, &body, false) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    rename_with(&api, mode, id, body).await
+}
+
+async fn rename_with(api: &ApiState, mode: Mode, old: String, body: Value) -> Response {
+    let Some(new) = body.get("id").and_then(Value::as_str).map(str::to_owned) else {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "a rename needs the new \"id\"",
+            &[],
+        );
+    };
+    let replacement = match body.get("stream") {
+        None | Some(Value::Null) => None,
+        Some(v) if v.is_object() => Some(v.clone()),
+        Some(_) => {
+            return fail(
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                "\"stream\" must be a stream object",
+                &[],
+            );
+        }
+    };
+    let reply_id = new.clone();
+    let rename = (old != new).then(|| (old.clone(), new.clone()));
+    mutate::execute_with(
+        api,
+        mode,
+        move |config| {
+            edit_json(config, move |next, _| {
+                let taken = |list: Option<&Value>| {
+                    list.and_then(Value::as_array).is_some_and(|l| {
+                        l.iter()
+                            .any(|v| v.get("id").and_then(Value::as_str) == Some(&new))
+                    })
+                };
+                if old != new && (taken(next.get("streams")) || taken(next.get("multiplexes"))) {
+                    return Err(MutationError::rejected(
+                        409,
+                        "stream_exists",
+                        format!("a stream or multiplex with id '{new}' already exists"),
+                    ));
+                }
+                let streams = streams_mut(next)?;
+                let i = position(streams, &old).ok_or_else(|| not_found(&old))?;
+                if let Some(mut stream) = replacement {
+                    if let Value::Object(map) = &mut stream {
+                        match map.get("id").and_then(Value::as_str) {
+                            Some(id) if id != old && id != new => {
+                                return Err(MutationError::rejected(
+                                    400,
+                                    "id_mismatch",
+                                    format!(
+                                        "the stream in the body names '{id}', neither the old \
+                                         ('{old}') nor the new id ('{new}')"
+                                    ),
+                                ));
+                            }
+                            _ => {}
+                        }
+                    }
+                    streams[i] = stream;
+                }
+                if let Value::Object(map) = &mut streams[i] {
+                    map.insert("id".to_owned(), Value::String(new.clone()));
+                }
+                if old != new {
+                    crate::plan::stream_references(next, &old, Some(&new));
+                }
+                Ok(())
+            })
+        },
+        move |revision| StreamWrite {
+            id: reply_id,
+            revision: revision.short().to_owned(),
+        },
+        rename,
+    )
+    .await
+}
+
+/// `POST /streams/{id}/plan?action=create|replace|patch|delete|rename`: the
+/// [`crate::dto::ChangePlan`] of that write (body as for the write; `create` takes the id of
+/// the path), nothing is written.
+pub(crate) async fn plan(
+    State(api): State<ApiState>,
+    Path(id): Path<String>,
+    Query(query): Query<PlanQuery>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if query.is_rename() {
+        let (value, mode) = match prepare(&headers, &body, true) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        return rename_with(&api, mode, id, value).await;
+    }
+    let action = match query.action(true) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if action == PlanAction::Delete {
+        let mut body = match mutate::json_body(&body) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        let mode = match Mode::of(true, &headers, Some(&mut body)) {
+            Ok(m) => m,
+            Err(r) => return r,
+        };
+        return delete_with(&api, mode, id).await;
+    }
+    let (value, mode) = match prepare(&headers, &body, true) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    match action {
+        PlanAction::Create => match mutate::create_body_with_id(value, &id) {
+            Ok(stream) => create_with(&api, mode, stream).await,
+            Err(r) => r,
+        },
+        PlanAction::Patch => patch_with(&api, mode, id, value).await,
+        PlanAction::Replace | PlanAction::Delete => replace_with(&api, mode, id, value).await,
+    }
 }
 
 async fn set_enabled(

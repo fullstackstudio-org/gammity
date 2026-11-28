@@ -35,7 +35,7 @@ Roles (one matrix in `crates/gammity-api/src/auth/roles.rs`; unknown reads need 
 | `GET` anything (config with secrets as `***`, streams, sessions, logs, system, EPG, EPG exports, WebSocket) except users | yes | yes | yes | no |
 | `POST /auth/password` (own password, dashboard sessions only) | yes | yes | yes | no |
 | `POST /streams/{id}/restart`, `POST /streams/{id}/input`, `POST /streams/{id}/enable`, `POST /streams/{id}/disable`, `POST`/`DELETE /streams/{id}/image`, `POST /multiplexes/{id}/restart`, `POST /multiplexes/{id}/enable`, `POST /multiplexes/{id}/disable`, `DELETE /sessions/{id}`, `POST /epg/sources/{id}/refresh` | yes | yes | no | no |
-| `GET /users`, `POST /config/validate`, `POST /config/reload`, `POST /adapters/{id}/restart`, `POST`/`DELETE /adapters/{id}/scan`, `POST /adapters/{id}/scan/streams` and every other mutation (`PUT /config`, stream, multiplex and adapter create/replace/patch/delete, user changes) | yes | no | no | no |
+| `GET /users`, `POST /config/validate`, `POST /config/plan`, `POST /streams/{id}/rename`, `POST /streams/{id}/plan`, `POST /multiplexes/{id}/plan`, `POST /adapters/{id}/plan`, `POST /config/reload`, `POST /adapters/{id}/restart`, `POST`/`DELETE /adapters/{id}/scan`, `POST /adapters/{id}/scan/streams` and every other mutation (`PUT /config`, stream, multiplex and adapter create/replace/patch/delete, user changes) | yes | no | no | no |
 
 Enable/disable write `enabled` back to the file but count as stream (or multiplex) actions, like restart. Validation is
 admin-only: only admins can change the config, so only they need to check a draft.
@@ -85,7 +85,8 @@ the session.
 
 ## Responses
 
-Success: `{ "ok": true, "data": ..., "revision": "<revision of the running config>" }`.
+Success: `{ "ok": true, "data": ..., "revision": "<revision of the running config>" }`. Config writes add
+`"plan"`: the [change plan](#change-plans) of what was applied.
 Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "message" }] } }`.
 `GET /api/v1/health` only returns `{ "ok": true }`.
 
@@ -96,6 +97,9 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `GET /config` | running config (secrets as `***`), status of the file, `writable`, restart needed, warnings |
 | `PUT /config` | replace the whole config (body: the config, or `{ "config": ... }` as `GET /config` returns it) |
 | `POST /config/validate` | check a config like `PUT /config` would, without writing: `{ "valid", "problems": [{ "path", "message" }], "warnings" }` |
+| `POST /config/plan` | what `PUT /config` with this body would do at runtime, without writing: a [change plan](#change-plans) |
+| `POST /streams/{id}/rename` | give a stream a new id; every reference follows in the same change (see [Renaming a stream](#renaming-a-stream)) |
+| `POST /streams/{id}/plan`, `POST /multiplexes/{id}/plan`, `POST /adapters/{id}/plan` | the [change plan](#change-plans) of a create, replace, patch or delete of that entity (`?action=`), without writing |
 | `GET /config/schema` | JSON Schema of the config |
 | `POST /config/reload` | re-read the file; 422 `config_invalid` with the problems if it is invalid |
 | `GET /streams` | all streams from the config with status, active input, bitrate, errors, sessions |
@@ -177,9 +181,10 @@ Every change from the API is written back to the config file (AD-11); the file s
   again. `POST /auth/password` is the exception: without a revision it uses the running one.
 - **One at a time.** Mutations (and reloads) are serialised; of two changes based on the same revision exactly one
   succeeds, the other gets 409.
-- **Success** returns the new short revision (`revision`, also in `data`). The change is applied through the same
-  diff as a file reload (only affected streams restart; a name change restarts nothing) and announced as
-  `config.changed` with `source: "api"` over the WebSocket.
+- **Success** returns the new short revision (`revision`, also in `data`) and `plan`, the
+  [change plan](#change-plans) of what was applied (`severity: "none"` when nothing changed). The change is applied
+  through the same diff as a file reload (only affected streams restart; a name change restarts nothing) and
+  announced as `config.changed` with `source: "api"` over the WebSocket.
 - **Validation errors**: 422 `config_invalid` with one detail per problem, `path` in config notation, for example
   `streams[2].outputs[0].port` (stream routes use the full path too; a stream keeps its index, a new one is
   appended). Request errors have their own codes: `stream_not_found`, `stream_exists`, `multiplex_not_found`, `multiplex_exists`, `multiplex_disabled` (409, restart of
@@ -208,6 +213,97 @@ Every change from the API is written back to the config file (AD-11); the file s
   config and the old file stay. Writing back an unchanged, already canonical config does not touch the file (same
   revision). The file watcher ignores the store's own writes.
 - **Passwords** are hashed with argon2id on the server; plain passwords are never stored or logged.
+
+### Change plans
+
+A change plan says what a config change does to the running streams before (dry run) or after (write) it happens,
+so a confirm dialog can show its reach. It is computed from the config before and after the change with the same
+diff a reload uses ([operations: editing while running](operations.md#editing-while-running) lists the rules).
+
+| Route | Simulates | Body |
+|---|---|---|
+| `POST /config/plan` | `PUT /config` | the config, or `{ "config": ... }` |
+| `POST /streams/{id}/plan?action=replace` (default) | `PUT /streams/{id}` | the stream |
+| `POST /streams/{id}/plan?action=patch` | `PATCH /streams/{id}` | a merge patch |
+| `POST /streams/{id}/plan?action=create` | `POST /streams` | the new stream; its id is the `{id}` of the path (filled in when the body has none; another id is 400 `id_mismatch`) |
+| `POST /streams/{id}/plan?action=delete` | `DELETE /streams/{id}` | none |
+| `POST /streams/{id}/plan?action=rename` | `POST /streams/{id}/rename` | `{ "id": "<new>" }`, optionally with `"stream"` |
+| `POST /multiplexes/{id}/plan?action=...` | the same four multiplex writes | as for streams |
+| `POST /adapters/{id}/plan?action=replace\|create\|delete` | the adapter writes (adapters have no `PATCH`) | as for streams |
+
+- Nothing is written. Secret placeholders (`"***"`) are restored from the running config exactly like the write
+  does, so a form can plan the redacted entity it got from `GET`.
+- A plan needs the role of the write it simulates (admin). Enable and disable (operator) have no plan route; their
+  write answers with the applied plan.
+- The revision is optional. When one is sent (`If-Match` or `"revision"`) and it is not the running one, the answer is
+  409 `revision_conflict`, as for a write.
+- Request errors are those of the write (404 `stream_not_found`, 409 `stream_exists`, 409 `adapter_in_use`, 400
+  `id_mismatch`, `bad_json`, ...; an unknown `action` is 400 `bad_request`). A change that does not validate is
+  not an error: the answer is 200 with `validation.valid: false`, the problems with their paths, no items and
+  severity `none`.
+
+The answer (`data` of a plan route, `plan` of a write; type `ChangePlan` in the API schema):
+
+```json
+{
+  "base_revision": "35f6af4d59059c61",
+  "severity": "local",
+  "summary": "Only stream `a` restarts; the other 2 streams keep running.",
+  "items": [
+    {
+      "kind": "stream", "id": "a", "action": "restart", "severity": "local",
+      "description": "Restarts stream `a` (a short gap on its outputs, well under a second; viewers of its unchanged HTTP outputs stay connected).",
+      "interrupts": true, "affected_streams": [], "affected_multiplexes": [],
+      "fields": ["streams[a].processing"]
+    }
+  ],
+  "validation": { "valid": true, "problems": [], "warnings": [] }
+}
+```
+
+- `base_revision`: the revision the plan was computed against (for a write: the revision before it).
+- `severity`: the largest item severity, in this order: `none` (nothing changes), `meta` (only settings that apply
+  live, nothing is interrupted), `local` (only the edited streams, multiplexes or adapters restart or reconcile their
+  outputs), `wide` (other channels are touched: streams on a retuned adapter, the services of a restarted
+  multiplex, users of a reconnected softcam or CA system, multiplexes or `stream` inputs fed by a restarted stream),
+  `global` (every stream restarts, the HTTP listeners are rebound, or the default access rules of every stream
+  change) and `process_restart` (part of the change only takes effect after a process restart).
+- `summary`: one sentence for the dialog.
+- `items`, most severe first: `kind` (`stream`, `multiplex`, `service` with id `<multiplex>/<service_id>`,
+  `adapter`, `section`), the `action` of the diff (streams: `update_meta`, `reconcile_outputs`, `restart`, `add`,
+  `remove`; multiplexes: `update_meta`, `reconcile_outputs`, `update_live`, `restart`, `added`, `removed`;
+  services: `added`, `removed`, `replaced`, `updated_si`; adapters: `added`, `removed`, `live`, `retune`, `restart`;
+  a stream rename is one item with action `rename`; sections: `live`, `rebind_listeners`, `restart_streams`, `process_restart_required`, `reconnect_cam`,
+  `reconnect_cas`), its `severity`, a `description` in plain English, `interrupts` (viewers or receivers of some
+  output see a gap or are disconnected), `affected_streams` and `affected_multiplexes` (the other channels it
+  touches, not the item itself) and the changed `fields` as paths (`streams[a].outputs[u]`, `settings.flush_ms`,
+  `adapters[a1].tune`).
+- Streams that restart without a change of their own (because of `settings.flush_ms` or a new adapter
+  `descramble`) are not separate items: the cause lists them in `affected_streams`.
+- `validation`: as `POST /config/validate` (`valid`, `problems`, `warnings`).
+
+### Renaming a stream
+
+`POST /streams/{id}/rename` with `{ "id": "<new>" }` (admin, revision required) gives a stream a new id. With
+`"stream": { ... }` in the same body the stream's settings are replaced in the same save (its `id` may be left out,
+or be the old or the new id; another id is 400 `id_mismatch`). The new id follows the rules of every stream id and
+must not be used by another stream or a multiplex (they share one namespace): 409 `stream_exists`. The stream keeps
+its position in the list. `data` is `{ "id": "<new>", "revision" }`.
+
+Every reference to the old id is changed in the same config change: multiplex services (`multiplexes[].services[].stream`),
+`stream` inputs, EPG sources that read the stream's EIT (`epg.sources[].stream`), the `promo.stream` of every access
+policy (`auth.play`, `auth.publish`, `streams[].play`, `multiplexes[].play`, output and input policies), and the
+`packages`, `tokens[].streams` and `users[].streams` of static access backends. `streams[].image` keeps its value, so
+an uploaded picture keeps its old file name under `data_dir/images` and stays shown.
+
+The running stream is not re-keyed: it stops under the old id and starts under the new one (the diff sees a removal
+and an addition). Its viewers are disconnected and its URLs change: `/play/<old>` becomes `/play/<new>`, and so do
+the HLS, DASH and preview paths that use the default path or `{id}` in theirs. There is no redirect from the old
+URLs; players must use the new ones. The playlist `tvg-id` follows the id unless `tvg_id` or `epg.xmltv_id` is set,
+and EPG exports whose `channel_id` uses `{stream_id}` export the new id. Multiplexes that carry the stream replace
+that one service (a short gap on it). The plan (`POST /streams/{id}/plan?action=rename` before, `plan` of the answer
+after) shows all of this as one `rename` item: severity `local`, or `wide` when other streams or multiplexes refer
+to the stream, with the old and new URLs, the referring channels and the changed `fields`.
 
 ## WebSocket `/api/v1/ws`
 

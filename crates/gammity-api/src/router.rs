@@ -127,6 +127,7 @@ pub fn router_with_api(
                 .route("/config/schema", get(get_schema))
                 .route("/config/reload", post(reload_config))
                 .route("/config/validate", post(routes::config::validate))
+                .route("/config/plan", post(routes::config::plan))
                 .route("/streams", get(list_streams).post(routes::streams::create))
                 .route(
                     "/streams/{id}",
@@ -135,6 +136,8 @@ pub fn router_with_api(
                         .patch(routes::streams::patch)
                         .delete(routes::streams::delete),
                 )
+                .route("/streams/{id}/plan", post(routes::streams::plan))
+                .route("/streams/{id}/rename", post(routes::streams::rename))
                 .route("/streams/{id}/enable", post(routes::streams::enable))
                 .route("/streams/{id}/disable", post(routes::streams::disable))
                 .route(
@@ -148,6 +151,7 @@ pub fn router_with_api(
                         .patch(routes::multiplexes::patch)
                         .delete(routes::multiplexes::delete),
                 )
+                .route("/multiplexes/{id}/plan", post(routes::multiplexes::plan))
                 .route("/multiplexes/{id}/status", get(routes::multiplexes::status))
                 .route("/multiplexes/{id}/psi", get(routes::multiplexes::psi))
                 .route("/multiplexes/{id}/pids", get(routes::multiplexes::pids))
@@ -201,6 +205,7 @@ pub fn router_with_api(
                         .put(routes::adapters::replace)
                         .delete(routes::adapters::delete),
                 )
+                .route("/adapters/{id}/plan", post(routes::adapters::plan))
                 .route("/adapters/{id}/services", get(routes::adapters::services))
                 .route("/adapters/{id}/restart", post(routes::adapters::restart))
                 .route("/softcams", get(routes::cas::list))

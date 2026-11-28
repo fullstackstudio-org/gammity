@@ -7,8 +7,8 @@
 //! Stream rules (matched on `id`; a disabled stream counts as absent):
 //!
 //! - identical: [`StreamChange::Unchanged`];
-//! - only `name`, `description`, `tags`, `category`, `logo`, `tvg_id`, `play`, `epg`, `backup` or `processing.service`
-//!   differ: [`StreamChange::UpdateMeta`] (a new service name only moves the SDT version, new
+//! - only `name`, `description`, `tags`, `category`, `logo`, `image`, `tvg_id`, `play`, `packages`, `epg`, `backup` or
+//!   `processing.service` differ: [`StreamChange::UpdateMeta`] (a new service name only moves the SDT version, new
 //!   `backup` values reach the running failover controller)
 //!   (the datapath keeps running; a changed `epg` only re-points the stream's EIT generator,
 //!   but adding or removing `epg` restarts the stream, see [`datapath`]);
@@ -212,6 +212,28 @@ pub enum SectionAction {
     ReconnectCas,
 }
 
+impl SectionAction {
+    /// Stable lowercase name, for logs and the API.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Live => "live",
+            Self::RebindListeners => "rebind_listeners",
+            Self::RestartStreams => "restart_streams",
+            Self::ProcessRestartRequired => "process_restart_required",
+            Self::ReconcileAdapters => "reconcile_adapters",
+            Self::ReconnectCam => "reconnect_cam",
+            Self::ReconnectCas => "reconnect_cas",
+        }
+    }
+}
+
+impl fmt::Display for SectionAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// One changed global section.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SectionDiff {
@@ -410,7 +432,8 @@ pub fn stream_change(old: &Stream, new: &Stream) -> StreamChange {
 
 /// The stream without the fields that can change while the stream task keeps running.
 ///
-/// `backup` reaches the running failover controller live.
+/// `backup` reaches the running failover controller live. `image` (the dashboard picture) and
+/// `packages` (read by the access backends on every decision) are only read by the API.
 /// `processing.service` (and `name`, its fallback) reach a running stream live: the SDT is
 /// rebuilt with the next version and nothing else changes. With an `epg` section the EIT is
 /// generated (whatever `psi.eit` says) and the generator follows the section's contents live,
@@ -428,6 +451,8 @@ fn datapath(s: &Stream) -> Stream {
         tags: Vec::new(),
         category: None,
         logo: None,
+        image: None,
+        packages: Vec::new(),
         tvg_id: None,
         epg: s.epg.as_ref().map(|_| crate::model::StreamEpg {
             source: String::new(),
@@ -681,6 +706,9 @@ mod tests {
             r#", "name": "Nieuw""#,
             r#", "description": "x""#,
             r#", "tags": ["nieuws"]"#,
+            // The dashboard picture and the access packages are read by the API only.
+            r#", "image": "images/a.png""#,
+            r#", "packages": ["gold"]"#,
         ] {
             let b = config(&stream("a", &format!("{OUT_UDP}{body}")), "");
             assert_eq!(

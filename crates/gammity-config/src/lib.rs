@@ -27,8 +27,8 @@ pub use model::Config;
 pub use schema::{json_schema, json_schema_pretty};
 pub use secret::{Secret, SecretError, SecretKind};
 pub use store::{
-    ChangeSource, ConfigEvent, ConfigProblem, ConfigSnapshot, ConfigStatus, ConfigStore,
-    MutationError, ReloadOutcome, Revision,
+    AppliedMutation, ChangeSource, ConfigEvent, ConfigProblem, ConfigSnapshot, ConfigStatus,
+    ConfigStore, MutationError, ReloadOutcome, Revision,
 };
 pub use validate::{Issue, Severity, has_errors, validate};
 pub use watch::{ConfigWatcher, DEBOUNCE, WatchError};
