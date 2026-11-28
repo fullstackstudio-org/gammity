@@ -13,6 +13,8 @@
 //! - [`PreviewFactory`]: JPEG pictures of the stream made with `ffmpeg` (mode `disabled`,
 //!   `on_demand` or `enabled`); registers its path in the [`PreviewRegistry`] of the
 //!   [`PlayRegistry`].
+//! - [`ModulatorFactory`]: a DVB modulator card (experimental); reports itself unavailable on a
+//!   host without the device.
 //! - [`HlsFactory`]: HLS with TS segments kept in memory; registers its base path in the
 //!   [`HlsRegistry`] of the [`PlayRegistry`] (playlist and segments are served by the play
 //!   router), with one session per HLS client; with `container: "fmp4"` the segments are
@@ -27,6 +29,7 @@
 pub mod dash;
 pub mod hls;
 pub mod http_ts;
+pub mod modulator;
 #[allow(unsafe_code)] // Interface lookups (`getifaddrs`, `if_nametoindex`) need libc; see `net`.
 mod net;
 pub mod pacer;
@@ -54,6 +57,7 @@ pub use hls::{
 pub use http_ts::{
     ClientRequest, ClientStream, HttpTsFactory, PlayEndpoint, PlayRegistry, PlayRegistryError,
 };
+pub use modulator::ModulatorFactory;
 pub use preview::{
     FfmpegDecoder, PreviewDecoder, PreviewEndpoint, PreviewError, PreviewEvent, PreviewFactory,
     PreviewImage, PreviewParams, PreviewRegistry, PreviewReply, PreviewRuntime, PreviewState,
@@ -78,7 +82,7 @@ pub enum OutputBuildError {
 /// Builds the output factory for one configured output of stream `stream_id`.
 ///
 /// Supports every output type: `udp` (including RTP), `http_ts`, `hls` (TS and fMP4), `dash`,
-/// `srt` and `preview`. HTTP outputs register their path in `play`; SRT listener callers are
+/// `srt`, `preview` and `modulator`. HTTP outputs register their path in `play`; SRT listener callers are
 /// recorded in the session registry of `play`. [`OutputBuildError::Unsupported`] is kept for
 /// options a build does not implement.
 pub fn factory_for(
@@ -119,6 +123,7 @@ pub fn factory_for_mux(
         Output::Hls(_) => Err(OutputBuildError::Unsupported("hls on a multiplex")),
         Output::Dash(_) => Err(OutputBuildError::Unsupported("dash on a multiplex")),
         Output::Preview(_) => Err(OutputBuildError::Unsupported("preview on a multiplex")),
+        Output::Modulator(_) => Err(OutputBuildError::Unsupported("modulator on a multiplex")),
     }
 }
 
@@ -145,5 +150,6 @@ fn factory_with_name(
             o,
             play.sessions().clone(),
         )?)),
+        Output::Modulator(o) => Ok(Arc::new(ModulatorFactory::new(stream_id, o)?)),
     }
 }

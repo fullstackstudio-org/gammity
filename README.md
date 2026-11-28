@@ -54,6 +54,8 @@ For UI development run `npm run dev` in `ui/`; the dev server proxies `/api` to
 - [docs/api.md](docs/api.md): the REST and WebSocket API.
 - [docs/dvb.md](docs/dvb.md): receiving from DVB tuners (satellite, terrestrial, cable): configuration, scanning, running without root, troubleshooting.
 - [docs/cas.md](docs/cas.md): descrambling.
+- [docs/auth-backend.md](docs/auth-backend.md): access control: tokens, packages, promo redirects, HTTP and middleware backends.
+- [docs/modulators.md](docs/modulators.md): DVB modulator outputs (experimental).
 - [docs/epg.md](docs/epg.md): the program guide.
 - [docs/multiplex.md](docs/multiplex.md): multiplexes.
 - [docs/operations.md](docs/operations.md): TLS, metrics, playlists, logging.

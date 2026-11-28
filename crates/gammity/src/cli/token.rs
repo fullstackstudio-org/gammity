@@ -5,7 +5,8 @@ use std::net::IpAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, anyhow, bail};
-use gammity_config::model::{ApiToken, Role};
+use gammity_api::auth::token_format::{Signing, sign_query};
+use gammity_config::model::{ApiToken, Role, TokenFormat};
 
 /// Creates a random API token, prints it once on stderr and prints the `api_tokens[]` entry
 /// (with only the SHA-256 hash) as JSON on stdout.
@@ -26,10 +27,16 @@ pub fn create(name: &str, role: Role) -> Result<()> {
     Ok(())
 }
 
-/// The query string (`token=...&expires=...`) that admits a client to `stream` for
-/// `ttl_s` seconds under a `require: "token"` policy. The secret is read from the
-/// `GAMMITY_TOKEN_SECRET` environment variable or, when unset, from stdin (one line).
-pub fn sign(stream: &str, ttl_s: u64, ip: Option<IpAddr>) -> Result<()> {
+/// The query string (`token=...&expires=...`, or the shape of `format`) that admits a client
+/// to `stream` for `ttl_s` seconds under a `require: "token"` policy. The secret is read from
+/// the `GAMMITY_TOKEN_SECRET` environment variable or, when unset, from stdin (one line).
+pub fn sign(
+    stream: &str,
+    ttl_s: u64,
+    ip: Option<IpAddr>,
+    format: TokenFormat,
+    path: Option<&str>,
+) -> Result<()> {
     let secret = match std::env::var("GAMMITY_TOKEN_SECRET") {
         Ok(s) if !s.is_empty() => s,
         _ => {
@@ -51,13 +58,41 @@ pub fn sign(stream: &str, ttl_s: u64, ip: Option<IpAddr>) -> Result<()> {
         .duration_since(UNIX_EPOCH)
         .map_err(|_| anyhow!("system clock is before 1970"))?
         .as_secs();
-    println!("{}", query(&secret, stream, now + ttl_s, ip));
+    let default_path = format!("/play/{stream}");
+    let salt = gammity_api::auth::crypto::random_hex(8)
+        .ok_or_else(|| anyhow!("no random bytes available"))?;
+    println!(
+        "{}",
+        sign_query(
+            format,
+            &Signing {
+                secret: secret.as_bytes(),
+                stream,
+                path: path.unwrap_or(&default_path),
+                expires: now + ttl_s,
+                start: now.saturating_sub(10),
+                ip,
+                salt: &salt,
+            },
+        )
+    );
     Ok(())
 }
 
+#[cfg(test)]
 fn query(secret: &str, stream: &str, expires: u64, ip: Option<IpAddr>) -> String {
-    let token = gammity_api::auth::sign_play_token(secret.as_bytes(), stream, expires, ip);
-    format!("token={token}&expires={expires}")
+    sign_query(
+        TokenFormat::Gammity,
+        &Signing {
+            secret: secret.as_bytes(),
+            stream,
+            path: "",
+            expires,
+            start: 0,
+            ip,
+            salt: "",
+        },
+    )
 }
 
 #[cfg(test)]

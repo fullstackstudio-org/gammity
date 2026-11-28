@@ -97,6 +97,10 @@ pub struct AccessRequest {
     pub token: Option<String>,
     /// All query parameters of an HTTP client, raw.
     pub query: Vec<(String, String)>,
+    /// Path of the HTTP request (without the query), as the client sent it.
+    pub path: Option<String>,
+    /// `Host` header of the HTTP request.
+    pub host: Option<String>,
     /// The SRT stream id of an SRT caller, raw.
     pub srt_streamid: Option<String>,
     /// The user already authenticated by the transport (dashboard session cookie or API
@@ -122,6 +126,8 @@ impl AccessRequest {
             user_agent: None,
             token: None,
             query: Vec::new(),
+            path: None,
+            host: None,
             srt_streamid: None,
             user: None,
             session_id: None,
@@ -227,6 +233,9 @@ pub struct Decision {
     /// Ask the decider again this often while the session runs; a refusal closes the
     /// session with [`REASON_ACCESS_REVOKED`]. Ignored when `allow` is false.
     pub recheck: Option<Duration>,
+    /// Where an HTTP client that is refused should be sent instead of getting a 401/403
+    /// (the `promo` of the policy). Ignored when `allow` is true.
+    pub redirect: Option<String>,
 }
 
 impl Decision {
@@ -240,6 +249,7 @@ impl Decision {
             max_duration: None,
             deny: DenyKind::Forbidden,
             recheck: None,
+            redirect: None,
         }
     }
 
@@ -263,6 +273,7 @@ impl Decision {
             max_duration: None,
             deny,
             recheck: None,
+            redirect: None,
         }
     }
 

@@ -67,6 +67,11 @@ pub struct Stream {
     /// Access policy for this stream; replaces `auth.play`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play: Option<PlayPolicy>,
+    /// Packages (subscription groups) this stream belongs to. A static or middleware
+    /// backend admits a client whose entry lists packages only when the stream is in one of
+    /// them; entries without `streams` and `packages` stay valid for every stream.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packages: Vec<String>,
 }
 
 /// On-demand operation of a stream.

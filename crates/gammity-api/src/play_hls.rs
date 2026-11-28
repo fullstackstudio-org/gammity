@@ -172,6 +172,11 @@ pub(super) async fn admit(
     access.ip = ip;
     access.user_agent.clone_from(&user_agent);
     access.query = raw_query(uri.query());
+    access.path = Some(uri.path().to_owned());
+    access.host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(|h| h.chars().take(MAX_USER_AGENT).collect());
     access.token.clone_from(&token);
     access.user = state
         .auth
@@ -180,13 +185,9 @@ pub(super) async fn admit(
         .and_then(|p| p.user);
     let decision = state.registry.sessions().access().decide(&access).await;
     if !decision.allow {
-        let status = match decision.deny {
-            DenyKind::Unauthorized => StatusCode::UNAUTHORIZED,
-            DenyKind::Forbidden => StatusCode::FORBIDDEN,
-        };
         let reason = decision.reason.as_deref().unwrap_or("access denied");
         tracing::debug!(%stream, client = ?ip, protocol = protocol.as_str(), %reason, "segmented client refused");
-        return Err(Box::new((status, format!("{reason}\n")).into_response()));
+        return Err(Box::new(refusal(&decision)));
     }
     Ok(SegmentClient {
         remote,
@@ -200,6 +201,28 @@ pub(super) async fn admit(
         query: uri.query().map(sanitize_query).unwrap_or_default(),
         raw_query: uri.query().map(str::to_owned),
     })
+}
+
+/// The response for a refused client: a redirect to the policy's promo when it has one, else
+/// 401 or 403 with the reason.
+pub(super) fn refusal(decision: &gammity_core::access::Decision) -> Response {
+    if let Some(location) = decision
+        .redirect
+        .as_deref()
+        .and_then(|l| HeaderValue::from_str(l).ok())
+    {
+        let mut r = (StatusCode::FOUND, "access denied, see the promo\n").into_response();
+        let h = r.headers_mut();
+        h.insert(header::LOCATION, location);
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return r;
+    }
+    let status = match decision.deny {
+        DenyKind::Unauthorized => StatusCode::UNAUTHORIZED,
+        DenyKind::Forbidden => StatusCode::FORBIDDEN,
+    };
+    let reason = decision.reason.as_deref().unwrap_or("access denied");
+    (status, format!("{reason}\n")).into_response()
 }
 
 /// An fMP4 file (init or media segment): never changes, so it is cached for long.

@@ -75,7 +75,15 @@ fn schema_is_strict_and_complete() {
     let output_types = type_consts(&schema["$defs"]["Output"]["oneOf"]);
     assert_eq!(
         output_types,
-        ["udp", "http_ts", "hls", "dash", "srt", "preview"]
+        [
+            "udp",
+            "http_ts",
+            "hls",
+            "dash",
+            "srt",
+            "preview",
+            "modulator"
+        ]
     );
 
     // Multiplexes are a real section now, with a typed delivery descriptor.

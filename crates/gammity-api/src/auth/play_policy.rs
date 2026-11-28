@@ -4,16 +4,21 @@
 //! empty), then `require`:
 //!
 //! - `none`: admitted.
-//! - `token`: a signed token in the URL, `?token=<hex>&expires=<unix seconds>`, where
-//!   `token = hex(HMAC-SHA256(token_secret, "<stream>|<expires>"))`, or with
+//! - `token`: a signed token in the URL, in the `token_format` of the policy (see
+//!   [`super::token_format`]). The default, `gammity`, is `?token=<hex>&expires=<unix
+//!   seconds>` where `token = hex(HMAC-SHA256(token_secret, "<stream>|<expires>"))`, or with
 //!   `token_bind_ip` `"<stream>|<expires>|<client ip>"`. The stream id (not the URL path) is
-//!   signed, so one token covers every URL of the stream (HTTP-TS now, HLS/DASH playlists and
-//!   segments later). Create tokens with `gammity token sign`.
+//!   signed, so one token covers every URL of the stream. Create tokens with
+//!   `gammity token sign`.
 //! - `user`: a logged-in dashboard user or an API token (session cookie or
 //!   `Authorization: Bearer`), of any role.
 //!
 //! `require` is enforced for HTTP protocols (HTTP-TS, HLS, DASH) only; SRT callers and SRT
 //! publishers are checked by the address lists and the backend.
+//!
+//! Before all of that, a token listed in `auth.token_deny` (revoked) is refused by every
+//! policy. After it, a refused HTTP client is redirected to the policy's `promo` when it has
+//! one.
 //!
 //! Then, when the policy names a `backend` (an entry of `auth.backends`), that backend must
 //! admit the client as well (see [`super::backend`]). Precedence, first refusal wins:
@@ -38,11 +43,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use gammity_config::ConfigStore;
-use gammity_config::model::{Config, Input, Output, PlayPolicy, PlayRequire};
+use gammity_config::model::{Config, Input, Output, PlayPolicy, PlayRequire, Promo, Stream};
 use gammity_core::access::{AccessDecider, AccessProtocol, AccessRequest, Decision};
 
 use super::backend::BackendSet;
 use super::crypto::{ct_eq, hex, hmac_sha256};
+use super::token_format;
 
 /// The stream access policy, reading the current config on every decision (so a reload
 /// applies to the next client and to the next re-check).
@@ -74,6 +80,25 @@ impl AccessDecider for PolicyDecider {
     async fn decide(&self, request: &AccessRequest) -> Decision {
         let config = self.config.config();
         let policy = request_policy(&config, request);
+        let mut answer = self.decide_inner(&config, policy, request).await;
+        if !answer.allow {
+            answer.redirect = promo_location(&config, policy, request);
+        }
+        answer
+    }
+}
+
+impl PolicyDecider {
+    async fn decide_inner(
+        &self,
+        config: &Arc<Config>,
+        policy: &PlayPolicy,
+        request: &AccessRequest,
+    ) -> Decision {
+        if token_revoked(config, policy, request) {
+            tracing::debug!(stream = %request.stream, client = ?request.ip, "revoked token refused");
+            return Decision::forbidden("token revoked");
+        }
         let decision = decide_with(policy, request, now_unix());
         let Some(id) = policy.backend.as_deref() else {
             return decision;
@@ -81,18 +106,82 @@ impl AccessDecider for PolicyDecider {
         if !decision.allow {
             return decision;
         }
-        let Some(backend) = self.backends.get(&config, id) else {
+        let Some(backend) = self.backends.get(config, id) else {
             // Validation refuses unknown ids; fail closed if one slips through.
             tracing::warn!(stream = %request.stream, backend = id, "access backend not defined; refusing the client");
             return Decision::forbidden("access backend not available");
         };
-        let mut answer = backend.decide(request).await;
+        let packages: &[String] = config
+            .stream(request.stream.as_str())
+            .map_or(&[], |s: &Stream| s.packages.as_slice());
+        let mut answer = backend.decide(request, packages).await;
         if answer.allow {
             answer.user = answer.user.or(decision.user);
             answer.recheck = backend.recheck();
         }
         answer
     }
+}
+
+/// Whether the token the client presented is on `auth.token_deny`.
+fn token_revoked(config: &Config, policy: &PlayPolicy, request: &AccessRequest) -> bool {
+    if config.auth.token_deny.is_empty() {
+        return false;
+    }
+    let decode = |t: &str| {
+        if request.protocol.is_http() {
+            super::backend::percent_decode(t)
+        } else {
+            t.to_owned()
+        }
+    };
+    // The token of the policy's format, plus the plain `token` parameter (or SRT `s=`),
+    // which is what static and middleware backends look at.
+    let candidates = [
+        token_format::presented(policy.token_format, request).map(decode),
+        request
+            .token
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .map(decode),
+    ];
+    config.auth.token_deny.iter().any(|denied| {
+        let Ok(denied) = denied.resolve() else {
+            return false;
+        };
+        candidates
+            .iter()
+            .flatten()
+            .any(|t| ct_eq(denied.as_bytes(), t.as_bytes()))
+    })
+}
+
+/// Where a refused client goes instead of getting a 401/403: the `promo` of the policy for
+/// HTTP-TS, HLS and DASH clients, never for the promo stream itself (no redirect loop).
+fn promo_location(config: &Config, policy: &PlayPolicy, request: &AccessRequest) -> Option<String> {
+    if !matches!(
+        request.protocol,
+        AccessProtocol::HttpTs | AccessProtocol::Hls | AccessProtocol::Dash
+    ) || request.recheck
+    {
+        return None;
+    }
+    let Promo { stream, url } = policy.promo.as_ref()?;
+    if let Some(url) = url {
+        return Some(url.clone());
+    }
+    let target = config.stream(stream.as_deref()?)?;
+    if target.id == request.stream.as_str() {
+        return None;
+    }
+    target.outputs.iter().find_map(|o| match o {
+        Output::HttpTs(h) if h.enabled => Some(
+            h.path
+                .clone()
+                .unwrap_or_else(|| format!("/play/{}", target.id)),
+        ),
+        _ => None,
+    })
 }
 
 /// The policy that applies to `request`: [`effective_policy`] for play clients,
@@ -176,29 +265,13 @@ fn check_token(policy: &PlayPolicy, request: &AccessRequest, now: u64) -> Result
         tracing::warn!(stream = %request.stream, "play token secret cannot be resolved; refusing clients");
         return Err("token check not configured");
     };
-    let token = request
-        .token
-        .as_deref()
-        .filter(|t| !t.is_empty())
-        .ok_or("token required")?;
-    let expires: u64 = request
-        .query_param("expires")
-        .and_then(|e| e.parse().ok())
-        .ok_or("token expiry missing")?;
-    if expires <= now {
-        return Err("token expired");
-    }
-    let ip = if policy.token_bind_ip {
-        Some(request.ip.ok_or("client address unknown")?)
-    } else {
-        None
-    };
-    let expected = sign_play_token(secret.as_bytes(), request.stream.as_str(), expires, ip);
-    if ct_eq(expected.as_bytes(), token.to_ascii_lowercase().as_bytes()) {
-        Ok(())
-    } else {
-        Err("invalid token")
-    }
+    token_format::check(
+        policy.token_format,
+        secret.as_bytes(),
+        policy.token_bind_ip,
+        request,
+        now,
+    )
 }
 
 /// The token for `stream` valid until `expires` (Unix seconds), optionally bound to `ip`.

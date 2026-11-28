@@ -845,3 +845,197 @@ fn srt_filter_and_bandwidth_options_are_checked() {
     c["streams"][0]["outputs"] = json!([]);
     assert_valid(&c);
 }
+
+#[test]
+fn stream_packages_are_checked_and_grant_backend_packages() {
+    let mut c = base();
+    c["auth"] = json!({ "backends": [
+        { "type": "static", "id": "list",
+          "tokens": [{ "token": "t0ken-value", "packages": ["gold"] }] }
+    ] });
+    // `gold` is neither a backend package nor declared by a stream.
+    assert_error(&c, "auth.backends[0].tokens[0].packages", "\"gold\"");
+    // A stream that declares it makes the reference valid.
+    stream(&mut c, 0)["packages"] = json!(["gold"]);
+    assert_valid(&c);
+    stream(&mut c, 0)["packages"] = json!(["gold", "gold"]);
+    assert_error(&c, "streams[0].packages[1]", "listed twice");
+    stream(&mut c, 0)["packages"] = json!(["has space"]);
+    assert_error(&c, "streams[0].packages[0]", "without spaces");
+    stream(&mut c, 0)["packages"] = json!([""]);
+    assert_error(&c, "streams[0].packages[0]", "1 to 64");
+}
+
+#[test]
+fn promo_token_format_and_token_deny_are_checked() {
+    let mut c = base();
+    c["streams"].as_array_mut().unwrap().push(json!({
+        "id": "promo",
+        "inputs": [{ "id": "i", "type": "udp", "address": "239.1.1.2", "port": 5000 }],
+        "outputs": [{ "id": "o", "type": "http_ts", "path": "/promo.ts" }]
+    }));
+    c["auth"] = json!({
+        "play": { "require": "token", "token_secret": "secret-value",
+                  "token_format": "nginx_secure_link_md5", "promo": { "stream": "promo" } },
+        "token_deny": ["revoked-token"]
+    });
+    assert_valid(&c);
+
+    let mut bad = c.clone();
+    bad["auth"]["play"]["promo"] = json!({});
+    assert_error(&bad, "auth.play.promo", "exactly one");
+    let mut bad = c.clone();
+    bad["auth"]["play"]["promo"] = json!({ "stream": "promo", "url": "/x" });
+    assert_error(&bad, "auth.play.promo", "exactly one");
+    let mut bad = c.clone();
+    bad["auth"]["play"]["promo"] = json!({ "stream": "missing" });
+    assert_error(&bad, "auth.play.promo.stream", "does not exist");
+    let mut bad = c.clone();
+    stream(&mut bad, 1)["outputs"] = json!([]);
+    assert_error(&bad, "auth.play.promo.stream", "no enabled http_ts output");
+    for url in ["ftp://x", "//evil.example", "relative", "/a b"] {
+        let mut bad = c.clone();
+        bad["auth"]["play"]["promo"] = json!({ "url": url });
+        assert_error(&bad, "auth.play.promo.url", "http://");
+    }
+    for url in ["https://example.net/subscribe", "/subscribe"] {
+        let mut ok = c.clone();
+        ok["auth"]["play"]["promo"] = json!({ "url": url });
+        assert_valid(&ok);
+    }
+    // Promo does nothing for SRT publishers.
+    let mut warn = c.clone();
+    warn["auth"]["publish"] = json!({ "promo": { "url": "/x" } });
+    assert_warning(&warn, "auth.publish.promo", "SRT publishers");
+    // A format without `require: "token"` does nothing.
+    let mut warn = c.clone();
+    warn["auth"]["play"]["require"] = json!("none");
+    assert_warning(&warn, "auth.play.token_format", "no effect");
+    // Unknown format.
+    let mut bad = c.clone();
+    bad["auth"]["play"]["token_format"] = json!("rot13");
+    assert!(gammity_config::parse_value(&bad).is_err());
+    // An empty revoked token would match clients without one.
+    let mut bad = c.clone();
+    bad["auth"]["token_deny"] = json!([""]);
+    assert_error(&bad, "auth.token_deny[0]", "must not be empty");
+}
+
+#[test]
+fn middleware_backends_are_checked() {
+    let mut c = base();
+    c["auth"] = json!({
+        "backends": [
+            { "type": "ministra", "id": "ministra", "url": "https://portal.example/",
+              "query": { "key": "${env:GAMMITY_TEST_UNSET_KEY}" } },
+            { "type": "smarty", "id": "smarty", "url": "https://smarty.example" },
+            { "type": "iptvportal", "id": "iptvportal", "url": "https://go.example/auth/",
+              "on_error": "allow", "recheck_s": 2 }
+        ],
+        "play": { "backend": "smarty" }
+    });
+    assert_valid(&c);
+    assert_warning(&c, "auth.backends[0].query.key", "GAMMITY_TEST_UNSET_KEY");
+    assert_warning(&c, "auth.backends[2].on_error", "admits every client");
+    assert_warning(&c, "auth.backends[2].recheck_s", "5 s");
+
+    let mut bad = c.clone();
+    bad["auth"]["backends"][1]["url"] = json!("smarty.example");
+    assert_error(&bad, "auth.backends[1].url", "http://");
+    let mut bad = c.clone();
+    bad["auth"]["backends"][0]["id"] = json!("smarty");
+    assert_error(&bad, "auth.backends[1].id", "also appears");
+    let mut bad = c.clone();
+    bad["auth"]["backends"][0]["headers"] = json!({ "bad header": "x" });
+    assert_error(&bad, "auth.backends[0].headers.bad header", "header name");
+    // Unknown fields are refused (a typo must not silently disable a check).
+    let mut bad = c.clone();
+    bad["auth"]["backends"][1]["method"] = json!("POST");
+    assert!(gammity_config::parse_value(&bad).is_err());
+}
+
+#[test]
+fn modulator_outputs_are_checked() {
+    let mut c = base();
+    stream(&mut c, 0)["outputs"] = json!([{
+        "id": "qam", "type": "modulator", "device": "/dev/dvb/adapter1/mod0",
+        "frequency_mhz": 122.0, "modulation": "qam256", "symbol_rate_kbd": 6900,
+        "attenuation_db": 3, "gain": 100, "input_bitrate_kbps": 50000
+    }]);
+    assert_valid(&c);
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    fn out(c: &mut Value) -> &mut Value {
+        &mut c["streams"][0]["outputs"][0]
+    }
+
+    let mut bad = c.clone();
+    out(&mut bad)["device"] = json!("adapter1/mod0");
+    assert_error(&bad, "streams[0].outputs[0].device", "under /dev");
+    let mut bad = c.clone();
+    out(&mut bad)["device"] = json!("/dev/../etc/passwd");
+    assert_error(&bad, "streams[0].outputs[0].device", "..");
+    let mut bad = c.clone();
+    out(&mut bad)["frequency_mhz"] = json!(2000.0);
+    assert_error(
+        &bad,
+        "streams[0].outputs[0].frequency_mhz",
+        "between 47 and 1002",
+    );
+    let mut bad = c.clone();
+    out(&mut bad)["modulation"] = json!("qpsk");
+    assert_error(&bad, "streams[0].outputs[0].modulation", "DVB-C needs");
+    let mut bad = c.clone();
+    out(&mut bad)["attenuation_db"] = json!(32);
+    assert_error(
+        &bad,
+        "streams[0].outputs[0].attenuation_db",
+        "between 0 and 31",
+    );
+    let mut bad = c.clone();
+    out(&mut bad)["symbol_rate_kbd"] = json!(10);
+    assert_error(
+        &bad,
+        "streams[0].outputs[0].symbol_rate_kbd",
+        "between 1000 and 7100",
+    );
+    let mut bad = c.clone();
+    out(&mut bad)["bandwidth_mhz"] = json!(8);
+    assert_error(&bad, "streams[0].outputs[0].bandwidth_mhz", "DVB-T");
+    // An off-raster frequency only warns: other cards may accept it.
+    let mut warn = c.clone();
+    out(&mut warn)["frequency_mhz"] = json!(115.0);
+    assert_valid(&warn);
+    assert_warning(
+        &warn,
+        "streams[0].outputs[0].frequency_mhz",
+        "114 MHz + N x 8 MHz",
+    );
+
+    // DVB-T: its own rules, and no driver implements it yet.
+    let mut t = c.clone();
+    *out(&mut t) = json!({
+        "id": "qam", "type": "modulator", "device": "/dev/dvb/adapter1/mod0",
+        "standard": "dvb_t", "frequency_mhz": 474.0, "modulation": "qam64", "bandwidth_mhz": 8
+    });
+    assert_valid(&t);
+    assert_warning(&t, "streams[0].outputs[0].standard", "unavailable");
+    let mut bad = t.clone();
+    out(&mut bad)["bandwidth_mhz"] = json!(5);
+    assert_error(&bad, "streams[0].outputs[0].bandwidth_mhz", "6, 7 or 8");
+    let mut bad = t.clone();
+    out(&mut bad)["modulation"] = json!("qam256");
+    assert_error(&bad, "streams[0].outputs[0].modulation", "DVB-T needs");
+    let mut bad = t.clone();
+    out(&mut bad)["symbol_rate_kbd"] = json!(6900);
+    assert_error(&bad, "streams[0].outputs[0].symbol_rate_kbd", "DVB-C");
+
+    // Drivers that are not implemented warn.
+    let mut warn = c.clone();
+    out(&mut warn)["backend"] = json!("hides");
+    assert_warning(&warn, "streams[0].outputs[0].backend", "not implemented");
+
+    // Unknown fields are refused.
+    let mut bad = c.clone();
+    out(&mut bad)["symbol_rate"] = json!(6900);
+    assert!(gammity_config::parse_value(&bad).is_err());
+}

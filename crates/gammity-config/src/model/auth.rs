@@ -37,6 +37,13 @@ pub struct Auth {
     /// Access backends that a `play` or `publish` policy can name in `backend`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub backends: Vec<AuthBackend>,
+    /// Revoked tokens (Astra `http_token_deny`): a client presenting one of these tokens is
+    /// refused (403) by every policy and backend, whatever its signature or backend says. The
+    /// list is read on every decision, so a config reload revokes a token at once for new
+    /// clients; running sessions end at their next re-check (`recheck_s` of the backend) or
+    /// when the token's own expiry closes them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub token_deny: Vec<Secret>,
 }
 
 impl Default for Auth {
@@ -47,6 +54,7 @@ impl Default for Auth {
             play: PlayPolicy::default(),
             publish: PlayPolicy::default(),
             backends: Vec::new(),
+            token_deny: Vec::new(),
         }
     }
 }
@@ -89,10 +97,56 @@ pub struct PlayPolicy {
     /// Bind tokens to the client IP address.
     #[serde(skip_serializing_if = "is_false")]
     pub token_bind_ip: bool,
+    /// How `require: "token"` tokens are built and checked. See `docs/auth-backend.md`.
+    #[serde(skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<TokenFormat>)]
+    pub token_format: TokenFormat,
     /// Id of an entry in `auth.backends` that must also admit the client. It is asked after
     /// the address lists and `require` admitted the client.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backend: Option<String>,
+    /// Where a refused HTTP client (HTTP-TS, HLS, DASH) is sent instead of getting a 401 or
+    /// 403. Not used for SRT clients, publishers and XMLTV exports.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub promo: Option<Promo>,
+}
+
+/// Format of the signed tokens of `require: "token"`.
+///
+/// All formats are checked in constant time and refuse expired tokens; `token_bind_ip`
+/// binds a token to the client address in every format. The exact inputs of each hash are in
+/// `docs/auth-backend.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenFormat {
+    /// `?token=<hex HMAC-SHA256(secret, "stream|expires[|ip]")>&expires=<unix>`; made by
+    /// `gammity token sign`. The stream id is signed, so one token opens every URL of the
+    /// stream.
+    #[default]
+    Gammity,
+    /// `?token=<hex MD5(secret + path + expires[ + ip])>&expires=<unix>`: the plain
+    /// "secret, path, expiry" scheme used by many CDN-style setups.
+    Md5SecretPathExpiry,
+    /// nginx `ngx_http_secure_link_module` (`secure_link_md5`): `?md5=<base64url
+    /// MD5(expires + path[ + ip] + " " + secret)>&expires=<unix>`.
+    NginxSecureLinkMd5,
+    /// Flussonic style: `?token=<SHA1 hex>-<salt>-<endtime>-<starttime>` where the hash is
+    /// `SHA1(stream + [ip] + starttime + endtime + secret + salt)`.
+    FlussonicSha1,
+}
+
+/// Where a refused HTTP client is redirected (HTTP status 302). Exactly one of `stream` and
+/// `url` is set.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct Promo {
+    /// Id of a stream whose HTTP-TS output is the promo (for example a "subscribe now"
+    /// loop). The promo stream's own access policy never redirects.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream: Option<String>,
+    /// An absolute `http://` or `https://` URL, or a path starting with `/`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 impl Default for PlayPolicy {
@@ -104,7 +158,9 @@ impl Default for PlayPolicy {
             token_secret: None,
             token_ttl_s: d::token_ttl_s::get(),
             token_bind_ip: false,
+            token_format: TokenFormat::Gammity,
             backend: None,
+            promo: None,
         }
     }
 }
@@ -163,6 +219,12 @@ pub enum AuthBackend {
     Http(HttpAuthBackend),
     /// A fixed list of tokens and users in the config.
     Static(StaticAuthBackend),
+    /// A Ministra / Stalker portal (Infomir) checking the client's temporary link.
+    Ministra(MiddlewareAuthBackend),
+    /// A Smarty (Microimpuls) middleware checking the client's stream token.
+    Smarty(MiddlewareAuthBackend),
+    /// An IPTVPORTAL server checking the client's stream token.
+    Iptvportal(MiddlewareAuthBackend),
 }
 
 impl AuthBackend {
@@ -172,6 +234,7 @@ impl AuthBackend {
         match self {
             Self::Http(b) => &b.id,
             Self::Static(b) => &b.id,
+            Self::Ministra(b) | Self::Smarty(b) | Self::Iptvportal(b) => &b.id,
         }
     }
 
@@ -181,6 +244,7 @@ impl AuthBackend {
         match self {
             Self::Http(b) => b.recheck_s,
             Self::Static(b) => b.recheck_s,
+            Self::Ministra(b) | Self::Smarty(b) | Self::Iptvportal(b) => b.recheck_s,
         }
     }
 }
@@ -340,4 +404,65 @@ pub struct StaticUser {
     /// Expiry as Unix time in seconds; from then on the user is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires: Option<u64>,
+}
+
+/// An access backend for a middleware (subscriber management) system. It is a preconfigured
+/// variant of the HTTP backend that talks the way restreamers talk to these systems: the
+/// client's query parameters are forwarded as they are, the client's details travel in
+/// `X-Real-*` headers, and the answer is the HTTP status (200 admits, 401/403 refuse).
+/// See the "Middleware backends" section of `docs/auth-backend.md`; these presets follow
+/// public descriptions and are not verified against real deployments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MiddlewareAuthBackend {
+    /// Unique backend id.
+    pub id: String,
+    /// `http://` or `https://` URL of the portal. When it has no path (or only `/`) the
+    /// default check path of the backend type is appended.
+    pub url: String,
+    /// Extra fixed query parameters sent on every check (for example an API key); the values
+    /// are secrets.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub query: BTreeMap<String, Secret>,
+    /// Extra request headers; the values are secrets.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, Secret>,
+    /// How long to wait for an answer, in milliseconds.
+    #[serde(
+        default = "d::auth_timeout_ms::get",
+        skip_serializing_if = "d::auth_timeout_ms::is"
+    )]
+    #[schemars(transform = d::auth_timeout_ms::schema)]
+    #[schemars(range(min = 1, max = 60000))]
+    pub timeout_ms: u32,
+    /// Seconds an admission is remembered (0 = ask on every connection).
+    #[serde(
+        default = "d::auth_cache_s::get",
+        skip_serializing_if = "d::auth_cache_s::is"
+    )]
+    #[schemars(transform = d::auth_cache_s::schema)]
+    pub cache_s: u32,
+    /// Seconds a refusal is remembered (0 = ask on every connection).
+    #[serde(
+        default = "d::auth_deny_cache_s::get",
+        skip_serializing_if = "d::auth_deny_cache_s::is"
+    )]
+    #[schemars(transform = d::auth_deny_cache_s::schema)]
+    pub deny_cache_s: u32,
+    /// What happens when the portal fails or does not answer in time. Restreamers such as
+    /// Astra fail open; the default here is to fail closed.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<AuthOnError>)]
+    pub on_error: AuthOnError,
+    /// Seconds between re-checks of running sessions (0 = off).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub recheck_s: u32,
+    /// Most requests to this portal in flight at the same time; further clients wait.
+    #[serde(
+        default = "d::auth_max_concurrency::get",
+        skip_serializing_if = "d::auth_max_concurrency::is"
+    )]
+    #[schemars(transform = d::auth_max_concurrency::schema)]
+    #[schemars(range(min = 1, max = 1024))]
+    pub max_concurrency: u32,
 }

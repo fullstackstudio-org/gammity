@@ -21,6 +21,8 @@
 //!   thread, DVR pump, SI monitor, planner), and [`source`]: the registry source of an
 //!   adapter;
 //! - [`scan`]: transponder scans (current, NIT-driven, list or band) and their results;
+//! - [`modulator`]: DVB modulator cards as output devices: the [`modulator::ModulatorBackend`]
+//!   trait and the Digital Devices driver (experimental, never run on hardware);
 //! - [`time`]: the injectable [`time::Sleeper`] and [`time::Clock`].
 
 mod adapter;
@@ -28,6 +30,7 @@ pub mod backend;
 pub mod detect;
 pub mod diseqc;
 pub mod manager;
+pub mod modulator;
 pub mod params;
 pub mod pidplan;
 pub mod scan;

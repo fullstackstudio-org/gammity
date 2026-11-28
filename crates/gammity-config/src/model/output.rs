@@ -29,6 +29,8 @@ pub enum Output {
     Srt(SrtOutput),
     /// JPEG preview images.
     Preview(PreviewOutput),
+    /// A DVB modulator card (experimental, see `docs/modulators.md`).
+    Modulator(ModulatorOutput),
 }
 
 impl Output {
@@ -42,6 +44,7 @@ impl Output {
             Self::Dash(o) => &o.id,
             Self::Srt(o) => &o.id,
             Self::Preview(o) => &o.id,
+            Self::Modulator(o) => &o.id,
         }
     }
 
@@ -55,6 +58,7 @@ impl Output {
             Self::Dash(_) => "dash",
             Self::Srt(_) => "srt",
             Self::Preview(_) => "preview",
+            Self::Modulator(_) => "modulator",
         }
     }
 
@@ -68,6 +72,7 @@ impl Output {
             Self::Dash(o) => o.enabled,
             Self::Srt(o) => o.enabled,
             Self::Preview(o) => o.enabled,
+            Self::Modulator(o) => o.enabled,
         }
     }
 
@@ -80,7 +85,7 @@ impl Output {
             Self::Hls(o) => (&o.path, "/hls/{id}"),
             Self::Dash(o) => (&o.path, "/dash/{id}"),
             Self::Preview(o) => (&o.path, "/preview/{id}.jpg"),
-            Self::Udp(_) | Self::Srt(_) => return None,
+            Self::Udp(_) | Self::Srt(_) | Self::Modulator(_) => return None,
         };
         let template = path.as_deref().unwrap_or(default);
         Some(template.replace("{id}", stream_id))
@@ -463,4 +468,104 @@ pub struct PreviewOutput {
     #[schemars(transform = d::preview_quality::schema)]
     #[schemars(range(min = 1, max = 31))]
     pub quality: u8,
+}
+
+/// Which modulator driver an output uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ModulatorBackendKind {
+    /// Digital Devices modulator cards (`/dev/dvb/adapterN/modM`, the `ddbridge` driver).
+    #[default]
+    DigitalDevices,
+    /// HiDes IT950x USB modulators. Not implemented yet: the output reports itself as
+    /// unavailable.
+    Hides,
+    /// TBS modulator cards. Not implemented yet: the output reports itself as unavailable.
+    Tbs,
+}
+
+/// Broadcast standard of a modulator output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ModulatorStandard {
+    /// DVB-C (QAM, with a symbol rate).
+    #[default]
+    DvbC,
+    /// DVB-T (OFDM, with a channel bandwidth).
+    DvbT,
+}
+
+/// Constellation of a modulator output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ModulatorModulation {
+    /// QPSK (DVB-T only).
+    Qpsk,
+    /// 16-QAM.
+    Qam16,
+    /// 32-QAM (DVB-C only).
+    Qam32,
+    /// 64-QAM.
+    Qam64,
+    /// 128-QAM (DVB-C only).
+    Qam128,
+    /// 256-QAM (DVB-C only).
+    #[default]
+    Qam256,
+}
+
+/// A DVB modulator output: the stream is written to a modulator card that puts it on a cable
+/// or antenna output (experimental; the Digital Devices driver is the only one implemented, and
+/// nothing here has run against hardware yet). See `docs/modulators.md`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModulatorOutput {
+    /// Output id, unique within the stream.
+    pub id: String,
+    /// Disabled outputs are not started.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// The modulator driver.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<ModulatorBackendKind>)]
+    pub backend: ModulatorBackendKind,
+    /// Device node of the modulator channel, for example `/dev/dvb/adapter1/mod0`. When the
+    /// node does not exist on this host the output reports itself as unavailable and is not
+    /// retried until the configuration changes or gammity restarts.
+    pub device: String,
+    /// Broadcast standard.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<ModulatorStandard>)]
+    pub standard: ModulatorStandard,
+    /// Centre frequency of the output channel in MHz. Digital Devices FSM cards: 114 to 874 in
+    /// steps of 8 MHz.
+    #[schemars(range(min = 47.0, max = 1002.0))]
+    pub frequency_mhz: f64,
+    /// Constellation.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<ModulatorModulation>)]
+    pub modulation: ModulatorModulation,
+    /// DVB-C symbol rate in kilo-symbols per second. Default 6900. Digital Devices cards of the
+    /// first generation only support 6900.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1000, max = 7100))]
+    pub symbol_rate_kbd: Option<u32>,
+    /// DVB-T channel bandwidth in MHz (6, 7 or 8). Default 8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bandwidth_mhz: Option<u8>,
+    /// Output gain of the variable gain amplifier, 0 to 255 in steps of 0.125 dB (cards that
+    /// have one). High values clip the output amplifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gain: Option<u8>,
+    /// Output attenuation in dB, 0 to 31 (switched resistor network).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 31))]
+    pub attenuation_db: Option<u8>,
+    /// Bitrate of the incoming transport stream in kbit/s. The card inserts extra null packets
+    /// for the difference with the channel's bitrate (DVB-C only). Set it when the stream is
+    /// constant bitrate; leave it out otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub input_bitrate_kbps: Option<u32>,
 }

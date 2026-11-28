@@ -77,6 +77,12 @@ export interface Auth {
   publish?: PlayPolicy;
   /** Lifetime of a dashboard session in seconds. */
   session_ttl_s?: number;
+  /** Revoked tokens (Astra `http_token_deny`): a client presenting one of these tokens is
+   * refused (403) by every policy and backend, whatever its signature or backend says. The
+   * list is read on every decision, so a config reload revokes a token at once for new
+   * clients; running sessions end at their next re-check (`recheck_s` of the backend) or
+   * when the token's own expiry closes them. */
+  token_deny?: Secret[];
 }
 
 /** An access backend. The `type` key selects the variant. See `docs/auth-backend.md`. */
@@ -120,6 +126,81 @@ export type AuthBackend = {
    * client presenting the name and password (`?user=&password=` on HTTP, `u=` and `s=` in
    * an SRT stream id). */
   users?: StaticUser[];
+} | {
+  /** Seconds an admission is remembered (0 = ask on every connection). */
+  cache_s?: number;
+  /** Seconds a refusal is remembered (0 = ask on every connection). */
+  deny_cache_s?: number;
+  /** Extra request headers; the values are secrets. */
+  headers?: Record<string, Secret>;
+  /** Unique backend id. */
+  id: string;
+  /** Most requests to this portal in flight at the same time; further clients wait. */
+  max_concurrency?: number;
+  /** What happens when the portal fails or does not answer in time. Restreamers such as
+   * Astra fail open; the default here is to fail closed. */
+  on_error?: AuthOnError;
+  /** Extra fixed query parameters sent on every check (for example an API key); the values
+   * are secrets. */
+  query?: Record<string, Secret>;
+  /** Seconds between re-checks of running sessions (0 = off). */
+  recheck_s?: number;
+  /** How long to wait for an answer, in milliseconds. */
+  timeout_ms?: number;
+  type: "ministra";
+  /** `http://` or `https://` URL of the portal. When it has no path (or only `/`) the
+   * default check path of the backend type is appended. */
+  url: string;
+} | {
+  /** Seconds an admission is remembered (0 = ask on every connection). */
+  cache_s?: number;
+  /** Seconds a refusal is remembered (0 = ask on every connection). */
+  deny_cache_s?: number;
+  /** Extra request headers; the values are secrets. */
+  headers?: Record<string, Secret>;
+  /** Unique backend id. */
+  id: string;
+  /** Most requests to this portal in flight at the same time; further clients wait. */
+  max_concurrency?: number;
+  /** What happens when the portal fails or does not answer in time. Restreamers such as
+   * Astra fail open; the default here is to fail closed. */
+  on_error?: AuthOnError;
+  /** Extra fixed query parameters sent on every check (for example an API key); the values
+   * are secrets. */
+  query?: Record<string, Secret>;
+  /** Seconds between re-checks of running sessions (0 = off). */
+  recheck_s?: number;
+  /** How long to wait for an answer, in milliseconds. */
+  timeout_ms?: number;
+  type: "smarty";
+  /** `http://` or `https://` URL of the portal. When it has no path (or only `/`) the
+   * default check path of the backend type is appended. */
+  url: string;
+} | {
+  /** Seconds an admission is remembered (0 = ask on every connection). */
+  cache_s?: number;
+  /** Seconds a refusal is remembered (0 = ask on every connection). */
+  deny_cache_s?: number;
+  /** Extra request headers; the values are secrets. */
+  headers?: Record<string, Secret>;
+  /** Unique backend id. */
+  id: string;
+  /** Most requests to this portal in flight at the same time; further clients wait. */
+  max_concurrency?: number;
+  /** What happens when the portal fails or does not answer in time. Restreamers such as
+   * Astra fail open; the default here is to fail closed. */
+  on_error?: AuthOnError;
+  /** Extra fixed query parameters sent on every check (for example an API key); the values
+   * are secrets. */
+  query?: Record<string, Secret>;
+  /** Seconds between re-checks of running sessions (0 = off). */
+  recheck_s?: number;
+  /** How long to wait for an answer, in milliseconds. */
+  timeout_ms?: number;
+  type: "iptvportal";
+  /** `http://` or `https://` URL of the portal. When it has no path (or only `/`) the
+   * default check path of the backend type is appended. */
+  url: string;
 };
 
 /** Body format of a `POST` to an HTTP access backend. */
@@ -853,6 +934,15 @@ export interface Logging {
   syslog?: Syslog | null;
 }
 
+/** Which modulator driver an output uses. */
+export type ModulatorBackendKind = "digital_devices" | "hides" | "tbs";
+
+/** Constellation of a modulator output. */
+export type ModulatorModulation = "qpsk" | "qam16" | "qam32" | "qam64" | "qam128" | "qam256";
+
+/** Broadcast standard of a modulator output. */
+export type ModulatorStandard = "dvb_c" | "dvb_t";
+
 /** The `monitoring` section. */
 export interface Monitoring {
   /** Exporters; each one runs independently and never blocks the stream datapath. */
@@ -1164,6 +1254,39 @@ export type Output = {
   type: "preview";
   /** Image width in pixels. */
   width?: number;
+} | {
+  /** Output attenuation in dB, 0 to 31 (switched resistor network). */
+  attenuation_db?: number | null;
+  /** The modulator driver. */
+  backend?: ModulatorBackendKind;
+  /** DVB-T channel bandwidth in MHz (6, 7 or 8). Default 8. */
+  bandwidth_mhz?: number | null;
+  /** Device node of the modulator channel, for example `/dev/dvb/adapter1/mod0`. When the
+   * node does not exist on this host the output reports itself as unavailable and is not
+   * retried until the configuration changes or gammity restarts. */
+  device: string;
+  /** Disabled outputs are not started. */
+  enabled?: boolean;
+  /** Centre frequency of the output channel in MHz. Digital Devices FSM cards: 114 to 874 in
+   * steps of 8 MHz. */
+  frequency_mhz: number;
+  /** Output gain of the variable gain amplifier, 0 to 255 in steps of 0.125 dB (cards that
+   * have one). High values clip the output amplifier. */
+  gain?: number | null;
+  /** Output id, unique within the stream. */
+  id: string;
+  /** Bitrate of the incoming transport stream in kbit/s. The card inserts extra null packets
+   * for the difference with the channel's bitrate (DVB-C only). Set it when the stream is
+   * constant bitrate; leave it out otherwise. */
+  input_bitrate_kbps?: number | null;
+  /** Constellation. */
+  modulation?: ModulatorModulation;
+  /** Broadcast standard. */
+  standard?: ModulatorStandard;
+  /** DVB-C symbol rate in kilo-symbols per second. Default 6900. Digital Devices cards of the
+   * first generation only support 6900. */
+  symbol_rate_kbd?: number | null;
+  type: "modulator";
 };
 
 /** How an output is scrambled. The `type` key selects the variant. */
@@ -1212,10 +1335,15 @@ export interface PlayPolicy {
   backend?: string | null;
   /** Networks that may never play. Wins over `allow`. */
   deny?: Cidr[];
+  /** Where a refused HTTP client (HTTP-TS, HLS, DASH) is sent instead of getting a 401 or
+   * 403. Not used for SRT clients, publishers and XMLTV exports. */
+  promo?: Promo | null;
   /** What the client must present. */
   require?: PlayRequire;
   /** Bind tokens to the client IP address. */
   token_bind_ip?: boolean;
+  /** How `require: "token"` tokens are built and checked. See `docs/auth-backend.md`. */
+  token_format?: TokenFormat;
   /** HMAC secret for tokens (required when `require` is `token`). */
   token_secret?: Secret | null;
   /** Lifetime of a token in seconds. */
@@ -1286,6 +1414,16 @@ export interface Processing {
   set_pnr?: number | null;
   /** Output transport stream id. */
   set_tsid?: number | null;
+}
+
+/** Where a refused HTTP client is redirected (HTTP status 302). Exactly one of `stream` and
+ * `url` is set. */
+export interface Promo {
+  /** Id of a stream whose HTTP-TS output is the promo (for example a "subscribe now"
+   * loop). The promo stream's own access policy never redirects. */
+  stream?: string | null;
+  /** An absolute `http://` or `https://` URL, or a path starting with `/`. */
+  url?: string | null;
 }
 
 /** PSI handling. */
@@ -1474,6 +1612,10 @@ export interface Stream {
   on_demand?: OnDemand | null;
   /** Outputs. */
   outputs?: Output[];
+  /** Packages (subscription groups) this stream belongs to. A static or middleware
+   * backend admits a client whose entry lists packages only when the stream is in one of
+   * them; entries without `streams` and `packages` stay valid for every stream. */
+  packages?: string[];
   /** Access policy for this stream; replaces `auth.play`. */
   play?: PlayPolicy | null;
   /** Processing of the transport stream. */
@@ -1534,6 +1676,13 @@ export interface Tls {
   /** Path of the private key (PEM). */
   key: string;
 }
+
+/** Format of the signed tokens of `require: "token"`.
+ * 
+ * All formats are checked in constant time and refuse expired tokens; `token_bind_ip`
+ * binds a token to the client address in every format. The exact inputs of each hash are in
+ * `docs/auth-backend.md`. */
+export type TokenFormat = "gammity" | "md5_secret_path_expiry" | "nginx_secure_link_md5" | "flussonic_sha1";
 
 /** Tone burst position. */
 export type ToneBurst = "a" | "b";
