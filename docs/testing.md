@@ -302,3 +302,24 @@ Shaka. Check picture, sound and that switching between streams gives no error me
    in Chrome and Firefox but not in Safari, and some smart-TV players refuse it; AC-3/E-AC-3 (`ac-3`,
    `ec-3`) only play where the platform has a decoder (Safari, Edge, most TVs; not Chrome or Firefox on
    desktop). HEVC needs hardware or platform support.
+
+### Softcam against a real newcamd server
+
+Not part of CI (no server or card is available to the project). On the Linux VM, with a
+newcamd server and a card you have the right to use, and a stream of that provider:
+
+1. Put the server in a local `*.local.json` (never in the repo): one `softcam[]` entry with
+   `password` and `des_key` as `${env:..}`, and an input with `"descramble": { "type": "cam",
+   "cams": ["<id>"] }`.
+2. Start gammity; the log shows `softcam connected` with the card's CAID. A wrong password
+   shows `softcam connection failed ... login failed`.
+3. The stream status shows `descramble.state = descrambling`, `cw_changes` growing once per
+   cryptoperiod and `bad_key = 0`; the output plays in VLC without a glitch at the key changes
+   (watch at least five cryptoperiods). Note how many packets are dropped per change
+   (`undescrambled`): see the open point about unverified key halves.
+4. Restart the server: gammity reconnects (backoff from `reconnect_delay_s`) and descrambles
+   again within one cryptoperiod.
+5. With two servers in `cams`, stop the first: the second takes over within three ECM
+   time-outs; start the first again: after 30 s requests go back to it.
+6. With `emm: true` and a card that accepts updates, the server log shows EMMs arriving, at
+   most 20 per second.

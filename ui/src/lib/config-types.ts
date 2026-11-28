@@ -1392,11 +1392,14 @@ export interface Softcam {
   port: number;
   /** Seconds to wait before reconnecting after the connection was lost. Default: 5. */
   reconnect_delay_s?: number;
-  /** Shift in milliseconds applied to the control word switch time. Default: 0. */
+  /** Default `shift_ms` of the inputs that use this softcam first: the stream is delayed by
+   * this many milliseconds so a slow softcam answers in time. Default: 0. */
   shift_ms?: number;
-  /** Number of ECMs to skip between two requests to the server. Default: 0. */
+  /** Default `skip_ecm` of the inputs that use this softcam first: the first N ECMs after an
+   * input goes on air are not sent. Default: 0. */
   skip_ecm?: number;
-  /** The server splits the control word over two answers ("split cam"). */
+  /** Open a connection of its own for every input that uses this softcam, instead of one
+   * shared connection. */
   split_cam?: boolean;
   /** Connection and login timeout in seconds. Default: 8. */
   timeout_s?: number;

@@ -1,4 +1,4 @@
-//! Key slots: where key providers (a fixed BISS key, later a softcam) put control words and the
+//! Key slots: where key providers (a fixed BISS key, a softcam) put control words and the
 //! descramble stage reads them, without locks.
 
 use std::fmt;
@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use arc_swap::ArcSwapOption;
-use gammity_core::stream::stages::{CaPlan, EcmStream};
+use gammity_core::stream::stages::{EcmStream, EmmStream, ProgramPlan};
 use gammity_csa::KeyPair;
 
 /// The keys of a slot at one moment.
@@ -103,16 +103,20 @@ pub struct KeyRouting {
     pub per_pid: Vec<(u16, KeySlot)>,
 }
 
-/// Where the descramble stage gets its keys: a fixed BISS key, or (later) a softcam.
+/// Where the descramble stage gets its keys: a fixed BISS key, or a softcam.
 ///
 /// Called from the packet path only when the program plan changes ([`KeyProvider::routing`]),
-/// for a new ECM ([`KeyProvider::on_ecm`]) and when a key turns out to be wrong
+/// when the input goes on air ([`KeyProvider::on_activate`]), for a new ECM or EMM
+/// ([`KeyProvider::on_ecm`], [`KeyProvider::on_emm`]) and when a key turns out to be wrong
 /// ([`KeyProvider::on_bad_key`]). Implementations must never block: hand work to a task with
 /// `try_send`.
 pub trait KeyProvider: Send + Sync + fmt::Debug + 'static {
-    /// The slots for the program described by `plan` (`None`: the PMT, or its CA data, is not
-    /// known yet).
-    fn routing(&self, plan: Option<&CaPlan>) -> KeyRouting;
+    /// The slots for the program described by `plan` (`None`, or a plan without CA data: the
+    /// PMT, or its CA data, is not known yet).
+    fn routing(&self, plan: Option<&ProgramPlan>) -> KeyRouting;
+
+    /// The input went on air (start, or an input switch to it).
+    fn on_activate(&self) {}
 
     /// Whether the stage should assemble ECM sections for [`KeyProvider::on_ecm`].
     fn wants_ecm(&self) -> bool {
@@ -121,6 +125,14 @@ pub trait KeyProvider: Send + Sync + fmt::Debug + 'static {
 
     /// An ECM section with new content arrived on `ecm.pid`.
     fn on_ecm(&self, _ecm: &EcmStream, _section: &[u8]) {}
+
+    /// Whether the stage should assemble EMM sections for [`KeyProvider::on_emm`].
+    fn wants_emm(&self) -> bool {
+        false
+    }
+
+    /// An EMM section (table id 0x82..0x8F) with new content arrived on `emm.pid`.
+    fn on_emm(&self, _emm: &EmmStream, _section: &[u8]) {}
 
     /// The keys of `slot` do not descramble the stream (CAS-AD-5 check failed ten times).
     fn on_bad_key(&self, _slot: &KeySlot) {}
@@ -155,7 +167,7 @@ impl FixedKey {
 }
 
 impl KeyProvider for FixedKey {
-    fn routing(&self, _plan: Option<&CaPlan>) -> KeyRouting {
+    fn routing(&self, _plan: Option<&ProgramPlan>) -> KeyRouting {
         KeyRouting {
             default: Some(self.slot.clone()),
             per_pid: Vec::new(),

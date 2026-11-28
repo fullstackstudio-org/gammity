@@ -5134,7 +5134,7 @@
         },
         "shift_ms": {
           "default": 0,
-          "description": "Shift in milliseconds applied to the control word switch time. Default: 0.",
+          "description": "Default `shift_ms` of the inputs that use this softcam first: the stream is delayed by\nthis many milliseconds so a slow softcam answers in time. Default: 0.",
           "format": "uint32",
           "maximum": 10000,
           "minimum": 0,
@@ -5142,14 +5142,14 @@
         },
         "skip_ecm": {
           "default": 0,
-          "description": "Number of ECMs to skip between two requests to the server. Default: 0.",
+          "description": "Default `skip_ecm` of the inputs that use this softcam first: the first N ECMs after an\ninput goes on air are not sent. Default: 0.",
           "format": "uint32",
           "maximum": 100,
           "minimum": 0,
           "type": "integer"
         },
         "split_cam": {
-          "description": "The server splits the control word over two answers (\"split cam\").",
+          "description": "Open a connection of its own for every input that uses this softcam, instead of one\nshared connection.",
           "type": "boolean"
         },
         "timeout_s": {

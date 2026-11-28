@@ -44,7 +44,8 @@ pub use stage::{
     SCRAMBLED_SHARE_PERCENT,
 };
 
-use crate::key::FixedKey;
+use crate::cam::{CamInputSpec, CamService};
+use crate::key::{FixedKey, KeyProvider};
 use crate::status::{DescrambleMode, DescrambleStats};
 
 /// What [`from_config`] builds for one input.
@@ -58,16 +59,38 @@ pub struct BuiltDescramble {
     pub warning: Option<String>,
 }
 
+/// Where a `cam` input gets its control words: the process's softcam service and the ids of
+/// the stream and input (for status and logs).
+#[derive(Debug, Clone, Copy)]
+pub struct CamContext<'a> {
+    /// The softcam service.
+    pub service: &'a CamService,
+    /// Stream id.
+    pub stream: &'a str,
+    /// Input id.
+    pub input: &'a str,
+}
+
 /// Builds the descrambling of one input from its (effective) `descramble` setting.
-/// `softcams` is the config's `softcam[]` (for the CAID and EMM of a `cam` input).
+/// `softcams` is the config's `softcam[]` (for the CAID, EMM, `shift_ms` and `skip_ecm` of a
+/// `cam` input); `cam` is the softcam service (`None` when there is none: a `cam` input then
+/// gets no keys).
 pub fn from_config(
     descramble: &Descramble,
     softcams: &[Softcam],
+    cam: Option<CamContext<'_>>,
     stats: Arc<DescrambleStats>,
     signal: HealthSignal,
 ) -> BuiltDescramble {
     let mut warning = None;
-    let (mode, on_missing_key, provider, supported, select, shift) = match descramble {
+    let (mode, on_missing_key, provider, supported, select, shift): (
+        _,
+        _,
+        Arc<dyn KeyProvider>,
+        _,
+        _,
+        _,
+    ) = match descramble {
         Descramble::Biss(b) => {
             let key = b
                 .key
@@ -84,7 +107,7 @@ pub fn from_config(
             (
                 DescrambleMode::Biss,
                 b.on_missing_key,
-                provider,
+                Arc::new(provider),
                 true,
                 CaSelect::default(),
                 Duration::ZERO,
@@ -105,29 +128,48 @@ pub fn from_config(
             (
                 DescrambleMode::BissE,
                 b.on_missing_key,
-                provider,
+                Arc::new(provider),
                 true,
                 CaSelect::default(),
                 Duration::ZERO,
             )
         }
         Descramble::Cam(c) => {
-            let first = c
+            let named: Vec<&Softcam> = c
                 .cams
                 .iter()
-                .find_map(|id| softcams.iter().find(|s| &s.id == id));
+                .filter_map(|id| softcams.iter().find(|s| &s.id == id))
+                .collect();
+            let first = named.first().copied();
             let caid = c.caid.or(first.and_then(|s| s.caid));
             let shift_ms = c.shift_ms.or(first.map(|s| s.shift_ms)).unwrap_or(0);
-            warning = Some("cam descrambling is not supported yet".to_owned());
+            let skip_ecm = c.skip_ecm.or(first.map(|s| s.skip_ecm)).unwrap_or(0);
+            let emm = named.iter().any(|s| s.enabled && s.emm);
+            let provider: Arc<dyn KeyProvider> = match cam {
+                Some(ctx) => ctx.service.provider(CamInputSpec {
+                    stream: ctx.stream.to_owned(),
+                    input: ctx.input.to_owned(),
+                    cams: c.cams.clone(),
+                    skip_ecm: skip_ecm.min(100),
+                    emm,
+                }),
+                None => {
+                    warning = Some("no softcam service: no control words".to_owned());
+                    Arc::new(FixedKey::none())
+                }
+            };
+            if named.iter().all(|s| !s.enabled) {
+                warning = Some("every softcam of this input is disabled".to_owned());
+            }
             (
                 DescrambleMode::Cam,
                 c.on_missing_key,
-                FixedKey::none(),
-                false,
+                provider,
+                true,
                 CaSelect {
                     caids: caid.map(|c| c.0).into_iter().collect(),
                     ecm_pid: c.ecm_pid,
-                    emm: first.is_some_and(|s| s.emm),
+                    emm,
                 },
                 Duration::from_millis(u64::from(shift_ms.min(10_000))),
             )
@@ -137,7 +179,7 @@ pub fn from_config(
             (
                 DescrambleMode::Ci,
                 gammity_config::model::OnMissingKey::Pass,
-                FixedKey::none(),
+                Arc::new(FixedKey::none()),
                 false,
                 CaSelect::default(),
                 Duration::ZERO,
@@ -147,7 +189,7 @@ pub fn from_config(
     BuiltDescramble {
         input: InputDescramble {
             mode,
-            provider: Arc::new(provider),
+            provider,
             on_missing_key,
             shift,
             supported,

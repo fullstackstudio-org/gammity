@@ -188,7 +188,6 @@ impl Validator {
             self.range(&format!("{base}.ecm_pid"), pid.into(), 0x20, 0x1FFE);
         }
         self.cam_tunables(base, cam.shift_ms, cam.skip_ecm);
-        self.not_supported_descramble(base, "cam");
     }
 
     /// The `scramble` of an output at `base`.

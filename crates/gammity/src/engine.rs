@@ -56,6 +56,8 @@ pub struct Engine {
     boot: Settings,
     applied: Arc<Config>,
     extras: HashMap<StreamId, StreamExtras>,
+    /// The softcam service, started when a config first has `softcam[]` entries.
+    cam: Option<gammity_cas::CamService>,
     cancel: CancellationToken,
     wake_rx: Option<tokio::sync::mpsc::Receiver<Wake>>,
 }
@@ -111,6 +113,7 @@ impl Engine {
             boot: boot.clone(),
             applied: Arc::new(empty_config()),
             extras: HashMap::new(),
+            cam: None,
             cancel: CancellationToken::new(),
             wake_rx,
         }
@@ -181,6 +184,26 @@ impl Engine {
         self.extras.get(id).map(|e| e.analyzers.eit.clone())
     }
 
+    /// The softcam service, if the config has (or had) softcams.
+    pub fn cam(&self) -> Option<&gammity_cas::CamService> {
+        self.cam.as_ref()
+    }
+
+    /// Starts the softcam service for the first softcams, or hands it a changed `softcam[]`
+    /// (only the changed connections reconnect; streams keep running).
+    fn apply_cam(&mut self, config: &Config) {
+        match &self.cam {
+            None if !config.softcam.is_empty() => {
+                self.cam = Some(gammity_cas::CamService::start(
+                    &config.softcam,
+                    gammity_cas::CamOptions::default(),
+                ));
+            }
+            Some(cam) if config.softcam != self.applied.softcam => cam.apply(&config.softcam),
+            _ => {}
+        }
+    }
+
     /// The config applied last.
     pub fn applied(&self) -> &Arc<Config> {
         &self.applied
@@ -191,6 +214,7 @@ impl Engine {
         let diff = gammity_config::diff(&self.applied, &config);
         // Adapters that appear or change first: a stream finds its adapter running.
         self.dvb.apply_before_streams(&diff, &config).await;
+        self.apply_cam(&config);
         // `settings.ffmpeg_path` and `settings.preview_concurrency` apply live; the preview
         // outputs follow the runtime (available or unavailable) without a restart.
         self.play.previews().runtime().configure(
@@ -335,6 +359,7 @@ impl Engine {
             adapters: &config.adapters,
             softcams: &config.softcam,
             dvb: Some(&self.dvb),
+            cam: self.cam.as_ref(),
         };
         let b = wiring::build_stream(stream, ctx, &mut extras.analyzers);
         for w in &b.runtime.warnings {
@@ -386,6 +411,9 @@ impl Engine {
             self.sessions.close_stream(id, "server shutting down");
         }
         self.supervisor.shutdown().await;
+        if let Some(cam) = self.cam.take() {
+            cam.shutdown();
+        }
         self.registry.shutdown().await;
         self.dvb.shutdown().await;
         for id in ids {

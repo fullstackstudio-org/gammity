@@ -321,12 +321,6 @@ fn validation_warnings() {
             "is disabled",
         ),
         (
-            "cam is not supported yet",
-            |_| {},
-            "streams[0].inputs[0].descramble.type",
-            "cam descrambling is not supported yet: the input will not be descrambled",
-        ),
-        (
             "ci is not supported yet",
             |c| {
                 c["adapters"] = json!([{ "id": "a1", "descramble": { "type": "ci" },
@@ -369,6 +363,16 @@ fn validation_warnings() {
             support::render(&found)
         );
     }
+}
+
+#[test]
+fn cam_descrambling_is_supported() {
+    let found = warnings(&with_cam());
+    assert!(
+        !found.iter().any(|i| i.message.contains("not supported")),
+        "cam descrambling is supported now, got:\n{}",
+        support::render(&found)
+    );
 }
 
 #[test]

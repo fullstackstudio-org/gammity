@@ -210,3 +210,126 @@ async fn wrong_key_makes_the_input_unhealthy_and_the_clear_backup_takes_over() {
         "scrambled packets in the output"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Softcam (task 8.6): a file input with `descramble.type = "cam"` gets its control word from an
+// in-process fake newcamd server (test ECM format, CAS-AD-11).
+
+const CAM_CAID: u16 = 0x7F01;
+const CAM_ECM_PID: u16 = 0x1FF0;
+const CAM_DES: [u8; 14] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 0x10, 0x11, 0x12, 0x13, 0x14];
+
+/// Writes `fx` scrambled under `cw` (even parity), its PMT with a CA descriptor for
+/// [`CAM_ECM_PID`], and a test ECM carrying `cw` after every PMT.
+fn cam_scrambled_file(dir: &TempDir, fx: &str, cw: [u8; 8]) -> PathBuf {
+    use gammity_ts::descriptor::CaDescriptor;
+    use gammity_ts::{KnownDescriptor, Pmt, SectionAssembler, SectionPacketizer};
+
+    let data = fixture(fx);
+    let a = analyze(&data);
+    let es = a.es_pids();
+    let pmt_pids = a.pmt_pids();
+    let mut pkts = data.as_chunks::<188>().0.to_vec();
+    let stats = scramble_packets_where(&mut pkts, &Key::new(cw), Parity::Even, |p| {
+        es.contains(&TsPacket::new(p).pid())
+    });
+    assert!(stats.scrambled > 100, "{stats:?}");
+    let mut pair = [0u8; 16];
+    pair[..8].copy_from_slice(&cw);
+    let ecm = gammity_cas::testing::test_ecm(0x80, &pair, 1);
+    let ca = KnownDescriptor::Ca(CaDescriptor {
+        ca_system_id: CAM_CAID,
+        ca_pid: CAM_ECM_PID,
+        private_data: Vec::new(),
+    })
+    .to_descriptor()
+    .expect("ca descriptor");
+    let mut asm = SectionAssembler::new();
+    let (mut pmt_cc, mut ecm_cc) = (0u8, 0u8);
+    let mut out = Vec::with_capacity(data.len() + data.len() / 10);
+    for p in &pkts {
+        let pid = TsPacket::new(p).pid();
+        if !pmt_pids.contains(&pid) {
+            out.extend_from_slice(p);
+            continue;
+        }
+        let mut sections = Vec::new();
+        asm.push(&TsPacket::new(p), |s| sections.push(s.to_vec()));
+        for s in sections {
+            let mut pmt = Pmt::parse(&s).expect("fixture PMT");
+            pmt.program_descriptors.push(ca.clone());
+            let section = pmt.to_section().expect("PMT");
+            pmt_cc = SectionPacketizer::new(pid)
+                .expect("pid")
+                .packetize(&section, pmt_cc, &mut out);
+            ecm_cc = SectionPacketizer::new(CAM_ECM_PID)
+                .expect("pid")
+                .packetize(&ecm, ecm_cc, &mut out);
+        }
+    }
+    let path = dir.path().join(format!("cam-{fx}"));
+    std::fs::write(&path, out).expect("write scrambled fixture");
+    path
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn softcam_file_to_udp_is_the_clear_source() {
+    use gammity_cas::newcamd::{CardData, CardProvider};
+    use gammity_cas::testing::{FakeNewcamdConfig, FakeNewcamdServer};
+
+    let server = FakeNewcamdServer::start(FakeNewcamdConfig {
+        user: "e2e".into(),
+        password: "e2e-pass".into(),
+        des_key: CAM_DES,
+        card: CardData {
+            caid: CAM_CAID,
+            au: false,
+            ua: [0; 8],
+            providers: vec![CardProvider {
+                ident: 0,
+                sa: [0; 8],
+            }],
+        },
+        delay: Duration::from_millis(20),
+    })
+    .await
+    .expect("fake newcamd server");
+    let dir = TempDir::new("cam");
+    let path = cam_scrambled_file(&dir, FX, [0x11, 0x22, 0x33, 0x66, 0x44, 0x55, 0x66, 0xFF]);
+    let rx = UdpCapture::start().await;
+    let mut g = Gammity::start_with(
+        json!([{
+            "id": "s1",
+            "inputs": [file_input("in", &path, Some(json!({ "type": "cam", "cams": ["cam1"] })))],
+            "outputs": [udp_output(rx.port)]
+        }]),
+        StartOptions {
+            env: vec![("E2E_CAM_PASS".into(), "e2e-pass".into())],
+            extra: Some(json!({ "softcam": [{
+                "id": "cam1", "type": "newcamd", "host": "127.0.0.1",
+                "port": server.addr().port(), "user": "e2e",
+                "password": "${env:E2E_CAM_PASS}",
+                "des_key": "0102030405060708091011121314"
+            }]})),
+            ..StartOptions::default()
+        },
+    );
+    let t = Transform::none();
+    let cap = rx.collect(want_bytes_before_wrap(FX, &t), &mut g).await;
+    assert!(
+        cap.data.as_chunks::<188>().0.iter().all(|p| p[3] >> 6 == 0),
+        "softcam: scrambled packets in the output"
+    );
+    let out = analyze(&cap.data);
+    assert_eq!(out.count(CAM_ECM_PID), 0, "the ECM PID is stripped");
+    for pmt in out.pmts.values() {
+        assert!(
+            !pmt.program_descriptors.iter().any(|d| d.tag == 0x09),
+            "CA descriptor in the output PMT"
+        );
+    }
+    verify(&cap, FX, &t, "softcam");
+    assert!(server.ecm_requests() >= 1);
+    assert_eq!(server.logins(), (1, 0));
+    assert!(!g.log().contains("e2e-pass"), "the password is in the log");
+}
