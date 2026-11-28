@@ -202,6 +202,9 @@ pub fn rollback(exe: &Path) -> Result<String> {
     Ok(reported)
 }
 
+/// `ETXTBSY` ("Text file busy"), the same number on Linux and macOS.
+const ETXTBSY: i32 = 26;
+
 /// Runs `<binary> version` and checks that it prints `gammity <expected>` (or any
 /// `gammity <version>` when `expected` is `None`). Returns the printed line.
 ///
@@ -215,13 +218,26 @@ pub fn smoke_test(binary: &Path, expected: Option<&Version>) -> Result<String> {
             binary.display()
         ))
     };
-    let mut child = Command::new(binary)
-        .arg("version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| fail(format!("cannot start it: {e}")))?;
+    // A freshly written executable can briefly be "busy" (ETXTBSY) when another thread of this
+    // process forks while the write handle is still open in the child, until that child execs.
+    // That clears within milliseconds, so retry a few times before giving up.
+    let mut attempt = 0;
+    let mut child = loop {
+        match Command::new(binary)
+            .arg("version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(child) => break child,
+            Err(e) if e.raw_os_error() == Some(ETXTBSY) && attempt < 20 => {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => return Err(fail(format!("cannot start it: {e}"))),
+        }
+    };
     let started = Instant::now();
     let status = loop {
         match child.try_wait() {
