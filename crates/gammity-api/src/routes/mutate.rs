@@ -11,8 +11,14 @@
 //!   stored values and the result is parsed again, so errors carry config paths such as
 //!   `streams[2].outputs[0].port`.
 //!
-//! Responses: success `{ ok, data, revision }` with the new short revision; errors are the
-//! usual envelope, a conflict additionally carries the running `revision` at the top level.
+//! Responses: success `{ ok, data, revision, plan }` with the new short revision and the
+//! [`crate::dto::ChangePlan`] of what was applied (computed from the config before and after
+//! the write; `severity: "none"` when nothing changed); errors are the usual envelope, a
+//! conflict additionally carries the running `revision` at the top level.
+//!
+//! Every config route can also run as a dry run ([`Mode::Plan`], the `.../plan` routes): the
+//! same change is made on a copy of the running config, validated and answered with its
+//! [`crate::dto::ChangePlan`]; nothing is written.
 
 #![allow(
     clippy::result_large_err,
@@ -28,9 +34,11 @@ use gammity_config::{ConfigProblem, MutationError, Revision, redact};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+use std::sync::Arc;
+
 use crate::ApiState;
-use crate::dto::ErrorDetail;
-use crate::router::fail;
+use crate::dto::{ConfigIssue, ErrorDetail, ValidationResult};
+use crate::router::{fail, ok};
 
 /// Largest accepted request body of a mutation.
 pub(crate) const MAX_BODY: usize = 4 * 1024 * 1024;
@@ -86,21 +94,276 @@ pub(crate) fn revision_of(
     })
 }
 
+/// Whether a route writes its change or only plans it.
+pub(crate) enum Mode {
+    /// Write the change; the revision it is based on (required).
+    Write(String),
+    /// Dry run (`.../plan`): nothing is written. The revision is optional; when given and it
+    /// is not the running one, the answer is the usual `409 revision_conflict`.
+    Plan(Option<String>),
+}
+
+impl Mode {
+    /// The mode of a request: for a write the revision is required (`If-Match` or a
+    /// `"revision"` field of `body`, which is removed), for a plan it is optional.
+    pub(crate) fn of(
+        plan: bool,
+        headers: &HeaderMap,
+        body: Option<&mut Value>,
+    ) -> Result<Self, Response> {
+        if plan {
+            Ok(Self::Plan(revision_of(headers, body).ok()))
+        } else {
+            revision_of(headers, body).map(Self::Write)
+        }
+    }
+}
+
+/// Query of the per-entity `POST .../{id}/plan` routes.
+#[derive(Debug, serde::Deserialize)]
+pub(crate) struct PlanQuery {
+    /// `create`, `replace` (default), `patch` (where the entity has `PATCH`), `delete`, or
+    /// `rename` (streams).
+    #[serde(default)]
+    action: Option<String>,
+}
+
+/// The write a per-entity plan route simulates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlanAction {
+    /// `POST /<entities>` with the body (its id must be the one in the path).
+    Create,
+    /// `PUT /<entities>/{id}` with the body.
+    Replace,
+    /// `PATCH /<entities>/{id}` with the body as merge patch.
+    Patch,
+    /// `DELETE /<entities>/{id}`; the body is ignored.
+    Delete,
+}
+
+impl PlanQuery {
+    /// `action=rename` (streams only; see `POST /streams/{id}/rename`).
+    pub(crate) fn is_rename(&self) -> bool {
+        self.action.as_deref() == Some("rename")
+    }
+
+    /// The action; `patch` only where `patch` is true. Unknown: a ready `400` response.
+    pub(crate) fn action(&self, patch: bool) -> Result<PlanAction, Response> {
+        match self.action.as_deref().unwrap_or("replace") {
+            "create" => Ok(PlanAction::Create),
+            "replace" => Ok(PlanAction::Replace),
+            "patch" if patch => Ok(PlanAction::Patch),
+            "delete" => Ok(PlanAction::Delete),
+            other => Err(fail(
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                &format!(
+                    "unknown plan action '{other}'; use create, replace{} or delete",
+                    if patch { ", patch" } else { "" }
+                ),
+                &[],
+            )),
+        }
+    }
+}
+
+/// For a planned creation: the body names `id` (filled in when absent). A different id is a
+/// ready `400 id_mismatch`.
+pub(crate) fn create_body_with_id(mut body: Value, id: &str) -> Result<Value, Response> {
+    if let Value::Object(map) = &mut body {
+        match map.get("id") {
+            None => {
+                map.insert("id".to_owned(), Value::String(id.to_owned()));
+            }
+            Some(Value::String(s)) if s == id => {}
+            Some(_) => {
+                return Err(fail(
+                    StatusCode::BAD_REQUEST,
+                    "id_mismatch",
+                    &format!("the body names another id than the path ('{id}')"),
+                    &[],
+                ));
+            }
+        }
+    }
+    Ok(body)
+}
+
+/// Writes (with [`run`]) or plans (with [`plan`]) `mutate`, depending on `mode`.
+pub(crate) async fn execute<F, D, T>(api: &ApiState, mode: Mode, mutate: F, data: D) -> Response
+where
+    F: FnOnce(&mut Config) -> Result<(), MutationError> + Send + 'static,
+    D: FnOnce(&Revision) -> T,
+    T: Serialize,
+{
+    execute_with(api, mode, mutate, data, None).await
+}
+
+/// A stream rename (`old`, `new`) that a change makes, so its plan can describe it as one
+/// rename instead of a removal and an addition.
+pub(crate) type Rename = Option<(String, String)>;
+
+/// [`execute`] for a change that renames a stream.
+pub(crate) async fn execute_with<F, D, T>(
+    api: &ApiState,
+    mode: Mode,
+    mutate: F,
+    data: D,
+    rename: Rename,
+) -> Response
+where
+    F: FnOnce(&mut Config) -> Result<(), MutationError> + Send + 'static,
+    D: FnOnce(&Revision) -> T,
+    T: Serialize,
+{
+    match mode {
+        Mode::Write(revision) => run_with(api, revision, mutate, data, rename).await,
+        Mode::Plan(revision) => plan_with(api, revision, mutate, rename).await,
+    }
+}
+
+/// The validation part of a plan for a config that loaded with `warnings`.
+fn valid_with(warnings: &[gammity_config::Issue]) -> ValidationResult {
+    ValidationResult {
+        valid: true,
+        problems: Vec::new(),
+        warnings: problems_from_issues(warnings)
+            .into_iter()
+            .map(ConfigIssue::from)
+            .collect(),
+    }
+}
+
+/// Runs `mutate` on a copy of the running config and answers with the [`ChangePlan`] of the
+/// result; nothing is written. A change that does not validate gets a plan without items and
+/// the problems in `validation` (status 200); a refused request (unknown id, duplicate id,
+/// ...) gets the same error a write would.
+pub(crate) async fn plan<F>(api: &ApiState, if_match: Option<String>, mutate: F) -> Response
+where
+    F: FnOnce(&mut Config) -> Result<(), MutationError> + Send + 'static,
+{
+    plan_with(api, if_match, mutate, None).await
+}
+
+async fn plan_with<F>(
+    api: &ApiState,
+    if_match: Option<String>,
+    mutate: F,
+    rename: Rename,
+) -> Response
+where
+    F: FnOnce(&mut Config) -> Result<(), MutationError> + Send + 'static,
+{
+    let snapshot = api.config().snapshot();
+    if let Some(tag) = &if_match
+        && !snapshot.revision.matches(tag)
+    {
+        return error_response(&MutationError::Conflict {
+            current: snapshot.revision.clone(),
+        });
+    }
+    let before = Arc::clone(&snapshot.config);
+    let base = snapshot.revision.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let mut next = (*before).clone();
+        mutate(&mut next)?;
+        let plan = match gammity_config::load::finish(next) {
+            Ok(loaded) => crate::plan::build_renamed(
+                &before,
+                &loaded.config,
+                &base,
+                valid_with(&loaded.warnings),
+                rename.as_ref().map(|(o, n)| (o.as_str(), n.as_str())),
+            ),
+            Err(e) => crate::plan::invalid(
+                &base,
+                ValidationResult {
+                    valid: false,
+                    problems: problems_of(&e).into_iter().map(ConfigIssue::from).collect(),
+                    warnings: e
+                        .issues()
+                        .iter()
+                        .filter(|i| !i.is_error())
+                        .map(|i| ConfigIssue {
+                            path: i.path.clone(),
+                            message: i.message.clone(),
+                            line: None,
+                            column: None,
+                        })
+                        .collect(),
+                },
+            ),
+        };
+        Ok::<_, MutationError>(plan)
+    })
+    .await;
+    match result {
+        Ok(Ok(plan)) => ok(api, &plan),
+        Ok(Err(MutationError::Invalid(problems))) => ok(
+            api,
+            &crate::plan::invalid(
+                &snapshot.revision,
+                ValidationResult {
+                    valid: false,
+                    problems: problems.into_iter().map(ConfigIssue::from).collect(),
+                    warnings: Vec::new(),
+                },
+            ),
+        ),
+        Ok(Err(e)) => error_response(&e),
+        Err(_) => fail(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the change could not be planned",
+            &[],
+        ),
+    }
+}
+
 /// Runs `mutate` through the store and turns the result into a response with `data`
-/// (computed from the new revision) on success.
+/// (computed from the new revision) and `plan` (the [`ChangePlan`] of what was applied) on
+/// success.
 pub(crate) async fn run<F, D, T>(api: &ApiState, if_match: String, mutate: F, data: D) -> Response
 where
     F: FnOnce(&mut Config) -> Result<(), MutationError> + Send + 'static,
     D: FnOnce(&Revision) -> T,
     T: Serialize,
 {
+    run_with(api, if_match, mutate, data, None).await
+}
+
+async fn run_with<F, D, T>(
+    api: &ApiState,
+    if_match: String,
+    mutate: F,
+    data: D,
+    rename: Rename,
+) -> Response
+where
+    F: FnOnce(&mut Config) -> Result<(), MutationError> + Send + 'static,
+    D: FnOnce(&Revision) -> T,
+    T: Serialize,
+{
     let store = api.config().clone();
-    let result = tokio::task::spawn_blocking(move || store.apply_mutation(&if_match, mutate)).await;
+    let result = tokio::task::spawn_blocking(move || {
+        let applied = store.apply_mutation_detailed(&if_match, mutate)?;
+        let warnings = store.snapshot().warnings.clone();
+        let plan = crate::plan::build_renamed(
+            &applied.before,
+            &applied.after,
+            &applied.base,
+            valid_with(&warnings),
+            rename.as_ref().map(|(o, n)| (o.as_str(), n.as_str())),
+        );
+        Ok::<_, MutationError>((applied.revision, plan))
+    })
+    .await;
     match result {
-        Ok(Ok(revision)) => Json(json!({
+        Ok(Ok((revision, plan))) => Json(json!({
             "ok": true,
             "data": data(&revision),
             "revision": revision.short(),
+            "plan": plan,
         }))
         .into_response(),
         Ok(Err(e)) => error_response(&e),

@@ -1866,6 +1866,98 @@ pub struct ValidationResult {
     pub warnings: Vec<ConfigIssue>,
 }
 
+// -- Change plans ----------------------------------------------------------------------------
+
+/// How far a config change reaches, from nothing to a process restart. Ordered: the top-level
+/// severity of a plan is the largest of its items.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanSeverity {
+    /// Nothing changes.
+    None,
+    /// Only settings that apply live change (names, tags, access policy of one stream,
+    /// logging, ...); nothing restarts, reconnects or is interrupted.
+    Meta,
+    /// Only the edited stream(s), multiplex(es) or adapter(s) restart or reconcile their
+    /// outputs; no other channel is touched.
+    Local,
+    /// Other channels are touched too: streams on a retuned adapter, the services of a
+    /// restarted multiplex, streams that use a reconnected softcam or CA system, multiplexes
+    /// fed by a restarted stream, ...
+    Wide,
+    /// Everything is touched: every stream restarts, the HTTP listeners are rebound, or the
+    /// default access policy of every stream changes.
+    Global,
+    /// Part of the change only takes effect after the process is restarted.
+    ProcessRestart,
+}
+
+/// What a plan item is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanItemKind {
+    /// A stream (`streams[]`).
+    Stream,
+    /// A multiplex (`multiplexes[]`).
+    Multiplex,
+    /// One service of a multiplex; the id is `<multiplex>/<service_id>`.
+    Service,
+    /// A DVB adapter (`adapters[]`).
+    Adapter,
+    /// A global section (`settings`, `http`, `auth`, `softcam`, `cas`, ...).
+    Section,
+}
+
+/// One thing a config change does at runtime.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PlanItem {
+    /// What it is about.
+    pub kind: PlanItemKind,
+    /// The id of the stream, multiplex, adapter or `<multiplex>/<service_id>`, or the section
+    /// name.
+    pub id: String,
+    /// The action of the config diff: for streams `update_meta`, `reconcile_outputs`,
+    /// `restart`, `add`, `remove` or `rename` (a new id, see `POST /streams/{id}/rename`); for
+    /// multiplexes `update_meta`, `reconcile_outputs`,
+    /// `update_live`, `restart`, `added` or `removed`; for services `added`, `removed`,
+    /// `replaced` or `updated_si`; for adapters `added`, `removed`, `live`, `retune` or
+    /// `restart`; for sections `live`, `rebind_listeners`, `restart_streams`,
+    /// `process_restart_required`, `reconnect_cam` or `reconnect_cas`.
+    pub action: String,
+    /// How far this item reaches.
+    pub severity: PlanSeverity,
+    /// What happens, in plain English for operators.
+    pub description: String,
+    /// Whether viewers or receivers of some output see a gap or are disconnected.
+    pub interrupts: bool,
+    /// Other streams (not the item itself) that this item touches.
+    pub affected_streams: Vec<String>,
+    /// Multiplexes (not the item itself) that this item touches.
+    pub affected_multiplexes: Vec<String>,
+    /// The changed config fields, as paths such as `streams[a].outputs[u]` or
+    /// `settings.flush_ms`.
+    pub fields: Vec<String>,
+}
+
+/// What a config change does at runtime: answer of the `.../plan` routes (a dry run, nothing
+/// is written) and `plan` of every successful config write (what was applied).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ChangePlan {
+    /// The short revision the plan was computed against (for a write: the revision before it).
+    pub base_revision: String,
+    /// The largest severity of the items (`none` without items).
+    pub severity: PlanSeverity,
+    /// One plain English sentence for the confirm dialog.
+    pub summary: String,
+    /// What happens, most severe first.
+    pub items: Vec<PlanItem>,
+    /// Validation of the changed config, like `POST /config/validate`. When it is not valid
+    /// there are no items and nothing could be applied.
+    pub validation: ValidationResult,
+}
+
 // -- DVB adapters ----------------------------------------------------------------------------
 
 /// State of a DVB adapter.
@@ -2490,6 +2582,7 @@ struct ApiTypes {
     mux_write: MuxWrite,
     write_result: WriteResult,
     validation: ValidationResult,
+    change_plan: ChangePlan,
     softcam: SoftcamInfo,
     cas_snapshot: CasSnapshot,
     ui_server: UiServerInfo,

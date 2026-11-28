@@ -77,6 +77,28 @@ pub(crate) async fn put(State(api): State<ApiState>, headers: HeaderMap, body: B
     .await
 }
 
+/// `POST /config/plan`: the [`crate::dto::ChangePlan`] of replacing the config with the body
+/// (shape as for `PUT /config`, secret placeholders keep their stored values); nothing is
+/// written. The revision is optional; a stale one is a `409 revision_conflict`.
+pub(crate) async fn plan(State(api): State<ApiState>, headers: HeaderMap, body: Bytes) -> Response {
+    let mut body = match mutate::json_body(&body) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let revision = mutate::revision_of(&headers, Some(&mut body)).ok();
+    let incoming = config_of(body);
+    if let Err(r) = require_object(&incoming) {
+        return r;
+    }
+    mutate::plan(&api, revision, move |config| {
+        edit_json(config, move |next, _| {
+            *next = incoming;
+            Ok(())
+        })
+    })
+    .await
+}
+
 impl From<ConfigProblem> for ConfigIssue {
     fn from(p: ConfigProblem) -> Self {
         Self {

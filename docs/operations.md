@@ -1,9 +1,71 @@
-# Operations: installation, TLS, metrics, on-demand streams, playlists, slates, radio, mosaic, several servers, monitoring export, logging, batching
+# Operations: installation, TLS, metrics, on-demand streams, playlists, slates, radio, mosaic, several servers, monitoring export, logging, batching, editing while running
 
 This page covers what you need to run gammity in production: installing it as a service, HTTPS on the
 listeners, the Prometheus endpoint, streams that only run while somebody watches, M3U playlists, pushing metrics
 and events to other systems, where the logs go and the batching knobs of the datapath. The settings are part of
 the config file (see `schema/gammity.schema.json`); all of them apply on a config reload, except where noted.
+
+## Editing while running
+
+Every config change (a reload of the file, `PUT /config` or a per-entity write from the dashboard) is applied by
+diffing the running config against the new one (`crates/gammity-config/src/diff.rs`): only what changed is
+touched. The dashboard asks for a [change plan](api.md#change-plans) first and shows its severity in the confirm
+dialog. The tables below follow the diff rules and the severities of the plan
+(`crates/gammity-api/src/plan.rs`).
+
+Changing one stream restarts that stream only. Its stream bus and its unchanged outputs stay, so viewers of its
+unchanged HTTP outputs stay connected and see a gap of well under a second (the `edit_isolation` test measures it on
+the stream's own UDP output and checks that two other streams, one of them sharing the same source, never restart,
+show no CC errors and no gap above 100 ms, and that the shared source and their analyzers keep running).
+
+Renaming a stream (`POST /api/v1/streams/{id}/rename`, see [the API](api.md#renaming-a-stream)) changes every
+reference in the same save and restarts the stream under its new id; its play URLs change with it, so viewers on
+the old URLs lose it. The plan shows it as one `rename` item (`local`, or `wide` when other channels refer to it).
+
+**Streams** (matched on `id`; a disabled stream counts as absent):
+
+| Change | Action | Severity |
+|---|---|---|
+| `name`, `description`, `tags`, `category`, `logo`, `image`, `tvg_id`, `play`, `packages`, `backup`, `processing.service`, the contents of `epg` | `update_meta`: applied live | `meta` |
+| only `outputs` (and maybe the fields above) | `reconcile_outputs`: added outputs start, changed ones restart, removed ones stop; the stream and its other outputs keep running | `local` |
+| anything else: `inputs`, other `processing` fields, `on_demand`, `scramble`, adding or removing `epg`, ... | `restart` of this stream | `local`; `wide` when a multiplex has a service from it or a `stream` input reads it |
+| new or enabled / deleted or disabled | `add` / `remove` | `local`; removing is `wide` when a multiplex or a `stream` input uses it |
+
+**Multiplexes** (matched on `id`):
+
+| Change | Action | Severity |
+|---|---|---|
+| `name`, `description`, `tags`, `play` | `update_meta` | `meta` |
+| `outputs` | `reconcile_outputs` | `local` |
+| a service's `name`, `provider`, `type`, `lcn`, `visible` or `eit`; `tsid`, `onid`, `network_id`, `network_name`, `nit`, `time`, `si`, `eit`, `charset`, `provider` | `update_live`: new table versions, nothing is interrupted | `meta` |
+| a service added or removed; a service's `service_id`, `stream`, `pnr`, `pid_base` or `scramble` | `update_live`: only that service is taken down and put up again | `local` |
+| `bitrate_kbps`, `delay_ms`, `pids` | `restart` of the multiplexer task: every service gets a short gap (bus, outputs and viewers stay) | `wide` |
+| another multiplex of the same `network_id` changed its NIT-relevant part | `update_live` (new NIT version), nothing is interrupted | `wide` |
+| new / deleted or disabled | `added` / `removed` | `local`; removing is `wide` when streams read it through a `ci` adapter |
+
+**DVB adapters** (matched on `id`):
+
+| Change | Action | Severity |
+|---|---|---|
+| `name`, `max_filters` | `live` | `meta` |
+| `ci.enabled`, `ci.max_services`, `ci.ca_delay_s` | `live`: the CAM applies it while running | `wide` when streams descramble with that CI module, else `meta` |
+| `descramble` (the default of the adapter) | the streams with a `dvb` input on it and no `descramble` of their own restart; the adapter is not retuned | `wide` |
+| `tune`, `lnb`, `diseqc`, `lock_timeout_s`, `relock_grace_s`, `no_data_restart_s` | `retune` in place: the streams on it lose signal until it locks again, they do not restart | `wide` with streams on it, else `local` |
+| `type`, `adapter`, `frontend`, `device_path`, `pid_filter`, `dvr_buffer_kb`, `multiplex`, `ci.device`, `ci.ts_node` | `restart`: all descriptors are closed and opened again | `wide` with streams on it, else `local` |
+| new / deleted or disabled | `added` / `removed` | `local`; removing is `wide` when streams used it |
+
+**Global sections:**
+
+| Change | Action | Severity |
+|---|---|---|
+| `settings.udp_flush_ms`, `settings.config_writable`, `settings.ffmpeg_path`, `settings.preview_concurrency`, `settings.failover` | `live` | `meta` |
+| `users`, `api_tokens`, `logging`, `epg`, `monitoring`, `auth.session_ttl_s`, `auth.login_rate_limit` | `live` | `meta` |
+| `auth.play`, `auth.publish`, `auth.backends`, `auth.token_deny` | `live`: new viewers and senders of every stream are checked against the new rules at once, running sessions at their next re-check | `global` |
+| `softcam[]` (an entry added, removed or changed) | `reconnect_cam`: only the changed connections reconnect; descrambling of the streams that use them pauses until they are back, the streams do not restart | `wide` with users, else `local` |
+| `cas[]` (an entry added, removed or changed) | `reconnect_cas`: the ECMG channel and EMMG listener are set up again; the scrambled services extend their crypto period and do not restart | `wide` with users, else `local` |
+| `settings.flush_ms` | `restart_streams`: every running stream restarts | `global` |
+| `http` | `rebind_listeners`: changed listeners are rebound, their viewers and dashboard users reconnect | `global` |
+| `settings.threads`, `settings.source_bus_chunks`, `settings.stream_bus_chunks` | `process_restart_required`: takes effect after a restart of gammity; `GET /config` lists them under the restart needed | `process_restart` |
 
 ## Installing as a service
 

@@ -543,6 +543,21 @@ impl ConfigStore {
     where
         F: FnOnce(&mut Config) -> Result<(), MutationError>,
     {
+        self.apply_mutation_detailed(if_match, mutate)
+            .map(|applied| applied.revision)
+    }
+
+    /// Like [`ConfigStore::apply_mutation`], and also returns the config before and after the
+    /// change (the same `Arc` twice when nothing changed), so the caller can describe what was
+    /// applied.
+    pub fn apply_mutation_detailed<F>(
+        &self,
+        if_match: &str,
+        mutate: F,
+    ) -> Result<AppliedMutation, MutationError>
+    where
+        F: FnOnce(&mut Config) -> Result<(), MutationError>,
+    {
         let mut state = self.lock();
         if !self.is_writable() {
             return Err(MutationError::ReadOnly);
@@ -576,7 +591,12 @@ impl ConfigStore {
             ));
         }
         if text.as_bytes() == on_disk.as_slice() {
-            return Ok(current.revision.clone());
+            return Ok(AppliedMutation {
+                base: current.revision.clone(),
+                revision: current.revision.clone(),
+                before: Arc::clone(&current.config),
+                after: Arc::clone(&current.config),
+            });
         }
 
         write::write_atomic(&self.inner.path, text.as_bytes())
@@ -585,8 +605,9 @@ impl ConfigStore {
         state.own_write = Some(revision.clone());
         state.last_seen = Some(revision.clone());
         let diff = Arc::new(diff::diff(&current.config, &loaded.config));
+        let after = Arc::new(loaded.config);
         self.inner.current.store(Arc::new(ConfigSnapshot {
-            config: Arc::new(loaded.config),
+            config: Arc::clone(&after),
             revision: revision.clone(),
             warnings: loaded.warnings.into(),
         }));
@@ -602,8 +623,26 @@ impl ConfigStore {
             diff,
             source: ChangeSource::Api,
         });
-        Ok(revision)
+        Ok(AppliedMutation {
+            base: current.revision.clone(),
+            revision,
+            before: Arc::clone(&current.config),
+            after,
+        })
     }
+}
+
+/// The result of [`ConfigStore::apply_mutation_detailed`].
+#[derive(Debug, Clone)]
+pub struct AppliedMutation {
+    /// The revision the change was based on.
+    pub base: Revision,
+    /// The new running revision (equal to `base` when nothing changed).
+    pub revision: Revision,
+    /// The config before the change.
+    pub before: Arc<Config>,
+    /// The config after the change.
+    pub after: Arc<Config>,
 }
 
 /// Refuses a serialized config that still holds a secret placeholder.

@@ -18,7 +18,7 @@
 )]
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use gammity_config::MutationError;
@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 
 use gammity_dvb::ScanError;
 
-use super::mutate::{self, edit_json};
+use super::mutate::{self, Mode, PlanAction, PlanQuery, edit_json};
 use crate::dto::{
     AdapterWrite, ScanRequestBody, ScanServiceInfo, ScanStarted, ScanStateName, ScanStreamsRequest,
     ScanStreamsResult,
@@ -178,10 +178,10 @@ fn streams_using(config: &Value, id: &str) -> Vec<String> {
         .collect()
 }
 
-/// Parses the body and takes the revision out of it.
-fn prepare(headers: &HeaderMap, body: &Bytes) -> Result<(Value, String), Response> {
+/// Parses the body and takes the revision out of it (optional for a plan).
+fn prepare(headers: &HeaderMap, body: &Bytes, plan: bool) -> Result<(Value, Mode), Response> {
     let mut body = mutate::json_body(body)?;
-    let revision = mutate::revision_of(headers, Some(&mut body))?;
+    let mode = Mode::of(plan, headers, Some(&mut body))?;
     if !body.is_object() {
         return Err(fail(
             StatusCode::BAD_REQUEST,
@@ -190,7 +190,7 @@ fn prepare(headers: &HeaderMap, body: &Bytes) -> Result<(Value, String), Respons
             &[],
         ));
     }
-    Ok((body, revision))
+    Ok((body, mode))
 }
 
 /// Checks that an adapter body names `id` (or no id, which is filled in).
@@ -218,14 +218,14 @@ fn with_id(mut adapter: Value, id: &str) -> Result<Value, MutationError> {
 
 async fn write(
     api: &ApiState,
-    revision: String,
+    mode: Mode,
     id: String,
     edit: impl FnOnce(&mut Vec<Value>, &Value) -> Result<(), MutationError> + Send + 'static,
 ) -> Response {
     let reply_id = id.clone();
-    mutate::run(
+    mutate::execute(
         api,
-        revision,
+        mode,
         move |config| {
             edit_json(config, move |next, original| {
                 edit(adapters_mut(next)?, original)
@@ -245,10 +245,14 @@ pub(crate) async fn create(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (adapter, revision) = match prepare(&headers, &body) {
+    let (adapter, mode) = match prepare(&headers, &body, false) {
         Ok(v) => v,
         Err(r) => return r,
     };
+    create_with(&api, mode, adapter).await
+}
+
+async fn create_with(api: &ApiState, mode: Mode, adapter: Value) -> Response {
     let Some(id) = adapter.get("id").and_then(Value::as_str).map(str::to_owned) else {
         return fail(
             StatusCode::BAD_REQUEST,
@@ -258,7 +262,7 @@ pub(crate) async fn create(
         );
     };
     let new_id = id.clone();
-    write(&api, revision, id, move |adapters, _| {
+    write(api, mode, id, move |adapters, _| {
         if position(adapters, &new_id).is_some() {
             return Err(MutationError::rejected(
                 409,
@@ -279,12 +283,16 @@ pub(crate) async fn replace(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (adapter, revision) = match prepare(&headers, &body) {
+    let (adapter, mode) = match prepare(&headers, &body, false) {
         Ok(v) => v,
         Err(r) => return r,
     };
+    replace_with(&api, mode, id, adapter).await
+}
+
+async fn replace_with(api: &ApiState, mode: Mode, id: String, adapter: Value) -> Response {
     let target = id.clone();
-    write(&api, revision, id, move |adapters, _| {
+    write(api, mode, id, move |adapters, _| {
         let i = position(adapters, &target).ok_or_else(|| rejected_not_found(&target))?;
         adapters[i] = with_id(adapter, &target)?;
         Ok(())
@@ -303,17 +311,21 @@ pub(crate) async fn delete(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let revision = match mutate::revision_of(&headers, Some(&mut body)) {
-        Ok(r) => r,
+    let mode = match Mode::of(false, &headers, Some(&mut body)) {
+        Ok(m) => m,
         Err(r) => return r,
     };
+    delete_with(&api, mode, id).await
+}
+
+async fn delete_with(api: &ApiState, mode: Mode, id: String) -> Response {
     // Checked on the running config first, so the answer can name the streams.
     let users = streams_using(&mutate::to_json(&api.config().config()), &id);
     if !users.is_empty() {
         return adapter_in_use(&id, &users);
     }
     let target = id.clone();
-    write(&api, revision, id, move |adapters, original| {
+    write(api, mode, id, move |adapters, original| {
         let i = position(adapters, &target).ok_or_else(|| rejected_not_found(&target))?;
         // The config may have changed since the check above; the store compares revisions,
         // but the streams are looked up in the config this edit starts from.
@@ -741,4 +753,42 @@ pub(crate) async fn scan_streams(
         move |_| reply,
     )
     .await
+}
+
+/// `POST /adapters/{id}/plan?action=create|replace|delete`: the [`crate::dto::ChangePlan`]
+/// of that write (body as for the write; `create` takes the id of the path), nothing is
+/// written.
+pub(crate) async fn plan(
+    State(api): State<ApiState>,
+    Path(id): Path<String>,
+    Query(query): Query<PlanQuery>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let action = match query.action(false) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if action == PlanAction::Delete {
+        let mut body = match mutate::json_body(&body) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        let mode = match Mode::of(true, &headers, Some(&mut body)) {
+            Ok(m) => m,
+            Err(r) => return r,
+        };
+        return delete_with(&api, mode, id).await;
+    }
+    let (value, mode) = match prepare(&headers, &body, true) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    match action {
+        PlanAction::Create => match mutate::create_body_with_id(value, &id) {
+            Ok(adapter) => create_with(&api, mode, adapter).await,
+            Err(r) => r,
+        },
+        _ => replace_with(&api, mode, id, value).await,
+    }
 }

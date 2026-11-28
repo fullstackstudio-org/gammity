@@ -19,6 +19,7 @@ pub mod history;
 pub mod logs;
 pub mod metrics;
 pub mod monitoring;
+pub mod plan;
 pub mod play;
 mod playlist;
 mod preview_http;

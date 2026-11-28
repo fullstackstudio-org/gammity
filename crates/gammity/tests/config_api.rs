@@ -874,3 +874,641 @@ async fn an_external_change_not_yet_loaded_is_a_conflict() {
     assert_eq!(r.body["revision"], rev);
     assert_eq!(h.file(), text, "the external change was not overwritten");
 }
+
+// -- Change plans (dry runs) and the plan of every write -------------------------------------
+
+fn mux_body(id: &str, bitrate: u32) -> Value {
+    json!({
+        "id": id, "tsid": 1, "onid": 2, "network_id": 2, "network_name": "Test net",
+        "bitrate_kbps": bitrate,
+        "services": [{ "stream": "a", "service_id": 101 }],
+        "outputs": [{ "type": "http_ts", "id": "h" }]
+    })
+}
+
+fn adapter_body(id: &str, frequency: u32) -> Value {
+    json!({
+        "id": id, "adapter": 9,
+        "tune": { "system": "dvbs2", "frequency_mhz": frequency, "polarization": "v",
+                  "symbol_rate": 27500 }
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn config_plan_is_a_dry_run_with_secret_placeholders() {
+    let h = Harness::start("plan-config", false).await;
+    let rev = h.revision();
+    let file = h.file();
+    let r = h
+        .as_token(&h.tokens.admin, Method::GET, "/api/v1/config", None, None)
+        .await;
+    let mut config = r.body["data"]["config"].clone();
+    assert_eq!(config["streams"][1]["play"]["token_secret"], "***");
+
+    // The redacted config sent back unchanged: nothing would change.
+    let r = h
+        .admin(Method::POST, "/api/v1/config/plan", Some(config.clone()))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let plan = &r.body["data"];
+    assert_eq!(plan["severity"], "none", "{plan}");
+    assert_eq!(plan["validation"]["valid"], true, "{plan}");
+    assert_eq!(plan["base_revision"], rev.as_str());
+
+    // A change to the stream with secrets: placeholders keep their values, only `b` moves.
+    config["streams"][1]["outputs"][1]["port"] = json!(39005);
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/config/plan",
+            Some(json!({ "config": config.clone() })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let plan = &r.body["data"];
+    assert_eq!(plan["validation"]["valid"], true, "{plan}");
+    assert_eq!(plan["severity"], "local", "{plan}");
+    assert_eq!(plan["items"].as_array().unwrap().len(), 1, "{plan}");
+    assert_eq!(plan["items"][0]["id"], "b");
+    assert_eq!(plan["items"][0]["action"], "reconcile_outputs");
+    assert_eq!(
+        plan["items"][0]["fields"],
+        json!(["streams[b].outputs[srt]"])
+    );
+    assert!(
+        !plan.to_string().contains(PASSPHRASE) && !plan.to_string().contains(TOKEN_SECRET),
+        "no secret in the plan: {plan}"
+    );
+
+    // flush_ms: every stream restarts.
+    let mut global = config.clone();
+    global["settings"] = json!({ "flush_ms": 25 });
+    let r = h
+        .admin(Method::POST, "/api/v1/config/plan", Some(global))
+        .await;
+    let plan = &r.body["data"];
+    assert_eq!(plan["severity"], "global", "{plan}");
+    assert_eq!(plan["items"][0]["affected_streams"], json!(["a", "b"]));
+
+    // A placeholder for a secret that does not exist: invalid, with the path, still 200.
+    let mut invalid = config.clone();
+    invalid["streams"][0]["outputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "type": "srt", "id": "srt", "enabled": false, "mode": "listener", "port": 39002,
+            "passphrase": "***"
+        }));
+    let r = h
+        .admin(Method::POST, "/api/v1/config/plan", Some(invalid))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let plan = &r.body["data"];
+    assert_eq!(plan["validation"]["valid"], false, "{plan}");
+    assert_eq!(
+        plan["validation"]["problems"][0]["path"],
+        "streams[0].outputs[1].passphrase"
+    );
+    assert_eq!(plan["severity"], "none");
+    assert_eq!(plan["items"], json!([]));
+
+    // A semantic error is reported like /config/validate.
+    let mut bad = config.clone();
+    bad["streams"][0]["outputs"][0]["type"] = json!("udp");
+    let r = h
+        .admin(Method::POST, "/api/v1/config/plan", Some(bad))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["validation"]["valid"], false, "{}", r.body);
+
+    // The revision is optional; a stale one is a conflict.
+    let r = h
+        .as_token(
+            &h.tokens.admin,
+            Method::POST,
+            "/api/v1/config/plan",
+            None,
+            Some(config.clone()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = h
+        .as_token(
+            &h.tokens.admin,
+            Method::POST,
+            "/api/v1/config/plan",
+            Some("0000000000000000"),
+            Some(config.clone()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert_eq!(r.body["revision"], rev.as_str());
+
+    // Nothing was written by any plan.
+    assert_eq!(h.revision(), rev);
+    assert_eq!(h.file(), file);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stream_plans_for_every_action() {
+    let h = Harness::start("plan-streams", false).await;
+    let rev = h.revision();
+    let file = h.file();
+
+    // Replace (default action) with the redacted stream: placeholders keep their values.
+    let r = h
+        .as_token(
+            &h.tokens.admin,
+            Method::GET,
+            "/api/v1/streams/b",
+            None,
+            None,
+        )
+        .await;
+    let mut b = r.body["data"].clone();
+    assert_eq!(b["play"]["token_secret"], "***");
+    b["name"] = json!("Stream B");
+    let r = h
+        .admin(Method::POST, "/api/v1/streams/b/plan", Some(b.clone()))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let plan = &r.body["data"];
+    assert_eq!(plan["severity"], "meta", "{plan}");
+    assert_eq!(plan["items"][0]["action"], "update_meta");
+    assert_eq!(plan["items"][0]["fields"], json!(["streams[b].name"]));
+
+    // An input change restarts only `b`.
+    b["inputs"][0]["path"] = json!(fixture("mpeg2_mp2_spts.ts"));
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/streams/b/plan?action=replace",
+            Some(b),
+        )
+        .await;
+    let plan = &r.body["data"];
+    assert_eq!(plan["severity"], "local", "{plan}");
+    assert_eq!(plan["items"][0]["action"], "restart");
+    assert_eq!(
+        plan["summary"],
+        "Only stream `b` restarts; the other 1 stream keeps running."
+    );
+
+    // Patch.
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/streams/a/plan?action=patch",
+            Some(json!({ "tags": ["news"] })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["items"][0]["action"], "update_meta");
+
+    // Create: the id comes from the path; an existing id is the same 409 as the write.
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/streams/c/plan?action=create",
+            Some(udp_stream("c", 39100)),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["items"][0]["action"], "add");
+    assert_eq!(r.body["data"]["items"][0]["id"], "c");
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/streams/a/plan?action=create",
+            Some(udp_stream("a", 39100)),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert_eq!(r.body["error"]["code"], "stream_exists");
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/streams/c/plan?action=create",
+            Some(udp_stream("d", 39100)),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+
+    // Delete.
+    let r = h
+        .admin(Method::POST, "/api/v1/streams/a/plan?action=delete", None)
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let plan = &r.body["data"];
+    assert_eq!(plan["items"][0]["action"], "remove");
+    assert!(
+        plan["items"][0]["description"]
+            .as_str()
+            .unwrap()
+            .starts_with("Deletes stream `a`"),
+        "{plan}"
+    );
+
+    // Unknown stream, unknown action, invalid body.
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/streams/nope/plan",
+            Some(udp_stream("nope", 1)),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    let r = h
+        .admin(Method::POST, "/api/v1/streams/a/plan?action=bogus", None)
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/streams/a/plan",
+            Some(json!({ "id": "a", "inputs": [] })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["validation"]["valid"], false, "{}", r.body);
+
+    assert_eq!(h.revision(), rev, "plans write nothing");
+    assert_eq!(h.file(), file);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn multiplex_and_adapter_plans() {
+    let h = Harness::start("plan-mux", false).await;
+
+    // Multiplex: create (plan, then for real), replace with a new bitrate, delete.
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/multiplexes/m/plan?action=create",
+            Some(mux_body("m", 15000)),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["validation"]["valid"], true, "{}", r.body);
+    assert_eq!(r.body["data"]["items"][0]["kind"], "multiplex");
+    assert_eq!(r.body["data"]["items"][0]["action"], "added");
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/multiplexes",
+            Some(mux_body("m", 15000)),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["plan"]["items"][0]["action"], "added", "{}", r.body);
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/multiplexes/m/plan",
+            Some(mux_body("m", 20000)),
+        )
+        .await;
+    let plan = &r.body["data"];
+    assert_eq!(plan["severity"], "wide", "{plan}");
+    assert_eq!(plan["items"][0]["action"], "restart");
+    assert_eq!(plan["items"][0]["affected_streams"], json!(["a"]));
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/multiplexes/m/plan?action=patch",
+            Some(json!({ "name": "Mux" })),
+        )
+        .await;
+    assert_eq!(r.body["data"]["severity"], "meta", "{}", r.body);
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/multiplexes/m/plan?action=delete",
+            None,
+        )
+        .await;
+    assert_eq!(
+        r.body["data"]["items"][0]["action"], "removed",
+        "{}",
+        r.body
+    );
+
+    // A restart of stream `a` now reaches the multiplex.
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/streams/a/plan?action=patch",
+            Some(json!({ "processing": { "drop_pids": [256] } })),
+        )
+        .await;
+    let plan = &r.body["data"];
+    assert_eq!(plan["severity"], "wide", "{plan}");
+    assert_eq!(plan["items"][0]["affected_multiplexes"], json!(["m"]));
+
+    // Adapters: create, replace (retune), delete; no patch.
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/adapters/a1/plan?action=create",
+            Some(adapter_body("a1", 11778)),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["items"][0]["action"], "added", "{}", r.body);
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/adapters",
+            Some(adapter_body("a1", 11778)),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/adapters/a1/plan",
+            Some(adapter_body("a1", 11954)),
+        )
+        .await;
+    let plan = &r.body["data"];
+    assert_eq!(plan["items"][0]["action"], "retune", "{plan}");
+    assert_eq!(
+        plan["severity"], "local",
+        "no stream uses the adapter: {plan}"
+    );
+    let r = h
+        .admin(Method::POST, "/api/v1/adapters/a1/plan?action=delete", None)
+        .await;
+    assert_eq!(
+        r.body["data"]["items"][0]["action"], "removed",
+        "{}",
+        r.body
+    );
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/adapters/a1/plan?action=patch",
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/adapters/zz/plan",
+            Some(adapter_body("zz", 11778)),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plan_routes_need_the_role_of_the_write() {
+    let h = Harness::start("plan-roles", false).await;
+    let ok = StatusCode::OK;
+    let no = StatusCode::FORBIDDEN;
+    let cases: Vec<(&str, Option<Value>)> = vec![
+        ("/api/v1/config/plan", Some(h.file_json())),
+        ("/api/v1/streams/a/plan", Some(udp_stream("a", 39200))),
+        ("/api/v1/streams/a/plan?action=delete", None),
+        (
+            "/api/v1/multiplexes/m/plan?action=create",
+            Some(mux_body("m", 15000)),
+        ),
+        (
+            "/api/v1/adapters/a1/plan?action=create",
+            Some(adapter_body("a1", 11778)),
+        ),
+    ];
+    let tokens = [
+        (&h.tokens.admin, ok),
+        (&h.tokens.operator, no),
+        (&h.tokens.observer, no),
+    ];
+    for (uri, body) in cases {
+        for (token, want) in tokens {
+            let r = h
+                .as_token(token, Method::POST, uri, None, body.clone())
+                .await;
+            assert_eq!(r.status, want, "POST {uri}: {}", r.body);
+            if want == no {
+                assert_eq!(r.body["error"]["code"], "forbidden_role");
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn writes_answer_with_the_applied_plan() {
+    let h = Harness::start("plan-writes", false).await;
+    let before = h.stats_of("a");
+    let r = h
+        .admin(
+            Method::PATCH,
+            "/api/v1/streams/a",
+            Some(json!({ "name": "Stream A" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // The old fields stay where they were.
+    assert_eq!(r.body["data"]["id"], "a");
+    assert_eq!(r.body["data"]["revision"], r.body["revision"]);
+    let plan = &r.body["plan"];
+    assert_eq!(plan["severity"], "meta", "{plan}");
+    assert_eq!(plan["items"][0]["fields"], json!(["streams[a].name"]));
+    assert_ne!(plan["base_revision"], r.body["revision"]);
+
+    let r = h
+        .admin(
+            Method::PATCH,
+            "/api/v1/streams/a",
+            Some(json!({ "outputs": [{ "type": "http_ts", "id": "http" },
+                                      { "type": "http_ts", "id": "http2", "path": "/play/a2" }] })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["plan"]["items"][0]["action"], "reconcile_outputs");
+    assert_eq!(
+        h.stats_of("a"),
+        before,
+        "an output change does not restart a"
+    );
+
+    // Operator actions answer with a plan too.
+    let r = h
+        .admin(Method::POST, "/api/v1/streams/b/disable", None)
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["plan"]["items"][0]["action"], "remove", "{}", r.body);
+    assert!(
+        r.body["plan"]["items"][0]["description"]
+            .as_str()
+            .unwrap()
+            .starts_with("Disables stream `b`"),
+        "{}",
+        r.body
+    );
+
+    // A no-op write: same revision, plan `none`.
+    let rev = h.revision();
+    let r = h
+        .admin(
+            Method::PATCH,
+            "/api/v1/streams/a",
+            Some(json!({ "name": "Stream A" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["revision"], rev.as_str());
+    assert_eq!(r.body["plan"]["severity"], "none", "{}", r.body);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn renaming_a_stream_moves_every_reference() {
+    let h = Harness::start("rename", false).await;
+    // References to `a`: a multiplex service and the promo of b's access policy.
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/multiplexes",
+            Some(mux_body("m", 15000)),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = h
+        .admin(
+            Method::PATCH,
+            "/api/v1/streams/b",
+            Some(json!({ "play": { "promo": { "stream": "a" } } })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    // The plan of the rename names the URLs and the references.
+    let rev = h.revision();
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/streams/a/plan?action=rename",
+            Some(json!({ "id": "news" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let plan = &r.body["data"];
+    assert_eq!(plan["validation"]["valid"], true, "{plan}");
+    assert_eq!(plan["severity"], "wide", "{plan}");
+    let item = plan["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["action"] == "rename")
+        .expect("a rename item")
+        .clone();
+    assert_eq!(item["id"], "news");
+    assert_eq!(item["interrupts"], true);
+    assert_eq!(item["affected_streams"], json!(["b"]));
+    assert_eq!(item["affected_multiplexes"], json!(["m"]));
+    let text = item["description"].as_str().unwrap();
+    assert!(text.contains("`/play/a` becomes `/play/news`"), "{text}");
+    assert!(text.contains("`m`") && text.contains("`b`"), "{text}");
+    let fields = item["fields"].to_string();
+    assert!(fields.contains("streams[a].id"), "{fields}");
+    assert!(
+        fields.contains("multiplexes[m].services[101].stream"),
+        "{fields}"
+    );
+    assert!(fields.contains("streams[b].play.promo.stream"), "{fields}");
+    // No separate remove/add items for the stream.
+    assert!(
+        !plan["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["kind"] == "stream" && (i["action"] == "remove" || i["action"] == "add")),
+        "{plan}"
+    );
+    assert_eq!(h.revision(), rev, "the plan wrote nothing");
+
+    // Collisions with a stream or a multiplex id.
+    for taken in ["b", "m"] {
+        let r = h
+            .admin(
+                Method::POST,
+                "/api/v1/streams/a/rename",
+                Some(json!({ "id": taken })),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::CONFLICT, "{taken}: {}", r.body);
+        assert_eq!(r.body["error"]["code"], "stream_exists");
+    }
+    let r = h
+        .admin(Method::POST, "/api/v1/streams/a/rename", Some(json!({})))
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/streams/nope/rename",
+            Some(json!({ "id": "x" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    assert_eq!(h.revision(), rev);
+
+    // The rename itself: every reference follows, the stream runs under the new id.
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/streams/a/rename",
+            Some(json!({ "id": "news" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["id"], "news");
+    assert_eq!(r.body["plan"]["items"][0]["action"], "rename", "{}", r.body);
+    let file = h.file_json();
+    let ids: Vec<&str> = file["streams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["news", "b"], "the stream keeps its position");
+    assert_eq!(file["multiplexes"][0]["services"][0]["stream"], "news");
+    assert_eq!(file["streams"][1]["play"]["promo"]["stream"], "news");
+    assert_eq!(
+        file["streams"][1]["play"]["token_secret"], TOKEN_SECRET,
+        "secrets survive"
+    );
+    h.wait_for("news runs and a is gone", || {
+        h.view.stream(&StreamId::new("news")).is_some()
+            && h.view.stream(&StreamId::new("a")).is_none()
+    })
+    .await;
+
+    // A rename and a settings change in one save.
+    let mut stream = h.file_json()["streams"][0].clone();
+    stream["name"] = json!("News");
+    stream.as_object_mut().unwrap().remove("id");
+    let r = h
+        .admin(
+            Method::POST,
+            "/api/v1/streams/news/rename",
+            Some(json!({ "id": "news2", "stream": stream })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let file = h.file_json();
+    assert_eq!(file["streams"][0]["id"], "news2");
+    assert_eq!(file["streams"][0]["name"], "News");
+    assert_eq!(file["multiplexes"][0]["services"][0]["stream"], "news2");
+    let item = &r.body["plan"]["items"][0];
+    assert_eq!(item["action"], "rename", "{}", r.body);
+    assert!(
+        item["description"]
+            .as_str()
+            .unwrap()
+            .contains("`/play/news` becomes `/play/news2`"),
+        "{item}"
+    );
+}

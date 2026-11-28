@@ -16,14 +16,14 @@
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use gammity_config::{MutationError, redact};
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 
-use super::mutate::{self, edit_json, merge_patch};
+use super::mutate::{self, Mode, PlanAction, PlanQuery, edit_json, merge_patch};
 use crate::dto::{MuxPidsResponse, MuxPsiResponse, MuxWrite, SessionInfo};
 use crate::router::{fail, ok};
 use crate::{ApiState, ControlCommand};
@@ -62,10 +62,10 @@ fn position(muxes: &[Value], id: &str) -> Option<usize> {
         .position(|m| m.get("id").and_then(Value::as_str) == Some(id))
 }
 
-/// Parses the body and takes the revision out of it.
-fn prepare(headers: &HeaderMap, body: &Bytes) -> Result<(Value, String), Response> {
+/// Parses the body and takes the revision out of it (optional for a plan).
+fn prepare(headers: &HeaderMap, body: &Bytes, plan: bool) -> Result<(Value, Mode), Response> {
     let mut body = mutate::json_body(body)?;
-    let revision = mutate::revision_of(headers, Some(&mut body))?;
+    let mode = Mode::of(plan, headers, Some(&mut body))?;
     if !body.is_object() {
         return Err(fail(
             StatusCode::BAD_REQUEST,
@@ -74,7 +74,7 @@ fn prepare(headers: &HeaderMap, body: &Bytes) -> Result<(Value, String), Respons
             &[],
         ));
     }
-    Ok((body, revision))
+    Ok((body, mode))
 }
 
 /// Checks that a multiplex body names `id` (or no id, which is filled in).
@@ -102,14 +102,14 @@ fn with_id(mut mux: Value, id: &str) -> Result<Value, MutationError> {
 
 async fn write(
     api: &ApiState,
-    revision: String,
+    mode: Mode,
     id: String,
     edit: impl FnOnce(&mut Vec<Value>) -> Result<(), MutationError> + Send + 'static,
 ) -> Response {
     let reply_id = id.clone();
-    mutate::run(
+    mutate::execute(
         api,
-        revision,
+        mode,
         move |config| edit_json(config, move |next, _| edit(muxes_mut(next)?)),
         move |revision| MuxWrite {
             id: reply_id,
@@ -231,10 +231,14 @@ pub(crate) async fn create(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (mux, revision) = match prepare(&headers, &body) {
+    let (mux, mode) = match prepare(&headers, &body, false) {
         Ok(v) => v,
         Err(r) => return r,
     };
+    create_with(&api, mode, mux).await
+}
+
+async fn create_with(api: &ApiState, mode: Mode, mux: Value) -> Response {
     let Some(id) = mux.get("id").and_then(Value::as_str).map(str::to_owned) else {
         return fail(
             StatusCode::BAD_REQUEST,
@@ -244,7 +248,7 @@ pub(crate) async fn create(
         );
     };
     let new_id = id.clone();
-    write(&api, revision, id, move |muxes| {
+    write(api, mode, id, move |muxes| {
         if position(muxes, &new_id).is_some() {
             return Err(MutationError::rejected(
                 409,
@@ -265,12 +269,16 @@ pub(crate) async fn replace(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (mux, revision) = match prepare(&headers, &body) {
+    let (mux, mode) = match prepare(&headers, &body, false) {
         Ok(v) => v,
         Err(r) => return r,
     };
+    replace_with(&api, mode, id, mux).await
+}
+
+async fn replace_with(api: &ApiState, mode: Mode, id: String, mux: Value) -> Response {
     let target = id.clone();
-    write(&api, revision, id, move |muxes| {
+    write(api, mode, id, move |muxes| {
         let i = position(muxes, &target).ok_or_else(|| not_found(&target))?;
         muxes[i] = with_id(mux, &target)?;
         Ok(())
@@ -286,12 +294,16 @@ pub(crate) async fn patch(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (patch, revision) = match prepare(&headers, &body) {
+    let (patch, mode) = match prepare(&headers, &body, false) {
         Ok(v) => v,
         Err(r) => return r,
     };
+    patch_with(&api, mode, id, patch).await
+}
+
+async fn patch_with(api: &ApiState, mode: Mode, id: String, patch: Value) -> Response {
     let target = id.clone();
-    write(&api, revision, id, move |muxes| {
+    write(api, mode, id, move |muxes| {
         let i = position(muxes, &target).ok_or_else(|| not_found(&target))?;
         let mut mux = std::mem::replace(&mut muxes[i], Value::Object(Map::new()));
         merge_patch(&mut mux, &patch);
@@ -312,17 +324,60 @@ pub(crate) async fn delete(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let revision = match mutate::revision_of(&headers, Some(&mut body)) {
-        Ok(r) => r,
+    let mode = match Mode::of(false, &headers, Some(&mut body)) {
+        Ok(m) => m,
         Err(r) => return r,
     };
+    delete_with(&api, mode, id).await
+}
+
+async fn delete_with(api: &ApiState, mode: Mode, id: String) -> Response {
     let target = id.clone();
-    write(&api, revision, id, move |muxes| {
+    write(api, mode, id, move |muxes| {
         let i = position(muxes, &target).ok_or_else(|| not_found(&target))?;
         muxes.remove(i);
         Ok(())
     })
     .await
+}
+
+/// `POST /multiplexes/{id}/plan?action=create|replace|patch|delete`: the
+/// [`crate::dto::ChangePlan`] of that write (body as for the write; `create` takes the id of
+/// the path), nothing is written.
+pub(crate) async fn plan(
+    State(api): State<ApiState>,
+    Path(id): Path<String>,
+    Query(query): Query<PlanQuery>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let action = match query.action(true) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if action == PlanAction::Delete {
+        let mut body = match mutate::json_body(&body) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        let mode = match Mode::of(true, &headers, Some(&mut body)) {
+            Ok(m) => m,
+            Err(r) => return r,
+        };
+        return delete_with(&api, mode, id).await;
+    }
+    let (value, mode) = match prepare(&headers, &body, true) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    match action {
+        PlanAction::Create => match mutate::create_body_with_id(value, &id) {
+            Ok(mux) => create_with(&api, mode, mux).await,
+            Err(r) => r,
+        },
+        PlanAction::Patch => patch_with(&api, mode, id, value).await,
+        PlanAction::Replace | PlanAction::Delete => replace_with(&api, mode, id, value).await,
+    }
 }
 
 async fn set_enabled(
