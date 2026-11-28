@@ -313,6 +313,339 @@
       ],
       "type": "object"
     },
+    "EpgChannelInfo": {
+      "description": "`GET /epg/channels`: one channel of one source.",
+      "properties": {
+        "events": {
+          "description": "Programmes kept for this channel (0 when no stream or export uses it).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "icon": {
+          "description": "URL of the channel icon.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Channel id, after the id maps of the source.",
+          "type": "string"
+        },
+        "names": {
+          "description": "Display names.",
+          "items": {
+            "$ref": "#/$defs/EpgText"
+          },
+          "type": "array"
+        },
+        "source": {
+          "description": "Id of the source.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "id",
+        "names",
+        "events"
+      ],
+      "type": "object"
+    },
+    "EpgNowNext": {
+      "description": "`GET /epg/channels/{id}/now`: what is on air and what follows.",
+      "properties": {
+        "at": {
+          "description": "RFC 3339 time the answer is for.",
+          "type": "string"
+        },
+        "channel": {
+          "description": "Channel id.",
+          "type": "string"
+        },
+        "next": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EpgProgramme"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The next programme, if any."
+        },
+        "now": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EpgProgramme"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The programme on air, if any."
+        },
+        "source": {
+          "description": "Id of the source the channel was found in.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "channel",
+        "at"
+      ],
+      "type": "object"
+    },
+    "EpgProgramme": {
+      "description": "One programme.",
+      "properties": {
+        "categories": {
+          "description": "Categories.",
+          "items": {
+            "$ref": "#/$defs/EpgText"
+          },
+          "type": "array"
+        },
+        "descs": {
+          "description": "Descriptions.",
+          "items": {
+            "$ref": "#/$defs/EpgText"
+          },
+          "type": "array"
+        },
+        "episode_nums": {
+          "description": "Episode numbers.",
+          "items": {
+            "$ref": "#/$defs/EpgSystemValue"
+          },
+          "type": "array"
+        },
+        "rating": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EpgSystemValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Age rating."
+        },
+        "start": {
+          "description": "RFC 3339 start time (UTC).",
+          "type": "string"
+        },
+        "stop": {
+          "description": "RFC 3339 end time (UTC).",
+          "type": "string"
+        },
+        "sub_titles": {
+          "description": "Sub-titles.",
+          "items": {
+            "$ref": "#/$defs/EpgText"
+          },
+          "type": "array"
+        },
+        "titles": {
+          "description": "Titles.",
+          "items": {
+            "$ref": "#/$defs/EpgText"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "start",
+        "stop",
+        "titles",
+        "sub_titles",
+        "descs",
+        "categories",
+        "episode_nums"
+      ],
+      "type": "object"
+    },
+    "EpgSourceKind": {
+      "description": "The type of an EPG source.",
+      "oneOf": [
+        {
+          "const": "xmltv",
+          "description": "An XMLTV file or URL.",
+          "type": "string"
+        },
+        {
+          "const": "eit",
+          "description": "EIT read from a stream (not supported yet).",
+          "type": "string"
+        }
+      ]
+    },
+    "EpgSourceState": {
+      "description": "How the last refresh of an EPG source went.",
+      "oneOf": [
+        {
+          "const": "pending",
+          "description": "No refresh has finished yet.",
+          "type": "string"
+        },
+        {
+          "const": "ok",
+          "description": "The last refresh succeeded.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "The last refresh failed; the data of the last success (if any) is still served.",
+          "type": "string"
+        }
+      ]
+    },
+    "EpgSourceStatus": {
+      "description": "`GET /epg/sources`: one EPG source and its status.",
+      "properties": {
+        "channels": {
+          "description": "Channels in the data currently served.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "events": {
+          "description": "Programmes in the data currently served (only channels in use keep programmes).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "description": "Source id.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/EpgSourceKind",
+          "description": "Source type."
+        },
+        "last_attempt": {
+          "description": "RFC 3339 time the last refresh started.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_error": {
+          "description": "Message of the last failure; absent after a success.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_error_at": {
+          "description": "RFC 3339 time of the last failure.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_success": {
+          "description": "RFC 3339 time of the last refresh that succeeded.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "loads": {
+          "description": "Times new data was loaded.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "location": {
+          "description": "URL (without credentials and query string) or file path; empty for `eit`.",
+          "type": "string"
+        },
+        "next_refresh": {
+          "description": "RFC 3339 time the next refresh is planned.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "refresh_s": {
+          "description": "Refresh interval in seconds.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "refreshing": {
+          "description": "A refresh is running now.",
+          "type": "boolean"
+        },
+        "state": {
+          "$ref": "#/$defs/EpgSourceState",
+          "description": "Outcome of the last refresh."
+        },
+        "warnings": {
+          "description": "Notes about the data currently served.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "location",
+        "state",
+        "refreshing",
+        "refresh_s",
+        "channels",
+        "events",
+        "loads",
+        "warnings"
+      ],
+      "type": "object"
+    },
+    "EpgSystemValue": {
+      "description": "A rating or an episode number: a value in a named system.",
+      "properties": {
+        "system": {
+          "description": "The system (`kijkwijzer`, `xmltv_ns`, ...).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "value": {
+          "description": "The value.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "type": "object"
+    },
+    "EpgText": {
+      "description": "A text with an optional language tag.",
+      "properties": {
+        "lang": {
+          "description": "Language tag as given by the source, for example `nl`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "The text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
     "ErrorDetail": {
       "description": "Detail of an error response.",
       "properties": {
@@ -1902,6 +2235,15 @@
     "config_view": {
       "$ref": "#/$defs/ConfigView"
     },
+    "epg_channel": {
+      "$ref": "#/$defs/EpgChannelInfo"
+    },
+    "epg_now_next": {
+      "$ref": "#/$defs/EpgNowNext"
+    },
+    "epg_source": {
+      "$ref": "#/$defs/EpgSourceStatus"
+    },
     "error": {
       "$ref": "#/$defs/ApiError"
     },
@@ -1942,7 +2284,10 @@
     "error",
     "history",
     "server_message",
-    "client_message"
+    "client_message",
+    "epg_source",
+    "epg_channel",
+    "epg_now_next"
   ],
   "title": "gammity API",
   "type": "object"

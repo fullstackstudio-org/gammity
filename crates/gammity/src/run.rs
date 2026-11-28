@@ -27,6 +27,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Registry, reload};
 
 use crate::engine::Engine;
+use crate::epg;
 use crate::http::Listeners;
 
 /// How long leftover tasks get after streams and listeners stopped.
@@ -94,6 +95,9 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         logs,
         cancel.child_token(),
     );
+    // The EPG sources load and refresh on their own; the API serves their store.
+    let epg = epg::start(&tracker, &cancel);
+    let api = api.with_epg(epg.clone());
     api.start();
     let mut listeners = Listeners::new(play, Some(api.clone()));
 
@@ -101,6 +105,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     let mut events = store.subscribe();
     let config = store.config();
     engine.apply(Arc::clone(&config)).await;
+    epg::apply(&epg, &config);
     let failed = listeners
         .apply(&config.http.listeners, config.users.len())
         .await;
@@ -126,7 +131,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
             event = events.recv() => match event {
                 Ok(ConfigEvent::Changed { .. }) | Err(RecvError::Lagged(_)) => {
                     let config = store.config();
-                    apply_config(&store, &mut engine, &mut listeners, &config).await;
+                    apply_config(&store, &mut engine, &mut listeners, &epg, &config).await;
                     if config.logging != applied_logging {
                         log.apply(&config.logging);
                         api.logs().set_capacity(
@@ -151,6 +156,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     }
 
     tracing::info!("shutting down");
+    epg.shutdown();
     tokio::join!(engine.shutdown(), listeners.shutdown());
     tracker.close();
     if tokio::time::timeout(FINAL_GRACE, tracker.wait())
@@ -167,9 +173,11 @@ async fn apply_config(
     store: &ConfigStore,
     engine: &mut Engine,
     listeners: &mut Listeners,
+    epg: &gammity_epg::EpgManager,
     config: &Arc<Config>,
 ) {
     let diff = engine.apply(Arc::clone(config)).await;
+    epg::apply(epg, config);
     for s in diff.changed_streams() {
         tracing::info!(stream = %s.id, change = %s.change, "stream updated from config");
     }

@@ -1,5 +1,15 @@
 {
   "$defs": {
+    "AllKeyword": {
+      "description": "The keyword `all`, used where either a list or everything can be given.",
+      "oneOf": [
+        {
+          "const": "all",
+          "description": "Everything.",
+          "type": "string"
+        }
+      ]
+    },
     "ApiToken": {
       "additionalProperties": false,
       "description": "An API token for scripts.",
@@ -146,6 +156,22 @@
       ],
       "type": "string"
     },
+    "EpgChannels": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AllKeyword",
+          "description": "All channels of the selected sources."
+        },
+        {
+          "description": "Only these channel ids (after the source and global `id_map`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "Which channels an export contains: `\"all\"` or a list of channel ids."
+    },
     "EpgCharset": {
       "description": "Text encoding of EIT strings.",
       "oneOf": [
@@ -175,8 +201,22 @@
           "default": {},
           "description": "Defaults for the `epg` section of every stream."
         },
+        "exports": {
+          "description": "XMLTV exports (files and URLs).",
+          "items": {
+            "$ref": "#/$defs/EpgExport"
+          },
+          "type": "array"
+        },
+        "id_map": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Global channel id replacement table `{\"old-id\": \"new-id\"}` for all sources and exports.\n\nOrder of application: the `id_map` of the source, then this table, then the `id_map` of\nthe export. Each table is applied once (no chaining inside one table).",
+          "type": "object"
+        },
         "sources": {
-          "description": "XMLTV sources.",
+          "description": "EPG sources (XMLTV files and EIT from the signal).",
           "items": {
             "$ref": "#/$defs/EpgSource"
           },
@@ -243,16 +283,129 @@
       },
       "type": "object"
     },
-    "EpgSource": {
+    "EpgExport": {
       "additionalProperties": false,
-      "description": "One XMLTV source: either a URL or a local path.",
+      "description": "One XMLTV export, written to a file and/or served over HTTP (not supported yet).",
       "properties": {
+        "channel_id": {
+          "description": "Template for the channel id of EIT channels: `{service_id}`, `{tsid}`, `{onid}`,\n`{service_name}`, `{stream_id}`. Default `{service_id}.{tsid}.{onid}`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "channels": {
+          "$ref": "#/$defs/EpgChannels",
+          "default": "all",
+          "description": "`\"all\"` (default) or a list of channel ids."
+        },
+        "days": {
+          "default": 7,
+          "description": "Number of days of programmes to export.",
+          "format": "uint32",
+          "maximum": 14,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "file": {
+          "description": "Path of the file to write (atomically).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gzip": {
+          "description": "Compress the file and serve `.xml.gz`.",
+          "type": "boolean"
+        },
+        "http": {
+          "description": "Serve the export at `/epg/{id}.xml` and `/epg/{id}.xml.gz`.",
+          "type": "boolean"
+        },
         "id": {
-          "description": "Unique id, referenced by `streams[].epg.source`.",
+          "description": "Unique id; also the name in the URL (`/epg/{id}.xml`).",
           "type": "string"
         },
+        "id_map": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Channel id replacement table, applied last.",
+          "type": "object"
+        },
+        "sources": {
+          "description": "Ids of the sources to export. Default (empty): all sources.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "write_interval_s": {
+          "default": 60,
+          "description": "Minimum seconds between two writes of the file.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "EpgServices": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AllKeyword",
+          "description": "All services."
+        },
+        {
+          "description": "Only these service ids.",
+          "items": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "Which services an `eit` source collects: `\"all\"` or a list of service ids."
+    },
+    "EpgSource": {
+      "additionalProperties": false,
+      "description": "One EPG source: an XMLTV file (`url` or `path`) or, later, EIT from a stream.",
+      "properties": {
+        "days": {
+          "description": "`eit` only: number of days to keep (default 7).",
+          "format": "uint32",
+          "maximum": 14,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Unique id, referenced by `streams[].epg.source` and `epg.exports[].sources`.",
+          "type": "string"
+        },
+        "id_map": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Channel id replacement table `{\"old-id\": \"new-id\"}`, applied when the source is read.",
+          "type": "object"
+        },
+        "input": {
+          "description": "`eit` only: id of an input of that stream (default: the active input).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "path": {
-          "description": "Local XMLTV file. Mutually exclusive with `url`.",
+          "description": "Local XMLTV file. Mutually exclusive with `url`. XMLTV only.",
           "type": [
             "string",
             "null"
@@ -260,27 +413,68 @@
         },
         "refresh_s": {
           "default": 21600,
-          "description": "Refresh interval in seconds.",
+          "description": "Refresh interval in seconds. XMLTV only.",
           "format": "uint32",
           "minimum": 60,
           "type": "integer"
         },
-        "timeout_s": {
-          "default": 60,
-          "description": "Download timeout in seconds.",
-          "format": "uint32",
-          "minimum": 1,
-          "type": "integer"
+        "schedule": {
+          "description": "`eit` only: also collect the schedule tables (default true).",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
-        "timezone": {
-          "description": "IANA time zone used for XMLTV times without an offset, for example `Europe/Amsterdam`.",
+        "services": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EpgServices"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`eit` only: `\"all\"` (default) or a list of service ids."
+        },
+        "stream": {
+          "description": "`eit` only: id of the stream whose signal is read.",
           "type": [
             "string",
             "null"
           ]
         },
+        "tables": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EpgTables"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`eit` only: which tables to collect (default `both`)."
+        },
+        "timeout_s": {
+          "default": 60,
+          "description": "Download timeout in seconds (connect, and between two reads). XMLTV only.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "timezone": {
+          "description": "IANA time zone used for XMLTV times without an offset, for example `Europe/Amsterdam`.\nDefault: UTC. XMLTV only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "$ref": "#/$defs/EpgSourceType",
+          "default": "xmltv",
+          "description": "Source type; default `xmltv`."
+        },
         "url": {
-          "description": "`http(s)` URL of the XMLTV file (plain or gzip). Mutually exclusive with `path`.",
+          "description": "`http(s)` URL of the XMLTV file (plain or gzip). Mutually exclusive with `path`. XMLTV only.",
           "type": [
             "string",
             "null"
@@ -291,6 +485,41 @@
         "id"
       ],
       "type": "object"
+    },
+    "EpgSourceType": {
+      "description": "The kind of an EPG source.",
+      "oneOf": [
+        {
+          "const": "xmltv",
+          "description": "An XMLTV file (URL or local path).",
+          "type": "string"
+        },
+        {
+          "const": "eit",
+          "description": "EPG read from the EIT tables of a stream (not supported yet).",
+          "type": "string"
+        }
+      ]
+    },
+    "EpgTables": {
+      "description": "Which EIT tables an `eit` source collects.",
+      "oneOf": [
+        {
+          "const": "actual",
+          "description": "Tables of the transport stream itself.",
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "Tables about other transport streams.",
+          "type": "string"
+        },
+        {
+          "const": "both",
+          "description": "Both.",
+          "type": "string"
+        }
+      ]
     },
     "FailOn": {
       "description": "A condition that makes an input count as failed.",
@@ -2132,7 +2361,7 @@
       "description": "Per-stream EPG settings; unset fields fall back to `epg.defaults`, then to built-in values.",
       "properties": {
         "channel": {
-          "description": "Channel id in the XMLTV file.",
+          "description": "Channel id in the source, after the `id_map` of the source and the global `id_map`.",
           "type": "string"
         },
         "charset": {
@@ -2189,6 +2418,13 @@
         "source": {
           "description": "Id of an entry in `epg.sources`.",
           "type": "string"
+        },
+        "xmltv_id": {
+          "description": "Channel id of this stream in exports; overrides the export's `channel_id` template.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

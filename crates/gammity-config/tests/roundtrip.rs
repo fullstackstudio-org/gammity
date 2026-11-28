@@ -183,6 +183,51 @@ fn epg_defaults_resolve() {
 }
 
 #[test]
+fn epg_sources_exports_and_id_maps_round_trip() {
+    let mut c = base();
+    let stream_id = c["streams"][0]["id"].as_str().unwrap().to_owned();
+    c["epg"] = json!({
+        "sources": [
+            { "id": "nl", "url": "https://epg.example.net/nl.xml", "timezone": "Europe/Amsterdam",
+              "id_map": { "npo1": "npo1.nl" } },
+            { "id": "sig", "type": "eit", "stream": stream_id, "tables": "actual",
+              "services": [1010, 1011], "schedule": false, "days": 2 }
+        ],
+        "exports": [{
+            "id": "all", "sources": ["nl", "sig"], "channels": ["npo1.nl"],
+            "channel_id": "{service_id}.{tsid}.{onid}", "id_map": { "a": "b" },
+            "days": 5, "gzip": true, "file": "/var/lib/gammity/epg.xml.gz",
+            "write_interval_s": 120, "http": true
+        }],
+        "id_map": { "x": "y" }
+    });
+    c["streams"][0]["epg"] = json!({ "source": "nl", "channel": "npo1.nl", "xmltv_id": "NPO1.nl" });
+    let config = load_str(&c.to_string()).unwrap().config;
+    assert_eq!(config.epg.sources[0].id_map["npo1"], "npo1.nl");
+    assert_eq!(config.epg.id_map["x"], "y");
+    assert_eq!(config.epg.exports[0].days, 5);
+    assert_eq!(
+        config.streams[0].epg.as_ref().unwrap().xmltv_id.as_deref(),
+        Some("NPO1.nl")
+    );
+    // Canonical output parses back to the same config and is byte-stable.
+    let text = config.to_canonical_json();
+    let again = load_str(&text).unwrap().config;
+    assert_eq!(again, config);
+    assert_eq!(again.to_canonical_json(), text);
+    // Defaults are omitted: the xmltv type and the default export values are not written.
+    let sources = serde_json::from_str::<serde_json::Value>(&text).unwrap();
+    assert!(sources["epg"]["sources"][0].get("type").is_none());
+    assert_eq!(sources["epg"]["sources"][1]["type"], "eit");
+    let mut c = base();
+    c["epg"] = json!({ "exports": [{ "id": "e", "http": true }] });
+    let export = &load_str(&c.to_string()).unwrap().config.epg.exports[0];
+    assert_eq!(export.days, 7);
+    assert_eq!(export.write_interval_s, 60);
+    assert!(!export.gzip);
+}
+
+#[test]
 fn output_http_path_defaults() {
     let config = load_file(example("full.json")).unwrap().config;
     let stream = &config.streams[0];

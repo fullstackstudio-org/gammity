@@ -15,7 +15,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub use auth::{ApiToken, Auth, PlayPolicy, PlayRequire, Role, User};
-pub use epg::{EpgCharset, EpgConfig, EpgDefaults, EpgResolved, EpgSource, StreamEpg};
+pub use epg::{
+    AllKeyword, EpgChannels, EpgCharset, EpgConfig, EpgDefaults, EpgExport, EpgResolved,
+    EpgServices, EpgSource, EpgSourceType, EpgTables, StreamEpg,
+};
 pub use input::{
     DvbInput, FileInput, FilePace, HlsIndex, HlsInput, HlsMaxBandwidth, HlsVariant, HlsVariantName,
     HttpInput, Input, SrtInput, SrtMode, StreamInput, UdpInput,

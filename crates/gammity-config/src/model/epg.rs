@@ -1,4 +1,6 @@
-//! EPG sources (XMLTV) and per-stream EPG settings.
+//! EPG sources (XMLTV, EIT), exports and per-stream EPG settings.
+
+use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -9,28 +11,110 @@ use super::defaults::{self as d, is_default};
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct EpgConfig {
-    /// XMLTV sources.
+    /// EPG sources (XMLTV files and EIT from the signal).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<EpgSource>,
+    /// XMLTV exports (files and URLs).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub exports: Vec<EpgExport>,
+    /// Global channel id replacement table `{"old-id": "new-id"}` for all sources and exports.
+    ///
+    /// Order of application: the `id_map` of the source, then this table, then the `id_map` of
+    /// the export. Each table is applied once (no chaining inside one table).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub id_map: BTreeMap<String, String>,
     /// Defaults for the `epg` section of every stream.
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<EpgDefaults>)]
     pub defaults: EpgDefaults,
 }
 
-/// One XMLTV source: either a URL or a local path.
+/// The kind of an EPG source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EpgSourceType {
+    /// An XMLTV file (URL or local path).
+    #[default]
+    Xmltv,
+    /// EPG read from the EIT tables of a stream (not supported yet).
+    Eit,
+}
+
+impl EpgSourceType {
+    /// The name used in the config (`xmltv`, `eit`).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Xmltv => "xmltv",
+            Self::Eit => "eit",
+        }
+    }
+}
+
+/// Which EIT tables an `eit` source collects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EpgTables {
+    /// Tables of the transport stream itself.
+    Actual,
+    /// Tables about other transport streams.
+    Other,
+    /// Both.
+    #[default]
+    Both,
+}
+
+/// The keyword `all`, used where either a list or everything can be given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AllKeyword {
+    /// Everything.
+    All,
+}
+
+/// Which services an `eit` source collects: `"all"` or a list of service ids.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum EpgServices {
+    /// All services.
+    All(AllKeyword),
+    /// Only these service ids.
+    List(Vec<u16>),
+}
+
+/// Which channels an export contains: `"all"` or a list of channel ids.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum EpgChannels {
+    /// All channels of the selected sources.
+    All(AllKeyword),
+    /// Only these channel ids (after the source and global `id_map`).
+    List(Vec<String>),
+}
+
+impl Default for EpgChannels {
+    fn default() -> Self {
+        Self::All(AllKeyword::All)
+    }
+}
+
+/// One EPG source: an XMLTV file (`url` or `path`) or, later, EIT from a stream.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EpgSource {
-    /// Unique id, referenced by `streams[].epg.source`.
+    /// Unique id, referenced by `streams[].epg.source` and `epg.exports[].sources`.
     pub id: String,
-    /// `http(s)` URL of the XMLTV file (plain or gzip). Mutually exclusive with `path`.
+    /// Source type; default `xmltv`.
+    #[serde(rename = "type", default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<EpgSourceType>)]
+    pub kind: EpgSourceType,
+    /// `http(s)` URL of the XMLTV file (plain or gzip). Mutually exclusive with `path`. XMLTV only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
-    /// Local XMLTV file. Mutually exclusive with `url`.
+    /// Local XMLTV file. Mutually exclusive with `url`. XMLTV only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    /// Refresh interval in seconds.
+    /// Refresh interval in seconds. XMLTV only.
     #[serde(
         default = "d::epg_refresh_s::get",
         skip_serializing_if = "d::epg_refresh_s::is"
@@ -39,9 +123,10 @@ pub struct EpgSource {
     #[schemars(range(min = 60))]
     pub refresh_s: u32,
     /// IANA time zone used for XMLTV times without an offset, for example `Europe/Amsterdam`.
+    /// Default: UTC. XMLTV only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timezone: Option<String>,
-    /// Download timeout in seconds.
+    /// Download timeout in seconds (connect, and between two reads). XMLTV only.
     #[serde(
         default = "d::epg_timeout_s::get",
         skip_serializing_if = "d::epg_timeout_s::is"
@@ -49,6 +134,75 @@ pub struct EpgSource {
     #[schemars(transform = d::epg_timeout_s::schema)]
     #[schemars(range(min = 1))]
     pub timeout_s: u32,
+    /// Channel id replacement table `{"old-id": "new-id"}`, applied when the source is read.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub id_map: BTreeMap<String, String>,
+    /// `eit` only: id of the stream whose signal is read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<String>,
+    /// `eit` only: id of an input of that stream (default: the active input).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
+    /// `eit` only: which tables to collect (default `both`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tables: Option<EpgTables>,
+    /// `eit` only: `"all"` (default) or a list of service ids.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub services: Option<EpgServices>,
+    /// `eit` only: also collect the schedule tables (default true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<bool>,
+    /// `eit` only: number of days to keep (default 7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 14))]
+    pub days: Option<u32>,
+}
+
+/// One XMLTV export, written to a file and/or served over HTTP (not supported yet).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EpgExport {
+    /// Unique id; also the name in the URL (`/epg/{id}.xml`).
+    pub id: String,
+    /// Ids of the sources to export. Default (empty): all sources.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
+    /// `"all"` (default) or a list of channel ids.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<EpgChannels>)]
+    pub channels: EpgChannels,
+    /// Template for the channel id of EIT channels: `{service_id}`, `{tsid}`, `{onid}`,
+    /// `{service_name}`, `{stream_id}`. Default `{service_id}.{tsid}.{onid}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_id: Option<String>,
+    /// Channel id replacement table, applied last.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub id_map: BTreeMap<String, String>,
+    /// Number of days of programmes to export.
+    #[serde(
+        default = "d::epg_export_days::get",
+        skip_serializing_if = "d::epg_export_days::is"
+    )]
+    #[schemars(transform = d::epg_export_days::schema)]
+    #[schemars(range(min = 1, max = 14))]
+    pub days: u32,
+    /// Compress the file and serve `.xml.gz`.
+    #[serde(default, skip_serializing_if = "d::is_false")]
+    pub gzip: bool,
+    /// Path of the file to write (atomically).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// Minimum seconds between two writes of the file.
+    #[serde(
+        default = "d::epg_write_interval_s::get",
+        skip_serializing_if = "d::epg_write_interval_s::is"
+    )]
+    #[schemars(transform = d::epg_write_interval_s::schema)]
+    #[schemars(range(min = 1))]
+    pub write_interval_s: u32,
+    /// Serve the export at `/epg/{id}.xml` and `/epg/{id}.xml.gz`.
+    #[serde(default, skip_serializing_if = "d::is_false")]
+    pub http: bool,
 }
 
 /// Text encoding of EIT strings.
@@ -96,8 +250,11 @@ pub struct EpgDefaults {
 pub struct StreamEpg {
     /// Id of an entry in `epg.sources`.
     pub source: String,
-    /// Channel id in the XMLTV file.
+    /// Channel id in the source, after the `id_map` of the source and the global `id_map`.
     pub channel: String,
+    /// Channel id of this stream in exports; overrides the export's `channel_id` template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xmltv_id: Option<String>,
     /// Language of the event texts (ISO 639-2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,

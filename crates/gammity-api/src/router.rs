@@ -36,7 +36,7 @@ use crate::dto::{
     ConfigView, ErrorDetail, LogLevel, LogLine, ReloadResponse, ReloadResult, SessionInfo,
 };
 use crate::logs::LogFilter;
-use crate::{ApiState, ControlCommand, convert, play, ui, ws};
+use crate::{ApiState, ControlCommand, convert, play, routes, ui, ws};
 
 /// What one HTTP listener serves (AD-13).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,6 +117,13 @@ pub fn router_with_api(
                 .route("/streams/{id}/restart", post(restart_stream))
                 .route("/sessions", get(list_sessions))
                 .route("/sessions/{id}", delete(close_session))
+                .route("/epg/sources", get(routes::epg::list_sources))
+                .route(
+                    "/epg/sources/{id}/refresh",
+                    post(routes::epg::refresh_source),
+                )
+                .route("/epg/channels", get(routes::epg::list_channels))
+                .route("/epg/channels/{id}/now", get(routes::epg::channel_now))
                 .route("/system", get(system))
                 .route("/history", get(history))
                 .route("/logs", get(logs))
@@ -136,7 +143,7 @@ async fn health() -> Json<Value> {
 
 // ---- envelope --------------------------------------------------------------------------
 
-fn ok<T: Serialize>(api: &ApiState, data: &T) -> Response {
+pub(crate) fn ok<T: Serialize>(api: &ApiState, data: &T) -> Response {
     Json(json!({
         "ok": true,
         "data": data,
@@ -145,7 +152,12 @@ fn ok<T: Serialize>(api: &ApiState, data: &T) -> Response {
     .into_response()
 }
 
-fn fail(status: StatusCode, code: &str, message: &str, details: &[ErrorDetail]) -> Response {
+pub(crate) fn fail(
+    status: StatusCode,
+    code: &str,
+    message: &str,
+    details: &[ErrorDetail],
+) -> Response {
     (
         status,
         Json(json!({
