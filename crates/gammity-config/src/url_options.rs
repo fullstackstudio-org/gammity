@@ -10,9 +10,9 @@
 //! ```
 //!
 //! [`expand`] runs on the raw JSON before it is deserialized: the options are mapped onto the
-//! typed fields of `HttpInput`, `HlsInput`, `SrtInput` and `UdpInput` and the fragment is
-//! removed, so the rest of gammity never sees URL options. `http` and `hls` inputs keep their
-//! `url` field. `udp` and `srt` inputs have no URL field in the model; for them a `url` key is
+//! typed fields of `HttpInput`, `HlsInput`, `RtspInput`, `SrtInput` and `UdpInput` and the
+//! fragment is removed, so the rest of gammity never sees URL options. `http`, `hls` and
+//! `rtsp` inputs keep their `url` field. `udp` and `srt` inputs have no URL field in the model; for them a `url` key is
 //! accepted as a shorthand for `address`/`port`/`interface` and `host`/`port`/`mode`.
 //!
 //! A structured field that is also set in the config always wins: the option is dropped and a
@@ -79,7 +79,7 @@ fn expand_input(input: &mut Map<String, Value>, path: &str, findings: &mut Findi
         findings,
     };
     match kind.as_str() {
-        "http" | "hls" => {
+        "http" | "hls" | "rtsp" => {
             let (base, options) = split_fragment(&url);
             if options.is_some() {
                 ctx.input
@@ -249,22 +249,35 @@ impl Ctx<'_> {
                         self.set(&what, "timeout_s", n.into());
                     }
                 }
-                ("http" | "hls", "ua") => self.set(&what, "user_agent", value.into()),
+                ("http" | "hls" | "rtsp", "ua") => self.set(&what, "user_agent", value.into()),
                 ("http" | "hls", "no_reload") => self.warn(
                     "option \"no_reload\" has no effect: gammity only restarts the inputs whose configuration changed"
                         .to_owned(),
                 ),
-                ("http", "connect_timeout") => {
+                ("rtsp", "tcp" | "udp") => {
+                    if value.is_empty() || self.boolean(&key, &value) == Some(true) {
+                        self.set(&what, "transport", key.as_str().into());
+                    }
+                }
+                ("rtsp", "transport") => match value.to_ascii_lowercase().as_str() {
+                    t @ ("tcp" | "udp") => self.set(&what, "transport", t.into()),
+                    _ => self.error("option \"transport\" must be tcp or udp".to_owned()),
+                },
+                ("rtsp", "tracks") => match value.to_ascii_lowercase().as_str() {
+                    t @ ("all" | "video" | "audio") => self.set(&what, "tracks", t.into()),
+                    _ => self.error("option \"tracks\" must be all, video or audio".to_owned()),
+                },
+                ("http" | "rtsp", "connect_timeout") => {
                     if let Some(n) = self.number(&key, &value, 1, u64::from(u32::MAX)) {
                         self.set(&what, "connect_timeout_s", n.into());
                     }
                 }
-                ("http", "reconnect_delay") => {
+                ("http" | "rtsp", "reconnect_delay") => {
                     if let Some(n) = self.number(&key, &value, 0, u64::from(u32::MAX)) {
                         self.set(&what, "reconnect_delay_s", n.into());
                     }
                 }
-                ("http", "tls_verify") => {
+                ("http" | "rtsp", "tls_verify") => {
                     if let Some(b) = self.boolean(&key, &value) {
                         self.set(&what, "tls_verify", b.into());
                     }
@@ -493,6 +506,38 @@ mod tests {
         assert_eq!(input["segment_timeout_s"], 20);
         assert_eq!(findings.len(), 1);
         assert!(findings[0].message.contains("connect_timeout"));
+    }
+
+    #[test]
+    fn rtsp_takes_ua_transport_and_tracks() {
+        let (input, findings) = run(json!({
+            "type": "rtsp", "id": "a",
+            "url": "rtsp://user:pw@cam.example/stream1#ua=Cam%20Client&udp&tracks=video&timeout=7&connect_timeout=3&reconnect_delay=1"
+        }));
+        assert!(findings.is_empty(), "{findings:?}");
+        assert_eq!(input["url"], "rtsp://user:pw@cam.example/stream1");
+        assert_eq!(input["user_agent"], "Cam Client");
+        assert_eq!(input["transport"], "udp");
+        assert_eq!(input["tracks"], "video");
+        assert_eq!(input["timeout_s"], 7);
+        assert_eq!(input["connect_timeout_s"], 3);
+        assert_eq!(input["reconnect_delay_s"], 1);
+
+        let (input, findings) =
+            run(json!({ "type": "rtsp", "id": "a", "url": "rtsp://cam.example/s#tcp" }));
+        assert!(findings.is_empty(), "{findings:?}");
+        assert_eq!(input["transport"], "tcp");
+
+        let (_, findings) =
+            run(json!({ "type": "rtsp", "id": "a", "url": "rtsp://cam.example/s#tracks=both" }));
+        assert_eq!(errors(&findings).len(), 1);
+        let (_, findings) = run(
+            json!({ "type": "rtsp", "id": "a", "url": "rtsp://cam.example/s#segment_timeout=3" }),
+        );
+        assert!(
+            findings[0].message.contains("unknown option"),
+            "{findings:?}"
+        );
     }
 
     #[test]

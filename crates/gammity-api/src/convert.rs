@@ -393,7 +393,7 @@ pub fn target_of(config: &Value) -> Option<String> {
             let scheme = if rtp { "rtp" } else { "udp" };
             Some(format!("{scheme}://{}", host_port(addr, port)))
         }
-        "http" | "hls" => str_of(config, "url").map(redact_url),
+        "http" | "hls" | "rtsp" => str_of(config, "url").map(redact_url),
         "srt" => {
             let mode = str_of(config, "mode").unwrap_or("caller");
             let host = str_of(config, "host").unwrap_or("0.0.0.0");
@@ -522,6 +522,11 @@ mod tests {
         assert_eq!(
             target_of(&json!({"type":"http","url":"http://u:p@h/x?t=1"})).as_deref(),
             Some("http://h/x")
+        );
+        assert_eq!(
+            target_of(&json!({"type":"rtsp","url":"rtsp://admin:pw@cam:554/s1?token=x"}))
+                .as_deref(),
+            Some("rtsp://cam:554/s1")
         );
         assert_eq!(
             target_of(&json!({"type":"srt","mode":"listener","port":9000})).as_deref(),

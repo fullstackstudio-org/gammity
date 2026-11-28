@@ -9,6 +9,7 @@ export const PRIMARY: Record<string, string[]> = {
   'Input:http': ['id', 'url', 'priority', 'pnr', 'timeout_s', 'descramble'],
   'Input:hls': ['id', 'url', 'variant', 'priority', 'pnr', 'descramble'],
   'Input:srt': ['id', 'mode', 'host', 'port', 'passphrase', 'streamid', 'latency_ms', 'priority', 'pnr', 'descramble'],
+  'Input:rtsp': ['id', 'url', 'transport', 'tracks', 'username', 'password', 'priority', 'timeout_s', 'descramble'],
   'Input:file': ['id', 'path', 'loop', 'pace', 'priority', 'pnr', 'descramble'],
   'Input:dvb': ['id', 'adapter', 'pnr', 'priority', 'timeout_s', 'descramble'],
   // What an adapter tunes to: the settings an operator knows from the transponder list first.
@@ -38,7 +39,7 @@ export const PRIMARY: Record<string, string[]> = {
 
 /** Types offered when adding an input or output (the reserved ones stay out of the menu). */
 export const OFFERED: Record<string, string[]> = {
-  Input: ['udp', 'http', 'hls', 'srt', 'file', 'dvb'],
+  Input: ['udp', 'http', 'hls', 'srt', 'rtsp', 'file', 'dvb'],
   Output: ['udp', 'http_ts', 'hls', 'dash', 'srt', 'preview'],
 };
 
@@ -47,6 +48,7 @@ export const TYPE_LABEL: Record<string, string> = {
   http: 'HTTP',
   hls: 'HLS',
   srt: 'SRT',
+  rtsp: 'RTSP',
   file: 'File',
   dvb: 'DVB adapter',
   dvbs: 'DVB-S (satellite)',

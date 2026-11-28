@@ -70,7 +70,7 @@ fn schema_is_strict_and_complete() {
     let input_types = type_consts(&schema["$defs"]["Input"]["oneOf"]);
     assert_eq!(
         input_types,
-        ["udp", "http", "hls", "srt", "file", "dvb", "stream"]
+        ["udp", "http", "hls", "srt", "rtsp", "file", "dvb", "stream"]
     );
     let output_types = type_consts(&schema["$defs"]["Output"]["oneOf"]);
     assert_eq!(

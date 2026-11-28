@@ -29,7 +29,7 @@ gammity check --verbose gammity.json
 - **A bad value is an error**, for example `timeout=soon`, naming the path and the option.
 - `passphrase` stays a secret: it is stored as one, never shown in `Debug` output and hidden by `check --verbose`. For
   a value that must not appear in the file at all, use the `passphrase` field with `${env:NAME}`.
-- `http` and `hls` inputs keep a `url` field (the fragment is removed). `udp` and `srt` inputs have no `url` field in
+- `http`, `hls` and `rtsp` inputs keep a `url` field (the fragment is removed). `udp` and `srt` inputs have no `url` field in
   the model; for them `url` is a shorthand that is expanded and dropped (it is in the JSON schema as an optional
   string).
 
@@ -45,6 +45,23 @@ gammity check --verbose gammity.json
 | `reconnect_delay` | `reconnect_delay_s` | `http` only |
 | `tls_verify` | `tls_verify` | `http` only; `0` or `1` |
 | `segment_timeout` | `segment_timeout_s` | `hls` only |
+
+## `rtsp`
+
+`rtsp://[user:pass@]host[:port]/path` (port 554) or `rtsps://` (port 322, TLS, interleaved TCP only). The `url`
+field is kept; credentials in the user info are hidden in the API and logs, but prefer the `username` and
+`password` fields (`password` may be `${env:NAME}`). See [rtsp.md](rtsp.md).
+
+| Option | Field | Notes |
+|---|---|---|
+| `ua` | `user_agent` | sent as the `User-Agent` header |
+| `tcp` / `udp` | `transport` | RTP interleaved in the RTSP connection (default) or over UDP |
+| `transport` | `transport` | `tcp` or `udp` |
+| `tracks` | `tracks` | `all`, `video` or `audio` |
+| `connect_timeout` | `connect_timeout_s` | seconds |
+| `reconnect_delay` | `reconnect_delay_s` | seconds |
+| `tls_verify` | `tls_verify` | `rtsps://` only; `0` or `1` |
+| `timeout`, `pnr` | `timeout_s`, `pnr` | as above; `timeout` is also the RTSP response timeout |
 
 ## `srt`
 

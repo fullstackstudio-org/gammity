@@ -252,7 +252,7 @@ impl Backup {
 #[must_use]
 pub fn default_initial_delay_s(kind: &str) -> u32 {
     match kind {
-        "http" | "hls" => 10,
+        "http" | "hls" | "rtsp" => 10,
         "dvb" => 120,
         _ => 5,
     }

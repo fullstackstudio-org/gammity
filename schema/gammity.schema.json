@@ -2681,6 +2681,128 @@
         },
         {
           "additionalProperties": false,
+          "description": "RTSP (IP cameras): MPEG-TS or H.264/H.265 and AAC over RTP, muxed into TS.",
+          "properties": {
+            "connect_timeout_s": {
+              "default": 5,
+              "description": "Connection timeout in seconds.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "descramble": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Descramble"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Descramble this input (MPEG-TS payloads only). Descrambling is only lawful for content\nyou hold the rights to or have the provider's permission for; see docs/cas.md."
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled inputs are ignored.",
+              "type": "boolean"
+            },
+            "id": {
+              "description": "Input id, unique within the stream.",
+              "type": "string"
+            },
+            "password": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Password for Basic or Digest authentication; overrides the user info of the URL."
+            },
+            "pnr": {
+              "description": "Program number to select from a multi-program source.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "priority": {
+              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "reconnect_delay_s": {
+              "default": 2,
+              "description": "Seconds to wait before reconnecting; doubles on repeated failures (up to 30 s).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "timeout_s": {
+              "description": "Seconds without data before the input counts as failed, and the RTSP response\ntimeout. Default: 10.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "tls_verify": {
+              "default": true,
+              "description": "Verify the server certificate of an `rtsps://` URL.",
+              "type": "boolean"
+            },
+            "tracks": {
+              "$ref": "#/$defs/RtspTracks",
+              "default": "all",
+              "description": "Which media to receive: `all`, `video` or `audio`."
+            },
+            "transport": {
+              "$ref": "#/$defs/RtspTransport",
+              "default": "tcp",
+              "description": "`tcp` (RTP interleaved in the RTSP connection) or `udp`."
+            },
+            "type": {
+              "const": "rtsp",
+              "type": "string"
+            },
+            "url": {
+              "description": "`rtsp://` or `rtsps://` URL. Credentials may be given as user info\n(`rtsp://user:pass@host/path`); prefer `username` and `password` for secrets.",
+              "type": "string"
+            },
+            "user_agent": {
+              "description": "Value of the `User-Agent` header.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "username": {
+              "description": "User name for Basic or Digest authentication; overrides the user info of the URL.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "A local TS file.",
           "properties": {
             "descramble": {
@@ -4883,6 +5005,41 @@
       ],
       "default": "auto",
       "description": "`\"auto\"` detects RTP, `true` always expects RTP, `false` never."
+    },
+    "RtspTracks": {
+      "description": "Which media of an RTSP session to receive.",
+      "oneOf": [
+        {
+          "const": "all",
+          "description": "Video and audio.",
+          "type": "string"
+        },
+        {
+          "const": "video",
+          "description": "Only the video track.",
+          "type": "string"
+        },
+        {
+          "const": "audio",
+          "description": "Only the audio track.",
+          "type": "string"
+        }
+      ]
+    },
+    "RtspTransport": {
+      "description": "How RTP is carried from an RTSP server.",
+      "oneOf": [
+        {
+          "const": "tcp",
+          "description": "RTP interleaved in the RTSP TCP connection: works through NAT and firewalls.",
+          "type": "string"
+        },
+        {
+          "const": "udp",
+          "description": "RTP and RTCP on separate UDP ports (unicast).",
+          "type": "string"
+        }
+      ]
     },
     "SatModulation": {
       "description": "Modulation of a DVB-S2 transponder.",

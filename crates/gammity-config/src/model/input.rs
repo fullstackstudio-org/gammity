@@ -25,6 +25,8 @@ pub enum Input {
     Hls(HlsInput),
     /// SRT, as caller or listener.
     Srt(SrtInput),
+    /// RTSP (IP cameras): MPEG-TS or H.264/H.265 and AAC over RTP, muxed into TS.
+    Rtsp(RtspInput),
     /// A local TS file.
     File(FileInput),
     /// A DVB adapter.
@@ -42,6 +44,7 @@ impl Input {
             Self::Http(i) => &i.id,
             Self::Hls(i) => &i.id,
             Self::Srt(i) => &i.id,
+            Self::Rtsp(i) => &i.id,
             Self::File(i) => &i.id,
             Self::Dvb(i) => &i.id,
             Self::Stream(i) => &i.id,
@@ -56,6 +59,7 @@ impl Input {
             Self::Http(_) => "http",
             Self::Hls(_) => "hls",
             Self::Srt(_) => "srt",
+            Self::Rtsp(_) => "rtsp",
             Self::File(_) => "file",
             Self::Dvb(_) => "dvb",
             Self::Stream(_) => "stream",
@@ -70,6 +74,7 @@ impl Input {
             Self::Http(i) => i.enabled,
             Self::Hls(i) => i.enabled,
             Self::Srt(i) => i.enabled,
+            Self::Rtsp(i) => i.enabled,
             Self::File(i) => i.enabled,
             Self::Dvb(i) => i.enabled,
             Self::Stream(i) => i.enabled,
@@ -84,6 +89,7 @@ impl Input {
             Self::Http(i) => i.pnr,
             Self::Hls(i) => i.pnr,
             Self::Srt(i) => i.pnr,
+            Self::Rtsp(i) => i.pnr,
             Self::File(i) => i.pnr,
             Self::Dvb(i) => i.pnr,
             Self::Stream(i) => i.pnr,
@@ -99,6 +105,7 @@ impl Input {
             Self::Http(i) => i.descramble.as_ref(),
             Self::Hls(i) => i.descramble.as_ref(),
             Self::Srt(i) => i.descramble.as_ref(),
+            Self::Rtsp(i) => i.descramble.as_ref(),
             Self::File(i) => i.descramble.as_ref(),
             Self::Dvb(i) => i.descramble.as_ref(),
             Self::Stream(i) => i.descramble.as_ref(),
@@ -113,6 +120,7 @@ impl Input {
             Self::Http(i) => i.priority,
             Self::Hls(i) => i.priority,
             Self::Srt(i) => i.priority,
+            Self::Rtsp(i) => i.priority,
             Self::File(i) => i.priority,
             Self::Dvb(i) => i.priority,
             Self::Stream(i) => i.priority,
@@ -127,6 +135,7 @@ impl Input {
             Self::Http(i) => i.timeout_s,
             Self::Hls(i) => i.timeout_s,
             Self::Srt(i) => i.timeout_s,
+            Self::Rtsp(i) => i.timeout_s,
             Self::File(i) => i.timeout_s,
             Self::Dvb(i) => i.timeout_s,
             Self::Stream(i) => i.timeout_s,
@@ -427,6 +436,99 @@ pub struct SrtInput {
     pub statsout_s: Option<u32>,
     /// Descramble this input. Descrambling is only lawful for content you hold the rights to
     /// or have the provider's permission for; see docs/cas.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub descramble: Option<Descramble>,
+}
+
+/// How RTP is carried from an RTSP server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RtspTransport {
+    /// RTP interleaved in the RTSP TCP connection: works through NAT and firewalls.
+    #[default]
+    Tcp,
+    /// RTP and RTCP on separate UDP ports (unicast).
+    Udp,
+}
+
+/// Which media of an RTSP session to receive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RtspTracks {
+    /// Video and audio.
+    #[default]
+    All,
+    /// Only the video track.
+    Video,
+    /// Only the audio track.
+    Audio,
+}
+
+/// RTSP input (IP cameras, encoders). MPEG-TS payloads (RTP payload type 33) pass through;
+/// H.264, H.265 and AAC payloads are muxed into an SPTS by gammity.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RtspInput {
+    /// Input id, unique within the stream.
+    pub id: String,
+    /// Disabled inputs are ignored.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// Program number to select from a multi-program source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 65535))]
+    pub pnr: Option<u16>,
+    /// Failover priority, 1 = highest. Default: the position in the stream's input list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub priority: Option<u32>,
+    /// Seconds without data before the input counts as failed, and the RTSP response
+    /// timeout. Default: 10.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub timeout_s: Option<u32>,
+    /// `rtsp://` or `rtsps://` URL. Credentials may be given as user info
+    /// (`rtsp://user:pass@host/path`); prefer `username` and `password` for secrets.
+    pub url: String,
+    /// User name for Basic or Digest authentication; overrides the user info of the URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    /// Password for Basic or Digest authentication; overrides the user info of the URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<Secret>,
+    /// `tcp` (RTP interleaved in the RTSP connection) or `udp`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<RtspTransport>)]
+    pub transport: RtspTransport,
+    /// Which media to receive: `all`, `video` or `audio`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<RtspTracks>)]
+    pub tracks: RtspTracks,
+    /// Value of the `User-Agent` header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
+    /// Connection timeout in seconds.
+    #[serde(
+        default = "d::rtsp_connect_timeout_s::get",
+        skip_serializing_if = "d::rtsp_connect_timeout_s::is"
+    )]
+    #[schemars(transform = d::rtsp_connect_timeout_s::schema)]
+    #[schemars(range(min = 1))]
+    pub connect_timeout_s: u32,
+    /// Seconds to wait before reconnecting; doubles on repeated failures (up to 30 s).
+    #[serde(
+        default = "d::http_reconnect_delay_s::get",
+        skip_serializing_if = "d::http_reconnect_delay_s::is"
+    )]
+    #[schemars(transform = d::http_reconnect_delay_s::schema)]
+    pub reconnect_delay_s: u32,
+    /// Verify the server certificate of an `rtsps://` URL.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub tls_verify: bool,
+    /// Descramble this input (MPEG-TS payloads only). Descrambling is only lawful for content
+    /// you hold the rights to or have the provider's permission for; see docs/cas.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub descramble: Option<Descramble>,
 }

@@ -14,6 +14,7 @@
 //! - [`delivery`]: cable, satellite, terrestrial and T2 delivery system descriptors.
 //! - [`text`]: DVB text strings (ISO 6937, ISO 8859-x, UTF-8).
 //! - [`pes`]: PES header parsing.
+//! - [`es_mux`]: [`es_mux::EsMuxer`] muxes H.264/H.265/AAC access units into an SPTS.
 //! - [`keyframe`]: packet-by-packet keyframe detection for H.264, HEVC and MPEG-2 video.
 //!
 //! Everything here is synchronous, allocation-aware and never panics on untrusted input:
@@ -24,6 +25,7 @@ pub mod aligner;
 pub mod crc;
 pub mod delivery;
 pub mod descriptor;
+pub mod es_mux;
 pub mod keyframe;
 pub mod packet;
 pub mod pcr;
