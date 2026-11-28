@@ -9,13 +9,16 @@
 //!   reloads only the sources a config change touches.
 //! - [`model`], [`demand`], [`idmap`]: the data model, what the streams and exports need, and
 //!   the channel id replacement tables.
+//! - [`assemble`], [`eit_source`]: sources of type `eit`, which collect the EIT of a stream's
+//!   input into the store.
 //!
-//! Sources of type `eit` (task 4.4) and XMLTV exports (task 4.5) plug into the same store: a
-//! loader publishes a [`SourceData`] with [`EpgStore::publish`], an exporter or the EIT
-//! generator reads with [`EpgStore::channels`] and follows a channel with [`EpgStore::watch`].
+//! XMLTV exports (task 4.5) plug into the same store: a loader publishes a [`SourceData`]
+//! with [`EpgStore::publish`], an exporter or the EIT generator reads with [`EpgStore::channels`] and follows a channel with [`EpgStore::watch`].
 
+pub mod assemble;
 pub mod demand;
 pub mod eit;
+pub mod eit_source;
 pub mod generator;
 pub mod idmap;
 pub mod manager;
@@ -26,14 +29,16 @@ pub mod store;
 pub mod xmltv;
 
 pub use demand::{DAY_S, Demand, demands};
+pub use eit_source::{EitInputs, EitTarget as EitSourceTarget};
 pub use generator::{Clock, EitGenerator, EitTarget, SystemClock};
 pub use idmap::{IdTable, SourceIdMap, apply_tables};
 pub use manager::EpgManager;
-pub use model::{Channel, ChannelSnapshot, LangText, NowNext, Programme, SystemValue};
+pub use model::{Channel, ChannelSnapshot, DvbService, LangText, NowNext, Programme, SystemValue};
 pub use schedule::{EitBuild, EitSettings};
 pub use source::{LoadError, LoadSpec, Loaded, Location};
 pub use store::{
-    ChannelEntry, ChannelWatch, EpgStore, SourceData, SourceInfo, SourceState, SourceStatus,
+    ChannelEntry, ChannelWatch, EitStatus, EpgStore, SourceData, SourceInfo, SourceState,
+    SourceStatus,
 };
 pub use xmltv::{Limits, parse_time};
 

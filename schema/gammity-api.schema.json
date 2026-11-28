@@ -439,6 +439,77 @@
       ],
       "type": "object"
     },
+    "EpgEitStatus": {
+      "description": "Collection state of an `eit` source.",
+      "properties": {
+        "dropped_sections": {
+          "description": "Sections lost because collection fell behind, or dropped by a limit.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "input": {
+          "description": "Id of the input the EIT is read from, while one is tapped.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "invalid_sections": {
+          "description": "Malformed sections (bad CRC, truncated).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_section": {
+          "description": "RFC 3339 time the last new section arrived.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "schedule_complete": {
+          "description": "Services whose schedule is complete (every segment received).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sections": {
+          "description": "New sections stored.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "services": {
+          "description": "Services with EIT data.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "services_with_schedule": {
+          "description": "Services that have schedule tables.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stored_events": {
+          "description": "Events held while collecting (before the `days` window and the event limit).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "services",
+        "services_with_schedule",
+        "schedule_complete",
+        "stored_events",
+        "sections",
+        "invalid_sections",
+        "dropped_sections"
+      ],
+      "type": "object"
+    },
     "EpgNowNext": {
       "description": "`GET /epg/channels/{id}/now`: what is on air and what follows.",
       "properties": {
@@ -563,7 +634,7 @@
         },
         {
           "const": "eit",
-          "description": "EIT read from a stream (not supported yet).",
+          "description": "EIT read from the signal of a stream.",
           "type": "string"
         }
       ]
@@ -596,6 +667,17 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "eit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EpgEitStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Collection state of an `eit` source."
         },
         "events": {
           "description": "Programmes in the data currently served (only channels in use keep programmes).",
@@ -646,7 +728,7 @@
           "type": "integer"
         },
         "location": {
-          "description": "URL (without credentials and query string) or file path; empty for `eit`.",
+          "description": "URL (without credentials and query string) or file path; for `eit` the stream (and\ninput) it reads, as `stream <id>` or `stream <id>, input <id>`.",
           "type": "string"
         },
         "next_refresh": {
@@ -657,7 +739,7 @@
           ]
         },
         "refresh_s": {
-          "description": "Refresh interval in seconds.",
+          "description": "Refresh interval in seconds (for `eit`: the most frequent publication).",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"

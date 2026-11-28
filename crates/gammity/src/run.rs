@@ -103,8 +103,9 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         .set(Arc::new(gammity_api::PolicyDecider::new(store.clone())));
     let play = gammity_api::PlayState::new(engine.play().clone(), engine.view())
         .with_auth(api.auth().clone());
-    // The EPG sources load and refresh on their own; the API serves their store.
-    let epg = epg::start(&tracker, &cancel);
+    // The EPG sources load and refresh on their own; the API serves their store. Sources of
+    // type `eit` tap the inputs of running streams through the engine's source registry.
+    let epg = epg::start(&tracker, &cancel, engine.sources(), engine.runtime());
     let api = api
         .with_epg(epg.clone())
         .with_previews(engine.play().previews().clone());

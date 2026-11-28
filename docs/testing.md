@@ -76,7 +76,10 @@ Paths:
   program).
 - EPG (`tests/epg.rs`): an XMLTV file written by the test (programmes around the current time, non-ASCII
   titles) as EPG source of a file -> HTTP-TS stream; the generated EIT present/following and schedule are
-  checked with our own parser and `tsp -P tables --pid 0x12` (titles and start times).
+  checked with our own parser and `tsp -P tables --pid 0x12` (titles and start times). And the other way round:
+  an MPTS file with EIT present/following and schedule for three services (written by the test) as the input of
+  a stream with an `eit` source; the API must show three channels with the written programmes, and TSDuck must
+  read exactly the same events from the file.
 
 Each path runs without processing, with `drop_pids` (audio dropped) and with `pid_map` (video to `0x200`, or
 `0x250` when the fixture uses that PID itself as PMT PID), and a few paths with both at once.

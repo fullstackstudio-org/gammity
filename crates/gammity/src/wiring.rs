@@ -146,6 +146,7 @@ pub fn build_stream(
             priority,
             slot: None,
             source: None,
+            factory: None,
             analyzer: None,
             error: None,
         };
@@ -155,6 +156,7 @@ pub fn build_stream(
                     let key = factory.key();
                     let analyzer = analyzers.input(input.id(), &key);
                     rt.source = Some(key);
+                    rt.factory = Some(Arc::clone(&factory));
                     rt.slot = Some(slots.len());
                     rt.analyzer = Some(analyzer.clone());
                     slots.push(InputSlotSpec {

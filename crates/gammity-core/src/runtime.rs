@@ -19,7 +19,7 @@ use arc_swap::ArcSwap;
 use crate::analyzer::AnalyzerHandle;
 use crate::output::OutputId;
 use crate::session::{SessionRegistry, SessionSnapshot};
-use crate::source::SourceKey;
+use crate::source::{SourceFactory, SourceKey};
 use crate::stream::StreamId;
 use crate::stream::control::{BackupHandle, StreamEvents};
 use crate::supervisor::{StreamInfo, SupervisorView};
@@ -52,6 +52,9 @@ pub struct InputRuntime {
     pub slot: Option<usize>,
     /// Key of the shared source, when the input could be built.
     pub source: Option<SourceKey>,
+    /// Factory of the shared source, when the input could be built. Subscribing with it
+    /// shares the running source (EPG extraction taps the input this way).
+    pub factory: Option<Arc<dyn SourceFactory>>,
     /// Analyzer of the raw TS of this input, while it is analyzed.
     pub analyzer: Option<AnalyzerHandle>,
     /// Why the input cannot be used, if it cannot.

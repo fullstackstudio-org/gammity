@@ -42,7 +42,10 @@ pub mod supervisor;
 pub mod mock;
 
 pub use access::{AccessDecider, AccessGate, AccessProtocol, AccessRequest, Decision, DenyKind};
-pub use analyzer::{Analyzer, AnalyzerHandle, AnalyzerSnapshot, AnalyzerStage};
+pub use analyzer::{
+    Analyzer, AnalyzerHandle, AnalyzerSnapshot, AnalyzerStage, SectionSubscription, SectionTaps,
+    TapSection,
+};
 pub use batch::{BatchError, TsBatch};
 pub use bus::{
     BusRx, BusTx, RecvError, SourceBusRx, SourceBusTx, StreamBusRx, StreamBusTx, TryRecvError,

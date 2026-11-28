@@ -25,5 +25,7 @@ tokio-util = { workspace = true, features = ["rt"] }
 tracing.workspace = true
 
 [dev-dependencies]
+bytes.workspace = true
+gammity-core = { workspace = true, features = ["test-util"] }
 tokio = { workspace = true, features = ["sync", "time", "rt", "rt-multi-thread", "macros", "fs", "net", "io-util", "test-util"] }
 serde_json.workspace = true

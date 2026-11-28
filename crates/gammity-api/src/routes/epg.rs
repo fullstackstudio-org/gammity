@@ -21,8 +21,8 @@ use serde_json::json;
 
 use crate::ApiState;
 use crate::dto::{
-    EpgChannelInfo, EpgNowNext, EpgProgramme, EpgSourceKind, EpgSourceState, EpgSourceStatus,
-    EpgSystemValue, EpgText,
+    EpgChannelInfo, EpgEitStatus, EpgNowNext, EpgProgramme, EpgSourceKind, EpgSourceState,
+    EpgSourceStatus, EpgSystemValue, EpgText,
 };
 use crate::router::{fail, ok};
 
@@ -106,6 +106,17 @@ fn source_status(s: &SourceStatus) -> EpgSourceStatus {
         events: count(s.events),
         loads: s.loads,
         warnings: s.warnings.clone(),
+        eit: s.eit.as_ref().map(|e| EpgEitStatus {
+            input: e.input.clone(),
+            services: count(e.services),
+            services_with_schedule: count(e.services_with_schedule),
+            schedule_complete: count(e.schedule_complete),
+            stored_events: count(e.stored_events),
+            sections: e.sections,
+            invalid_sections: e.invalid_sections,
+            dropped_sections: e.dropped_sections,
+            last_section: time(e.last_section),
+        }),
     }
 }
 
@@ -136,7 +147,7 @@ pub(crate) async fn refresh_source(
         Some(_) => fail(
             StatusCode::CONFLICT,
             "epg_source_not_refreshable",
-            "this source cannot be refreshed (its type is not supported yet)",
+            "this source cannot be refreshed (it is not running)",
             &[],
         ),
         None => source_not_found(&id),

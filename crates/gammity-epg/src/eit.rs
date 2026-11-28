@@ -90,6 +90,15 @@ fn short_code(lang: Language) -> Option<&'static str> {
         .map(|(_, two, _)| *two)
 }
 
+/// The two-letter form of a three-letter language code (`"nld"`, `"dut"`), when known.
+#[must_use]
+pub fn two_letter(code: &str) -> Option<&'static str> {
+    LANGUAGES
+        .iter()
+        .find(|(three, _, _)| *three == code)
+        .map(|(_, two, _)| *two)
+}
+
 /// Whether an XMLTV `lang` attribute means `lang`.
 fn lang_matches(tag: &str, lang: Language) -> bool {
     let tag = tag.trim().to_ascii_lowercase();

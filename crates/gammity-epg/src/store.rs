@@ -70,6 +70,19 @@ impl SourceData {
         }
     }
 
+    /// Builds source data from finished channels (programmes sorted and without overlaps).
+    #[must_use]
+    pub fn from_snapshots(snapshots: Vec<ChannelSnapshot>) -> Self {
+        let events = snapshots.iter().map(|s| s.programmes.len()).sum();
+        Self {
+            channels: snapshots
+                .into_iter()
+                .map(|s| (Arc::clone(&s.channel.id), Arc::new(s)))
+                .collect(),
+            events,
+        }
+    }
+
     /// Number of channels.
     #[must_use]
     pub fn channel_count(&self) -> usize {
@@ -145,6 +158,31 @@ pub struct SourceStatus {
     pub loads: u64,
     /// Notes about the data currently served (capped).
     pub warnings: Vec<String>,
+    /// Collection state of an `eit` source.
+    pub eit: Option<EitStatus>,
+}
+
+/// How an `eit` source collects its data.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EitStatus {
+    /// Id of the input the sections come from, while one is tapped.
+    pub input: Option<String>,
+    /// Services with EIT data.
+    pub services: usize,
+    /// Services that have schedule tables.
+    pub services_with_schedule: usize,
+    /// Services whose schedule is complete (every segment received).
+    pub schedule_complete: usize,
+    /// Events held while collecting (before the window and the event limit).
+    pub stored_events: usize,
+    /// New sections stored.
+    pub sections: u64,
+    /// Malformed sections (bad CRC, truncated).
+    pub invalid_sections: u64,
+    /// Sections lost because collection fell behind, or dropped by a limit.
+    pub dropped_sections: u64,
+    /// Unix time the last new section arrived.
+    pub last_section: Option<i64>,
 }
 
 #[derive(Debug)]
@@ -218,6 +256,7 @@ impl EpgStore {
                             events: 0,
                             loads: 0,
                             warnings: Vec::new(),
+                            eit: None,
                         },
                         data: Arc::new(SourceData::default()),
                     },
@@ -288,6 +327,13 @@ impl EpgStore {
                     true
                 }
             });
+        }
+    }
+
+    /// Replaces the collection state of an `eit` source.
+    pub fn set_eit_status(&self, id: &str, eit: EitStatus) {
+        if let Some(entry) = self.write().sources.get_mut(id) {
+            entry.status.eit = Some(eit);
         }
     }
 

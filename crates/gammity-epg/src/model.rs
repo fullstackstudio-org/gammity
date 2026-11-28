@@ -23,6 +23,24 @@ pub struct Channel {
     pub display_names: Box<[LangText]>,
     /// URL of the channel icon.
     pub icon: Option<Box<str>>,
+    /// The DVB service, for channels of `eit` sources (exports build their channel id
+    /// templates from it).
+    pub service: Option<Arc<DvbService>>,
+}
+
+/// A DVB service as an `eit` source saw it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DvbService {
+    /// `original_network_id`.
+    pub onid: u16,
+    /// `transport_stream_id`.
+    pub tsid: u16,
+    /// `service_id`.
+    pub service_id: u16,
+    /// Service name from the SDT.
+    pub name: Option<Box<str>>,
+    /// Provider name from the SDT.
+    pub provider: Option<Box<str>>,
 }
 
 impl Channel {
@@ -34,6 +52,7 @@ impl Channel {
             id,
             display_names: Box::default(),
             icon: None,
+            service: None,
         }
     }
 

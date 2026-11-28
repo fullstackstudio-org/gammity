@@ -139,6 +139,28 @@ export interface EpgChannelInfo {
   source: string;
 }
 
+/** Collection state of an `eit` source. */
+export interface EpgEitStatus {
+  /** Sections lost because collection fell behind, or dropped by a limit. */
+  dropped_sections: number;
+  /** Id of the input the EIT is read from, while one is tapped. */
+  input?: string | null;
+  /** Malformed sections (bad CRC, truncated). */
+  invalid_sections: number;
+  /** RFC 3339 time the last new section arrived. */
+  last_section?: string | null;
+  /** Services whose schedule is complete (every segment received). */
+  schedule_complete: number;
+  /** New sections stored. */
+  sections: number;
+  /** Services with EIT data. */
+  services: number;
+  /** Services that have schedule tables. */
+  services_with_schedule: number;
+  /** Events held while collecting (before the `days` window and the event limit). */
+  stored_events: number;
+}
+
 /** `GET /epg/channels/{id}/now`: what is on air and what follows. */
 export interface EpgNowNext {
   /** RFC 3339 time the answer is for. */
@@ -183,6 +205,8 @@ export type EpgSourceState = "pending" | "ok" | "error";
 export interface EpgSourceStatus {
   /** Channels in the data currently served. */
   channels: number;
+  /** Collection state of an `eit` source. */
+  eit?: EpgEitStatus | null;
   /** Programmes in the data currently served (only channels in use keep programmes). */
   events: number;
   /** Source id. */
@@ -199,11 +223,12 @@ export interface EpgSourceStatus {
   last_success?: string | null;
   /** Times new data was loaded. */
   loads: number;
-  /** URL (without credentials and query string) or file path; empty for `eit`. */
+  /** URL (without credentials and query string) or file path; for `eit` the stream (and
+   * input) it reads, as `stream <id>` or `stream <id>, input <id>`. */
   location: string;
   /** RFC 3339 time the next refresh is planned. */
   next_refresh?: string | null;
-  /** Refresh interval in seconds. */
+  /** Refresh interval in seconds (for `eit`: the most frequent publication). */
   refresh_s: number;
   /** A refresh is running now. */
   refreshing: boolean;

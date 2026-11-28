@@ -7,8 +7,9 @@
 //! A change in which channels streams or exports use is passed to the running task, which
 //! then reloads that one source.
 //!
-//! Sources of type `eit` are registered but have no loader yet (task 4.4 plugs one in here);
-//! their status says so.
+//! Sources of type `eit` get an [`crate::eit_source`] task that reads the EIT of a stream's
+//! input, when the manager was given the engine's [`EitInputs`]; without them (tests) their
+//! status says that EIT extraction is not available.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -23,7 +24,9 @@ use tokio::sync::{Notify, watch};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use crate::assemble::CollectSpec;
 use crate::demand::{Demand, demands};
+use crate::eit_source::{self, EitInputs, EitSourceTask, EitTarget};
 use crate::idmap::{IdTable, SourceIdMap};
 use crate::source::{self, LoadSpec, Loaded, Location, Validators};
 use crate::store::{EpgStore, SourceInfo};
@@ -53,6 +56,7 @@ struct Inner {
     tracker: TaskTracker,
     cancel: CancellationToken,
     limits: Limits,
+    eit: Option<EitInputs>,
     tasks: Mutex<HashMap<String, TaskHandle>>,
 }
 
@@ -84,6 +88,27 @@ impl EpgManager {
                 tracker,
                 cancel,
                 limits,
+                eit: None,
+                tasks: Mutex::new(HashMap::new()),
+            }),
+        }
+    }
+
+    /// Like [`EpgManager::new`], with what sources of type `eit` need to read streams.
+    #[must_use]
+    pub fn with_eit(
+        store: EpgStore,
+        tracker: TaskTracker,
+        cancel: CancellationToken,
+        eit: EitInputs,
+    ) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                store,
+                tracker,
+                cancel,
+                limits: Limits::default(),
+                eit: Some(eit),
                 tasks: Mutex::new(HashMap::new()),
             }),
         }
@@ -153,24 +178,23 @@ impl EpgManager {
 
     /// Registers the source in the store and starts its task, when it has a loader.
     fn start_source(&self, spec: SourceSpec, demand: Arc<Demand>) -> Option<TaskHandle> {
+        if spec.source.kind == EpgSourceType::Eit {
+            return self.start_eit_source(spec, demand);
+        }
         let inner = &self.inner;
         let source = &spec.source;
-        let location = match source.kind {
-            EpgSourceType::Xmltv => xmltv_location(source),
-            EpgSourceType::Eit => None,
-        };
+        let location = xmltv_location(source);
         inner.store.register(SourceInfo {
             id: source.id.clone(),
             kind: source.kind,
             location: location.as_ref().map(Location::display).unwrap_or_default(),
             refresh_s: source.refresh_s,
         });
-        let now = unix_now();
         let Some(location) = location else {
             inner.store.fail(
                 &source.id,
-                "sources of type \"eit\" are not supported yet".to_owned(),
-                now,
+                "the source has neither a usable url nor a path".to_owned(),
+                unix_now(),
             );
             return None;
         };
@@ -205,7 +229,56 @@ impl EpgManager {
         })
     }
 
-    /// Asks a source to refresh now. False when there is no such source or it has no loader.
+    /// Registers an `eit` source and starts its collection task.
+    fn start_eit_source(&self, spec: SourceSpec, demand: Arc<Demand>) -> Option<TaskHandle> {
+        let inner = &self.inner;
+        let source = &spec.source;
+        let target = source.stream.clone().map(|stream| EitTarget {
+            stream,
+            input: source.input.clone(),
+        });
+        inner.store.register(SourceInfo {
+            id: source.id.clone(),
+            kind: source.kind,
+            location: target.as_ref().map(EitTarget::display).unwrap_or_default(),
+            refresh_s: u32::try_from(eit_source::PUBLISH_INTERVAL.as_secs()).unwrap_or(10),
+        });
+        let problem = match (&inner.eit, &target) {
+            (None, _) => Some("EIT extraction is not available in this process"),
+            (_, None) => Some("the source names no stream"),
+            _ => None,
+        };
+        if let Some(problem) = problem {
+            inner.store.fail(&source.id, problem.to_owned(), unix_now());
+            return None;
+        }
+        let (Some(inputs), Some(target)) = (inner.eit.clone(), target) else {
+            return None;
+        };
+        let cancel = inner.cancel.child_token();
+        let wake = Arc::new(Notify::new());
+        // The demand does not matter to an EIT source: it keeps every service it collects.
+        let (demand_tx, _) = watch::channel(demand);
+        let task = EitSourceTask {
+            id: source.id.clone(),
+            target,
+            spec: CollectSpec::from_source(source, &spec.global_id_map),
+            store: inner.store.clone(),
+            inputs,
+            cancel: cancel.clone(),
+            wake: Arc::clone(&wake),
+        };
+        inner.tracker.spawn(task.run());
+        Some(TaskHandle {
+            spec,
+            cancel,
+            wake,
+            demand: demand_tx,
+        })
+    }
+
+    /// Asks a source to refresh now (an `eit` source publishes what it collected). False when
+    /// there is no such source or it has no loader.
     #[must_use]
     pub fn refresh(&self, id: &str) -> bool {
         let tasks = self

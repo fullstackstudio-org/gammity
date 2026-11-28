@@ -362,7 +362,7 @@ async fn http_sources_use_etags_and_report_errors() {
 }
 
 #[tokio::test]
-async fn eit_sources_are_registered_but_not_supported_yet() {
+async fn eit_sources_without_eit_inputs_report_it() {
     let (manager, store, cancel) = manager();
     let cfg = gammity_config::parse_value(&json!({
         "version": 1,
@@ -376,7 +376,7 @@ async fn eit_sources_are_registered_but_not_supported_yet() {
     manager.apply(&cfg);
     let status = store.source("sig").unwrap();
     assert_eq!(status.state, SourceState::Error);
-    assert!(status.last_error.unwrap().contains("not supported yet"));
+    assert!(status.last_error.unwrap().contains("not available"));
     assert!(!manager.refresh("sig"));
     cancel.cancel();
 }

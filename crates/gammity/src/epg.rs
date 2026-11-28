@@ -19,18 +19,31 @@ use std::sync::Arc;
 
 use gammity_config::Config;
 use gammity_config::model::{PsiMode, Stream};
-use gammity_core::{LiveEit, StreamId};
-use gammity_epg::{Clock, EitGenerator, EitSettings, EitTarget, EpgManager, EpgStore, SystemClock};
+use gammity_core::{LiveEit, RuntimeRegistry, SectionTaps, SourceRegistry, StreamId};
+use gammity_epg::{
+    Clock, EitGenerator, EitInputs, EitSettings, EitTarget, EpgManager, EpgStore, SystemClock,
+};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::engine::Engine;
 
 /// Creates the manager with an empty store. Source tasks run on `tracker` and stop with
-/// `cancel`.
+/// `cancel`; sources of type `eit` read the streams in `runtime` through section taps on
+/// `sources` (the engine's source registry, so a tapped input shares the stream's source).
 #[must_use]
-pub fn start(tracker: &TaskTracker, cancel: &CancellationToken) -> EpgManager {
-    EpgManager::new(EpgStore::new(), tracker.clone(), cancel.child_token())
+pub fn start(
+    tracker: &TaskTracker,
+    cancel: &CancellationToken,
+    sources: &SourceRegistry,
+    runtime: &RuntimeRegistry,
+) -> EpgManager {
+    let cancel = cancel.child_token();
+    let inputs = EitInputs {
+        runtime: runtime.clone(),
+        taps: SectionTaps::new(sources.clone(), tracker.clone(), cancel.child_token()),
+    };
+    EpgManager::with_eit(EpgStore::new(), tracker.clone(), cancel, inputs)
 }
 
 /// Brings the EPG sources in line with `config`. Call it inside the runtime, after every
