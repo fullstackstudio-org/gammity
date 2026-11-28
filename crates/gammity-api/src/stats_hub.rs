@@ -574,6 +574,10 @@ impl StatsHub {
                     target: serde_json::to_value(input)
                         .ok()
                         .and_then(|v| convert::target_of(&v)),
+                    adapter: match input {
+                        gammity_config::model::Input::Dvb(d) => Some(d.adapter.clone()),
+                        _ => None,
+                    },
                     enabled: input.enabled(),
                     priority: irt.map_or_else(
                         || {

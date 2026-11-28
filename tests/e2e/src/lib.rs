@@ -17,6 +17,7 @@ pub mod config;
 pub mod hls;
 pub mod process;
 pub mod scenario;
+pub mod scenario_dvb;
 pub mod scenario_eit_source;
 pub mod scenario_epg;
 pub mod scenario_epg_export;

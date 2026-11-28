@@ -152,6 +152,19 @@ pub fn router_with_api(
                 .route("/streams/{id}/preview.jpg", get(routes::preview::get))
                 .route("/streams/{id}/restart", post(restart_stream))
                 .route("/streams/{id}/input", post(select_input))
+                .route(
+                    "/adapters",
+                    get(routes::adapters::list).post(routes::adapters::create),
+                )
+                .route("/adapters/devices", get(routes::adapters::devices))
+                .route(
+                    "/adapters/{id}",
+                    get(routes::adapters::get)
+                        .put(routes::adapters::replace)
+                        .delete(routes::adapters::delete),
+                )
+                .route("/adapters/{id}/services", get(routes::adapters::services))
+                .route("/adapters/{id}/restart", post(routes::adapters::restart))
                 .route("/sessions", get(list_sessions))
                 .route("/sessions/{id}", delete(close_session))
                 .route("/epg/sources", get(routes::epg::list_sources))

@@ -67,6 +67,15 @@ const MATRIX: &[(On, &str, Level)] = &[
     (On::Post, "/streams/*/disable", Level::Operate),
     (On::Delete, "/sessions/*", Level::Operate),
     (On::Post, "/epg/sources/*/refresh", Level::Operate),
+    // DVB adapters: reading is for every dashboard role; a restart interrupts reception (the
+    // streams on the adapter see no data meanwhile), so it is an admin action, like the
+    // changes of the adapter config (`POST /adapters`, `PUT` and `DELETE /adapters/*`, which
+    // are admin through the default for mutating methods).
+    (On::Get, "/adapters", Level::Read),
+    (On::Get, "/adapters/devices", Level::Read),
+    (On::Get, "/adapters/*", Level::Read),
+    (On::Get, "/adapters/*/services", Level::Read),
+    (On::Post, "/adapters/*/restart", Level::Admin),
     // Config and users. Validation is admin-only as well: only admins edit the config.
     // `PUT /config`, stream create/replace/patch/delete and user changes are admin through
     // the default for mutating methods.
@@ -149,6 +158,26 @@ mod tests {
             required(&Method::POST, "/streams/a/disable"),
             Level::Operate
         );
+        // DVB adapters (task 7.6): read for every dashboard role, restart and changes admin.
+        assert_eq!(required(&Method::GET, "/adapters"), Level::Read);
+        assert_eq!(required(&Method::GET, "/adapters/devices"), Level::Read);
+        assert_eq!(required(&Method::GET, "/adapters/a1"), Level::Read);
+        assert_eq!(required(&Method::GET, "/adapters/a1/services"), Level::Read);
+        assert_eq!(
+            required(&Method::POST, "/adapters/a1/restart"),
+            Level::Admin
+        );
+        assert_eq!(required(&Method::POST, "/adapters"), Level::Admin);
+        assert_eq!(required(&Method::PUT, "/adapters/a1"), Level::Admin);
+        assert_eq!(required(&Method::DELETE, "/adapters/a1"), Level::Admin);
+        assert!(!permits(
+            Role::Operator,
+            required(&Method::POST, "/adapters/a1/restart")
+        ));
+        assert!(!permits(
+            Role::Observer,
+            required(&Method::POST, "/adapters/a1/restart")
+        ));
         assert_eq!(required(&Method::GET, "/users"), Level::Admin);
         assert_eq!(required(&Method::POST, "/users"), Level::Admin);
         assert_eq!(required(&Method::PUT, "/users/ann"), Level::Admin);

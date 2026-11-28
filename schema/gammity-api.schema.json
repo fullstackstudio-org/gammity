@@ -1,5 +1,847 @@
 {
   "$defs": {
+    "AdapterDetail": {
+      "description": "Everything about one adapter (`GET /adapters/{id}` and the `adapter.detail` message).",
+      "properties": {
+        "adapter": {
+          "description": "The adapter number of the device.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "config": {
+          "description": "The configuration of the adapter, as in the config file."
+        },
+        "enabled": {
+          "description": "Enabled in the config.",
+          "type": "boolean"
+        },
+        "events": {
+          "description": "Recent events, oldest first: the backlog in REST and in the first `adapter.detail`\nafter subscribing. Later messages carry none; events arrive as `adapter.event`.",
+          "items": {
+            "$ref": "#/$defs/AdapterEventInfo"
+          },
+          "type": "array"
+        },
+        "filters": {
+          "$ref": "#/$defs/AdapterFilters",
+          "description": "The demux filters that are applied."
+        },
+        "frontend": {
+          "description": "The frontend number of the device.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "history": {
+          "$ref": "#/$defs/AdapterHistory",
+          "description": "Signal, SNR and bitrate of the last five minutes."
+        },
+        "id": {
+          "description": "Adapter id.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Display name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "services": {
+          "$ref": "#/$defs/AdapterServicesInfo",
+          "description": "The services of the transponder."
+        },
+        "status": {
+          "$ref": "#/$defs/AdapterStatusInfo",
+          "description": "The status."
+        },
+        "streams": {
+          "description": "The stream inputs that read from the adapter.",
+          "items": {
+            "$ref": "#/$defs/AdapterUser"
+          },
+          "type": "array"
+        },
+        "system": {
+          "description": "The delivery system of the tuning (`dvbs`, `dvbs2`, `dvbt`, `dvbt2`, `dvbc`).",
+          "type": "string"
+        },
+        "tune": {
+          "description": "A short description of the transponder, for example `11778 V 27500`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "enabled",
+        "system",
+        "tune",
+        "adapter",
+        "frontend",
+        "status",
+        "config",
+        "filters",
+        "services",
+        "streams",
+        "history",
+        "events"
+      ],
+      "type": "object"
+    },
+    "AdapterDevice": {
+      "description": "A frontend found on this machine (`GET /adapters/devices`).",
+      "properties": {
+        "access_error": {
+          "description": "Why not, when `accessible` is false.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "accessible": {
+          "description": "The device nodes can be opened by this process.",
+          "type": "boolean"
+        },
+        "adapter": {
+          "description": "The adapter number (`/dev/dvb/adapterN`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "device_path": {
+          "description": "A stable sysfs path of the card, when known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "frequency_max_khz": {
+          "description": "Highest frequency in kHz.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "frequency_min_khz": {
+          "description": "Lowest frequency in kHz (satellite: the intermediate frequency).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "frontend": {
+          "description": "The frontend number.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "description": "The name the driver reports.",
+          "type": "string"
+        },
+        "systems": {
+          "description": "The delivery systems it supports.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "used_by": {
+          "description": "The id of the adapter that uses this frontend.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "adapter",
+        "frontend",
+        "name",
+        "systems",
+        "frequency_min_khz",
+        "frequency_max_khz",
+        "accessible"
+      ],
+      "type": "object"
+    },
+    "AdapterEs": {
+      "description": "An elementary stream of a service.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/PidKind",
+          "description": "What it carries."
+        },
+        "pid": {
+          "description": "The PID.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stream_type": {
+          "description": "`stream_type` of the PMT.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pid",
+        "stream_type",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "AdapterEventInfo": {
+      "description": "One event of an adapter.",
+      "properties": {
+        "adapter": {
+          "description": "The adapter id.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "`lock`, `lock_lost`, `retune`, `restart`, `device_lost` or `filter_fallback`.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why, when there is a reason.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "seq": {
+          "description": "Counts events of all adapters since the server started.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "time_ms": {
+          "description": "When, in milliseconds since the Unix epoch.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq",
+        "adapter",
+        "kind",
+        "time_ms"
+      ],
+      "type": "object"
+    },
+    "AdapterFilterMode": {
+      "description": "How the demux of an adapter filters.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "Nothing is filtered (the device is closed).",
+          "type": "string"
+        },
+        {
+          "const": "pids",
+          "description": "One hardware filter per PID.",
+          "type": "string"
+        },
+        {
+          "const": "whole_ts",
+          "description": "The whole transport stream.",
+          "type": "string"
+        }
+      ]
+    },
+    "AdapterFilters": {
+      "description": "The demux filters that are applied.",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/AdapterFilterMode",
+          "description": "How the demux filters."
+        },
+        "pids": {
+          "description": "The PIDs that are filtered; empty for the whole transport stream.",
+          "items": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "mode",
+        "pids"
+      ],
+      "type": "object"
+    },
+    "AdapterHistory": {
+      "description": "Samples of the last five minutes, one per second.",
+      "properties": {
+        "full": {
+          "description": "The samples are the whole ring (REST, and the first `adapter.detail` after\nsubscribing). When false they are only the samples since the previous message: append\nthem.",
+          "type": "boolean"
+        },
+        "interval_s": {
+          "description": "Seconds between samples.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "samples": {
+          "description": "The samples, oldest first.",
+          "items": {
+            "$ref": "#/$defs/AdapterSample"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "interval_s",
+        "full",
+        "samples"
+      ],
+      "type": "object"
+    },
+    "AdapterRow": {
+      "description": "One adapter in a list: what the config says plus the status.",
+      "properties": {
+        "adapter": {
+          "description": "The adapter number of the device.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "enabled": {
+          "description": "Enabled in the config.",
+          "type": "boolean"
+        },
+        "frontend": {
+          "description": "The frontend number of the device.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "description": "Adapter id.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Display name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/AdapterStatusInfo",
+          "description": "The status."
+        },
+        "system": {
+          "description": "The delivery system of the tuning (`dvbs`, `dvbs2`, `dvbt`, `dvbt2`, `dvbc`).",
+          "type": "string"
+        },
+        "tune": {
+          "description": "A short description of the transponder, for example `11778 V 27500`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "enabled",
+        "system",
+        "tune",
+        "adapter",
+        "frontend",
+        "status"
+      ],
+      "type": "object"
+    },
+    "AdapterRunState": {
+      "description": "State of a DVB adapter.",
+      "oneOf": [
+        {
+          "const": "disabled",
+          "description": "Disabled in the config.",
+          "type": "string"
+        },
+        {
+          "const": "no_device",
+          "description": "The device is not there (or was lost).",
+          "type": "string"
+        },
+        {
+          "const": "tuning",
+          "description": "Opening, running the DiSEqC sequence or waiting for lock.",
+          "type": "string"
+        },
+        {
+          "const": "locked",
+          "description": "Locked on the transponder.",
+          "type": "string"
+        },
+        {
+          "const": "no_lock",
+          "description": "No lock: the lock timeout passed, or lock was lost.",
+          "type": "string"
+        },
+        {
+          "const": "scanning",
+          "description": "A scan has the adapter.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "The device cannot be used (permission, unsupported platform, repeated ioctl errors).",
+          "type": "string"
+        }
+      ]
+    },
+    "AdapterSample": {
+      "description": "One second of an adapter: the signal and the bitrate.",
+      "properties": {
+        "ber": {
+          "description": "Bit error rate.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "bitrate_bps": {
+          "description": "Bitrate read from the device.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lock": {
+          "description": "The frontend had lock.",
+          "type": "boolean"
+        },
+        "signal_dbm": {
+          "description": "Signal strength in dBm.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "signal_pct": {
+          "description": "Signal strength in percent.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "snr_db": {
+          "description": "SNR in dB.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "snr_pct": {
+          "description": "SNR in percent.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "time_ms": {
+          "description": "When, in milliseconds since the Unix epoch.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unc": {
+          "description": "Uncorrected blocks in the interval.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "time_ms",
+        "lock",
+        "bitrate_bps"
+      ],
+      "type": "object"
+    },
+    "AdapterService": {
+      "description": "One service of the transponder an adapter is tuned to. Names come from the air: show them\nas text.",
+      "properties": {
+        "ca_system_ids": {
+          "description": "CA system ids of its PMT.",
+          "items": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "Service name from the SDT.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pcr_pid": {
+          "description": "The PCR PID, once the PMT was seen.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pmt_pid": {
+          "description": "The PMT PID.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pnr": {
+          "description": "`program_number`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "provider": {
+          "description": "Provider name from the SDT.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scrambled": {
+          "description": "The service is scrambled.",
+          "type": "boolean"
+        },
+        "service_type": {
+          "description": "`service_type` from the SDT.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "streams": {
+          "description": "The elementary streams, once the PMT was seen.",
+          "items": {
+            "$ref": "#/$defs/AdapterEs"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "pnr",
+        "pmt_pid",
+        "scrambled",
+        "ca_system_ids",
+        "streams"
+      ],
+      "type": "object"
+    },
+    "AdapterServicesInfo": {
+      "description": "What is known about the transponder an adapter is tuned to.",
+      "properties": {
+        "original_network_id": {
+          "description": "`original_network_id` from the SDT.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "services": {
+          "description": "The services, by program number.",
+          "items": {
+            "$ref": "#/$defs/AdapterService"
+          },
+          "type": "array"
+        },
+        "transport_stream_id": {
+          "description": "`transport_stream_id` from the PAT.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "services"
+      ],
+      "type": "object"
+    },
+    "AdapterSignal": {
+      "description": "The signal of a frontend at the last reading. A value the driver does not report is `null`.",
+      "properties": {
+        "ber": {
+          "description": "Bit error rate over the last interval.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "bits": {
+          "description": "The status bits that are set (`signal`, `carrier`, `viterbi`, `sync`, `lock`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "lock": {
+          "description": "The frontend has lock.",
+          "type": "boolean"
+        },
+        "signal_dbm": {
+          "description": "Signal strength in dBm.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "signal_pct": {
+          "description": "Signal strength in percent.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "snr_db": {
+          "description": "Signal-to-noise ratio in dB.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "snr_pct": {
+          "description": "Signal-to-noise ratio in percent.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "unc": {
+          "description": "Uncorrected blocks in the last interval.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "unc_total": {
+          "description": "Uncorrected blocks since the adapter started (over retunes).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "lock",
+        "bits"
+      ],
+      "type": "object"
+    },
+    "AdapterStatusInfo": {
+      "description": "The status of one adapter.",
+      "properties": {
+        "bitrate_bps": {
+          "description": "Bitrate read from the device over the last second.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dvr_overflows": {
+          "description": "Times the kernel buffer of the device overflowed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "error": {
+          "description": "Why, for `error`, `no_device` and `no_lock`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "filter_count": {
+          "description": "The number of demux filters.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "filter_mode": {
+          "$ref": "#/$defs/AdapterFilterMode",
+          "description": "How the demux filters."
+        },
+        "restarts": {
+          "description": "Restarts (everything closed and opened again).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "retunes": {
+          "description": "Retunes since the adapter started (the first tune after opening is not one).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "signal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdapterSignal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The signal at the last reading; `null` while the device is closed."
+        },
+        "since_ms": {
+          "description": "When the state was entered, in milliseconds since the Unix epoch.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/AdapterRunState",
+          "description": "The state."
+        },
+        "subscribers": {
+          "description": "Sources attached to the adapter (all streams of an adapter share one source).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "state",
+        "since_ms",
+        "bitrate_bps",
+        "filter_mode",
+        "filter_count",
+        "subscribers",
+        "retunes",
+        "restarts",
+        "dvr_overflows"
+      ],
+      "type": "object"
+    },
+    "AdapterUser": {
+      "description": "A stream input that reads from an adapter.",
+      "properties": {
+        "input": {
+          "description": "Input id.",
+          "type": "string"
+        },
+        "pnr": {
+          "description": "The program the input selects, or `null` for the whole transponder.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "stream": {
+          "description": "Stream id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stream",
+        "input"
+      ],
+      "type": "object"
+    },
+    "AdapterWrite": {
+      "description": "Data of a successful adapter mutation.",
+      "properties": {
+        "id": {
+          "description": "The adapter id.",
+          "type": "string"
+        },
+        "revision": {
+          "description": "The new short revision.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "revision"
+      ],
+      "type": "object"
+    },
+    "AdaptersSnapshot": {
+      "description": "All adapters; sent after subscribing to `adapters` and after a resync.",
+      "properties": {
+        "adapters": {
+          "description": "Every configured adapter.",
+          "items": {
+            "$ref": "#/$defs/AdapterRow"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "adapters"
+      ],
+      "type": "object"
+    },
+    "AdaptersUpdate": {
+      "description": "Changed adapters, once per second while something changed.",
+      "properties": {
+        "changed": {
+          "description": "Adapters whose row changed, or that are new.",
+          "items": {
+            "$ref": "#/$defs/AdapterRow"
+          },
+          "type": "array"
+        },
+        "removed": {
+          "description": "Ids of adapters that are gone.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "changed",
+        "removed"
+      ],
+      "type": "object"
+    },
     "AnalyzerInfo": {
       "description": "Numbers of one analyzer (an input or the outgoing stream).",
       "properties": {
@@ -1664,6 +2506,13 @@
           "description": "The input is on air (the stream task is fed from it).",
           "type": "boolean"
         },
+        "adapter": {
+          "description": "The adapter a `dvb` input reads from.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "analyzer": {
           "anyOf": [
             {
@@ -3314,6 +4163,62 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/AdaptersSnapshot",
+          "description": "All DVB adapters; sent after subscribing to `adapters` and after a resync.",
+          "properties": {
+            "type": {
+              "const": "adapters.snapshot",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/AdaptersUpdate",
+          "description": "Changed adapters, once per second while something changed (topic `adapters`).",
+          "properties": {
+            "type": {
+              "const": "adapters.update",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/AdapterDetail",
+          "description": "Everything about one adapter, once per second (topic `adapter:<id>`).",
+          "properties": {
+            "type": {
+              "const": "adapter.detail",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/AdapterEventInfo",
+          "description": "Something happened to an adapter, at once (topics `adapters` and `adapter:<id>`).",
+          "properties": {
+            "type": {
+              "const": "adapter.event",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Answer to `ping`.",
           "properties": {
             "type": {
@@ -4490,6 +5395,21 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "All API types in one struct, only to bundle their schemas ([`api_schema`]).",
   "properties": {
+    "adapter_detail": {
+      "$ref": "#/$defs/AdapterDetail"
+    },
+    "adapter_device": {
+      "$ref": "#/$defs/AdapterDevice"
+    },
+    "adapter_row": {
+      "$ref": "#/$defs/AdapterRow"
+    },
+    "adapter_services": {
+      "$ref": "#/$defs/AdapterServicesInfo"
+    },
+    "adapter_write": {
+      "$ref": "#/$defs/AdapterWrite"
+    },
     "change_password": {
       "$ref": "#/$defs/ChangePasswordRequest"
     },
@@ -4610,6 +5530,11 @@
     "change_password",
     "user_write",
     "stream_write",
+    "adapter_row",
+    "adapter_detail",
+    "adapter_services",
+    "adapter_device",
+    "adapter_write",
     "write_result",
     "validation"
   ],

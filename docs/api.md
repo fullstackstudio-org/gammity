@@ -35,7 +35,7 @@ Roles (one matrix in `crates/gammity-api/src/auth/roles.rs`; unknown reads need 
 | `GET` anything (config with secrets as `***`, streams, sessions, logs, system, EPG, EPG exports, WebSocket) except users | yes | yes | yes | no |
 | `POST /auth/password` (own password, dashboard sessions only) | yes | yes | yes | no |
 | `POST /streams/{id}/restart`, `POST /streams/{id}/input`, `POST /streams/{id}/enable`, `POST /streams/{id}/disable`, `DELETE /sessions/{id}`, `POST /epg/sources/{id}/refresh` | yes | yes | no | no |
-| `GET /users`, `POST /config/validate`, `POST /config/reload` and every other mutation (`PUT /config`, stream create/replace/patch/delete, user changes) | yes | no | no | no |
+| `GET /users`, `POST /config/validate`, `POST /config/reload`, `POST /adapters/{id}/restart` and every other mutation (`PUT /config`, stream and adapter create/replace/patch/delete, user changes) | yes | no | no | no |
 
 Enable/disable write `enabled` back to the file but count as stream actions, like restart. Validation is
 admin-only: only admins can change the config, so only they need to check a draft.
@@ -92,6 +92,12 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `GET /streams/{id}/status` | inputs (priority, health, on air), failover state, outputs, analyzer numbers, PID table, PAT/PMT model, sessions |
 | `POST /streams/{id}/restart` | restart a stream (writes nothing) |
 | `POST /streams/{id}/input` | `{"input": "<id>"}` puts an input on air by hand; `{"input": null}` or `{"auto": true}` returns to automatic selection (runtime only, writes nothing) |
+| `GET /adapters` | the DVB adapters of the config, each with its status (see [DVB adapters](#dvb-adapters)) |
+| `GET /adapters/{id}` | one adapter: configuration, status, demux filters, services, the streams that read from it, signal history and recent events |
+| `GET /adapters/{id}/services` | the live service list of the transponder the adapter is tuned to |
+| `GET /adapters/devices` | the frontends found on this machine: name, systems, frequency range, `device_path`, `accessible` (with the reason when not), `used_by` (the adapter id) |
+| `POST /adapters/{id}/restart` | close and open the device again (writes nothing; admin only) |
+| `POST /adapters`, `PUT /adapters/{id}`, `DELETE /adapters/{id}` | add, replace or remove an adapter in the config (revision required, like streams); a tuning change retunes the adapter in place and no stream restarts; `DELETE` while a stream reads from the adapter: 409 `adapter_in_use`, with the streams in `details` |
 | `GET /sessions`, `DELETE /sessions/{id}` | list and close sessions (the dashboard uses the `sessions` topic instead of polling this) |
 | `GET /system` | version, uptime, CPU, memory, threads, load, network, ffmpeg present |
 | `GET /history?minutes=60` | per-minute history of the last hour (1 to 60 minutes), see below |
@@ -155,7 +161,53 @@ Server to client: `hello`, `streams.snapshot`, `streams.update` (1 Hz, full rows
 `removed`), `sessions.snapshot` and `sessions.update` (topic `sessions`, see below), `stream.event` (topic `streams`: `input_switch` with `from`, `input` and `reason`, `input_down`,
 `input_up`, `all_failed`, `stopped`, `manual`), `system.stats` (1 Hz), `log` (batched, max 10 Hz, with `dropped`),
 `stream.preview` (topic `streams`, a new preview picture: `stream`, `etag`, `time_ms`),
-`history.tick` (1 per minute, only with topic `history`), `config.changed`, `config.invalid`, `error`, `pong`.
+`history.tick` (1 per minute, only with topic `history`), `adapters.snapshot`, `adapters.update`, `adapter.detail`
+and `adapter.event` (topics `adapters` and `adapter:<id>`, see below), `config.changed`, `config.invalid`, `error`,
+`pong`.
+
+## DVB adapters
+
+Adapters (`adapters[]` in the config, see `examples/dvb.json`) are owned by the adapter manager, not by the streams:
+an adapter stays tuned without streams, so its status and its service list are always there. All streams that read
+from one adapter share one source (`dvb://<adapter id>`); a change of the tuning in the config retunes the adapter
+in place and restarts no stream. Signal values do not go through the stream status (they change every second and
+would wake every watcher); they are read from the adapter.
+
+`AdapterStatus` (`status` of a row):
+
+```json
+{ "state": "locked", "since_ms": 1767225600000, "error": null,
+  "signal": { "lock": true, "bits": ["signal", "carrier", "viterbi", "sync", "lock"],
+              "signal_dbm": null, "signal_pct": null, "snr_db": 13.2, "snr_pct": null,
+              "ber": 1.2e-7, "unc": 0, "unc_total": 14 },
+  "bitrate_bps": 38015000, "filter_mode": "pids", "filter_count": 23,
+  "subscribers": 6, "retunes": 1, "restarts": 0, "dvr_overflows": 0 }
+```
+
+`state` is one of `disabled`, `no_device`, `tuning`, `locked`, `no_lock`, `scanning`, `error`. A value the driver
+does not report (dBm or percent, SNR, BER) is `null`; `signal` itself is `null` while the device is closed. A row
+adds `id`, `name`, `enabled`, `system`, `tune` (a short description such as `11778 V 27500` or `498 MHz`),
+`adapter` and `frontend`. `filter_mode` is `none`, `pids` or `whole_ts`. `subscribers` counts the subscriptions to
+the source of the adapter (the stream tasks and their input monitors), not the streams. Input rows of a stream
+(`GET /streams/{id}/status`) have an `adapter` field when the input is a `dvb` input.
+
+`adapter.detail` (and `GET /adapters/{id}`) is the row plus `config`, `filters` (`mode`, `pids`), `services`
+(per `pnr`: name, provider, `service_type`, `scrambled`, CA system ids, PMT PID, PCR PID, elementary streams; names
+come from the air, show them as text), `streams` (stream, input and `pnr` of every `dvb` input on the adapter),
+`history` and `events`. `history` holds one sample per second (`time_ms`, `lock`, SNR, signal, BER, `unc`,
+bitrate) for the last five minutes. REST and the first `adapter.detail` after subscribing return the whole ring
+and the recent events (`history.full` is true); later messages only add the new samples (`full: false`, append
+them) and carry no events.
+
+WebSocket topics: `adapters` sends `adapters.snapshot` (`adapters`: all rows), then `adapters.update` once per
+second with the rows that changed and the ids that `removed`. `adapter:<id>` sends `adapter.detail` once per second
+(at most four such topics per connection; an unknown id is an `unknown_adapter` error). Events arrive at once as
+`adapter.event` on both topics: `seq`, `adapter`, `kind` (`lock`, `lock_lost`, `retune`, `restart`, `device_lost`,
+`filter_fallback`), `reason` and `time_ms`.
+
+A restart is an admin action because it interrupts reception; reading is open to every dashboard role. Request
+errors have their own codes: `adapter_not_found`, `adapter_exists`, `adapter_in_use`, `adapter_not_running`,
+`adapters_unavailable`.
 
 ## Previews
 

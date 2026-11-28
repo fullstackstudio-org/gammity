@@ -14,6 +14,7 @@ authors = ["FullStack Studio and gammity contributors"]
 gammity-api = { path = "crates/gammity-api", version = "0.1.0" }
 gammity-config = { path = "crates/gammity-config", version = "0.1.0" }
 gammity-core = { path = "crates/gammity-core", version = "0.1.0" }
+gammity-dvb = { path = "crates/gammity-dvb", version = "0.1.0" }
 gammity-epg = { path = "crates/gammity-epg", version = "0.1.0" }
 gammity-input = { path = "crates/gammity-input", version = "0.1.0" }
 gammity-output = { path = "crates/gammity-output", version = "0.1.0" }

@@ -39,6 +39,8 @@ pub const MAX_CLIENT_MESSAGE: usize = 16 * 1024;
 const LOG_BACKLOG: usize = 500;
 /// Prefix of the per-stream detail topic (`stream:<id>`).
 const STREAM_TOPIC: &str = "stream:";
+/// Prefix of the per-adapter topic (`adapter:<id>`).
+const ADAPTER_TOPIC: &str = "adapter:";
 /// Most `stream:<id>` topics one connection may hold.
 const MAX_DETAIL_TOPICS: usize = 4;
 
@@ -128,6 +130,8 @@ struct Conn<'a> {
     full_since: Option<Instant>,
     /// `stream:<id>` subscriptions.
     details: Vec<DetailTopic>,
+    /// The `adapters` and `adapter:<id>` topics.
+    adapters: crate::adapters::WsAdapters,
 }
 
 impl Conn<'_> {
@@ -302,13 +306,75 @@ impl Conn<'_> {
         self.sync_psi(i);
     }
 
+    /// The adapter hub, or an error to the client when this server runs no adapters.
+    fn adapter_hub(&mut self) -> Option<crate::AdapterHub> {
+        let hub = self.api.adapters().cloned();
+        if hub.is_none() {
+            self.error(
+                "unknown_adapter",
+                "this server runs no DVB adapters".to_owned(),
+            );
+        }
+        hub
+    }
+
+    /// Runs `f` on the adapter topics with a way to send messages.
+    fn with_adapters<R>(
+        &mut self,
+        f: impl FnOnce(&mut crate::adapters::WsAdapters, &mut dyn FnMut(&ServerMessage) -> bool) -> R,
+    ) -> R {
+        let mut topics = std::mem::take(&mut self.adapters);
+        let result = f(&mut topics, &mut |m| self.send(m));
+        self.adapters = topics;
+        result
+    }
+
+    fn subscribe_adapter(&mut self, id: &str) {
+        let Some(hub) = self.adapter_hub() else {
+            return;
+        };
+        match self.with_adapters(|a, send| a.subscribe_detail(&hub, id, send)) {
+            Ok(()) => {}
+            Err(crate::adapters::TopicError::Unknown) => {
+                self.error("unknown_adapter", format!("adapter '{id}' does not exist"));
+            }
+            Err(crate::adapters::TopicError::TooMany) => self.error(
+                "too_many_topics",
+                format!(
+                    "at most {} adapter topics per connection",
+                    crate::adapters::MAX_DETAIL_TOPICS
+                ),
+            ),
+        }
+    }
+
+    /// Once per second: changed adapter rows and adapter details.
+    fn adapters_tick(&mut self) {
+        let Some(hub) = self.api.adapters().cloned() else {
+            return;
+        };
+        let gone = self.with_adapters(|a, send| a.tick(&hub, send));
+        for id in gone {
+            self.error("unknown_adapter", format!("adapter '{id}' was removed"));
+        }
+    }
+
     fn subscribe(&mut self, topics: &[String]) {
         for topic in topics {
             if let Some(stream) = topic.strip_prefix(STREAM_TOPIC) {
                 self.subscribe_detail(stream);
                 continue;
             }
+            if let Some(adapter) = topic.strip_prefix(ADAPTER_TOPIC) {
+                self.subscribe_adapter(adapter);
+                continue;
+            }
             match topic.as_str() {
+                "adapters" => {
+                    if let Some(hub) = self.adapter_hub() {
+                        self.with_adapters(|a, send| a.subscribe_list(&hub, send));
+                    }
+                }
                 "streams" => {
                     self.topics.streams = true;
                     self.send_snapshot();
@@ -348,7 +414,12 @@ impl Conn<'_> {
                 self.details.retain(|d| d.stream != stream);
                 continue;
             }
+            if let Some(adapter) = topic.strip_prefix(ADAPTER_TOPIC) {
+                self.adapters.unsubscribe_detail(adapter);
+                continue;
+            }
             match topic.as_str() {
+                "adapters" => self.adapters.unsubscribe_list(),
                 "streams" => self.topics.streams = false,
                 "system" => self.topics.system = false,
                 "sessions" => self.topics.sessions = false,
@@ -484,6 +555,24 @@ async fn next_preview(
     }
 }
 
+/// The next adapter event; `None` when events were missed. Without a hub, or once it is gone,
+/// this never completes.
+async fn next_adapter_event(
+    rx: &mut Option<broadcast::Receiver<Arc<crate::dto::AdapterEventInfo>>>,
+) -> Option<Arc<crate::dto::AdapterEventInfo>> {
+    let Some(receiver) = rx.as_mut() else {
+        return std::future::pending().await;
+    };
+    match receiver.recv().await {
+        Ok(event) => Some(event),
+        Err(broadcast::error::RecvError::Lagged(_)) => None,
+        Err(broadcast::error::RecvError::Closed) => {
+            *rx = None;
+            None
+        }
+    }
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -549,6 +638,9 @@ where
     let mut previews = api
         .previews()
         .map(gammity_output::PreviewRegistry::subscribe);
+    let mut adapter_events = api.adapters().map(crate::AdapterHub::subscribe);
+    let mut adapter_tick = tokio::time::interval(Duration::from_secs(1));
+    adapter_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut flush = tokio::time::interval(limits.log_flush);
     flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut check = tokio::time::interval((limits.stall_limit / 4).max(Duration::from_millis(10)));
@@ -569,6 +661,7 @@ where
         dropped_logs: 0,
         full_since: None,
         details: Vec::new(),
+        adapters: crate::adapters::WsAdapters::default(),
     };
     conn.hello();
 
@@ -631,6 +724,14 @@ where
                     }));
                 }
             }
+            event = next_adapter_event(&mut adapter_events) => {
+                if let Some(event) = event
+                    && conn.adapters.wants(&event.adapter)
+                {
+                    conn.send(&ServerMessage::AdapterEvent((*event).clone()));
+                }
+            }
+            _ = adapter_tick.tick() => conn.adapters_tick(),
             _ = check.tick() => {}
         }
         if conn.stalled() {

@@ -8,6 +8,7 @@
 //! - [`auth`]: login sessions, API tokens, roles and the stream access policy.
 //! - [`dto`]: all data types, with JSON schemas for the generated TypeScript types.
 
+mod adapters;
 pub mod auth;
 mod convert;
 pub mod dto;
@@ -44,6 +45,7 @@ use tokio_util::sync::CancellationToken;
 /// Play clients normally end on their own when their stream stops; this caps the wait.
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 
+pub use adapters::AdapterHub;
 pub use auth::{AuthState, PolicyDecider, Principal};
 pub use axum::Router;
 pub use logs::{LogBuffer, LogFilter, LogLayer};
@@ -82,6 +84,7 @@ struct ApiInner {
     ws_limits: WsLimits,
     epg: Option<EpgManager>,
     previews: Option<PreviewRegistry>,
+    adapters: Option<AdapterHub>,
     auth: AuthState,
     metrics: metrics::Metrics,
 }
@@ -116,6 +119,7 @@ impl ApiState {
                 ws_limits: WsLimits::default(),
                 epg: None,
                 previews: None,
+                adapters: None,
                 auth,
                 metrics: metrics::Metrics::default(),
             }),
@@ -138,6 +142,7 @@ impl ApiState {
                 ws_limits,
                 epg: inner.epg.clone(),
                 previews: inner.previews.clone(),
+                adapters: inner.adapters.clone(),
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
             }),
@@ -159,6 +164,7 @@ impl ApiState {
                 ws_limits: inner.ws_limits,
                 epg: Some(epg),
                 previews: inner.previews.clone(),
+                adapters: inner.adapters.clone(),
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
             }),
@@ -182,10 +188,39 @@ impl ApiState {
                 ws_limits: inner.ws_limits,
                 epg: inner.epg.clone(),
                 previews: Some(previews),
+                adapters: inner.adapters.clone(),
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
             }),
         }
+    }
+
+    /// The same state with the adapter routes and topics served from `manager`.
+    #[must_use]
+    pub fn with_adapters(&self, manager: gammity_dvb::AdapterManager) -> Self {
+        let inner = &*self.inner;
+        Self {
+            inner: Arc::new(ApiInner {
+                runtime: inner.runtime.clone(),
+                config: inner.config.clone(),
+                hub: inner.hub.clone(),
+                logs: inner.logs.clone(),
+                control: inner.control.clone(),
+                cancel: inner.cancel.clone(),
+                ws_limits: inner.ws_limits,
+                epg: inner.epg.clone(),
+                previews: inner.previews.clone(),
+                adapters: Some(AdapterHub::new(manager, inner.config.clone())),
+                auth: inner.auth.clone(),
+                metrics: inner.metrics.clone(),
+            }),
+        }
+    }
+
+    /// The DVB adapters, when the server runs a manager.
+    #[must_use]
+    pub fn adapters(&self) -> Option<&AdapterHub> {
+        self.inner.adapters.as_ref()
     }
 
     /// The preview outputs, when the server serves previews.
@@ -205,6 +240,9 @@ impl ApiState {
         self.inner
             .metrics
             .spawn(self.inner.runtime.events(), self.inner.cancel.clone());
+        if let Some(adapters) = &self.inner.adapters {
+            adapters.spawn(self.inner.cancel.clone());
+        }
         self.inner.hub.spawn(self.inner.cancel.clone())
     }
 

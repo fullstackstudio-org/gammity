@@ -84,7 +84,8 @@ fn default_threads() -> usize {
 
 async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer) -> Result<()> {
     let tracker = TaskTracker::new();
-    let mut engine = Engine::new(store.boot_settings(), tracker.clone());
+    let backend = crate::dvb::backend_from_env().map_err(anyhow::Error::msg)?;
+    let mut engine = Engine::with_backend(store.boot_settings(), tracker.clone(), backend);
     let cancel = tokio_util::sync::CancellationToken::new();
     let (api, mut commands) = gammity_api::ApiState::new(
         engine.runtime().clone(),
@@ -108,7 +109,8 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         .with_exports(epg.exports().clone());
     let api = api
         .with_epg(epg.clone())
-        .with_previews(engine.play().previews().clone());
+        .with_previews(engine.play().previews().clone())
+        .with_adapters(engine.adapters().clone());
     let mut eit = epg::EitGenerators::new(epg.store().clone(), &tracker, &cancel);
     api.start();
     let mut listeners = Listeners::new(play.clone(), Some(api.clone()));
