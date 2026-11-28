@@ -26,8 +26,9 @@ pub use adapter::{
     TransmissionMode, Tune, parse_hex_command,
 };
 pub use auth::{
-    ApiToken, Auth, AuthBackend, AuthFormat, AuthMethod, AuthOnError, HttpAuthBackend, PlayPolicy,
-    PlayRequire, Role, StaticAuthBackend, StaticToken, StaticUser, User,
+    ApiToken, Auth, AuthBackend, AuthFormat, AuthMethod, AuthOnError, HttpAuthBackend,
+    MiddlewareAuthBackend, PlayPolicy, PlayRequire, Promo, Role, StaticAuthBackend, StaticToken,
+    StaticUser, TokenFormat, User,
 };
 pub use cas::{
     BissChecksum, BissDescramble, BissEDescramble, BissScramble, CaMode, Caid, CamDescramble, Cas,
@@ -56,8 +57,9 @@ pub use multiplex::{
 };
 pub use net::{Cidr, RtpMode};
 pub use output::{
-    DashOutput, HlsContainer, HlsOutput, HttpTsOutput, Output, PreviewMode, PreviewOutput,
-    SrtOutput, UdpOutput, check_packetfilter, parse_hhmm,
+    DashOutput, HlsContainer, HlsOutput, HttpTsOutput, ModulatorBackendKind, ModulatorModulation,
+    ModulatorOutput, ModulatorStandard, Output, PreviewMode, PreviewOutput, SrtOutput, UdpOutput,
+    check_packetfilter, parse_hhmm,
 };
 pub use pid::{CODEC_NAMES, MAX_PID, PidSelector};
 pub use settings::{

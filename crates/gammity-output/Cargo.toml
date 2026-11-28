@@ -17,6 +17,7 @@ async-trait.workspace = true
 bytes.workspace = true
 gammity-config.workspace = true
 gammity-core.workspace = true
+gammity-dvb.workspace = true
 gammity-segment.workspace = true
 gammity-srt.workspace = true
 gammity-ts.workspace = true

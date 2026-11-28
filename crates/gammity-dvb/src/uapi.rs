@@ -256,6 +256,14 @@ impl DtvProperty {
         }
     }
 
+    /// A property that sets `cmd` to a 64-bit `data` (the start of the value union).
+    #[must_use]
+    pub fn new_u64(cmd: u32, data: u64) -> Self {
+        let mut p = Self::new(cmd, 0);
+        p.u[..8].copy_from_slice(&data.to_ne_bytes());
+        p
+    }
+
     /// A property to read `cmd` into.
     #[must_use]
     pub fn query(cmd: u32) -> Self {

@@ -1,10 +1,15 @@
 # Access backends
 
 An access backend decides whether a client may receive a stream (HTTP-TS, HLS, DASH, SRT listener outputs) or
-publish to an SRT listener input. gammity has two kinds:
+publish to an SRT listener input. gammity has these kinds:
 
 - `http`: gammity asks a URL you run, for example a PHP script, about every client;
-- `static`: a list of tokens and users in the config, for setups without an external service.
+- `static`: a list of tokens and users in the config, for setups without an external service;
+- `ministra`, `smarty`, `iptvportal`: subscriber management systems (middleware); see
+  [Middleware backends](#middleware-backends).
+
+Besides backends, the built-in play policy supports several [token formats](#token-formats), [packages](#packages),
+a [promo redirect](#promo-redirect) for refused clients and a list of [revoked tokens](#revoked-tokens).
 
 Backends are defined once in `auth.backends` and named by the `backend` field of an access policy.
 
@@ -92,12 +97,136 @@ from then on the entry is refused (401). How a client presents its credentials:
 | HTTP (HTTP-TS, HLS, DASH) | `?token=<token>` | `?user=<name>&password=<password>`, or a gammity user of that name (dashboard session cookie or `Authorization: Bearer` API token); a user without `password` only matches that way |
 | SRT | stream id `#!::s=<token>` | stream id `#!::u=<name>,s=<password>` |
 
+### Packages
+
+A stream can be in packages (subscription groups): `streams[].packages: ["gold", "sport"]`. A `static` backend
+admits an entry (token or user) that lists `packages` only when the requested stream is in one of them, so access
+needs an overlap between the stream's packages and the entry's:
+
+```json
+{
+  "auth": { "backends": [ { "type": "static", "id": "list", "tokens": [
+    { "token": "${env:BOX1}", "packages": ["gold"] },
+    { "token": "${env:BOX2}", "packages": ["basic"] },
+    { "token": "${env:ADMIN}" } ] } ] },
+  "streams": [ { "id": "movies", "packages": ["gold"], "play": { "backend": "list" }, "inputs": [], "outputs": [] } ]
+}
+```
+
+`BOX1` can watch `movies`, `BOX2` cannot (403), `ADMIN` has neither `streams` nor `packages` and so is valid for every
+stream. The older way, a map in the backend (`packages: { "basic": ["news"] }` plus `packages` on the entry), still
+works and combines with the stream's own list: an entry is admitted when the stream is listed in `streams`, belongs to
+one of the entry's packages through the backend's map, or declares one of the entry's packages itself. A package
+name an entry refers to must exist in the backend's map or in at least one stream. The stream's packages are also
+sent to HTTP backends and middleware backends (field `packages`, comma separated, and the `X-Gammity-Packages` header).
+
+### Middleware backends
+
+`ministra` (Infomir Ministra / Stalker portal), `smarty` (Microimpuls Smarty) and `iptvportal` (IPTVPORTAL) check the
+token the portal handed to the player. They are preconfigured variants of the `http` backend that talk the way
+restreamers (Flussonic, Astra) talk to these systems:
+
+```json
+{ "type": "smarty", "id": "smarty", "url": "https://smarty.example.net", "recheck_s": 60 }
+{ "type": "ministra", "id": "stalker", "url": "https://portal.example.net", "query": { "key": "${env:PORTAL_KEY}" } }
+{ "type": "iptvportal", "id": "portal", "url": "https://iptvportal.example.net/auth/arescrypt/" }
+```
+
+How a check looks:
+
+| Part | Value |
+| --- | --- |
+| Request | `GET <url>?<query><the client's query parameters>`. The client's parameters are forwarded as they are (so `token`, and whatever else the portal put in the URL, arrive unchanged), after the fixed `query` of the backend. |
+| Headers | `X-Session-ID` (gammity session on re-checks), `X-Channel-ID` (stream id), `X-Real-IP`, `X-Real-Path` (the request path, `/play/<stream>` when unknown), `X-Real-UA`, `X-Real-Host`, plus `X-Gammity-Protocol` and `X-Gammity-Packages`, and the backend's own `headers`. |
+| SRT callers | No query exists, so `token` (the `s` field of the stream id) is sent as the only parameter. |
+| Answer | `200` admits, `401` and `403` refuse, anything else, a transport error or a timeout follows `on_error`. The header `X-Session-Name` names the user (shown in the dashboard); an optional JSON body works as for `http` backends. |
+
+`url` is the portal's address. When it has no path (or only `/`) the default check path of the type is added:
+
+| Type | Default path | Based on |
+| --- | --- | --- |
+| `ministra` | `/stalker_portal/server/api/chk_flussonic_tmp_link.php` | the endpoint that Ministra / Stalker offers to Flussonic ("temporary links") |
+| `smarty` | `/tvmiddleware/api/streamservice/token/check/` | the `StreamServiceTokenCheck` endpoint named in Smarty's documentation for streaming servers |
+| `iptvportal` | `/auth/arescrypt/` | a path mentioned for the IPTVPORTAL cloud; on-premise installs differ, so set a full `url` |
+
+All other fields (`timeout_ms`, `cache_s`, `deny_cache_s`, `on_error`, `headers`, `recheck_s`, `max_concurrency`) work as
+for `http` backends, with one difference: Astra fails open when the portal is unreachable, gammity fails closed
+(`on_error: "deny"`) unless you set `on_error: "allow"`. Answers are cached per client address, user agent, query and
+request path.
+
+**These three are based on public descriptions only and have not been verified against a real Ministra, Smarty or
+IPTVPORTAL deployment.** The vendors do not publish complete specifications of the check calls: the parameter names
+the portal expects, the exact paths and any signature checks may differ per version. They were built from the vendors'
+documentation of the Flussonic and Astra integrations, the generic "forward the query, answer with the status"
+contract those use, and are tested against a local fake portal only. If a portal needs something else, use a plain
+`http` backend (it sends every field of the table below, in the query or body you choose) or a small script in between.
+
+## Token formats
+
+`require: "token"` checks a signed token in the URL. `token_format` of the policy selects how it is built; every format
+needs `token_secret`, refuses expired tokens and supports `token_bind_ip` (the client address becomes part of the
+signed data). Comparison is in constant time.
+
+| `token_format` | URL | Signed data |
+| --- | --- | --- |
+| `gammity` (default) | `?token=<hex>&expires=<unix>` | `hex(HMAC-SHA256(secret, "<stream>\|<expires>[\|<ip>]"))`. The stream id is signed, so one token opens every URL of the stream. |
+| `md5_secret_path_expiry` | `?token=<hex>&expires=<unix>` | `hex(MD5(secret + path + expires [+ ip]))`, strings concatenated without separator, `expires` in decimal. |
+| `nginx_secure_link_md5` | `?md5=<base64url>&expires=<unix>` | nginx `ngx_http_secure_link_module`: `base64url(MD5(expires + path [+ ip] + " " + secret))`, without padding, `-` and `_` instead of `+` and `/`. Matches `secure_link_md5 "$secure_link_expires$uri$remote_addr secret";` (without `$remote_addr` when not bound). |
+| `flussonic_sha1` | `?token=<hash>-<salt>-<endtime>-<starttime>` | `hex(SHA1(stream + [ip] + starttime + endtime + secret + salt))` as in Flussonic's documented token scheme; `salt` is alphanumeric, a start time up to 5 minutes ahead is accepted. |
+
+`path` is the request path (`/play/news`) for HTTP-TS clients. For HLS and DASH it is the directory of the requested
+file including the trailing slash (`/hls/news/`), so a token of the playlist also opens its segments; the query string
+of the playlist is repeated on every segment URI by gammity. The `gammity` and `flussonic_sha1` formats sign the stream
+id and do not depend on the URL. M3U playlists (`/playlist.m3u`) are filtered with the request path of the playlist, so
+path-signed formats only list streams for tokens signed for that path; use `gammity` for playlists.
+
+Create tokens with the CLI (secret from `GAMMITY_TOKEN_SECRET` or stdin):
+
+```sh
+gammity token sign --stream news --ttl 3600 --format nginx_secure_link_md5 --path /play/news --ip 192.0.2.7
+```
+
+The three non-gammity formats are built from the public descriptions of nginx and Flussonic and are covered by tests
+with vectors computed from those descriptions, but they have not been checked against a running nginx or Flussonic.
+Astra's own `securetoken` scheme is not publicly specified and is not implemented; use one of the formats above on the
+side that signs the URLs.
+
+## Promo redirect
+
+A refused HTTP client (HTTP-TS, HLS, DASH) can be sent somewhere instead of getting a `401` or `403`:
+
+```json
+{ "auth": { "play": { "require": "token", "token_secret": "${env:SECRET}", "promo": { "stream": "subscribe" } } } }
+```
+
+`promo` has exactly one of `stream` (a stream whose enabled HTTP-TS output the client is sent to, for example a loop
+that says how to subscribe) and `url` (an absolute `http(s)` URL or a path). The answer is `302` with a `Location`
+header and no body that reveals why access was refused. The promo stream's own policy never redirects (a stream is not
+redirected to itself), so give it a policy that admits everybody. SRT callers, SRT publishers, XMLTV exports and
+re-checks of running sessions are never redirected. The most specific policy (output, stream, `auth.play`) decides
+which `promo` applies.
+
+## Revoked tokens
+
+`auth.token_deny` is a list of tokens that are refused by every policy and backend, whatever their signature or the
+backend says (`403`, reason `token revoked`):
+
+```json
+{ "auth": { "token_deny": ["${env:REVOKED_1}", "0f3a9c..."] } }
+```
+
+The value compared is the token as presented: the `token` parameter (the `md5` parameter for `nginx_secure_link_md5`,
+the `s` field of an SRT stream id). The list is read on every decision, so a config reload revokes a token for every new
+client at once; a client that is already connected is closed at its next re-check (`recheck_s` of the backend), or when
+the token expires. Entries may use `${env:NAME}`.
+
 ## Precedence
 
 A policy is the most specific of `outputs[].play`, `streams[].play` and `auth.play` (for SRT publishers:
 `inputs[].publish`, else `auth.publish`; the stream's `play` never applies to publishers). It is taken as a whole. The
 checks run in this order and the first refusal wins:
 
+0. `auth.token_deny`: a revoked token is refused first;
 1. `deny` (always wins), then a non-empty `allow` must contain the client address;
 2. `require` (`none`, `token`, `user`), for HTTP protocols only;
 3. the backend named in `backend`.
@@ -121,6 +250,7 @@ present (empty when unknown), so a script can read them without `isset` checks.
 | `user` | A gammity user the transport already authenticated (dashboard session or API token), else empty. |
 | `session_id` | The gammity session id on re-checks; empty when the client is connecting (its session does not exist yet). |
 | `recheck` | `1` for a re-check of a running session, else `0`. |
+| `packages` | The packages of the requested stream (`streams[].packages`), comma separated; empty when the stream has none. |
 | `q_<name>` | Every query parameter of the client's URL (decoded), prefixed with `q_`: `?token=a&box=7` gives `q_token=a`, `q_box=7`. |
 | `streamid` | SRT only: the raw stream id. |
 | `srt_<key>` | SRT only: every field of a stream id in the access control syntax, see below. |

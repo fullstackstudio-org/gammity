@@ -84,7 +84,34 @@ enum TokenCommand {
         /// Bind the token to this client address (for `token_bind_ip`).
         #[arg(long)]
         ip: Option<std::net::IpAddr>,
+        /// Token format of the policy (`token_format`).
+        #[arg(long, value_enum, default_value = "gammity")]
+        format: TokenFormatArg,
+        /// Path the token is valid for (the formats `md5_secret_path_expiry` and
+        /// `nginx_secure_link_md5`); for HLS and DASH the directory of the files, ending in `/`.
+        /// Default: `/play/<stream>`.
+        #[arg(long)]
+        path: Option<String>,
     },
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum TokenFormatArg {
+    Gammity,
+    Md5SecretPathExpiry,
+    NginxSecureLinkMd5,
+    FlussonicSha1,
+}
+
+impl From<TokenFormatArg> for gammity_config::model::TokenFormat {
+    fn from(f: TokenFormatArg) -> Self {
+        match f {
+            TokenFormatArg::Gammity => Self::Gammity,
+            TokenFormatArg::Md5SecretPathExpiry => Self::Md5SecretPathExpiry,
+            TokenFormatArg::NginxSecureLinkMd5 => Self::NginxSecureLinkMd5,
+            TokenFormatArg::FlussonicSha1 => Self::FlussonicSha1,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -123,7 +150,19 @@ fn main() -> ExitCode {
         Command::Init { path } => report(cli::init::run(&path)),
         Command::Token { command } => match command {
             TokenCommand::Create { name, role } => report(cli::token::create(&name, role.into())),
-            TokenCommand::Sign { stream, ttl, ip } => report(cli::token::sign(&stream, ttl, ip)),
+            TokenCommand::Sign {
+                stream,
+                ttl,
+                ip,
+                format,
+                path,
+            } => report(cli::token::sign(
+                &stream,
+                ttl,
+                ip,
+                format.into(),
+                path.as_deref(),
+            )),
         },
     }
 }

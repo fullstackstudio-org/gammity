@@ -15,6 +15,9 @@ use std::{
     os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
 };
 
+use crate::modulator::digital_devices::uapi::{
+    DVB_MOD_CHANNEL_SET, DVB_MOD_SET, DvbModChannelParams, DvbModParams,
+};
 use crate::uapi::{
     DMX_SET_BUFFER_SIZE, DMX_SET_PES_FILTER, DTV_IOCTL_MAX_MSGS, DmxPesFilterParams, DtvProperties,
     DtvProperty, DvbDiseqcMasterCmd, DvbFrontendInfo, FE_DISEQC_SEND_MASTER_CMD, FE_GET_INFO,
@@ -194,6 +197,61 @@ pub fn fe_set_property(fd: BorrowedFd<'_>, props: &mut [DtvProperty]) -> io::Res
 /// `InvalidInput` for an empty or too long list, else the `errno` of the ioctl.
 pub fn fe_get_property(fd: BorrowedFd<'_>, props: &mut [DtvProperty]) -> io::Result<()> {
     properties(fd, FE_GET_PROPERTY, props)
+}
+
+/// `write(2)` of `buf`; returns how many bytes the kernel accepted. Blocks while the device is
+/// full (modulator cards pace the stream this way).
+///
+/// # Errors
+///
+/// The `errno` of `write`.
+pub fn write(fd: BorrowedFd<'_>, buf: &[u8]) -> io::Result<usize> {
+    // SAFETY: `buf` is valid for reads of `buf.len()` bytes for the duration of the call and
+    // `fd` is a live descriptor borrowed for the call.
+    let n = unsafe { libc::write(fd.as_raw_fd(), buf.as_ptr().cast(), buf.len()) };
+    if n < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(usize::try_from(n).unwrap_or(0))
+    }
+}
+
+/// `DVB_MOD_SET` of the Digital Devices modulator API.
+///
+/// # Errors
+///
+/// The `errno` of the ioctl.
+pub fn dvb_mod_set(fd: BorrowedFd<'_>, params: &DvbModParams) -> io::Result<()> {
+    let mut copy = *params;
+    // SAFETY: `copy` is a valid `struct dvb_mod_params` (two `u32`, no padding) borrowed for
+    // the call; the kernel reads it.
+    check(unsafe {
+        libc::ioctl(
+            fd.as_raw_fd(),
+            request(DVB_MOD_SET),
+            std::ptr::from_mut(&mut copy),
+        )
+    })
+    .map(|_| ())
+}
+
+/// `DVB_MOD_CHANNEL_SET` of the Digital Devices modulator API.
+///
+/// # Errors
+///
+/// The `errno` of the ioctl.
+pub fn dvb_mod_channel_set(fd: BorrowedFd<'_>, params: &DvbModChannelParams) -> io::Result<()> {
+    let mut copy = *params;
+    // SAFETY: `copy` is a valid `struct dvb_mod_channel_params` whose padding is explicit
+    // fields (so every byte is initialised), borrowed for the call; the kernel reads it.
+    check(unsafe {
+        libc::ioctl(
+            fd.as_raw_fd(),
+            request(DVB_MOD_CHANNEL_SET),
+            std::ptr::from_mut(&mut copy),
+        )
+    })
+    .map(|_| ())
 }
 
 /// `FE_DISEQC_SEND_MASTER_CMD`.

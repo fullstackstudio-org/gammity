@@ -28,6 +28,7 @@ pub mod play_policy;
 pub mod rate_limit;
 pub mod roles;
 pub mod session;
+pub mod token_format;
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;

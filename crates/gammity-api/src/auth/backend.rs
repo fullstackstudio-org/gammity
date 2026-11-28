@@ -8,7 +8,11 @@
 //!   refusals) under the request fields that matter (not the session id); errors are never
 //!   cached. At most `max_concurrency` requests per backend are in flight; a client that
 //!   cannot get a slot within `timeout_ms` follows `on_error` too.
-//! - `static`: tokens and users with optional stream/package allow-lists and expiry.
+//! - `static`: tokens and users with optional stream/package allow-lists and expiry. A
+//!   stream's own `packages` also grant: an entry that lists one of them is admitted.
+//! - `ministra`, `smarty`, `iptvportal`: middleware (subscriber management) systems, as
+//!   preconfigured variants of the HTTP backend that forward the client's query and send the
+//!   `X-Real-*` headers restreamers use for these systems. See `docs/auth-backend.md`.
 //!
 //! Secrets (tokens, passwords, header values, query values) are never logged: log lines
 //! name the backend, the stream and the client address only. Transport errors are logged
@@ -24,7 +28,8 @@ use std::sync::{Arc, Mutex, Once, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gammity_config::model::{
-    AuthBackend, AuthFormat, AuthMethod, AuthOnError, Config, HttpAuthBackend, StaticAuthBackend,
+    AuthBackend, AuthFormat, AuthMethod, AuthOnError, Config, HttpAuthBackend,
+    MiddlewareAuthBackend, StaticAuthBackend,
 };
 use gammity_core::access::{AccessRequest, Decision, DenyKind};
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
@@ -41,6 +46,12 @@ const MAX_BODY: usize = 64 * 1024;
 const MAX_REASON: usize = 200;
 /// Longest user name taken over from a backend answer.
 const MAX_USER: usize = 128;
+/// Default check paths of the middleware backends, appended to a `url` that has no path.
+/// Ministra and IPTVPORTAL are taken from public descriptions only; Smarty's path is the
+/// one its documentation gives for restreamers.
+const MINISTRA_PATH: &str = "/stalker_portal/server/api/chk_flussonic_tmp_link.php";
+const SMARTY_PATH: &str = "/tvmiddleware/api/streamservice/token/check/";
+const IPTVPORTAL_PATH: &str = "/auth/arescrypt/";
 
 /// The backends of the current config, rebuilt when `auth.backends` changes. Backends whose
 /// definition did not change are kept (with their cache and connection pool).
@@ -139,6 +150,9 @@ impl Backend {
                     on_error: AuthOnError::Deny,
                 },
             },
+            AuthBackend::Ministra(m) => Self::middleware(m, MINISTRA_PATH),
+            AuthBackend::Smarty(m) => Self::middleware(m, SMARTY_PATH),
+            AuthBackend::Iptvportal(m) => Self::middleware(m, IPTVPORTAL_PATH),
         };
         if let Kind::Broken { reason, on_error } = &kind {
             tracing::warn!(backend = def.id(), on_error = ?on_error, "access backend unusable: {reason}");
@@ -146,6 +160,24 @@ impl Backend {
         Self {
             def: def.clone(),
             kind,
+        }
+    }
+
+    fn middleware(m: &MiddlewareAuthBackend, default_path: &str) -> Kind {
+        let built = middleware_http_config(m, default_path)
+            .and_then(|cfg| HttpBackend::new(&cfg))
+            .and_then(|mut b| {
+                b.flavor = Flavor::Forward {
+                    extra_query: resolve_query(m)?,
+                };
+                Ok(b)
+            });
+        match built {
+            Ok(b) => Kind::Http(Box::new(b)),
+            Err(reason) => Kind::Broken {
+                reason,
+                on_error: m.on_error,
+            },
         }
     }
 
@@ -162,11 +194,12 @@ impl Backend {
         (s > 0).then(|| Duration::from_secs(u64::from(s)))
     }
 
-    /// The backend's decision about `request`.
-    pub async fn decide(&self, request: &AccessRequest) -> Decision {
+    /// The backend's decision about `request`. `packages` are the packages of the requested
+    /// stream (`streams[].packages`).
+    pub async fn decide(&self, request: &AccessRequest, packages: &[String]) -> Decision {
         match &self.kind {
-            Kind::Http(h) => h.decide(request).await,
-            Kind::Static(s) => s.decide(request, now_unix()),
+            Kind::Http(h) => h.decide(request, packages).await,
+            Kind::Static(s) => s.decide(request, now_unix(), packages),
             Kind::Broken { on_error, .. } => {
                 if request.recheck {
                     // Keep running sessions, as for any backend error during a re-check.
@@ -210,6 +243,17 @@ struct HttpBackend {
     slots: Semaphore,
     cache: Mutex<Cache>,
     calls: std::sync::atomic::AtomicU64,
+    flavor: Flavor,
+}
+
+/// How an HTTP backend builds its request and reads its answer.
+enum Flavor {
+    /// The documented gammity contract: every field in the query or body, the answer is the
+    /// status and an optional JSON body.
+    Standard,
+    /// A middleware portal: `GET url?<extra><client query>` with the client's details in
+    /// `X-Real-*` headers; the answer is the status, `X-Session-Name` names the user.
+    Forward { extra_query: Vec<(String, String)> },
 }
 
 /// The optional JSON answer of an HTTP backend.
@@ -286,12 +330,19 @@ impl HttpBackend {
             slots: Semaphore::new(cfg.max_concurrency.clamp(1, 1024) as usize),
             cache: Mutex::new(Cache::new(CACHE_CAPACITY)),
             calls: std::sync::atomic::AtomicU64::new(0),
+            flavor: Flavor::Standard,
         })
     }
 
-    async fn decide(&self, request: &AccessRequest) -> Decision {
-        let fields = request_fields(request);
-        let key = cache_key(&fields);
+    async fn decide(&self, request: &AccessRequest, packages: &[String]) -> Decision {
+        let fields = request_fields_with(request, packages);
+        let mut key = cache_key(&fields);
+        if matches!(self.flavor, Flavor::Forward { .. }) {
+            // The portal sees the path and host too.
+            key.push_str(request.path.as_deref().unwrap_or_default());
+            key.push('|');
+            key.push_str(request.host.as_deref().unwrap_or_default());
+        }
         if !request.recheck
             && let Some(hit) = self.cache_get(&key)
         {
@@ -299,7 +350,7 @@ impl HttpBackend {
         }
         let asked = tokio::time::timeout(self.timeout, async {
             let _slot = self.slots.acquire().await.map_err(|_| AskError::Timeout)?;
-            self.ask(&fields).await
+            self.ask(request, &fields).await
         })
         .await
         .unwrap_or(Err(AskError::Timeout));
@@ -353,10 +404,82 @@ impl HttpBackend {
             .get(key, Instant::now())
     }
 
-    async fn ask(&self, fields: &[(String, String)]) -> Result<Decision, AskError> {
+    async fn ask(
+        &self,
+        request: &AccessRequest,
+        fields: &[(String, String)],
+    ) -> Result<Decision, AskError> {
         self.calls
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let builder = match self.method {
+        let builder = if let Flavor::Forward { extra_query } = &self.flavor {
+            self.forward_request(request, fields, extra_query)
+        } else {
+            self.standard_request(fields)
+        };
+        self.finish(builder).await
+    }
+
+    /// `GET url?<configured query><the client's query>` with the client's details in
+    /// `X-Real-*` headers (the shape Flussonic and Astra use for middleware checks).
+    fn forward_request(
+        &self,
+        request: &AccessRequest,
+        fields: &[(String, String)],
+        extra_query: &[(String, String)],
+    ) -> reqwest::RequestBuilder {
+        let mut pairs: Vec<(String, String)> = extra_query.to_vec();
+        for (k, v) in &request.query {
+            pairs.push((percent_decode(k), percent_decode(v)));
+        }
+        let field = |name: &str| {
+            fields
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        };
+        if !request.protocol.is_http() && !field("token").is_empty() {
+            // SRT callers have no query: the stream id's session field is the token.
+            pairs.push(("token".into(), field("token")));
+        }
+        let mut url = self.url.clone();
+        let extra = form_encode(&pairs);
+        if !extra.is_empty() {
+            let query = match url.query() {
+                Some(q) if !q.is_empty() => format!("{q}&{extra}"),
+                _ => extra,
+            };
+            url.set_query(Some(&query));
+        }
+        let path = request
+            .path
+            .clone()
+            .unwrap_or_else(|| format!("/play/{}", request.stream));
+        let mut builder = self.client.get(url);
+        for (name, value) in [
+            ("X-Session-ID", field("session_id")),
+            ("X-Channel-ID", field("stream")),
+            ("X-Real-IP", field("ip")),
+            ("X-Real-Path", path),
+            ("X-Real-UA", field("ua")),
+            ("X-Real-Host", request.host.clone().unwrap_or_default()),
+            ("X-Gammity-Protocol", field("protocol")),
+            ("X-Gammity-Packages", field("packages")),
+        ] {
+            let clean: String = value
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(MAX_REASON)
+                .collect();
+            if let Ok(v) = HeaderValue::from_str(&clean) {
+                builder = builder.header(name, v);
+            }
+        }
+        builder
+    }
+
+    fn standard_request(&self, fields: &[(String, String)]) -> reqwest::RequestBuilder {
+        match self.method {
             AuthMethod::Get => {
                 let mut url = self.url.clone();
                 let extra = form_encode(fields);
@@ -383,7 +506,10 @@ impl HttpBackend {
                     }
                 }
             }
-        };
+        }
+    }
+
+    async fn finish(&self, builder: reqwest::RequestBuilder) -> Result<Decision, AskError> {
         let mut response = builder.send().await.map_err(transport)?;
         let status = response.status().as_u16();
         let deny = match status {
@@ -399,7 +525,16 @@ impl HttpBackend {
             }
             body.extend_from_slice(&chunk);
         }
-        let answer: Answer = parse_answer(&body);
+        let mut answer: Answer = parse_answer(&body);
+        if answer.user.is_none()
+            && let Some(name) = response
+                .headers()
+                .get("x-session-name")
+                .and_then(|v| v.to_str().ok())
+                .filter(|v| !v.is_empty())
+        {
+            answer.user = Some(name.to_owned());
+        }
         let allow = answer.allow.unwrap_or(deny.is_none());
         let reason = answer.reason.as_deref().map(clean_text);
         let mut decision = if allow {
@@ -421,6 +556,42 @@ impl HttpBackend {
         }
         Ok(decision)
     }
+}
+
+/// The HTTP backend definition a middleware backend is built on: `GET`, the default check
+/// path when `url` has none.
+fn middleware_http_config(
+    m: &MiddlewareAuthBackend,
+    default_path: &str,
+) -> Result<HttpAuthBackend, String> {
+    let mut url = reqwest::Url::parse(&m.url).map_err(|_| "invalid url".to_owned())?;
+    if url.path().is_empty() || url.path() == "/" {
+        url.set_path(default_path);
+    }
+    Ok(HttpAuthBackend {
+        id: m.id.clone(),
+        url: url.into(),
+        method: AuthMethod::Get,
+        format: AuthFormat::Form,
+        timeout_ms: m.timeout_ms,
+        cache_s: m.cache_s,
+        deny_cache_s: m.deny_cache_s,
+        on_error: m.on_error,
+        headers: m.headers.clone(),
+        recheck_s: m.recheck_s,
+        max_concurrency: m.max_concurrency,
+    })
+}
+
+fn resolve_query(m: &MiddlewareAuthBackend) -> Result<Vec<(String, String)>, String> {
+    m.query
+        .iter()
+        .map(|(k, v)| {
+            v.resolve()
+                .map(|v| (k.clone(), v.into_owned()))
+                .map_err(|e| format!("query `{k}`: {e}"))
+        })
+        .collect()
 }
 
 fn transport(e: reqwest::Error) -> AskError {
@@ -458,9 +629,16 @@ fn clean_user(s: &str) -> String {
         .collect()
 }
 
-/// The fields sent to an HTTP backend, in a fixed order. See `docs/auth-backend.md`.
+/// The fields sent to an HTTP backend, in a fixed order, for a stream in no package. See
+/// `docs/auth-backend.md`.
 #[must_use]
 pub fn request_fields(r: &AccessRequest) -> Vec<(String, String)> {
+    request_fields_with(r, &[])
+}
+
+/// [`request_fields`] with the packages of the requested stream (`packages`, comma separated).
+#[must_use]
+pub fn request_fields_with(r: &AccessRequest, packages: &[String]) -> Vec<(String, String)> {
     let mut f: Vec<(String, String)> = vec![
         ("stream".into(), r.stream.as_str().to_owned()),
         ("output".into(), r.output.as_str().to_owned()),
@@ -489,6 +667,7 @@ pub fn request_fields(r: &AccessRequest) -> Vec<(String, String)> {
             r.session_id.map(|id| id.to_string()).unwrap_or_default(),
         ),
         ("recheck".into(), if r.recheck { "1" } else { "0" }.into()),
+        ("packages".into(), packages.join(",")),
     ];
     for (k, v) in &r.query {
         f.push((format!("q_{}", percent_decode(k)), percent_decode(v)));
@@ -542,7 +721,7 @@ fn encode_component(s: &str, out: &mut String) {
 }
 
 /// Decodes `%XX` and `+` (query string rules); invalid escapes stay as they are.
-fn percent_decode(s: &str) -> String {
+pub(super) fn percent_decode(s: &str) -> String {
     fn hex_val(b: u8) -> Option<u8> {
         char::from(b)
             .to_digit(16)
@@ -686,7 +865,7 @@ impl StaticBackend {
         })
     }
 
-    fn decide(&self, r: &AccessRequest, now: u64) -> Decision {
+    fn decide(&self, r: &AccessRequest, now: u64, packages: &[String]) -> Decision {
         // A token: `?token=` (HTTP) or `s=` in the SRT stream id (both in `r.token`).
         let token = r.token.as_deref().filter(|t| !t.is_empty()).map(|t| {
             if r.protocol.is_http() {
@@ -702,14 +881,14 @@ impl StaticBackend {
                     .is_some_and(|s| ct_eq(s.as_bytes(), token.as_bytes()))
             })
         {
-            return self.grant(entry, r, now, "token");
+            return self.grant(entry, r, now, "token", packages);
         }
 
         // A gammity user known to the transport (dashboard session or API token).
         if let Some(user) = &r.user
             && let Some(entry) = self.users.iter().find(|e| e.name.as_ref() == Some(user))
         {
-            return self.grant(entry, r, now, "user");
+            return self.grant(entry, r, now, "user", packages);
         }
 
         // Name and password: `?user=&password=` (HTTP) or `u=` and `s=` (SRT).
@@ -736,7 +915,7 @@ impl StaticBackend {
                     .is_some_and(|s| ct_eq(s.as_bytes(), password.as_bytes()))
             });
             return match entry {
-                Some(entry) if ok => self.grant(entry, r, now, "user"),
+                Some(entry) if ok => self.grant(entry, r, now, "user", packages),
                 _ => Decision::unauthorized("invalid credentials"),
             };
         }
@@ -746,13 +925,22 @@ impl StaticBackend {
         Decision::unauthorized("credentials required")
     }
 
-    fn grant(&self, e: &StaticEntry, r: &AccessRequest, now: u64, what: &str) -> Decision {
+    fn grant(
+        &self,
+        e: &StaticEntry,
+        r: &AccessRequest,
+        now: u64,
+        what: &str,
+        packages: &[String],
+    ) -> Decision {
         if e.expires.is_some_and(|t| t <= now) {
             return Decision::unauthorized(format!("{what} expired"));
         }
         let stream = r.stream.as_str();
         let all = e.streams.is_empty() && e.packages.is_empty();
         let listed = e.streams.iter().any(|s| s == stream)
+            // The stream is in a package the entry lists.
+            || e.packages.iter().any(|p| packages.contains(p))
             || e.packages.iter().any(|p| {
                 self.packages
                     .get(p)
@@ -932,12 +1120,12 @@ mod tests {
         let (srv, url) = server(Mode::Tokens).await;
         let b = http_backend(&url, serde_json::json!({ "cache_s": 0 }));
         let d = b
-            .decide(&with_token(request(AccessProtocol::HttpTs), "good"))
+            .decide(&with_token(request(AccessProtocol::HttpTs), "good"), &[])
             .await;
         assert!(d.allow, "{d:?}");
         let mut r = with_token(request(AccessProtocol::Hls), "bad");
         r.session_id = Some(42);
-        let d = b.decide(&r).await;
+        let d = b.decide(&r, &[]).await;
         assert!(!d.allow);
         assert_eq!(d.deny, DenyKind::Forbidden);
         assert_eq!(d.reason.as_deref(), Some("no such token"));
@@ -979,7 +1167,7 @@ mod tests {
             let r = request(AccessProtocol::SrtPublish).with_srt_streamid(Some(
                 "#!::r=live/news,u=ann,s=abc,t=stream,m=publish".into(),
             ));
-            assert!(b.decide(&r).await.allow);
+            assert!(b.decide(&r, &[]).await.allow);
             let s = srv.seen.lock().unwrap().pop().unwrap();
             assert_eq!(s.method, Method::POST);
             assert_eq!(s.content_type.as_deref(), Some(content_type));
@@ -1011,18 +1199,18 @@ mod tests {
         ))
         .await;
         let b = http_backend(&url, serde_json::json!({ "cache_s": 0, "deny_cache_s": 0 }));
-        let d = b.decide(&request(AccessProtocol::HttpTs)).await;
+        let d = b.decide(&request(AccessProtocol::HttpTs), &[]).await;
         assert!(d.allow);
         assert_eq!(d.user.as_deref(), Some("ann"));
         assert_eq!(d.max_duration, Some(Duration::from_secs(60)));
 
         *srv.mode.lock().unwrap() = Mode::Status(200, r#"{"allow":false,"reason":"suspended"}"#);
-        let d = b.decide(&request(AccessProtocol::HttpTs)).await;
+        let d = b.decide(&request(AccessProtocol::HttpTs), &[]).await;
         assert!(!d.allow);
         assert_eq!(d.reason.as_deref(), Some("suspended"));
 
         *srv.mode.lock().unwrap() = Mode::Status(401, "");
-        let d = b.decide(&request(AccessProtocol::HttpTs)).await;
+        let d = b.decide(&request(AccessProtocol::HttpTs), &[]).await;
         assert!(!d.allow);
         assert_eq!(d.deny, DenyKind::Unauthorized);
     }
@@ -1039,31 +1227,31 @@ mod tests {
             let mut r = good.clone();
             // The session id is volatile and not part of the key.
             r.session_id = Some(session);
-            assert!(b.decide(&r).await.allow);
+            assert!(b.decide(&r, &[]).await.allow);
         }
         assert_eq!(b.calls(), 1);
         let bad = with_token(request(AccessProtocol::HttpTs), "bad");
-        assert!(!b.decide(&bad).await.allow);
-        assert!(!b.decide(&bad).await.allow);
+        assert!(!b.decide(&bad, &[]).await.allow);
+        assert!(!b.decide(&bad, &[]).await.allow);
         assert_eq!(b.calls(), 2);
         // Another client address is another key.
         let mut elsewhere = good.clone();
         elsewhere.ip = Some("192.0.2.8".parse().unwrap());
-        assert!(b.decide(&elsewhere).await.allow);
+        assert!(b.decide(&elsewhere, &[]).await.allow);
         assert_eq!(b.calls(), 3);
         // A re-check always asks (and refreshes the cache).
         let mut recheck = good.clone();
         recheck.recheck = true;
         recheck.session_id = Some(1);
-        assert!(b.decide(&recheck).await.allow);
+        assert!(b.decide(&recheck, &[]).await.allow);
         assert_eq!(b.calls(), 4);
         let last = srv.seen.lock().unwrap().last().cloned().unwrap();
         assert_eq!(field(&last, "recheck"), Some("1"));
 
         // cache_s = 0: every connection asks.
         let b = http_backend(&url, serde_json::json!({ "cache_s": 0 }));
-        assert!(b.decide(&good).await.allow);
-        assert!(b.decide(&good).await.allow);
+        assert!(b.decide(&good, &[]).await.allow);
+        assert!(b.decide(&good, &[]).await.allow);
         assert_eq!(b.calls(), 2);
     }
 
@@ -1077,31 +1265,31 @@ mod tests {
         let dead = format!("http://127.0.0.1:{}/auth", dead_port());
         let r = request(AccessProtocol::Srt);
         let deny = http_backend(&dead, serde_json::json!({}));
-        let d = deny.decide(&r).await;
+        let d = deny.decide(&r, &[]).await;
         assert!(!d.allow);
         assert_eq!(d.reason.as_deref(), Some("access backend unavailable"));
         let allow = http_backend(&dead, serde_json::json!({ "on_error": "allow" }));
-        assert!(allow.decide(&r).await.allow);
+        assert!(allow.decide(&r, &[]).await.allow);
         // Errors are not cached.
-        assert!(!deny.decide(&r).await.allow);
+        assert!(!deny.decide(&r, &[]).await.allow);
         assert_eq!(deny.calls(), 2);
         // An error during a re-check keeps the session.
         let mut recheck = r.clone();
         recheck.recheck = true;
-        assert!(deny.decide(&recheck).await.allow);
+        assert!(deny.decide(&recheck, &[]).await.allow);
 
         // Too slow, or an unexpected status.
         let (srv, url) = server(Mode::Sleep(Duration::from_secs(5))).await;
         let slow = http_backend(&url, serde_json::json!({ "timeout_ms": 200 }));
         let started = Instant::now();
-        assert!(!slow.decide(&r).await.allow);
+        assert!(!slow.decide(&r, &[]).await.allow);
         assert!(started.elapsed() < Duration::from_secs(2));
         *srv.mode.lock().unwrap() = Mode::Status(500, "oops");
-        assert!(!slow.decide(&r).await.allow);
+        assert!(!slow.decide(&r, &[]).await.allow);
         *srv.mode.lock().unwrap() = Mode::Status(302, "");
-        assert!(!slow.decide(&r).await.allow);
+        assert!(!slow.decide(&r, &[]).await.allow);
         let open = http_backend(&url, serde_json::json!({ "on_error": "allow" }));
-        assert!(open.decide(&r).await.allow);
+        assert!(open.decide(&r, &[]).await.allow);
     }
 
     #[tokio::test]
@@ -1117,7 +1305,7 @@ mod tests {
             tasks.push(tokio::spawn(async move {
                 let mut r = request(AccessProtocol::HttpTs);
                 r.token = Some(format!("t{i}"));
-                b.decide(&r).await.allow
+                b.decide(&r, &[]).await.allow
             }));
         }
         for t in tasks {
@@ -1196,34 +1384,34 @@ mod tests {
             }
             r
         };
-        let d = b.decide(&http(Some("tok-all"))).await;
+        let d = b.decide(&http(Some("tok-all")), &[]).await;
         assert!(d.allow);
         assert_eq!(d.user.as_deref(), Some("box1"));
-        assert!(b.decide(&http(Some("tok-basic"))).await.allow);
-        let d = b.decide(&http(Some("tok-movies"))).await;
+        assert!(b.decide(&http(Some("tok-basic")), &[]).await.allow);
+        let d = b.decide(&http(Some("tok-movies")), &[]).await;
         assert!(!d.allow);
         assert_eq!(d.reason.as_deref(), Some("stream not allowed"));
-        let d = b.decide(&http(Some("tok-old"))).await;
+        let d = b.decide(&http(Some("tok-old")), &[]).await;
         assert_eq!(d.reason.as_deref(), Some("token expired"));
-        let d = b.decide(&http(Some("nope"))).await;
+        let d = b.decide(&http(Some("nope")), &[]).await;
         assert_eq!(d.deny, DenyKind::Unauthorized);
-        let d = b.decide(&http(None)).await;
+        let d = b.decide(&http(None), &[]).await;
         assert_eq!(d.reason.as_deref(), Some("credentials required"));
 
         // A gammity user of the same name (no password needed).
         let mut r = http(None);
         r.user = Some("olga".into());
-        assert_eq!(b.decide(&r).await.user.as_deref(), Some("olga"));
+        assert_eq!(b.decide(&r, &[]).await.user.as_deref(), Some("olga"));
         // Name and password in the query.
         let mut r = http(None);
         r.query = vec![
             ("user".into(), "ann".into()),
             ("password".into(), "pw-ann".into()),
         ];
-        assert!(b.decide(&r).await.allow);
+        assert!(b.decide(&r, &[]).await.allow);
         r.query[1].1 = "wrong".into();
         assert_eq!(
-            b.decide(&r).await.reason.as_deref(),
+            b.decide(&r, &[]).await.reason.as_deref(),
             Some("invalid credentials")
         );
         // A user without a password cannot log in with one.
@@ -1231,17 +1419,17 @@ mod tests {
             ("user".into(), "olga".into()),
             ("password".into(), "x".into()),
         ];
-        assert!(!b.decide(&r).await.allow);
+        assert!(!b.decide(&r, &[]).await.allow);
 
         // SRT: `s=` is the token, `u=` + `s=` name and password.
         let srt = |sid: &str| request(AccessProtocol::Srt).with_srt_streamid(Some(sid.into()));
-        assert!(b.decide(&srt("#!::s=tok-basic")).await.allow);
-        let d = b.decide(&srt("#!::u=ann,s=pw-ann")).await;
+        assert!(b.decide(&srt("#!::s=tok-basic"), &[]).await.allow);
+        let d = b.decide(&srt("#!::u=ann,s=pw-ann"), &[]).await;
         assert!(d.allow);
         assert_eq!(d.user.as_deref(), Some("ann"));
-        assert!(!b.decide(&srt("#!::u=ann,s=bad")).await.allow);
+        assert!(!b.decide(&srt("#!::u=ann,s=bad"), &[]).await.allow);
         assert!(
-            !b.decide(&srt("tok-all")).await.allow,
+            !b.decide(&srt("tok-all"), &[]).await.allow,
             "plain stream ids carry no token"
         );
     }
@@ -1252,12 +1440,12 @@ mod tests {
         let b = static_backend(serde_json::json!({
             "type": "static", "id": "s", "tokens": [{ "token": "${env:GAMMITY_TEST_NEVER_SET_1}" }]
         }));
-        assert!(!b.decide(&r).await.allow);
+        assert!(!b.decide(&r, &[]).await.allow);
         let b = http_backend(
             "http://127.0.0.1:9/",
             serde_json::json!({ "on_error": "allow",
                 "headers": { "X-Key": "${env:GAMMITY_TEST_NEVER_SET_2}" } }),
         );
-        assert!(b.decide(&r).await.allow);
+        assert!(b.decide(&r, &[]).await.allow);
     }
 }

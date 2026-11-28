@@ -29,7 +29,7 @@ use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use gammity_config::model::Cidr;
-use gammity_core::access::{AccessProtocol, AccessRequest, DenyKind, supervise};
+use gammity_core::access::{AccessProtocol, AccessRequest, supervise};
 use gammity_core::session::sanitize_query;
 use gammity_core::{SessionError, SupervisorView};
 use gammity_output::{ClientRequest, ClientStream, PlayRegistry};
@@ -173,6 +173,11 @@ pub(crate) async fn serve(
     access.ip = ip;
     access.user_agent.clone_from(&user_agent);
     access.query = raw_query(uri.query());
+    access.path = Some(uri.path().to_owned());
+    access.host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(|h| h.chars().take(MAX_USER_AGENT).collect());
     access.token = access.query_param("token").map(str::to_owned);
     access.user = state
         .auth
@@ -181,13 +186,9 @@ pub(crate) async fn serve(
         .and_then(|p| p.user);
     let decision = state.registry.sessions().access().decide(&access).await;
     if !decision.allow {
-        let status = match decision.deny {
-            DenyKind::Unauthorized => StatusCode::UNAUTHORIZED,
-            DenyKind::Forbidden => StatusCode::FORBIDDEN,
-        };
         let reason = decision.reason.as_deref().unwrap_or("access denied");
         tracing::debug!(stream = %endpoint.stream(), client = ?ip, %reason, "play client refused");
-        return Some((status, format!("{reason}\n")).into_response());
+        return Some(hls::refusal(&decision));
     }
 
     // A stream or a multiplex: they share the id space (MUX-AD-2).

@@ -235,6 +235,13 @@
           "format": "uint32",
           "minimum": 1,
           "type": "integer"
+        },
+        "token_deny": {
+          "description": "Revoked tokens (Astra `http_token_deny`): a client presenting one of these tokens is\nrefused (403) by every policy and backend, whatever its signature or backend says. The\nlist is read on every decision, so a config reload revokes a token at once for new\nclients; running sessions end at their next re-check (`recheck_s` of the backend) or\nwhen the token's own expiry closes them.",
+          "items": {
+            "$ref": "#/$defs/Secret"
+          },
+          "type": "array"
         }
       },
       "type": "object"
@@ -370,6 +377,243 @@
           "required": [
             "type",
             "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A Ministra / Stalker portal (Infomir) checking the client's temporary link.",
+          "properties": {
+            "cache_s": {
+              "default": 30,
+              "description": "Seconds an admission is remembered (0 = ask on every connection).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "deny_cache_s": {
+              "default": 5,
+              "description": "Seconds a refusal is remembered (0 = ask on every connection).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "headers": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Secret"
+              },
+              "description": "Extra request headers; the values are secrets.",
+              "type": "object"
+            },
+            "id": {
+              "description": "Unique backend id.",
+              "type": "string"
+            },
+            "max_concurrency": {
+              "default": 32,
+              "description": "Most requests to this portal in flight at the same time; further clients wait.",
+              "format": "uint32",
+              "maximum": 1024,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "on_error": {
+              "$ref": "#/$defs/AuthOnError",
+              "default": "deny",
+              "description": "What happens when the portal fails or does not answer in time. Restreamers such as\nAstra fail open; the default here is to fail closed."
+            },
+            "query": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Secret"
+              },
+              "description": "Extra fixed query parameters sent on every check (for example an API key); the values\nare secrets.",
+              "type": "object"
+            },
+            "recheck_s": {
+              "description": "Seconds between re-checks of running sessions (0 = off).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "timeout_ms": {
+              "default": 2000,
+              "description": "How long to wait for an answer, in milliseconds.",
+              "format": "uint32",
+              "maximum": 60000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": {
+              "const": "ministra",
+              "type": "string"
+            },
+            "url": {
+              "description": "`http://` or `https://` URL of the portal. When it has no path (or only `/`) the\ndefault check path of the backend type is appended.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A Smarty (Microimpuls) middleware checking the client's stream token.",
+          "properties": {
+            "cache_s": {
+              "default": 30,
+              "description": "Seconds an admission is remembered (0 = ask on every connection).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "deny_cache_s": {
+              "default": 5,
+              "description": "Seconds a refusal is remembered (0 = ask on every connection).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "headers": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Secret"
+              },
+              "description": "Extra request headers; the values are secrets.",
+              "type": "object"
+            },
+            "id": {
+              "description": "Unique backend id.",
+              "type": "string"
+            },
+            "max_concurrency": {
+              "default": 32,
+              "description": "Most requests to this portal in flight at the same time; further clients wait.",
+              "format": "uint32",
+              "maximum": 1024,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "on_error": {
+              "$ref": "#/$defs/AuthOnError",
+              "default": "deny",
+              "description": "What happens when the portal fails or does not answer in time. Restreamers such as\nAstra fail open; the default here is to fail closed."
+            },
+            "query": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Secret"
+              },
+              "description": "Extra fixed query parameters sent on every check (for example an API key); the values\nare secrets.",
+              "type": "object"
+            },
+            "recheck_s": {
+              "description": "Seconds between re-checks of running sessions (0 = off).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "timeout_ms": {
+              "default": 2000,
+              "description": "How long to wait for an answer, in milliseconds.",
+              "format": "uint32",
+              "maximum": 60000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": {
+              "const": "smarty",
+              "type": "string"
+            },
+            "url": {
+              "description": "`http://` or `https://` URL of the portal. When it has no path (or only `/`) the\ndefault check path of the backend type is appended.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An IPTVPORTAL server checking the client's stream token.",
+          "properties": {
+            "cache_s": {
+              "default": 30,
+              "description": "Seconds an admission is remembered (0 = ask on every connection).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "deny_cache_s": {
+              "default": 5,
+              "description": "Seconds a refusal is remembered (0 = ask on every connection).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "headers": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Secret"
+              },
+              "description": "Extra request headers; the values are secrets.",
+              "type": "object"
+            },
+            "id": {
+              "description": "Unique backend id.",
+              "type": "string"
+            },
+            "max_concurrency": {
+              "default": 32,
+              "description": "Most requests to this portal in flight at the same time; further clients wait.",
+              "format": "uint32",
+              "maximum": 1024,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "on_error": {
+              "$ref": "#/$defs/AuthOnError",
+              "default": "deny",
+              "description": "What happens when the portal fails or does not answer in time. Restreamers such as\nAstra fail open; the default here is to fail closed."
+            },
+            "query": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Secret"
+              },
+              "description": "Extra fixed query parameters sent on every check (for example an API key); the values\nare secrets.",
+              "type": "object"
+            },
+            "recheck_s": {
+              "description": "Seconds between re-checks of running sessions (0 = off).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "timeout_ms": {
+              "default": 2000,
+              "description": "How long to wait for an answer, in milliseconds.",
+              "format": "uint32",
+              "maximum": 60000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": {
+              "const": "iptvportal",
+              "type": "string"
+            },
+            "url": {
+              "description": "`http://` or `https://` URL of the portal. When it has no path (or only `/`) the\ndefault check path of the backend type is appended.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "url"
           ],
           "type": "object"
         }
@@ -3550,6 +3794,76 @@
       },
       "type": "object"
     },
+    "ModulatorBackendKind": {
+      "description": "Which modulator driver an output uses.",
+      "oneOf": [
+        {
+          "const": "digital_devices",
+          "description": "Digital Devices modulator cards (`/dev/dvb/adapterN/modM`, the `ddbridge` driver).",
+          "type": "string"
+        },
+        {
+          "const": "hides",
+          "description": "HiDes IT950x USB modulators. Not implemented yet: the output reports itself as\nunavailable.",
+          "type": "string"
+        },
+        {
+          "const": "tbs",
+          "description": "TBS modulator cards. Not implemented yet: the output reports itself as unavailable.",
+          "type": "string"
+        }
+      ]
+    },
+    "ModulatorModulation": {
+      "description": "Constellation of a modulator output.",
+      "oneOf": [
+        {
+          "const": "qpsk",
+          "description": "QPSK (DVB-T only).",
+          "type": "string"
+        },
+        {
+          "const": "qam16",
+          "description": "16-QAM.",
+          "type": "string"
+        },
+        {
+          "const": "qam32",
+          "description": "32-QAM (DVB-C only).",
+          "type": "string"
+        },
+        {
+          "const": "qam64",
+          "description": "64-QAM.",
+          "type": "string"
+        },
+        {
+          "const": "qam128",
+          "description": "128-QAM (DVB-C only).",
+          "type": "string"
+        },
+        {
+          "const": "qam256",
+          "description": "256-QAM (DVB-C only).",
+          "type": "string"
+        }
+      ]
+    },
+    "ModulatorStandard": {
+      "description": "Broadcast standard of a modulator output.",
+      "oneOf": [
+        {
+          "const": "dvb_c",
+          "description": "DVB-C (QAM, with a symbol rate).",
+          "type": "string"
+        },
+        {
+          "const": "dvb_t",
+          "description": "DVB-T (OFDM, with a channel bandwidth).",
+          "type": "string"
+        }
+      ]
+    },
     "Monitoring": {
       "additionalProperties": false,
       "description": "The `monitoring` section.",
@@ -4589,6 +4903,107 @@
             "id"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A DVB modulator card (experimental, see `docs/modulators.md`).",
+          "properties": {
+            "attenuation_db": {
+              "description": "Output attenuation in dB, 0 to 31 (switched resistor network).",
+              "format": "uint8",
+              "maximum": 31,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "backend": {
+              "$ref": "#/$defs/ModulatorBackendKind",
+              "default": "digital_devices",
+              "description": "The modulator driver."
+            },
+            "bandwidth_mhz": {
+              "description": "DVB-T channel bandwidth in MHz (6, 7 or 8). Default 8.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "device": {
+              "description": "Device node of the modulator channel, for example `/dev/dvb/adapter1/mod0`. When the\nnode does not exist on this host the output reports itself as unavailable and is not\nretried until the configuration changes or gammity restarts.",
+              "type": "string"
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled outputs are not started.",
+              "type": "boolean"
+            },
+            "frequency_mhz": {
+              "description": "Centre frequency of the output channel in MHz. Digital Devices FSM cards: 114 to 874 in\nsteps of 8 MHz.",
+              "format": "double",
+              "maximum": 1002.0,
+              "minimum": 47.0,
+              "type": "number"
+            },
+            "gain": {
+              "description": "Output gain of the variable gain amplifier, 0 to 255 in steps of 0.125 dB (cards that\nhave one). High values clip the output amplifier.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "Output id, unique within the stream.",
+              "type": "string"
+            },
+            "input_bitrate_kbps": {
+              "description": "Bitrate of the incoming transport stream in kbit/s. The card inserts extra null packets\nfor the difference with the channel's bitrate (DVB-C only). Set it when the stream is\nconstant bitrate; leave it out otherwise.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "modulation": {
+              "$ref": "#/$defs/ModulatorModulation",
+              "default": "qam256",
+              "description": "Constellation."
+            },
+            "standard": {
+              "$ref": "#/$defs/ModulatorStandard",
+              "default": "dvb_c",
+              "description": "Broadcast standard."
+            },
+            "symbol_rate_kbd": {
+              "description": "DVB-C symbol rate in kilo-symbols per second. Default 6900. Digital Devices cards of the\nfirst generation only support 6900.",
+              "format": "uint32",
+              "maximum": 7100,
+              "minimum": 1000,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "modulator",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "device",
+            "frequency_mhz"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -4772,6 +5187,17 @@
           },
           "type": "array"
         },
+        "promo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Promo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where a refused HTTP client (HTTP-TS, HLS, DASH) is sent instead of getting a 401 or\n403. Not used for SRT clients, publishers and XMLTV exports."
+        },
         "require": {
           "$ref": "#/$defs/PlayRequire",
           "default": "none",
@@ -4780,6 +5206,11 @@
         "token_bind_ip": {
           "description": "Bind tokens to the client IP address.",
           "type": "boolean"
+        },
+        "token_format": {
+          "$ref": "#/$defs/TokenFormat",
+          "default": "gammity",
+          "description": "How `require: \"token\"` tokens are built and checked. See `docs/auth-backend.md`."
         },
         "token_secret": {
           "anyOf": [
@@ -5041,6 +5472,27 @@
           "minimum": 1,
           "type": [
             "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Promo": {
+      "additionalProperties": false,
+      "description": "Where a refused HTTP client is redirected (HTTP status 302). Exactly one of `stream` and\n`url` is set.",
+      "properties": {
+        "stream": {
+          "description": "Id of a stream whose HTTP-TS output is the promo (for example a \"subscribe now\"\nloop). The promo stream's own access policy never redirects.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "An absolute `http://` or `https://` URL, or a path starting with `/`.",
+          "type": [
+            "string",
             "null"
           ]
         }
@@ -5819,6 +6271,13 @@
           },
           "type": "array"
         },
+        "packages": {
+          "description": "Packages (subscription groups) this stream belongs to. A static or middleware\nbackend admits a client whose entry lists packages only when the stream is in one of\nthem; entries without `streams` and `packages` stay valid for every stream.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "play": {
           "anyOf": [
             {
@@ -6146,6 +6605,31 @@
         "key"
       ],
       "type": "object"
+    },
+    "TokenFormat": {
+      "description": "Format of the signed tokens of `require: \"token\"`.\n\nAll formats are checked in constant time and refuse expired tokens; `token_bind_ip`\nbinds a token to the client address in every format. The exact inputs of each hash are in\n`docs/auth-backend.md`.",
+      "oneOf": [
+        {
+          "const": "gammity",
+          "description": "`?token=<hex HMAC-SHA256(secret, \"stream|expires[|ip]\")>&expires=<unix>`; made by\n`gammity token sign`. The stream id is signed, so one token opens every URL of the\nstream.",
+          "type": "string"
+        },
+        {
+          "const": "md5_secret_path_expiry",
+          "description": "`?token=<hex MD5(secret + path + expires[ + ip])>&expires=<unix>`: the plain\n\"secret, path, expiry\" scheme used by many CDN-style setups.",
+          "type": "string"
+        },
+        {
+          "const": "nginx_secure_link_md5",
+          "description": "nginx `ngx_http_secure_link_module` (`secure_link_md5`): `?md5=<base64url\nMD5(expires + path[ + ip] + \" \" + secret)>&expires=<unix>`.",
+          "type": "string"
+        },
+        {
+          "const": "flussonic_sha1",
+          "description": "Flussonic style: `?token=<SHA1 hex>-<salt>-<endtime>-<starttime>` where the hash is\n`SHA1(stream + [ip] + starttime + endtime + secret + salt)`.",
+          "type": "string"
+        }
+      ]
     },
     "ToneBurst": {
       "description": "Tone burst position.",

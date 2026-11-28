@@ -24,13 +24,14 @@ export const PRIMARY: Record<string, string[]> = {
   'Output:dash': ['id', 'path', 'segment_s', 'window'],
   'Output:srt': ['id', 'mode', 'host', 'port', 'passphrase', 'streamid', 'latency_ms', 'max_clients'],
   'Output:preview': ['id', 'mode', 'path', 'interval_s', 'width'],
+  'Output:modulator': ['id', 'device', 'standard', 'frequency_mhz', 'modulation', 'symbol_rate_kbd', 'bandwidth_mhz', 'attenuation_db', 'gain', 'input_bitrate_kbps'],
   // Descrambling of an input: the key or the softcams first; secrets are write-only fields.
   'Descramble:biss': ['key', 'checksum', 'on_missing_key'],
   'Descramble:biss_e': ['esw', 'id', 'on_missing_key'],
   'Descramble:cam': ['cams', 'caid', 'ecm_pid', 'shift_ms', 'on_missing_key'],
   Processing: ['set_pnr', 'set_tsid', 'set_onid', 'service', 'pid_layout', 'pid_map', 'drop_pids', 'keep_pids', 'languages', 'psi'],
   StreamEpg: ['source', 'channel', 'xmltv_id'],
-  PlayPolicy: ['require', 'allow', 'deny', 'backend'],
+  PlayPolicy: ['require', 'token_format', 'allow', 'deny', 'backend', 'promo'],
   Psi: ['mode', 'cat', 'nit', 'eit', 'tdt'],
   MuxNit: ['mode', 'scope', 'lcn', 'descriptors'],
   MuxPids: ['mode', 'start', 'block'],
@@ -40,7 +41,7 @@ export const PRIMARY: Record<string, string[]> = {
 /** Types offered when adding an input or output (the reserved ones stay out of the menu). */
 export const OFFERED: Record<string, string[]> = {
   Input: ['udp', 'http', 'hls', 'srt', 'rtsp', 'file', 'dvb'],
-  Output: ['udp', 'http_ts', 'hls', 'dash', 'srt', 'preview'],
+  Output: ['udp', 'http_ts', 'hls', 'dash', 'srt', 'preview', 'modulator'],
 };
 
 export const TYPE_LABEL: Record<string, string> = {
@@ -60,6 +61,7 @@ export const TYPE_LABEL: Record<string, string> = {
   http_ts: 'HTTP-TS',
   dash: 'DASH',
   preview: 'Preview',
+  modulator: 'DVB modulator (experimental)',
   biss: 'BISS mode 1',
   biss_e: 'BISS mode E (not verified against hardware)',
   cam: 'Softcam (newcamd)',
