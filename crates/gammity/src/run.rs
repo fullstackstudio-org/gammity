@@ -33,9 +33,10 @@ use crate::http::Listeners;
 /// How long leftover tasks get after streams and listeners stopped.
 const FINAL_GRACE: Duration = Duration::from_secs(3);
 
-/// Runs the server until a shutdown signal arrives.
-pub fn run(config_path: &Path) -> Result<()> {
-    let store = match ConfigStore::open(config_path) {
+/// Runs the server until a shutdown signal arrives. `read_only_config` refuses every config
+/// mutation from the API (`--read-only-config`).
+pub fn run(config_path: &Path, read_only_config: bool) -> Result<()> {
+    let store = match ConfigStore::open_with(config_path, read_only_config) {
         Ok(store) => store,
         Err(err) => {
             for issue in err.issues() {

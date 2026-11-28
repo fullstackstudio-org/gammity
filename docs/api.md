@@ -32,9 +32,13 @@ Roles (one matrix in `crates/gammity-api/src/auth/roles.rs`; unknown reads need 
 
 | Route | admin | operator | observer | stream |
 |---|:-:|:-:|:-:|:-:|
-| `GET` anything (config with secrets as `***`, streams, sessions, logs, system, EPG, EPG exports, WebSocket) | yes | yes | yes | no |
-| `POST /streams/{id}/restart`, `POST /streams/{id}/input`, `DELETE /sessions/{id}`, `POST /epg/sources/{id}/refresh` | yes | yes | no | no |
-| `POST /config/reload` and every other mutation | yes | no | no | no |
+| `GET` anything (config with secrets as `***`, streams, sessions, logs, system, EPG, EPG exports, WebSocket) except users | yes | yes | yes | no |
+| `POST /auth/password` (own password, dashboard sessions only) | yes | yes | yes | no |
+| `POST /streams/{id}/restart`, `POST /streams/{id}/input`, `POST /streams/{id}/enable`, `POST /streams/{id}/disable`, `DELETE /sessions/{id}`, `POST /epg/sources/{id}/refresh` | yes | yes | no | no |
+| `GET /users`, `POST /config/validate`, `POST /config/reload` and every other mutation (`PUT /config`, stream create/replace/patch/delete, user changes) | yes | no | no | no |
+
+Enable/disable write `enabled` back to the file but count as stream actions, like restart. Validation is
+admin-only: only admins can change the config, so only they need to check a draft.
 
 The WebSocket authenticates with the session cookie (or a Bearer token); `hello.role` names the role, and the
 connection is closed within 5 seconds after a logout, an expired session or a removed user.
@@ -67,10 +71,24 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 
 | Path | Purpose |
 |---|---|
-| `GET /config` | running config (secrets as `***`), status of the file, restart needed, warnings |
+| `GET /config` | running config (secrets as `***`), status of the file, `writable`, restart needed, warnings |
+| `PUT /config` | replace the whole config (body: the config, or `{ "config": ... }` as `GET /config` returns it) |
+| `POST /config/validate` | check a config like `PUT /config` would, without writing: `{ "valid", "problems": [{ "path", "message" }], "warnings" }` |
 | `GET /config/schema` | JSON Schema of the config |
 | `POST /config/reload` | re-read the file; 422 `config_invalid` with the problems if it is invalid |
 | `GET /streams` | all streams from the config with status, active input, bitrate, errors, sessions |
+| `POST /streams` | add a stream (body: a stream object with `id`; appended to the list) |
+| `GET /streams/{id}` | the configuration of one stream (secrets as `***`) |
+| `PUT /streams/{id}` | replace a stream (same position; the `id` cannot change: 400 `id_mismatch`) |
+| `PATCH /streams/{id}` | change a stream with a JSON merge patch (RFC 7396: `null` removes a key, lists are replaced) |
+| `DELETE /streams/{id}` | remove a stream |
+| `POST /streams/{id}/enable`, `/disable` | write `enabled` (operator allowed); applied live, other streams are not touched |
+| `GET /users` | users without their hashes: `name`, `role`, `enabled`, `allow` |
+| `POST /users` | `{ "name", "password", "role", "enabled"?, "allow"? }`; the password is hashed server-side (argon2id) |
+| `PUT /users/{name}` | change `role`, `enabled`, `allow` and/or `password` (all optional) |
+| `DELETE /users/{name}` | remove a user |
+| `POST /users/{name}/password` | `{ "password" }`: set a user's password |
+| `POST /auth/password` | `{ "current_password", "new_password" }`: change your own password (dashboard session; revision optional) |
 | `GET /streams/{id}/status` | inputs (priority, health, on air), failover state, outputs, analyzer numbers, PID table, PAT/PMT model, sessions |
 | `POST /streams/{id}/restart` | restart a stream (writes nothing) |
 | `POST /streams/{id}/input` | `{"input": "<id>"}` puts an input on air by hand; `{"input": null}` or `{"auto": true}` returns to automatic selection (runtime only, writes nothing) |
@@ -80,6 +98,44 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `GET /logs?stream=&level=&limit=` | from the ring buffer (`logging.ring_size`) |
 
 CPU, memory, threads, load and network come from `/proc` and are missing outside Linux.
+
+## Changing the config
+
+Every change from the API is written back to the config file (AD-11); the file stays the source of truth.
+
+- **Revision.** Every mutation names the revision it is based on: `If-Match: <revision>` (the short form from
+  any response, or the full SHA-256; quotes and `W/` are accepted) or a top-level `"revision"` field in the JSON
+  body. Without one: 428 `revision_required`. When it is not the running revision, or when the file on disk changed
+  and was not loaded yet (an external edit, or an invalid file), the answer is 409 `revision_conflict` with the
+  running `revision` at the top level of the response; nothing is written. Reload the config and apply the change
+  again. `POST /auth/password` is the exception: without a revision it uses the running one.
+- **One at a time.** Mutations (and reloads) are serialised; of two changes based on the same revision exactly one
+  succeeds, the other gets 409.
+- **Success** returns the new short revision (`revision`, also in `data`). The change is applied through the same
+  diff as a file reload (only affected streams restart; a name change restarts nothing) and announced as
+  `config.changed` with `source: "api"` over the WebSocket.
+- **Validation errors**: 422 `config_invalid` with one detail per problem, `path` in config notation, for example
+  `streams[2].outputs[0].port` (stream routes use the full path too; a stream keeps its index, a new one is
+  appended). Request errors have their own codes: `stream_not_found`, `stream_exists`, `id_mismatch`,
+  `user_not_found`, `user_exists`, `last_admin` (409: when users remain, at least one enabled admin must stay),
+  `wrong_password`, `bad_json`, `bad_request`.
+- **Read-only.** With `settings.config_writable: false` or `gammity run --read-only-config` every config mutation
+  (including enable/disable and user changes) answers 403 `config_read_only`; runtime actions (restart, input
+  selection, closing sessions, EPG refresh) keep working. `GET /config` reports `writable`.
+- **Secrets.** `GET /config` and `GET /streams/{id}` show secrets as `***` (also the user info of URLs:
+  `http://***@host/...`). The string `"***"` is a sentinel: sent back in a secret field (`passphrase`,
+  `token_secret`, `password`, `password_hash`, `token`, `token_hash`, a `headers` value or URL user info) it keeps
+  the stored value, so a form can submit the redacted config unchanged. The stored value is found by path, with list
+  entries matched by `id` (or `name`); entries without either (static backend tokens) are matched by position and
+  only while the list keeps its length. A placeholder without a stored value is a 422 with its path, and a
+  placeholder is never written to the file; `"***"` therefore cannot be used as an actual secret.
+- **Writing.** The file is written in canonical form (fixed key order, two-space indentation, defaults left out),
+  atomically: temporary file in the same directory (mode 0600, then the permissions and, as root, the owner of the
+  old file), `fsync`, `rename`, `fsync` of the directory. A symlinked config path stays a symlink. The previous
+  version is kept as `<name>.bak`. When writing fails (500 `config_write_failed`) nothing changes: the running
+  config and the old file stay. Writing back an unchanged, already canonical config does not touch the file (same
+  revision). The file watcher ignores the store's own writes.
+- **Passwords** are hashed with argon2id on the server; plain passwords are never stored or logged.
 
 ## WebSocket `/api/v1/ws`
 

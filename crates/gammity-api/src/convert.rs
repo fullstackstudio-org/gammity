@@ -14,8 +14,8 @@ use crate::dto::{
     SessionInfo, SessionParam,
 };
 
-/// Placeholder for a redacted secret.
-pub const REDACTED: &str = "***";
+#[cfg(test)]
+use gammity_config::redact::REDACTED;
 
 /// Display name of a codec.
 pub(crate) fn codec_name(codec: Codec) -> String {
@@ -402,60 +402,11 @@ pub fn target_of(config: &Value) -> Option<String> {
     }
 }
 
-/// Whether a JSON key holds a secret.
-fn secret_key(key: &str) -> bool {
-    matches!(
-        key,
-        "passphrase" | "token_secret" | "password" | "password_hash" | "token" | "token_hash"
-    )
-}
-
-fn redact_string(value: &mut Value) {
-    // A reference to an environment variable is not a secret; the value it resolves to is.
-    if let Value::String(s) = value
-        && !(s.starts_with("${env:") && s.ends_with('}'))
-    {
-        *s = REDACTED.to_owned();
-    }
-}
-
-/// Replaces secrets in a serialized config with `***` (references like `${env:NAME}` stay).
+/// Replaces secrets in a serialized config with `***` (references like `${env:NAME}` stay;
+/// URLs keep their query and only lose the user info). See [`gammity_config::redact`], which
+/// also restores them when a redacted config is sent back.
 pub fn redact_config(value: &mut Value) {
-    match value {
-        Value::Object(map) => {
-            for (key, v) in map.iter_mut() {
-                if secret_key(key) {
-                    redact_string(v);
-                } else if key == "headers" {
-                    if let Value::Object(headers) = v {
-                        headers.values_mut().for_each(redact_string);
-                    }
-                } else if key == "url" {
-                    if let Value::String(s) = v {
-                        *s = redact_url_keep_path(s);
-                    }
-                } else {
-                    redact_config(v);
-                }
-            }
-        }
-        Value::Array(items) => items.iter_mut().for_each(redact_config),
-        _ => {}
-    }
-}
-
-/// Like [`redact_url`] but keeps the query (it is part of the configured address), replacing
-/// only the user info.
-fn redact_url_keep_path(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return url.to_owned();
-    };
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let (authority, tail) = rest.split_at(end);
-    match authority.rsplit_once('@') {
-        Some((_, host)) => format!("{scheme}://{REDACTED}@{host}{tail}"),
-        None => url.to_owned(),
-    }
+    gammity_config::redact::redact(value);
 }
 
 /// The API form of an input's failover health and its cause.

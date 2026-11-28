@@ -35,6 +35,23 @@ pub async fn verify(password: String, hash: Option<String>) -> bool {
     known && result
 }
 
+/// Hashes `password` with argon2id (OWASP defaults, random salt, same as
+/// `gammity hash-password`) on the blocking pool; the PHC string, or `None` when hashing
+/// failed. Shares the concurrency limit with [`verify`].
+pub async fn hash(password: String) -> Option<String> {
+    use argon2::password_hash::PasswordHasher;
+    let _permit = PERMITS.clone().acquire_owned().await.ok()?;
+    tokio::task::spawn_blocking(move || {
+        Argon2::default()
+            .hash_password(password.as_bytes())
+            .ok()
+            .map(|h| h.to_string())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -43,5 +60,13 @@ mod tests {
     async fn unknown_user_never_matches_and_garbage_hash_is_rejected() {
         assert!(!verify("x".into(), None).await);
         assert!(!verify("x".into(), Some("not a hash".into())).await);
+    }
+
+    #[tokio::test]
+    async fn hash_produces_a_verifiable_argon2id_hash() {
+        let h = hash("secret words".into()).await.expect("hash");
+        assert!(h.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"), "{h}");
+        assert!(verify("secret words".into(), Some(h.clone())).await);
+        assert!(!verify("other".into(), Some(h)).await);
     }
 }

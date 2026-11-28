@@ -446,13 +446,15 @@ impl Conn<'_> {
 
     fn on_config_event(&mut self, event: &ConfigEvent) {
         let message = match event {
-            ConfigEvent::Changed { revision, diff } => {
-                ServerMessage::ConfigChanged(ConfigChanged {
-                    revision: revision.short().to_owned(),
-                    source: "file".to_owned(),
-                    streams: diff.changed_streams().map(|s| s.id.clone()).collect(),
-                })
-            }
+            ConfigEvent::Changed {
+                revision,
+                diff,
+                source,
+            } => ServerMessage::ConfigChanged(ConfigChanged {
+                revision: revision.short().to_owned(),
+                source: source.as_str().to_owned(),
+                streams: diff.changed_streams().map(|s| s.id.clone()).collect(),
+            }),
             ConfigEvent::Invalid { revision, problems } => {
                 ServerMessage::ConfigInvalid(ConfigInvalid {
                     revision: revision.as_ref().map(|r| r.short().to_owned()),

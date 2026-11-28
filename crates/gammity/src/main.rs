@@ -28,6 +28,11 @@ enum Command {
         /// Path to the JSON configuration file.
         #[arg(short, long, value_name = "PATH")]
         config: PathBuf,
+        /// Never write the configuration file from the API (for GitOps): config, stream and
+        /// user changes answer 403 `config_read_only`; runtime actions still work. Same as
+        /// `settings.config_writable: false`.
+        #[arg(long)]
+        read_only_config: bool,
     },
     /// Validate a configuration file.
     Check {
@@ -108,7 +113,10 @@ fn main() -> ExitCode {
             println!("gammity {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        Command::Run { config } => report(gammity::run::run(&config)),
+        Command::Run {
+            config,
+            read_only_config,
+        } => report(gammity::run::run(&config, read_only_config)),
         Command::Check { path, verbose } => cli::check::run(&path, verbose),
         Command::Schema => report(cli::schema::run().map_err(Into::into)),
         Command::HashPassword => report(cli::hash_password::run()),
