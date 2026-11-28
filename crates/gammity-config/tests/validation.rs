@@ -764,3 +764,60 @@ fn failover_values_are_checked() {
     stream(&mut c, 0)["inputs"][0]["priority"] = json!(3);
     assert_valid(&c);
 }
+
+#[test]
+fn udp_output_options_are_checked() {
+    let mut c = base();
+    let udp = |extra: Value| {
+        let mut o = json!({ "id": "u", "type": "udp", "address": "239.0.0.1", "port": 1234 });
+        for (k, v) in extra.as_object().into_iter().flatten() {
+            o[k] = v.clone();
+        }
+        json!([o])
+    };
+    c["streams"][0]["outputs"] = udp(json!({
+        "cbr_kbps": 8000, "cbr_buffer_ms": 300, "ts_size": 204, "sap": true, "join": true,
+        "reload": "04:30", "dscp": 46
+    }));
+    assert_valid(&c);
+    c["streams"][0]["outputs"] = udp(json!({ "ts_size": 200 }));
+    assert_error(&c, "streams[0].outputs[0].ts_size", "188 or 204");
+    c["streams"][0]["outputs"] = udp(json!({ "reload": "4:30" }));
+    assert_error(&c, "streams[0].outputs[0].reload", "HH:MM");
+    c["streams"][0]["outputs"] = udp(json!({ "dscp": 64 }));
+    assert_error(&c, "streams[0].outputs[0].dscp", "");
+    c["streams"][0]["outputs"] = udp(json!({ "address": "192.0.2.1", "sap": true }));
+    assert_error(&c, "streams[0].outputs[0].sap", "multicast");
+    c["streams"][0]["outputs"] = udp(json!({ "address": "192.0.2.1", "join": true }));
+    assert_error(&c, "streams[0].outputs[0].join", "multicast");
+    c["streams"][0]["outputs"] = udp(json!({ "cbr_buffer_ms": 300 }));
+    assert_warning(&c, "streams[0].outputs[0].cbr_buffer_ms", "cbr_kbps");
+}
+
+#[test]
+fn srt_filter_and_bandwidth_options_are_checked() {
+    let mut c = base();
+    let out = |extra: Value| {
+        let mut o = json!({ "id": "s", "type": "srt", "mode": "caller", "host": "x.example", "port": 9000 });
+        for (k, v) in extra.as_object().into_iter().flatten() {
+            o[k] = v.clone();
+        }
+        json!([o])
+    };
+    c["streams"][0]["outputs"] = out(json!({
+        "packetfilter": "fec,cols:10,rows:5", "inputbw_kbps": 8000, "oheadbw": 25, "statsout_s": 10
+    }));
+    assert_valid(&c);
+    c["streams"][0]["outputs"] = out(json!({ "packetfilter": "fec,cols" }));
+    assert_error(&c, "streams[0].outputs[0].packetfilter", "key:value");
+    c["streams"][0]["outputs"] = out(json!({ "maxbw_kbps": 10000, "oheadbw": 25 }));
+    assert_error(&c, "streams[0].outputs[0].oheadbw", "maxbw_kbps");
+    c["streams"][0]["outputs"] = out(json!({ "oheadbw": 200 }));
+    assert_error(&c, "streams[0].outputs[0].oheadbw", "");
+    c["streams"][0]["inputs"] = json!([{
+        "id": "i", "type": "srt", "mode": "listener", "port": 9001,
+        "packetfilter": "fec,cols:10,rows:5", "statsout_s": 5
+    }]);
+    c["streams"][0]["outputs"] = json!([]);
+    assert_valid(&c);
+}

@@ -707,6 +707,7 @@ dependencies = [
  "gammity-srt",
  "gammity-ts",
  "getrandom 0.4.3",
+ "jiff",
  "libc",
  "serde_json",
  "socket2",
@@ -1075,6 +1076,7 @@ dependencies = [
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "windows-link",
 ]
 
 [[package]]

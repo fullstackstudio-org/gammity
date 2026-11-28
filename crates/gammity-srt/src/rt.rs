@@ -209,6 +209,18 @@ impl Sock {
         })
     }
 
+    pub fn set_i64(&self, opt: c_int, value: i64) -> Result<(), LastError> {
+        // SAFETY: the option value is a valid int64 that outlives the call; libsrt copies it.
+        check(unsafe {
+            ffi::srt_setsockflag(
+                self.0,
+                opt,
+                std::ptr::from_ref(&value).cast::<c_void>(),
+                size_of::<i64>() as c_int,
+            )
+        })
+    }
+
     pub fn set_bytes(&self, opt: c_int, value: &[u8]) -> Result<(), LastError> {
         let len = c_int::try_from(value.len()).map_err(|_| LastError {
             code: 0,

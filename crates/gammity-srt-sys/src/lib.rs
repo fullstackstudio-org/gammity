@@ -26,7 +26,13 @@ pub const SRTO_RCVSYN: c_int = 2;
 pub const SRTO_UDP_SNDBUF: c_int = 8;
 pub const SRTO_UDP_RCVBUF: c_int = 9;
 pub const SRTO_REUSEADDR: c_int = 15;
+/// `int64_t`, bytes per second; 0 = relative to the input rate, -1 = unlimited.
+pub const SRTO_MAXBW: c_int = 16;
 pub const SRTO_RCVDATA: c_int = 20;
+/// `int64_t`, bytes per second; 0 = measure the input rate.
+pub const SRTO_INPUTBW: c_int = 24;
+/// `int`, percent (5 to 100) above the input rate for retransmissions.
+pub const SRTO_OHEADBW: c_int = 25;
 pub const SRTO_PASSPHRASE: c_int = 26;
 pub const SRTO_PBKEYLEN: c_int = 27;
 pub const SRTO_CONNTIMEO: c_int = 36;
@@ -38,6 +44,8 @@ pub const SRTO_TRANSTYPE: c_int = 50;
 pub const SRTO_ENFORCEDENCRYPTION: c_int = 53;
 pub const SRTO_IPV6ONLY: c_int = 54;
 pub const SRTO_PEERIDLETIMEO: c_int = 55;
+/// String, packet filter configuration such as `fec,cols:10,rows:5`.
+pub const SRTO_PACKETFILTER: c_int = 60;
 
 /// `SRTT_LIVE` for `SRTO_TRANSTYPE`.
 pub const SRTT_LIVE: c_int = 0;
@@ -318,6 +326,10 @@ mod tests {
         assert_eq!(c(12), SRT_REJ_BADSECRET as usize);
         assert_eq!(c(13), SRTS_NONEXIST as usize);
         assert_eq!(c(14), SRT_ENOSERVER as usize);
+        assert_eq!(c(15), SRTO_MAXBW as usize);
+        assert_eq!(c(16), SRTO_INPUTBW as usize);
+        assert_eq!(c(17), SRTO_OHEADBW as usize);
+        assert_eq!(c(18), SRTO_PACKETFILTER as usize);
     }
 
     #[test]

@@ -249,3 +249,212 @@ async fn ffprobe_recognises_the_program_on_udp_and_on_rtp() {
         sup.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn ts_size_204_appends_zero_bytes_to_every_packet() {
+    let data = read_fixture("h264_aac_spts.ts");
+    let (sock, port) = receiver().await;
+    let (spec_out, _) = udp_spec(&udp_config(port, serde_json::json!({ "ts_size": 204 })));
+    let source = MockSourceFactory::new("mock://udp-204");
+    let (_r, mut sup) = setup();
+    sup.apply(ApplyPlan::Add(stream_spec("s1", &source, vec![spec_out])))
+        .await;
+
+    feed_once(&source, &data).await;
+    let want = data.len() / TS_PACKET_SIZE * 204;
+    let datagrams = collect(&sock, want, 0).await;
+    let mut ts = Vec::new();
+    for d in &datagrams {
+        assert!(d.len() <= 7 * 204 && d.len() % 204 == 0, "{}", d.len());
+        for p in d.chunks(204) {
+            assert_eq!(p[0], 0x47);
+            assert!(p[188..].iter().all(|&b| b == 0));
+            ts.extend_from_slice(&p[..188]);
+        }
+    }
+    assert_eq!(ts, data);
+    sup.shutdown().await;
+}
+
+/// Positions and PCRs of every PCR packet in a received CBR capture.
+fn pcrs(capture: &[u8]) -> Vec<(u64, u16, gammity_ts::pcr::Pcr, bool)> {
+    capture
+        .chunks(TS_PACKET_SIZE)
+        .enumerate()
+        .filter_map(|(n, p)| {
+            let p = gammity_ts::packet::TsPacket::from_slice(p)?;
+            Some((n as u64, p.pid(), p.pcr()?, p.discontinuity()))
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cbr_output_is_padded_to_the_bitrate_with_pcrs_on_the_grid() {
+    const KBPS: u64 = 3000;
+    let data = read_fixture("h264_aac_spts.ts");
+    let (sock, port) = receiver().await;
+    let (spec_out, stats) = udp_spec(&udp_config(port, serde_json::json!({ "cbr_kbps": KBPS })));
+    let source = MockSourceFactory::new("mock://udp-cbr");
+    let (_r, mut sup) = setup();
+    sup.apply(ApplyPlan::Add(stream_spec("s1", &source, vec![spec_out])))
+        .await;
+    let feeder = spawn_feeder(source.clone(), data, 1000);
+
+    // Skip the first datagrams (start-up), then capture two seconds.
+    let mut buf = vec![0u8; 65536];
+    for _ in 0..50 {
+        tokio::time::timeout(WAIT, sock.recv(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let start = std::time::Instant::now();
+    let mut capture = Vec::new();
+    let mut datagrams = 0u64;
+    while start.elapsed() < Duration::from_secs(2) {
+        let n = tokio::time::timeout(WAIT, sock.recv(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(n, 7 * TS_PACKET_SIZE, "CBR datagrams are always full");
+        capture.extend_from_slice(&buf[..n]);
+        datagrams += 1;
+    }
+    let elapsed = start.elapsed().as_secs_f64();
+    feeder.abort();
+
+    #[allow(clippy::cast_precision_loss)]
+    let kbps = (datagrams * 7 * 188 * 8) as f64 / elapsed / 1000.0;
+    // Loopback timing in a test process: a loose bound (the 0.1 % check runs over 60 s on
+    // the VM, see docs/decisions/cbr-pacer.md).
+    #[allow(clippy::cast_precision_loss)]
+    let target = KBPS as f64;
+    assert!((kbps - target).abs() < target * 0.03, "{kbps} kbit/s");
+
+    // PCRs fit their position exactly (to one 27 MHz tick) between discontinuities.
+    let seen = pcrs(&capture);
+    assert!(seen.len() > 10, "{} PCRs", seen.len());
+    let mut checked = 0;
+    for pair in seen.windows(2) {
+        let ((n1, pid1, p1, _), (n2, pid2, p2, disc)) = (pair[0], pair[1]);
+        if pid1 != pid2 || disc {
+            continue;
+        }
+        let expected = u128::from(n2 - n1) * 1504 * 27_000_000 / (u128::from(KBPS) * 1000);
+        let got = u128::from(p2.ticks_since(p1));
+        assert!(
+            got.abs_diff(expected) <= 1,
+            "PCR {got} vs {expected} at {n2}"
+        );
+        checked += 1;
+    }
+    assert!(checked > 5);
+    let cbr = stats.cbr.load_full().expect("CBR stats");
+    assert!(cbr.null_packets.get() > 0);
+    assert!(cbr.payload_packets.get() > 0);
+    assert!(cbr.pcr_restamped.get() > 0);
+    assert_eq!(cbr.dropped_packets.get(), 0);
+    sup.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cbr_overrun_is_counted_and_bounded() {
+    let data = read_fixture("h264_aac_spts.ts");
+    let (_sock, port) = receiver().await;
+    // 200 kbit/s target, fed at 2 Mbit/s: the queue fills, then packets are dropped.
+    let (spec_out, stats) = udp_spec(&udp_config(
+        port,
+        serde_json::json!({ "cbr_kbps": 200, "cbr_buffer_ms": 100 }),
+    ));
+    let source = MockSourceFactory::new("mock://udp-cbr-over");
+    let (_r, mut sup) = setup();
+    sup.apply(ApplyPlan::Add(stream_spec("s1", &source, vec![spec_out])))
+        .await;
+    let feeder = spawn_feeder(source.clone(), data, 2000);
+    assert!(
+        wait_until(WAIT, || stats
+            .cbr
+            .load()
+            .as_ref()
+            .is_some_and(|c| c.dropped_packets.get() > 100))
+        .await
+    );
+    feeder.abort();
+    let cbr = stats.cbr.load_full().unwrap();
+    assert!(cbr.overruns.get() >= 1);
+    sup.shutdown().await;
+}
+
+#[tokio::test]
+async fn sap_announces_the_stream_on_the_sap_group() {
+    // Needs multicast on loopback; skip quietly when the group cannot be joined.
+    let group: Ipv4Addr = "224.2.127.254".parse().unwrap();
+    let sock = socket2::Socket::new(
+        socket2::Domain::IPV4,
+        socket2::Type::DGRAM,
+        Some(socket2::Protocol::UDP),
+    )
+    .unwrap();
+    sock.set_reuse_address(true).unwrap();
+    #[cfg(unix)]
+    let _ = sock.set_reuse_port(true);
+    if sock
+        .bind(&SocketAddr::new(group.into(), 9875).into())
+        .is_err()
+        || sock
+            .join_multicast_v4(&group, &Ipv4Addr::LOCALHOST)
+            .is_err()
+    {
+        eprintln!("skipping: cannot join the SAP group on loopback here");
+        return;
+    }
+    sock.set_nonblocking(true).unwrap();
+    let sock = UdpSocket::from_std(sock.into()).unwrap();
+
+    let mut cfg = udp_config(
+        40_000,
+        serde_json::json!({
+            "address": "239.255.77.13", "ttl": 1, "interface": "127.0.0.1",
+            "sap": true, "join": true
+        }),
+    );
+    cfg.address = "239.255.77.13".parse().unwrap();
+    let factory = UdpOutputFactory::new(&cfg)
+        .unwrap()
+        .with_session_name(Some("SAP test channel".into()));
+    let stats = factory.stats();
+    let spec_out = OutputSpec {
+        id: OutputId::new("u1"),
+        fingerprint: 1,
+        factory: Arc::new(factory),
+    };
+    let source = MockSourceFactory::new("mock://udp-sap");
+    let (_r, mut sup) = setup();
+    sup.apply(ApplyPlan::Add(stream_spec("s1", &source, vec![spec_out])))
+        .await;
+
+    let mut buf = vec![0u8; 2048];
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut found = None;
+    while std::time::Instant::now() < deadline {
+        let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(1), sock.recv(&mut buf)).await
+        else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+        if text.contains("s=SAP test channel") {
+            found = Some((buf[0], text));
+            break;
+        }
+    }
+    match found {
+        Some((flags, text)) => {
+            assert_eq!(flags & 0xE4, 0x20, "SAP v1 announcement");
+            assert!(text.contains("c=IN IP4 239.255.77.13/1"), "{text}");
+            assert!(text.contains("m=video 40000 udp mpeg"), "{text}");
+            assert!(stats.sap_announcements.get() >= 1);
+        }
+        None => eprintln!("skipping: no multicast loopback delivery on this machine"),
+    }
+    sup.shutdown().await;
+}

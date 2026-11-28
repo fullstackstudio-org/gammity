@@ -248,3 +248,87 @@ async fn stream_id_and_stats_are_reported() {
     assert!(tx.tx_packets >= 50, "{tx:?}");
     assert!(tx.rtt.is_some(), "{tx:?}");
 }
+
+#[test]
+fn filter_and_bandwidth_options_are_validated() {
+    let output: SrtOutput = serde_json::from_value(serde_json::json!({
+        "id": "o", "mode": "caller", "host": "example.net", "port": 9000,
+        "packetfilter": "fec,cols:10,rows:5", "inputbw_kbps": 8000, "oheadbw": 30,
+        "statsout_s": 5
+    }))
+    .unwrap();
+    let o = SrtOptions::from_output(&output).unwrap();
+    assert_eq!(o.packetfilter.as_deref(), Some("fec,cols:10,rows:5"));
+    assert_eq!(o.inputbw_kbps, Some(8000));
+    assert_eq!(o.oheadbw, Some(30));
+    assert_eq!(o.statsout, Some(Duration::from_secs(5)));
+    assert_eq!(o.stats_label.as_deref(), Some("o"));
+
+    let bad = |o: SrtOptions| assert!(o.validate().is_err(), "{o:?}");
+    bad(SrtOptions {
+        packetfilter: Some("fec,cols".into()),
+        ..SrtOptions::default()
+    });
+    bad(SrtOptions {
+        oheadbw: Some(4),
+        ..SrtOptions::default()
+    });
+    bad(SrtOptions {
+        maxbw_kbps: Some(10_000),
+        oheadbw: Some(25),
+        ..SrtOptions::default()
+    });
+    bad(SrtOptions {
+        maxbw_kbps: Some(0),
+        ..SrtOptions::default()
+    });
+}
+
+#[test]
+fn libsrt_rejects_an_unknown_filter_type() {
+    let o = SrtOptions {
+        packetfilter: Some("nosuchfilter,a:1".into()),
+        ..SrtOptions::default()
+    };
+    assert!(matches!(o.socket(true), Err(SrtError::Invalid(_))));
+    let o = SrtOptions {
+        packetfilter: Some("fec,cols:10,rows:5".into()),
+        maxbw_kbps: Some(20_000),
+        ..SrtOptions::default()
+    };
+    assert!(o.socket(true).is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fec_filter_connects_and_counts_filter_packets() {
+    let port = free_port();
+    let fec = |o: SrtOptions| SrtOptions {
+        packetfilter: Some("fec,cols:4,rows:2".into()),
+        statsout: Some(Duration::from_millis(1)),
+        stats_label: Some("fec-test".into()),
+        ..o
+    };
+    let server = tokio::spawn(serve_one(port, fec(opts(None, 16))));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut caller = connect(&format!("127.0.0.1:{port}"), &fec(opts(None, 16)))
+        .await
+        .unwrap();
+    let (_server, accepted) = server.await.unwrap();
+    let sender = accepted.unwrap();
+    for i in 0..64u8 {
+        assert_eq!(sender.send(&[i; 1316]).unwrap(), Sent::Queued);
+    }
+    for i in 0..64u8 {
+        let got = tokio::time::timeout(Duration::from_secs(3), caller.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got[0], i);
+    }
+    // FEC adds control packets: 64 packets in 4x2 groups give at least 8 row packets.
+    let tx = sender.stats().unwrap();
+    assert!(tx.tx_filter_extra >= 8, "{tx:?}");
+    let rx = caller.stats().unwrap();
+    assert!(rx.rx_filter_extra >= 8, "{rx:?}");
+    assert!(tx.to_json()["tx_filter_extra"].as_u64().unwrap() >= 8);
+}

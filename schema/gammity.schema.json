@@ -1266,6 +1266,13 @@
               "$ref": "#/$defs/SrtMode",
               "description": "`caller` connects to `host`, `listener` waits on `port`."
             },
+            "packetfilter": {
+              "description": "libsrt packet filter (`SRTO_PACKETFILTER`), for example `fec,cols:10,rows:5` for\nforward error correction. The peer must support the same filter.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "passphrase": {
               "anyOf": [
                 {
@@ -1323,6 +1330,15 @@
                 }
               ],
               "description": "Access policy for senders publishing to this listener; replaces `auth.publish`. Only\n`allow`, `deny` and `backend` apply."
+            },
+            "statsout_s": {
+              "description": "Log the libsrt statistics of the connection every this many seconds as one JSON line\n(log target `gammity::srt::stats`).",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             "streamid": {
               "description": "SRT stream id (access control string).",
@@ -1775,10 +1791,30 @@
               "format": "ip",
               "type": "string"
             },
+            "cbr_buffer_ms": {
+              "description": "With `cbr_kbps`: how long packets may wait when the stream is above the target\nbitrate before they are dropped, in milliseconds. Default: 200.",
+              "format": "uint32",
+              "maximum": 5000,
+              "minimum": 10,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "cbr_kbps": {
-              "description": "Constant bitrate in kbit/s (pads with null packets). Off by default.",
+              "description": "Constant bitrate in kbit/s of the transport stream (188-byte packets): the output is\npaced, padded with null packets and its PCRs are restamped. Off by default.",
               "format": "uint32",
               "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "dscp": {
+              "description": "DSCP value (0 to 63) of the outgoing packets; written as the upper six bits of the\nIPv4 TOS byte or the IPv6 traffic class (46 = EF, 34 = AF41).",
+              "format": "uint8",
+              "maximum": 63,
+              "minimum": 0,
               "type": [
                 "integer",
                 "null"
@@ -1800,6 +1836,10 @@
                 "null"
               ]
             },
+            "join": {
+              "description": "Join the destination multicast group on the sending socket, for switches that only\nforward a group with a member on the port. Multicast only.",
+              "type": "boolean"
+            },
             "packets_per_datagram": {
               "default": 7,
               "description": "TS packets per datagram (1 to 7).",
@@ -1815,8 +1855,20 @@
               "minimum": 0,
               "type": "integer"
             },
+            "reload": {
+              "description": "Re-create the output socket every day at this local time, `HH:MM` (24 hours).",
+              "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "rtp": {
               "description": "Wrap the packets in RTP.",
+              "type": "boolean"
+            },
+            "sap": {
+              "description": "Announce the stream with SAP/SDP (RFC 2974) on 224.2.127.254:9875 (IPv4) or\n`ff0e::2:7ffe` (IPv6), with the stream name as session name. Multicast only.",
               "type": "boolean"
             },
             "socket_buffer_kb": {
@@ -1827,6 +1879,14 @@
                 "integer",
                 "null"
               ]
+            },
+            "ts_size": {
+              "default": 188,
+              "description": "Bytes per TS packet on the wire: 188, or 204 (each packet followed by 16 zero bytes,\nfor ISDB-T equipment that expects 204-byte packets).",
+              "format": "uint16",
+              "maximum": 204,
+              "minimum": 188,
+              "type": "integer"
             },
             "ttl": {
               "default": 32,
@@ -2031,6 +2091,15 @@
               "description": "Output id, unique within the stream.",
               "type": "string"
             },
+            "inputbw_kbps": {
+              "description": "Expected input rate in kbit/s (`SRTO_INPUTBW`); the bandwidth limit is this rate plus\n`oheadbw` percent. Default: libsrt measures the input rate.",
+              "format": "uint64",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "interface": {
               "description": "Local network interface (name or IP address).",
               "type": [
@@ -2054,9 +2123,35 @@
                 "null"
               ]
             },
+            "maxbw_kbps": {
+              "description": "Maximum send bandwidth in kbit/s, retransmissions included (`SRTO_MAXBW`).\nDefault: libsrt's (1 Gbit/s in live mode), or relative to the input rate when\n`inputbw_kbps` or `oheadbw` is set.",
+              "format": "uint64",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "mode": {
               "$ref": "#/$defs/SrtMode",
               "description": "`caller` connects to `host`, `listener` waits on `port`."
+            },
+            "oheadbw": {
+              "description": "Bandwidth for retransmissions in percent above the input rate, 5 to 100\n(`SRTO_OHEADBW`; libsrt default 25). Not together with `maxbw_kbps`.",
+              "format": "uint8",
+              "maximum": 100,
+              "minimum": 5,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "packetfilter": {
+              "description": "libsrt packet filter (`SRTO_PACKETFILTER`), for example `fec,cols:10,rows:5` for\nforward error correction. The peer must support the same filter.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "passphrase": {
               "anyOf": [
@@ -2096,6 +2191,15 @@
               "maximum": 65535,
               "minimum": 0,
               "type": "integer"
+            },
+            "statsout_s": {
+              "description": "Log the libsrt statistics of every connection every this many seconds as one JSON\nline (log target `gammity::srt::stats`).",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             "streamid": {
               "description": "SRT stream id (access control string).",

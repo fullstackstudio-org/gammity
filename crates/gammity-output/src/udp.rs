@@ -1,13 +1,25 @@
 //! UDP and RTP-over-UDP output: unicast and multicast.
 //!
-//! One bus chunk (at most 7 packets, 1316 bytes) becomes one datagram. With
-//! `packets_per_datagram` below 7 a chunk is split; a chunk is never merged with the next one,
-//! so the latency stays at the stream's `flush_ms`.
+//! Without `cbr_kbps`, one bus chunk (at most 7 packets, 1316 bytes) becomes one datagram.
+//! With `packets_per_datagram` below 7 a chunk is split; a chunk is never merged with the next
+//! one, so the latency stays at the stream's `flush_ms`.
+//!
+//! With `cbr_kbps` the output hands its packets to the shared CBR pacer (see
+//! [`crate::pacer`]), which sends them at a constant bitrate with null padding and restamped
+//! PCRs; the datagrams are then always `packets_per_datagram` packets long.
+//!
+//! Further options: `ts_size: 204` (16 zero bytes after every packet), `sap` (SAP/SDP
+//! announcements, see [`crate::sap`]), `join` (IGMP/MLD join of the destination group on the
+//! sending socket, for switches that only forward groups with a member), `reload` (re-create
+//! the socket every day at a local time) and `dscp`.
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
+use arc_swap::ArcSwapOption;
 use async_trait::async_trait;
 use gammity_config::model::UdpOutput;
 use gammity_core::stats::Counter;
@@ -20,10 +32,16 @@ use tokio::net::UdpSocket;
 
 use crate::OutputBuildError;
 use crate::net;
+use crate::pacer::{self, CbrStats, ClockMode, FlowConfig, PacedSink, Pacer, SendReport, Shaping};
 use crate::rtp::{RTP_HEADER_LEN, RtpState};
+use crate::sap;
 
 /// Send buffer requested when the config does not set one.
 const DEFAULT_SNDBUF_KB: u32 = 1024;
+/// Default queue of a CBR output.
+const DEFAULT_CBR_BUFFER_MS: u32 = 200;
+/// Zero bytes after each packet in 204-byte mode.
+const ZEROS_204: [u8; 16] = [0; 16];
 
 /// Counters of a UDP output; they survive restarts of the output.
 #[derive(Debug, Default)]
@@ -34,6 +52,21 @@ pub struct UdpOutputStats {
     pub send_errors: Counter,
     /// Sends that failed with "connection refused" (ICMP port unreachable from the peer).
     pub refused: Counter,
+    /// CBR datagrams dropped because the send buffer was full.
+    pub send_dropped: Counter,
+    /// Daily socket re-creations (`reload`).
+    pub reloads: Counter,
+    /// SAP announcements sent.
+    pub sap_announcements: Counter,
+    /// Counters of the running CBR flow (`cbr_kbps` only; replaced on every start).
+    pub cbr: ArcSwapOption<CbrStats>,
+}
+
+/// CBR parameters of one UDP output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CbrParams {
+    bitrate: u64,
+    max_delay: Duration,
 }
 
 /// Socket parameters of one UDP output.
@@ -46,6 +79,13 @@ struct UdpParams {
     /// TS packets per datagram, 1 to 7.
     packets_per_datagram: usize,
     send_buffer_kb: Option<u32>,
+    /// Bytes per packet on the wire: 188 or 204.
+    ts_size: usize,
+    join: bool,
+    dscp: Option<u8>,
+    sap: bool,
+    reload: Option<(u8, u8)>,
+    cbr: Option<CbrParams>,
 }
 
 /// Creates [`Output`]s that send a stream as UDP or RTP datagrams.
@@ -54,26 +94,55 @@ struct UdpParams {
 #[derive(Debug, Clone)]
 pub struct UdpOutputFactory {
     params: UdpParams,
+    /// SAP session name (the stream name).
+    session_name: Option<String>,
     stats: Arc<UdpOutputStats>,
 }
 
 impl UdpOutputFactory {
     /// Validates the output configuration and builds the factory.
     pub fn new(cfg: &UdpOutput) -> Result<Self, OutputBuildError> {
+        let invalid = |m: &str| Err(OutputBuildError::Invalid(m.to_owned()));
         if cfg.port == 0 {
-            return Err(OutputBuildError::Invalid("UDP port must not be 0".into()));
-        }
-        if cfg.cbr_kbps.is_some() {
-            return Err(OutputBuildError::Unsupported("udp `cbr_kbps`"));
+            return invalid("UDP port must not be 0");
         }
         if !(1..=7).contains(&cfg.packets_per_datagram) {
-            return Err(OutputBuildError::Invalid(
-                "`packets_per_datagram` must be 1 to 7".into(),
-            ));
+            return invalid("`packets_per_datagram` must be 1 to 7");
         }
         if cfg.ttl == 0 {
-            return Err(OutputBuildError::Invalid("`ttl` must be at least 1".into()));
+            return invalid("`ttl` must be at least 1");
         }
+        if !matches!(cfg.ts_size, 188 | 204) {
+            return invalid("`ts_size` must be 188 or 204");
+        }
+        let multicast = cfg.address.is_multicast();
+        if cfg.sap && !multicast {
+            return invalid("`sap` needs a multicast address");
+        }
+        if cfg.join && !multicast {
+            return invalid("`join` needs a multicast address");
+        }
+        if cfg.dscp.is_some_and(|d| d > 63) {
+            return invalid("`dscp` must be 0 to 63");
+        }
+        let reload = cfg.reload_time().map_err(OutputBuildError::Invalid)?;
+        let cbr = match cfg.cbr_kbps {
+            None => None,
+            Some(kbps) => {
+                let buffer_ms = cfg.cbr_buffer_ms.unwrap_or(DEFAULT_CBR_BUFFER_MS);
+                if !(10..=5000).contains(&buffer_ms) {
+                    return invalid("`cbr_buffer_ms` must be 10 to 5000");
+                }
+                let bitrate = u64::from(kbps) * 1000;
+                if bitrate < 8 * TS_PACKET_SIZE as u64 {
+                    return invalid("`cbr_kbps` must be at least 2");
+                }
+                Some(CbrParams {
+                    bitrate,
+                    max_delay: Duration::from_millis(u64::from(buffer_ms)),
+                })
+            }
+        };
         Ok(Self {
             params: UdpParams {
                 dest: SocketAddr::new(cfg.address, cfg.port),
@@ -82,9 +151,23 @@ impl UdpOutputFactory {
                 rtp: cfg.rtp,
                 packets_per_datagram: usize::from(cfg.packets_per_datagram),
                 send_buffer_kb: cfg.socket_buffer_kb,
+                ts_size: usize::from(cfg.ts_size),
+                join: cfg.join,
+                dscp: cfg.dscp,
+                sap: cfg.sap,
+                reload,
+                cbr,
             },
+            session_name: None,
             stats: Arc::new(UdpOutputStats::default()),
         })
+    }
+
+    /// Sets the SAP session name (default: the stream id).
+    #[must_use]
+    pub fn with_session_name(mut self, name: Option<String>) -> Self {
+        self.session_name = name;
+        self
     }
 
     /// Counters shared by every output this factory creates.
@@ -97,6 +180,7 @@ impl OutputFactory for UdpOutputFactory {
     fn create(&self) -> Result<Box<dyn Output>, OutputError> {
         Ok(Box::new(UdpOutputTask {
             params: self.params.clone(),
+            session_name: self.session_name.clone(),
             stats: Arc::clone(&self.stats),
         }))
     }
@@ -105,39 +189,163 @@ impl OutputFactory for UdpOutputFactory {
 #[derive(Debug)]
 struct UdpOutputTask {
     params: UdpParams,
+    session_name: Option<String>,
     stats: Arc<UdpOutputStats>,
+}
+
+/// How chunks leave: directly, or through the CBR pacer.
+enum Path<'a> {
+    Direct(Sender<'a>),
+    Paced(pacer::FlowHandle),
 }
 
 #[async_trait]
 impl Output for UdpOutputTask {
     async fn run(self: Box<Self>, mut ctx: OutputCtx) -> Result<(), OutputError> {
-        let socket = UdpSocket::from_std(open_socket(&self.params)?)?;
-        ctx.set_status(OutputStatus::Running);
-        let mut sender = Sender {
-            socket,
-            rtp: self.params.rtp.then(RtpState::new),
-            buf: Vec::with_capacity(RTP_HEADER_LEN + 7 * TS_PACKET_SIZE),
-            per_datagram: self.params.packets_per_datagram * TS_PACKET_SIZE,
-            stats: &self.stats,
-            errors_logged: 0,
+        let p = &self.params;
+        let socket = open_socket(p)?;
+        let mut announcer = if p.sap {
+            let name = self
+                .session_name
+                .clone()
+                .unwrap_or_else(|| ctx.stream_id.as_str().to_owned());
+            Some(SapAnnouncer::new(
+                p,
+                &socket,
+                &name,
+                ctx.output_id.as_str(),
+            )?)
+        } else {
+            None
         };
+        let mut path = match &p.cbr {
+            Some(cbr) => {
+                let cfg = FlowConfig {
+                    name: format!("{}/{}", ctx.stream_id.as_str(), ctx.output_id.as_str()),
+                    bitrate: cbr.bitrate,
+                    packets_per_datagram: p.packets_per_datagram,
+                    packet_size: p.ts_size,
+                    max_delay: cbr.max_delay,
+                    clock: ClockMode::FollowPcr,
+                    shaping: Shaping::Pad,
+                };
+                let sink = UdpSink::new(socket, p.rtp, Arc::clone(&self.stats));
+                let flow = Pacer::global()
+                    .and_then(|pacer| pacer.register(cfg, Box::new(sink)))
+                    .map_err(|e| OutputError::Other(e.to_string()))?;
+                self.stats.cbr.store(Some(flow.stats()));
+                Path::Paced(flow)
+            }
+            None => Path::Direct(Sender {
+                socket: UdpSocket::from_std(socket)?,
+                rtp: p.rtp.then(RtpState::new),
+                buf: Vec::with_capacity(RTP_HEADER_LEN + 7 * 204),
+                per_datagram: p.packets_per_datagram * TS_PACKET_SIZE,
+                ts_204: p.ts_size == 204,
+                stats: &self.stats,
+                errors_logged: 0,
+            }),
+        };
+        ctx.set_status(OutputStatus::Running);
+
+        let mut reload = p
+            .reload
+            .map(|(h, m)| Box::pin(tokio::time::sleep(until_reload(h, m))));
+        let mut sap_tick = tokio::time::interval(sap::SAP_INTERVAL);
         loop {
-            match ctx.next().await {
-                OutputEvent::Chunk(chunk) => sender.send_chunk(&chunk).await,
-                // Lag is counted by the context; there is nothing to repair on UDP.
-                OutputEvent::Lagged(_) => {}
-                OutputEvent::Closed | OutputEvent::Cancelled => return Ok(()),
+            tokio::select! {
+                event = ctx.next() => match event {
+                    OutputEvent::Chunk(chunk) => match &mut path {
+                        Path::Direct(sender) => sender.send_chunk(&chunk).await,
+                        Path::Paced(flow) => {
+                            flow.push(chunk.data());
+                        }
+                    },
+                    // Lag is counted by the context; there is nothing to repair on UDP.
+                    OutputEvent::Lagged(_) => {}
+                    OutputEvent::Closed | OutputEvent::Cancelled => break,
+                },
+                () = wait_reload(&mut reload) => {
+                    let socket = open_socket(p)?;
+                    match &mut path {
+                        Path::Direct(sender) => sender.socket = UdpSocket::from_std(socket)?,
+                        Path::Paced(flow) => flow.replace_sink(Box::new(UdpSink::new(
+                            socket,
+                            p.rtp,
+                            Arc::clone(&self.stats),
+                        ))),
+                    }
+                    self.stats.reloads.inc();
+                    tracing::info!(
+                        "UDP output {}/{}: socket re-created (daily reload)",
+                        ctx.stream_id.as_str(),
+                        ctx.output_id.as_str()
+                    );
+                    if let (Some(r), Some((h, m))) = (&mut reload, p.reload) {
+                        r.as_mut().reset(tokio::time::Instant::now() + until_reload(h, m));
+                    }
+                }
+                _ = sap_tick.tick(), if announcer.is_some() => {
+                    if let Some(a) = &mut announcer {
+                        a.announce(&self.stats).await;
+                    }
+                }
             }
         }
+        if let Some(a) = &announcer {
+            a.withdraw().await;
+        }
+        Ok(())
     }
+}
+
+/// Resolves when the reload timer fires; never when there is none.
+async fn wait_reload(reload: &mut Option<Pin<Box<tokio::time::Sleep>>>) {
+    match reload {
+        Some(sleep) => sleep.as_mut().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Time until the next `hour:minute` in the local time zone (at least one second, so a
+/// reload never repeats within the same minute).
+fn until_reload(hour: u8, minute: u8) -> Duration {
+    let tz = jiff::tz::TimeZone::system();
+    let now = jiff::Timestamp::now();
+    next_reload(now, &tz, hour, minute)
+        .and_then(|next| Duration::try_from(next.duration_since(now)).ok())
+        .unwrap_or(Duration::from_secs(86_400))
+        .max(Duration::from_secs(1))
+}
+
+/// The first `hour:minute` local time strictly after `now`. A time that does not exist on a
+/// day (DST gap) is moved forward by the gap.
+fn next_reload(
+    now: jiff::Timestamp,
+    tz: &jiff::tz::TimeZone,
+    hour: u8,
+    minute: u8,
+) -> Option<jiff::Timestamp> {
+    let (h, m) = (i8::try_from(hour).ok()?, i8::try_from(minute).ok()?);
+    let mut date = now.to_zoned_datetime(tz.clone()).date();
+    for _ in 0..3 {
+        if let Ok(at) = date.at(h, m, 0, 0).to_zoned_datetime(tz.clone())
+            && at.timestamp() > now
+        {
+            return Some(at.timestamp());
+        }
+        date = date.tomorrow().ok()?;
+    }
+    None
 }
 
 struct Sender<'a> {
     socket: UdpSocket,
     rtp: Option<RtpState>,
-    /// Scratch buffer for RTP datagrams (header + payload).
+    /// Scratch buffer for RTP and 204-byte datagrams.
     buf: Vec<u8>,
     per_datagram: usize,
+    ts_204: bool,
     stats: &'a UdpOutputStats,
     errors_logged: u64,
 }
@@ -145,14 +353,22 @@ struct Sender<'a> {
 impl Sender<'_> {
     async fn send_chunk(&mut self, chunk: &TsChunk) {
         for payload in chunk.data().chunks(self.per_datagram) {
-            let result = match &mut self.rtp {
-                Some(rtp) => {
-                    self.buf.clear();
+            let result = if self.rtp.is_none() && !self.ts_204 {
+                self.socket.send(payload).await
+            } else {
+                self.buf.clear();
+                if let Some(rtp) = &mut self.rtp {
                     self.buf.extend_from_slice(&rtp.next_header(chunk.recv()));
-                    self.buf.extend_from_slice(payload);
-                    self.socket.send(&self.buf).await
                 }
-                None => self.socket.send(payload).await,
+                if self.ts_204 {
+                    for packet in payload.chunks(TS_PACKET_SIZE) {
+                        self.buf.extend_from_slice(packet);
+                        self.buf.extend_from_slice(&ZEROS_204);
+                    }
+                } else {
+                    self.buf.extend_from_slice(payload);
+                }
+                self.socket.send(&self.buf).await
             };
             match result {
                 Ok(_) => self.stats.datagrams.inc(),
@@ -168,6 +384,117 @@ impl Sender<'_> {
                 }
             }
         }
+    }
+}
+
+/// The pacer's view of a UDP socket: batched, non-blocking sends.
+struct UdpSink {
+    socket: std::net::UdpSocket,
+    rtp: Option<RtpState>,
+    stats: Arc<UdpOutputStats>,
+    errors_logged: u64,
+}
+
+impl UdpSink {
+    fn new(socket: std::net::UdpSocket, rtp: bool, stats: Arc<UdpOutputStats>) -> Self {
+        Self {
+            socket,
+            rtp: rtp.then(RtpState::new),
+            stats,
+            errors_logged: 0,
+        }
+    }
+}
+
+impl PacedSink for UdpSink {
+    fn header_len(&self) -> usize {
+        if self.rtp.is_some() {
+            RTP_HEADER_LEN
+        } else {
+            0
+        }
+    }
+
+    fn write_header(&mut self, header: &mut [u8], departure: std::time::Instant) {
+        if let Some(rtp) = &mut self.rtp {
+            header.copy_from_slice(&rtp.next_header(departure));
+        }
+    }
+
+    fn send(&mut self, datagrams: &[&[u8]]) -> SendReport {
+        let r = pacer::sys::send_batch(&self.socket, datagrams);
+        self.stats.datagrams.add(r.sent as u64);
+        self.stats.refused.add(r.refused as u64);
+        self.stats.send_errors.add(r.errors as u64);
+        self.stats.send_dropped.add(r.would_block as u64);
+        if let Some(kind) = r.last_error {
+            if self.errors_logged.is_multiple_of(1000) {
+                tracing::warn!("UDP send failed: {kind}");
+            }
+            self.errors_logged += 1;
+        }
+        SendReport {
+            sent: r.sent,
+            dropped: r.would_block,
+            errors: r.errors + r.refused,
+        }
+    }
+}
+
+/// Sends the SAP announcements of one output.
+struct SapAnnouncer {
+    socket: UdpSocket,
+    announce: Vec<u8>,
+    delete: Vec<u8>,
+}
+
+impl SapAnnouncer {
+    fn new(
+        p: &UdpParams,
+        stream_socket: &std::net::UdpSocket,
+        name: &str,
+        output_id: &str,
+    ) -> io::Result<Self> {
+        // The connected stream socket knows the source address the kernel picked.
+        let origin = stream_socket.local_addr()?.ip();
+        let sap_params = UdpParams {
+            dest: sap::sap_destination(p.dest),
+            join: false,
+            reload: None,
+            cbr: None,
+            sap: false,
+            ..p.clone()
+        };
+        let socket = UdpSocket::from_std(open_socket(&sap_params)?)?;
+        let identity = format!("{name}\0{output_id}\0{}", p.dest);
+        let version = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let sdp = sap::sdp(&sap::SessionInfo {
+            name,
+            origin,
+            dest: p.dest,
+            ttl: p.ttl,
+            rtp: p.rtp,
+            session_id: sap::fnv1a(identity.as_bytes()) >> 1,
+            version,
+        });
+        Ok(Self {
+            socket,
+            announce: sap::sap_packet(origin, &sdp, false),
+            delete: sap::sap_packet(origin, &sdp, true),
+        })
+    }
+
+    async fn announce(&mut self, stats: &UdpOutputStats) {
+        match self.socket.send(&self.announce).await {
+            Ok(_) => stats.sap_announcements.inc(),
+            Err(e) => tracing::debug!("SAP announcement failed: {e}"),
+        }
+    }
+
+    async fn withdraw(&self) {
+        let _ = self.socket.send(&self.delete).await;
     }
 }
 
@@ -187,15 +514,18 @@ fn open_socket(p: &UdpParams) -> io::Result<std::net::UdpSocket> {
         SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
     };
     match (p.dest.ip(), p.interface.as_deref()) {
-        (IpAddr::V4(_), iface) => {
+        (IpAddr::V4(group), iface) => {
+            if let Some(dscp) = p.dscp {
+                socket.set_tos_v4(u32::from(dscp) << 2)?;
+            }
             if multicast {
                 socket.set_multicast_ttl_v4(u32::from(p.ttl))?;
                 socket.set_multicast_loop_v4(true)?;
             } else {
                 socket.set_ttl_v4(u32::from(p.ttl))?;
             }
-            if let Some(spec) = iface {
-                let ip = net::interface_ipv4(spec)?;
+            let iface_ip = iface.map(net::interface_ipv4).transpose()?;
+            if let Some(ip) = iface_ip {
                 if multicast {
                     socket.set_multicast_if_v4(&ip)?;
                 } else {
@@ -203,20 +533,34 @@ fn open_socket(p: &UdpParams) -> io::Result<std::net::UdpSocket> {
                     bind_ip = ip.into();
                 }
             }
+            if p.join {
+                socket.join_multicast_v4(&group, &iface_ip.unwrap_or(Ipv4Addr::UNSPECIFIED))?;
+            }
         }
-        (IpAddr::V6(_), iface) => {
+        (IpAddr::V6(group), iface) => {
+            if let Some(dscp) = p.dscp {
+                set_tclass_v6(&socket, u32::from(dscp) << 2)?;
+            }
             if multicast {
                 socket.set_multicast_hops_v6(u32::from(p.ttl))?;
                 socket.set_multicast_loop_v6(true)?;
             } else {
                 socket.set_unicast_hops_v6(u32::from(p.ttl))?;
             }
-            if let Some(spec) = iface {
-                if multicast {
-                    socket.set_multicast_if_v6(net::interface_index(spec)?)?;
-                } else {
-                    bind_device(&socket, spec)?;
+            let index = match iface {
+                Some(spec) if multicast => {
+                    let index = net::interface_index(spec)?;
+                    socket.set_multicast_if_v6(index)?;
+                    index
                 }
+                Some(spec) => {
+                    bind_device(&socket, spec)?;
+                    0
+                }
+                None => 0,
+            };
+            if p.join {
+                socket.join_multicast_v6(&group, index)?;
             }
         }
     }
@@ -224,6 +568,17 @@ fn open_socket(p: &UdpParams) -> io::Result<std::net::UdpSocket> {
     socket.connect(&p.dest.into())?;
     socket.set_nonblocking(true)?;
     Ok(socket.into())
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn set_tclass_v6(socket: &Socket, tclass: u32) -> io::Result<()> {
+    socket.set_tclass_v6(tclass)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn set_tclass_v6(_socket: &Socket, _tclass: u32) -> io::Result<()> {
+    // Development platforms only; the traffic class is a Linux feature here.
+    Ok(())
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -271,16 +626,54 @@ mod tests {
         serde_json::from_value(base).unwrap()
     }
 
+    fn ok(v: serde_json::Value) -> bool {
+        UdpOutputFactory::new(&cfg(v)).is_ok()
+    }
+
     #[test]
     fn validates_config() {
-        assert!(UdpOutputFactory::new(&cfg(serde_json::json!({}))).is_ok());
-        assert!(UdpOutputFactory::new(&cfg(serde_json::json!({"port": 0}))).is_err());
-        assert!(
-            UdpOutputFactory::new(&cfg(serde_json::json!({"packets_per_datagram": 8}))).is_err()
-        );
-        assert!(matches!(
-            UdpOutputFactory::new(&cfg(serde_json::json!({"cbr_kbps": 4000}))),
-            Err(OutputBuildError::Unsupported(_))
+        use serde_json::json;
+        assert!(ok(json!({})));
+        assert!(!ok(json!({"port": 0})));
+        assert!(!ok(json!({"packets_per_datagram": 8})));
+        assert!(ok(json!({"cbr_kbps": 4000})));
+        assert!(!ok(json!({"cbr_kbps": 1})));
+        assert!(!ok(json!({"cbr_kbps": 4000, "cbr_buffer_ms": 5})));
+        assert!(ok(json!({"ts_size": 204})));
+        assert!(!ok(json!({"ts_size": 200})));
+        assert!(!ok(json!({"sap": true})), "SAP needs multicast");
+        assert!(!ok(json!({"join": true})), "join needs multicast");
+        assert!(ok(
+            json!({"address": "239.0.0.1", "sap": true, "join": true})
         ));
+        assert!(ok(json!({"reload": "04:30", "dscp": 46})));
+        assert!(!ok(json!({"reload": "4:30"})));
+        assert!(!ok(json!({"reload": "24:00"})));
+        assert!(!ok(json!({"dscp": 64})));
+    }
+
+    #[test]
+    fn next_reload_is_the_next_local_occurrence() {
+        let tz = jiff::tz::TimeZone::get("Europe/Amsterdam").unwrap();
+        let at = |s: &str| {
+            s.parse::<jiff::civil::DateTime>()
+                .unwrap()
+                .to_zoned_datetime(tz.clone())
+                .unwrap()
+                .timestamp()
+        };
+        // Later the same day.
+        let now = at("2026-11-28T03:00:00");
+        assert_eq!(
+            next_reload(now, &tz, 4, 30),
+            Some(at("2026-11-28T04:30:00"))
+        );
+        // Already past: tomorrow. Exactly now: tomorrow as well.
+        assert_eq!(next_reload(now, &tz, 2, 0), Some(at("2026-11-29T02:00:00")));
+        assert_eq!(next_reload(now, &tz, 3, 0), Some(at("2026-11-29T03:00:00")));
+        // 02:30 does not exist on 2027-03-28 (DST starts): moved forward to 03:30 CEST.
+        let before_gap = at("2027-03-28T01:00:00");
+        let next = next_reload(before_gap, &tz, 2, 30).unwrap();
+        assert_eq!(next, at("2027-03-28T03:30:00"));
     }
 }

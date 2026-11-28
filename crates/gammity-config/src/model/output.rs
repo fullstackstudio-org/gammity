@@ -119,14 +119,96 @@ pub struct UdpOutput {
     #[schemars(transform = d::udp_packets_per_datagram::schema)]
     #[schemars(range(min = 1, max = 7))]
     pub packets_per_datagram: u8,
-    /// Constant bitrate in kbit/s (pads with null packets). Off by default.
+    /// Constant bitrate in kbit/s of the transport stream (188-byte packets): the output is
+    /// paced, padded with null packets and its PCRs are restamped. Off by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub cbr_kbps: Option<u32>,
+    /// With `cbr_kbps`: how long packets may wait when the stream is above the target
+    /// bitrate before they are dropped, in milliseconds. Default: 200.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 10, max = 5000))]
+    pub cbr_buffer_ms: Option<u32>,
     /// Socket send buffer in KiB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub socket_buffer_kb: Option<u32>,
+    /// Bytes per TS packet on the wire: 188, or 204 (each packet followed by 16 zero bytes,
+    /// for ISDB-T equipment that expects 204-byte packets).
+    #[serde(
+        default = "d::udp_ts_size::get",
+        skip_serializing_if = "d::udp_ts_size::is"
+    )]
+    #[schemars(transform = d::udp_ts_size::schema)]
+    #[schemars(range(min = 188, max = 204))]
+    pub ts_size: u16,
+    /// Announce the stream with SAP/SDP (RFC 2974) on 224.2.127.254:9875 (IPv4) or
+    /// `ff0e::2:7ffe` (IPv6), with the stream name as session name. Multicast only.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sap: bool,
+    /// Join the destination multicast group on the sending socket, for switches that only
+    /// forward a group with a member on the port. Multicast only.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub join: bool,
+    /// Re-create the output socket every day at this local time, `HH:MM` (24 hours).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^([01][0-9]|2[0-3]):[0-5][0-9]$"))]
+    pub reload: Option<String>,
+    /// DSCP value (0 to 63) of the outgoing packets; written as the upper six bits of the
+    /// IPv4 TOS byte or the IPv6 traffic class (46 = EF, 34 = AF41).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 63))]
+    pub dscp: Option<u8>,
+}
+
+impl UdpOutput {
+    /// The `reload` time as `(hour, minute)`; `Ok(None)` when not set.
+    pub fn reload_time(&self) -> Result<Option<(u8, u8)>, String> {
+        self.reload.as_deref().map(parse_hhmm).transpose()
+    }
+}
+
+/// Parses `HH:MM` (24-hour clock, leading zeros required).
+pub fn parse_hhmm(value: &str) -> Result<(u8, u8), String> {
+    let invalid = || format!("`{value}` is not a time of day as HH:MM");
+    let (h, m) = value.split_once(':').ok_or_else(invalid)?;
+    if h.len() != 2 || m.len() != 2 {
+        return Err(invalid());
+    }
+    let hour: u8 = h.parse().map_err(|_| invalid())?;
+    let minute: u8 = m.parse().map_err(|_| invalid())?;
+    if hour > 23 || minute > 59 {
+        return Err(invalid());
+    }
+    Ok((hour, minute))
+}
+
+/// Checks the syntax of an SRT packet filter string (`SRTO_PACKETFILTER`), for example
+/// `fec,cols:10,rows:5`: a filter type followed by `key:value` pairs. libsrt checks the
+/// values itself when the socket is configured.
+pub fn check_packetfilter(value: &str) -> Result<(), String> {
+    if value.is_empty() || value.len() > 512 {
+        return Err("must be 1 to 512 characters long".into());
+    }
+    let mut parts = value.split(',');
+    let kind = parts.next().unwrap_or_default();
+    if kind.is_empty() || !kind.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err("must start with a filter type such as `fec`".into());
+    }
+    for part in parts {
+        let Some((key, val)) = part.split_once(':') else {
+            return Err(format!("`{part}` is not a key:value pair"));
+        };
+        let token = |s: &str| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        };
+        if !token(key) || !token(val) {
+            return Err(format!("`{part}` is not a key:value pair"));
+        }
+    }
+    Ok(())
 }
 
 /// MPEG-TS over HTTP.
@@ -285,6 +367,31 @@ pub struct SrtOutput {
     /// `auth.play`. `allow`, `deny` and `backend` apply to SRT; `require` does not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play: Option<PlayPolicy>,
+    /// libsrt packet filter (`SRTO_PACKETFILTER`), for example `fec,cols:10,rows:5` for
+    /// forward error correction. The peer must support the same filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packetfilter: Option<String>,
+    /// Maximum send bandwidth in kbit/s, retransmissions included (`SRTO_MAXBW`).
+    /// Default: libsrt's (1 Gbit/s in live mode), or relative to the input rate when
+    /// `inputbw_kbps` or `oheadbw` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub maxbw_kbps: Option<u64>,
+    /// Expected input rate in kbit/s (`SRTO_INPUTBW`); the bandwidth limit is this rate plus
+    /// `oheadbw` percent. Default: libsrt measures the input rate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub inputbw_kbps: Option<u64>,
+    /// Bandwidth for retransmissions in percent above the input rate, 5 to 100
+    /// (`SRTO_OHEADBW`; libsrt default 25). Not together with `maxbw_kbps`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 5, max = 100))]
+    pub oheadbw: Option<u8>,
+    /// Log the libsrt statistics of every connection every this many seconds as one JSON
+    /// line (log target `gammity::srt::stats`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub statsout_s: Option<u32>,
 }
 
 /// When preview images are produced.

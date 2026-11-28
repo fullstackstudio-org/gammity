@@ -276,6 +276,12 @@ impl Ctx<'_> {
                 }
                 ("srt", "passphrase") => self.set(&what, "passphrase", value.into()),
                 ("srt", "streamid") => self.set(&what, "streamid", value.into()),
+                ("srt", "packetfilter") => self.set(&what, "packetfilter", value.into()),
+                ("srt", "statsout") => {
+                    if let Some(n) = self.number(&key, &value, 1, u64::from(u32::MAX)) {
+                        self.set(&what, "statsout_s", n.into());
+                    }
+                }
                 ("srt", "latency") => {
                     if let Some(n) = self.number(&key, &value, 0, u64::from(u32::MAX)) {
                         self.set(&what, "latency_ms", n.into());
@@ -493,7 +499,7 @@ mod tests {
     fn srt_caller_url() {
         let (input, findings) = run(json!({
             "type": "srt", "id": "a",
-            "url": "srt://203.0.113.5:9000#passphrase=0123456789abc&latency=200&streamid=live%2Fa&pbkeylen=32&connect_timeout=3&timeout=8"
+            "url": "srt://203.0.113.5:9000#passphrase=0123456789abc&latency=200&streamid=live%2Fa&pbkeylen=32&connect_timeout=3&timeout=8&packetfilter=fec,cols:10,rows:5&statsout=10"
         }));
         assert!(findings.is_empty(), "{findings:?}");
         assert!(input.get("url").is_none());
@@ -506,6 +512,8 @@ mod tests {
         assert_eq!(input["pbkeylen"], 32);
         assert_eq!(input["connect_timeout_s"], 3);
         assert_eq!(input["timeout_s"], 8);
+        assert_eq!(input["packetfilter"], "fec,cols:10,rows:5");
+        assert_eq!(input["statsout_s"], 10);
     }
 
     #[test]

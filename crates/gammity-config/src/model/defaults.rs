@@ -91,6 +91,7 @@ default_value!(srt_connect_timeout_s: u32 = 5);
 // outputs
 default_value!(udp_ttl: u8 = 32);
 default_value!(udp_packets_per_datagram: u8 = 7);
+default_value!(udp_ts_size: u16 = 188);
 default_value!(segment_s: u32 = 4);
 default_value!(hls_window: u32 = 5);
 default_value!(preview_interval_s: u32 = 30);

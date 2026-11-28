@@ -23,6 +23,10 @@ size_t gammity_srt_layout(int what)
     case 12: return (size_t)SRT_REJ_BADSECRET;
     case 13: return (size_t)SRTS_NONEXIST;
     case 14: return (size_t)SRT_ENOSERVER;
+    case 15: return (size_t)SRTO_MAXBW;
+    case 16: return (size_t)SRTO_INPUTBW;
+    case 17: return (size_t)SRTO_OHEADBW;
+    case 18: return (size_t)SRTO_PACKETFILTER;
     default: return 0;
     }
 }
