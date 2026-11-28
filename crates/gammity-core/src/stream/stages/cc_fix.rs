@@ -166,6 +166,9 @@ mod tests {
             output: None,
             pcr_pid: Some(0x100),
             input_service: None,
+            ca_mode: crate::stream::stages::CaMode::Pass,
+            ca: None,
+            ca_pids: Vec::new(),
         }));
         c
     }

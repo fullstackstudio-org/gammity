@@ -72,10 +72,11 @@ pub use stream::control::{
     BackupHandle, BackupStatus, InputBackupStatus, StreamEvent, StreamEventKind, StreamEvents,
     SwitchRecord,
 };
+pub use stream::health::HealthSignal;
 pub use stream::on_demand::{OnDemand, Wake};
 pub use stream::stages::{
-    EitFeed, EitPolicy, LiveEit, PidMapping, ProcessingSpec, ProcessorFactory, PsiMode,
-    PsiVersionStore,
+    CaMode, CaPlan, CaSelect, EitFeed, EitPolicy, LiveEit, PidMapping, ProcessingSpec,
+    ProcessorFactory, ProgramPlan, PsiMode, PsiVersionStore, StageFactory, StageSlot,
 };
 pub use stream::{
     CarryState, InputSlotSpec, PacketStage, PassAll, PassthroughPipeline, Pipeline,

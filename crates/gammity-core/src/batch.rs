@@ -159,6 +159,13 @@ impl TsBatch {
             .iter_mut()
     }
 
+    /// The window packets as one mutable slice of whole packets (for batch processing such as
+    /// descrambling in place).
+    pub fn packets_mut(&mut self) -> &mut [[u8; TS_PACKET_SIZE]] {
+        let start = self.window_start();
+        self.buf[start..].as_chunks_mut::<TS_PACKET_SIZE>().0
+    }
+
     /// Keeps only the window packets for which `keep` returns true, compacting in place and
     /// preserving order. `keep` may also rewrite the packet. Returns the number dropped.
     pub fn retain(&mut self, mut keep: impl FnMut(&mut [u8]) -> bool) -> usize {

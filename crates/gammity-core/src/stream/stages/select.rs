@@ -12,6 +12,12 @@
 //!   PSI is still followed so that later stages know the PCR PID and selectors in `drop_pids`
 //!   can be resolved.
 //!
+//! CA data (see [`super::ca`]): the selector also follows the CAT. When the input on air
+//! descrambles ([`ProcessingSpec::ca_select`]) the plan carries a [`CaPlan`] and the selector
+//! copies its ECM (and EMM) PIDs into the batch for the descrambler stage even when the table
+//! drops them; `filter_remap` removes them again unless `processing.ca` passes them. An input
+//! switch to an input with a different CA selection rebuilds the plan.
+//!
 //! On an input switch the PSI state is forgotten (the new input's PAT/PMT/SDT are parsed
 //! afresh) but the current plan stays in force until the new PMT arrives, so identical
 //! redundant inputs switch without a gap. A program that disappears from the PAT also leaves
@@ -22,14 +28,15 @@
 use std::sync::Arc;
 
 use gammity_ts::TsPacket;
-use gammity_ts::packet::{PID_NULL, PID_PAT, TS_PACKET_SIZE};
+use gammity_ts::packet::{PID_CAT, PID_NULL, PID_PAT, TS_PACKET_SIZE};
 use gammity_ts::psi::{PID_EIT, PID_SDT};
 
 use crate::analyzer::psi::{ProgramFilter, PsiTracker};
 use crate::batch::TsBatch;
 use crate::chunk::TsChunk;
+use crate::stream::stages::ca::{CaPlan, CatWatcher, is_scrambled_program};
 use crate::stream::stages::filter_remap::PidTable;
-use crate::stream::stages::psi_builder::{InputService, PmtHook, build_output};
+use crate::stream::stages::psi_builder::{CaContext, InputService, PmtHook, build_output_with};
 use crate::stream::stages::si::{EitIds, EitRewriter, SdtWatcher};
 use crate::stream::stages::{EitPolicy, InputProgram, ProcessingSpec, ProgramPlan, PsiMode};
 use crate::stream::{Selector, StageCtx};
@@ -41,6 +48,7 @@ pub struct ProgramSelector {
     hooks: Arc<[Arc<dyn PmtHook>]>,
     psi: PsiTracker,
     sdt: SdtWatcher,
+    cat: CatWatcher,
     eit: EitRewriter,
     /// Ids the EIT is rewritten to, from the current plan (regenerate mode, EIT passes).
     eit_ids: Option<EitIds>,
@@ -49,6 +57,8 @@ pub struct ProgramSelector {
     /// The program followed now: the `pnr` of the input on air ([`StageCtx::input_pnr`]),
     /// else the spec's.
     pnr: Option<u16>,
+    /// Index of the input slot on air ([`StageCtx::input`]).
+    slot: usize,
 }
 
 fn filter_for(pnr: Option<u16>) -> ProgramFilter {
@@ -65,10 +75,12 @@ impl ProgramSelector {
             hooks: Arc::from(Vec::new()),
             psi: PsiTracker::new(filter),
             sdt: SdtWatcher::default(),
+            cat: CatWatcher::default(),
             eit: EitRewriter::default(),
             eit_ids: None,
             plan: None,
             generation: 0,
+            slot: 0,
         };
         if s.spec.psi_mode == PsiMode::Passthrough {
             s.publish(None, None);
@@ -102,6 +114,13 @@ impl ProgramSelector {
     /// Builds and installs a new plan for `input`.
     fn publish(&mut self, input: Option<InputProgram>, input_service: Option<InputService>) {
         self.generation += 1;
+        let ca_mode = self.spec.ca_mode_for(self.slot);
+        let cat = self.cat.cat();
+        let ca = match (self.spec.ca_select_for(self.slot), &input) {
+            (Some(select), Some(i)) => Some(CaPlan::build(&i.pmt, cat.as_ref(), select)),
+            _ => None,
+        };
+        let ca_pids = ca.as_ref().map(CaPlan::pids).unwrap_or_default();
         let plan = match (self.spec.psi_mode, input) {
             (PsiMode::Passthrough, input) => {
                 let table = PidTable::passthrough(&self.spec, input.as_ref());
@@ -117,10 +136,18 @@ impl ProgramSelector {
                     output: None,
                     pcr_pid,
                     input_service,
+                    ca_mode,
+                    ca,
+                    ca_pids,
                 }
             }
             (PsiMode::Regenerate, Some(input)) => {
-                let (table, output, pcr_pid) = build_output(&self.spec, &input, &self.hooks);
+                let ctx = CaContext {
+                    mode: ca_mode,
+                    cat: cat.as_ref(),
+                };
+                let (table, output, pcr_pid) =
+                    build_output_with(&self.spec, &input, &self.hooks, ctx);
                 ProgramPlan {
                     generation: self.generation,
                     mode: PsiMode::Regenerate,
@@ -129,6 +156,9 @@ impl ProgramSelector {
                     output: Some(output),
                     pcr_pid,
                     input_service,
+                    ca_mode,
+                    ca,
+                    ca_pids,
                 }
             }
             (PsiMode::Regenerate, None) => return,
@@ -173,6 +203,20 @@ impl ProgramSelector {
         self.publish(Some(input), service);
     }
 
+    /// A new CAT matters for a scrambled program (EMM PIDs pass or are collected).
+    fn on_cat_change(&mut self) {
+        let Some(plan) = &self.plan else { return };
+        let Some(input) = plan.input.clone() else {
+            return;
+        };
+        let emm = self.spec.ca_select_for(self.slot).is_some_and(|s| s.emm);
+        if !emm && !is_scrambled_program(&input.pmt) {
+            return;
+        }
+        let service = plan.input_service.clone();
+        self.publish(Some(input), service);
+    }
+
     fn on_sdt_change(&mut self) {
         let Some(plan) = &self.plan else { return };
         let Some(input) = plan.input.clone() else {
@@ -189,6 +233,15 @@ impl ProgramSelector {
 impl Selector for ProgramSelector {
     fn select(&mut self, chunk: &TsChunk, batch: &mut TsBatch, ctx: &mut StageCtx) {
         self.follow_pnr(ctx);
+        // The first input on air can be any slot (no switch announces it).
+        if ctx.input != self.slot {
+            let ca_changed =
+                self.spec.ca_select_for(self.slot) != self.spec.ca_select_for(ctx.input);
+            self.slot = ctx.input;
+            if ca_changed && let Some(plan) = self.plan.clone() {
+                self.publish(plan.input.clone(), plan.input_service.clone());
+            }
+        }
         let data = chunk.data();
         // Copy runs of consecutive wanted packets with one call each.
         let mut run: Option<usize> = None;
@@ -200,6 +253,9 @@ impl Selector for ProgramSelector {
             }
             if pid == PID_SDT && self.sdt.push(&pkt) {
                 self.on_sdt_change();
+            }
+            if pid == PID_CAT && self.cat.push(&pkt) {
+                self.on_cat_change();
             }
             let regenerate = self
                 .plan
@@ -222,13 +278,13 @@ impl Selector for ProgramSelector {
             let wanted = match &self.plan {
                 None => false,
                 Some(plan) => match plan.mode {
-                    PsiMode::Passthrough => plan.table.passes(pid),
+                    PsiMode::Passthrough => plan.table.passes(pid) || plan.copies_for_ca(pid),
                     // PSI of the input is regenerated, never copied.
                     PsiMode::Regenerate => {
                         pid != PID_PAT
                             && pid != PID_SDT
                             && plan.input.as_ref().is_none_or(|i| i.pmt_pid != pid)
-                            && plan.table.passes(pid)
+                            && (plan.table.passes(pid) || plan.copies_for_ca(pid))
                     }
                 },
             };
@@ -256,21 +312,32 @@ impl Selector for ProgramSelector {
 
     fn on_input_switch(&mut self, ctx: &mut StageCtx) {
         self.follow_pnr(ctx);
+        let ca_changed = self.spec.ca_select_for(self.slot) != self.spec.ca_select_for(ctx.input);
+        self.slot = ctx.input;
         self.psi.reset();
         self.sdt.reset();
+        self.cat.reset();
         self.eit.reset();
         // The stream task switches only once the new input's PAT/PMT are known; take its
         // program from there, so a different PID layout does not wait for the next PMT. An
         // identical program keeps the current plan (and the PMT version).
-        if let Some(input) = ctx
+        let known = ctx
             .input_psi
             .as_deref()
-            .and_then(|psi| self.program_in(psi))
-        {
-            let unchanged = self
-                .plan
-                .as_ref()
-                .is_some_and(|p| p.input.as_ref() == Some(&input));
+            .and_then(|psi| self.program_in(psi));
+        // The CA handling follows the input on air: rebuild with the current program when only
+        // the CA selection differs and the new input's PSI is not known yet.
+        let known = known.or_else(|| {
+            ca_changed
+                .then(|| self.plan.as_ref().and_then(|p| p.input.clone()))
+                .flatten()
+        });
+        if let Some(input) = known {
+            let unchanged = !ca_changed
+                && self
+                    .plan
+                    .as_ref()
+                    .is_some_and(|p| p.input.as_ref() == Some(&input));
             if !unchanged {
                 let service = self
                     .plan

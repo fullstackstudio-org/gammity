@@ -1348,3 +1348,284 @@ fn generate_without_feed_sends_no_eit() {
     let s = &sdts(&run)[0].1.services[0];
     assert!(!s.eit_present_following && !s.eit_schedule);
 }
+
+// ---------------------------------------------------------------------------------------------
+// CA hooks (task 8.3): stage slot, CaPlan, processing.ca.
+
+use gammity_core::stream::stages::{CaMode, CaPlan, CaSelect, StageFactory, StageSlot};
+use gammity_core::{PacketStage, ProgramPlan};
+use gammity_ts::descriptor::CaDescriptor;
+use gammity_ts::{Cat, Descriptor, KnownDescriptor};
+use std::sync::{Arc, Mutex};
+
+fn ca_desc(caid: u16, pid: u16) -> Descriptor {
+    KnownDescriptor::Ca(CaDescriptor {
+        ca_system_id: caid,
+        ca_pid: pid,
+        private_data: Vec::new(),
+    })
+    .to_descriptor()
+    .expect("ca descriptor")
+}
+
+/// PMT of a scrambled program: program-level CA descriptor 0x0B00 -> ECM `ecm`, and the audio
+/// with its own 0x0D00 -> ECM 0x510.
+fn scrambled_pmt(version: u8, ecm: u16) -> Vec<u8> {
+    Pmt {
+        program_number: 1,
+        version,
+        current_next: true,
+        section_number: 0,
+        last_section_number: 0,
+        pcr_pid: 0x100,
+        program_descriptors: vec![ca_desc(0x0B00, ecm)],
+        streams: vec![
+            PmtStream {
+                stream_type: 0x1B,
+                pid: 0x100,
+                descriptors: Vec::new(),
+            },
+            PmtStream {
+                stream_type: 0x0F,
+                pid: 0x101,
+                descriptors: vec![ca_desc(0x0D00, 0x510)],
+            },
+        ],
+    }
+    .to_section()
+    .expect("pmt")
+}
+
+/// A scrambled SPTS with ECMs on `ecm` and 0x510, a CAT naming EMM PID 0x700 and EMMs on it.
+fn scrambled_stream(phases: &[(u8, u16)]) -> (Vec<u8>, Vec<Duration>) {
+    let pat = Pat::new(
+        1,
+        0,
+        vec![PatEntry {
+            program_number: 1,
+            pid: 0x1000,
+        }],
+    )
+    .to_section()
+    .expect("pat");
+    let cat = Cat::new(0, vec![ca_desc(0x0B00, 0x700)])
+        .to_section()
+        .expect("cat");
+    let mut s = Synth {
+        out: Vec::new(),
+        cc: Default::default(),
+    };
+    for &(version, ecm) in phases {
+        let pmt = scrambled_pmt(version, ecm);
+        for _ in 0..20 {
+            s.section(0, &pat);
+            s.section(1, &cat);
+            s.section(0x1000, &pmt);
+            for pid in [ecm, 0x510, 0x700] {
+                s.es(pid);
+            }
+            for _ in 0..10 {
+                s.es(0x100);
+                s.es(0x101);
+            }
+        }
+    }
+    let n = s.out.len() / TS_PACKET_SIZE;
+    (s.out, (0..n as u64).map(Duration::from_millis).collect())
+}
+
+/// What a test stage in a slot saw.
+#[derive(Debug, Default)]
+struct Seen {
+    pids: std::collections::BTreeSet<u16>,
+    plans: Vec<Option<CaPlan>>,
+    modes: Vec<CaMode>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Spy(Arc<Mutex<Seen>>);
+
+struct SpyStage(Spy, Option<u64>);
+
+impl PacketStage for SpyStage {
+    fn process(&mut self, batch: &mut TsBatch, ctx: &mut StageCtx) {
+        let mut seen = self.0.0.lock().expect("spy");
+        for p in batch.iter() {
+            seen.pids.insert(TsPacket::new(p).pid());
+        }
+        if let Some(plan) = ctx.program.as_deref()
+            && self.1 != Some(plan.generation)
+        {
+            self.1 = Some(plan.generation);
+            let plan: &ProgramPlan = plan;
+            seen.plans.push(plan.ca.clone());
+            seen.modes.push(plan.ca_mode);
+        }
+    }
+}
+
+impl StageFactory for Spy {
+    fn build(&self) -> Box<dyn PacketStage> {
+        Box::new(SpyStage(self.clone(), None))
+    }
+}
+
+fn run_ca(spec: ProcessingSpec, data: &[u8], times: &[Duration]) -> (Run, Spy) {
+    let spy = Spy::default();
+    let factory =
+        ProcessorFactory::new(spec).with_stage(StageSlot::AfterSelect, Arc::new(spy.clone()));
+    let mut run = Run {
+        out: Vec::new(),
+        times: Vec::new(),
+    };
+    Driver::with_factory(&factory).feed(data, times, 1, &mut run);
+    (run, spy)
+}
+
+fn last_pmt(run: &Run) -> Pmt {
+    let s = sections(run, 0x1000);
+    Pmt::parse(&s.last().expect("an output PMT").1).expect("CRC")
+}
+
+fn ca_pids_in(pmt: &Pmt) -> Vec<u16> {
+    let all = pmt
+        .program_descriptors
+        .iter()
+        .chain(pmt.streams.iter().flat_map(|s| s.descriptors.iter()));
+    all.filter_map(|d| match d.known() {
+        Ok(Some(KnownDescriptor::Ca(ca))) => Some(ca.ca_pid),
+        _ => None,
+    })
+    .collect()
+}
+
+#[test]
+fn descrambling_input_gets_a_ca_plan_and_strip_removes_ca_data() {
+    let (data, times) = scrambled_stream(&[(0, 0x500)]);
+    let spec = ProcessingSpec {
+        ca_select: vec![Some(CaSelect {
+            emm: true,
+            ..CaSelect::default()
+        })],
+        ..ProcessingSpec::default()
+    };
+    let (run, spy) = run_ca(spec, &data, &times);
+    let seen = spy.0.lock().expect("spy");
+    // The stage after select sees the ECM and EMM PIDs and the CAT.
+    for pid in [0x500, 0x510, 0x700, 0x001] {
+        assert!(seen.pids.contains(&pid), "stage sees {pid:#x}");
+    }
+    let plan = seen.plans.last().cloned().flatten().expect("a CA plan");
+    let ecm: Vec<(u16, u16, Vec<u16>)> = plan
+        .ecm
+        .iter()
+        .map(|e| (e.pid, e.caid, e.es_pids.clone()))
+        .collect();
+    assert_eq!(
+        ecm,
+        vec![(0x500, 0x0B00, vec![0x100]), (0x510, 0x0D00, vec![0x101])],
+        "program level covers the video, the audio's own descriptor wins"
+    );
+    assert_eq!(
+        plan.emm.iter().map(|e| e.pid).collect::<Vec<_>>(),
+        vec![0x700]
+    );
+    assert_eq!(
+        seen.modes.last(),
+        Some(&CaMode::Strip),
+        "auto strips while descrambling"
+    );
+    // Nothing of it reaches the output, and the PMT has no CA descriptor.
+    for pid in [0x500, 0x510, 0x700, 0x001] {
+        assert_eq!(run.count(pid), 0, "{pid:#x} stripped");
+    }
+    assert!(ca_pids_in(&last_pmt(&run)).is_empty());
+    assert!(run.count(0x100) > 0 && run.count(0x101) > 0);
+}
+
+#[test]
+fn caid_filter_keeps_only_the_wanted_ecm() {
+    let (data, times) = scrambled_stream(&[(0, 0x500)]);
+    let spec = ProcessingSpec {
+        ca_select: vec![Some(CaSelect {
+            caids: vec![0x0D00],
+            ..CaSelect::default()
+        })],
+        ..ProcessingSpec::default()
+    };
+    let (_, spy) = run_ca(spec, &data, &times);
+    let seen = spy.0.lock().expect("spy");
+    let plan = seen.plans.last().cloned().flatten().expect("a CA plan");
+    assert_eq!(plan.ecm.len(), 1);
+    assert_eq!(plan.ecm[0].pid, 0x510);
+    assert!(plan.emm.is_empty(), "EMM not asked for");
+    assert!(
+        !seen.pids.contains(&0x700),
+        "EMM PID not copied without emm"
+    );
+}
+
+#[test]
+fn pass_forwards_ecm_cat_and_emm_with_consistent_remap() {
+    let (data, times) = scrambled_stream(&[(0, 0x500)]);
+    // The video is remapped onto the ECM PID: the ECM moves and its descriptor follows.
+    let spec = ProcessingSpec {
+        pid_map: vec![map(0x100, 0x500)],
+        ..ProcessingSpec::default()
+    };
+    let (run, spy) = run_ca(spec, &data, &times);
+    assert_eq!(spy.0.lock().expect("spy").modes.last(), Some(&CaMode::Pass));
+    assert!(spy.0.lock().expect("spy").plans.iter().all(Option::is_none));
+    let pmt = last_pmt(&run);
+    assert_eq!(ca_pids_in(&pmt), vec![0x1F00, 0x510]);
+    assert!(run.count(0x1F00) > 0, "moved ECM passes");
+    assert!(run.count(0x510) > 0, "ECM passes");
+    assert!(run.count(0x001) > 0, "CAT passes");
+    assert!(run.count(0x700) > 0, "EMM passes");
+    // Explicit strip on an input that does not descramble.
+    let spec = ProcessingSpec {
+        ca: CaMode::Strip,
+        ..ProcessingSpec::default()
+    };
+    let (run, _) = run_ca(spec, &data, &times);
+    for pid in [0x500, 0x510, 0x700, 0x001] {
+        assert_eq!(run.count(pid), 0);
+    }
+    assert!(ca_pids_in(&last_pmt(&run)).is_empty());
+}
+
+#[test]
+fn a_new_pmt_version_with_another_ecm_pid_replaces_the_plan() {
+    let (data, times) = scrambled_stream(&[(0, 0x500), (1, 0x520)]);
+    let spec = ProcessingSpec {
+        ca_select: vec![Some(CaSelect {
+            caids: vec![0x0B00],
+            ..CaSelect::default()
+        })],
+        ..ProcessingSpec::default()
+    };
+    let (_, spy) = run_ca(spec, &data, &times);
+    let seen = spy.0.lock().expect("spy");
+    let ecm_pids: Vec<Vec<u16>> = seen
+        .plans
+        .iter()
+        .flatten()
+        .map(|p| p.ecm.iter().map(|e| e.pid).collect())
+        .collect();
+    assert_eq!(ecm_pids.first(), Some(&vec![0x500]));
+    assert_eq!(ecm_pids.last(), Some(&vec![0x520]));
+    assert!(seen.pids.contains(&0x520));
+}
+
+#[test]
+fn an_inert_stage_leaves_clear_streams_byte_identical() {
+    let data = fixture("h264_aac_spts.ts");
+    let times = packet_times(&data);
+    let mut plain = Run {
+        out: Vec::new(),
+        times: Vec::new(),
+    };
+    Driver::new(ProcessingSpec::default()).feed(&data, &times, 1, &mut plain);
+    let (with_stage, _) = run_ca(ProcessingSpec::default(), &data, &times);
+    assert_eq!(plain.bytes(), with_stage.bytes());
+}

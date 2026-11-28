@@ -1,0 +1,27 @@
+[package]
+name = "gammity-cas"
+description = "Conditional access for gammity: descrambling stage, key slots and BISS."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+arc-swap.workspace = true
+des = "=0.9.0"
+gammity-config.workspace = true
+gammity-core.workspace = true
+gammity-csa.workspace = true
+gammity-ts.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+bytes.workspace = true
+tokio = { workspace = true, features = ["sync", "rt", "time", "macros", "test-util"] }
+
+[lints]
+workspace = true

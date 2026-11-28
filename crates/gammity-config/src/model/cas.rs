@@ -188,8 +188,8 @@ pub struct BissDescramble {
     pub on_missing_key: OnMissingKey,
 }
 
-/// BISS mode E descrambling: an encrypted session word carried in the stream, opened with
-/// the identifier known to the receiver.
+/// BISS mode E descrambling: the encrypted session word given by the provider, decrypted
+/// (DES) with the injected identifier of the receiver.
 ///
 /// BISS mode E (EBU Tech 3292); not verified against hardware.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

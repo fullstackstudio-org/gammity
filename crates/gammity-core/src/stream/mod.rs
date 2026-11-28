@@ -99,6 +99,10 @@ pub struct InputSlotSpec {
     pub initial_delay: Duration,
     /// Analyzer of the raw TS of this input, fed while the input runs.
     pub analyzer: AnalyzerHandle,
+    /// When set, the `scrambled` failover criterion comes from this signal (written by a
+    /// processing stage such as a descrambler) instead of the raw analyzer; see
+    /// [`health::HealthSignal`].
+    pub health: Option<health::HealthSignal>,
 }
 
 impl InputSlotSpec {
@@ -112,6 +116,7 @@ impl InputSlotSpec {
             priority: 1,
             initial_delay: Duration::from_secs(5),
             analyzer: AnalyzerHandle::new(),
+            health: None,
         }
     }
 
@@ -119,6 +124,13 @@ impl InputSlotSpec {
     #[must_use]
     pub fn with_priority(mut self, priority: u32) -> Self {
         self.priority = priority;
+        self
+    }
+
+    /// Takes the `scrambled` criterion from `signal` (see [`health::HealthSignal`]).
+    #[must_use]
+    pub fn with_health_signal(mut self, signal: health::HealthSignal) -> Self {
+        self.health = Some(signal);
         self
     }
 

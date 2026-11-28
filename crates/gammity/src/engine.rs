@@ -261,6 +261,8 @@ impl Engine {
             versions: &self.versions,
             settings,
             failover: &config.settings.failover,
+            adapters: &config.adapters,
+            softcams: &config.softcam,
         };
         let b = wiring::build_stream(stream, ctx, &mut extras.analyzers);
         for w in &b.runtime.warnings {
