@@ -18,17 +18,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use gammity_config::model::{LogFormat, LogLevel, Logging};
 use gammity_config::{Config, ConfigEvent, ConfigStore};
 use gammity_core::TaskTracker;
 use tokio::sync::broadcast::error::RecvError;
-use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::util::SubscriberInitExt;
-use tracing_subscriber::{EnvFilter, Registry, reload};
 
 use crate::engine::Engine;
 use crate::epg;
 use crate::http::Listeners;
+use crate::logging::LogControl;
 
 /// How long leftover tasks get after streams and listeners stopped.
 const FINAL_GRACE: Duration = Duration::from_secs(3);
@@ -115,6 +112,8 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     let mut eit = epg::EitGenerators::new(epg.store().clone(), &tracker, &cancel);
     api.start();
     let mut listeners = Listeners::new(play.clone(), Some(api.clone()));
+    let mut monitoring =
+        gammity_api::monitoring::MonitoringManager::new(api.clone(), cancel.child_token());
 
     // Subscribe before the first apply so no change can slip in between.
     let mut events = store.subscribe();
@@ -123,6 +122,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     engine.apply(Arc::clone(&config)).await;
     epg::apply(&epg, &config);
     epg::apply_eit(&mut eit, &engine, &config);
+    monitoring.apply(&config.monitoring.exporters);
     let failed = listeners
         .apply(&config.http.listeners, config.users.len())
         .await;
@@ -142,9 +142,15 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     spawn_signal_handlers(&store, &cancel);
 
     let mut applied_logging = config.logging.clone();
+    // Play clients of idle on-demand streams ask for them here; idle ones stop on a tick.
+    let mut wakes = engine.take_wake_receiver();
+    let mut idle_tick = tokio::time::interval(Duration::from_secs(1));
+    idle_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             () = cancel.cancelled() => break,
+            Some(wake) = recv_wake(&mut wakes) => engine.wake(&wake),
+            _ = idle_tick.tick() => engine.on_demand_tick().await,
             event = events.recv() => match event {
                 Ok(ConfigEvent::Changed { .. }) | Err(RecvError::Lagged(_)) => {
                     let config = store.config();
@@ -153,6 +159,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
                     // per request).
                     api.auth().prune();
                     apply_config(&store, &mut engine, &mut listeners, &epg, &mut eit, &config).await;
+                    monitoring.apply(&config.monitoring.exporters);
                     if config.logging != applied_logging {
                         log.apply(&config.logging);
                         api.logs().set_capacity(
@@ -179,6 +186,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     tracing::info!("shutting down");
     epg.shutdown();
     eit.shutdown();
+    monitoring.shutdown();
     tokio::join!(engine.shutdown(), listeners.shutdown());
     tracker.close();
     if tokio::time::timeout(FINAL_GRACE, tracker.wait())
@@ -188,6 +196,16 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         tracing::warn!(tasks = tracker.len(), "tasks still running at shutdown");
     }
     Ok(())
+}
+
+/// The next wake request, or pending forever when there is no receiver.
+async fn recv_wake(
+    rx: &mut Option<tokio::sync::mpsc::Receiver<gammity_core::Wake>>,
+) -> Option<gammity_core::Wake> {
+    match rx {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
 }
 
 /// Applies the store's current config to the engine and the listeners.
@@ -250,61 +268,4 @@ fn spawn_signal_handlers(store: &ConfigStore, cancel: &tokio_util::sync::Cancell
             let _ = tokio::task::spawn_blocking(move || store.reload()).await;
         }
     });
-}
-
-/// The log filter, switchable at runtime from `logging.level`. `RUST_LOG` overrides the config.
-struct LogControl {
-    handle: reload::Handle<EnvFilter, Registry>,
-    from_env: bool,
-}
-
-fn level_name(level: LogLevel) -> &'static str {
-    match level {
-        LogLevel::Error => "error",
-        LogLevel::Warn => "warn",
-        LogLevel::Info => "info",
-        LogLevel::Debug => "debug",
-        LogLevel::Trace => "trace",
-    }
-}
-
-impl LogControl {
-    fn init(logging: &Logging, logs: &gammity_api::LogBuffer) -> Self {
-        let (filter, from_env) = match EnvFilter::try_from_default_env() {
-            Ok(f) => (f, true),
-            Err(_) => (EnvFilter::new(level_name(logging.level)), false),
-        };
-        let (layer, handle) = reload::Layer::new(filter);
-        tracing_subscriber::registry()
-            .with(layer)
-            .with(tracing_subscriber::fmt::layer().with_writer(std::io::stdout))
-            .with(logs.layer())
-            .init();
-        warn_unsupported(logging);
-        Self { handle, from_env }
-    }
-
-    fn apply(&self, logging: &Logging) {
-        warn_unsupported(logging);
-        if self.from_env {
-            tracing::info!("logging.level changed, but RUST_LOG is set and takes precedence");
-            return;
-        }
-        match self
-            .handle
-            .reload(EnvFilter::new(level_name(logging.level)))
-        {
-            Ok(()) => tracing::info!(level = level_name(logging.level), "log level changed"),
-            Err(e) => tracing::warn!("cannot change the log level: {e}"),
-        }
-    }
-}
-
-fn warn_unsupported(logging: &Logging) {
-    if logging.format == LogFormat::Json {
-        tracing::warn!("logging.format = \"json\" is not supported yet");
-    }
-    if logging.file.is_some() {
-        tracing::warn!("logging.file is not supported yet");
-    }
 }

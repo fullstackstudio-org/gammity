@@ -22,6 +22,7 @@ use crate::session::{SessionRegistry, SessionSnapshot};
 use crate::source::{SourceFactory, SourceKey};
 use crate::stream::StreamId;
 use crate::stream::control::{BackupHandle, StreamEvents};
+use crate::stream::on_demand::OnDemand;
 use crate::supervisor::{StreamInfo, SupervisorView};
 
 /// Whether a configured stream can run.
@@ -109,17 +110,26 @@ pub struct RuntimeRegistry {
     view: SupervisorView,
     sessions: SessionRegistry,
     events: StreamEvents,
+    on_demand: OnDemand,
 }
 
 impl RuntimeRegistry {
     /// An empty registry reading counters from `view` and sessions from `sessions`.
     pub fn new(view: SupervisorView, sessions: SessionRegistry) -> Self {
+        let streams = Arc::new(ArcSwap::from_pointee(BTreeMap::new()));
+        let on_demand = OnDemand::new(Arc::clone(&streams), view.clone(), sessions.clone());
         Self {
-            streams: Arc::new(ArcSwap::from_pointee(BTreeMap::new())),
+            streams,
             view,
             sessions,
             events: StreamEvents::new(),
+            on_demand,
         }
+    }
+
+    /// The on-demand state of the streams that start with their first viewer.
+    pub fn on_demand(&self) -> &OnDemand {
+        &self.on_demand
     }
 
     /// The stream event bus (input switches and failover events of every stream).

@@ -3905,6 +3905,11 @@
           "const": "starting",
           "description": "Just started or applied; no data yet.",
           "type": "string"
+        },
+        {
+          "const": "idle",
+          "description": "An on-demand stream that is stopped because nobody is watching; it starts with the\nnext viewer.",
+          "type": "string"
         }
       ]
     },

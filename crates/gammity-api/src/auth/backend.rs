@@ -240,7 +240,7 @@ impl fmt::Display for AskError {
 }
 
 /// reqwest needs a process-wide rustls crypto provider (feature `rustls-no-provider`).
-fn install_crypto_provider() {
+pub(crate) fn install_crypto_provider() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         // Err means another component installed a provider first, which is fine.

@@ -1,0 +1,357 @@
+//! Monitoring exporters against local test servers: InfluxDB line protocol (v2 and v1),
+//! webhooks with retry, and the Zabbix sender protocol.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use common::{Server, fixture};
+use serde_json::Value;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+/// One request a test server received.
+#[derive(Debug, Clone)]
+struct Captured {
+    request_line: String,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+}
+
+impl Captured {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+}
+
+/// A minimal HTTP server: records every request and answers with the status `answer` gives
+/// for the n-th request (0-based).
+async fn http_server(
+    answer: impl Fn(usize) -> u16 + Send + Sync + 'static,
+) -> (u16, Arc<Mutex<Vec<Captured>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen: Arc<Mutex<Vec<Captured>>> = Arc::default();
+    let log = Arc::clone(&seen);
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut conn, _)) = listener.accept().await else {
+                return;
+            };
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let (head_end, length) = loop {
+                let n = conn.read(&mut chunk).await.unwrap_or(0);
+                if n == 0 {
+                    break (0, 0);
+                }
+                raw.extend_from_slice(&chunk[..n]);
+                if let Some(i) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&raw[..i]).to_lowercase();
+                    let length = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    break (i + 4, length);
+                }
+            };
+            if head_end == 0 {
+                continue;
+            }
+            while raw.len() < head_end + length {
+                let n = conn.read(&mut chunk).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&chunk[..n]);
+            }
+            let head = String::from_utf8_lossy(&raw[..head_end - 4]).into_owned();
+            let mut lines = head.lines();
+            let request_line = lines.next().unwrap_or_default().to_owned();
+            let headers = lines
+                .filter_map(|l| l.split_once(':'))
+                .map(|(k, v)| (k.trim().to_lowercase(), v.trim().to_owned()))
+                .collect();
+            let n = {
+                let mut seen = log.lock().unwrap();
+                seen.push(Captured {
+                    request_line,
+                    headers,
+                    body: raw[head_end..].to_vec(),
+                });
+                seen.len() - 1
+            };
+            let status = answer(n);
+            let _ = conn
+                .write_all(
+                    format!(
+                        "HTTP/1.1 {status} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .await;
+        }
+    });
+    (port, seen)
+}
+
+async fn wait_for<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
+    for _ in 0..300 {
+        if let Some(v) = f() {
+            return v;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("timed out waiting for: {what}");
+}
+
+fn streams() -> String {
+    format!(
+        r#"{{ "id": "a", "inputs": [{{ "type": "file", "id": "f", "path": "{}" }}],
+              "outputs": [{{ "type": "http_ts", "id": "http" }}] }}"#,
+        fixture("h264_aac_spts.ts")
+    )
+}
+
+#[tokio::test]
+async fn influxdb_receives_line_protocol_for_v2_and_v1() {
+    let (v2_port, v2) = http_server(|_| 204).await;
+    let (v1_port, v1) = http_server(|_| 204).await;
+    let text = format!(
+        r#"{{ "version": 1,
+            "monitoring": {{ "exporters": [
+              {{ "type": "influxdb", "id": "v2", "url": "http://127.0.0.1:{v2_port}",
+                 "org": "my org", "bucket": "tv", "token": "secret-token", "interval_s": 1,
+                 "tags": {{ "site": "lab one" }} }},
+              {{ "type": "influxdb", "id": "v1", "api": "v1", "url": "http://127.0.0.1:{v1_port}/",
+                 "database": "gammity", "username": "writer", "password": "pw", "interval_s": 1 }}
+            ] }},
+            "streams": [{}] }}"#,
+        streams()
+    );
+    let s = Server::start("influx", &text).await;
+    s.wait_until("a is on air", async |s| {
+        s.row("a").await["status"] == "onair"
+    })
+    .await;
+
+    // Wait for a push that already sees the stream on air.
+    let req = wait_for("a v2 write with the stream on air", || {
+        v2.lock()
+            .unwrap()
+            .iter()
+            .find(|c| {
+                c.text()
+                    .contains("gammity_stream,site=lab\\ one,stream=a onair=1i")
+            })
+            .cloned()
+    })
+    .await;
+    assert_eq!(
+        req.request_line,
+        "POST /api/v2/write?org=my%20org&bucket=tv&precision=ns HTTP/1.1"
+    );
+    assert_eq!(req.headers["authorization"], "Token secret-token");
+    let body = req.text();
+    for measurement in [
+        "gammity_system,site=lab\\ one ",
+        "gammity_stream_sessions,protocol=http_ts,site=lab\\ one,stream=a sessions=0i",
+        "gammity_input,input=f,site=lab\\ one,stream=a up=1i,",
+        "gammity_output,output=http,site=lab\\ one,stream=a state=\"running\",",
+    ] {
+        assert!(body.contains(measurement), "{measurement}\n{body}");
+    }
+    // Every line ends with a nanosecond timestamp.
+    for line in body.lines() {
+        let ts = line.rsplit(' ').next().unwrap();
+        assert!(
+            ts.len() >= 18 && ts.chars().all(|c| c.is_ascii_digit()),
+            "{line}"
+        );
+    }
+
+    let req = wait_for("a v1 write", || v1.lock().unwrap().first().cloned()).await;
+    assert_eq!(
+        req.request_line,
+        "POST /write?db=gammity&precision=ns HTTP/1.1"
+    );
+    // Basic auth `writer:pw`.
+    assert_eq!(req.headers["authorization"], "Basic d3JpdGVyOnB3");
+    assert!(req.text().contains("gammity_stream,stream=a "));
+}
+
+#[tokio::test]
+async fn a_webhook_gets_failover_events_and_retries_failed_deliveries() {
+    // The first delivery fails, the second works.
+    let (port, seen) = http_server(|n| if n == 0 { 503 } else { 200 }).await;
+    let text = format!(
+        r#"{{ "version": 1,
+            "monitoring": {{ "exporters": [
+              {{ "type": "webhook", "id": "hook", "url": "http://127.0.0.1:{port}/events",
+                 "headers": {{ "X-Test": "hello" }}, "events": ["input_switch"], "retries": 3 }}
+            ] }},
+            "streams": [
+              {{ "id": "fo",
+                 "backup": {{ "down_after_s": 1, "initial_delay_s": 1, "start_delay_s": 1 }},
+                 "inputs": [
+                   {{ "type": "file", "id": "bad", "path": "/nonexistent/gammity-test.ts" }},
+                   {{ "type": "file", "id": "good", "path": "{}" }} ],
+                 "outputs": [{{ "type": "http_ts", "id": "http" }}] }} ] }}"#,
+        fixture("h264_aac_spts.ts")
+    );
+    let _s = Server::start("webhook", &text).await;
+    // The retry waits one second after the first failure.
+    let (first, second) = wait_for("two deliveries of the same event", || {
+        let seen = seen.lock().unwrap();
+        (seen.len() >= 2).then(|| (seen[0].clone(), seen[1].clone()))
+    })
+    .await;
+    assert_eq!(first.request_line, "POST /events HTTP/1.1");
+    assert_eq!(first.headers["x-test"], "hello");
+    assert_eq!(first.headers["content-type"], "application/json");
+    assert_eq!(first.body, second.body, "the retry sends the same event");
+    let event: Value = serde_json::from_slice(&second.body).unwrap();
+    assert_eq!(event["source"], "gammity");
+    assert_eq!(event["event"], "input_switch");
+    assert_eq!(event["stream"], "fo");
+    assert_eq!(event["from"], "bad");
+    assert_eq!(event["input"], "good");
+    assert!(event["time"].as_str().unwrap().ends_with('Z'));
+}
+
+#[tokio::test]
+async fn zabbix_receives_the_sender_packet() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let packets: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let log = Arc::clone(&packets);
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut conn, _)) = listener.accept().await else {
+                return;
+            };
+            let mut header = [0u8; 13];
+            conn.read_exact(&mut header).await.unwrap();
+            assert_eq!(&header[..5], b"ZBXD\x01");
+            let len = u64::from_le_bytes(header[5..13].try_into().unwrap());
+            let mut body = vec![0u8; usize::try_from(len).unwrap()];
+            conn.read_exact(&mut body).await.unwrap();
+            log.lock()
+                .unwrap()
+                .push(serde_json::from_slice(&body).unwrap());
+            let answer = br#"{"response":"success","info":"processed: 1; failed: 0; total: 1"}"#;
+            let mut out = b"ZBXD\x01".to_vec();
+            out.extend_from_slice(&(answer.len() as u64).to_le_bytes());
+            out.extend_from_slice(answer);
+            let _ = conn.write_all(&out).await;
+        }
+    });
+    let text = format!(
+        r#"{{ "version": 1,
+            "monitoring": {{ "exporters": [
+              {{ "type": "zabbix", "id": "zbx", "address": "127.0.0.1:{port}",
+                 "host": "gammity-lab", "interval_s": 1 }} ] }},
+            "streams": [{}] }}"#,
+        streams()
+    );
+    let s = Server::start("zabbix", &text).await;
+    s.wait_until("a is on air", async |s| {
+        s.row("a").await["status"] == "onair"
+    })
+    .await;
+    let request = wait_for("a push that sees the stream on air", || {
+        packets
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|p| {
+                p["data"].as_array().is_some_and(|d| {
+                    d.iter()
+                        .any(|i| i["key"] == "gammity.stream.onair[a]" && i["value"] == "1")
+                })
+            })
+            .cloned()
+    })
+    .await;
+    assert_eq!(request["request"], "sender data");
+    let items: HashMap<String, String> = request["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            assert_eq!(i["host"], "gammity-lab");
+            (
+                i["key"].as_str().unwrap().to_owned(),
+                i["value"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(items["gammity.streams"], "1");
+    assert_eq!(items["gammity.input.up[a,f]"], "1");
+    assert_eq!(items["gammity.output.state[a,http]"], "running");
+    let discovery: Value = serde_json::from_str(&items["gammity.streams.discovery"]).unwrap();
+    assert_eq!(discovery["data"][0]["{#STREAM}"], "a");
+}
+
+#[tokio::test]
+async fn a_dead_exporter_target_does_not_disturb_the_streams() {
+    // Nothing listens on port 1: every push fails, the stream still runs and plays.
+    let text = format!(
+        r#"{{ "version": 1,
+            "monitoring": {{ "exporters": [
+              {{ "type": "influxdb", "id": "dead", "url": "http://127.0.0.1:1", "org": "o",
+                 "bucket": "b", "interval_s": 1, "timeout_s": 1 }},
+              {{ "type": "webhook", "id": "deadhook", "url": "http://127.0.0.1:1/x",
+                 "retries": 1, "queue": 2 }} ] }},
+            "streams": [{}] }}"#,
+        streams()
+    );
+    let s = Server::start("dead-exporter", &text).await;
+    s.wait_until("a is on air", async |s| {
+        s.row("a").await["status"] == "onair"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(s.row("a").await["status"], "onair");
+    let (head, _conn) = s.open_stream("/play/a", 1316).await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+}
+
+#[tokio::test]
+async fn exporters_follow_config_changes() {
+    let (port, seen) = http_server(|_| 204).await;
+    let with = |interval: u32, enabled: bool| {
+        format!(
+            r#"{{ "version": 1,
+                "monitoring": {{ "exporters": [
+                  {{ "type": "influxdb", "id": "i", "url": "http://127.0.0.1:{port}", "org": "o",
+                     "bucket": "b", "interval_s": {interval}, "enabled": {enabled} }} ] }},
+                "streams": [{}] }}"#,
+            streams()
+        )
+    };
+    let s = Server::start("exporter-reload", &with(1, true)).await;
+    wait_for("the first push", || {
+        (!seen.lock().unwrap().is_empty()).then_some(())
+    })
+    .await;
+    // Disabling stops the pushes.
+    s.write_config(&with(1, false));
+    s.wait_until("the config is applied", async |s| {
+        !s.store.config().monitoring.exporters[0].enabled()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let count = seen.lock().unwrap().len();
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        count,
+        "a disabled exporter is silent"
+    );
+}

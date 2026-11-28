@@ -140,6 +140,13 @@ struct StreamSlot {
     outputs: HashMap<OutputId, OutputSlot>,
 }
 
+impl StreamSlot {
+    /// Whether the stream task is supposed to run.
+    fn started(&self) -> bool {
+        self.runner.is_some()
+    }
+}
+
 /// Owns all running streams and outputs.
 #[derive(Debug)]
 pub struct Supervisor {
@@ -149,6 +156,9 @@ pub struct Supervisor {
     config: SupervisorConfig,
     streams: HashMap<StreamId, StreamSlot>,
     view: SupervisorView,
+    /// Streams whose task only runs on demand: added (and restarted after a config change)
+    /// without a task unless it ran before. See [`Supervisor::start_stream`].
+    on_demand: std::collections::HashSet<StreamId>,
 }
 
 impl Supervisor {
@@ -163,7 +173,62 @@ impl Supervisor {
             view: SupervisorView {
                 streams: Arc::new(ArcSwap::from_pointee(HashMap::new())),
             },
+            on_demand: std::collections::HashSet::new(),
         }
+    }
+
+    /// Sets which streams run on demand. For them a new slot starts without its stream task
+    /// (outputs and the stream bus exist, so play paths resolve) and a restart keeps a stopped
+    /// task stopped; [`Supervisor::start_stream`] and [`Supervisor::stop_stream`] switch the
+    /// task. A stream that is no longer on demand starts now when it was stopped.
+    pub fn set_on_demand(&mut self, ids: std::collections::HashSet<StreamId>) {
+        self.on_demand = ids;
+        let stopped: Vec<StreamId> = self
+            .streams
+            .iter()
+            .filter(|(id, slot)| !self.on_demand.contains(*id) && !slot.started())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in stopped {
+            self.start_stream(&id);
+        }
+    }
+
+    /// Whether the stream task of `id` is running (or restarting).
+    pub fn is_started(&self, id: &StreamId) -> bool {
+        self.streams.get(id).is_some_and(StreamSlot::started)
+    }
+
+    /// Starts the stream task of a stream whose task is stopped. False when the stream does
+    /// not exist or already runs.
+    pub fn start_stream(&mut self, id: &StreamId) -> bool {
+        let Some(slot) = self.streams.get(id) else {
+            return false;
+        };
+        if slot.started() {
+            return false;
+        }
+        tracing::info!(stream = %id, "starting stream task");
+        let runner = self.spawn_stream_runner(slot);
+        if let Some(slot) = self.streams.get_mut(id) {
+            slot.runner = Some(runner);
+        }
+        true
+    }
+
+    /// Stops the stream task of `id`, keeping the stream bus and the outputs (they idle until
+    /// the task starts again). False when the stream does not exist or is stopped already.
+    pub async fn stop_stream(&mut self, id: &StreamId) -> bool {
+        let timeout = self.config.stop_timeout;
+        let Some(slot) = self.streams.get_mut(id) else {
+            return false;
+        };
+        let Some(runner) = slot.runner.take() else {
+            return false;
+        };
+        tracing::info!(stream = %id, "stopping stream task (no viewers)");
+        runner.stop(timeout).await;
+        true
     }
 
     /// A lock-free view for readers (API, stats hub).
@@ -249,7 +314,9 @@ impl Supervisor {
             outputs: HashMap::new(),
             spec,
         };
-        slot.runner = Some(self.spawn_stream_runner(&slot));
+        if !self.on_demand.contains(&slot.spec.id) {
+            slot.runner = Some(self.spawn_stream_runner(&slot));
+        }
         for out in slot.spec.outputs.clone() {
             let o = Self::spawn_output(&self.tracker, &self.config, &slot, out.clone());
             slot.outputs.insert(out.id, o);
@@ -263,12 +330,16 @@ impl Supervisor {
         let Some(mut slot) = self.streams.remove(&spec.id) else {
             return;
         };
+        let was_started = slot.started();
         if let Some(runner) = slot.runner.take() {
             runner.stop(timeout).await;
         }
         Self::reconcile_outputs(&self.tracker, &self.config, &mut slot, &spec.outputs).await;
         slot.spec = spec;
-        slot.runner = Some(self.spawn_stream_runner(&slot));
+        // A stopped on-demand stream stays stopped; it starts with its next viewer.
+        if was_started || !self.on_demand.contains(&slot.spec.id) {
+            slot.runner = Some(self.spawn_stream_runner(&slot));
+        }
         self.streams.insert(slot.spec.id.clone(), slot);
     }
 

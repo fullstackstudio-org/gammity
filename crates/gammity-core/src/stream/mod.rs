@@ -9,6 +9,7 @@
 pub mod backup;
 pub mod control;
 pub mod health;
+pub mod on_demand;
 pub mod stages;
 pub(crate) mod task;
 

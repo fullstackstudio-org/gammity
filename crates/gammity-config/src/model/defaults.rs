@@ -65,6 +65,14 @@ default_value!(auth_max_concurrency: u32 = 32);
 default_value!(ring_size: u32 = 2000);
 default_value!(log_max_size_mb: u32 = 50);
 default_value!(log_keep: u32 = 5);
+default_value!(syslog_app_name: String = "gammity".to_owned());
+
+// monitoring
+default_value!(monitoring_interval_s: u32 = 10);
+default_value!(zabbix_interval_s: u32 = 60);
+default_value!(monitoring_timeout_s: u32 = 5);
+default_value!(webhook_retries: u32 = 5);
+default_value!(webhook_queue: u32 = 1000);
 
 // epg
 default_value!(epg_refresh_s: u32 = 21_600);

@@ -41,7 +41,9 @@ pub mod supervisor;
 #[cfg(any(test, feature = "test-util"))]
 pub mod mock;
 
-pub use access::{AccessDecider, AccessGate, AccessProtocol, AccessRequest, Decision, DenyKind};
+pub use access::{
+    AccessDecider, AccessGate, AccessProtocol, AccessRequest, Decision, DemandHook, DenyKind,
+};
 pub use analyzer::{
     Analyzer, AnalyzerHandle, AnalyzerSnapshot, AnalyzerStage, SectionSubscription, SectionTaps,
     TapSection,
@@ -70,6 +72,7 @@ pub use stream::control::{
     BackupHandle, BackupStatus, InputBackupStatus, StreamEvent, StreamEventKind, StreamEvents,
     SwitchRecord,
 };
+pub use stream::on_demand::{OnDemand, Wake};
 pub use stream::stages::{
     EitFeed, EitPolicy, LiveEit, PidMapping, ProcessingSpec, ProcessorFactory, PsiMode,
     PsiVersionStore,

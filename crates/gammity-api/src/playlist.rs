@@ -1,0 +1,401 @@
+//! M3U playlists (`/playlist.m3u8`, `/playlist.m3u`) on listeners with the play role.
+//!
+//! The playlist lists the streams the requester may play: for every stream the access gate is
+//! asked, as for a play request of that stream (CIDR rules, tokens, users, access backends),
+//! with the requester's address, `?token=` and logged-in user. The gate's decider is asked
+//! directly, so building a playlist never starts an on-demand stream.
+//!
+//! Every entry points to the stream's HLS or HTTP-TS output (`?type=hls|ts`, default
+//! `http.playlist.default_output`; a stream without that output uses the other one). The
+//! `token` and `expires` parameters of the request are appended to every URL, so a player
+//! that was given a playlist URL with a token can play the entries with it. A logged-in user
+//! (session cookie or API token) gets the playlist of what that user may play.
+
+use std::net::{IpAddr, SocketAddr};
+
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
+use axum::response::{IntoResponse, Response};
+use gammity_config::model::{Config, Output, PlaylistOutput, Stream};
+use gammity_core::access::{AccessProtocol, AccessRequest};
+use gammity_core::{OutputId, StreamId};
+
+use crate::ApiState;
+
+/// Most streams one playlist lists.
+const MAX_ENTRIES: usize = 10_000;
+/// Longest query string looked at.
+const MAX_QUERY: usize = 4096;
+/// How many access decisions are awaited at once (a backend may be a remote service).
+const DECIDE_CONCURRENCY: usize = 16;
+
+/// Which output a playlist entry points to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Hls,
+    Ts,
+}
+
+impl Kind {
+    fn protocol(self) -> AccessProtocol {
+        match self {
+            Self::Hls => AccessProtocol::Hls,
+            Self::Ts => AccessProtocol::HttpTs,
+        }
+    }
+}
+
+/// A stream of the playlist, before the access check.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Candidate<'a> {
+    pub stream: &'a Stream,
+    pub output: String,
+    pub kind: Kind,
+    /// URL path of the entry (for HLS the playlist of the stream).
+    pub path: String,
+}
+
+/// The streams that have an output for the playlist, in config order.
+pub(crate) fn candidates<'a>(
+    config: &'a Config,
+    preferred: Kind,
+    include_disabled: bool,
+) -> Vec<Candidate<'a>> {
+    let pick = |s: &'a Stream, kind: Kind| -> Option<Candidate<'a>> {
+        s.outputs.iter().filter(|o| o.enabled()).find_map(|o| {
+            let matches = matches!(
+                (kind, o),
+                (Kind::Ts, Output::HttpTs(_)) | (Kind::Hls, Output::Hls(_))
+            );
+            if !matches {
+                return None;
+            }
+            let path = o.http_path(&s.id)?;
+            Some(Candidate {
+                stream: s,
+                output: o.id().to_owned(),
+                kind,
+                path: match kind {
+                    Kind::Hls => format!("{}/index.m3u8", path.trim_end_matches('/')),
+                    Kind::Ts => path,
+                },
+            })
+        })
+    };
+    let other = match preferred {
+        Kind::Hls => Kind::Ts,
+        Kind::Ts => Kind::Hls,
+    };
+    config
+        .streams
+        .iter()
+        .filter(|s| s.enabled || include_disabled)
+        .filter_map(|s| pick(s, preferred).or_else(|| pick(s, other)))
+        .take(MAX_ENTRIES)
+        .collect()
+}
+
+/// An attribute value of an `#EXTINF` line: single line, without double quotes.
+fn attr(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| !c.is_control())
+        .map(|c| if c == '"' { '\'' } else { c })
+        .collect()
+}
+
+/// The text after the comma of an `#EXTINF` line: single line.
+fn title(value: &str) -> String {
+    value.chars().filter(|c| !c.is_control()).collect()
+}
+
+/// Renders the playlist. `base` is the scheme and host (`https://tv.example.net`, or empty
+/// for relative URLs), `suffix` the query string to append (`?token=...`, or empty).
+pub(crate) fn render(entries: &[Candidate<'_>], base: &str, suffix: &str) -> String {
+    let mut out = String::from("#EXTM3U\n");
+    for e in entries {
+        let s = e.stream;
+        let name = s.name.as_deref().unwrap_or(&s.id);
+        let tvg_id = s
+            .tvg_id
+            .as_deref()
+            .or_else(|| s.epg.as_ref().and_then(|epg| epg.xmltv_id.as_deref()))
+            .unwrap_or(&s.id);
+        out.push_str("#EXTINF:-1");
+        out.push_str(&format!(" tvg-id=\"{}\"", attr(tvg_id)));
+        out.push_str(&format!(" tvg-name=\"{}\"", attr(name)));
+        if let Some(logo) = &s.logo {
+            out.push_str(&format!(" tvg-logo=\"{}\"", attr(logo)));
+        }
+        if let Some(category) = &s.category {
+            out.push_str(&format!(" group-title=\"{}\"", attr(category)));
+        }
+        out.push(',');
+        out.push_str(&title(name));
+        out.push('\n');
+        out.push_str(base);
+        out.push_str(&e.path);
+        out.push_str(suffix);
+        out.push('\n');
+    }
+    out
+}
+
+/// The raw query parameters (no percent-decoding).
+fn query_pairs(query: Option<&str>) -> Vec<(String, String)> {
+    let Some(query) = query.filter(|q| q.len() <= MAX_QUERY) else {
+        return Vec::new();
+    };
+    query
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .take(64)
+        .map(|p| {
+            let (k, v) = p.split_once('=').unwrap_or((p, ""));
+            (k.to_owned(), v.to_owned())
+        })
+        .collect()
+}
+
+/// Whether `value` is safe to copy into a playlist URL as it is (a percent-encoded query
+/// value as the client sent it).
+fn url_safe(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 1024
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '~' | '%'))
+}
+
+/// `?token=..&expires=..` from the request's own parameters; empty without a token.
+fn passthrough(pairs: &[(String, String)]) -> String {
+    let get = |key: &str| {
+        pairs
+            .iter()
+            .find(|(k, v)| k == key && url_safe(v))
+            .map(|(_, v)| v.as_str())
+    };
+    let Some(token) = get("token") else {
+        return String::new();
+    };
+    match get("expires") {
+        Some(expires) => format!("?token={token}&expires={expires}"),
+        None => format!("?token={token}"),
+    }
+}
+
+/// `scheme://host` of the request, or nothing (relative URLs) when the `Host` header is
+/// missing or odd.
+fn base_url(headers: &HeaderMap, https: bool) -> String {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .filter(|h| {
+            !h.is_empty()
+                && h.len() <= 255
+                && h.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'))
+        });
+    match host {
+        Some(host) => format!("{}://{host}", if https { "https" } else { "http" }),
+        None => String::new(),
+    }
+}
+
+/// Serves `/playlist.m3u8` and `/playlist.m3u`.
+pub(crate) async fn serve(
+    api: &ApiState,
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+    is_tls: bool,
+) -> Response {
+    let head = method == Method::HEAD;
+    if method != Method::GET && !head {
+        let mut r = (StatusCode::METHOD_NOT_ALLOWED, "method not allowed\n").into_response();
+        r.headers_mut()
+            .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
+        return r;
+    }
+    let config = api.config().config();
+    let settings = &config.http.playlist;
+    let pairs = query_pairs(uri.query());
+    let preferred = match pairs
+        .iter()
+        .find(|(k, _)| k == "type")
+        .map(|(_, v)| v.as_str())
+    {
+        Some("ts") => Kind::Ts,
+        Some("hls") => Kind::Hls,
+        _ => match settings.default_output {
+            PlaylistOutput::Hls => Kind::Hls,
+            PlaylistOutput::Ts => Kind::Ts,
+        },
+    };
+
+    let ip: Option<IpAddr> = api.auth().client_ip(peer, headers);
+    let user = api
+        .auth()
+        .identify(headers, ip)
+        .ok()
+        .flatten()
+        .and_then(|p| p.user);
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.chars().take(256).collect::<String>());
+    let token = pairs
+        .iter()
+        .find(|(k, _)| k == "token")
+        .map(|(_, v)| v.clone());
+
+    let all = candidates(&config, preferred, settings.include_disabled);
+    // The raw decider: no demand hook, so a playlist never wakes an on-demand stream.
+    let decider = api.runtime().session_registry().access().decider();
+    let mut allowed: Vec<bool> = Vec::with_capacity(all.len());
+    for chunk in all.chunks(DECIDE_CONCURRENCY) {
+        let decisions = futures_util::future::join_all(chunk.iter().map(|c| {
+            let mut request = AccessRequest::new(
+                StreamId::new(&c.stream.id),
+                OutputId::new(&c.output),
+                c.kind.protocol(),
+            );
+            request.ip = ip;
+            request.user_agent.clone_from(&user_agent);
+            request.query = pairs.clone();
+            request.token.clone_from(&token);
+            request.user.clone_from(&user);
+            let decider = std::sync::Arc::clone(&decider);
+            async move { decider.decide(&request).await.allow }
+        }))
+        .await;
+        allowed.extend(decisions);
+    }
+    let visible: Vec<Candidate<'_>> = all
+        .into_iter()
+        .zip(allowed)
+        .filter_map(|(c, ok)| ok.then_some(c))
+        .collect();
+
+    let https = is_tls || api.auth().forwarded_https(peer, headers);
+    let text = render(&visible, &base_url(headers, https), &passthrough(&pairs));
+    let content_type = if uri.path().ends_with(".m3u") {
+        "audio/x-mpegurl"
+    } else {
+        "application/vnd.apple.mpegurl"
+    };
+    let mut r = Response::new(if head {
+        axum::body::Body::empty()
+    } else {
+        axum::body::Body::from(text)
+    });
+    let h = r.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    r
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    const A: &str = r#"{ "id": "news", "name": "News \"One\"", "category": "News", "logo": "https://img.example.net/n.png",
+        "tvg_id": "news.nl", "inputs": [{ "type": "file", "id": "f", "path": "/x.ts" }],
+        "outputs": [{ "type": "hls", "id": "h" }, { "type": "http_ts", "id": "t" }] }"#;
+    const B: &str = r#"{ "id": "sport", "epg": { "source": "s", "channel": "c", "xmltv_id": "sport.nl" },
+        "inputs": [{ "type": "file", "id": "f", "path": "/x.ts" }],
+        "outputs": [{ "type": "http_ts", "id": "t", "path": "/live/sport.ts" }] }"#;
+    const OFF: &str = r#"{ "id": "off", "enabled": false,
+        "inputs": [{ "type": "file", "id": "f", "path": "/x.ts" }],
+        "outputs": [{ "type": "http_ts", "id": "t" }] }"#;
+    const NONE: &str = r#"{ "id": "none",
+        "inputs": [{ "type": "file", "id": "f", "path": "/x.ts" }],
+        "outputs": [{ "type": "preview", "id": "p" }] }"#;
+
+    fn parse(streams: &[&str]) -> Config {
+        // The epg source `s` has to exist for validation.
+        gammity_config::load_str(&format!(
+            r#"{{ "version": 1, "epg": {{ "sources": [{{ "id": "s", "type": "xmltv", "path": "/x.xml" }}] }},
+                  "streams": [{}] }}"#,
+            streams.join(",")
+        ))
+        .unwrap()
+        .config
+    }
+
+    #[test]
+    fn candidates_prefer_the_asked_output_and_fall_back_to_the_other() {
+        let c = parse(&[A, B, OFF, NONE]);
+        let hls = candidates(&c, Kind::Hls, false);
+        let ids: Vec<(&str, Kind, &str)> = hls
+            .iter()
+            .map(|e| (e.stream.id.as_str(), e.kind, e.path.as_str()))
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                ("news", Kind::Hls, "/hls/news/index.m3u8"),
+                ("sport", Kind::Ts, "/live/sport.ts"),
+            ],
+            "disabled streams and streams without HLS or TS output are left out"
+        );
+        let ts = candidates(&c, Kind::Ts, true);
+        assert_eq!(ts[0].path, "/play/news");
+        assert_eq!(ts.len(), 3, "the disabled stream is included on request");
+    }
+
+    #[test]
+    fn extinf_lines_carry_the_attributes() {
+        let c = parse(&[A, B]);
+        let text = render(
+            &candidates(&c, Kind::Ts, false),
+            "https://tv.example.net",
+            "?token=ab",
+        );
+        assert_eq!(
+            text,
+            "#EXTM3U\n\
+             #EXTINF:-1 tvg-id=\"news.nl\" tvg-name=\"News 'One'\" tvg-logo=\"https://img.example.net/n.png\" group-title=\"News\",News \"One\"\n\
+             https://tv.example.net/play/news?token=ab\n\
+             #EXTINF:-1 tvg-id=\"sport.nl\" tvg-name=\"sport\",sport\n\
+             https://tv.example.net/live/sport.ts?token=ab\n"
+        );
+    }
+
+    #[test]
+    fn only_safe_token_values_are_passed_on() {
+        let q = |s: &str| query_pairs(Some(s));
+        assert_eq!(
+            passthrough(&q("token=abc123&expires=17")),
+            "?token=abc123&expires=17"
+        );
+        assert_eq!(passthrough(&q("token=abc")), "?token=abc");
+        assert_eq!(passthrough(&q("type=ts")), "");
+        assert_eq!(passthrough(&q("token=a%0Ab")), "?token=a%0Ab");
+        assert_eq!(
+            passthrough(&q("token=a\"b")),
+            "",
+            "a quote would break the line"
+        );
+        assert_eq!(passthrough(&q("token=ok&expires=1+2")), "?token=ok");
+    }
+
+    #[test]
+    fn the_base_url_follows_host_and_scheme() {
+        let mut h = HeaderMap::new();
+        assert_eq!(base_url(&h, false), "");
+        h.insert(
+            header::HOST,
+            HeaderValue::from_static("tv.example.net:8443"),
+        );
+        assert_eq!(base_url(&h, true), "https://tv.example.net:8443");
+        assert_eq!(base_url(&h, false), "http://tv.example.net:8443");
+        h.insert(header::HOST, HeaderValue::from_static("evil\"host"));
+        assert_eq!(base_url(&h, false), "");
+    }
+}

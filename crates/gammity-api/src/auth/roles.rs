@@ -54,6 +54,8 @@ const MATRIX: &[(On, &str, Level)] = &[
     (On::Post, "/auth/login", Level::Public),
     (On::Post, "/auth/logout", Level::Public),
     (On::Get, "/auth/me", Level::Public),
+    // Prometheus (served at the root, not under /api/v1): any dashboard role or API token.
+    (On::Get, "/metrics", Level::Read),
     // Any logged-in dashboard user changes their own password (the handler refuses
     // everything but a session).
     (On::Post, "/auth/password", Level::Read),
@@ -125,6 +127,9 @@ mod tests {
         assert_eq!(required(&Method::GET, "/health"), Level::Public);
         assert_eq!(required(&Method::POST, "/auth/login"), Level::Public);
         assert_eq!(required(&Method::GET, "/streams"), Level::Read);
+        assert_eq!(required(&Method::GET, "/metrics"), Level::Read);
+        assert!(!permits(Role::Stream, required(&Method::GET, "/metrics")));
+        assert!(permits(Role::Observer, required(&Method::GET, "/metrics")));
         assert_eq!(required(&Method::GET, "/ws"), Level::Read);
         assert_eq!(
             required(&Method::POST, "/streams/a/restart"),

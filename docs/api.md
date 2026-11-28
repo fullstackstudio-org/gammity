@@ -99,6 +99,17 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 
 CPU, memory, threads, load and network come from `/proc` and are missing outside Linux.
 
+Outside `/api/v1`:
+
+| Path | Purpose |
+|---|---|
+| `GET /metrics` | Prometheus text format; same login rules as the API (any dashboard role or API token; localhost while no users exist). On a listener with only the `play` role it is served without login when `http.metrics_public` is true. See [operations.md](operations.md) |
+| `GET /playlist.m3u8`, `/playlist.m3u` | M3U playlist of the streams the requester may play, on listeners with the `play` role when `http.playlist.enabled` is true. See [operations.md](operations.md) |
+
+The `status` of a stream row is one of `onair`, `starting`, `error`, `off` and `idle`. `idle` is an on-demand stream
+(`streams[].on_demand`) that is stopped because nobody watches; it is not an error. Its bitrates are 0, its inputs
+are stopped and it starts with the next play client.
+
 ## Changing the config
 
 Every change from the API is written back to the config file (AD-11); the file stays the source of truth.

@@ -1169,7 +1169,7 @@ export interface StreamRow {
 }
 
 /** Overall state of a stream, as shown in the dashboard. */
-export type StreamState = "onair" | "error" | "off" | "starting";
+export type StreamState = "onair" | "error" | "off" | "starting" | "idle";
 
 /** Everything about one stream (`GET /streams/{id}/status`). */
 export interface StreamStatus {

@@ -120,6 +120,21 @@ pub(crate) fn read_sample() -> Sample {
     }
 }
 
+/// CPU time (user + system) the process used so far, in seconds.
+pub(crate) fn process_cpu_seconds() -> Option<f64> {
+    let ticks = read("/proc/self/stat").and_then(|s| parse_proc_stat_ticks(&s))?;
+    // Clock ticks are far below 2^52, so the conversion is exact.
+    #[allow(clippy::cast_precision_loss)]
+    Some(ticks as f64 / CLOCK_TICKS)
+}
+
+/// Number of open file descriptors of the process.
+pub(crate) fn open_fds() -> Option<u64> {
+    let dir = std::fs::read_dir("/proc/self/fd").ok()?;
+    // The listing itself holds one descriptor open.
+    Some((dir.count() as u64).saturating_sub(1))
+}
+
 /// Reads the values that need no previous sample.
 pub(crate) fn read_instant() -> Gauges {
     let status = read("/proc/self/status");

@@ -53,6 +53,7 @@ pub(crate) async fn login(
     State(api): State<ApiState>,
     Extension(ClientIp(ip)): Extension<ClientIp>,
     connect: Option<Extension<ConnectInfo<SocketAddr>>>,
+    tls: Option<Extension<crate::tls::ListenerTls>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -131,7 +132,8 @@ pub(crate) async fn login(
             csrf: login.csrf,
         },
     };
-    let secure = if auth.forwarded_https(connect.map(|c| c.0.0), &headers) {
+    // `Secure` when the listener speaks TLS itself or a trusted proxy says it did.
+    let secure = if tls.is_some() || auth.forwarded_https(connect.map(|c| c.0.0), &headers) {
         "; Secure"
     } else {
         ""

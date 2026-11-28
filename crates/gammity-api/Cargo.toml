@@ -36,10 +36,12 @@ tokio = { workspace = true, features = ["net", "time", "sync", "rt", "macros"] }
 tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+tokio-rustls.workspace = true
 
 [dev-dependencies]
 gammity-core = { workspace = true, features = ["test-util"] }
 gammity-output = { workspace = true, features = ["test-util"] }
 http-body-util.workspace = true
+rcgen.workspace = true
 tower.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "io-util", "net", "time"] }

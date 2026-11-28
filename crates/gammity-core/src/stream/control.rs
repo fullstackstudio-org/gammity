@@ -238,6 +238,12 @@ impl BackupHandle {
         self.0.manual.subscribe()
     }
 
+    /// Forgets the published controller state, for a stream whose task was stopped on
+    /// purpose (an on-demand stream without viewers): no input runs any more.
+    pub fn reset_status(&self) {
+        self.publish(BackupStatus::default());
+    }
+
     pub(crate) fn publish(&self, status: BackupStatus) {
         if *self.0.status.load_full() != status {
             self.0.status.store(Arc::new(status));

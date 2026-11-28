@@ -14,6 +14,7 @@
     starting: 'Waiting',
     error: 'Error',
     off: 'Off',
+    idle: 'Idle (on demand)',
   };
 
   const sys = $derived(live.system);
@@ -54,6 +55,8 @@
         return row.inputs_total > 1 ? `Waiting for a signal on ${row.inputs_total} inputs` : 'Waiting for a signal';
       case 'off':
         return 'Turned off in the config';
+      case 'idle':
+        return 'Idle: starts with the first viewer';
       default:
         if (row.cc_errors_1m > 0) return `Online, ${int(row.cc_errors_1m)} CC errors in the last minute`;
         return row.online_since_ms ? `Online for ${duration((live.now - row.online_since_ms) / 1000)}` : 'Online';

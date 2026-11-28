@@ -224,6 +224,74 @@ export type EpgSourceType = "xmltv" | "eit";
 /** Which EIT tables an `eit` source collects. */
 export type EpgTables = "actual" | "other" | "both";
 
+/** One exporter. The `type` key selects the variant. */
+export type Exporter = {
+  /** Write API. Default: `v2`. */
+  api?: InfluxApi;
+  /** Bucket (`v2`). */
+  bucket?: string | null;
+  /** Database (`v1`). */
+  database?: string | null;
+  /** Disabled exporters do not run. */
+  enabled?: boolean;
+  /** Unique id. */
+  id: string;
+  /** Seconds between two pushes. Default: 10. */
+  interval_s?: number;
+  /** Organization (`v2`). */
+  org?: string | null;
+  /** Password (`v1` with authentication). */
+  password?: Secret | null;
+  /** Tags added to every point (for example `{"site": "headend-1"}`). */
+  tags?: Record<string, string>;
+  /** Timeout of one request, in seconds. Default: 5. */
+  timeout_s?: number;
+  /** API token (`v2`), sent as `Authorization: Token ...`. */
+  token?: Secret | null;
+  type: "influxdb";
+  /** Base URL of the server, for example `http://influx.example.net:8086`. */
+  url: string;
+  /** User name (`v1` with authentication). */
+  username?: string | null;
+} | {
+  /** Disabled exporters do not run. */
+  enabled?: boolean;
+  /** Send `errors_high` when a stream's continuity errors over the last minute reach this
+   * number. Without it `errors_high` is never sent. */
+  errors_threshold?: number | null;
+  /** Events to send. Default: all of them. */
+  events?: WebhookEvent[];
+  /** Extra request headers (for example an `Authorization` header). */
+  headers?: Record<string, Secret>;
+  /** Unique id. */
+  id: string;
+  /** Maximum number of events waiting for delivery; the oldest are dropped when the
+   * receiver is too slow. Default: 1000. */
+  queue?: number;
+  /** How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)
+   * before the event is dropped. Default: 5. */
+  retries?: number;
+  /** Timeout of one request, in seconds. Default: 5. */
+  timeout_s?: number;
+  type: "webhook";
+  /** URL that receives the events. */
+  url: string;
+} | {
+  /** Address of the Zabbix server or proxy trapper, `host:port` (port 10051 when omitted). */
+  address: string;
+  /** Disabled exporters do not run. */
+  enabled?: boolean;
+  /** Name of the host in Zabbix that owns the trapper items. */
+  host: string;
+  /** Unique id. */
+  id: string;
+  /** Seconds between two pushes. Default: 60. */
+  interval_s?: number;
+  /** Timeout of one push, in seconds. Default: 5. */
+  timeout_s?: number;
+  type: "zabbix";
+};
+
 /** A condition that makes an input count as failed. */
 export type FailOn = "no_data" | "no_psi" | "scrambled" | "cc_errors";
 
@@ -279,9 +347,19 @@ export interface HttpConfig {
   cors_origins?: string[];
   /** Addresses to listen on. Each listener serves the roles it lists. */
   listeners?: Listener[];
+  /** Serve `/metrics` (Prometheus) on listeners with the `play` role without any
+   * authentication. Off by default: `/metrics` is then only served on listeners with the
+   * `api` role, to API tokens and users of any dashboard role (and to localhost while no
+   * users are configured). */
+  metrics_public?: boolean;
+  /** M3U playlists of the streams (`/playlist.m3u8`) on listeners with the `play` role. */
+  playlist?: Playlist;
   /** Networks whose `X-Forwarded-For` header is trusted. */
   trusted_proxies?: Cidr[];
 }
+
+/** Which InfluxDB write API to use. */
+export type InfluxApi = "v2" | "v1";
 
 /** One input of a stream. The `type` key selects the variant. */
 export type Input = {
@@ -495,6 +573,14 @@ export interface Logging {
   ring_size?: number;
   /** Write logs to standard output. */
   stdout?: boolean;
+  /** Optional syslog destination (RFC 5424). */
+  syslog?: Syslog | null;
+}
+
+/** The `monitoring` section. */
+export interface Monitoring {
+  /** Exporters; each one runs independently and never blocks the stream datapath. */
+  exporters?: Exporter[];
 }
 
 /** What to do when every input has failed. */
@@ -657,6 +743,21 @@ export interface PlayPolicy {
 /** What a client must present to receive a stream. */
 export type PlayRequire = "none" | "token" | "user";
 
+/** M3U playlist of the streams a client may play. */
+export interface Playlist {
+  /** Which output entries point to when the request has no `?type=hls|ts`. A stream without
+   * that output uses the other one. */
+  default_output?: PlaylistOutput;
+  /** Serve `/playlist.m3u8` and `/playlist.m3u`. Off by default: the playlist lists stream
+   * names to everybody the access policy admits. */
+  enabled?: boolean;
+  /** Also list streams that are disabled in the config. */
+  include_disabled?: boolean;
+}
+
+/** Stream type a playlist entry points to. */
+export type PlaylistOutput = "hls" | "ts";
+
 /** When preview images are produced. */
 export type PreviewMode = "disabled" | "on_demand" | "enabled";
 
@@ -784,6 +885,8 @@ export interface StaticUser {
 export interface Stream {
   /** Redundancy between the inputs: overrides of `settings.failover` for this stream. */
   backup?: Backup;
+  /** Category (group) of the stream in M3U playlists (`group-title`). */
+  category?: string | null;
   /** Free-form description. */
   description?: string | null;
   /** Disabled streams are not started. */
@@ -795,6 +898,8 @@ export interface Stream {
   /** Inputs; at least one. An input's `priority` (1 = highest) defaults to its position in
    * this list. */
   inputs: Input[];
+  /** URL of the stream's logo, for M3U playlists (`tvg-logo`). */
+  logo?: string | null;
   /** Display name. */
   name?: string | null;
   /** Start the stream only while someone is watching. */
@@ -807,6 +912,9 @@ export interface Stream {
   processing?: Processing;
   /** Free-form tags for grouping and filtering. */
   tags?: string[];
+  /** Channel id of the stream in M3U playlists (`tvg-id`). Default: `epg.xmltv_id`, else
+   * the stream id. */
+  tvg_id?: string | null;
 }
 
 /** Per-stream EPG settings; unset fields fall back to `epg.defaults`, then to built-in values. */
@@ -830,6 +938,20 @@ export interface StreamEpg {
   /** Channel id of this stream in exports; overrides the export's `channel_id` template. */
   xmltv_id?: string | null;
 }
+
+/** Where logs are sent as syslog messages (RFC 5424). */
+export interface Syslog {
+  /** `udp://host:port` (for example `udp://127.0.0.1:514`), `unix:///dev/log` or a bare
+   * socket path starting with `/`. A bare `host:port` means UDP. */
+  address: string;
+  /** `APP-NAME` field of the messages. Default: `gammity`. */
+  app_name?: string;
+  /** Facility of the messages. Default: `daemon`. */
+  facility?: SyslogFacility;
+}
+
+/** Syslog facility. */
+export type SyslogFacility = "kern" | "user" | "mail" | "daemon" | "auth" | "syslog" | "lpr" | "news" | "uucp" | "cron" | "authpriv" | "ftp" | "local0" | "local1" | "local2" | "local3" | "local4" | "local5" | "local6" | "local7";
 
 /** Handling of the time tables (TDT/TOT). */
 export type TdtMode = "pass" | "drop" | "generate";
@@ -855,3 +977,6 @@ export interface User {
   /** Role of the user. */
   role: Role;
 }
+
+/** An event a webhook can be told about. */
+export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high";

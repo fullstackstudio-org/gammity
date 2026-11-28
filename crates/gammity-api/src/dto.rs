@@ -20,6 +20,9 @@ pub enum StreamState {
     Off,
     /// Just started or applied; no data yet.
     Starting,
+    /// An on-demand stream that is stopped because nobody is watching; it starts with the
+    /// next viewer.
+    Idle,
 }
 
 /// A reference to one input of a stream.

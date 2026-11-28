@@ -730,6 +730,240 @@
         }
       ]
     },
+    "Exporter": {
+      "description": "One exporter. The `type` key selects the variant.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "InfluxDB line protocol over HTTP, pushed every `interval_s`.",
+          "properties": {
+            "api": {
+              "$ref": "#/$defs/InfluxApi",
+              "default": "v2",
+              "description": "Write API. Default: `v2`."
+            },
+            "bucket": {
+              "description": "Bucket (`v2`).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "database": {
+              "description": "Database (`v1`).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled exporters do not run.",
+              "type": "boolean"
+            },
+            "id": {
+              "description": "Unique id.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "interval_s": {
+              "default": 10,
+              "description": "Seconds between two pushes. Default: 10.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "org": {
+              "description": "Organization (`v2`).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "password": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Password (`v1` with authentication)."
+            },
+            "tags": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Tags added to every point (for example `{\"site\": \"headend-1\"}`).",
+              "type": "object"
+            },
+            "timeout_s": {
+              "default": 5,
+              "description": "Timeout of one request, in seconds. Default: 5.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "token": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "API token (`v2`), sent as `Authorization: Token ...`."
+            },
+            "type": {
+              "const": "influxdb",
+              "type": "string"
+            },
+            "url": {
+              "description": "Base URL of the server, for example `http://influx.example.net:8086`.",
+              "type": "string"
+            },
+            "username": {
+              "description": "User name (`v1` with authentication).",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "JSON events posted to a URL.",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "description": "Disabled exporters do not run.",
+              "type": "boolean"
+            },
+            "errors_threshold": {
+              "description": "Send `errors_high` when a stream's continuity errors over the last minute reach this\nnumber. Without it `errors_high` is never sent.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "events": {
+              "description": "Events to send. Default: all of them.",
+              "items": {
+                "$ref": "#/$defs/WebhookEvent"
+              },
+              "type": "array"
+            },
+            "headers": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Secret"
+              },
+              "description": "Extra request headers (for example an `Authorization` header).",
+              "type": "object"
+            },
+            "id": {
+              "description": "Unique id.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "queue": {
+              "default": 1000,
+              "description": "Maximum number of events waiting for delivery; the oldest are dropped when the\nreceiver is too slow. Default: 1000.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "retries": {
+              "default": 5,
+              "description": "How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)\nbefore the event is dropped. Default: 5.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "timeout_s": {
+              "default": 5,
+              "description": "Timeout of one request, in seconds. Default: 5.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": {
+              "const": "webhook",
+              "type": "string"
+            },
+            "url": {
+              "description": "URL that receives the events.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Zabbix sender protocol to a trapper port, pushed every `interval_s`.",
+          "properties": {
+            "address": {
+              "description": "Address of the Zabbix server or proxy trapper, `host:port` (port 10051 when omitted).",
+              "type": "string"
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled exporters do not run.",
+              "type": "boolean"
+            },
+            "host": {
+              "description": "Name of the host in Zabbix that owns the trapper items.",
+              "type": "string"
+            },
+            "id": {
+              "description": "Unique id.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "interval_s": {
+              "default": 60,
+              "description": "Seconds between two pushes. Default: 60.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "timeout_s": {
+              "default": 5,
+              "description": "Timeout of one push, in seconds. Default: 5.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": {
+              "const": "zabbix",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "address",
+            "host"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "FailOn": {
       "description": "A condition that makes an input count as failed.",
       "oneOf": [
@@ -920,6 +1154,15 @@
           },
           "type": "array"
         },
+        "metrics_public": {
+          "description": "Serve `/metrics` (Prometheus) on listeners with the `play` role without any\nauthentication. Off by default: `/metrics` is then only served on listeners with the\n`api` role, to API tokens and users of any dashboard role (and to localhost while no\nusers are configured).",
+          "type": "boolean"
+        },
+        "playlist": {
+          "$ref": "#/$defs/Playlist",
+          "default": {},
+          "description": "M3U playlists of the streams (`/playlist.m3u8`) on listeners with the `play` role."
+        },
         "trusted_proxies": {
           "description": "Networks whose `X-Forwarded-For` header is trusted.",
           "items": {
@@ -929,6 +1172,21 @@
         }
       },
       "type": "object"
+    },
+    "InfluxApi": {
+      "description": "Which InfluxDB write API to use.",
+      "oneOf": [
+        {
+          "const": "v2",
+          "description": "`POST /api/v2/write?org=..&bucket=..` with an API token.",
+          "type": "string"
+        },
+        {
+          "const": "v1",
+          "description": "`POST /write?db=..` (InfluxDB 1.x), optionally with a user name and password.",
+          "type": "string"
+        }
+      ]
     },
     "Input": {
       "description": "One input of a stream. The `type` key selects the variant.",
@@ -1730,6 +1988,31 @@
           "default": true,
           "description": "Write logs to standard output.",
           "type": "boolean"
+        },
+        "syslog": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Syslog"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional syslog destination (RFC 5424)."
+        }
+      },
+      "type": "object"
+    },
+    "Monitoring": {
+      "additionalProperties": false,
+      "description": "The `monitoring` section.",
+      "properties": {
+        "exporters": {
+          "description": "Exporters; each one runs independently and never blocks the stream datapath.",
+          "items": {
+            "$ref": "#/$defs/Exporter"
+          },
+          "type": "array"
         }
       },
       "type": "object"
@@ -2326,6 +2609,41 @@
         }
       ]
     },
+    "Playlist": {
+      "additionalProperties": false,
+      "description": "M3U playlist of the streams a client may play.",
+      "properties": {
+        "default_output": {
+          "$ref": "#/$defs/PlaylistOutput",
+          "default": "hls",
+          "description": "Which output entries point to when the request has no `?type=hls|ts`. A stream without\nthat output uses the other one."
+        },
+        "enabled": {
+          "description": "Serve `/playlist.m3u8` and `/playlist.m3u`. Off by default: the playlist lists stream\nnames to everybody the access policy admits.",
+          "type": "boolean"
+        },
+        "include_disabled": {
+          "description": "Also list streams that are disabled in the config.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "PlaylistOutput": {
+      "description": "Stream type a playlist entry points to.",
+      "oneOf": [
+        {
+          "const": "hls",
+          "description": "The HLS output of the stream.",
+          "type": "string"
+        },
+        {
+          "const": "ts",
+          "description": "The HTTP-TS output of the stream.",
+          "type": "string"
+        }
+      ]
+    },
     "PreviewMode": {
       "description": "When preview images are produced.",
       "oneOf": [
@@ -2752,6 +3070,13 @@
           "default": {},
           "description": "Redundancy between the inputs: overrides of `settings.failover` for this stream."
         },
+        "category": {
+          "description": "Category (group) of the stream in M3U playlists (`group-title`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "description": {
           "description": "Free-form description.",
           "type": [
@@ -2787,6 +3112,13 @@
           },
           "minItems": 1,
           "type": "array"
+        },
+        "logo": {
+          "description": "URL of the stream's logo, for M3U playlists (`tvg-logo`).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "name": {
           "description": "Display name.",
@@ -2835,6 +3167,13 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "tvg_id": {
+          "description": "Channel id of the stream in M3U playlists (`tvg-id`). Default: `epg.xmltv_id`, else\nthe stream id.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -2920,6 +3259,135 @@
       ],
       "type": "object"
     },
+    "Syslog": {
+      "additionalProperties": false,
+      "description": "Where logs are sent as syslog messages (RFC 5424).",
+      "properties": {
+        "address": {
+          "description": "`udp://host:port` (for example `udp://127.0.0.1:514`), `unix:///dev/log` or a bare\nsocket path starting with `/`. A bare `host:port` means UDP.",
+          "type": "string"
+        },
+        "app_name": {
+          "default": "gammity",
+          "description": "`APP-NAME` field of the messages. Default: `gammity`.",
+          "type": "string"
+        },
+        "facility": {
+          "$ref": "#/$defs/SyslogFacility",
+          "default": "daemon",
+          "description": "Facility of the messages. Default: `daemon`."
+        }
+      },
+      "required": [
+        "address"
+      ],
+      "type": "object"
+    },
+    "SyslogFacility": {
+      "description": "Syslog facility.",
+      "oneOf": [
+        {
+          "const": "kern",
+          "description": "Kernel messages.",
+          "type": "string"
+        },
+        {
+          "const": "user",
+          "description": "User-level messages.",
+          "type": "string"
+        },
+        {
+          "const": "mail",
+          "description": "Mail system.",
+          "type": "string"
+        },
+        {
+          "const": "daemon",
+          "description": "System daemons.",
+          "type": "string"
+        },
+        {
+          "const": "auth",
+          "description": "Security/authorization messages.",
+          "type": "string"
+        },
+        {
+          "const": "syslog",
+          "description": "Messages generated by syslogd itself.",
+          "type": "string"
+        },
+        {
+          "const": "lpr",
+          "description": "Line printer subsystem.",
+          "type": "string"
+        },
+        {
+          "const": "news",
+          "description": "Network news subsystem.",
+          "type": "string"
+        },
+        {
+          "const": "uucp",
+          "description": "UUCP subsystem.",
+          "type": "string"
+        },
+        {
+          "const": "cron",
+          "description": "Clock daemon.",
+          "type": "string"
+        },
+        {
+          "const": "authpriv",
+          "description": "Private security/authorization messages.",
+          "type": "string"
+        },
+        {
+          "const": "ftp",
+          "description": "FTP daemon.",
+          "type": "string"
+        },
+        {
+          "const": "local0",
+          "description": "Local use 0.",
+          "type": "string"
+        },
+        {
+          "const": "local1",
+          "description": "Local use 1.",
+          "type": "string"
+        },
+        {
+          "const": "local2",
+          "description": "Local use 2.",
+          "type": "string"
+        },
+        {
+          "const": "local3",
+          "description": "Local use 3.",
+          "type": "string"
+        },
+        {
+          "const": "local4",
+          "description": "Local use 4.",
+          "type": "string"
+        },
+        {
+          "const": "local5",
+          "description": "Local use 5.",
+          "type": "string"
+        },
+        {
+          "const": "local6",
+          "description": "Local use 6.",
+          "type": "string"
+        },
+        {
+          "const": "local7",
+          "description": "Local use 7.",
+          "type": "string"
+        }
+      ]
+    },
     "TdtMode": {
       "description": "Handling of the time tables (TDT/TOT).",
       "oneOf": [
@@ -2994,6 +3462,46 @@
         "role"
       ],
       "type": "object"
+    },
+    "WebhookEvent": {
+      "description": "An event a webhook can be told about.",
+      "oneOf": [
+        {
+          "const": "stream_onair",
+          "description": "A stream came on air.",
+          "type": "string"
+        },
+        {
+          "const": "stream_offair",
+          "description": "A stream went off air.",
+          "type": "string"
+        },
+        {
+          "const": "input_switch",
+          "description": "The input on air changed.",
+          "type": "string"
+        },
+        {
+          "const": "input_down",
+          "description": "An input became unavailable.",
+          "type": "string"
+        },
+        {
+          "const": "input_up",
+          "description": "An input became available again.",
+          "type": "string"
+        },
+        {
+          "const": "all_failed",
+          "description": "Every input of a stream failed.",
+          "type": "string"
+        },
+        {
+          "const": "errors_high",
+          "description": "A stream's continuity errors over the last minute reached `errors_threshold`.",
+          "type": "string"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -3045,6 +3553,11 @@
       "$ref": "#/$defs/Logging",
       "default": {},
       "description": "Logging."
+    },
+    "monitoring": {
+      "$ref": "#/$defs/Monitoring",
+      "default": {},
+      "description": "Export of metrics and events to monitoring systems."
     },
     "multiplexes": {
       "description": "Multiplex definitions. Reserved: must be empty.",

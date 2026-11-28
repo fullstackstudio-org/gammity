@@ -7,7 +7,7 @@
 //! Stream rules (matched on `id`; a disabled stream counts as absent):
 //!
 //! - identical: [`StreamChange::Unchanged`];
-//! - only `name`, `description`, `tags`, `play`, `epg`, `backup` or `processing.service`
+//! - only `name`, `description`, `tags`, `category`, `logo`, `tvg_id`, `play`, `epg`, `backup` or `processing.service`
 //!   differ: [`StreamChange::UpdateMeta`] (a new service name only moves the SDT version, new
 //!   `backup` values reach the running failover controller)
 //!   (the datapath keeps running; a changed `epg` only re-points the stream's EIT generator,
@@ -17,7 +17,7 @@
 //! - anything else (inputs, processing, on_demand, ...): [`StreamChange::Restart`];
 //! - new or newly enabled: [`StreamChange::Add`]; gone or disabled: [`StreamChange::Remove`].
 //!
-//! Global sections: `users`, `api_tokens`, `auth`, `logging` and `epg` are applied live;
+//! Global sections: `users`, `api_tokens`, `auth`, `logging`, `epg` and `monitoring` are applied live;
 //! `http` rebinds listeners; `settings.flush_ms` restarts every running stream (it is a
 //! datapath tunable); `settings.failover` is applied live (the failover controllers of the
 //! running streams get the new values); `settings.threads` and the bus sizes need a process
@@ -91,6 +91,8 @@ pub enum Section {
     Logging,
     /// `epg`.
     Epg,
+    /// `monitoring`.
+    Monitoring,
 }
 
 impl Section {
@@ -105,6 +107,7 @@ impl Section {
             Self::ApiTokens => "api_tokens",
             Self::Logging => "logging",
             Self::Epg => "epg",
+            Self::Monitoring => "monitoring",
         }
     }
 }
@@ -244,6 +247,9 @@ fn datapath(s: &Stream) -> Stream {
         name: None,
         description: None,
         tags: Vec::new(),
+        category: None,
+        logo: None,
+        tvg_id: None,
         epg: s.epg.as_ref().map(|_| crate::model::StreamEpg {
             source: String::new(),
             channel: String::new(),
@@ -293,6 +299,11 @@ fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
         SectionAction::Live,
     );
     whole(Section::Epg, old.epg != new.epg, SectionAction::Live);
+    whole(
+        Section::Monitoring,
+        old.monitoring != new.monitoring,
+        SectionAction::Live,
+    );
     out
 }
 
