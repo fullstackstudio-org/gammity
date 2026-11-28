@@ -688,6 +688,7 @@ dependencies = [
  "gammity-config",
  "gammity-core",
  "gammity-output",
+ "gammity-segment",
  "gammity-srt",
  "gammity-ts",
  "getrandom 0.4.3",
@@ -703,6 +704,10 @@ dependencies = [
 [[package]]
 name = "gammity-segment"
 version = "0.1.0"
+dependencies = [
+ "bytes",
+ "gammity-ts",
+]
 
 [[package]]
 name = "gammity-srt"

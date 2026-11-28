@@ -14,6 +14,7 @@
 pub mod analyze;
 pub mod capture;
 pub mod config;
+pub mod hls;
 pub mod process;
 pub mod scenario;
 pub mod scenario_external;

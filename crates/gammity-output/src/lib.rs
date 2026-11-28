@@ -1,4 +1,4 @@
-//! Output drivers (UDP/RTP, HTTP-TS, later HLS, ...) that deliver MPEG-TS from the core.
+//! Output drivers (UDP/RTP, HTTP-TS, HLS, SRT, ...) that deliver MPEG-TS from the core.
 //!
 //! Every driver is an [`OutputFactory`](gammity_core::OutputFactory) built from its
 //! `gammity-config` output type; use [`factory_for`] to get the right one for an
@@ -9,10 +9,14 @@
 //!   listener callers are sessions in the session registry of the [`PlayRegistry`].
 //! - [`HttpTsFactory`]: MPEG-TS over HTTP. The output does not listen itself; it registers its
 //!   URL path in a [`PlayRegistry`] that the play router of `gammity-api` serves from.
+//! - [`HlsFactory`]: HLS with TS segments kept in memory; registers its base path in the
+//!   [`HlsRegistry`] of the [`PlayRegistry`] (playlist and segments are served by the play
+//!   router), with one session per HLS client.
 //!
 //! Linux is the only target platform. The code compiles on other Unix systems (so development
 //! on macOS works) but the socket behaviour that matters in production is only tested on Linux.
 
+pub mod hls;
 pub mod http_ts;
 #[allow(unsafe_code)] // Interface lookups (`getifaddrs`, `if_nametoindex`) need libc; see `net`.
 mod net;
@@ -27,6 +31,9 @@ use std::sync::Arc;
 use gammity_config::model::Output;
 use gammity_core::OutputFactory;
 
+pub use hls::{
+    HlsClient, HlsEndpoint, HlsFactory, HlsRegistry, HlsReply, HlsResource, PLAYLIST_NAME,
+};
 pub use http_ts::{
     ClientRequest, ClientStream, HttpTsFactory, PlayEndpoint, PlayRegistry, PlayRegistryError,
 };
@@ -48,7 +55,7 @@ pub enum OutputBuildError {
 
 /// Builds the output factory for one configured output of stream `stream_id`.
 ///
-/// Supports `udp` (including RTP), `http_ts` and `srt`; other output types return
+/// Supports `udp` (including RTP), `http_ts`, `hls` (TS container) and `srt`; other output types return
 /// [`OutputBuildError::Unsupported`]. HTTP-TS outputs register their path in `play`; SRT
 /// listener callers are recorded in the session registry of `play`.
 pub fn factory_for(
@@ -59,6 +66,7 @@ pub fn factory_for(
     match output {
         Output::Udp(o) => Ok(Arc::new(UdpOutputFactory::new(o)?)),
         Output::HttpTs(o) => Ok(Arc::new(HttpTsFactory::new(stream_id, o, play.clone())?)),
+        Output::Hls(o) => Ok(Arc::new(HlsFactory::new(stream_id, o, play.clone())?)),
         Output::Srt(o) => Ok(Arc::new(SrtOutputFactory::new(
             stream_id,
             o,
