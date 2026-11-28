@@ -157,6 +157,48 @@ fn sections(data: &[u8], pid: u16) -> Vec<Vec<u8>> {
     out
 }
 
+/// TDT and TOT on PID 0x14: `(table_id, seconds into the capture)` of every section, timed
+/// by its byte position at the mux bitrate.
+fn time_tables(data: &[u8]) -> Vec<(u8, f64)> {
+    let mut asm = SectionAssembler::new();
+    let mut out = Vec::new();
+    let bitrate = (BITRATE_KBPS * 1000) as f64;
+    for (i, raw) in data.as_chunks::<TS_PACKET_SIZE>().0.iter().enumerate() {
+        let p = TsPacket::new(raw);
+        if p.pid() == 0x14 {
+            let at = i as f64 * 1504.0 / bitrate;
+            asm.push(&p, |s| out.push((s[0], at)));
+        }
+    }
+    out
+}
+
+/// The TDT and the TOT repeat every 5 s (MUX-AD-8): in a capture of `seconds`, each comes at
+/// least `seconds / 5 - 1` times, never more than 5.5 s apart.
+fn assert_time_tables(data: &[u8], seconds: f64, what: &str) {
+    let all = time_tables(data);
+    for table_id in [0x70u8, 0x73] {
+        let times: Vec<f64> = all
+            .iter()
+            .filter(|(t, _)| *t == table_id)
+            .map(|(_, at)| *at)
+            .collect();
+        let want = (seconds / 5.0).floor() as usize - 1;
+        assert!(
+            times.len() >= want.max(1),
+            "{what}: table {table_id:#x} {} time(s) in {seconds} s: {times:?}",
+            times.len()
+        );
+        for w in times.windows(2) {
+            assert!(
+                w[1] - w[0] <= 5.5,
+                "{what}: table {table_id:#x} {:.2} s apart: {times:?}",
+                w[1] - w[0]
+            );
+        }
+    }
+}
+
 /// The LCNs of the last NIT actual: `service_id -> lcn`.
 fn nit_lcns(data: &[u8]) -> (Nit, BTreeMap<u16, u16>) {
     let nit = sections(data, 0x10)
@@ -338,6 +380,23 @@ fn tsduck(cap: &Capture, what: &str) {
     assert!(pcr.is_empty(), "{what}: tsp pcrverify:\n{}", pcr.join("\n"));
     let nit = tools::tsp_tables(&path, 0x10);
     assert!(nit.contains("Test Net"), "{what}: TSDuck NIT:\n{nit}");
+    // LCNs as TSDuck decodes them (EACEM descriptor 0x83 after the private data specifier).
+    let flat = nit.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        flat.contains("Specifier: 0x00000028"),
+        "{what}: TSDuck NIT lacks the EACEM private data specifier:\n{nit}"
+    );
+    for s in SERVICES {
+        let line = format!(
+            "Service Id: {} ({:#06X}), Visible: 1, Channel number: {}",
+            s.3, s.3, s.4
+        )
+        .replace("0X", "0x");
+        assert!(
+            flat.contains(&line),
+            "{what}: TSDuck NIT lacks `{line}`:\n{nit}"
+        );
+    }
     let sdt = tools::tsp_tables(&path, 0x11);
     for s in SERVICES {
         assert!(
@@ -354,9 +413,11 @@ fn tsduck(cap: &Capture, what: &str) {
 }
 
 /// Waits until the UDP capture has `want` more bytes than `from`, and returns the bytes
-/// since `from` (whole packets).
+/// since `from` (whole packets). Fails when the receiver itself lost datagrams, so a gap in
+/// the capture is always gammity's.
 async fn take(rx: &UdpCapture, g: &mut Gammity, from: usize, want: usize) -> Capture {
     let all = rx.collect(from + want, g).await;
+    rx.assert_no_receiver_loss("mux");
     let start = from / TS_PACKET_SIZE * TS_PACKET_SIZE;
     Capture::from_bytes(all.data[start..].to_vec())
 }
@@ -390,6 +451,7 @@ pub async fn five_spts_to_one_mpts() {
     let warm = rx.collect(bytes_per_second * 4, &mut g).await;
     let cap = take(&rx, &mut g, warm.data.len(), bytes_per_second * 8).await;
     verify_full(&cap, &all, "mux: five services");
+    assert_time_tables(&cap.data, 8.0, "mux: five services");
     tsduck(&cap, "mux: five services");
 
     // HTTP-TS on /play/{mux-id} starts with PAT and the PMTs.
@@ -412,10 +474,10 @@ pub async fn five_spts_to_one_mpts() {
     let before: BTreeMap<u16, BTreeSet<u16>> = stay.iter().map(|s| (*s, pids_of(*s))).collect();
 
     // Remove service 103 live, then add it back, with one capture across both.
-    let mark = rx.collect(0, &mut g).await.data.len();
+    let mark = rx.len();
     g.rewrite_section("multiplexes", multiplexes(rx.port, &[103]));
     tokio::time::sleep(Duration::from_secs(4)).await;
-    let now_len = rx.collect(0, &mut g).await.data.len();
+    let now_len = rx.len();
     let without = take(&rx, &mut g, now_len, bytes_per_second * 3).await;
     let wa = analyze(&without.data);
     assert!(
@@ -490,11 +552,11 @@ pub async fn five_spts_to_one_mpts() {
     );
 
     // A new bitrate restarts the multiplexer (not the streams); the counters continue.
-    let mark = rx.collect(0, &mut g).await.data.len();
+    let mark = rx.len();
     g.rewrite_section("multiplexes", multiplexes_at(rx.port, &[], 24_000));
     tokio::time::sleep(Duration::from_secs(5)).await;
     let across = take(&rx, &mut g, mark, 0).await;
-    let tail_len = rx.collect(0, &mut g).await.data.len();
+    let tail_len = rx.len();
     let faster = take(&rx, &mut g, tail_len, 3_000_000).await;
     let log = g.log();
     assert!(
@@ -508,8 +570,9 @@ pub async fn five_spts_to_one_mpts() {
     let x = analyze(&across.data);
     assert!(
         x.cc_errors.is_empty(),
-        "continuity across the restart: {:?}",
-        x.cc_errors
+        "continuity across the restart: {:?} at (packet, PID) {:?}",
+        x.cc_errors,
+        x.cc_error_at
     );
     let fa = analyze(&faster.data);
     let pid = *fa.pcr_packets.keys().next().expect("a PCR PID");

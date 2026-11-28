@@ -8,6 +8,10 @@
 //! [`crate::pacer`]), which sends them at a constant bitrate with null padding and restamped
 //! PCRs; the datagrams are then always `packets_per_datagram` packets long.
 //!
+//! The output of a multiplex is paced pre-shaped (one packet per slot, nothing added). When
+//! such an output stops it hands its pacer flow and bus position to its successor (see
+//! [`handover`]), so a restart for a new bitrate loses no packet.
+//!
 //! Further options: `ts_size: 204` (16 zero bytes after every packet), `sap` (SAP/SDP
 //! announcements, see [`crate::sap`]), `join` (IGMP/MLD join of the destination group on the
 //! sending socket, for switches that only forward groups with a member), `reload` (re-create
@@ -252,10 +256,23 @@ impl Output for UdpOutputTask {
                     },
                     shaping: cbr.shaping,
                 };
-                let sink = UdpSink::new(socket, p.rtp, Arc::clone(&self.stats));
-                let flow = Pacer::global()
-                    .and_then(|pacer| pacer.register(cfg, Box::new(sink)))
-                    .map_err(|e| OutputError::Other(e.to_string()))?;
+                let sink = Box::new(UdpSink::new(socket, p.rtp, Arc::clone(&self.stats)));
+                let key = handover_key(&ctx);
+                let adopted = (cbr.shaping == Shaping::PreShaped)
+                    .then(|| handover::take(&key, &cfg, &ctx.bus))
+                    .flatten();
+                let flow = match adopted {
+                    Some((flow, bus)) => {
+                        // The predecessor's flow and bus position: nothing in between is lost.
+                        flow.set_bitrate(cbr.bitrate);
+                        flow.replace_sink(sink);
+                        ctx.bus = bus;
+                        flow
+                    }
+                    None => Pacer::global()
+                        .and_then(|pacer| pacer.register(cfg, sink))
+                        .map_err(|e| OutputError::Other(e.to_string()))?,
+                };
                 self.stats.cbr.store(Some(flow.stats()));
                 Path::Paced(flow)
             }
@@ -275,7 +292,7 @@ impl Output for UdpOutputTask {
             .reload
             .map(|(h, m)| Box::pin(tokio::time::sleep(until_reload(h, m))));
         let mut sap_tick = tokio::time::interval(sap::SAP_INTERVAL);
-        loop {
+        let cancelled = loop {
             tokio::select! {
                 event = ctx.next() => match event {
                     OutputEvent::Chunk(chunk) => match &mut path {
@@ -286,7 +303,8 @@ impl Output for UdpOutputTask {
                     },
                     // Lag is counted by the context; there is nothing to repair on UDP.
                     OutputEvent::Lagged(_) => {}
-                    OutputEvent::Closed | OutputEvent::Cancelled => break,
+                    OutputEvent::Closed => break false,
+                    OutputEvent::Cancelled => break true,
                 },
                 () = wait_reload(&mut reload) => {
                     let socket = open_socket(p)?;
@@ -314,11 +332,126 @@ impl Output for UdpOutputTask {
                     }
                 }
             }
-        }
+        };
         if let Some(a) = &announcer {
             a.withdraw().await;
         }
+        if let (true, Some(cbr), Path::Paced(flow)) = (cancelled, &p.cbr, path)
+            && cbr.shaping == Shaping::PreShaped
+        {
+            // Stopped (replaced, removed or the multiplex stops): the flow keeps sending what
+            // is queued, and a successor taking over within the handover time continues it
+            // from the exact bus position of this output.
+            let key = handover_key(&ctx);
+            handover::park(
+                key,
+                flow,
+                ctx.bus,
+                p.packets_per_datagram,
+                p.ts_size,
+                cbr.max_delay,
+            );
+        }
         Ok(())
+    }
+}
+
+fn handover_key(ctx: &OutputCtx) -> (String, String) {
+    (
+        ctx.stream_id.as_str().to_owned(),
+        ctx.output_id.as_str().to_owned(),
+    )
+}
+
+/// Hand-over of a pre-shaped (multiplex) UDP output to its successor.
+///
+/// A multiplex output restarts when its fingerprint changes, which includes the multiplex
+/// bitrate. Dropping its pacer flow would throw away the packets still queued there, and the
+/// successor's fresh bus subscription would miss every chunk published between the stop of
+/// one and the start of the other: a receiver would see a continuity error on almost every
+/// PID. Instead a stopping output parks its flow and its bus receiver under (publisher,
+/// output id); the successor takes both over (new socket, new bitrate) and continues where
+/// the predecessor stopped. A parked flow keeps sending its queue; one that nobody takes
+/// within [`handover::HANDOVER`] is dropped.
+mod handover {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+    use std::time::Duration;
+
+    use gammity_core::StreamBusRx;
+
+    use crate::pacer::{FlowConfig, FlowHandle};
+
+    /// How long a parked flow waits for a successor.
+    pub(super) const HANDOVER: Duration = Duration::from_secs(2);
+
+    type Key = (String, String);
+
+    struct Parked {
+        flow: FlowHandle,
+        bus: StreamBusRx,
+        packets_per_datagram: usize,
+        packet_size: usize,
+        max_delay: Duration,
+        token: u64,
+    }
+
+    fn parked() -> std::sync::MutexGuard<'static, HashMap<Key, Parked>> {
+        static PARKED: OnceLock<Mutex<HashMap<Key, Parked>>> = OnceLock::new();
+        PARKED
+            .get_or_init(Mutex::default)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Parks `flow` and `bus` for a successor of the same key.
+    pub(super) fn park(
+        key: Key,
+        flow: FlowHandle,
+        bus: StreamBusRx,
+        packets_per_datagram: usize,
+        packet_size: usize,
+        max_delay: Duration,
+    ) {
+        static TOKENS: AtomicU64 = AtomicU64::new(0);
+        let token = TOKENS.fetch_add(1, Ordering::Relaxed);
+        let entry = Parked {
+            flow,
+            bus,
+            packets_per_datagram,
+            packet_size,
+            max_delay,
+            token,
+        };
+        parked().insert(key.clone(), entry);
+        // Without a runtime (cannot happen inside an output) the entry stays until the next
+        // output of the same key replaces or takes it.
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move {
+                tokio::time::sleep(HANDOVER).await;
+                let mut map = parked();
+                if map.get(&key).is_some_and(|p| p.token == token) {
+                    map.remove(&key);
+                }
+            });
+        }
+    }
+
+    /// Takes the flow and bus receiver parked under `key`, if they belong to the same bus as
+    /// `current` (a multiplex that was removed and added again has a new one) and the datagram
+    /// layout of `cfg` matches (the bitrate may differ).
+    pub(super) fn take(
+        key: &Key,
+        cfg: &FlowConfig,
+        current: &StreamBusRx,
+    ) -> Option<(FlowHandle, StreamBusRx)> {
+        let p = parked().remove(key)?;
+        (Arc::ptr_eq(p.bus.stats(), current.stats())
+            && p.packets_per_datagram == cfg.packets_per_datagram
+            && p.packet_size == cfg.packet_size
+            && p.max_delay == cfg.max_delay)
+            .then_some((p.flow, p.bus))
     }
 }
 

@@ -458,3 +458,73 @@ async fn sap_announces_the_stream_on_the_sap_group() {
     }
     sup.shutdown().await;
 }
+
+fn pre_shaped_spec(port: u16, bitrate_bps: u64, fingerprint: u64) -> OutputSpec {
+    let factory = UdpOutputFactory::new(&udp_config(
+        port,
+        serde_json::json!({ "cbr_kbps": 1000, "cbr_buffer_ms": 3000 }),
+    ))
+    .unwrap()
+    .with_pre_shaped(bitrate_bps);
+    OutputSpec {
+        id: OutputId::new("u1"),
+        fingerprint,
+        factory: Arc::new(factory),
+    }
+}
+
+/// A pre-shaped (multiplex) UDP output that is replaced (its bitrate changed, so its
+/// fingerprint did) hands its pacer flow and its bus position to its successor: the packets
+/// still queued in the pacer and the chunks published between the stop of the old output and
+/// the start of the new one all go out, once and in order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replaced_pre_shaped_output_loses_no_packet() {
+    const PID: u16 = 0x100;
+    let (sock, port) = receiver().await;
+    let source = MockSourceFactory::new("mock://udp-handover");
+    let (_r, mut sup) = setup();
+    // 2 Mbit/s out while about 4 to 5 Mbit/s come in: the pacer queue (3 s deep) fills up
+    // to several hundred packets before the output is replaced.
+    let base = stream_spec("s1", &source, vec![pre_shaped_spec(port, 2_000_000, 1)]);
+    sup.apply(ApplyPlan::Add(base.clone())).await;
+    assert!(wait_until(WAIT, || source.is_running()).await);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let feeding = {
+        let source = source.clone();
+        tokio::spawn(async move {
+            for i in 0..400u64 {
+                source.feed(gammity_core::mock::chunk(PID, i * 7, 7));
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut next = base.clone();
+    next.outputs = vec![pre_shaped_spec(port, 8_000_000, 2)];
+    sup.apply(ApplyPlan::ReconcileOutputs(next)).await;
+    feeding.await.unwrap();
+
+    let mut seqs = Vec::new();
+    let mut buf = vec![0u8; 65536];
+    while let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(1), sock.recv(&mut buf)).await {
+        for p in buf[..n].as_chunks::<TS_PACKET_SIZE>().0 {
+            if let Some(s) = gammity_core::mock::seq(p) {
+                seqs.push(s);
+            }
+        }
+    }
+    sup.shutdown().await;
+    let missing: Vec<u64> = (0..400 * 7).filter(|s| !seqs.contains(s)).collect();
+    assert!(
+        missing.is_empty(),
+        "{} of {} packets missing, first {:?}",
+        missing.len(),
+        400 * 7,
+        &missing[..missing.len().min(10)]
+    );
+    assert!(
+        seqs.windows(2).all(|w| w[1] == w[0] + 1),
+        "packets out of order or duplicated"
+    );
+}

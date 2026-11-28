@@ -80,6 +80,8 @@ pub(crate) struct Ingress {
     packets: VecDeque<[u8; TS_PACKET_SIZE]>,
     capacity: usize,
     new_sink: Option<Box<dyn PacedSink>>,
+    /// A new bitrate for a pre-shaped flow, applied by the pacer at the next datagram.
+    new_bitrate: Option<u64>,
     over_high_water: bool,
     last_warning: Option<Instant>,
     unwarned_overruns: u64,
@@ -101,6 +103,7 @@ impl Shared {
                 packets: VecDeque::with_capacity(capacity.min(4096)),
                 capacity,
                 new_sink: None,
+                new_bitrate: None,
                 over_high_water: false,
                 last_warning: None,
                 unwarned_overruns: 0,
@@ -158,6 +161,16 @@ impl Shared {
 
     pub(crate) fn replace_sink(&self, sink: Box<dyn PacedSink>) {
         self.lock().new_sink = Some(sink);
+    }
+
+    /// Changes the bitrate of a pre-shaped flow; false (and nothing changes) for a padding
+    /// flow, whose PCR restamping is tied to its bitrate.
+    pub(crate) fn set_bitrate(&self, bitrate: u64) -> bool {
+        if self.strip_nulls || bitrate < (TS_PACKET_SIZE * 8) as u64 {
+            return false;
+        }
+        self.lock().new_bitrate = Some(bitrate);
+        true
     }
 }
 
@@ -225,6 +238,8 @@ pub(crate) struct Flow {
     pcr: PcrRestamper,
     /// [`Shaping::PreShaped`]: no padding, no restamping.
     pre_shaped: bool,
+    /// Longest queueing time (sizes the queue when the bitrate changes).
+    max_delay: Duration,
     bufs: Vec<Vec<u8>>,
 }
 
@@ -261,6 +276,7 @@ impl Flow {
             steering: steered.then(Steering::default),
             pcr: PcrRestamper::new(cfg.bitrate, steered, cfg.max_delay.as_secs_f64()),
             pre_shaped: cfg.shaping == Shaping::PreShaped,
+            max_delay: cfg.max_delay,
             bufs: (0..MAX_BATCH).map(|_| Vec::with_capacity(1500)).collect(),
         }
     }
@@ -311,6 +327,18 @@ impl Flow {
             let mut q = shared.lock();
             if let Some(sink) = q.new_sink.take() {
                 self.sink = sink;
+            }
+            if let Some(bitrate) = q.new_bitrate.take() {
+                // Re-anchor at the next packet: what is queued keeps its place and leaves at
+                // the new rate from here on.
+                self.anchor_t = self.departure(self.n);
+                self.anchor_n = self.n;
+                #[allow(clippy::cast_precision_loss)]
+                {
+                    self.slot_ns = (TS_PACKET_SIZE * 8) as f64 * 1e9 / bitrate as f64;
+                }
+                q.capacity = super::capacity_for(bitrate, self.max_delay);
+                due = self.next_due();
             }
             let header_len = self.sink.header_len();
             while due <= now + LEAD && count < MAX_BATCH {
@@ -580,6 +608,33 @@ mod tests {
         );
         assert_eq!(shared.stats.null_packets.get(), 0);
         assert!(shared.stats.underruns.get() > 0);
+    }
+
+    #[test]
+    fn a_pre_shaped_flow_changes_its_bitrate_without_losing_the_queue() {
+        let start = Instant::now();
+        let c = FlowConfig {
+            shaping: Shaping::PreShaped,
+            ..cfg(1_504_000, 188)
+        };
+        let (mut f, shared, capture) = flow(&c, start);
+        assert!(!Shared::new(64, Arc::default(), true).set_bitrate(1_000_000));
+        let input: Vec<u8> = (0..70).flat_map(|_| es_packet(0x101, None)).collect();
+        shared.push(&input, "t");
+        // 1 ms slots: datagrams at 0, 7 and 14 ms.
+        run(&mut f, start, 15);
+        assert_eq!(capture.0.lock().unwrap().len(), 3);
+        // Twice the rate from the next packet (21) on: datagram k > 3 at 21 + (k - 3) * 3.5 ms.
+        assert!(shared.set_bitrate(3_008_000));
+        run(&mut f, start, 30);
+        assert_eq!(
+            capture.0.lock().unwrap().len(),
+            6,
+            "datagrams at 21, 24.5, 28 ms"
+        );
+        run(&mut f, start, 100);
+        let all = capture.0.lock().unwrap();
+        assert_eq!(all.concat(), input, "every queued packet, in order");
     }
 
     #[test]

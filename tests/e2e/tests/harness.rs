@@ -2,7 +2,9 @@
 //! means anything.
 
 use gammity_e2e::analyze::analyze;
-use gammity_e2e::capture::Capture;
+use std::time::Duration;
+
+use gammity_e2e::capture::{Capture, UdpCapture};
 use gammity_e2e::config::Transform;
 use gammity_e2e::process::{fixture, tcp_port, udp_port};
 use gammity_e2e::require_tool;
@@ -144,4 +146,39 @@ fn verify_rejects_the_wrong_program() {
         &Transform::program(102),
         "whole MPTS",
     );
+}
+
+/// The UDP receiver must not lose datagrams when it is not scheduled for a while: a loaded
+/// test machine or a large copy of the capture stalls it, and with the kernel's default
+/// receive buffer (212 KiB on Linux, under 100 ms of a 20 Mbit/s multiplex) the kernel then
+/// drops datagrams and a scenario reports continuity errors gammity never made. The receive
+/// task is not polled while this current-thread test sends, so the whole burst (about
+/// 350 ms of a 24 Mbit/s multiplex) has to fit in the socket's buffer.
+#[tokio::test]
+async fn the_udp_receiver_survives_a_stall_of_its_task() {
+    const DATAGRAMS: usize = 800;
+    const SIZE: usize = 7 * TS_PACKET_SIZE;
+    let rx = UdpCapture::start().await;
+    let tx = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind sender");
+    let mut dgram = vec![0u8; SIZE];
+    for i in 0..DATAGRAMS as u64 {
+        dgram[..8].copy_from_slice(&i.to_be_bytes());
+        tx.send_to(&dgram, ("127.0.0.1", rx.port)).expect("send");
+    }
+    let cap = rx.wait(DATAGRAMS * SIZE, Duration::from_secs(5)).await;
+    assert_eq!(
+        cap.data.len() / SIZE,
+        DATAGRAMS,
+        "datagrams received (kernel drops: {:?})",
+        rx.dropped()
+    );
+    let order: Vec<u64> = cap
+        .data
+        .as_chunks::<SIZE>()
+        .0
+        .iter()
+        .map(|d| u64::from_be_bytes(d[..8].try_into().expect("8 bytes")))
+        .collect();
+    assert!(order.windows(2).all(|w| w[1] == w[0] + 1), "order kept");
+    assert_eq!(rx.dropped().unwrap_or(0), 0, "kernel drops");
 }
