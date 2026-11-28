@@ -285,6 +285,16 @@ pub struct StreamCounters {
     pub panics: u64,
 }
 
+/// One query parameter of the request that opened a session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionParam {
+    /// Parameter name.
+    pub key: String,
+    /// Value as sent; the value of a credential-like parameter (`token`, `password`, ...) is
+    /// replaced by `***`.
+    pub value: String,
+}
+
 /// A client session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionInfo {
@@ -294,18 +304,34 @@ pub struct SessionInfo {
     pub stream: String,
     /// Output serving the client.
     pub output: String,
-    /// Client address.
+    /// How the client receives the stream: `http_ts`, `hls`, `dash` or `srt`.
+    pub protocol: String,
+    /// Client address, without the port when it is not known (behind a trusted proxy).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub remote: Option<String>,
-    /// Client `User-Agent`.
+    /// Client IP address, after `trusted_proxies` handling.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub ip: Option<String>,
+    /// Client `User-Agent` (HTTP protocols).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub user_agent: Option<String>,
+    /// Protocol specific peer details, such as the SRT stream id and peer version.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub peer_info: Option<String>,
+    /// Authenticated user, if known.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub user: Option<String>,
+    /// Query parameters of the request, with credentials redacted.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub query: Vec<SessionParam>,
     /// Start time, Unix milliseconds.
     pub started_at_ms: u64,
-    /// Seconds since the start.
+    /// Seconds since the start, as of the moment this object was built.
     pub age_s: u64,
     /// Bytes delivered.
     pub bytes_sent: u64,
+    /// Current delivery rate in bits per second (bytes of the last second).
+    pub bitrate_bps: u64,
     /// Lag episodes.
     pub lag_events: u64,
     /// Chunks dropped.
@@ -550,6 +576,29 @@ pub struct StreamsSnapshot {
     pub streams: Vec<StreamRow>,
 }
 
+/// All client sessions (`sessions.snapshot`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionsSnapshot {
+    /// Sequence number; updates with a lower or equal number are already included.
+    pub seq: u64,
+    /// All sessions, oldest first.
+    pub sessions: Vec<SessionInfo>,
+}
+
+/// Sessions that appeared, changed or ended since the previous tick (`sessions.update`).
+/// Only sent when something changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionsUpdate {
+    /// Sequence number.
+    pub seq: u64,
+    /// Sessions that were opened.
+    pub added: Vec<SessionInfo>,
+    /// Sessions whose numbers changed (bytes, bitrate, lag).
+    pub updated: Vec<SessionInfo>,
+    /// Ids of sessions that ended.
+    pub removed: Vec<u64>,
+}
+
 /// Changed streams since the previous tick (`streams.update`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StreamsUpdate {
@@ -633,6 +682,12 @@ pub enum ServerMessage {
     /// Changed streams, once per second.
     #[serde(rename = "streams.update")]
     StreamsUpdate(StreamsUpdate),
+    /// All client sessions; sent after subscribing to `sessions` and after a resync.
+    #[serde(rename = "sessions.snapshot")]
+    SessionsSnapshot(SessionsSnapshot),
+    /// Changed client sessions, once per second while something changed.
+    #[serde(rename = "sessions.update")]
+    SessionsUpdate(SessionsUpdate),
     /// Host and process numbers, once per second.
     #[serde(rename = "system.stats")]
     SystemStats(SystemStats),
@@ -711,7 +766,7 @@ pub struct HistoryResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type")]
 pub enum ClientMessage {
-    /// Start receiving topics: `streams`, `system`, `logs`, `history`.
+    /// Start receiving topics: `streams`, `system`, `sessions`, `logs`, `history`.
     #[serde(rename = "subscribe")]
     Subscribe {
         /// The topics.

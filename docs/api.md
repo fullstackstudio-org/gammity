@@ -21,7 +21,7 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `GET /streams` | all streams from the config with status, active input, bitrate, errors, sessions |
 | `GET /streams/{id}/status` | inputs, outputs, analyzer numbers, PID table, PAT/PMT model, sessions |
 | `POST /streams/{id}/restart` | restart a stream (writes nothing) |
-| `GET /sessions`, `DELETE /sessions/{id}` | list and close sessions |
+| `GET /sessions`, `DELETE /sessions/{id}` | list and close sessions (the dashboard uses the `sessions` topic instead of polling this) |
 | `GET /system` | version, uptime, CPU, memory, threads, load, network, ffmpeg present |
 | `GET /history?minutes=60` | per-minute history of the last hour (1 to 60 minutes), see below |
 | `GET /logs?stream=&level=&limit=` | from the ring buffer (`logging.ring_size`) |
@@ -30,14 +30,33 @@ CPU, memory, threads, load and network come from `/proc` and are missing outside
 
 ## WebSocket `/api/v1/ws`
 
-Client to server: `{"type":"subscribe","topics":["streams","system","logs","history"]}`, `unsubscribe`, `ping`.
+Client to server: `{"type":"subscribe","topics":["streams","system","sessions","logs","history"]}`, `unsubscribe`, `ping`.
 Server to client: `hello`, `streams.snapshot`, `streams.update` (1 Hz, full rows of changed streams plus
-`removed`), `system.stats` (1 Hz), `log` (batched, max 10 Hz, with `dropped`), `history.tick` (1 per minute, only with
+`removed`), `sessions.snapshot` and `sessions.update` (topic `sessions`, see below), `system.stats` (1 Hz), `log` (batched, max 10 Hz, with `dropped`), `history.tick` (1 per minute, only with
 topic `history`), `config.changed`, `config.invalid`, `error`, `pong`.
 
 Each connection has a bounded queue. Numbers are "last one wins": when the queue is full a `streams.update` is
 dropped and a full `streams.snapshot` follows later. Log lines that do not fit are counted in `dropped`. A client
 that keeps the queue full for 10 s (or whose socket accepts nothing for 15 s) is disconnected.
+
+## Sessions
+
+A session is one connected client: a viewer of an HTTP-TS output now, HLS, DASH and SRT callers later. Each
+`SessionInfo` has the stream and output, the `protocol` (`http_ts`, `hls`, `dash`, `srt`), the client `ip`
+(`remote` adds the port when it is known), the `user_agent` (HTTP) or `peer_info` (SRT stream id and peer version),
+the `user` once login exists, the request `query` parameters, `started_at_ms`, `age_s`, `bytes_sent` and
+`bitrate_bps` (the bytes of the last second, computed by the `StatsHub`).
+
+Subscribing to `sessions` sends a `sessions.snapshot` (`seq`, all sessions, oldest first). After that, once a second
+and only when something changed, a `sessions.update` follows with `added` (new sessions), `updated` (sessions whose
+bytes, bitrate or lag counters changed) and `removed` (ids). The age is not part of the change detection: clients
+count it up from `started_at_ms` (the `hello` message has `server_time_ms` to correct for clock differences). As with
+`streams`, a lost update is repaired by a full `sessions.snapshot`.
+
+The client address is the TCP peer, unless the peer lies inside `http.trusted_proxies`. Then `X-Forwarded-For` is read
+from the right, skipping trusted proxies, and the first other address is the client (`X-Real-IP` is the fallback).
+Headers from any other peer are ignored. The values of query parameters whose name contains `token`, `secret`,
+`pass`, `pwd`, `key`, `sig`, `auth` or `credential` are replaced by `***` before they are stored.
 
 ## History
 

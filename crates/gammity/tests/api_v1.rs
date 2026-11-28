@@ -68,6 +68,7 @@ struct Harness {
     path: PathBuf,
     store: ConfigStore,
     api: ApiState,
+    play: PlayState,
     app: axum::Router,
     addr: SocketAddr,
     cancel: CancellationToken,
@@ -93,7 +94,7 @@ impl Harness {
         );
         api.start();
         let play = PlayState::new(engine.play().clone(), engine.view());
-        let app = router_with_api(Roles::ALL, Some(play), Some(api.clone()));
+        let app = router_with_api(Roles::ALL, Some(play.clone()), Some(api.clone()));
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
         tokio::spawn(gammity_api::serve_router(
@@ -125,6 +126,7 @@ impl Harness {
             path,
             store,
             api,
+            play,
             app,
             addr,
             cancel,
@@ -990,4 +992,179 @@ async fn a_slow_client_that_catches_up_gets_a_snapshot_and_counted_log_drops() {
     cancel.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(3), connection).await;
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Opens a play client with the given request headers and keeps reading its body in the
+/// background (the connection stays open until the returned task is aborted).
+async fn open_play_client(
+    addr: SocketAddr,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> tokio::task::JoinHandle<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let mut request = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\n");
+    for (name, value) in headers {
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    request.push_str("\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 64 * 1024];
+        while matches!(stream.read(&mut buf).await, Ok(n) if n > 0) {}
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sessions_topic_streams_added_updated_and_removed() {
+    let text = config_text(&[stream_json("a", "A", "h264_aac_spts.ts", "")]);
+    let h = Harness::start("sessions-ws", &text).await;
+    h.wait_until("on air", async |h| {
+        row(&h.rows().await, "a")["status"] == "onair"
+    })
+    .await;
+    let mut client = connect(h.addr).await;
+    let ServerMessage::Hello(_) = next_message(&mut client).await else {
+        panic!("expected hello first");
+    };
+    send(
+        &mut client,
+        &json!({ "type": "subscribe", "topics": ["sessions"] }),
+    )
+    .await;
+    let ServerMessage::SessionsSnapshot(snapshot) = next_message(&mut client).await else {
+        panic!("expected a sessions snapshot");
+    };
+    assert!(snapshot.sessions.is_empty());
+
+    // Three viewers with different players; the token must not leak into the list.
+    let agents = ["VLC/3.0.21 LibVLC/3.0.21", "ffplay/7.1", "Kodi/21.0"];
+    let mut viewers = Vec::new();
+    for (n, agent) in agents.iter().enumerate() {
+        let path = if n == 0 {
+            "/play/a?quality=hd&token=sekrit"
+        } else {
+            "/play/a"
+        };
+        viewers.push(open_play_client(h.addr, path, &[("User-Agent", agent)]).await);
+    }
+    let started = Instant::now();
+    let mut seen: Vec<gammity_api::dto::SessionInfo> = Vec::new();
+    while seen.len() < 3 {
+        if let ServerMessage::SessionsUpdate(u) = next_message(&mut client).await {
+            seen.extend(u.added);
+        }
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+    let mut found: Vec<&str> = seen
+        .iter()
+        .filter_map(|s| s.user_agent.as_deref())
+        .collect();
+    found.sort_unstable();
+    let mut expected = agents.to_vec();
+    expected.sort_unstable();
+    assert_eq!(found, expected);
+    for s in &seen {
+        assert_eq!(s.stream, "a");
+        assert_eq!(s.protocol, "http_ts");
+        assert_eq!(s.ip.as_deref(), Some("127.0.0.1"));
+    }
+    let vlc = seen
+        .iter()
+        .find(|s| s.user_agent.as_deref() == Some(agents[0]))
+        .unwrap();
+    let query: Vec<(&str, &str)> = vlc
+        .query
+        .iter()
+        .map(|p| (p.key.as_str(), p.value.as_str()))
+        .collect();
+    assert_eq!(query, [("quality", "hd"), ("token", "***")]);
+
+    // Bytes and bitrate arrive as updates.
+    let updated = next_until(&mut client, |m| {
+        matches!(m, ServerMessage::SessionsUpdate(u) if u.updated.iter().any(|s| s.bitrate_bps > 0))
+    })
+    .await;
+    assert!(matches!(updated, ServerMessage::SessionsUpdate(_)));
+
+    // A new subscriber gets everything in its snapshot (after unsubscribing and again).
+    send(
+        &mut client,
+        &json!({ "type": "unsubscribe", "topics": ["sessions"] }),
+    )
+    .await;
+    send(
+        &mut client,
+        &json!({ "type": "subscribe", "topics": ["sessions"] }),
+    )
+    .await;
+    let ServerMessage::SessionsSnapshot(snapshot) = next_until(&mut client, |m| {
+        matches!(m, ServerMessage::SessionsSnapshot(_))
+    })
+    .await
+    else {
+        unreachable!();
+    };
+    assert_eq!(snapshot.sessions.len(), 3);
+
+    // Closing through the API shows up as a removal.
+    let id = vlc.id;
+    let (status, _) = h
+        .call(
+            Method::DELETE,
+            &format!("/api/v1/sessions/{id}"),
+            "127.0.0.1",
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    next_until(
+        &mut client,
+        |m| matches!(m, ServerMessage::SessionsUpdate(u) if u.removed.contains(&id)),
+    )
+    .await;
+    for v in viewers {
+        v.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forwarded_for_only_counts_from_trusted_proxies() {
+    let text = config_text(&[stream_json("a", "A", "h264_aac_spts.ts", "")]);
+    let h = Harness::start("sessions-xff", &text).await;
+    h.wait_until("on air", async |h| {
+        row(&h.rows().await, "a")["status"] == "onair"
+    })
+    .await;
+    let xff = [("X-Forwarded-For", "198.51.100.7")];
+    let ips = async |h: &Harness| -> Vec<String> {
+        let (_, body) = h.get("/api/v1/sessions").await;
+        body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s["ip"].as_str().map(str::to_owned))
+            .collect()
+    };
+
+    // Without trusted proxies the header is ignored: the peer is the client.
+    let untrusted = open_play_client(h.addr, "/play/a", &xff).await;
+    h.wait_until("untrusted session", async |h| ips(h).await.len() == 1)
+        .await;
+    assert_eq!(ips(&h).await, ["127.0.0.1"]);
+    untrusted.abort();
+    h.wait_until("untrusted session gone", async |h| ips(h).await.is_empty())
+        .await;
+
+    // The loopback peer is a trusted proxy now: the header names the client.
+    h.play
+        .set_trusted_proxies(vec!["127.0.0.0/8".parse().unwrap()]);
+    let trusted = open_play_client(h.addr, "/play/a", &xff).await;
+    h.wait_until("trusted session", async |h| ips(h).await.len() == 1)
+        .await;
+    assert_eq!(ips(&h).await, ["198.51.100.7"]);
+    trusted.abort();
 }

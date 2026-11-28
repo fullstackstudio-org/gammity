@@ -53,7 +53,8 @@ pub use registry::{RegistryConfig, RegistryError, SourceRegistry, SourceSubscrip
 pub use restart::{Backoff, RestartPolicy};
 pub use runtime::{InputRuntime, OutputProblem, RuntimeRegistry, StreamRuntime, StreamStatus};
 pub use session::{
-    NewSession, Session, SessionError, SessionGuard, SessionId, SessionRegistry, SessionSnapshot,
+    NewSession, Session, SessionError, SessionGuard, SessionId, SessionProtocol, SessionRegistry,
+    SessionSnapshot,
 };
 pub use source::{Demand, Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus};
 pub use stream::stages::{PidMapping, ProcessingSpec, ProcessorFactory, PsiMode, PsiVersionStore};

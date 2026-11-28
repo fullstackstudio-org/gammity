@@ -8,6 +8,7 @@ import type {
   HistoryResponse,
   LogLine,
   ServerMessage,
+  SessionInfo,
   StreamRow,
   SystemStats,
 } from './api-types';
@@ -54,6 +55,12 @@ class LiveState {
   configRaw = $state.raw<unknown>(null);
   /** True once the first snapshot arrived. */
   loaded = $state(false);
+  /** All client sessions, oldest first; replaced as a whole when something changes. */
+  sessions = $state.raw<SessionInfo[]>([]);
+  /** True once the first sessions snapshot arrived. */
+  sessionsLoaded = $state(false);
+  /** Server clock minus browser clock in milliseconds, so session durations count up here. */
+  clockOffsetMs = $state(0);
 
   private ws: WebSocket | null = null;
   private attempt = 0;
@@ -81,6 +88,11 @@ class LiveState {
       }
     }, 1000);
     this.connect();
+  }
+
+  /** Drops a session from the list right away (after the user closed it); the server confirms. */
+  removeSession(id: number) {
+    this.sessions = this.sessions.filter((s) => s.id !== id);
   }
 
   /** Loads the closed minutes; called on every (re)connect. */
@@ -114,7 +126,7 @@ class LiveState {
       this.attempt = 0;
       this.conn = 'open';
       this.lastMessageAt = Date.now();
-      ws.send(JSON.stringify({ type: 'subscribe', topics: ['streams', 'system', 'logs', 'history'] }));
+      ws.send(JSON.stringify({ type: 'subscribe', topics: ['streams', 'system', 'sessions', 'logs', 'history'] }));
       void this.loadHistory();
       void this.loadConfig();
     };
@@ -144,6 +156,7 @@ class LiveState {
     switch (m.type) {
       case 'hello':
         this.serverVersion = m.version;
+        this.clockOffsetMs = m.server_time_ms - Date.now();
         this.config = m.config;
         this.lastRevision = m.config.revision;
         break;
@@ -175,6 +188,18 @@ class LiveState {
           spark[id] = next;
         }
         this.spark = spark;
+        break;
+      }
+      case 'sessions.snapshot':
+        this.sessions = m.sessions;
+        this.sessionsLoaded = true;
+        break;
+      case 'sessions.update': {
+        const byId = new Map<number, SessionInfo>(this.sessions.map((s) => [s.id, s]));
+        for (const id of m.removed) byId.delete(id);
+        for (const s of m.added) byId.set(s.id, s);
+        for (const s of m.updated) byId.set(s.id, s);
+        this.sessions = [...byId.values()].sort((a, b) => a.id - b.id);
         break;
       }
       case 'system.stats':

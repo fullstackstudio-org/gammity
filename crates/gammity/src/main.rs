@@ -33,6 +33,10 @@ enum Command {
     Check {
         /// Path to the JSON configuration file.
         path: PathBuf,
+        /// Also print every input as it is understood after URL options (`#ua=...`) are
+        /// applied. Secrets are hidden.
+        #[arg(short, long)]
+        verbose: bool,
     },
     /// Print the JSON schema of the configuration file.
     Schema,
@@ -55,7 +59,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Command::Run { config } => report(gammity::run::run(&config)),
-        Command::Check { path } => cli::check::run(&path),
+        Command::Check { path, verbose } => cli::check::run(&path, verbose),
         Command::Schema => report(cli::schema::run().map_err(Into::into)),
         Command::HashPassword => report(cli::hash_password::run()),
         Command::Init { path } => report(cli::init::run(&path)),

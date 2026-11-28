@@ -101,7 +101,7 @@
       "description": "Messages from the client to the server.",
       "oneOf": [
         {
-          "description": "Start receiving topics: `streams`, `system`, `logs`, `history`.",
+          "description": "Start receiving topics: `streams`, `system`, `sessions`, `logs`, `history`.",
           "properties": {
             "topics": {
               "description": "The topics.",
@@ -1472,6 +1472,34 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/SessionsSnapshot",
+          "description": "All client sessions; sent after subscribing to `sessions` and after a resync.",
+          "properties": {
+            "type": {
+              "const": "sessions.snapshot",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/SessionsUpdate",
+          "description": "Changed client sessions, once per second while something changed.",
+          "properties": {
+            "type": {
+              "const": "sessions.update",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/SystemStats",
           "description": "Host and process numbers, once per second.",
           "properties": {
@@ -1574,7 +1602,13 @@
       "description": "A client session.",
       "properties": {
         "age_s": {
-          "description": "Seconds since the start.",
+          "description": "Seconds since the start, as of the moment this object was built.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "bitrate_bps": {
+          "description": "Current delivery rate in bits per second (bytes of the last second).",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -1597,6 +1631,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "ip": {
+          "description": "Client IP address, after `trusted_proxies` handling.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "lag_events": {
           "description": "Lag episodes.",
           "format": "uint64",
@@ -1607,8 +1648,26 @@
           "description": "Output serving the client.",
           "type": "string"
         },
+        "peer_info": {
+          "description": "Protocol specific peer details, such as the SRT stream id and peer version.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "protocol": {
+          "description": "How the client receives the stream: `http_ts`, `hls`, `dash` or `srt`.",
+          "type": "string"
+        },
+        "query": {
+          "description": "Query parameters of the request, with credentials redacted.",
+          "items": {
+            "$ref": "#/$defs/SessionParam"
+          },
+          "type": "array"
+        },
         "remote": {
-          "description": "Client address.",
+          "description": "Client address, without the port when it is not known (behind a trusted proxy).",
           "type": [
             "string",
             "null"
@@ -1624,8 +1683,15 @@
           "description": "Stream being watched.",
           "type": "string"
         },
+        "user": {
+          "description": "Authenticated user, if known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "user_agent": {
-          "description": "Client `User-Agent`.",
+          "description": "Client `User-Agent` (HTTP protocols).",
           "type": [
             "string",
             "null"
@@ -1636,11 +1702,95 @@
         "id",
         "stream",
         "output",
+        "protocol",
         "started_at_ms",
         "age_s",
         "bytes_sent",
+        "bitrate_bps",
         "lag_events",
         "dropped_chunks"
+      ],
+      "type": "object"
+    },
+    "SessionParam": {
+      "description": "One query parameter of the request that opened a session.",
+      "properties": {
+        "key": {
+          "description": "Parameter name.",
+          "type": "string"
+        },
+        "value": {
+          "description": "Value as sent; the value of a credential-like parameter (`token`, `password`, ...) is\nreplaced by `***`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "value"
+      ],
+      "type": "object"
+    },
+    "SessionsSnapshot": {
+      "description": "All client sessions (`sessions.snapshot`).",
+      "properties": {
+        "seq": {
+          "description": "Sequence number; updates with a lower or equal number are already included.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessions": {
+          "description": "All sessions, oldest first.",
+          "items": {
+            "$ref": "#/$defs/SessionInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "seq",
+        "sessions"
+      ],
+      "type": "object"
+    },
+    "SessionsUpdate": {
+      "description": "Sessions that appeared, changed or ended since the previous tick (`sessions.update`).\nOnly sent when something changed.",
+      "properties": {
+        "added": {
+          "description": "Sessions that were opened.",
+          "items": {
+            "$ref": "#/$defs/SessionInfo"
+          },
+          "type": "array"
+        },
+        "removed": {
+          "description": "Ids of sessions that ended.",
+          "items": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "seq": {
+          "description": "Sequence number.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "updated": {
+          "description": "Sessions whose numbers changed (bytes, bitrate, lag).",
+          "items": {
+            "$ref": "#/$defs/SessionInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "seq",
+        "added",
+        "updated",
+        "removed"
       ],
       "type": "object"
     },

@@ -7,7 +7,7 @@
 //! up. The hub also keeps the latest rows and a 60 s bitrate history per stream, from which
 //! snapshots for new connections and the REST endpoints are built.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -15,7 +15,8 @@ use axum::extract::ws::Utf8Bytes;
 use gammity_config::ConfigStore;
 use gammity_config::model::Stream as StreamConfig;
 use gammity_core::{
-    RuntimeRegistry, StreamId, StreamInfo, StreamRuntime, StreamStatus as CoreStatus,
+    RuntimeRegistry, SessionSnapshot, StreamId, StreamInfo, StreamRuntime,
+    StreamStatus as CoreStatus,
 };
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
@@ -24,8 +25,8 @@ use crate::convert;
 use crate::dto::PidKind;
 use crate::dto::{
     HistoryResponse, InputInfo, InputRef, OutputInfo, OutputState, ServerMessage, SessionInfo,
-    StreamCounters, StreamRow, StreamState, StreamStatus, StreamsSnapshot, StreamsUpdate,
-    SystemInfo, SystemStats,
+    SessionsSnapshot, SessionsUpdate, StreamCounters, StreamRow, StreamState, StreamStatus,
+    StreamsSnapshot, StreamsUpdate, SystemInfo, SystemStats,
 };
 use crate::history::{BUCKET_SECONDS, FleetSecond, History, StreamSecond};
 use crate::sys;
@@ -50,6 +51,9 @@ pub struct HubFrame {
     pub system: Utf8Bytes,
     /// `history.tick` message, only in the frame that closed a minute.
     pub history: Option<Utf8Bytes>,
+    /// `sessions.update` message, only in a frame where a session was added, changed or
+    /// removed.
+    pub sessions: Option<Utf8Bytes>,
 }
 
 #[derive(Debug, Default)]
@@ -69,6 +73,8 @@ struct HubState {
     onair_since: HashMap<String, u64>,
     /// Bytes delivered per client session at the previous tick.
     prev_session_bytes: HashMap<u64, u64>,
+    /// The live client sessions as of the last tick, by session id (oldest first).
+    sessions: BTreeMap<u64, SessionInfo>,
 }
 
 #[derive(Debug)]
@@ -171,6 +177,34 @@ impl StatsHub {
             seq: state.seq,
             streams,
         }
+    }
+
+    /// All client sessions as of the last tick, oldest first (collects once when nothing ran
+    /// yet).
+    #[must_use]
+    pub fn sessions_snapshot(&self) -> SessionsSnapshot {
+        if self.seq() == 0 {
+            self.collect_now();
+        }
+        let state = self.read();
+        SessionsSnapshot {
+            seq: state.seq,
+            sessions: state.sessions.values().cloned().collect(),
+        }
+    }
+
+    /// API objects for `snapshots`, with the bitrate of the last tick (0 for a session that
+    /// opened after it).
+    #[must_use]
+    pub fn session_infos(&self, snapshots: &[SessionSnapshot]) -> Vec<SessionInfo> {
+        let state = self.read();
+        snapshots
+            .iter()
+            .map(|s| {
+                let rate = state.sessions.get(&s.id.get()).map_or(0, |i| i.bitrate_bps);
+                convert::session_info(s, rate)
+            })
+            .collect()
     }
 
     /// The rows as of the last tick, in config order (collects once when nothing ran yet).
@@ -334,13 +368,18 @@ impl StatsHub {
         // since the previous tick (a session that ended loses its last partial second, which
         // is negligible).
         let mut live_sessions: HashMap<u64, u64> = HashMap::with_capacity(sessions.len());
+        let mut live_infos: BTreeMap<u64, SessionInfo> = BTreeMap::new();
         for s in &sessions {
             let id = s.id.get();
             let prev = state.prev_session_bytes.get(&id).copied().unwrap_or(0);
-            out_bytes_delta += s.bytes_sent.saturating_sub(prev);
+            let delta = s.bytes_sent.saturating_sub(prev);
+            out_bytes_delta += delta;
             live_sessions.insert(id, s.bytes_sent);
+            live_infos.insert(id, convert::session_info(s, delta.saturating_mul(8)));
         }
         state.prev_session_bytes = live_sessions;
+        let session_update = diff_sessions(&state.sessions, &live_infos);
+        state.sessions = live_infos;
 
         let in_bps: u64 = state.rows.values().map(|r| r.input_bitrate_bps).sum();
         let out_bps = out_bytes_delta.saturating_mul(8);
@@ -378,6 +417,14 @@ impl StatsHub {
         state.seq += 1;
         let seq = state.seq;
         state.system = Some(system.clone());
+        let session_message = session_update.map(|(added, updated, removed)| {
+            to_text(&ServerMessage::SessionsUpdate(SessionsUpdate {
+                seq,
+                added,
+                updated,
+                removed,
+            }))
+        });
 
         let fleet = FleetSecond {
             onair: system.streams_onair,
@@ -406,6 +453,7 @@ impl StatsHub {
             streams: to_text(&update),
             system: to_text(&ServerMessage::SystemStats(system)),
             history: closed.map(|b| to_text(&ServerMessage::HistoryTick((*b).clone()))),
+            sessions: session_message,
         });
         // No receivers is the normal case without open dashboards.
         let _ = self.inner.tx.send(Arc::clone(&frame));
@@ -423,11 +471,7 @@ impl StatsHub {
         let rt = runtime.get(&sid);
         let info = runtime.supervised(&sid);
         let active = runtime.active_input(&sid).map(|i| i.id);
-        let sessions: Vec<SessionInfo> = runtime
-            .sessions(&sid)
-            .iter()
-            .map(convert::session_info)
-            .collect();
+        let sessions: Vec<SessionInfo> = self.session_infos(&runtime.sessions(&sid));
 
         let inputs = cfg
             .inputs
@@ -713,6 +757,38 @@ fn build_row(
         spark: None,
     };
     (row, cc_total)
+}
+
+/// What changed between two ticks: sessions that were added, sessions whose numbers changed,
+/// and ids that are gone. `None` when nothing changed. The age is not compared: it grows
+/// every second and the dashboard counts it up itself.
+fn diff_sessions(
+    old: &BTreeMap<u64, SessionInfo>,
+    new: &BTreeMap<u64, SessionInfo>,
+) -> Option<(Vec<SessionInfo>, Vec<SessionInfo>, Vec<u64>)> {
+    let mut added = Vec::new();
+    let mut updated = Vec::new();
+    for (id, now) in new {
+        match old.get(id) {
+            None => added.push(now.clone()),
+            Some(was)
+                if was.bytes_sent != now.bytes_sent
+                    || was.bitrate_bps != now.bitrate_bps
+                    || was.lag_events != now.lag_events
+                    || was.dropped_chunks != now.dropped_chunks =>
+            {
+                updated.push(now.clone());
+            }
+            Some(_) => {}
+        }
+    }
+    let removed: Vec<u64> = old
+        .keys()
+        .filter(|id| !new.contains_key(id))
+        .copied()
+        .collect();
+    (!added.is_empty() || !updated.is_empty() || !removed.is_empty())
+        .then_some((added, updated, removed))
 }
 
 /// Decides the overall state of a stream and the reason when it is an error.
