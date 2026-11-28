@@ -34,7 +34,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gammity_ts::packet::TS_PACKET_SIZE;
-use gammity_ts::psi::{PID_EIT, PID_SDT, PID_TDT, TABLE_ID_PAT, TABLE_ID_PMT, TABLE_ID_TDT};
+use gammity_ts::psi::{
+    PID_EIT, PID_SDT, PID_TDT, TABLE_ID_PAT, TABLE_ID_PMT, TABLE_ID_TDT, TABLE_ID_TOT,
+};
 use gammity_ts::{SectionPacketizer, Tdt, UtcTime, crc32_mpeg2};
 use tokio::time::Instant;
 
@@ -180,7 +182,13 @@ fn content_hash<'a>(sections: impl Iterator<Item = &'a [u8]>) -> u32 {
             crc = gammity_ts::crc::crc32_mpeg2_update(crc, &[body[5] & 0xC1]);
             crc = gammity_ts::crc::crc32_mpeg2_update(crc, &body[6..]);
         } else {
-            crc = gammity_ts::crc::crc32_mpeg2_update(crc, s);
+            // The TOT is a short section with a CRC; hashing its own CRC would make every TOT
+            // hash alike (the CRC of data plus its CRC is constant).
+            let body = match s.split_last_chunk::<4>() {
+                Some((body, _)) if s.first() == Some(&TABLE_ID_TOT) => body,
+                _ => s,
+            };
+            crc = gammity_ts::crc::crc32_mpeg2_update(crc, body);
         }
         // Separator, so section boundaries count.
         crc = gammity_ts::crc::crc32_mpeg2_update(crc, &(s.len() as u32).to_be_bytes());
@@ -793,6 +801,33 @@ mod tests {
         let mut b = TsBatch::new();
         c.emit_due(now, &mut b);
         b.iter().copied().collect()
+    }
+
+    #[test]
+    fn a_new_tot_is_sent_again() {
+        // The CRC of data plus its own CRC is constant: a hash that included the TOT's CRC
+        // would treat every TOT as unchanged.
+        let tot = |secs: i64| {
+            gammity_ts::Tot {
+                utc: gammity_ts::UtcTime::from_unix(secs).expect("time"),
+                descriptors: Vec::new(),
+            }
+            .to_section()
+            .expect("tot")
+        };
+        let key = TableKey {
+            table_id: TABLE_ID_TOT,
+            extension: 0,
+        };
+        let t0 = Instant::now();
+        let mut c = Carousel::new();
+        let iv = Duration::from_secs(30);
+        c.set_sections(key, PID_TDT, iv, &[&tot(1_000_000_000)], t0)
+            .expect("set");
+        assert_eq!(emitted(&mut c, t0).len(), 1);
+        c.set_sections(key, PID_TDT, iv, &[&tot(1_000_000_005)], t0)
+            .expect("set");
+        assert_eq!(emitted(&mut c, t0).len(), 1, "the new TOT is due at once");
     }
 
     #[test]

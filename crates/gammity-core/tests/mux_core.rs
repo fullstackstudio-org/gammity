@@ -10,8 +10,8 @@
 use std::collections::{HashMap, VecDeque};
 
 use gammity_core::mux::{
-    MuxCore, MuxPidMode, MuxPidSpec, MuxServiceSpec, MuxSpec, MuxView, ServiceState, SiSource,
-    TICKS_PER_SECOND, Ticks,
+    MuxCore, MuxPidMode, MuxPidSpec, MuxServiceSpec, MuxSiSpec, MuxSpec, MuxView, ServiceState,
+    SiSource, TICKS_PER_SECOND, Ticks,
 };
 use gammity_ts::packet::{PID_NULL, TS_PACKET_SIZE};
 use gammity_ts::pcr::PCR_WRAP;
@@ -276,6 +276,7 @@ fn spec(bitrate: u64, services: &[u16]) -> MuxSpec {
             .iter()
             .map(|&id| MuxServiceSpec::new(id, format!("stream-{id}")))
             .collect(),
+        si: MuxSiSpec::default(),
     }
 }
 

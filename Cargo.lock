@@ -743,6 +743,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "gammity-ts",
+ "jiff",
  "proptest",
  "serde_json",
  "thiserror",

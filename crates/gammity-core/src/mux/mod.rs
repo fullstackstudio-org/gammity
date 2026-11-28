@@ -17,9 +17,10 @@
 //! - [`pids`]: PID blocks, the sticky PID mapping and the owner table (MUX-AD-6).
 //! - [`core`]: [`MuxCore`] itself, slot priority (MUX-AD-5) and continuity (MUX-AD-7).
 //! - [`service`]: the per-service state (ingest and queue).
+//! - [`si`]: [`MuxSi`], the SI source (PAT, PMT, SDT, NIT with LCN, TDT/TOT; 6.2d).
 //!
 //! SI tables are not built here: the core asks a [`SiSource`] for an SI packet in every slot
-//! (task 6.2d fills it with PAT/PMT/SDT/NIT/TDT/TOT, task 6.2e with the merged EIT) and tells
+//! ([`MuxSi`] for PAT/PMT/SDT/NIT/TDT/TOT, task 6.2e fills the EIT one) and tells
 //! it about every change of the services through [`MuxView`].
 
 pub mod clock;
@@ -27,6 +28,7 @@ pub mod core;
 pub mod pids;
 pub mod sched;
 pub mod service;
+pub mod si;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering};
@@ -45,6 +47,10 @@ pub use self::clock::{
 pub use self::core::{MuxApplyError, MuxCarry, MuxCore};
 pub use self::pids::{AUX_PID_START, FIRST_SERVICE_PID, PidBlock, PidOwners, StickyMap};
 pub use self::sched::SlotGrid;
+pub use self::si::{
+    EitFlags, LcnMode, MuxNitSpec, MuxSi, MuxSiSpec, MuxTimeSpec, MuxTot, NetworkDirectory,
+    NetworkMux, NetworkService, NitMode, NitScope, SiCarry, SiIntervals, TimeSource,
+};
 
 /// Default `delay_ms`.
 pub const DEFAULT_DELAY: Duration = Duration::from_millis(250);
@@ -146,8 +152,8 @@ impl MuxServiceSpec {
     }
 }
 
-/// Core-side description of one multiplex. The SI-only parts of the config (network, NIT,
-/// time, intervals) are the business of the SI sources and are added there.
+/// Core-side description of one multiplex. `si` holds the SI-only parts of the config
+/// (network, NIT, time, intervals); the config mapping (6.2f) fills it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MuxSpec {
     /// Id of the multiplex (shares the namespace of streams).
@@ -164,6 +170,8 @@ pub struct MuxSpec {
     pub pids: MuxPidSpec,
     /// The services, in config order.
     pub services: Vec<MuxServiceSpec>,
+    /// Network, NIT, time and interval settings for [`MuxSi`]. All of it changes live.
+    pub si: MuxSiSpec,
 }
 
 impl MuxSpec {
@@ -392,4 +400,15 @@ pub trait SiSource: Send + std::fmt::Debug {
     /// Fills `packet` with the next packet that is due at slot time `now`. Returns false when
     /// nothing is due (the slot goes to the next priority).
     fn next_packet(&mut self, now: Ticks, packet: &mut [u8; TS_PACKET_SIZE]) -> bool;
+
+    /// What to keep over a restart of the mux task (versions, continuity counters), taken by
+    /// [`MuxCore::suspend`]. The default keeps nothing.
+    fn suspend(&self) -> Option<SiCarry> {
+        None
+    }
+
+    /// Continues from `carry` (taken from the previous source of the same multiplex). Called
+    /// once, by [`MuxCore::with_si`] / [`MuxCore::with_eit`] on a core made with
+    /// [`MuxCore::resume`], before the first update.
+    fn resume(&mut self, _carry: &SiCarry) {}
 }

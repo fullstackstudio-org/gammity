@@ -43,6 +43,7 @@ use crate::mux::clock::{TICKS_PER_SECOND, Ticks, ticks_from_duration};
 use crate::mux::pids::{PidBlock, PidOwners, StickyMap, allocate};
 use crate::mux::sched::SlotGrid;
 use crate::mux::service::{PCR_WAIT, Service, Shared};
+use crate::mux::si::SiCarry;
 use crate::mux::{MuxPidMode, MuxPidSpec, MuxServiceSpec, MuxSpec, MuxStats, MuxView, SiSource};
 use crate::stream::stages::CcFix;
 use crate::stream::stages::psi_builder::PmtHook;
@@ -61,13 +62,15 @@ pub enum MuxApplyError {
     RestartRequired,
 }
 
-/// What survives a restart of the mux task: PID blocks, sticky PID mappings and continuity
-/// counters.
+/// What survives a restart of the mux task: PID blocks, sticky PID mappings, continuity
+/// counters, and what the SI sources keep (table versions and their own counters).
 #[derive(Debug, Clone)]
 pub struct MuxCarry {
     pids: MuxPidSpec,
     cc: Box<[u8; 0x2000]>,
     services: Vec<CarriedService>,
+    si: Option<SiCarry>,
+    eit: Option<SiCarry>,
 }
 
 #[derive(Debug, Clone)]
@@ -98,6 +101,8 @@ pub struct MuxCore {
     hooks: Vec<Arc<dyn PmtHook>>,
     si: Option<Box<dyn SiSource>>,
     eit: Option<Box<dyn SiSource>>,
+    carried_si: Option<SiCarry>,
+    carried_eit: Option<SiCarry>,
     si_dirty: bool,
     stats: Arc<MuxStats>,
     rr: usize,
@@ -149,6 +154,8 @@ impl MuxCore {
                 }
             }
         }
+        core.carried_si.clone_from(&carry.si);
+        core.carried_eit.clone_from(&carry.eit);
         core.assign_blocks();
         core
     }
@@ -173,6 +180,8 @@ impl MuxCore {
             hooks: Vec::new(),
             si: None,
             eit: None,
+            carried_si: None,
+            carried_eit: None,
             si_dirty: true,
             stats: Arc::new(MuxStats::default()),
             rr: 0,
@@ -185,7 +194,10 @@ impl MuxCore {
 
     /// Takes the high-priority SI (PAT/PMT/SDT/NIT/TDT/TOT) from `si`.
     #[must_use]
-    pub fn with_si(mut self, si: Box<dyn SiSource>) -> Self {
+    pub fn with_si(mut self, mut si: Box<dyn SiSource>) -> Self {
+        if let Some(carry) = &self.carried_si {
+            si.resume(carry);
+        }
         self.si = Some(si);
         self.si_dirty = true;
         self
@@ -193,7 +205,10 @@ impl MuxCore {
 
     /// Takes the EIT from `eit` (after the services in the slot priority).
     #[must_use]
-    pub fn with_eit(mut self, eit: Box<dyn SiSource>) -> Self {
+    pub fn with_eit(mut self, mut eit: Box<dyn SiSource>) -> Self {
+        if let Some(carry) = &self.carried_eit {
+            eit.resume(carry);
+        }
         self.eit = Some(eit);
         self.si_dirty = true;
         self
@@ -402,6 +417,16 @@ impl MuxCore {
                     sticky: s.sticky.clone(),
                 })
                 .collect(),
+            si: self
+                .si
+                .as_ref()
+                .and_then(|s| s.suspend())
+                .or_else(|| self.carried_si.clone()),
+            eit: self
+                .eit
+                .as_ref()
+                .and_then(|s| s.suspend())
+                .or_else(|| self.carried_eit.clone()),
         }
     }
 
