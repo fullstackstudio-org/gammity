@@ -9,3 +9,19 @@ authors.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+flate2.workspace = true
+gammity-config.workspace = true
+jiff.workspace = true
+quick-xml.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync", "time", "rt", "macros", "fs"] }
+tokio-util = { workspace = true, features = ["rt"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["sync", "time", "rt", "rt-multi-thread", "macros", "fs", "net", "io-util"] }
+serde_json.workspace = true

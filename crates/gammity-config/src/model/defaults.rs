@@ -65,6 +65,8 @@ default_value!(log_keep: u32 = 5);
 // epg
 default_value!(epg_refresh_s: u32 = 21_600);
 default_value!(epg_timeout_s: u32 = 60);
+default_value!(epg_export_days: u32 = 7);
+default_value!(epg_write_interval_s: u32 = 60);
 
 // stream
 default_value!(on_demand_idle_s: u32 = 30);

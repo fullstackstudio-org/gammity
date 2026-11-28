@@ -14,6 +14,7 @@ authors = ["FullStack Studio and gammity contributors"]
 gammity-api = { path = "crates/gammity-api", version = "0.1.0" }
 gammity-config = { path = "crates/gammity-config", version = "0.1.0" }
 gammity-core = { path = "crates/gammity-core", version = "0.1.0" }
+gammity-epg = { path = "crates/gammity-epg", version = "0.1.0" }
 gammity-input = { path = "crates/gammity-input", version = "0.1.0" }
 gammity-output = { path = "crates/gammity-output", version = "0.1.0" }
 gammity-srt = { path = "crates/gammity-srt", version = "0.1.0" }
@@ -23,6 +24,7 @@ gammity-ts = { path = "crates/gammity-ts", version = "0.1.0" }
 # External crates
 anyhow = "1.0.105"
 argon2 = { version = "0.6.0", features = ["alloc", "getrandom"] }
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 futures-core = "0.3.34"
 getrandom = "0.4.3"
 arc-swap = "1.9.5"
@@ -32,10 +34,12 @@ bytes = "1.12.2"
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
 clap = { version = "4.6.10", features = ["derive"] }
 http-body-util = "0.1.5"
+jiff = { version = "1.0.3", default-features = false, features = ["std", "tzdb-bundle-always"] }
 libc = "0.2.191"
 mimalloc = "0.1.52"
 notify = "9.0.0"
-proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+quick-xml = "0.42.0"
+proptest ={ version = "1.12.0", default-features = false, features = ["std"] }
 rpassword = "7.5.5"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
 rust-embed = "8.14.0"

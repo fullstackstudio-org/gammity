@@ -209,6 +209,102 @@ fn epg_source_needs_exactly_one_of_url_and_path() {
 }
 
 #[test]
+fn epg_sources_keep_xmltv_and_eit_fields_apart() {
+    let mut c = base();
+    // `type` defaults to xmltv, which rejects the eit-only fields.
+    c["epg"] = json!({ "sources": [{ "id": "nl", "path": "/a.xml", "stream": "s1" }] });
+    assert_error(
+        &c,
+        "epg.sources[0].stream",
+        "only valid for sources of type",
+    );
+    c["epg"] = json!({ "sources": [{ "id": "nl", "path": "/a.xml", "tables": "other" }] });
+    assert_error(
+        &c,
+        "epg.sources[0].tables",
+        "only valid for sources of type",
+    );
+
+    // An eit source needs an existing stream (and an existing input of it), and warns that
+    // it is not supported yet.
+    let stream_id = c["streams"][0]["id"].as_str().unwrap().to_owned();
+    c["epg"] = json!({ "sources": [{ "id": "sig", "type": "eit" }] });
+    assert_error(&c, "epg.sources[0].stream", "specify the stream");
+    c["epg"] = json!({ "sources": [{ "id": "sig", "type": "eit", "stream": "nope" }] });
+    assert_error(&c, "epg.sources[0].stream", "does not exist");
+    c["epg"] = json!({ "sources": [
+        { "id": "sig", "type": "eit", "stream": stream_id, "input": "nope" }
+    ] });
+    assert_error(&c, "epg.sources[0].input", "no input");
+    c["epg"] = json!({ "sources": [{
+        "id": "sig", "type": "eit", "stream": stream_id, "tables": "both",
+        "services": [100, 101], "schedule": true, "days": 3
+    }] });
+    assert_valid(&c);
+    assert_warning(&c, "epg.sources[0]", "not supported yet");
+    c["epg"]["sources"][0]["days"] = json!(30);
+    assert_error(&c, "epg.sources[0].days", "between 1 and 14");
+    c["epg"]["sources"][0]["days"] = json!(3);
+    c["epg"]["sources"][0]["services"] = json!([]);
+    assert_error(&c, "epg.sources[0].services", "non-empty list");
+    c["epg"]["sources"][0]["services"] = json!("all");
+    c["epg"]["sources"][0]["url"] = json!("https://x.example/a.xml");
+    assert_error(&c, "epg.sources[0].url", "only valid for sources of type");
+}
+
+#[test]
+fn epg_id_maps_must_not_contain_empty_ids() {
+    let mut c = base();
+    c["epg"] = json!({
+        "sources": [{ "id": "nl", "path": "/a.xml", "id_map": { "a": "" } }],
+        "id_map": { "": "b" }
+    });
+    assert_error(&c, "epg.sources[0].id_map[\"a\"]", "must not be empty");
+    assert_error(&c, "epg.id_map[\"\"]", "must not be empty");
+    c["epg"] = json!({
+        "sources": [{ "id": "nl", "path": "/a.xml", "id_map": { "a": "b" } }],
+        "id_map": { "b": "c" }
+    });
+    assert_valid(&c);
+}
+
+#[test]
+fn epg_exports_are_validated_and_warn_that_they_are_not_supported_yet() {
+    let mut c = base();
+    c["epg"] = json!({
+        "sources": [{ "id": "nl", "path": "/a.xml" }],
+        "exports": [{ "id": "all", "sources": ["nl"], "channels": "all", "http": true }]
+    });
+    assert_valid(&c);
+    assert_warning(&c, "epg.exports[0]", "not supported yet");
+
+    c["epg"]["exports"] = json!([
+        { "id": "a", "http": true }, { "id": "a", "http": true }
+    ]);
+    assert_error(&c, "epg.exports[1].id", "also appears in epg.exports[0]");
+    c["epg"]["exports"] = json!([{ "id": "Bad Id", "http": true }]);
+    assert_error(&c, "epg.exports[0].id", "invalid id");
+    c["epg"]["exports"] = json!([{ "id": "e", "sources": ["nope"], "http": true }]);
+    assert_error(&c, "epg.exports[0].sources[0]", "does not exist");
+    c["epg"]["exports"] = json!([{ "id": "e", "channels": [], "http": true }]);
+    assert_error(&c, "epg.exports[0].channels", "non-empty list");
+    c["epg"]["exports"] = json!([{ "id": "e", "days": 15, "http": true }]);
+    assert_error(&c, "epg.exports[0].days", "between 1 and 14");
+    c["epg"]["exports"] = json!([{ "id": "e", "channel_id": "{service_id}.{nope}", "http": true }]);
+    assert_error(&c, "epg.exports[0].channel_id", "unknown placeholder");
+    c["epg"]["exports"] = json!([{ "id": "e", "channel_id": "{service_id", "http": true }]);
+    assert_error(&c, "epg.exports[0].channel_id", "unclosed");
+    c["epg"]["exports"] =
+        json!([{ "id": "e", "channel_id": "{service_name}-{stream_id}", "http": true }]);
+    assert_valid(&c);
+    c["epg"]["exports"] = json!([{ "id": "e" }]);
+    assert_warning(&c, "epg.exports[0]", "neither a file nor http");
+    c["epg"]["exports"] = json!([{ "id": "e", "file": "", "write_interval_s": 0 }]);
+    assert_error(&c, "epg.exports[0].file", "must not be empty");
+    assert_error(&c, "epg.exports[0].write_interval_s", "at least 1");
+}
+
+#[test]
 fn pid_map_targets_must_be_unique_and_in_range() {
     let mut c = base();
     c["streams"][0]["processing"] = json!({ "pid_map": [

@@ -3,13 +3,18 @@
 //! Every problem is an [`Issue`] with a path such as `streams[2].outputs[0].port`. Messages are
 //! Dutch because they are shown to operators.
 
-use std::{collections::HashMap, fmt, net::SocketAddr};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt,
+    net::SocketAddr,
+};
 
 use crate::{
     model::{
-        Config, EpgDefaults, FileInput, HlsInput, HttpInput, Input, ListenerRole, Output,
-        PidLayout, PlayPolicy, PlayRequire, PreviewMode, Processing, PsiMode, SCHEMA_VERSION,
-        ServiceInfo, SrtInput, SrtMode, SrtOutput, Stream, StreamEpg, UdpInput, UdpOutput,
+        Config, EpgChannels, EpgDefaults, EpgExport, EpgServices, EpgSource, EpgSourceType,
+        FileInput, HlsInput, HttpInput, Input, ListenerRole, Output, PidLayout, PlayPolicy,
+        PlayRequire, PreviewMode, Processing, PsiMode, SCHEMA_VERSION, ServiceInfo, SrtInput,
+        SrtMode, SrtOutput, Stream, StreamEpg, UdpInput, UdpOutput,
     },
     secret::{Secret, SecretKind},
 };
@@ -290,32 +295,188 @@ impl Validator {
                     format!("id {:?} also appears in epg.sources[{first}]", s.id),
                 );
             }
-            match (&s.url, &s.path) {
-                (Some(_), Some(_)) => self.error(&base, "url and path are mutually exclusive"),
-                (None, None) => self.error(&base, "specify a url or a path"),
-                (Some(url), None) => {
-                    if !is_http_url(url) {
-                        self.error(&format!("{base}.url"), URL_RULE);
-                    }
-                }
-                (None, Some(path)) => {
-                    if path.is_empty() {
-                        self.error(&format!("{base}.path"), "must not be empty");
-                    }
+            match s.kind {
+                EpgSourceType::Xmltv => self.xmltv_source(&base, s),
+                EpgSourceType::Eit => self.eit_source(c, &base, s),
+            }
+            self.id_map(&format!("{base}.id_map"), &s.id_map);
+        }
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        for (i, e) in c.epg.exports.iter().enumerate() {
+            let base = format!("epg.exports[{i}]");
+            if !valid_id(&e.id) {
+                self.error(&format!("{base}.id"), ID_RULE);
+            } else if let Some(first) = seen.insert(&e.id, i) {
+                self.error(
+                    &format!("{base}.id"),
+                    format!("id {:?} also appears in epg.exports[{first}]", e.id),
+                );
+            }
+            self.epg_export(c, &base, e);
+        }
+        self.id_map("epg.id_map", &c.epg.id_map);
+        self.epg_defaults("epg.defaults", &c.epg.defaults);
+    }
+
+    fn xmltv_source(&mut self, base: &str, s: &EpgSource) {
+        match (&s.url, &s.path) {
+            (Some(_), Some(_)) => self.error(base, "url and path are mutually exclusive"),
+            (None, None) => self.error(base, "specify a url or a path"),
+            (Some(url), None) => {
+                if !is_http_url(url) {
+                    self.error(&format!("{base}.url"), URL_RULE);
                 }
             }
-            self.range(
-                &format!("{base}.refresh_s"),
-                s.refresh_s.into(),
-                60,
-                u64::MAX,
-            );
-            self.min(&format!("{base}.timeout_s"), s.timeout_s, 1);
-            if s.timezone.as_deref().is_some_and(str::is_empty) {
-                self.error(&format!("{base}.timezone"), "must not be empty");
+            (None, Some(path)) => {
+                if path.is_empty() {
+                    self.error(&format!("{base}.path"), "must not be empty");
+                }
             }
         }
-        self.epg_defaults("epg.defaults", &c.epg.defaults);
+        self.range(
+            &format!("{base}.refresh_s"),
+            s.refresh_s.into(),
+            60,
+            u64::MAX,
+        );
+        self.min(&format!("{base}.timeout_s"), s.timeout_s, 1);
+        if s.timezone.as_deref().is_some_and(str::is_empty) {
+            self.error(&format!("{base}.timezone"), "must not be empty");
+        }
+        let eit_only = [
+            ("stream", s.stream.is_some()),
+            ("input", s.input.is_some()),
+            ("tables", s.tables.is_some()),
+            ("services", s.services.is_some()),
+            ("schedule", s.schedule.is_some()),
+            ("days", s.days.is_some()),
+        ];
+        for (name, set) in eit_only {
+            if set {
+                self.error(
+                    &format!("{base}.{name}"),
+                    "only valid for sources of type \"eit\"",
+                );
+            }
+        }
+    }
+
+    fn eit_source(&mut self, c: &Config, base: &str, s: &EpgSource) {
+        self.warn(
+            base,
+            format!("sources of type \"eit\" are {NOT_SUPPORTED} and stay empty"),
+        );
+        for (name, set) in [("url", s.url.is_some()), ("path", s.path.is_some())] {
+            if set {
+                self.error(
+                    &format!("{base}.{name}"),
+                    "only valid for sources of type \"xmltv\"",
+                );
+            }
+        }
+        if s.timezone.is_some() {
+            self.error(
+                &format!("{base}.timezone"),
+                "only valid for sources of type \"xmltv\"",
+            );
+        }
+        match s.stream.as_deref() {
+            None => self.error(
+                &format!("{base}.stream"),
+                "specify the stream to read the EIT from",
+            ),
+            Some(stream_id) => match c.stream(stream_id) {
+                None => self.error(
+                    &format!("{base}.stream"),
+                    format!("stream {stream_id:?} does not exist"),
+                ),
+                Some(stream) => {
+                    if let Some(input) = &s.input
+                        && !stream.inputs.iter().any(|i| i.id() == input)
+                    {
+                        self.error(
+                            &format!("{base}.input"),
+                            format!("stream {stream_id:?} has no input {input:?}"),
+                        );
+                    }
+                }
+            },
+        }
+        if s.input.is_some() && s.stream.is_none() {
+            self.error(&format!("{base}.input"), "needs a stream");
+        }
+        if let Some(days) = s.days {
+            self.range(&format!("{base}.days"), days.into(), 1, 14);
+        }
+        if let Some(EpgServices::List(list)) = &s.services
+            && list.is_empty()
+        {
+            self.error(
+                &format!("{base}.services"),
+                "must be \"all\" or a non-empty list of service ids",
+            );
+        }
+    }
+
+    fn epg_export(&mut self, c: &Config, base: &str, e: &EpgExport) {
+        self.warn(
+            base,
+            format!("EPG exports are {NOT_SUPPORTED} and are ignored"),
+        );
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        for (j, id) in e.sources.iter().enumerate() {
+            if !c.epg.sources.iter().any(|s| &s.id == id) {
+                self.error(
+                    &format!("{base}.sources[{j}]"),
+                    format!("epg source {id:?} does not exist in epg.sources"),
+                );
+            }
+            if let Some(first) = seen.insert(id, j) {
+                self.error(
+                    &format!("{base}.sources[{j}]"),
+                    format!("source {id:?} also appears in {base}.sources[{first}]"),
+                );
+            }
+        }
+        if let EpgChannels::List(list) = &e.channels {
+            if list.is_empty() {
+                self.error(
+                    &format!("{base}.channels"),
+                    "must be \"all\" or a non-empty list of channel ids",
+                );
+            }
+            if list.iter().any(String::is_empty) {
+                self.error(&format!("{base}.channels"), "channel ids must not be empty");
+            }
+        }
+        if let Some(template) = &e.channel_id
+            && let Some(problem) = channel_id_template_problem(template)
+        {
+            self.error(&format!("{base}.channel_id"), problem);
+        }
+        self.id_map(&format!("{base}.id_map"), &e.id_map);
+        self.range(&format!("{base}.days"), e.days.into(), 1, 14);
+        self.min(&format!("{base}.write_interval_s"), e.write_interval_s, 1);
+        if e.file.as_deref().is_some_and(str::is_empty) {
+            self.error(&format!("{base}.file"), "must not be empty");
+        }
+        if e.file.is_none() && !e.http {
+            self.warn(
+                base,
+                "has neither a file nor http: the export is not published anywhere",
+            );
+        }
+    }
+
+    fn id_map(&mut self, base: &str, map: &BTreeMap<String, String>) {
+        for (from, to) in map {
+            if from.is_empty() || to.is_empty() {
+                self.error(
+                    &format!("{base}[{from:?}]"),
+                    "channel ids in an id_map must not be empty",
+                );
+            }
+        }
     }
 
     fn epg_defaults(&mut self, base: &str, d: &EpgDefaults) {
@@ -855,6 +1016,35 @@ fn valid_id(id: &str) -> bool {
     first_ok
         && id.len() <= 64
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
+/// Placeholders allowed in `epg.exports[].channel_id`.
+const CHANNEL_ID_PLACEHOLDERS: [&str; 5] =
+    ["service_id", "tsid", "onid", "service_name", "stream_id"];
+
+/// What is wrong with an export channel id template, if anything.
+fn channel_id_template_problem(template: &str) -> Option<String> {
+    if template.is_empty() {
+        return Some("must not be empty".to_owned());
+    }
+    let mut rest = template;
+    while let Some(open) = rest.find(['{', '}']) {
+        if !rest[open..].starts_with('{') {
+            return Some("unbalanced } in the template".to_owned());
+        }
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('}') else {
+            return Some("unclosed { in the template".to_owned());
+        };
+        let name = &after[..close];
+        if !CHANNEL_ID_PLACEHOLDERS.contains(&name) {
+            return Some(format!(
+                "unknown placeholder {{{name}}}; use {{service_id}}, {{tsid}}, {{onid}}, {{service_name}} or {{stream_id}}"
+            ));
+        }
+        rest = &after[close + 1..];
+    }
+    None
 }
 
 fn is_lang(s: &str) -> bool {

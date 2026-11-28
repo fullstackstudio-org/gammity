@@ -728,6 +728,143 @@ pub enum ClientMessage {
     Ping,
 }
 
+/// A text with an optional language tag.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EpgText {
+    /// Language tag as given by the source, for example `nl`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub lang: Option<String>,
+    /// The text.
+    pub text: String,
+}
+
+/// The type of an EPG source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EpgSourceKind {
+    /// An XMLTV file or URL.
+    Xmltv,
+    /// EIT read from a stream (not supported yet).
+    Eit,
+}
+
+/// How the last refresh of an EPG source went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EpgSourceState {
+    /// No refresh has finished yet.
+    Pending,
+    /// The last refresh succeeded.
+    Ok,
+    /// The last refresh failed; the data of the last success (if any) is still served.
+    Error,
+}
+
+/// `GET /epg/sources`: one EPG source and its status.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EpgSourceStatus {
+    /// Source id.
+    pub id: String,
+    /// Source type.
+    pub kind: EpgSourceKind,
+    /// URL (without credentials and query string) or file path; empty for `eit`.
+    pub location: String,
+    /// Outcome of the last refresh.
+    pub state: EpgSourceState,
+    /// A refresh is running now.
+    pub refreshing: bool,
+    /// Refresh interval in seconds.
+    pub refresh_s: u32,
+    /// RFC 3339 time the last refresh started.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last_attempt: Option<String>,
+    /// RFC 3339 time of the last refresh that succeeded.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last_success: Option<String>,
+    /// Message of the last failure; absent after a success.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last_error: Option<String>,
+    /// RFC 3339 time of the last failure.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last_error_at: Option<String>,
+    /// RFC 3339 time the next refresh is planned.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub next_refresh: Option<String>,
+    /// Channels in the data currently served.
+    pub channels: u64,
+    /// Programmes in the data currently served (only channels in use keep programmes).
+    pub events: u64,
+    /// Times new data was loaded.
+    pub loads: u64,
+    /// Notes about the data currently served.
+    pub warnings: Vec<String>,
+}
+
+/// `GET /epg/channels`: one channel of one source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EpgChannelInfo {
+    /// Id of the source.
+    pub source: String,
+    /// Channel id, after the id maps of the source.
+    pub id: String,
+    /// Display names.
+    pub names: Vec<EpgText>,
+    /// URL of the channel icon.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub icon: Option<String>,
+    /// Programmes kept for this channel (0 when no stream or export uses it).
+    pub events: u64,
+}
+
+/// A rating or an episode number: a value in a named system.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EpgSystemValue {
+    /// The system (`kijkwijzer`, `xmltv_ns`, ...).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub system: Option<String>,
+    /// The value.
+    pub value: String,
+}
+
+/// One programme.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EpgProgramme {
+    /// RFC 3339 start time (UTC).
+    pub start: String,
+    /// RFC 3339 end time (UTC).
+    pub stop: String,
+    /// Titles.
+    pub titles: Vec<EpgText>,
+    /// Sub-titles.
+    pub sub_titles: Vec<EpgText>,
+    /// Descriptions.
+    pub descs: Vec<EpgText>,
+    /// Categories.
+    pub categories: Vec<EpgText>,
+    /// Age rating.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub rating: Option<EpgSystemValue>,
+    /// Episode numbers.
+    pub episode_nums: Vec<EpgSystemValue>,
+}
+
+/// `GET /epg/channels/{id}/now`: what is on air and what follows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EpgNowNext {
+    /// Id of the source the channel was found in.
+    pub source: String,
+    /// Channel id.
+    pub channel: String,
+    /// RFC 3339 time the answer is for.
+    pub at: String,
+    /// The programme on air, if any.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub now: Option<EpgProgramme>,
+    /// The next programme, if any.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub next: Option<EpgProgramme>,
+}
+
 /// All API types in one struct, only to bundle their schemas ([`api_schema`]).
 #[derive(Debug, Serialize, JsonSchema)]
 #[allow(dead_code)]
@@ -744,6 +881,9 @@ struct ApiTypes {
     history: HistoryResponse,
     server_message: ServerMessage,
     client_message: ClientMessage,
+    epg_source: EpgSourceStatus,
+    epg_channel: EpgChannelInfo,
+    epg_now_next: EpgNowNext,
 }
 
 /// The JSON schema of all API types (REST data and WebSocket messages).

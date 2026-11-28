@@ -1,0 +1,370 @@
+//! [`EpgManager`]: keeps the sources of the config loaded and fresh.
+//!
+//! [`EpgManager::apply`] reconciles the running source tasks with a config. Every XMLTV
+//! source gets one task that loads it, waits `refresh_s` (or a manual refresh, or a change in
+//! what the streams need) and loads it again. A config reload touches only the sources whose
+//! own settings (or the global `id_map`) changed; the others keep their task and their data.
+//! A change in which channels streams or exports use is passed to the running task, which
+//! then reloads that one source.
+//!
+//! Sources of type `eit` are registered but have no loader yet (task 4.4 plugs one in here);
+//! their status says so.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use gammity_config::Config;
+use gammity_config::model::{EpgSource, EpgSourceType};
+use reqwest::Url;
+use tokio::sync::{Notify, watch};
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+
+use crate::demand::{Demand, demands};
+use crate::idmap::{IdTable, SourceIdMap};
+use crate::source::{self, LoadSpec, Loaded, Location, Validators};
+use crate::store::{EpgStore, SourceInfo};
+use crate::xmltv::Limits;
+
+/// First wait after a failed refresh; doubles per failure up to `refresh_s`.
+const RETRY_BASE_S: u64 = 30;
+
+/// The source settings a task runs with; a task restarts when this changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SourceSpec {
+    source: EpgSource,
+    global_id_map: IdTable,
+}
+
+#[derive(Debug)]
+struct TaskHandle {
+    spec: SourceSpec,
+    cancel: CancellationToken,
+    wake: Arc<Notify>,
+    demand: watch::Sender<Arc<Demand>>,
+}
+
+#[derive(Debug)]
+struct Inner {
+    store: EpgStore,
+    tracker: TaskTracker,
+    cancel: CancellationToken,
+    limits: Limits,
+    tasks: Mutex<HashMap<String, TaskHandle>>,
+}
+
+/// Keeps the XMLTV sources of the config loaded. Cheap to clone; clones share the tasks.
+#[derive(Debug, Clone)]
+pub struct EpgManager {
+    inner: Arc<Inner>,
+}
+
+impl EpgManager {
+    /// Creates a manager that fills `store`. Source tasks run on `tracker` and end when
+    /// `cancel` is cancelled.
+    #[must_use]
+    pub fn new(store: EpgStore, tracker: TaskTracker, cancel: CancellationToken) -> Self {
+        Self::with_limits(store, tracker, cancel, Limits::default())
+    }
+
+    /// Like [`EpgManager::new`] with other parser limits (tests).
+    #[must_use]
+    pub fn with_limits(
+        store: EpgStore,
+        tracker: TaskTracker,
+        cancel: CancellationToken,
+        limits: Limits,
+    ) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                store,
+                tracker,
+                cancel,
+                limits,
+                tasks: Mutex::new(HashMap::new()),
+            }),
+        }
+    }
+
+    /// The store the sources fill.
+    #[must_use]
+    pub fn store(&self) -> &EpgStore {
+        &self.inner.store
+    }
+
+    /// Brings the running source tasks in line with `config`. Must be called inside the
+    /// runtime. Sources that are unchanged are left alone.
+    pub fn apply(&self, config: &Config) {
+        let inner = &self.inner;
+        let demand = demands(config);
+        let mut tasks = inner.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let wanted: Vec<&str> = config.epg.sources.iter().map(|s| s.id.as_str()).collect();
+        let gone: Vec<String> = tasks
+            .keys()
+            .filter(|id| !wanted.contains(&id.as_str()))
+            .cloned()
+            .collect();
+        for id in gone {
+            if let Some(task) = tasks.remove(&id) {
+                task.cancel.cancel();
+            }
+        }
+        for known in inner.store.sources() {
+            if !wanted.contains(&known.info.id.as_str()) {
+                inner.store.remove_source(&known.info.id);
+            }
+        }
+
+        for source in &config.epg.sources {
+            let spec = SourceSpec {
+                source: source.clone(),
+                global_id_map: config.epg.id_map.clone(),
+            };
+            let demand = Arc::new(demand.get(&source.id).cloned().unwrap_or_default());
+            match tasks.get(&source.id) {
+                Some(task) if task.spec == spec => {
+                    // Only the demand can have changed: the task reloads when it did.
+                    task.demand.send_if_modified(|current| {
+                        if *current == demand {
+                            false
+                        } else {
+                            *current = demand;
+                            true
+                        }
+                    });
+                    continue;
+                }
+                Some(task) => {
+                    tracing::info!(source = %source.id, "EPG source changed in the config, reloading it");
+                    task.cancel.cancel();
+                }
+                None => {}
+            }
+            tasks.remove(&source.id);
+            if let Some(handle) = self.start_source(spec, demand) {
+                tasks.insert(source.id.clone(), handle);
+            }
+        }
+    }
+
+    /// Registers the source in the store and starts its task, when it has a loader.
+    fn start_source(&self, spec: SourceSpec, demand: Arc<Demand>) -> Option<TaskHandle> {
+        let inner = &self.inner;
+        let source = &spec.source;
+        let location = match source.kind {
+            EpgSourceType::Xmltv => xmltv_location(source),
+            EpgSourceType::Eit => None,
+        };
+        inner.store.register(SourceInfo {
+            id: source.id.clone(),
+            kind: source.kind,
+            location: location.as_ref().map(Location::display).unwrap_or_default(),
+            refresh_s: source.refresh_s,
+        });
+        let now = unix_now();
+        let Some(location) = location else {
+            inner.store.fail(
+                &source.id,
+                "sources of type \"eit\" are not supported yet".to_owned(),
+                now,
+            );
+            return None;
+        };
+        let cancel = inner.cancel.child_token();
+        let wake = Arc::new(Notify::new());
+        let (demand_tx, demand_rx) = watch::channel(demand);
+        let load = LoadSpec {
+            location,
+            timezone: source.timezone.clone(),
+            timeout: Duration::from_secs(u64::from(source.timeout_s)),
+            id_map: SourceIdMap {
+                source: source.id_map.clone(),
+                global: spec.global_id_map.clone(),
+            },
+            limits: inner.limits,
+        };
+        let task = SourceTask {
+            id: source.id.clone(),
+            refresh: Duration::from_secs(u64::from(source.refresh_s)),
+            load,
+            store: inner.store.clone(),
+            cancel: cancel.clone(),
+            wake: Arc::clone(&wake),
+            demand: demand_rx,
+        };
+        inner.tracker.spawn(task.run());
+        Some(TaskHandle {
+            spec,
+            cancel,
+            wake,
+            demand: demand_tx,
+        })
+    }
+
+    /// Asks a source to refresh now. False when there is no such source or it has no loader.
+    #[must_use]
+    pub fn refresh(&self, id: &str) -> bool {
+        let tasks = self
+            .inner
+            .tasks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match tasks.get(id) {
+            Some(task) => {
+                task.wake.notify_one();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Stops every source task. In-progress parses abort at their next check.
+    pub fn shutdown(&self) {
+        self.inner.cancel.cancel();
+        self.inner
+            .tasks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+}
+
+/// The location of an XMLTV source, or `None` when its settings are not usable (validation
+/// normally catches that first).
+fn xmltv_location(source: &EpgSource) -> Option<Location> {
+    match (&source.url, &source.path) {
+        (Some(url), None) => Url::parse(url).ok().map(Location::Url),
+        (None, Some(path)) => Some(Location::Path(PathBuf::from(path))),
+        _ => None,
+    }
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(0)
+}
+
+/// The loop of one XMLTV source.
+struct SourceTask {
+    id: String,
+    refresh: Duration,
+    load: LoadSpec,
+    store: EpgStore,
+    cancel: CancellationToken,
+    wake: Arc<Notify>,
+    demand: watch::Receiver<Arc<Demand>>,
+}
+
+impl SourceTask {
+    async fn run(mut self) {
+        let client = match source::build_client(self.load.timeout) {
+            Ok(client) => client,
+            Err(e) => {
+                self.store.fail(&self.id, e.to_string(), unix_now());
+                return;
+            }
+        };
+        let mut validators: Option<Validators> = None;
+        // The demand the data on hand was built for; a different demand forces a full reload.
+        let mut loaded_for: Option<Arc<Demand>> = None;
+        let mut failures: u32 = 0;
+        loop {
+            let demand = Arc::clone(&self.demand.borrow_and_update());
+            let force = loaded_for.as_ref() != Some(&demand);
+            let started = unix_now();
+            self.store.set_refreshing(&self.id, true, started);
+            let abort = Arc::new(AtomicBool::new(false));
+            let outcome = tokio::select! {
+                () = self.cancel.cancelled() => {
+                    abort.store(true, Ordering::Relaxed);
+                    return;
+                }
+                outcome = source::load(
+                    &client,
+                    &self.load,
+                    if force { None } else { validators.as_ref() },
+                    started,
+                    Arc::clone(&demand),
+                    Arc::clone(&abort),
+                ) => outcome,
+            };
+            let now = unix_now();
+            let delay = match outcome {
+                Ok(Loaded::NotModified) => {
+                    failures = 0;
+                    self.store.mark_checked(&self.id, now);
+                    tracing::debug!(source = %self.id, "EPG source unchanged");
+                    self.refresh
+                }
+                Ok(Loaded::Data {
+                    data,
+                    warnings,
+                    validators: new,
+                }) => {
+                    failures = 0;
+                    tracing::info!(
+                        source = %self.id,
+                        channels = data.channel_count(),
+                        events = data.event_count(),
+                        "EPG source loaded"
+                    );
+                    for w in &warnings {
+                        tracing::warn!(source = %self.id, "{w}");
+                    }
+                    self.store.publish(&self.id, data, warnings, now);
+                    validators = Some(new);
+                    loaded_for = Some(demand);
+                    self.refresh
+                }
+                Err(e) => {
+                    failures = failures.saturating_add(1);
+                    tracing::warn!(source = %self.id, "EPG refresh failed, keeping the previous data: {e}");
+                    self.store.fail(&self.id, e.to_string(), now);
+                    retry_delay(failures, self.refresh)
+                }
+            };
+            let next = now.saturating_add(i64::try_from(delay.as_secs()).unwrap_or(i64::MAX));
+            self.store.set_next_refresh(&self.id, Some(next));
+            tokio::select! {
+                () = self.cancel.cancelled() => return,
+                () = self.wake.notified() => {}
+                changed = self.demand.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                }
+                () = tokio::time::sleep(delay) => {}
+            }
+        }
+    }
+}
+
+/// Wait before retrying after `failures` failures in a row: 30 s, 60 s, 120 s, ... but never
+/// longer than the normal refresh interval.
+fn retry_delay(failures: u32, refresh: Duration) -> Duration {
+    let shift = failures.saturating_sub(1).min(16);
+    Duration::from_secs(RETRY_BASE_S.saturating_mul(1u64 << shift)).min(refresh)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_delay_backs_off_up_to_the_refresh_interval() {
+        let refresh = Duration::from_secs(600);
+        assert_eq!(retry_delay(1, refresh), Duration::from_secs(30));
+        assert_eq!(retry_delay(2, refresh), Duration::from_secs(60));
+        assert_eq!(retry_delay(4, refresh), Duration::from_secs(240));
+        assert_eq!(retry_delay(5, refresh), Duration::from_secs(480));
+        assert_eq!(retry_delay(6, refresh), refresh);
+        assert_eq!(retry_delay(1000, refresh), refresh);
+    }
+}

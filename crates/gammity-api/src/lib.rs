@@ -13,6 +13,7 @@ pub mod history;
 pub mod logs;
 pub mod play;
 mod router;
+mod routes;
 pub mod stats_hub;
 mod sys;
 mod ui;
@@ -23,6 +24,7 @@ use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 use axum::serve::ListenerExt;
 use gammity_config::ConfigStore;
 use gammity_core::RuntimeRegistry;
+use gammity_epg::EpgManager;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -66,6 +68,7 @@ struct ApiInner {
     control: mpsc::Sender<ControlCommand>,
     cancel: CancellationToken,
     ws_limits: WsLimits,
+    epg: Option<EpgManager>,
 }
 
 /// Everything the API handlers read and control. Cheap to clone; clones share state.
@@ -95,6 +98,7 @@ impl ApiState {
                 control,
                 cancel,
                 ws_limits: WsLimits::default(),
+                epg: None,
             }),
         };
         (state, rx)
@@ -113,8 +117,33 @@ impl ApiState {
                 control: inner.control.clone(),
                 cancel: inner.cancel.clone(),
                 ws_limits,
+                epg: inner.epg.clone(),
             }),
         }
+    }
+
+    /// The same state with the EPG routes served from `epg`.
+    #[must_use]
+    pub fn with_epg(&self, epg: EpgManager) -> Self {
+        let inner = &*self.inner;
+        Self {
+            inner: Arc::new(ApiInner {
+                runtime: inner.runtime.clone(),
+                config: inner.config.clone(),
+                hub: inner.hub.clone(),
+                logs: inner.logs.clone(),
+                control: inner.control.clone(),
+                cancel: inner.cancel.clone(),
+                ws_limits: inner.ws_limits,
+                epg: Some(epg),
+            }),
+        }
+    }
+
+    /// The EPG manager and store, when the server runs one.
+    #[must_use]
+    pub fn epg(&self) -> Option<&EpgManager> {
+        self.inner.epg.as_ref()
     }
 
     /// Starts the stats hub task; it ends with the state's cancellation token.

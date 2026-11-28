@@ -18,6 +18,7 @@ futures-core.workspace = true
 futures-util.workspace = true
 gammity-config.workspace = true
 gammity-core.workspace = true
+gammity-epg.workspace = true
 gammity-output.workspace = true
 gammity-ts.workspace = true
 rust-embed.workspace = true

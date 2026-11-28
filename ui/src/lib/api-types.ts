@@ -101,6 +101,110 @@ export interface ConfigView {
   writable: boolean;
 }
 
+/** `GET /epg/channels`: one channel of one source. */
+export interface EpgChannelInfo {
+  /** Programmes kept for this channel (0 when no stream or export uses it). */
+  events: number;
+  /** URL of the channel icon. */
+  icon?: string | null;
+  /** Channel id, after the id maps of the source. */
+  id: string;
+  /** Display names. */
+  names: EpgText[];
+  /** Id of the source. */
+  source: string;
+}
+
+/** `GET /epg/channels/{id}/now`: what is on air and what follows. */
+export interface EpgNowNext {
+  /** RFC 3339 time the answer is for. */
+  at: string;
+  /** Channel id. */
+  channel: string;
+  /** The next programme, if any. */
+  next?: EpgProgramme | null;
+  /** The programme on air, if any. */
+  now?: EpgProgramme | null;
+  /** Id of the source the channel was found in. */
+  source: string;
+}
+
+/** One programme. */
+export interface EpgProgramme {
+  /** Categories. */
+  categories: EpgText[];
+  /** Descriptions. */
+  descs: EpgText[];
+  /** Episode numbers. */
+  episode_nums: EpgSystemValue[];
+  /** Age rating. */
+  rating?: EpgSystemValue | null;
+  /** RFC 3339 start time (UTC). */
+  start: string;
+  /** RFC 3339 end time (UTC). */
+  stop: string;
+  /** Sub-titles. */
+  sub_titles: EpgText[];
+  /** Titles. */
+  titles: EpgText[];
+}
+
+/** The type of an EPG source. */
+export type EpgSourceKind = "xmltv" | "eit";
+
+/** How the last refresh of an EPG source went. */
+export type EpgSourceState = "pending" | "ok" | "error";
+
+/** `GET /epg/sources`: one EPG source and its status. */
+export interface EpgSourceStatus {
+  /** Channels in the data currently served. */
+  channels: number;
+  /** Programmes in the data currently served (only channels in use keep programmes). */
+  events: number;
+  /** Source id. */
+  id: string;
+  /** Source type. */
+  kind: EpgSourceKind;
+  /** RFC 3339 time the last refresh started. */
+  last_attempt?: string | null;
+  /** Message of the last failure; absent after a success. */
+  last_error?: string | null;
+  /** RFC 3339 time of the last failure. */
+  last_error_at?: string | null;
+  /** RFC 3339 time of the last refresh that succeeded. */
+  last_success?: string | null;
+  /** Times new data was loaded. */
+  loads: number;
+  /** URL (without credentials and query string) or file path; empty for `eit`. */
+  location: string;
+  /** RFC 3339 time the next refresh is planned. */
+  next_refresh?: string | null;
+  /** Refresh interval in seconds. */
+  refresh_s: number;
+  /** A refresh is running now. */
+  refreshing: boolean;
+  /** Outcome of the last refresh. */
+  state: EpgSourceState;
+  /** Notes about the data currently served. */
+  warnings: string[];
+}
+
+/** A rating or an episode number: a value in a named system. */
+export interface EpgSystemValue {
+  /** The system (`kijkwijzer`, `xmltv_ns`, ...). */
+  system?: string | null;
+  /** The value. */
+  value: string;
+}
+
+/** A text with an optional language tag. */
+export interface EpgText {
+  /** Language tag as given by the source, for example `nl`. */
+  lang?: string | null;
+  /** The text. */
+  text: string;
+}
+
 /** Detail of an error response. */
 export interface ErrorDetail {
   /** What. */

@@ -21,6 +21,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 gammity-config.workspace = true
 gammity-core.workspace = true
+gammity-epg.workspace = true
 gammity-input.workspace = true
 gammity-output.workspace = true
 argon2.workspace = true
