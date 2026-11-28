@@ -81,6 +81,40 @@ pub enum StreamEvent {
     },
 }
 
+/// Upper bounds of the ECM latency buckets, in milliseconds (the last bucket is everything
+/// above).
+pub const ECM_LATENCY_BUCKETS_MS: [u64; 10] = [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000];
+
+/// Time from a `CW_provision` to its `ECM_response`.
+#[derive(Debug, Default)]
+pub struct EcmLatency {
+    /// The last one, microseconds.
+    pub last_us: Counter,
+    /// Sum of all, microseconds.
+    pub sum_us: Counter,
+    /// How many were measured.
+    pub count: Counter,
+    /// Per bucket of [`ECM_LATENCY_BUCKETS_MS`] (not cumulative), plus one for the rest.
+    pub buckets: [Counter; 11],
+}
+
+impl EcmLatency {
+    fn record(&self, d: Duration) {
+        let us = u64::try_from(d.as_micros()).unwrap_or(u64::MAX);
+        self.last_us.set(us);
+        self.sum_us.add(us);
+        self.count.inc();
+        let ms = us / 1000;
+        let i = ECM_LATENCY_BUCKETS_MS
+            .iter()
+            .position(|b| ms <= *b)
+            .unwrap_or(ECM_LATENCY_BUCKETS_MS.len());
+        if let Some(b) = self.buckets.get(i) {
+            b.inc();
+        }
+    }
+}
+
 /// Counters of one client.
 #[derive(Debug, Default)]
 pub struct EcmgStats {
@@ -98,6 +132,8 @@ pub struct EcmgStats {
     pub dropped: Counter,
     /// ECM streams set up.
     pub streams: Counter,
+    /// Time from `CW_provision` to `ECM_response`.
+    pub latency: EcmLatency,
 }
 
 #[derive(Debug)]
@@ -174,6 +210,16 @@ impl EcmgClient {
     #[must_use]
     pub fn watch(&self) -> watch::Receiver<EcmgLink> {
         self.shared.link.subscribe()
+    }
+
+    /// ECM streams registered now.
+    #[must_use]
+    pub fn stream_count(&self) -> usize {
+        self.shared
+            .ids
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
     }
 
     /// The counters.
@@ -422,6 +468,8 @@ async fn session(
     }
     let mut buf: Vec<u8> = Vec::with_capacity(4096);
     let mut chunk = vec![0u8; 16 * 1024];
+    // When each (stream, CP) was provisioned, for the ECM latency.
+    let mut sent: BTreeMap<(u16, u16), Instant> = BTreeMap::new();
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -473,6 +521,10 @@ async fn session(
                     Some(Cmd::Provision { stream, cp, cws, cp_duration, access_criteria }) => {
                         if s.provision(stream, cp, cws, cp_duration, access_criteria) {
                             shared.stats.provisions.inc();
+                            if sent.len() >= 1024 {
+                                sent.clear();
+                            }
+                            sent.entry((stream, cp)).or_insert_with(Instant::now);
                         }
                     }
                     Some(Cmd::Reconfigure(c)) => {
@@ -532,6 +584,9 @@ async fn session(
                     datagram,
                 } => {
                     shared.stats.ecms.inc();
+                    if let Some(at) = sent.remove(&(stream, cp)) {
+                        shared.stats.latency.record(at.elapsed());
+                    }
                     if let Some(reg) = streams.get(&stream) {
                         notify(shared, reg, StreamEvent::Ecm { cp, datagram });
                     }

@@ -911,6 +911,9 @@ pub struct StreamStatus {
     pub counters: StreamCounters,
     /// Client sessions of this stream.
     pub sessions: Vec<SessionInfo>,
+    /// Simulcrypt scrambling, when the stream has `scramble`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub scramble: Option<ScrambleInfo>,
 }
 
 /// Network interface rates.
@@ -2362,6 +2365,8 @@ struct ApiTypes {
     validation: ValidationResult,
     softcam: SoftcamInfo,
     cas_snapshot: CasSnapshot,
+    cas_system: CasSystemInfo,
+    scramble_info: ScrambleInfo,
 }
 
 /// The JSON schema of all API types (REST data and WebSocket messages).

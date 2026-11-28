@@ -320,16 +320,47 @@ fn validation_errors() {
             "scrambled with Simulcrypt",
         ),
         (
-            "scrambled multiplex service",
+            "multiplex ECM PID outside the CA range",
+            |c| {
+                c["streams"][0].as_object_mut().unwrap().remove("scramble");
+                c["multiplexes"] = json!([{ "id": "m", "tsid": 1, "onid": 2, "bitrate_kbps": 20000,
+                    "services": [{ "stream": "a", "service_id": 1,
+                                   "scramble": { "cas": [{ "id": "cas1", "ecm_pid": 300 }] } }],
+                    "outputs": [{ "id": "u", "type": "udp", "address": "239.9.9.9", "port": 5000 }] }]);
+            },
+            "multiplexes[0].services[0].scramble.cas[0].ecm_pid",
+            "CA range",
+        ),
+        (
+            "two services with one ECM PID",
+            |c| {
+                c["streams"][0].as_object_mut().unwrap().remove("scramble");
+                let mut b = c["streams"][0].clone();
+                b["id"] = json!("b");
+                c["streams"].as_array_mut().unwrap().push(b);
+                c["multiplexes"] = json!([{ "id": "m", "tsid": 1, "onid": 2, "bitrate_kbps": 20000,
+                    "services": [
+                        { "stream": "a", "service_id": 1,
+                          "scramble": { "cas": [{ "id": "cas1", "ecm_pid": 8000 }] } },
+                        { "stream": "b", "service_id": 2,
+                          "scramble": { "cas": [{ "id": "cas1", "ecm_pid": 8000 }] } }],
+                    "outputs": [{ "id": "u", "type": "udp", "address": "239.9.9.9", "port": 5000 }] }]);
+            },
+            "multiplexes[0].services[1].scramble.cas[0].ecm_pid",
+            "also the ECM PID",
+        ),
+        (
+            "BISS on a multiplex with scrambled services",
             |c| {
                 c["streams"][0].as_object_mut().unwrap().remove("scramble");
                 c["multiplexes"] = json!([{ "id": "m", "tsid": 1, "onid": 2, "bitrate_kbps": 20000,
                     "services": [{ "stream": "a", "service_id": 1,
                                    "scramble": { "cas": [{ "id": "cas1" }] } }],
-                    "outputs": [{ "id": "u", "type": "udp", "address": "239.9.9.9", "port": 5000 }] }]);
+                    "outputs": [{ "id": "u", "type": "udp", "address": "239.9.9.9", "port": 5000,
+                                  "scramble": { "type": "biss", "key": "0123456789AB" } }] }]);
             },
-            "multiplexes[0].services[0].scramble",
-            "not supported yet",
+            "multiplexes[0].outputs[0].scramble",
+            "no BISS on top",
         ),
     ];
     for (name, mutate, path, needle) in rows {
@@ -344,6 +375,42 @@ fn validation_errors() {
             render(&found)
         );
     }
+}
+
+#[test]
+fn a_scrambled_multiplex_service_is_valid() {
+    let mut c = with_scramble();
+    c["streams"][0].as_object_mut().unwrap().remove("scramble");
+    c["multiplexes"] = json!([{ "id": "m", "tsid": 1, "onid": 2, "bitrate_kbps": 20000,
+        "network_id": 2, "network_name": "Example",
+        "services": [{ "stream": "a", "service_id": 1,
+                       "scramble": { "emm": true, "cas": [{ "id": "cas1", "ecm_pid": 7950 }] } }],
+        "outputs": [{ "id": "u", "type": "udp", "address": "239.9.9.9", "port": 5000 }] }]);
+    let found = errors(&c);
+    assert!(found.is_empty(), "{}", render(&found));
+}
+
+#[test]
+fn a_changed_service_scramble_replaces_only_that_service() {
+    let mut old = with_scramble();
+    old["streams"][0].as_object_mut().unwrap().remove("scramble");
+    let mut b = old["streams"][0].clone();
+    b["id"] = json!("b");
+    old["streams"].as_array_mut().unwrap().push(b);
+    old["multiplexes"] = json!([{ "id": "m", "tsid": 1, "onid": 2, "bitrate_kbps": 20000,
+        "network_id": 2, "network_name": "Example",
+        "services": [
+            { "stream": "a", "service_id": 1, "scramble": { "cas": [{ "id": "cas1" }] } },
+            { "stream": "b", "service_id": 2 }],
+        "outputs": [{ "id": "u", "type": "udp", "address": "239.9.9.9", "port": 5000 }] }]);
+    let mut new = old.clone();
+    new["multiplexes"][0]["services"][0]["scramble"]["cas"][0]["ecm_pid"] = json!(7950);
+    let d = diff(&parse_value(&old).unwrap(), &parse_value(&new).unwrap());
+    let m = d.multiplex("m").expect("the multiplex changes");
+    assert_eq!(m.change, gammity_config::MuxChange::UpdateLive);
+    assert_eq!(m.services.len(), 1, "{:?}", m.services);
+    assert_eq!(m.services[0].service_id, 1);
+    assert_eq!(m.services[0].change, gammity_config::ServiceChange::Replaced);
 }
 
 #[test]

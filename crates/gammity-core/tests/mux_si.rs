@@ -68,6 +68,7 @@ fn five_services() -> Vec<MuxServiceSpec> {
 
 fn spec_with(id: &str, tsid: u16, services: Vec<MuxServiceSpec>) -> MuxSpec {
     MuxSpec {
+        ca: None,
         id: id.into(),
         tsid,
         onid: 8720,

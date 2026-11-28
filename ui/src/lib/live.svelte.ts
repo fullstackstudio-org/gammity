@@ -17,6 +17,7 @@ import type {
   PsiDetail,
   ServerMessage,
   SessionInfo,
+  CasSystemInfo,
   SoftcamInfo,
   StreamEventInfo,
   StreamRow,
@@ -156,6 +157,8 @@ class LiveState {
   events = $state.raw<Record<string, StreamEventInfo[]>>({});
   /** The softcams (topic `cas`, while a page watches it). */
   softcams = $state.raw<SoftcamInfo[]>([]);
+  /** The Simulcrypt CA systems (same topic and snapshot as the softcams). */
+  casSystems = $state.raw<CasSystemInfo[]>([]);
   /** True once the first `cas.snapshot` arrived (or the server has no softcam support). */
   softcamsLoaded = $state(false);
 
@@ -632,6 +635,7 @@ class LiveState {
       case 'cas.snapshot':
       case 'cas.update':
         this.softcams = m.softcams;
+        this.casSystems = m.systems ?? [];
         this.softcamsLoaded = true;
         break;
       case 'adapters.snapshot': {

@@ -389,6 +389,7 @@ mod tests {
         let ms = Duration::from_millis;
         MuxRunSpec {
             spec: MuxSpec {
+                ca: None,
                 id: "mux".into(),
                 tsid: 1,
                 onid: 1,

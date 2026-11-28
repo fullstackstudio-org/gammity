@@ -156,8 +156,8 @@ struct Conn<'a> {
     adapters: crate::adapters::WsAdapters,
     /// `multiplex:<id>` subscriptions.
     mux_details: Vec<MuxDetailTopic>,
-    /// The softcams last sent on the `cas` topic.
-    cas_last: Option<Vec<crate::dto::SoftcamInfo>>,
+    /// The softcams and CA systems last sent on the `cas` topic.
+    cas_last: Option<(Vec<crate::dto::SoftcamInfo>, Vec<crate::dto::CasSystemInfo>)>,
 }
 
 impl Conn<'_> {
@@ -458,7 +458,7 @@ impl Conn<'_> {
     }
 
     /// Once per second: changed adapter rows and adapter details.
-    /// Sends `cas.update` when the softcams changed since the last message.
+    /// Sends `cas.update` when the softcams or CA systems changed since the last message.
     fn cas_tick(&mut self) {
         if !self.topics.cas {
             return;
@@ -467,8 +467,9 @@ impl Conn<'_> {
             return;
         };
         let snapshot = hub.snapshot();
-        if self.cas_last.as_ref() != Some(&snapshot.softcams) {
-            self.cas_last = Some(snapshot.softcams.clone());
+        let now = (snapshot.softcams.clone(), snapshot.systems.clone());
+        if self.cas_last.as_ref() != Some(&now) {
+            self.cas_last = Some(now);
             self.send(&ServerMessage::CasUpdate(snapshot));
         }
     }
@@ -502,7 +503,7 @@ impl Conn<'_> {
                     Some(hub) => {
                         let snapshot = hub.snapshot();
                         self.topics.cas = true;
-                        self.cas_last = Some(snapshot.softcams.clone());
+                        self.cas_last = Some((snapshot.softcams.clone(), snapshot.systems.clone()));
                         self.send(&ServerMessage::CasSnapshot(snapshot));
                     }
                     None => self.error(

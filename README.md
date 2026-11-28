@@ -49,11 +49,20 @@ cargo deny check          # licences and advisories
 For UI development run `npm run dev` in `ui/`; the dev server proxies `/api` to
 `127.0.0.1:8000`.
 
+## Conditional access
+
+gammity can descramble (BISS, newcamd softcams) and scramble (BISS outputs, DVB Simulcrypt on streams and
+multiplex services); every function is off unless the config turns it on. Only descramble content you hold the
+rights to or have the provider's permission for; sharing control words or cards is prohibited in many countries.
+gammity ships no keys, card data or server addresses, and you are responsible for lawful use. See
+[docs/cas.md](docs/cas.md).
+
 ## Documentation
 
 - [docs/api.md](docs/api.md): the REST and WebSocket API.
 - [docs/dvb.md](docs/dvb.md): receiving from DVB tuners (satellite, terrestrial, cable): configuration, scanning, running without root, troubleshooting.
-- [docs/cas.md](docs/cas.md): descrambling.
+- [docs/cas.md](docs/cas.md): conditional access: BISS, softcam (newcamd) descrambling, BISS output
+  scrambling and the DVB Simulcrypt head-end.
 - [docs/epg.md](docs/epg.md): the program guide.
 - [docs/multiplex.md](docs/multiplex.md): multiplexes.
 - [docs/operations.md](docs/operations.md): TLS, metrics, playlists, logging.

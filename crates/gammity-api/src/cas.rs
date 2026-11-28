@@ -1,11 +1,14 @@
-//! Conditional access in the API (task 8.7): [`CasHub`] turns what the engine publishes in
-//! its [`CasRegistry`] (the descrambling handles of every stream, and the softcam service)
-//! into the DTOs of `GET /softcams`, the `descramble` block of the stream status, the `ca`
-//! badge of the stream rows and the WebSocket topic `cas`.
+//! Conditional access in the API (tasks 8.7 and 8.13): [`CasHub`] turns what the engine
+//! publishes in its [`CasRegistry`] (the descrambling handles of every stream, the Simulcrypt
+//! scrambling of streams and multiplex services, the softcam service and the Simulcrypt
+//! service) into the DTOs of `GET /softcams`, `GET /cas`, the `descramble` and `scramble`
+//! blocks of the stream status, the `scramble` block of multiplex services, the `ca` badge of
+//! the stream rows and the WebSocket topic `cas`.
 //!
-//! The hub task samples once per second: it keeps a minute of ECM response times per softcam
-//! and turns changes of the counters into `stream.event`s (`bad_key`, `cam_switch`,
-//! `cw_timeout`, `cam_down`). Everything else is computed on request.
+//! The hub task samples once per second: it keeps a minute of ECM response times per softcam,
+//! the EMM bitrate per CA system and EMM generator, and turns changes of the counters into
+//! `stream.event`s (`bad_key`, `cam_switch`, `cw_timeout`, `cam_down`, `ecmg_down`,
+//! `cp_extended`). Everything else is computed on request.
 //!
 //! Only counters, states, PIDs and CAIDs leave this module; keys, control words, ECM and EMM
 //! content, passwords and DES keys never do (CAS-AD-10): none of the types read here holds
@@ -17,18 +20,22 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gammity_cas::cam::SoftcamSnapshot;
 use gammity_cas::newcamd::CamState;
+use gammity_cas::scramble::CasStatus;
+use gammity_cas::simulcrypt::EcmgLink;
 use gammity_cas::{
     CasRegistry, DescrambleMode, DescrambleSnapshot, DescrambleState, InputCas, KeyStatus,
+    StreamScramble,
 };
 use gammity_config::ConfigStore;
-use gammity_config::model::SoftcamType;
+use gammity_config::model::{CasFail, Config, EmmgProtocol, Scramble, SoftcamType};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 use crate::dto::{
-    CaBadge, CasSnapshot, DescrambleEcmInfo, DescrambleInfo, DescrambleModeInfo,
-    DescrambleStateInfo, KeyStateInfo, SoftcamEcmStats, SoftcamInfo, SoftcamState, SoftcamUser,
-    StreamEventInfo,
+    CaBadge, CasSnapshot, CasSystemInfo, CasUser, DescrambleEcmInfo, DescrambleInfo,
+    DescrambleModeInfo, DescrambleStateInfo, EcmgChannelInfo, EcmgInfo, EcmgStateInfo,
+    EmmgClientDto, EmmgInfo, KeyStateInfo, ScrambleCasInfo, ScrambleInfo, ScrambleStateInfo,
+    SoftcamEcmStats, SoftcamInfo, SoftcamState, SoftcamUser, StreamEventInfo,
 };
 
 /// Seconds of ECM response times kept per softcam.
@@ -143,6 +150,84 @@ pub fn badge(active: Option<&InputCas>, in_scrambled: bool, out_scrambled: bool)
     }
 }
 
+fn ecmg_state(link: &EcmgLink) -> EcmgStateInfo {
+    match link {
+        EcmgLink::Connecting => EcmgStateInfo::Connecting,
+        EcmgLink::Open(_) => EcmgStateInfo::Open,
+        EcmgLink::Down(_) => EcmgStateInfo::Down,
+        EcmgLink::Stopped => EcmgStateInfo::Stopped,
+    }
+}
+
+fn fail_word(f: CasFail) -> String {
+    match f {
+        CasFail::Closed => "closed",
+        CasFail::Open => "open",
+    }
+    .to_owned()
+}
+
+fn scramble_state(s: &StreamScramble) -> ScrambleStateInfo {
+    if s.stats.no_ecm.get() == 0 {
+        ScrambleStateInfo::Scrambling
+    } else if s.stats.clear.get() == 1 {
+        ScrambleStateInfo::Clear
+    } else {
+        ScrambleStateInfo::FailClosed
+    }
+}
+
+/// The API form of the Simulcrypt scrambling of a stream or service (`scramble` is its
+/// config, for the nominal crypto period).
+#[must_use]
+pub fn scramble_info(
+    s: &StreamScramble,
+    scramble: Option<&Scramble>,
+    config: &Config,
+    status: &[CasStatus],
+) -> ScrambleInfo {
+    let st = &s.stats;
+    let cp_s = scramble
+        .into_iter()
+        .flat_map(|sc| sc.cas.iter())
+        .filter_map(|c| config.cas_system(&c.id))
+        .filter(|c| c.enabled)
+        .map(|c| c.ecmg.cp_s)
+        .max()
+        .unwrap_or(10);
+    let last = st.last_cp_ms.get();
+    ScrambleInfo {
+        state: scramble_state(s),
+        ecm_on_air: st.no_ecm.get() == 0,
+        cp_number: st.cp.get(),
+        cp_s,
+        cp_extended: st.extended.get(),
+        last_cp_change_ms: (last > 0).then_some(last),
+        ecms: st.ecms.get(),
+        provisions: st.provisions.get(),
+        scrambled_packets: st.scrambled.get(),
+        ecm_packets: st.ecm_packets.get(),
+        emm_packets: st.emm_packets.get(),
+        emm_dropped: st.emm_dropped.get(),
+        cas: s
+            .cas
+            .iter()
+            .map(|(id, ecm_pid, emm_pid)| ScrambleCasInfo {
+                id: id.clone(),
+                ecm_pid: *ecm_pid,
+                emm_pid: *emm_pid,
+                ecmg: status
+                    .iter()
+                    .find(|c| &c.id == id)
+                    .map_or(EcmgStateInfo::Stopped, |c| ecmg_state(&c.ecmg)),
+                fail: config
+                    .cas_system(id)
+                    .map_or_else(|| fail_word(CasFail::Closed), |c| fail_word(c.fail)),
+            })
+            .collect(),
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct InputMarks {
     bad_key: u64,
@@ -160,6 +245,14 @@ struct HubState {
     connected: HashMap<String, bool>,
     /// Per (stream, input): counters at the previous sample.
     inputs: HashMap<(String, String), InputMarks>,
+    /// Per CA system: EMM bytes at the previous sample and the bitrate since, kbit/s.
+    emm: HashMap<String, (u64, f64)>,
+    /// Per (CA system, client id): the same for each EMM generator.
+    emm_clients: HashMap<(String, u32), (u64, f64)>,
+    /// Per CA system: its ECMG channel was open at the previous sample.
+    ecmg_open: HashMap<String, bool>,
+    /// Per scrambled (publisher, service): extended crypto periods at the previous sample.
+    extended: HashMap<(String, Option<u16>), u64>,
 }
 
 struct Inner {
@@ -335,7 +428,193 @@ impl CasHub {
         CasSnapshot {
             time_ms: now_ms(),
             softcams: self.softcams(),
+            systems: self.systems(),
         }
+    }
+
+    fn cas_status(&self) -> Vec<CasStatus> {
+        self.inner
+            .registry
+            .simulcrypt()
+            .map(|s| s.status())
+            .unwrap_or_default()
+    }
+
+    /// The `scramble` block of stream `id`, when it scrambles with Simulcrypt.
+    #[must_use]
+    pub fn stream_scramble(&self, id: &str) -> Option<ScrambleInfo> {
+        let s = self.inner.registry.scramble(id)?;
+        let config = self.inner.config.config();
+        let scramble = config.stream(id).and_then(|c| c.scramble.as_ref());
+        Some(scramble_info(&s, scramble, &config, &self.cas_status()))
+    }
+
+    /// The `scramble` blocks of the scrambled services of multiplex `id`, by `service_id`.
+    #[must_use]
+    pub fn mux_scrambles(&self, id: &str) -> HashMap<u16, ScrambleInfo> {
+        let Some(m) = self.inner.registry.mux_scramble(id) else {
+            return HashMap::new();
+        };
+        let config = self.inner.config.config();
+        let status = self.cas_status();
+        let mux = config.multiplex(id);
+        m.services
+            .iter()
+            .map(|(service_id, s)| {
+                let scramble = mux
+                    .and_then(|m| m.services.iter().find(|x| x.service_id == *service_id))
+                    .and_then(|x| x.scramble.as_ref());
+                (*service_id, scramble_info(s, scramble, &config, &status))
+            })
+            .collect()
+    }
+
+    /// Every scrambled stream and multiplex service: `(publisher, service_id, scrambling)`.
+    fn scrambled(&self) -> Vec<(String, Option<u16>, StreamScramble)> {
+        let reg = &self.inner.registry;
+        let mut out: Vec<(String, Option<u16>, StreamScramble)> = reg
+            .scrambled_streams()
+            .into_iter()
+            .filter_map(|id| {
+                let s = reg.scramble(&id)?;
+                Some((id, None, s))
+            })
+            .collect();
+        for (mux, m) in reg.mux_scrambles() {
+            for (service_id, s) in m.services {
+                out.push((mux.clone(), Some(service_id), s));
+            }
+        }
+        out
+    }
+
+    /// Every configured CA system with its ECMG channel, EMMG listener and users, in id order.
+    #[must_use]
+    pub fn systems(&self) -> Vec<CasSystemInfo> {
+        let config = self.inner.config.config();
+        let status = self.cas_status();
+        let scrambled = self.scrambled();
+        let (emm, clients) = {
+            let state = self.state();
+            (state.emm.clone(), state.emm_clients.clone())
+        };
+        let mut list: Vec<CasSystemInfo> = config
+            .cas
+            .iter()
+            .map(|cfg| {
+                let live = status.iter().find(|s| s.id == cfg.id);
+                let users: Vec<(CasUser, u64)> = scrambled
+                    .iter()
+                    .filter_map(|(publisher, service_id, s)| {
+                        let (_, ecm_pid, _) = s.cas.iter().find(|(id, _, _)| *id == cfg.id)?;
+                        Some((
+                            CasUser {
+                                publisher: publisher.clone(),
+                                service_id: *service_id,
+                                ecm_pid: *ecm_pid,
+                                state: scramble_state(s),
+                                cp_number: s.stats.cp.get(),
+                            },
+                            s.stats.extended.get(),
+                        ))
+                    })
+                    .collect();
+                let channel = match live.map(|l| &l.ecmg) {
+                    Some(EcmgLink::Open(c)) => Some(EcmgChannelInfo {
+                        delay_start_ms: i32::from(c.delay_start),
+                        delay_stop_ms: i32::from(c.delay_stop),
+                        ecm_rep_period_ms: u32::from(c.ecm_rep_period),
+                        min_cp_ms: u32::try_from(c.min_cp().as_millis()).unwrap_or(u32::MAX),
+                        max_streams: c.max_streams,
+                        lead_cw: c.lead_cw,
+                        cw_per_msg: c.cw_per_msg,
+                        max_comp_time_ms: u32::from(c.max_comp_time),
+                        ts_packets: c.ts_packets,
+                    }),
+                    _ => None,
+                };
+                #[allow(clippy::cast_precision_loss)]
+                let ms = |us: u64| us as f64 / 1000.0;
+                let ecmg = EcmgInfo {
+                    host: cfg.ecmg.host.clone(),
+                    port: cfg.ecmg.port,
+                    channel_id: cfg.ecmg.channel_id,
+                    protocol_version: cfg.ecmg.protocol_version,
+                    cp_s: cfg.ecmg.cp_s,
+                    state: live.map_or(EcmgStateInfo::Stopped, |l| ecmg_state(&l.ecmg)),
+                    channel,
+                    ecm_streams: live.map_or(0, |l| l.ecm_streams),
+                    connects: live.map_or(0, |l| l.connects),
+                    failures: live.map_or(0, |l| l.failures),
+                    stream_errors: live.map_or(0, |l| l.stream_errors),
+                    provisions: live.map_or(0, |l| l.provisions),
+                    ecms: live.map_or(0, |l| l.ecms),
+                    ecm_latency_ms: live.and_then(|l| l.latency_last_us).map(ms),
+                    ecm_latency_avg_ms: live
+                        .filter(|l| l.latency_count > 0)
+                        .map(|l| ms(l.latency_sum_us / l.latency_count)),
+                    last_error: match live.map(|l| &l.ecmg) {
+                        Some(EcmgLink::Down(why)) => Some(why.clone()),
+                        _ => None,
+                    },
+                };
+                let emmg = cfg.emmg.as_ref().map(|m| EmmgInfo {
+                    listen: m.listen.clone(),
+                    protocol: match m.protocol {
+                        EmmgProtocol::Tcp => "tcp",
+                        EmmgProtocol::Udp => "udp",
+                    }
+                    .to_owned(),
+                    listening: live.is_some_and(|l| matches!(l.emmg, Some(Ok(_)))),
+                    error: live.and_then(|l| match &l.emmg {
+                        Some(Err(e)) => Some(e.clone()),
+                        _ => None,
+                    }),
+                    max_kbps: m.max_kbps,
+                    pid: m.pid,
+                    channels: live.map_or(0, |l| l.emmg_channels),
+                    connections: live.map_or(0, |l| l.emmg_connections),
+                    refused: live.map_or(0, |l| l.emmg_refused),
+                    datagrams: live.map_or(0, |l| l.emm_datagrams),
+                    dropped: live.map_or(0, |l| l.emm_dropped),
+                    bytes: live.map_or(0, |l| l.emm_bytes),
+                    kbps: emm.get(&cfg.id).map_or(0.0, |e| e.1),
+                    clients: live
+                        .map(|l| {
+                            l.emmg_clients
+                                .iter()
+                                .map(|c| EmmgClientDto {
+                                    client_id: c.client_id,
+                                    peer: c.peer.to_string(),
+                                    since_ms: c.since_ms,
+                                    streams: c.streams,
+                                    granted_kbps: c.granted_kbps,
+                                    kbps: clients
+                                        .get(&(cfg.id.clone(), c.client_id))
+                                        .map_or(0.0, |e| e.1),
+                                    datagrams: c.datagrams,
+                                    bytes: c.bytes,
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                });
+                CasSystemInfo {
+                    id: cfg.id.clone(),
+                    name: cfg.name.clone(),
+                    enabled: cfg.enabled,
+                    super_cas_id: format!("{:08X}", cfg.super_cas_id.value()),
+                    caid: cfg.super_cas_id.ca_system_id(),
+                    fail: fail_word(cfg.fail),
+                    ecmg,
+                    emmg,
+                    cp_extended: users.iter().map(|(_, e)| e).sum(),
+                    users: users.into_iter().map(|(u, _)| u).collect(),
+                }
+            })
+            .collect();
+        list.sort_by(|a, b| a.id.cmp(&b.id));
+        list
     }
 
     /// Runs the sampling task until `cancel`.
@@ -357,15 +636,98 @@ impl CasHub {
         let _ = self.inner.relay.send(Arc::new(StreamEventInfo {
             stream: stream.to_owned(),
             kind: kind.to_owned(),
-            input: Some(input.to_owned()),
+            input: (!input.is_empty()).then(|| input.to_owned()),
             from,
             reason,
             at_ms: now_ms(),
         }));
     }
 
+    /// One sample of the Simulcrypt side: EMM bitrates, and `ecmg_down` / `cp_extended`
+    /// events for the streams and services that use a CA system.
+    fn sample_simulcrypt(&self) {
+        let status = self.cas_status();
+        let scrambled = self.scrambled();
+        let mut events: Vec<(String, &'static str, String)> = Vec::new();
+        {
+            let mut guard = self.state();
+            let state = &mut *guard;
+            let rate = |prev: Option<(u64, f64)>, bytes: u64| {
+                #[allow(clippy::cast_precision_loss)]
+                prev.map_or(0.0, |(b, _)| bytes.saturating_sub(b) as f64 * 8.0 / 1000.0)
+            };
+            let mut seen_clients = Vec::new();
+            for c in &status {
+                let prev = state.emm.get(&c.id).copied();
+                state
+                    .emm
+                    .insert(c.id.clone(), (c.emm_bytes, rate(prev, c.emm_bytes)));
+                for cl in &c.emmg_clients {
+                    let key = (c.id.clone(), cl.client_id);
+                    let prev = state.emm_clients.get(&key).copied();
+                    state
+                        .emm_clients
+                        .insert(key.clone(), (cl.bytes, rate(prev, cl.bytes)));
+                    seen_clients.push(key);
+                }
+                let open = matches!(c.ecmg, EcmgLink::Open(_));
+                if state.ecmg_open.insert(c.id.clone(), open) == Some(true) && !open {
+                    let why = match &c.ecmg {
+                        EcmgLink::Down(w) => w.clone(),
+                        _ => "the channel closed".to_owned(),
+                    };
+                    for (publisher, service_id, s) in &scrambled {
+                        if s.cas.iter().any(|(id, _, _)| *id == c.id) {
+                            let what = service_id
+                                .map_or_else(String::new, |sid| format!("service {sid}: "));
+                            events.push((
+                                publisher.clone(),
+                                "ecmg_down",
+                                format!(
+                                    "{what}ECMG of {} is down ({why}); the crypto period is \
+                                     extended until it is back",
+                                    c.id
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+            state.emm.retain(|id, _| status.iter().any(|c| &c.id == id));
+            state.emm_clients.retain(|k, _| seen_clients.contains(k));
+            state
+                .ecmg_open
+                .retain(|id, _| status.iter().any(|c| &c.id == id));
+            let mut seen = Vec::new();
+            for (publisher, service_id, s) in &scrambled {
+                let key = (publisher.clone(), *service_id);
+                let now = s.stats.extended.get();
+                if let Some(prev) = state.extended.insert(key.clone(), now)
+                    && now > prev
+                {
+                    let what =
+                        service_id.map_or_else(String::new, |sid| format!("service {sid}: "));
+                    events.push((
+                        publisher.clone(),
+                        "cp_extended",
+                        format!(
+                            "{what}crypto period extended: no ECM for the next control word \
+                             in time"
+                        ),
+                    ));
+                }
+                seen.push(key);
+            }
+            state.extended.retain(|k, _| seen.contains(k));
+        }
+        for (publisher, kind, reason) in events {
+            self.event(&publisher, kind, "", None, reason);
+        }
+    }
+
     /// One sample: response-time history and events from changed counters.
     pub fn sample(&self) {
+        self.sample_simulcrypt();
         let live = self
             .inner
             .registry

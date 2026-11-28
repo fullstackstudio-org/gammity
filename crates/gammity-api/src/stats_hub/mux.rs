@@ -406,6 +406,12 @@ impl StatsHub {
         let stream_rows: HashMap<String, crate::dto::StreamRow> =
             self.rows().into_iter().map(|r| (r.id.clone(), r)).collect();
         let live_services = summary.enabled && info.is_some();
+        let scrambles = self
+            .inner
+            .cas
+            .get()
+            .map(|c| c.mux_scrambles(id))
+            .unwrap_or_default();
 
         let services = cfg
             .services
@@ -457,6 +463,7 @@ impl StatsHub {
                     pid_block_exhausted: s
                         .as_ref()
                         .map_or(0, |s| s.pid_block_exhausted.load(Relaxed)),
+                    scramble: scrambles.get(&svc.service_id).cloned(),
                 }
             })
             .collect();

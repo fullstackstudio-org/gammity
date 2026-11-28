@@ -1,5 +1,6 @@
-//! Conditional-access types of the API (task 8.7): the descrambling of an input and the
-//! softcams. Only counters, states, PIDs and CAIDs: never keys, control words, ECM or EMM
+//! Conditional-access types of the API (tasks 8.7 and 8.13): the descrambling of an input, the
+//! softcams, the Simulcrypt scrambling of streams and multiplex services, and the CA systems
+//! with their ECMG channels and EMM generators. Only counters, states, PIDs and CAIDs: never keys, control words, ECM or EMM
 //! content, passwords or DES keys (CAS-AD-10).
 
 use schemars::JsonSchema;
@@ -240,12 +241,253 @@ pub struct SoftcamInfo {
     pub last_error: Option<String>,
 }
 
-/// All softcams (`cas.snapshot` after subscribing to `cas`, and `cas.update` once per second
-/// while something changed).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// All softcams and CA systems (`cas.snapshot` after subscribing to `cas`, and `cas.update`
+/// once per second while something changed).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CasSnapshot {
     /// Server time, Unix milliseconds.
     pub time_ms: u64,
     /// Softcams in id order.
     pub softcams: Vec<SoftcamInfo>,
+    /// Simulcrypt CA systems in id order.
+    pub systems: Vec<CasSystemInfo>,
+}
+
+/// State of the Simulcrypt scrambling of a stream or multiplex service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ScrambleStateInfo {
+    /// Scrambled, and at least one CA system has an ECM on air.
+    Scrambling,
+    /// Scrambled with a control word no ECM carries (`fail: "closed"` without ECMs): viewers
+    /// see nothing.
+    FailClosed,
+    /// Sent in clear because no ECM is on air yet (`fail: "open"`).
+    Clear,
+}
+
+/// Connection state of an ECMG channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EcmgStateInfo {
+    /// Connecting or setting up the channel.
+    Connecting,
+    /// The channel is open.
+    Open,
+    /// The last attempt failed; a new one follows.
+    Down,
+    /// Stopped (disabled, or no Simulcrypt service).
+    Stopped,
+}
+
+/// One CA system of a scrambled stream or service.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ScrambleCasInfo {
+    /// `cas[].id`.
+    pub id: String,
+    /// ECM PID in the output.
+    pub ecm_pid: u16,
+    /// EMM PID in the output, when EMMs are sent.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub emm_pid: Option<u16>,
+    /// State of the ECMG channel of the CA system.
+    pub ecmg: EcmgStateInfo,
+    /// `fail` of the CA system: `closed` or `open`.
+    pub fail: String,
+}
+
+/// The Simulcrypt scrambling of a stream (`scramble` in the stream status) or a multiplex
+/// service (`scramble` in the service rows). Counters, states and PIDs only (CAS-AD-10).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ScrambleInfo {
+    /// State.
+    pub state: ScrambleStateInfo,
+    /// Whether an ECM of at least one CA system is on air.
+    pub ecm_on_air: bool,
+    /// Number of the current crypto period (counts the key changes).
+    pub cp_number: u64,
+    /// Nominal crypto period, seconds.
+    pub cp_s: u32,
+    /// Crypto periods extended because an ECM was missing or late.
+    pub cp_extended: u64,
+    /// When the key last changed, Unix milliseconds (the age of the control word in use).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last_cp_change_ms: Option<u64>,
+    /// ECMs received from the ECMGs.
+    pub ecms: u64,
+    /// `CW_provision`s sent.
+    pub provisions: u64,
+    /// Packets scrambled.
+    pub scrambled_packets: u64,
+    /// ECM packets sent.
+    pub ecm_packets: u64,
+    /// EMM packets sent (in a stream with `emm`; a multiplex counts them per multiplex).
+    pub emm_packets: u64,
+    /// EMM packets dropped (over the bitrate cap or the backlog).
+    pub emm_dropped: u64,
+    /// The CA systems.
+    pub cas: Vec<ScrambleCasInfo>,
+}
+
+/// Where a CA system is used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CasUser {
+    /// Stream id, or multiplex id for a multiplex service.
+    pub publisher: String,
+    /// `service_id` of a multiplex service.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub service_id: Option<u16>,
+    /// ECM PID it uses there.
+    pub ecm_pid: u16,
+    /// State of the scrambling there.
+    pub state: ScrambleStateInfo,
+    /// Current crypto period number there.
+    pub cp_number: u64,
+}
+
+/// Channel parameters the ECMG gave in `channel_status`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EcmgChannelInfo {
+    /// `delay_start`, ms (negative: ECM before the start of its period).
+    pub delay_start_ms: i32,
+    /// `delay_stop`, ms.
+    pub delay_stop_ms: i32,
+    /// `ECM_rep_period`, ms.
+    pub ecm_rep_period_ms: u32,
+    /// `min_CP_duration`, ms.
+    pub min_cp_ms: u32,
+    /// `max_streams` (0: no limit).
+    pub max_streams: u16,
+    /// `lead_CW`.
+    pub lead_cw: u8,
+    /// `CW_per_msg`.
+    pub cw_per_msg: u8,
+    /// `max_comp_time`, ms.
+    pub max_comp_time_ms: u32,
+    /// ECMs come as TS packets (`true`) or as sections.
+    pub ts_packets: bool,
+}
+
+/// The ECMG side of a CA system.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EcmgInfo {
+    /// ECMG host.
+    pub host: String,
+    /// ECMG port.
+    pub port: u16,
+    /// `ECM_channel_id`.
+    pub channel_id: u16,
+    /// Protocol version.
+    pub protocol_version: u8,
+    /// Nominal crypto period, seconds.
+    pub cp_s: u32,
+    /// Channel state.
+    pub state: EcmgStateInfo,
+    /// Channel parameters, while open.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub channel: Option<EcmgChannelInfo>,
+    /// ECM streams on the channel now (one per scrambled stream or service).
+    pub ecm_streams: u64,
+    /// Connections that reached an open channel.
+    pub connects: u64,
+    /// Failed or lost connections.
+    pub failures: u64,
+    /// `stream_error` messages from the ECMG.
+    pub stream_errors: u64,
+    /// `CW_provision`s sent.
+    pub provisions: u64,
+    /// ECMs received.
+    pub ecms: u64,
+    /// Latency of the last ECM (`CW_provision` to `ECM_response`), ms.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub ecm_latency_ms: Option<f64>,
+    /// Mean ECM latency, ms.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub ecm_latency_avg_ms: Option<f64>,
+    /// Why the last connection attempt failed.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last_error: Option<String>,
+}
+
+/// An EMM generator connected to a CA system.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EmmgClientDto {
+    /// `client_id`.
+    pub client_id: u32,
+    /// Address it connects from.
+    pub peer: String,
+    /// When its channel opened, Unix milliseconds.
+    pub since_ms: u64,
+    /// Open streams.
+    pub streams: u32,
+    /// Bandwidth granted to its streams, kbit/s.
+    pub granted_kbps: u32,
+    /// Bitrate it sent over the last second, kbit/s.
+    pub kbps: f64,
+    /// Datagrams received.
+    pub datagrams: u64,
+    /// Bytes received.
+    pub bytes: u64,
+}
+
+/// The EMMG listener of a CA system.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EmmgInfo {
+    /// Configured listen address.
+    pub listen: String,
+    /// `tcp` or `udp` (for `data_provision`).
+    pub protocol: String,
+    /// The listener is bound.
+    pub listening: bool,
+    /// Why it could not listen.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub error: Option<String>,
+    /// Bitrate cap of the EMMs in the output, kbit/s.
+    pub max_kbps: u32,
+    /// Configured EMM PID (absent: automatic).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub pid: Option<u16>,
+    /// Open channels.
+    pub channels: u64,
+    /// Accepted connections.
+    pub connections: u64,
+    /// Refused connections (allow list, too many).
+    pub refused: u64,
+    /// Datagrams received.
+    pub datagrams: u64,
+    /// Datagrams dropped (too large, unknown client).
+    pub dropped: u64,
+    /// Bytes received.
+    pub bytes: u64,
+    /// EMM bitrate received over the last second, kbit/s.
+    pub kbps: f64,
+    /// The connected EMM generators.
+    pub clients: Vec<EmmgClientDto>,
+}
+
+/// One CA system (`GET /cas`, `cas.snapshot`, `cas.update`). No key material.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CasSystemInfo {
+    /// `cas[].id`.
+    pub id: String,
+    /// Display name.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub name: Option<String>,
+    /// Enabled in the config.
+    pub enabled: bool,
+    /// `super_cas_id`, eight hex digits.
+    pub super_cas_id: String,
+    /// `CA_system_ID` (upper 16 bits of the `super_cas_id`).
+    pub caid: u16,
+    /// `closed` or `open`.
+    pub fail: String,
+    /// The ECMG channel.
+    pub ecmg: EcmgInfo,
+    /// The EMMG listener, when configured.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub emmg: Option<EmmgInfo>,
+    /// Crypto periods extended on all its streams and services together.
+    pub cp_extended: u64,
+    /// The streams and multiplex services that use it.
+    pub users: Vec<CasUser>,
 }

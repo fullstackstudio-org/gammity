@@ -396,3 +396,29 @@ newcamd server and a card you have the right to use, and a stream of that provid
    time-outs; start the first again: after 30 s requests go back to it.
 6. With `emm: true` and a card that accepts updates, the server log shows EMMs arriving, at
    most 20 per second.
+
+### Simulcrypt against a real ECMG and EMMG
+
+Not part of CI (no CA vendor equipment is available to the project). In CI and on the VM our ECMG client is tested
+against the fake ECMG and TSDuck's `tsecmg`, and our EMMG listener against the fake EMMG client and `tsemmg`. With
+the ECMG and EMMG of a CA vendor (on a test head-end, never with production keys in the repo):
+
+1. Put the CA system in a local `*.local.json`: `cas[]` with the vendor's `super_cas_id`, `ecmg.host`, `port`,
+   `channel_id` and `protocol_version`, an `emmg.listen` on the head-end network with `allow` for the EMMG's address,
+   and `scramble.cas` on one stream and on one service of a multiplex.
+2. The CAS page shows the ECMG `open` with the vendor's channel parameters, one ECM stream per scrambled stream or
+   service, and an ECM latency well below `cp_s`.
+3. A receiver with a card of that system plays the stream and the multiplex service through at least ten crypto
+   periods without a glitch at the key changes; `cp_extended` stays 0. A clear service of the same multiplex plays
+   without a card.
+4. Stop the ECMG: the status turns `ecmg_down`, the crypto period is extended and the receiver keeps playing on the
+   last key; start it again: the ECM streams are set up again and the key changes resume.
+5. The EMMG connects (listed under the CA system with its granted bandwidth); EMMs reach the card (the vendor's tools
+   show it) and the EMM bitrate stays at or below `max_kbps`.
+6. Without the ECMG at start (`fail: "closed"`): the service is scrambled and the receiver shows nothing; with
+   `fail: "open"` it is clear until the first ECM.
+
+### CAM (DVB-CI)
+
+DVB-CI is planned (see [cas.md](cas.md#dvb-ci-planned)); there is no checklist yet.
+

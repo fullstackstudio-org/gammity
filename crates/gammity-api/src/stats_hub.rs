@@ -730,6 +730,7 @@ impl StatsHub {
             output_analyzer,
             counters,
             sessions,
+            scramble: self.inner.cas.get().and_then(|c| c.stream_scramble(id)),
         })
     }
 }

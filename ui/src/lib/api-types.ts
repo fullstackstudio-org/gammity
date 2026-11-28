@@ -367,13 +367,53 @@ export type CaBadge = "clear" | "descrambled" | "scrambled_out" | "key_problem";
 /** Modulation of a cable channel. */
 export type CableModulation = "auto" | "qam16" | "qam32" | "qam64" | "qam128" | "qam256";
 
-/** All softcams (`cas.snapshot` after subscribing to `cas`, and `cas.update` once per second
- * while something changed). */
+/** All softcams and CA systems (`cas.snapshot` after subscribing to `cas`, and `cas.update`
+ * once per second while something changed). */
 export interface CasSnapshot {
   /** Softcams in id order. */
   softcams: SoftcamInfo[];
+  /** Simulcrypt CA systems in id order. */
+  systems: CasSystemInfo[];
   /** Server time, Unix milliseconds. */
   time_ms: number;
+}
+
+/** One CA system (`GET /cas`, `cas.snapshot`, `cas.update`). No key material. */
+export interface CasSystemInfo {
+  /** `CA_system_ID` (upper 16 bits of the `super_cas_id`). */
+  caid: number;
+  /** Crypto periods extended on all its streams and services together. */
+  cp_extended: number;
+  /** The ECMG channel. */
+  ecmg: EcmgInfo;
+  /** The EMMG listener, when configured. */
+  emmg?: EmmgInfo | null;
+  /** Enabled in the config. */
+  enabled: boolean;
+  /** `closed` or `open`. */
+  fail: string;
+  /** `cas[].id`. */
+  id: string;
+  /** Display name. */
+  name?: string | null;
+  /** `super_cas_id`, eight hex digits. */
+  super_cas_id: string;
+  /** The streams and multiplex services that use it. */
+  users: CasUser[];
+}
+
+/** Where a CA system is used. */
+export interface CasUser {
+  /** Current crypto period number there. */
+  cp_number: number;
+  /** ECM PID it uses there. */
+  ecm_pid: number;
+  /** Stream id, or multiplex id for a multiplex service. */
+  publisher: string;
+  /** `service_id` of a multiplex service. */
+  service_id?: number | null;
+  /** State of the scrambling there. */
+  state: ScrambleStateInfo;
 }
 
 /** The CAT. */
@@ -590,6 +630,67 @@ export interface DescriptorInfo {
   tag: number;
 }
 
+/** Channel parameters the ECMG gave in `channel_status`. */
+export interface EcmgChannelInfo {
+  /** `CW_per_msg`. */
+  cw_per_msg: number;
+  /** `delay_start`, ms (negative: ECM before the start of its period). */
+  delay_start_ms: number;
+  /** `delay_stop`, ms. */
+  delay_stop_ms: number;
+  /** `ECM_rep_period`, ms. */
+  ecm_rep_period_ms: number;
+  /** `lead_CW`. */
+  lead_cw: number;
+  /** `max_comp_time`, ms. */
+  max_comp_time_ms: number;
+  /** `max_streams` (0: no limit). */
+  max_streams: number;
+  /** `min_CP_duration`, ms. */
+  min_cp_ms: number;
+  /** ECMs come as TS packets (`true`) or as sections. */
+  ts_packets: boolean;
+}
+
+/** The ECMG side of a CA system. */
+export interface EcmgInfo {
+  /** Channel parameters, while open. */
+  channel?: EcmgChannelInfo | null;
+  /** `ECM_channel_id`. */
+  channel_id: number;
+  /** Connections that reached an open channel. */
+  connects: number;
+  /** Nominal crypto period, seconds. */
+  cp_s: number;
+  /** Mean ECM latency, ms. */
+  ecm_latency_avg_ms?: number | null;
+  /** Latency of the last ECM (`CW_provision` to `ECM_response`), ms. */
+  ecm_latency_ms?: number | null;
+  /** ECM streams on the channel now (one per scrambled stream or service). */
+  ecm_streams: number;
+  /** ECMs received. */
+  ecms: number;
+  /** Failed or lost connections. */
+  failures: number;
+  /** ECMG host. */
+  host: string;
+  /** Why the last connection attempt failed. */
+  last_error?: string | null;
+  /** ECMG port. */
+  port: number;
+  /** Protocol version. */
+  protocol_version: number;
+  /** `CW_provision`s sent. */
+  provisions: number;
+  /** Channel state. */
+  state: EcmgStateInfo;
+  /** `stream_error` messages from the ECMG. */
+  stream_errors: number;
+}
+
+/** Connection state of an ECMG channel. */
+export type EcmgStateInfo = "connecting" | "open" | "down" | "stopped";
+
 /** One EIT event. */
 export interface EitEventInfo {
   /** Event descriptors. */
@@ -626,6 +727,58 @@ export interface EitPfInfo {
   transport_stream_id: number;
   /** Version. */
   version: number;
+}
+
+/** An EMM generator connected to a CA system. */
+export interface EmmgClientDto {
+  /** Bytes received. */
+  bytes: number;
+  /** `client_id`. */
+  client_id: number;
+  /** Datagrams received. */
+  datagrams: number;
+  /** Bandwidth granted to its streams, kbit/s. */
+  granted_kbps: number;
+  /** Bitrate it sent over the last second, kbit/s. */
+  kbps: number;
+  /** Address it connects from. */
+  peer: string;
+  /** When its channel opened, Unix milliseconds. */
+  since_ms: number;
+  /** Open streams. */
+  streams: number;
+}
+
+/** The EMMG listener of a CA system. */
+export interface EmmgInfo {
+  /** Bytes received. */
+  bytes: number;
+  /** Open channels. */
+  channels: number;
+  /** The connected EMM generators. */
+  clients: EmmgClientDto[];
+  /** Accepted connections. */
+  connections: number;
+  /** Datagrams received. */
+  datagrams: number;
+  /** Datagrams dropped (too large, unknown client). */
+  dropped: number;
+  /** Why it could not listen. */
+  error?: string | null;
+  /** EMM bitrate received over the last second, kbit/s. */
+  kbps: number;
+  /** Configured listen address. */
+  listen: string;
+  /** The listener is bound. */
+  listening: boolean;
+  /** Bitrate cap of the EMMs in the output, kbit/s. */
+  max_kbps: number;
+  /** Configured EMM PID (absent: automatic). */
+  pid?: number | null;
+  /** `tcp` or `udp` (for `data_provision`). */
+  protocol: string;
+  /** Refused connections (allow list, too many). */
+  refused: number;
 }
 
 /** A programme in short: what a channel list shows as now and next. */
@@ -1178,6 +1331,8 @@ export interface MuxServiceInfo {
   queue_packets: number;
   /** Time the last PCR packet waited in the multiplexer, milliseconds. */
   queue_time_ms: number;
+  /** Simulcrypt scrambling, when the service has `scramble`. */
+  scramble?: ScrambleInfo | null;
   /** `service_id` in the multiplex. */
   service_id: number;
   /** DVB service type, when configured. */
@@ -1710,6 +1865,54 @@ export interface ScanTransponderInfo {
   tune: Tune;
 }
 
+/** One CA system of a scrambled stream or service. */
+export interface ScrambleCasInfo {
+  /** ECM PID in the output. */
+  ecm_pid: number;
+  /** State of the ECMG channel of the CA system. */
+  ecmg: EcmgStateInfo;
+  /** EMM PID in the output, when EMMs are sent. */
+  emm_pid?: number | null;
+  /** `fail` of the CA system: `closed` or `open`. */
+  fail: string;
+  /** `cas[].id`. */
+  id: string;
+}
+
+/** The Simulcrypt scrambling of a stream (`scramble` in the stream status) or a multiplex
+ * service (`scramble` in the service rows). Counters, states and PIDs only (CAS-AD-10). */
+export interface ScrambleInfo {
+  /** The CA systems. */
+  cas: ScrambleCasInfo[];
+  /** Crypto periods extended because an ECM was missing or late. */
+  cp_extended: number;
+  /** Number of the current crypto period (counts the key changes). */
+  cp_number: number;
+  /** Nominal crypto period, seconds. */
+  cp_s: number;
+  /** Whether an ECM of at least one CA system is on air. */
+  ecm_on_air: boolean;
+  /** ECM packets sent. */
+  ecm_packets: number;
+  /** ECMs received from the ECMGs. */
+  ecms: number;
+  /** EMM packets dropped (over the bitrate cap or the backlog). */
+  emm_dropped: number;
+  /** EMM packets sent (in a stream with `emm`; a multiplex counts them per multiplex). */
+  emm_packets: number;
+  /** When the key last changed, Unix milliseconds (the age of the control word in use). */
+  last_cp_change_ms?: number | null;
+  /** `CW_provision`s sent. */
+  provisions: number;
+  /** Packets scrambled. */
+  scrambled_packets: number;
+  /** State. */
+  state: ScrambleStateInfo;
+}
+
+/** State of the Simulcrypt scrambling of a stream or multiplex service. */
+export type ScrambleStateInfo = "scrambling" | "fail_closed" | "clear";
+
 /** An SDT (actual or other). */
 export interface SdtInfo {
   /** SDT actual (`0x42`) or other (`0x46`). */
@@ -2094,6 +2297,8 @@ export interface StreamStatus {
   output_analyzer: AnalyzerInfo;
   /** All outputs. */
   outputs: OutputInfo[];
+  /** Simulcrypt scrambling, when the stream has `scramble`. */
+  scramble?: ScrambleInfo | null;
   /** Client sessions of this stream. */
   sessions: SessionInfo[];
   /** The table row of this stream. */

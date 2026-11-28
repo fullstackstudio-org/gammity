@@ -62,6 +62,8 @@ pub struct Engine {
     simulcrypt: Option<gammity_cas::scramble::SimulcryptService>,
     /// Descrambling handles and the softcam service, for the API.
     cas: gammity_cas::CasRegistry,
+    /// Counters of the scrambled services per multiplex, kept over config applies.
+    mux_ca: HashMap<String, crate::mux::MuxCaStats>,
     cancel: CancellationToken,
     wake_rx: Option<tokio::sync::mpsc::Receiver<Wake>>,
 }
@@ -120,6 +122,7 @@ impl Engine {
             cam: None,
             simulcrypt: None,
             cas: gammity_cas::CasRegistry::new(),
+            mux_ca: HashMap::new(),
             cancel: CancellationToken::new(),
             wake_rx,
         }
@@ -344,21 +347,27 @@ impl Engine {
     /// Brings the running multiplexes in line with `config` (after the streams, so every
     /// service finds the current bus of its stream; MUX-AD-11).
     async fn apply_muxes(&mut self, config: &Config) {
-        let wanted: Vec<_> = config
-            .multiplexes
-            .iter()
-            .filter(|m| m.enabled)
-            .map(|m| {
-                let run = crate::mux::build_mux(m, config, &self.play, |id| self.live_eit(id));
-                for w in &run.warnings {
-                    tracing::warn!(mux = %m.id, "{w}");
-                }
-                for p in &run.output_problems {
-                    tracing::error!(mux = %m.id, output = %p.id, "output not started: {}", p.reason);
-                }
-                run
-            })
-            .collect();
+        let mut wanted = Vec::new();
+        for m in config.multiplexes.iter().filter(|m| m.enabled) {
+            let mut run = crate::mux::build_mux(m, config, &self.play, |id| self.live_eit(id));
+            let stats = self.mux_ca.entry(m.id.clone()).or_default();
+            let shown = crate::mux::apply_scrambling(&mut run, m, self.simulcrypt.as_ref(), stats);
+            self.cas.set_mux_scramble(&m.id, shown);
+            for w in &run.warnings {
+                tracing::warn!(mux = %m.id, "{w}");
+            }
+            for p in &run.output_problems {
+                tracing::error!(mux = %m.id, output = %p.id, "output not started: {}", p.reason);
+            }
+            wanted.push(run);
+        }
+        self.mux_ca
+            .retain(|id, _| config.multiplexes.iter().any(|m| m.enabled && &m.id == id));
+        for (id, _) in self.cas.mux_scrambles() {
+            if !self.mux_ca.contains_key(&id) {
+                self.cas.set_mux_scramble(&id, None);
+            }
+        }
         for id in self.muxes.apply(wanted).await {
             let closed = self.sessions.close_stream(&id, REASON_MUX_REMOVED);
             if closed > 0 {

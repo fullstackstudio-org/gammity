@@ -8,7 +8,12 @@
 //! everything that knows the config lives here.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
+
+use gammity_cas::MuxScramble;
+use gammity_cas::StreamScramble;
+use gammity_cas::scramble::{ScrambleStats, SimulcryptService};
 
 use gammity_config::Config;
 use gammity_config::model::{
@@ -18,8 +23,9 @@ use gammity_config::model::{
     RollOff, ServiceEit, WestEast,
 };
 use gammity_core::mux::{
-    LcnMode, MuxNitSpec, MuxPidMode, MuxPidSpec, MuxRunSpec, MuxServiceEit, MuxServiceSpec,
-    MuxSiSpec, MuxSpec, MuxTimeSpec, MuxTot, NitMode, NitScope, SiIntervals,
+    CaHandle, LcnMode, MuxCaFactory, MuxNitSpec, MuxPidMode, MuxPidSpec, MuxRunSpec, MuxServiceEit,
+    MuxServiceSpec, MuxSiSpec, MuxSpec, MuxTimeSpec, MuxTot, NitMode, NitScope, ServiceCaFactory,
+    SiIntervals,
 };
 use gammity_core::stream::stages::LiveEit;
 use gammity_core::{OutputId, OutputProblem, OutputSpec, StreamId};
@@ -117,6 +123,8 @@ pub fn mux_spec(m: &Multiplex, warnings: &mut Vec<String>) -> MuxSpec {
             },
             eit_max_bps: u64::from(m.eit.max_kbps) * 1000,
         },
+        // Filled by `apply_scrambling` (it needs the Simulcrypt service).
+        ca: None,
     }
 }
 
@@ -136,6 +144,7 @@ fn service_spec(s: &MuxService) -> MuxServiceSpec {
             ServiceEit::Pass => MuxServiceEit::Pass,
             ServiceEit::Off => MuxServiceEit::Off,
         },
+        scramble: None,
     }
 }
 
@@ -344,6 +353,84 @@ pub fn build_mux(
         output_problems,
         warnings,
     }
+}
+
+/// Counters of the Simulcrypt scrambling of one multiplex, kept over config applies (a
+/// service that keeps its settings keeps its numbers).
+#[derive(Debug, Default)]
+pub struct MuxCaStats {
+    services: BTreeMap<u16, Arc<ScrambleStats>>,
+    emm: Arc<ScrambleStats>,
+}
+
+/// Puts the Simulcrypt scrambling of the services of `m` (`services[].scramble`) into `run`:
+/// one scrambler per scrambled service, and the CAT and EMMs of the multiplex. Without a
+/// Simulcrypt service (no `cas[]`) the services are still scrambled, with a control word
+/// nobody knows (fail-closed). Returns what the API shows; `None` when no service is
+/// scrambled.
+pub fn apply_scrambling(
+    run: &mut MuxRunSpec,
+    m: &Multiplex,
+    simulcrypt: Option<&SimulcryptService>,
+    stats: &mut MuxCaStats,
+) -> Option<MuxScramble> {
+    let scrambled: Vec<(u16, &gammity_config::model::Scramble)> = m
+        .services
+        .iter()
+        .filter_map(|s| Some((s.service_id, s.scramble.as_ref()?)))
+        .collect();
+    stats
+        .services
+        .retain(|id, _| scrambled.iter().any(|(s, _)| s == id));
+    if scrambled.is_empty() {
+        run.spec.ca = None;
+        return None;
+    }
+    let inputs: Vec<_> = scrambled
+        .iter()
+        .map(|(id, sc)| {
+            let st = Arc::clone(stats.services.entry(*id).or_default());
+            (*id, *sc, st)
+        })
+        .collect();
+    let fallback = SimulcryptService::new();
+    let service = simulcrypt.unwrap_or(&fallback);
+    let built = service.mux_scrambling(&inputs, &[], Arc::clone(&stats.emm));
+    let base = format!("multiplexes[id={}]", m.id);
+    for w in built.warnings {
+        run.warnings.push(format!("{base}.scramble: {w}"));
+    }
+    let mut shown = MuxScramble::default();
+    for s in built.services {
+        if let Some(spec) = run
+            .spec
+            .services
+            .iter_mut()
+            .find(|x| x.service_id == s.service_id)
+        {
+            spec.scramble = Some(CaHandle::new(
+                s.fingerprint,
+                Arc::clone(&s.factory) as Arc<dyn ServiceCaFactory>,
+            ));
+        }
+        shown.services.push((
+            s.service_id,
+            StreamScramble {
+                stats: Arc::clone(s.factory.stats()),
+                cas: s.pids,
+            },
+        ));
+    }
+    run.spec.ca = built
+        .ca
+        .map(|(factory, fingerprint)| CaHandle::new(fingerprint, factory as Arc<dyn MuxCaFactory>));
+    if !built.emm_pids.is_empty() {
+        shown.emm = Some(gammity_cas::MuxEmm {
+            stats: Arc::clone(&stats.emm),
+            pids: built.emm_pids,
+        });
+    }
+    Some(shown)
 }
 
 #[cfg(test)]

@@ -197,6 +197,8 @@ pub fn router_with_api(
                 .route("/adapters/{id}/restart", post(routes::adapters::restart))
                 .route("/softcams", get(routes::cas::list))
                 .route("/softcams/{id}/reconnect", post(routes::cas::reconnect))
+                .route("/cas", get(routes::cas::systems))
+                .route("/cas/{id}", get(routes::cas::system))
                 .route(
                     "/adapters/{id}/scan",
                     get(routes::adapters::scan_get)

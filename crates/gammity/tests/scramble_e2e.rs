@@ -265,4 +265,175 @@ async fn simulcrypt_stream_feeds_a_softcam_stream() {
     // The CA systems appear in the registry with their ECM PID.
     let st = s.get("/api/v1/streams/rx/status").await.json();
     assert_eq!(st["data"]["inputs"][0]["descramble"]["bad_key"], 0, "{st}");
+    let head = s.get("/api/v1/streams/head/status").await.json();
+    assert_eq!(head["data"]["scramble"]["state"], "scrambling", "{head}");
+    assert_eq!(
+        head["data"]["scramble"]["cas"][0]["ecm_pid"], 7000,
+        "{head}"
+    );
+    assert_eq!(head["data"]["scramble"]["cp_s"], 1, "{head}");
+}
+
+fn pmt_of(pkts: &[[u8; 188]], program: u16) -> Option<Pmt> {
+    let mut t = PsiTracker::new(ProgramFilter::Number(program));
+    for p in pkts {
+        t.push(&TsPacket::new(p));
+        if let Some((_, found)) = t.first_pmt() {
+            return Some(found.clone());
+        }
+    }
+    None
+}
+
+/// Simulcrypt on a multiplex service: of the two services of a multiplex, 101 is scrambled
+/// (ECMs from a `FakeEcmg`) and 102 stays clear. A stream takes service 101 from the UDP output
+/// of the multiplex and descrambles it with a softcam. `GET /cas` lists the CA system with the
+/// multiplex service as user, the multiplex status shows the `scramble` block, and the metrics
+/// carry the Simulcrypt families.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn simulcrypt_multiplex_service_feeds_a_softcam_stream() {
+    let ecmg = FakeEcmg::start(FakeEcmgConfig::new(0x7F01_0000))
+        .await
+        .unwrap();
+    let cam = FakeNewcamdServer::start(FakeNewcamdConfig {
+        user: "tester".into(),
+        password: "cam-pass-for-tests".into(),
+        des_key: DES,
+        card: CardData {
+            caid: 0x7F01,
+            au: true,
+            ua: [0, 0, 0, 0, 1, 2, 3, 4],
+            providers: vec![CardProvider {
+                ident: 1,
+                sa: [0; 8],
+            }],
+        },
+        delay: Duration::from_millis(20),
+    })
+    .await
+    .unwrap();
+    let port = free_udp_port();
+    let file = |id: &str| {
+        json!({ "id": id, "inputs": [{ "type": "file", "id": "f",
+                "path": fixture("mpeg2_mp2_spts.ts"), "loop": true }] })
+    };
+    let text = json!({
+        "version": 1,
+        "cas": [{
+            "id": "cas1", "super_cas_id": "7F010000",
+            "ecmg": { "host": "127.0.0.1", "port": ecmg.port(), "channel_id": 1, "cp_s": 1 }
+        }],
+        "softcam": [{
+            "id": "cam1", "type": "newcamd", "host": "127.0.0.1", "port": cam.addr().port(),
+            "user": "tester", "password": "cam-pass-for-tests", "des_key": DES_HEX
+        }],
+        "streams": [
+            file("a"),
+            file("b"),
+            {
+                "id": "rx",
+                "inputs": [{ "type": "udp", "id": "u", "address": "127.0.0.1", "port": port,
+                             "pnr": 101,
+                             "descramble": { "type": "cam", "cams": ["cam1"] } }],
+                "outputs": [{ "type": "http_ts", "id": "http" }]
+            }
+        ],
+        "multiplexes": [{
+            "id": "m", "tsid": 1, "onid": 2, "network_id": 2, "network_name": "Example",
+            "bitrate_kbps": 15000,
+            "services": [
+                { "stream": "a", "service_id": 101,
+                  "scramble": { "cas": [{ "id": "cas1", "ecm_private_data": "0001" }] } },
+                { "stream": "b", "service_id": 102 }
+            ],
+            "outputs": [
+                { "type": "udp", "id": "u", "address": "127.0.0.1", "port": port },
+                { "type": "http_ts", "id": "http" }
+            ]
+        }]
+    })
+    .to_string();
+    let s = Server::start("simulcrypt-mux", &text).await;
+
+    let mux = read_ts(&s, "/play/m", 1_500_000).await;
+    let pmt101 = pmt_of(&mux, 101).expect("PMT of service 101");
+    let ca: Vec<CaDescriptor> = pmt101
+        .program_descriptors
+        .iter()
+        .filter_map(|d| match d.known() {
+            Ok(Some(KnownDescriptor::Ca(c))) => Some(c),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ca.len(), 1, "{pmt101:?}");
+    assert_eq!(ca[0].ca_system_id, 0x7F01);
+    assert!(
+        (0x1F00..=0x1FFE).contains(&ca[0].ca_pid),
+        "ECM PID from the CA range: {}",
+        ca[0].ca_pid
+    );
+    assert!(
+        mux.iter().any(|p| TsPacket::new(p).pid() == ca[0].ca_pid),
+        "ECMs"
+    );
+    let es101: Vec<u16> = pmt101.streams.iter().map(|s| s.pid).collect();
+    let scrambled = mux
+        .iter()
+        .filter(|p| es101.contains(&TsPacket::new(p).pid()) && TsPacket::new(p).has_payload())
+        .filter(|p| p[3] >> 6 >= 2)
+        .count();
+    assert!(scrambled > 100, "service 101 is scrambled: {scrambled}");
+    let pmt102 = pmt_of(&mux, 102).expect("PMT of service 102");
+    let es102: Vec<u16> = pmt102.streams.iter().map(|s| s.pid).collect();
+    assert!(
+        mux.iter()
+            .filter(|p| es102.contains(&TsPacket::new(p).pid()))
+            .all(|p| p[3] >> 6 == 0),
+        "service 102 stays clear"
+    );
+
+    s.wait_until("rx descrambles the multiplex service", async |s| {
+        let st = s.get("/api/v1/streams/rx/status").await.json();
+        st["data"]["inputs"][0]["descramble"]["state"] == "descrambling"
+    })
+    .await;
+    let rx = read_ts(&s, "/play/rx", 600_000).await;
+    let (_, es) = es_pids(&rx);
+    let es_rx: Vec<&[u8; 188]> = rx
+        .iter()
+        .filter(|p| es.contains(&TsPacket::new(p).pid()))
+        .collect();
+    assert!(
+        es_rx.len() > 1000,
+        "elementary streams pass: {}",
+        es_rx.len()
+    );
+    assert!(es_rx.iter().all(|p| p[3] >> 6 == 0), "descrambled to clear");
+
+    let systems = s.get("/api/v1/cas").await.json();
+    let sys = &systems["data"][0];
+    assert_eq!(sys["id"], "cas1", "{systems}");
+    assert_eq!(sys["ecmg"]["state"], "open", "{systems}");
+    assert_eq!(sys["users"][0]["publisher"], "m", "{systems}");
+    assert_eq!(sys["users"][0]["service_id"], 101, "{systems}");
+    let one = s.get("/api/v1/cas/cas1").await.json();
+    assert_eq!(one["data"]["caid"], 0x7F01, "{one}");
+    assert_eq!(s.get("/api/v1/cas/nope").await.status, 404);
+    let st = s.get("/api/v1/multiplexes/m/status").await.json();
+    let services = st["data"]["services"].as_array().unwrap();
+    let svc = services.iter().find(|x| x["service_id"] == 101).unwrap();
+    assert_eq!(svc["scramble"]["state"], "scrambling", "{svc}");
+    assert!(svc["scramble"]["cp_number"].as_u64().unwrap() >= 1, "{svc}");
+    let clear = services.iter().find(|x| x["service_id"] == 102).unwrap();
+    assert!(clear.get("scramble").is_none(), "{clear}");
+    let metrics = s.get("/metrics").await.text;
+    assert!(
+        metrics.contains("gammity_ecmg_up{cas=\"cas1\"} 1"),
+        "{metrics}"
+    );
+    assert!(
+        metrics.contains("gammity_scramble_cp_switches_total{publisher=\"m\",service=\"101\"}"),
+        "{metrics}"
+    );
+    assert!(metrics.contains("gammity_ecmg_ecm_latency_seconds_count{cas=\"cas1\"}"));
 }

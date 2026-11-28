@@ -16,7 +16,7 @@ export const routes: Route[] = [
   { path: '/adapters', label: 'Adapters', icon: 'adapter' },
   { path: '/sessions', label: 'Sessions', icon: 'sessions' },
   { path: '/epg', label: 'EPG', icon: 'epg' },
-  { path: '/softcams', label: 'Softcams', icon: 'key' },
+  { path: '/cas', label: 'CAS', icon: 'key' },
   { path: '/system', label: 'System', icon: 'system' },
   { path: '/logs', label: 'Logs', icon: 'logs' },
   { path: '/config', label: 'Config', icon: 'config' },
@@ -33,6 +33,14 @@ export const streamTabs: { key: StreamTab; label: string }[] = [
   { key: 'sessions', label: 'Sessions' },
   { key: 'logs', label: 'Logs' },
   { key: 'config', label: 'Config' },
+];
+
+/** The tabs of the conditional access page. `/softcams` is the old address of the first one. */
+export type CasTab = 'softcams' | 'systems';
+
+export const casTabs: { key: CasTab; label: string }[] = [
+  { key: 'softcams', label: 'Softcams' },
+  { key: 'systems', label: 'CA systems' },
 ];
 
 export type AdapterTab = 'overview' | 'services' | 'filters' | 'events';
@@ -68,6 +76,7 @@ interface Location {
   adapterId: string | null;
   adapterView: AdapterView;
   adapterTab: AdapterTab;
+  casTab: CasTab;
 }
 
 /** Marks the "new stream" or "new multiplex" page; `+` cannot appear in an id. */
@@ -87,7 +96,10 @@ function current(): Location {
     adapterId: null,
     adapterView: 'list',
     adapterTab: 'overview',
+    casTab: 'softcams',
   };
+  if (path === '/softcams') return { ...base, path: '/cas' };
+  if (path === '/cas/systems') return { ...base, path: '/cas', casTab: 'systems' };
   if (path.startsWith(STREAM_PREFIX) && path.length > STREAM_PREFIX.length) {
     const [id, tab] = path.slice(STREAM_PREFIX.length).split('/');
     if (id === NEW) {
@@ -135,6 +147,7 @@ class RouterState {
   adapterId = $state<string | null>(current().adapterId);
   adapterView = $state<AdapterView>(current().adapterView);
   adapterTab = $state<AdapterTab>(current().adapterTab);
+  casTab = $state<CasTab>(current().casTab);
 
   constructor() {
     window.addEventListener('hashchange', () => {
@@ -148,6 +161,7 @@ class RouterState {
       this.adapterId = here.adapterId;
       this.adapterView = here.adapterView;
       this.adapterTab = here.adapterTab;
+      this.casTab = here.casTab;
     });
   }
 
@@ -171,6 +185,11 @@ export function editHref(id: string): string {
 /** The editor for a new stream, optionally starting from a copy of another one. */
 export function newStreamHref(from?: string): string {
   return `#${STREAM_PREFIX}${NEW}${from ? `/${encodeURIComponent(from)}` : ''}`;
+}
+
+/** The conditional access page on one of its tabs. */
+export function casHref(tab?: CasTab): string {
+  return tab === 'systems' ? '#/cas/systems' : '#/cas';
 }
 
 /** The page of a multiplex. */

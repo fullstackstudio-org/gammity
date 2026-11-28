@@ -266,6 +266,7 @@ impl SiSource for TestSi {
 
 fn spec(bitrate: u64, services: &[u16]) -> MuxSpec {
     MuxSpec {
+        ca: None,
         id: "mux-test".into(),
         tsid: 1001,
         onid: 8720,
