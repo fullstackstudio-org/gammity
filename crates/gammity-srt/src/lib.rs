@@ -1,65 +1,68 @@
 //! SRT transport layer of gammity (AD-4), shared by the SRT input and the SRT output.
 //!
-//! The protocol itself is [`srt_tokio`] (pure Rust, no C dependency). This crate hides it
-//! behind a small API so that the input and output drivers do not depend on its types, and
-//! so that a libsrt backend could be slotted in behind a cargo feature without touching them.
+//! The protocol is libsrt (built statically from vendored sources by `gammity-srt-sys`).
+//! This crate hides it behind a small async API, so the input and output drivers know
+//! nothing about libsrt:
 //!
 //! - [`SrtOptions`]: latency, passphrase, key length, stream id, timeouts, local address.
 //! - [`connect`]: caller mode, returns an [`SrtConnection`].
-//! - [`SrtServer`]: listener mode; [`SrtServer::next_request`] yields an [`SrtRequest`] that
-//!   the driver accepts or rejects (the SRT input accepts one sender at a time).
-//! - [`SrtConnection`]: receive and send payloads; [`SrtConnection::stats`] gives the latest
-//!   [`SrtLinkStats`] (RTT, loss, retransmissions).
+//! - [`SrtServer`]: listener mode; [`SrtServer::next_request`] yields an [`SrtRequest`] for
+//!   every caller that completed the handshake, and for every caller that was refused
+//!   (listener full, wrong passphrase, encryption mismatch), so the driver can count and
+//!   report them.
+//! - [`SrtConnection`]: [`SrtConnection::recv`] (cancel-safe), [`SrtConnection::send`]
+//!   (never waits: a full send buffer drops the message), [`SrtConnection::stats`].
 //!
-//! # Known gaps of srt-tokio 0.4 and how this layer covers them
+//! # Behaviour worth knowing
 //!
-//! - The listener handshake panics (inside a srt-tokio task) when the encryption settings of
-//!   both sides do not match: key length mismatch or a caller with a passphrase on a listener
-//!   without one. [`SrtRequest::accept`] checks those cases first and rejects the caller with a
-//!   proper SRT reject code instead. Like libsrt, the listener adopts the key length of the
-//!   caller (`pbkeylen` only matters on the side that initiates).
-//! - The listener learns the key length only from the handshake field that libsrt fills when
-//!   the caller sets `pbkeylen` explicitly. An encrypted libsrt caller without `pbkeylen`
-//!   (ffmpeg and srt-live-transmit default) cannot connect to an encrypted listener: it is
-//!   rejected with [`RejectKind::NoKeyLength`]. Callers must set `pbkeylen`.
-//! - A failed handshake on the listener (wrong passphrase) is only visible as a dropped
-//!   request; [`SrtRequest::accept`] reports it as [`SrtError::Rejected`] with
-//!   [`RejectKind::BadPassphrase`] when both sides use encryption.
-//! - The caller advertised its payload size (1316) as MSS in the handshake, so a libsrt
-//!   listener refused to send to it ("message length can't fit into a single data packet").
-//!   [`SrtOptions`] always advertises an MSS of 1500 bytes.
-//! - The statistics of srt-tokio 0.4 do not include the RTT and do not count lost packets;
-//!   see [`SrtLinkStats`] for what is available.
-//! - Only live mode, no packet filter (FEC) and no bonding; the config schema has no such
-//!   options.
+//! - All I/O is non-blocking. One dedicated thread waits on libsrt's epoll and wakes tokio
+//!   tasks; data moves directly between the tasks and libsrt's bounded buffers (see the
+//!   `rt` module).
+//! - The listener admits at most `max_peers` live connections; libsrt rejects further
+//!   callers during the handshake with the reject code "overload" (1402).
+//! - A listener never sets `pbkeylen`: it takes the key length announced by the caller, so
+//!   callers that do not set `pbkeylen` (ffmpeg and srt-live-transmit defaults) connect.
+//! - Encryption is enforced (`SRTO_ENFORCEDENCRYPTION`): a wrong passphrase or a passphrase on
+//!   one side only rejects the connection.
+//! - Live mode only (`SRTT_LIVE`), at most [`MAX_PAYLOAD`] bytes per message; no packet
+//!   filter (FEC) and no bonding (the config schema has no such options).
 //!
-//! See `docs/decisions/srt.md` for the interop measurements against libsrt.
+//! See `docs/decisions/srt.md` for the interop measurements.
 
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::future::{Future, poll_fn};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
-use std::time::{Duration, Instant};
+use std::task::{Context, Poll};
+use std::time::Duration;
 
-use bytes::Bytes;
-use futures_util::{SinkExt, Stream, StreamExt};
+use bytes::{Bytes, BytesMut};
 use gammity_config::model::{SrtInput, SrtMode, SrtOutput};
 use gammity_config::secret::Secret;
-use srt_protocol::packet::{CoreRejectReason, RejectReason, ServerRejectReason};
-use srt_protocol::settings::KeySettings;
-use srt_tokio::options::{
-    ByteCount, KeySize, ListenerOptions, PacketSize, Passphrase, SocketOptions, Validation,
-};
-use srt_tokio::{ConnectionRequest, SocketStatistics, SrtIncoming, SrtListener, SrtSocket};
+use gammity_srt_sys as ffi;
+use tokio::sync::mpsc;
+
+#[allow(unsafe_code)] // The FFI layer: every unsafe block carries a SAFETY comment.
+mod rt;
+
+use rt::{ConnectError, Incoming, LastError, Sock};
 
 /// Largest payload of one SRT data packet in live mode (7 TS packets).
 pub const MAX_PAYLOAD: usize = 1316;
 
-/// Segment size advertised in the handshake (Ethernet MTU), as libsrt does.
-const HANDSHAKE_MSS: u64 = 1500;
+/// Receive buffers keep at least this much free room (largest SRT payload is 1456 bytes).
+const RECV_ROOM: usize = 1500;
+/// Size of a receive slab: one allocation per this many bytes, not per message.
+const RECV_SLAB: usize = 64 * 1024;
+/// After the peer closed, data still in the latency buffer is read out for at most this
+/// long (libsrt only hands it out once its delivery time has come).
+const DRAIN_LIMIT: Duration = Duration::from_secs(2);
+/// Poll interval while draining.
+const DRAIN_POLL: Duration = Duration::from_millis(10);
 
 /// Default UDP socket buffer, large enough for high-bitrate streams (the kernel may cap it
 /// at `net.core.rmem_max` / `wmem_max`).
-const UDP_BUFFER: u64 = 4 * 1024 * 1024;
+const UDP_BUFFER: i32 = 4 * 1024 * 1024;
 
 /// Errors of the SRT transport.
 #[derive(Debug, thiserror::Error)]
@@ -75,10 +78,16 @@ pub enum SrtError {
     Rejected(RejectKind),
     /// Socket or other I/O failure.
     #[error("SRT i/o error: {0}")]
-    Io(#[from] std::io::Error),
+    Io(String),
     /// The connection or listener is closed.
     #[error("SRT connection closed")]
     Closed,
+}
+
+impl From<LastError> for SrtError {
+    fn from(e: LastError) -> Self {
+        Self::Io(e.to_string())
+    }
 }
 
 /// Why a handshake was rejected.
@@ -86,15 +95,11 @@ pub enum SrtError {
 pub enum RejectKind {
     /// The passphrases differ.
     BadPassphrase,
-    /// One side uses encryption and the other does not.
+    /// One side uses encryption and the other does not (or the crypto modes differ).
     EncryptionMismatch,
-    /// The listener has a passphrase but the caller announced no key length: the caller is
-    /// unencrypted, or it is encrypted without an explicit `pbkeylen`, which srt-tokio 0.4
-    /// cannot handle on the listener side.
-    NoKeyLength,
-    /// The listener already serves a peer.
+    /// The listener already serves as many peers as it may.
     Busy,
-    /// Any other reason, as reported by the protocol stack.
+    /// Any other reason, as reported by libsrt.
     Other(String),
 }
 
@@ -105,9 +110,6 @@ impl fmt::Display for RejectKind {
             Self::EncryptionMismatch => {
                 f.write_str("encryption mismatch (passphrase set on one side only)")
             }
-            Self::NoKeyLength => f.write_str(
-                "caller announced no key length (unencrypted, or pbkeylen not set on the caller)",
-            ),
             Self::Busy => f.write_str("listener busy"),
             Self::Other(s) => f.write_str(s),
         }
@@ -115,32 +117,20 @@ impl fmt::Display for RejectKind {
 }
 
 impl RejectKind {
-    /// Classifies the text of a srt-tokio reject (its `Display` of the reject reason).
-    fn from_message(msg: &str) -> Self {
-        let lower = msg.to_ascii_lowercase();
-        if lower.contains("password") || lower.contains("secret") || lower.contains("passphrase") {
-            Self::BadPassphrase
-        } else if lower.contains("unsecure") || lower.contains("encryption") {
-            Self::EncryptionMismatch
-        } else if ["overload", "heavily loaded", "busy", "backlog"]
-            .iter()
-            .any(|w| lower.contains(w))
-        {
-            Self::Busy
-        } else {
-            Self::Other(msg.to_owned())
+    /// Classifies a libsrt reject reason code.
+    fn from_code(code: i32) -> Self {
+        match code {
+            ffi::SRT_REJ_BADSECRET => Self::BadPassphrase,
+            ffi::SRT_REJ_UNSECURE | ffi::SRT_REJ_CRYPTO => Self::EncryptionMismatch,
+            ffi::SRT_REJX_OVERLOAD | ffi::SRT_REJ_BACKLOG => Self::Busy,
+            ffi::SRT_REJ_UNKNOWN => Self::Other("handshake failed".into()),
+            other => Self::Other(rt::reject_reason_text(other)),
         }
     }
 
-    fn reject_reason(&self) -> RejectReason {
-        match self {
-            Self::BadPassphrase => RejectReason::Core(CoreRejectReason::BadSecret),
-            Self::EncryptionMismatch | Self::NoKeyLength => {
-                RejectReason::Core(CoreRejectReason::Unsecure)
-            }
-            Self::Busy => RejectReason::Server(ServerRejectReason::Overload),
-            Self::Other(_) => RejectReason::Server(ServerRejectReason::Forbidden),
-        }
+    /// Whether the rejection is about the passphrase or encryption settings.
+    pub fn is_auth(&self) -> bool {
+        matches!(self, Self::BadPassphrase | Self::EncryptionMismatch)
     }
 }
 
@@ -174,7 +164,8 @@ pub struct SrtOptions {
     pub latency: Duration,
     /// Encryption passphrase; `None` means unencrypted.
     pub passphrase: Option<SrtPassphrase>,
-    /// AES key length in bytes (16, 24 or 32) used when this side initiates (caller).
+    /// AES key length in bytes (16, 24 or 32) announced when this side initiates (caller).
+    /// A listener takes the length of the caller.
     pub pbkeylen: u8,
     /// Stream id sent by a caller.
     pub streamid: Option<String>,
@@ -257,7 +248,7 @@ impl SrtOptions {
         Ok(opts)
     }
 
-    /// Checks the options for values srt-tokio would reject or panic on.
+    /// Checks the options for values libsrt would reject.
     pub fn validate(&self) -> Result<(), SrtError> {
         if !matches!(self.pbkeylen, 16 | 24 | 32) {
             return Err(SrtError::Invalid("pbkeylen must be 16, 24 or 32".into()));
@@ -275,220 +266,227 @@ impl SrtOptions {
         Ok(())
     }
 
-    fn key_size(&self) -> KeySize {
-        match self.pbkeylen {
-            24 => KeySize::AES192,
-            32 => KeySize::AES256,
-            _ => KeySize::AES128,
-        }
+    fn local(&self, port: u16, v6: bool) -> SocketAddr {
+        let any = if v6 {
+            IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+        } else {
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        };
+        SocketAddr::new(self.local_ip.unwrap_or(any), port)
     }
 
-    fn local(&self, port: u16) -> SocketAddr {
-        SocketAddr::new(
-            self.local_ip.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
-            port,
-        )
-    }
-
-    /// Writes the options into srt-tokio socket options.
-    fn apply(&self, o: &mut SocketOptions, local: SocketAddr) -> Result<(), SrtError> {
-        o.connect.local = local;
-        o.connect.timeout = self.connect_timeout;
-        o.connect.udp_recv_buffer_size = ByteCount(UDP_BUFFER);
-        o.connect.udp_send_buffer_size = ByteCount(UDP_BUFFER);
-        o.session.peer_idle_timeout = self.peer_idle_timeout;
-        // srt-tokio 0.4 puts `max_payload_size` (default 1316) into the MSS field of the
-        // handshake, where libsrt expects the segment size (1500). A libsrt peer then limits
-        // its payload to 1272 bytes and refuses to send the usual 1316/1456-byte messages, so
-        // nothing arrives from it. We never send more than `MAX_PAYLOAD` bytes per message
-        // (see `send`), so the larger split size does not affect our own packets.
-        o.sender.max_payload_size = PacketSize(HANDSHAKE_MSS);
-        o.receiver.latency = self.latency;
-        o.sender.peer_latency = self.latency;
+    /// Creates a socket with these options. `caller` decides whether the key length and the
+    /// stream id are set (they only matter on the initiating side).
+    fn socket(&self, caller: bool) -> Result<Sock, SrtError> {
+        let ms = |d: Duration| i32::try_from(d.as_millis()).unwrap_or(i32::MAX);
+        let s = Sock::create()?;
+        s.set_int(ffi::SRTO_TRANSTYPE, ffi::SRTT_LIVE)?;
+        s.set_int(ffi::SRTO_RCVLATENCY, ms(self.latency))?;
+        s.set_int(ffi::SRTO_PEERLATENCY, ms(self.latency))?;
+        s.set_int(ffi::SRTO_CONNTIMEO, ms(self.connect_timeout))?;
+        s.set_int(ffi::SRTO_PEERIDLETIMEO, ms(self.peer_idle_timeout))?;
+        s.set_int(ffi::SRTO_ENFORCEDENCRYPTION, 1)?;
+        // Best effort: the kernel caps the UDP buffers at rmem_max/wmem_max.
+        let _ = s.set_int(ffi::SRTO_UDP_RCVBUF, UDP_BUFFER);
+        let _ = s.set_int(ffi::SRTO_UDP_SNDBUF, UDP_BUFFER);
         if let Some(pass) = &self.passphrase {
-            o.encryption.key_size = self.key_size();
-            o.encryption.passphrase = Some(
-                Passphrase::try_from(pass.0.clone())
-                    .map_err(|e| SrtError::Invalid(e.to_string()))?,
-            );
+            s.set_bytes(ffi::SRTO_PASSPHRASE, pass.0.as_bytes())
+                .map_err(|e| SrtError::Invalid(format!("passphrase: {e}")))?;
+            if caller {
+                s.set_int(ffi::SRTO_PBKEYLEN, i32::from(self.pbkeylen))?;
+            }
         }
-        Ok(())
+        if caller && let Some(sid) = &self.streamid {
+            s.set_bytes(ffi::SRTO_STREAMID, sid.as_bytes())
+                .map_err(|e| SrtError::Invalid(format!("streamid: {e}")))?;
+        }
+        Ok(s)
     }
 }
 
 /// Connects as caller to `remote` (`host:port`, the host may be a name).
 pub async fn connect(remote: &str, opts: &SrtOptions) -> Result<SrtConnection, SrtError> {
     opts.validate()?;
-    let mut socket_opts = SocketOptions::default();
-    opts.apply(&mut socket_opts, opts.local(0))?;
-    let builder = SrtSocket::builder().set(|o| *o = socket_opts);
-    // srt-tokio enforces the connect timeout itself; the outer timeout is a safety net
-    // (name resolution, a stuck task).
-    let attempt = builder.call(remote, opts.streamid.as_deref());
-    let socket =
-        match tokio::time::timeout(opts.connect_timeout + Duration::from_secs(1), attempt).await {
-            Err(_) => return Err(SrtError::Timeout),
-            Ok(Err(e)) => return Err(map_connect_error(e)),
-            Ok(Ok(s)) => s,
-        };
-    Ok(SrtConnection::new(socket))
-}
-
-fn map_connect_error(e: std::io::Error) -> SrtError {
-    match e.kind() {
-        std::io::ErrorKind::TimedOut => SrtError::Timeout,
-        std::io::ErrorKind::ConnectionRefused => {
-            SrtError::Rejected(RejectKind::from_message(&e.to_string()))
-        }
-        _ => SrtError::Io(e),
+    let resolve = tokio::net::lookup_host(remote);
+    let addrs: Vec<SocketAddr> = match tokio::time::timeout(opts.connect_timeout, resolve).await {
+        Err(_) => return Err(SrtError::Timeout),
+        Ok(Err(e)) => return Err(SrtError::Io(format!("cannot resolve {remote}: {e}"))),
+        Ok(Ok(a)) => a.collect(),
+    };
+    // Prefer an address of the same family as the local address, else the first (IPv4 first).
+    let want_v6 = opts.local_ip.map(|ip| ip.is_ipv6());
+    let target = addrs
+        .iter()
+        .find(|a| want_v6.is_none_or(|v6| a.is_ipv6() == v6))
+        .or_else(|| addrs.iter().find(|a| a.is_ipv4()))
+        .or_else(|| addrs.first())
+        .copied()
+        .ok_or_else(|| SrtError::Io(format!("{remote} has no address")))?;
+    let sock = opts.socket(true)?;
+    if opts.local_ip.is_some() {
+        sock.bind(opts.local(0, target.is_ipv6()))?;
+    }
+    // libsrt enforces the connect timeout itself; the outer limit is a safety net.
+    let limit = opts.connect_timeout + Duration::from_secs(1);
+    match rt::connect(sock, target, limit).await {
+        Ok(conn) => Ok(SrtConnection::new(
+            conn,
+            Some(target),
+            opts.streamid.clone(),
+        )),
+        Err(ConnectError::Timeout) => Err(SrtError::Timeout),
+        Err(ConnectError::Rejected(code)) if code == ffi::SRT_REJ_TIMEOUT => Err(SrtError::Timeout),
+        Err(ConnectError::Rejected(code)) => Err(SrtError::Rejected(RejectKind::from_code(code))),
+        Err(ConnectError::Setup(e)) => Err(e.into()),
+        Err(ConnectError::Runtime(e)) => Err(SrtError::Io(e)),
     }
 }
 
-/// An SRT listener; hands out incoming connection requests one by one.
+/// An SRT listener; hands out incoming callers one by one.
 ///
-/// Connections accepted from it share its UDP socket: they stop working when the server is
-/// dropped, so keep it alive for as long as an accepted connection is in use.
+/// Accepted connections are independent of the listener: they keep working after it is
+/// dropped.
+#[derive(Debug)]
 pub struct SrtServer {
-    // Kept for its lifetime: dropping it stops the listener task.
-    listener: SrtListener,
-    incoming: SrtIncoming,
-    opts: SrtOptions,
+    // Kept for its lifetime: dropping it closes the listening socket.
+    _listener: rt::Listener,
+    incoming: mpsc::Receiver<Incoming>,
     local: SocketAddr,
 }
 
-impl fmt::Debug for SrtServer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SrtServer")
-            .field("local", &self.local)
-            .finish_non_exhaustive()
-    }
-}
-
 impl SrtServer {
-    /// Binds a listener on `port` (and `opts.local_ip`, default all IPv4 addresses).
-    pub async fn bind(port: u16, opts: &SrtOptions) -> Result<Self, SrtError> {
+    /// Binds a listener on `port` (and `opts.local_ip`, default all IPv4 addresses; port 0
+    /// picks a free port, see [`SrtServer::local_addr`]). At most `max_peers` accepted
+    /// connections may be alive at once; libsrt refuses further callers with "overload".
+    pub async fn bind(
+        port: u16,
+        opts: &SrtOptions,
+        max_peers: Option<usize>,
+    ) -> Result<Self, SrtError> {
         opts.validate()?;
-        let local = opts.local(port);
-        let mut socket_opts = SocketOptions::default();
-        opts.apply(&mut socket_opts, local)?;
-        let options = ListenerOptions {
-            socket: socket_opts,
-        }
-        .try_validate()
-        .map_err(|e| SrtError::Invalid(e.to_string()))?;
-        let (listener, incoming) = SrtListener::bind(options).await?;
+        let addr = opts.local(port, false);
+        let sock = opts.socket(false)?;
+        let (listener, incoming) =
+            rt::Listener::bind(sock, addr, max_peers).map_err(SrtError::Io)?;
+        let local = listener.local_addr().unwrap_or(addr);
         Ok(Self {
-            listener,
+            _listener: listener,
             incoming,
-            opts: opts.clone(),
             local,
         })
     }
 
-    /// The bound address (as configured; the port is the configured port).
+    /// The bound address.
     pub fn local_addr(&self) -> SocketAddr {
         self.local
     }
 
-    /// Waits for the next caller. `None` means the listener task ended (it is broken and
-    /// must be bound again).
+    /// Waits for the next caller (accepted or refused). `None` means the listener stopped.
+    ///
+    /// Cancel-safe.
     pub async fn next_request(&mut self) -> Option<SrtRequest> {
-        let request = self.incoming.incoming().next().await?;
+        let incoming = self.incoming.recv().await?;
         Some(SrtRequest {
-            inner: request,
-            opts: self.opts.clone(),
+            inner: match incoming {
+                Incoming::Connected {
+                    conn,
+                    peer,
+                    stream_id,
+                } => Request::Connected(Box::new(SrtConnection::new(conn, peer, stream_id))),
+                Incoming::Failed {
+                    peer,
+                    stream_id,
+                    reason,
+                } => Request::Failed {
+                    peer,
+                    stream_id,
+                    kind: RejectKind::from_code(reason),
+                },
+            },
         })
     }
 
     /// Stops the listener.
-    pub async fn close(mut self) {
-        self.listener.close().await;
+    pub async fn close(self) {
+        drop(self);
     }
 }
 
-/// A caller waiting for acceptance by an [`SrtServer`].
+/// A caller reported by an [`SrtServer`]: either connected (waiting for [`accept`]) or
+/// already refused.
+///
+/// [`accept`]: SrtRequest::accept
+#[derive(Debug)]
 pub struct SrtRequest {
-    inner: ConnectionRequest,
-    opts: SrtOptions,
+    inner: Request,
 }
 
-impl fmt::Debug for SrtRequest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SrtRequest")
-            .field("peer", &self.peer())
-            .field("stream_id", &self.stream_id())
-            .finish_non_exhaustive()
-    }
+#[derive(Debug)]
+enum Request {
+    Connected(Box<SrtConnection>),
+    Failed {
+        peer: Option<SocketAddr>,
+        stream_id: Option<String>,
+        kind: RejectKind,
+    },
 }
 
 impl SrtRequest {
-    /// Address of the caller.
+    /// Address of the caller (unspecified when libsrt did not report it).
     pub fn peer(&self) -> SocketAddr {
-        self.inner.remote()
+        let peer = match &self.inner {
+            Request::Connected(c) => c.peer,
+            Request::Failed { peer, .. } => *peer,
+        };
+        peer.unwrap_or(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0))
     }
 
     /// Stream id sent by the caller.
     pub fn stream_id(&self) -> Option<String> {
-        self.inner.stream_id().map(ToString::to_string)
+        match &self.inner {
+            Request::Connected(c) => c.stream_id.clone(),
+            Request::Failed { stream_id, .. } => stream_id.clone(),
+        }
     }
 
-    /// Whether the encryption settings of the caller fit ours (checked before accepting:
-    /// srt-tokio would panic on a mismatch).
+    /// `Err` with the reason when the caller was already refused.
     pub fn check(&self) -> Result<(), RejectKind> {
-        let encrypted = self.inner.key_size() != KeySize::Unspecified;
-        match (self.opts.passphrase.is_some(), encrypted) {
-            (true, true) | (false, false) => Ok(()),
-            (true, false) => Err(RejectKind::NoKeyLength),
-            (false, true) => Err(RejectKind::EncryptionMismatch),
+        match &self.inner {
+            Request::Connected(_) => Ok(()),
+            Request::Failed { kind, .. } => Err(kind.clone()),
         }
     }
 
-    /// Accepts the caller. Rejects it instead (and returns [`SrtError::Rejected`]) when the
-    /// encryption settings do not fit or the handshake fails on the passphrase.
+    /// Takes the connection, or returns [`SrtError::Rejected`] for a refused caller.
     pub async fn accept(self) -> Result<SrtConnection, SrtError> {
-        if let Err(kind) = self.check() {
-            self.reject(kind.clone()).await;
-            return Err(SrtError::Rejected(kind));
-        }
-        let encrypted = self.opts.passphrase.is_some();
-        // Like libsrt, the listener adopts the key length of the caller.
-        let key_settings = match &self.opts.passphrase {
-            Some(pass) => Some(KeySettings {
-                key_size: self.inner.key_size(),
-                passphrase: Passphrase::try_from(pass.0.clone())
-                    .map_err(|e| SrtError::Invalid(e.to_string()))?,
-            }),
-            None => None,
-        };
-        let timeout = self.opts.connect_timeout;
-        match tokio::time::timeout(timeout, self.inner.accept(key_settings)).await {
-            Err(_) => Err(SrtError::Timeout),
-            Ok(Ok(socket)) => Ok(SrtConnection::new(socket)),
-            // The listener drops a request whose keying material cannot be unwrapped, which
-            // with matching key lengths means the passphrase differs.
-            Ok(Err(_)) if encrypted => Err(SrtError::Rejected(RejectKind::BadPassphrase)),
-            Ok(Err(e)) => Err(SrtError::Io(e)),
+        match self.inner {
+            Request::Connected(c) => Ok(*c),
+            Request::Failed { kind, .. } => Err(SrtError::Rejected(kind)),
         }
     }
 
-    /// Rejects the caller with the SRT reject code for `kind`.
-    pub async fn reject(self, kind: RejectKind) {
-        // An error only means the listener is gone, which the next `next_request` reports.
-        let _ = self.inner.reject(kind.reject_reason()).await;
+    /// Refuses the caller. A connected caller is disconnected (the handshake is already
+    /// over, so it sees a closed connection rather than a reject code); for a caller that
+    /// was refused already this does nothing.
+    pub async fn reject(self, _kind: RejectKind) {
+        drop(self);
     }
 }
 
 /// Statistics of one SRT connection, cumulative since it was established.
-///
-/// srt-tokio 0.4 does not publish the RTT (always `None` with it) and does not count lost
-/// packets; `rx_loss_reports` (NAK packets sent to the sender) is the loss indicator it has.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SrtLinkStats {
-    /// Smoothed round-trip time, when the protocol stack measures it.
+    /// Smoothed round-trip time.
     pub rtt: Option<Duration>,
+    /// Estimated link bandwidth in kbit/s.
+    pub bandwidth_kbps: u64,
+    /// Current receive rate in kbit/s.
+    pub rx_rate_kbps: u64,
+    /// Current send rate in kbit/s.
+    pub tx_rate_kbps: u64,
     /// Data packets received, retransmissions included.
     pub rx_packets: u64,
-    /// Data packets detected as lost (0 with srt-tokio 0.4, which does not count them).
+    /// Data packets detected as lost (each later recovered or dropped).
     pub rx_lost: u64,
     /// Loss reports (NAK packets) sent to the sender; each covers one or more lost packets.
     pub rx_loss_reports: u64,
@@ -498,7 +496,7 @@ pub struct SrtLinkStats {
     pub rx_dropped: u64,
     /// Packets that could not be decrypted.
     pub rx_decrypt_errors: u64,
-    /// Payload bytes received.
+    /// Bytes received (as libsrt counts them: payload plus SRT/UDP headers).
     pub rx_bytes: u64,
     /// Data packets sent, retransmissions included.
     pub tx_packets: u64,
@@ -510,146 +508,185 @@ pub struct SrtLinkStats {
     pub tx_retransmitted: u64,
     /// Packets dropped by the sender because they were too late.
     pub tx_dropped: u64,
-    /// Payload bytes sent.
+    /// Bytes sent (as libsrt counts them: payload plus SRT/UDP headers).
     pub tx_bytes: u64,
 }
 
-impl From<&SocketStatistics> for SrtLinkStats {
-    fn from(s: &SocketStatistics) -> Self {
+impl From<&ffi::SRT_TRACEBSTATS> for SrtLinkStats {
+    fn from(s: &ffi::SRT_TRACEBSTATS) -> Self {
+        let n = |v: i64| u64::try_from(v).unwrap_or(0);
+        let i = |v: i32| u64::try_from(v).unwrap_or(0);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let kbps = |mbps: f64| {
+            if mbps.is_finite() && mbps > 0.0 {
+                (mbps * 1000.0) as u64
+            } else {
+                0
+            }
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let rtt = (s.msRTT.is_finite() && s.msRTT > 0.0)
+            .then(|| Duration::from_micros((s.msRTT * 1000.0) as u64));
         Self {
-            rtt: [s.rx_average_rtt, s.tx_average_rtt]
-                .into_iter()
-                .find(|rtt| !rtt.is_zero()),
-            rx_packets: s.rx_data,
-            rx_lost: s.rx_loss_data,
-            rx_loss_reports: s.tx_nak,
-            rx_retransmitted: s.rx_retransmit_data,
-            rx_dropped: s.rx_dropped_data,
-            rx_decrypt_errors: s.rx_decrypt_errors,
-            rx_bytes: s.rx_bytes,
-            tx_packets: s.tx_data,
-            tx_lost: s.tx_loss_data,
-            tx_loss_reports: s.rx_nak,
-            tx_retransmitted: s.tx_retransmit_data,
-            tx_dropped: s.tx_dropped_data,
-            tx_bytes: s.tx_bytes,
+            rtt,
+            bandwidth_kbps: kbps(s.mbpsBandwidth),
+            rx_rate_kbps: kbps(s.mbpsRecvRate),
+            tx_rate_kbps: kbps(s.mbpsSendRate),
+            rx_packets: n(s.pktRecvTotal),
+            rx_lost: i(s.pktRcvLossTotal),
+            rx_loss_reports: i(s.pktSentNAKTotal),
+            // The "local" counters are cumulative as long as statistics are never cleared.
+            rx_retransmitted: i(s.pktRcvRetrans),
+            rx_dropped: i(s.pktRcvDropTotal),
+            rx_decrypt_errors: i(s.pktRcvUndecryptTotal),
+            rx_bytes: s.byteRecvTotal,
+            tx_packets: n(s.pktSentTotal),
+            tx_lost: i(s.pktSndLossTotal),
+            tx_loss_reports: i(s.pktRecvNAKTotal),
+            tx_retransmitted: i(s.pktRetransTotal),
+            tx_dropped: i(s.pktSndDropTotal),
+            tx_bytes: s.byteSentTotal,
         }
     }
 }
 
-type StatsStream = Pin<Box<dyn Stream<Item = SocketStatistics> + Send>>;
-
-/// An established SRT connection (either side).
-pub struct SrtConnection {
-    socket: SrtSocket,
-    stats_rx: Option<StatsStream>,
-    latest: Option<SrtLinkStats>,
-    peer: SocketAddr,
+/// Outcome of [`SrtConnection::send`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sent {
+    /// The message is in libsrt's send buffer.
+    Queued,
+    /// The send buffer was full (the peer does not keep up); the message was dropped.
+    Dropped,
 }
 
-impl fmt::Debug for SrtConnection {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SrtConnection")
-            .field("peer", &self.peer)
-            .finish_non_exhaustive()
-    }
+/// An established SRT connection (either side).
+#[derive(Debug)]
+pub struct SrtConnection {
+    conn: rt::Conn,
+    buf: BytesMut,
+    /// Last statistics libsrt reported (libsrt has none once a broken socket is gone).
+    last_stats: std::sync::Mutex<Option<SrtLinkStats>>,
+    /// Set while reading out the latency buffer of a connection the peer closed.
+    drain: Option<(tokio::time::Instant, Pin<Box<tokio::time::Sleep>>)>,
+    peer: Option<SocketAddr>,
+    stream_id: Option<String>,
 }
 
 impl SrtConnection {
-    fn new(mut socket: SrtSocket) -> Self {
-        let stats_rx: StatsStream = Box::pin(socket.statistics().clone());
-        let peer = socket.settings().remote;
+    fn new(conn: rt::Conn, peer: Option<SocketAddr>, stream_id: Option<String>) -> Self {
         Self {
-            socket,
-            stats_rx: Some(stats_rx),
-            latest: None,
+            conn,
+            buf: BytesMut::new(),
+            last_stats: std::sync::Mutex::new(None),
+            drain: None,
             peer,
+            stream_id,
         }
     }
 
-    /// Address of the peer.
+    /// Address of the peer (unspecified when unknown).
     pub fn peer(&self) -> SocketAddr {
         self.peer
+            .unwrap_or(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0))
     }
 
     /// Stream id of the connection (sent by the caller).
     pub fn stream_id(&self) -> Option<String> {
-        self.socket.settings().stream_id.clone()
+        self.stream_id.clone()
     }
 
-    /// Latest statistics (updated about once per second while `recv` is polled).
+    /// Current statistics (one libsrt call; cheap enough for once a second). After the
+    /// connection broke this returns the last statistics seen.
     pub fn stats(&self) -> Option<SrtLinkStats> {
-        self.latest
+        let mut last = self
+            .last_stats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(now) = self.conn.sock().stats() {
+            *last = Some(SrtLinkStats::from(&now));
+        }
+        *last
+    }
+
+    /// Same as [`SrtConnection::stats`]; kept for senders written against the old API.
+    pub fn poll_stats(&mut self) -> Option<SrtLinkStats> {
+        self.stats()
+    }
+
+    /// Whether the connection is broken (peer gone, idle timeout).
+    pub fn is_broken(&self) -> bool {
+        self.conn.is_broken()
+    }
+
+    /// Resolves when the connection breaks (for senders, which do not call `recv`).
+    pub async fn closed(&self) {
+        self.conn.closed().await;
     }
 
     /// Receives the next payload, in order and after the latency buffer. `None` means the
     /// connection is closed (peer shut down, idle timeout or a broken session).
     ///
-    /// Cancel-safe: no data is lost when the future is dropped before it completes.
+    /// Cancel-safe: a message is only taken from libsrt when it is returned. Messages are
+    /// zero-copy slices of a 64 KiB receive slab.
     pub async fn recv(&mut self) -> Option<Bytes> {
+        poll_fn(|cx| self.poll_recv(cx)).await
+    }
+
+    fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<Bytes>> {
+        if self.buf.capacity() - self.buf.len() < RECV_ROOM {
+            self.buf.reserve(RECV_SLAB);
+        }
+        // Register before trying, so that a wake-up between the try and the wait is not lost.
+        self.conn.register_reader(cx.waker());
         loop {
-            tokio::select! {
-                biased;
-                item = self.socket.next() => {
-                    return match item {
-                        Some(Ok((_, data))) => Some(data),
-                        Some(Err(_)) | None => None,
-                    };
+            match self.conn.sock().recv_into(&mut self.buf) {
+                Ok(0) => return Poll::Pending,
+                Ok(n) => return Poll::Ready(Some(self.buf.split_to(n).freeze())),
+                Err(e) if e.code == ffi::SRT_EASYNCRCV && !self.conn.is_broken() => {
+                    return Poll::Pending;
                 }
-                stats = next_stats(&mut self.stats_rx) => {
-                    match stats {
-                        Some(s) => self.latest = Some(SrtLinkStats::from(&s)),
-                        None => self.stats_rx = None,
-                    }
-                }
+                Err(_) => {}
             }
+            // Closed by the peer (or broken): packets still waiting in the latency buffer
+            // become readable when their delivery time comes, but no event announces that.
+            let pending = self.conn.sock().get_int(ffi::SRTO_RCVDATA).unwrap_or(0);
+            if pending <= 0 {
+                return Poll::Ready(None);
+            }
+            let now = tokio::time::Instant::now();
+            let (until, sleep) = self.drain.get_or_insert_with(|| {
+                (now + DRAIN_LIMIT, Box::pin(tokio::time::sleep(DRAIN_POLL)))
+            });
+            if now >= *until {
+                return Poll::Ready(None);
+            }
+            if sleep.as_mut().poll(cx).is_pending() {
+                return Poll::Pending;
+            }
+            sleep.as_mut().reset(now + DRAIN_POLL);
         }
     }
 
-    /// Sends one payload of at most [`MAX_PAYLOAD`] bytes (waits while the send queue is full).
-    pub async fn send(&mut self, data: Bytes) -> Result<(), SrtError> {
+    /// Sends one payload of at most [`MAX_PAYLOAD`] bytes. Never waits: when libsrt's send
+    /// buffer is full the message is dropped and [`Sent::Dropped`] returned.
+    pub fn send(&self, data: &[u8]) -> Result<Sent, SrtError> {
         if data.len() > MAX_PAYLOAD {
             return Err(SrtError::Invalid(format!(
                 "payload of {} bytes exceeds {MAX_PAYLOAD}",
                 data.len()
             )));
         }
-        self.socket
-            .send((Instant::now(), data))
-            .await
-            .map_err(|_| SrtError::Closed)
-    }
-
-    /// Takes a pending statistics update without waiting (for senders, which do not poll
-    /// [`SrtConnection::recv`]).
-    pub fn poll_stats(&mut self) -> Option<SrtLinkStats> {
-        if let Some(rx) = &mut self.stats_rx {
-            let waker = futures_util::task::noop_waker_ref();
-            let mut cx = std::task::Context::from_waker(waker);
-            while let std::task::Poll::Ready(item) = rx.as_mut().poll_next(&mut cx) {
-                match item {
-                    Some(s) => self.latest = Some(SrtLinkStats::from(&s)),
-                    None => {
-                        self.stats_rx = None;
-                        break;
-                    }
-                }
-            }
+        match self.conn.sock().send(data) {
+            Ok(()) => Ok(Sent::Queued),
+            Err(e) if e.code == ffi::SRT_EASYNCSND => Ok(Sent::Dropped),
+            Err(e) if e.code == ffi::SRT_ELARGEMSG => Err(SrtError::Invalid(e.message)),
+            Err(_) => Err(SrtError::Closed),
         }
-        self.latest
     }
 
-    /// Shuts the connection down (sends SRT shutdown to the peer).
-    pub async fn close(mut self) {
-        // Bounded so that a stopping source stays well within its 1 s stop budget.
-        let _ = tokio::time::timeout(Duration::from_millis(200), self.socket.close()).await;
-    }
-}
-
-async fn next_stats(rx: &mut Option<StatsStream>) -> Option<SocketStatistics> {
-    match rx {
-        Some(rx) => rx.next().await,
-        None => std::future::pending().await,
+    /// Shuts the connection down (libsrt tells the peer).
+    pub async fn close(self) {
+        drop(self);
     }
 }
 

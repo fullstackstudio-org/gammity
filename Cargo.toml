@@ -17,12 +17,14 @@ gammity-core = { path = "crates/gammity-core", version = "0.1.0" }
 gammity-input = { path = "crates/gammity-input", version = "0.1.0" }
 gammity-output = { path = "crates/gammity-output", version = "0.1.0" }
 gammity-srt = { path = "crates/gammity-srt", version = "0.1.0" }
+gammity-srt-sys = { path = "crates/gammity-srt-sys", version = "0.1.0" }
 
 gammity-ts = { path = "crates/gammity-ts", version = "0.1.0" }
 
 # External crates
 anyhow = "1.0.105"
 argon2 = { version = "0.6.0", features = ["alloc", "getrandom"] }
+cmake = "0.1.58"
 futures-core = "0.3.34"
 getrandom = "0.4.3"
 arc-swap = "1.9.5"
@@ -30,11 +32,13 @@ async-trait = "0.1.92"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query", "ws"] }
 bytes = "1.12.2"
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
+cc = "1.12.0"
 clap = { version = "4.6.10", features = ["derive"] }
 http-body-util = "0.1.5"
 libc = "0.2.191"
 mimalloc = "0.1.52"
 notify = "9.0.0"
+pkg-config = "0.3.34"
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 rpassword = "7.5.5"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
@@ -45,9 +49,6 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_path_to_error = "0.1.20"
 serde_json = "1.0.154"
 sha2 = "0.11.2"
-# Pure-Rust SRT (AD-4); libsrt is only a fallback behind a feature, see docs/decisions/srt.md.
-srt-protocol = "0.4.4"
-srt-tokio = { version = "0.4.4", default-features = false }
 socket2 = { version = "0.6.5", features = ["all"] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "signal", "time", "macros"] }

@@ -20,7 +20,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use bytes::Bytes;
 use common::{collect, fixture, free_udp_port, registry, subscribe};
 use gammity_config::model::SrtInput;
 use gammity_core::{RecvError, SourceStatus, SourceSubscription};
@@ -107,9 +106,9 @@ async fn wait_counter(c: &gammity_core::stats::Counter, at_least: u64, what: &st
 
 /// Sends the fixture over an established connection in 7-packet messages, paced so the
 /// receive buffers never overflow.
-async fn send_fixture(conn: &mut gammity_srt::SrtConnection) {
+async fn send_fixture(conn: &gammity_srt::SrtConnection) {
     for part in fixture().chunks(7 * TS_PACKET_SIZE) {
-        conn.send(Bytes::copy_from_slice(part)).await.unwrap();
+        assert_eq!(conn.send(part).unwrap(), gammity_srt::Sent::Queued);
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
 }
@@ -127,13 +126,13 @@ async fn listener_delivers_fixture_byte_identical_encrypted() {
     let mut sub = subscribe(&reg, factory);
     tokio::time::sleep(Duration::from_millis(200)).await;
 
-    let mut conn = gammity_srt::connect(&format!("127.0.0.1:{port}"), &peer_opts(Some(PASS)))
+    let conn = gammity_srt::connect(&format!("127.0.0.1:{port}"), &peer_opts(Some(PASS)))
         .await
         .unwrap();
     wait_status(&sub, "Running", |s| *s == SourceStatus::Running).await;
     let data = fixture();
     let sender = tokio::spawn(async move {
-        send_fixture(&mut conn).await;
+        send_fixture(&conn).await;
         conn
     });
     let (got, _, _) = collect(&mut sub, data.len(), TIMEOUT).await;
@@ -171,7 +170,12 @@ async fn listener_rejects_second_sender_and_wrong_passphrase() {
             .await
             .is_err()
     );
-    wait_status(&sub, "Failed(no key length)", failed_with("no key length")).await;
+    wait_status(
+        &sub,
+        "Failed(encryption mismatch)",
+        failed_with("encryption mismatch"),
+    )
+    .await;
 
     // A correct sender gets in; a second one is refused while the first is connected.
     let first = gammity_srt::connect(&remote, &peer_opts(Some(PASS)))
@@ -214,14 +218,16 @@ async fn caller_reconnects_after_listener_restart() {
     wait_status(&sub, "Failed(timed out)", failed_with("timed out")).await;
 
     for round in 1..=2u64 {
-        let mut server = SrtServer::bind(port, &peer_opts(Some(PASS))).await.unwrap();
+        let mut server = SrtServer::bind(port, &peer_opts(Some(PASS)), None)
+            .await
+            .unwrap();
         let request = tokio::time::timeout(TIMEOUT, server.next_request())
             .await
             .unwrap()
             .unwrap();
-        let mut conn = request.accept().await.unwrap();
+        let conn = request.accept().await.unwrap();
         wait_status(&sub, "Running", |s| *s == SourceStatus::Running).await;
-        send_fixture(&mut conn).await;
+        send_fixture(&conn).await;
         let (got, _, _) = collect(&mut sub, fixture().len(), TIMEOUT).await;
         assert!(got == fixture(), "round {round}: payload differs");
         assert_eq!(stats.connections.get(), round);
@@ -238,7 +244,7 @@ async fn caller_reports_wrong_passphrase() {
     let mut bound = None;
     for _ in 0..20 {
         let port = free_udp_port();
-        if let Ok(server) = SrtServer::bind(port, &peer_opts(Some(PASS))).await {
+        if let Ok(server) = SrtServer::bind(port, &peer_opts(Some(PASS)), None).await {
             bound = Some((port, server));
             break;
         }
@@ -414,7 +420,8 @@ fn assert_clean_ts(data: &[u8], min_packets: usize, what: &str) {
 
 /// Lower bound for the packets of one pass of the fixture as ffmpeg sends it: ffmpeg
 /// remuxes (it drops the fixture's stuffing), so the count of an ffmpeg remux to stdout is
-/// measured once; 95 % of it allows for the tail that a closing peer may cut off.
+/// measured once; 90 % of it allows for the tail that a closing peer may cut off (libsrt
+/// senders such as ffmpeg close without lingering, so unacknowledged last packets are gone).
 fn fixture_packets() -> usize {
     static COUNT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *COUNT.get_or_init(|| {
@@ -423,7 +430,7 @@ fn fixture_packets() -> usize {
             .args(["-c", "copy", "-f", "mpegts", "pipe:1"])
             .output()
             .expect("run ffmpeg");
-        out.stdout.len() / TS_PACKET_SIZE * 95 / 100
+        out.stdout.len() / TS_PACKET_SIZE * 90 / 100
     })
 }
 
@@ -689,10 +696,12 @@ async fn interop_ffmpeg_with_two_percent_loss() {
         "ffmpeg -> 2% loss -> listener",
     );
     assert!(stats.retransmitted.get() > 0, "no retransmissions counted");
+    assert!(stats.lost.get() > 0, "no losses counted");
     eprintln!(
-        "relay dropped {} datagrams; srt: packets={} retransmitted={} loss_reports={} dropped={}",
+        "relay dropped {} datagrams; srt: packets={} lost={} retransmitted={} loss_reports={} dropped={}",
         dropped.load(Ordering::Relaxed),
         stats.packets.get(),
+        stats.lost.get(),
         stats.retransmitted.get(),
         stats.loss_reports.get(),
         stats.dropped.get()
@@ -722,11 +731,11 @@ async fn interop_caller_to_ffmpeg_listener_default_keylen() {
     );
 }
 
-/// Known limitation (srt-tokio 0.4): an encrypted ffmpeg caller without `pbkeylen` cannot
-/// connect to an encrypted listener. It must be refused with a status that says so, and the
-/// listener must keep working for a caller that does set `pbkeylen`.
+/// An encrypted ffmpeg caller without `pbkeylen` (ffmpeg's default) connects to an
+/// encrypted listener: the listener takes the caller's key length. (srt-tokio could not do
+/// this; libsrt can.) A second run with an explicit `pbkeylen` works as well.
 #[tokio::test(flavor = "multi_thread")]
-async fn interop_ffmpeg_caller_without_pbkeylen_is_refused_clearly() {
+async fn interop_ffmpeg_caller_without_pbkeylen_connects() {
     require!(have_ffmpeg_srt(), "ffmpeg with SRT");
     let port = free_udp_port();
     let reg = registry();
@@ -739,12 +748,10 @@ async fn interop_ffmpeg_caller_without_pbkeylen_is_refused_clearly() {
         ffmpeg_query_no_keylen("caller", Some(PASS))
     );
     let mut peer = Peer(ffmpeg_send(&url, 0));
-    wait_status(&sub, "Failed(no key length)", failed_with("pbkeylen")).await;
-    assert!(
-        peer.wait_exit(Duration::from_secs(10)).await,
-        "ffmpeg should give up"
-    );
-    assert_eq!(stats.connections.get(), 0);
+    let data = collect_until_idle(&mut sub, Duration::from_secs(3), Duration::from_secs(20)).await;
+    assert!(peer.wait_exit(Duration::from_secs(5)).await);
+    assert_clean_ts(&data, fixture_packets(), "ffmpeg without pbkeylen");
+    assert_eq!(stats.connections.get(), 1);
 
     let url = format!(
         "srt://127.0.0.1:{port}?{}",
@@ -753,9 +760,5 @@ async fn interop_ffmpeg_caller_without_pbkeylen_is_refused_clearly() {
     let mut peer = Peer(ffmpeg_send(&url, 0));
     let data = collect_until_idle(&mut sub, Duration::from_secs(3), Duration::from_secs(20)).await;
     assert!(peer.wait_exit(Duration::from_secs(5)).await);
-    assert_clean_ts(
-        &data,
-        fixture_packets(),
-        "ffmpeg with pbkeylen after a refused one",
-    );
+    assert_clean_ts(&data, fixture_packets(), "ffmpeg with pbkeylen");
 }

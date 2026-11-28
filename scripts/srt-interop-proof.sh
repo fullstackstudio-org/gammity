@@ -1,29 +1,36 @@
 #!/usr/bin/env bash
-# SRT interop proof (AD-4): srt-tokio against libsrt (srt-live-transmit, ffmpeg) with
-# packet loss. Linux only, run as root on the test VM. See docs/decisions/srt.md.
+# SRT interop proof (AD-4): the gammity SRT layer (libsrt, through the `srtprobe` example)
+# against external libsrt peers (srt-live-transmit, ffmpeg) with packet loss, in both
+# directions (receive = SRT input, send = SRT output), both connection modes, with and
+# without encryption. Linux only, run as root on the test VM. See docs/decisions/srt.md.
 #
 # Usage:
 #   cargo build --release -p gammity-srt --example srtprobe
-#   scripts/srt-interop-proof.sh target/release/examples/srtprobe [loss%] [delay_ms]
+#   scripts/srt-interop-proof.sh target/release/examples/srtprobe [loss%] [delay_ms] [latency_ms]
+#
+# Environment: ONLY=<regex> runs only the matching scenarios (e.g. ONLY=tx_), LOGS=<dir>
+# keeps the logs of every scenario.
 #
 # Needs: ffmpeg with libsrt, srt-live-transmit, TSDuck (tsp), iproute2 (ip, tc).
-# The libsrt side runs in a private network namespace connected through a veth pair; netem
-# adds loss and delay on both veth ends, so the loopback interface (and other tests on the
-# machine) are not affected. Everything is removed again on exit.
+# The external side runs in a private network namespace connected through a veth pair;
+# netem adds loss and delay on both veth ends, so the loopback interface (and other tests on
+# the machine) are not affected. Everything is removed again on exit.
+#
+# Continuity: raw receivers (srtprobe, srt-live-transmit) are checked with
+# `tsp -P continuity`. ffmpeg re-muxes what it receives (and so rewrites the continuity
+# counters); for ffmpeg receivers the script counts ffmpeg's own demuxer complaints about
+# the input (continuity check failures, corrupt packets) instead.
 set -u
 
 PROBE=${1:?path to srtprobe binary}
 LOSS=${2:-2}
 DELAY=${3:-10}
+LAT=${4:-200}
 NS=gmsrt
 WORK=$(mktemp -d)
 PASS="gammity-interop-pass"
 WRONG="wrong-interop-pass"
 SECS=20
-# Workaround for srt-tokio 0.4: advertise MSS 1500 in the handshake (see docs/decisions/srt.md).
-# Set PROBE_MSS_FIX= (empty) and unset it to reproduce the failure without the workaround.
-export PROBE_MSS_FIX=${PROBE_MSS_FIX-1}
-[ -z "$PROBE_MSS_FIX" ] && unset PROBE_MSS_FIX
 RESULTS=()
 
 cleanup() {
@@ -56,29 +63,66 @@ cc_errors() {
     tsp --verbose -I file "$1" -P continuity -O drop 2>&1 | grep -ci "discontinuity\|missing"
 }
 
-record() { RESULTS+=("$1"); echo "== $1"; }
+record() {
+    RESULTS+=("$1")
+    echo "== $1"
+    # Keep the logs of every scenario when LOGS names a directory.
+    if [ -n "${LOGS:-}" ]; then
+        local n=${#RESULTS[@]}
+        mkdir -p "$LOGS/$n"
+        cp "$WORK"/*.log "$LOGS/$n/" 2>/dev/null
+        echo "$1" >"$LOGS/$n/name"
+    fi
+    rm -f "$WORK"/*.log "$WORK/rx.ts"
+}
+
+# Runs a scenario unless ONLY (a regular expression over "function args") excludes it.
+run() { if [[ "$*" =~ ${ONLY:-.} ]]; then "$@"; fi; }
 
 # Paced copy of the test file on stdout.
 paced() { tsp -I file "$WORK/in.ts" -P regulate -O file; }
 
-check_rx() {
-    local name=$1 file=$2 log=$3
+check_rx() { # name file log
     local size cc stats
-    size=$(stat -c %s "$file" 2>/dev/null || echo 0)
-    cc=$(cc_errors "$file")
-    stats=$(grep PROBE "$log" | tr '\n' ' ')
-    record "$name: received=$size/$SIZE_IN bytes, cc_errors=$cc | $stats"
+    size=$(stat -c %s "$2" 2>/dev/null || echo 0)
+    cc=$(cc_errors "$2")
+    stats=$(grep PROBE "$3" | tr '\n' ' ')
+    record "$1: received=$size/$SIZE_IN bytes, cc_errors=$cc | $stats"
 }
 
-slt_opts() { # $1 = passphrase or empty, $2 = pbkeylen
-    local o="latency=200"
-    [ -n "$1" ] && o="$o&passphrase=$1&pbkeylen=$2"
+check_ffmpeg_rx() { # name file ffmpeg-log probe-log
+    local size warn stats
+    size=$(stat -c %s "$2" 2>/dev/null || echo 0)
+    warn=$(grep -ci "continuity\|corrupt" "$3")
+    stats=$(grep PROBE "$4" | tr '\n' ' ')
+    record "$1: received(remuxed)=$size bytes, ffmpeg_input_errors=$warn | $stats"
+}
+
+slt_opts() { # passphrase-or-empty pbkeylen-or-empty
+    local o="latency=$LAT"
+    [ -n "$1" ] && o="$o&passphrase=$1"
+    [ -n "$1" ] && [ -n "$2" ] && o="$o&pbkeylen=$2"
     echo "$o"
 }
 
-run_libsrt_caller_to_probe_listener() { # pass keylen
-    local name="libsrt(srt-live-transmit) caller -> srt-tokio listener pass=${1:-none} keylen=$2"
-    "$PROBE" recv-listen 0.0.0.0:9001 $((SECS + 10)) "${1:--}" "$2" 200 >"$WORK/rx.ts" 2>"$WORK/probe.log" &
+ff_opts() { # passphrase-or-empty pbkeylen-or-empty
+    local o="latency=$((LAT * 1000))&pkt_size=1316"
+    [ -n "$1" ] && o="$o&passphrase=$1"
+    [ -n "$1" ] && [ -n "$2" ] && o="$o&pbkeylen=$2"
+    echo "$o"
+}
+
+label() { # passphrase-or-empty pbkeylen-or-empty
+    local p=none
+    [ -n "$1" ] && p=yes
+    echo "pass=$p keylen=${2:-default}"
+}
+
+# ---- receive direction (SRT input) ----------------------------------------------------
+
+rx_slt_caller_to_probe_listener() { # pass keylen
+    local name="RX srt-live-transmit caller -> gammity listener $(label "$1" "$2")"
+    "$PROBE" recv-listen 10.99.0.1:9001 $((SECS + 10)) "${1:--}" 16 "$LAT" >"$WORK/rx.ts" 2>"$WORK/probe.log" &
     local pid=$!
     sleep 1
     paced | timeout $((SECS + 5)) "${IN_NS[@]}" srt-live-transmit -q file://con \
@@ -87,107 +131,139 @@ run_libsrt_caller_to_probe_listener() { # pass keylen
     check_rx "$name" "$WORK/rx.ts" "$WORK/probe.log"
 }
 
-run_probe_caller_to_libsrt_listener() {
-    local name="srt-tokio caller -> libsrt(srt-live-transmit) listener pass=${1:-none} keylen=$2"
+rx_probe_caller_to_slt_listener() {
+    local name="RX gammity caller -> srt-live-transmit listener $(label "$1" "$2")"
     (paced | timeout $((SECS + 10)) "${IN_NS[@]}" srt-live-transmit -q file://con \
-        "srt://:9002?mode=listener&$(slt_opts "$1" "$2")" 2>"$WORK/slt.log") &
+        "srt://:9002?mode=listener&$(slt_opts "$1" "")" 2>"$WORK/slt.log") &
     local pid=$!
     sleep 1
-    "$PROBE" recv-call 10.99.0.2:9002 $((SECS + 8)) "${1:--}" "$2" 200 >"$WORK/rx.ts" 2>"$WORK/probe.log"
+    "$PROBE" recv-call 10.99.0.2:9002 $((SECS + 8)) "${1:--}" "${2:-16}" "$LAT" >"$WORK/rx.ts" 2>"$WORK/probe.log"
     wait $pid 2>/dev/null
     check_rx "$name" "$WORK/rx.ts" "$WORK/probe.log"
 }
 
-run_ffmpeg_caller_to_probe_listener() {
-    local name="ffmpeg(libsrt) caller -> srt-tokio listener pass=${1:-none}"
-    local q="latency=200000&pkt_size=1316"
-    [ -n "$1" ] && q="$q&passphrase=$1&pbkeylen=16"
-    "$PROBE" recv-listen 0.0.0.0:9003 $((SECS + 10)) "${1:--}" 16 200 >"$WORK/rx.ts" 2>"$WORK/probe.log" &
+rx_ffmpeg_caller_to_probe_listener() {
+    local name="RX ffmpeg caller -> gammity listener $(label "$1" "$2")"
+    "$PROBE" recv-listen 10.99.0.1:9003 $((SECS + 10)) "${1:--}" 16 "$LAT" >"$WORK/rx.ts" 2>"$WORK/probe.log" &
     local pid=$!
     sleep 1
     timeout $((SECS + 5)) "${IN_NS[@]}" ffmpeg -hide_banner -loglevel error -re -i "$WORK/in.ts" \
-        -c copy -f mpegts "srt://10.99.0.1:9003?mode=caller&$q" 2>"$WORK/ff.log"
+        -c copy -f mpegts "srt://10.99.0.1:9003?mode=caller&$(ff_opts "$1" "$2")" 2>"$WORK/ff.log"
     wait $pid
     check_rx "$name" "$WORK/rx.ts" "$WORK/probe.log"
 }
 
-run_probe_caller_to_ffmpeg_listener() {
-    local name="srt-tokio caller -> ffmpeg(libsrt) listener pass=${1:-none}"
-    local q="latency=200000&pkt_size=1316"
-    [ -n "$1" ] && q="$q&passphrase=$1&pbkeylen=16"
+rx_probe_caller_to_ffmpeg_listener() {
+    local name="RX gammity caller -> ffmpeg listener $(label "$1" "$2")"
     (timeout $((SECS + 10)) "${IN_NS[@]}" ffmpeg -hide_banner -loglevel error -re -i "$WORK/in.ts" \
-        -c copy -f mpegts "srt://0.0.0.0:9004?mode=listener&$q" 2>"$WORK/ff.log") &
+        -c copy -f mpegts "srt://0.0.0.0:9004?mode=listener&$(ff_opts "$1" "")" 2>"$WORK/ff.log") &
     local pid=$!
     sleep 1
-    "$PROBE" recv-call 10.99.0.2:9004 $((SECS + 8)) "${1:--}" 16 200 >"$WORK/rx.ts" 2>"$WORK/probe.log"
+    "$PROBE" recv-call 10.99.0.2:9004 $((SECS + 8)) "${1:--}" "${2:-16}" "$LAT" >"$WORK/rx.ts" 2>"$WORK/probe.log"
     wait $pid 2>/dev/null
     check_rx "$name" "$WORK/rx.ts" "$WORK/probe.log"
 }
 
-run_probe_sender_to_libsrt() { # srt-tokio as sender (for the SRT output, task 3.2)
-    local name="srt-tokio caller sender -> libsrt(srt-live-transmit) listener pass=${1:-none}"
-    timeout $((SECS + 10)) "${IN_NS[@]}" srt-live-transmit -q \
-        "srt://:9005?mode=listener&$(slt_opts "$1" 16)" file://con >"$WORK/rx.ts" 2>"$WORK/slt.log" &
+# ---- send direction (SRT output) ------------------------------------------------------
+
+tx_probe_caller_to_slt_listener() {
+    local name="TX gammity caller -> srt-live-transmit listener $(label "$1" "$2")"
+    timeout $((SECS + 12)) "${IN_NS[@]}" srt-live-transmit -q \
+        "srt://:9005?mode=listener&$(slt_opts "$1" "")" file://con >"$WORK/rx.ts" 2>"$WORK/slt.log" &
     local pid=$!
     sleep 1
-    paced | "$PROBE" send-call 10.99.0.2:9005 $((SECS + 5)) "${1:--}" 16 200 2>"$WORK/probe.log"
-    sleep 2
+    paced | "$PROBE" send-call 10.99.0.2:9005 $((SECS + 5)) "${1:--}" "${2:-16}" "$LAT" 2>"$WORK/probe.log"
     kill $pid 2>/dev/null
     wait $pid 2>/dev/null
     check_rx "$name" "$WORK/rx.ts" "$WORK/probe.log"
 }
 
-run_probe_listener_sender_to_libsrt() {
-    local name="srt-tokio listener sender -> libsrt(srt-live-transmit) caller pass=${1:-none}"
-    (paced | "$PROBE" send-listen 0.0.0.0:9008 $((SECS + 5)) "${1:--}" 16 200 2>"$WORK/probe.log") &
+tx_slt_caller_from_probe_listener() {
+    local name="TX gammity listener -> srt-live-transmit caller $(label "$1" "$2")"
+    (paced | "$PROBE" send-listen 10.99.0.1:9006 $((SECS + 5)) "${1:--}" 16 "$LAT" 2>"$WORK/probe.log") &
     local pid=$!
     sleep 1
-    timeout $((SECS + 2)) "${IN_NS[@]}" srt-live-transmit -q \
-        "srt://10.99.0.1:9008?mode=caller&$(slt_opts "$1" 16)" file://con >"$WORK/rx.ts" 2>"$WORK/slt.log"
+    timeout $((SECS + 12)) "${IN_NS[@]}" srt-live-transmit -q \
+        "srt://10.99.0.1:9006?mode=caller&$(slt_opts "$1" "$2")" file://con >"$WORK/rx.ts" 2>"$WORK/slt.log"
     wait $pid 2>/dev/null
     check_rx "$name" "$WORK/rx.ts" "$WORK/probe.log"
 }
 
-run_wrong_passphrase() {
-    timeout 8 "$PROBE" recv-listen 0.0.0.0:9006 8 "$PASS" 16 200 >/dev/null 2>"$WORK/probe.log" &
+tx_probe_caller_to_ffmpeg_listener() {
+    local name="TX gammity caller -> ffmpeg listener $(label "$1" "$2")"
+    timeout $((SECS + 12)) "${IN_NS[@]}" ffmpeg -hide_banner -loglevel warning \
+        -i "srt://0.0.0.0:9007?mode=listener&$(ff_opts "$1" "")" -map 0 -c copy -f mpegts \
+        -y "$WORK/rx.ts" 2>"$WORK/ff.log" &
     local pid=$!
     sleep 1
-    paced | timeout 6 "${IN_NS[@]}" srt-live-transmit -q file://con \
-        "srt://10.99.0.1:9006?mode=caller&$(slt_opts "$WRONG" 16)" >"$WORK/slt.log" 2>&1
+    paced | "$PROBE" send-call 10.99.0.2:9007 $((SECS + 5)) "${1:--}" "${2:-16}" "$LAT" 2>"$WORK/probe.log"
+    sleep 1
+    kill -INT $pid 2>/dev/null
+    wait $pid 2>/dev/null
+    check_ffmpeg_rx "$name" "$WORK/rx.ts" "$WORK/ff.log" "$WORK/probe.log"
+}
+
+tx_ffmpeg_caller_from_probe_listener() {
+    local name="TX gammity listener -> ffmpeg caller $(label "$1" "$2")"
+    (paced | "$PROBE" send-listen 10.99.0.1:9008 $((SECS + 5)) "${1:--}" 16 "$LAT" 2>"$WORK/probe.log") &
+    local pid=$!
+    sleep 1
+    timeout -s INT $((SECS + 12)) "${IN_NS[@]}" ffmpeg -hide_banner -loglevel warning \
+        -i "srt://10.99.0.1:9008?mode=caller&$(ff_opts "$1" "$2")" -map 0 -c copy -f mpegts \
+        -y "$WORK/rx.ts" 2>"$WORK/ff.log"
+    wait $pid 2>/dev/null
+    check_ffmpeg_rx "$name" "$WORK/rx.ts" "$WORK/ff.log" "$WORK/probe.log"
+}
+
+# ---- wrong passphrase -----------------------------------------------------------------
+
+wrong_passphrase() {
+    timeout 8 "$PROBE" recv-listen 10.99.0.1:9009 6 "$PASS" 16 "$LAT" >/dev/null 2>"$WORK/probe.log" &
+    local pid=$!
+    sleep 1
+    paced | timeout 4 "${IN_NS[@]}" srt-live-transmit -q file://con \
+        "srt://10.99.0.1:9009?mode=caller&$(slt_opts "$WRONG" "")" >"$WORK/slt.log" 2>&1
     local slt_rc=$?
     wait $pid
     local probe_rc=$?
-    record "wrong passphrase, libsrt caller -> srt-tokio listener: probe_exit=$probe_rc slt_exit=$slt_rc | $(grep PROBE "$WORK/probe.log" | tr '\n' ' ') | slt: $(tail -2 "$WORK/slt.log" | tr '\n' ' ')"
+    record "wrong passphrase, srt-live-transmit caller -> gammity listener: probe_exit=$probe_rc slt_exit=$slt_rc | $(grep PROBE "$WORK/probe.log" | tr '\n' ' ') | slt: $(tail -2 "$WORK/slt.log" | tr '\n' ' ')"
 
     (paced | timeout 8 "${IN_NS[@]}" srt-live-transmit -q file://con \
-        "srt://:9007?mode=listener&$(slt_opts "$PASS" 16)" >"$WORK/slt.log" 2>&1) &
+        "srt://:9010?mode=listener&$(slt_opts "$PASS" "")" >"$WORK/slt.log" 2>&1) &
     pid=$!
     sleep 1
-    "$PROBE" recv-call 10.99.0.2:9007 5 "$WRONG" 16 200 >/dev/null 2>"$WORK/probe.log"
+    "$PROBE" recv-call 10.99.0.2:9010 5 "$WRONG" 16 "$LAT" >/dev/null 2>"$WORK/probe.log"
     probe_rc=$?
     wait $pid 2>/dev/null
-    record "wrong passphrase, srt-tokio caller -> libsrt listener: probe_exit=$probe_rc | $(grep PROBE "$WORK/probe.log" | tr '\n' ' ')"
+    record "wrong passphrase, gammity caller -> srt-live-transmit listener: probe_exit=$probe_rc | $(grep PROBE "$WORK/probe.log" | tr '\n' ' ')"
 }
 
-echo "loss=${LOSS}% delay=${DELAY}ms each direction; test file $SIZE_IN bytes; mss_fix=${PROBE_MSS_FIX:-off}"
+echo "loss=${LOSS}% delay=${DELAY}ms each direction; latency=${LAT}ms; test file $SIZE_IN bytes"
 srt-live-transmit -version 2>&1 | head -1
 ffmpeg -hide_banner -version | head -1
 
-run_libsrt_caller_to_probe_listener "" 16
-run_libsrt_caller_to_probe_listener "$PASS" 16
-run_libsrt_caller_to_probe_listener "$PASS" 32
-run_probe_caller_to_libsrt_listener "" 16
-run_probe_caller_to_libsrt_listener "$PASS" 16
-run_probe_caller_to_libsrt_listener "$PASS" 24
-run_ffmpeg_caller_to_probe_listener ""
-run_ffmpeg_caller_to_probe_listener "$PASS"
-run_probe_caller_to_ffmpeg_listener ""
-run_probe_caller_to_ffmpeg_listener "$PASS"
-run_probe_sender_to_libsrt ""
-run_probe_sender_to_libsrt "$PASS"
-run_probe_listener_sender_to_libsrt ""
-run_probe_listener_sender_to_libsrt "$PASS"
-run_wrong_passphrase
+run rx_slt_caller_to_probe_listener "" ""
+run rx_slt_caller_to_probe_listener "$PASS" 16
+run rx_slt_caller_to_probe_listener "$PASS" 32
+run rx_slt_caller_to_probe_listener "$PASS" ""
+run rx_probe_caller_to_slt_listener "" ""
+run rx_probe_caller_to_slt_listener "$PASS" 16
+run rx_probe_caller_to_slt_listener "$PASS" 24
+run rx_ffmpeg_caller_to_probe_listener "" ""
+run rx_ffmpeg_caller_to_probe_listener "$PASS" 16
+run rx_ffmpeg_caller_to_probe_listener "$PASS" ""
+run rx_probe_caller_to_ffmpeg_listener "" ""
+run rx_probe_caller_to_ffmpeg_listener "$PASS" 16
+run tx_probe_caller_to_slt_listener "" ""
+run tx_probe_caller_to_slt_listener "$PASS" 16
+run tx_slt_caller_from_probe_listener "" ""
+run tx_slt_caller_from_probe_listener "$PASS" 16
+run tx_slt_caller_from_probe_listener "$PASS" ""
+run tx_probe_caller_to_ffmpeg_listener "" ""
+run tx_probe_caller_to_ffmpeg_listener "$PASS" 16
+run tx_ffmpeg_caller_from_probe_listener "" ""
+run tx_ffmpeg_caller_from_probe_listener "$PASS" ""
+run wrong_passphrase
 
 echo
 echo "SUMMARY"

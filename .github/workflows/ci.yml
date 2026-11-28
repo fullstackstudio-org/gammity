@@ -49,6 +49,8 @@ jobs:
         with:
           name: ui-dist
           path: ui/dist
+      - name: Install C/C++ build tools (vendored libsrt + mbedTLS)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake g++
       - name: Install toolchain
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
       - uses: Swatinem/rust-cache@v2
@@ -76,7 +78,7 @@ jobs:
       - name: Install ffmpeg and SRT tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg
+          sudo apt-get install -y --no-install-recommends ffmpeg cmake g++
           sudo apt-get install -y --no-install-recommends srt-tools || echo "srt-tools not available, srt-live-transmit scenarios will skip"
       - name: Install toolchain
         run: rustup toolchain install stable --profile minimal
@@ -106,7 +108,20 @@ jobs:
           name: ui-dist
           path: ui/dist
       - name: Install musl tools
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools cmake
+      # libsrt is C++: a musl C++ cross compiler provides a libstdc++.a built against musl,
+      # so the binary stays fully static (musl-tools only has a C wrapper).
+      - name: Install musl C++ cross toolchain
+        env:
+          MUSL_CROSS_RELEASE: "20261001"
+          MUSL_CROSS_SHA256: faeaf3c7c377cb4351490988d9a1c8fed7d403a5b8066e5103af5d4dd96450fe
+        run: |
+          curl -sSfL -o /tmp/musl-cross.tar.xz \
+            "https://github.com/cross-tools/musl-cross/releases/download/${MUSL_CROSS_RELEASE}/x86_64-unknown-linux-musl.tar.xz"
+          echo "${MUSL_CROSS_SHA256}  /tmp/musl-cross.tar.xz" | sha256sum -c -
+          sudo mkdir -p /opt/musl-cross
+          sudo tar -C /opt/musl-cross -xJf /tmp/musl-cross.tar.xz
+          echo "/opt/musl-cross/x86_64-unknown-linux-musl/bin" >> "$GITHUB_PATH"
       - name: Install toolchain
         run: rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2

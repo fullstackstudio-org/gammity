@@ -120,6 +120,19 @@ pub fn udp_output(port: u16) -> Value {
     json!({ "type": "udp", "id": "out", "address": "127.0.0.1", "port": port })
 }
 
+/// SRT output; `mode` is `"listener"` (on `127.0.0.1:port`) or `"caller"` (to it), with
+/// `passphrase` when given.
+pub fn srt_output(mode: &str, port: u16, passphrase: Option<&str>) -> Value {
+    let mut v = json!({
+        "type": "srt", "id": "srt", "mode": mode, "host": "127.0.0.1", "port": port,
+        "latency_ms": 200, "connect_timeout_s": 5
+    });
+    if let Some(p) = passphrase {
+        v["passphrase"] = p.into();
+    }
+    v
+}
+
 /// HTTP-TS output on the default path `/play/{id}`.
 pub fn http_output() -> Value {
     json!({ "type": "http_ts", "id": "http" })

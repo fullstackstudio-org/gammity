@@ -6,7 +6,6 @@ use std::net::SocketAddr;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use bytes::Bytes;
 use gammity_srt::{SrtOptions, SrtServer};
 use gammity_ts::packet::{PID_NULL, TS_PACKET_SIZE, TsPacket, set_cc, set_discontinuity};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -247,7 +246,7 @@ fn srt_options() -> SrtOptions {
 pub fn srt_caller_sender(port: u16, mut stream: LoopingStream) -> Sender {
     let task = tokio::spawn(async move {
         let remote = format!("127.0.0.1:{port}");
-        let mut conn = loop {
+        let conn = loop {
             match gammity_srt::connect(&remote, &srt_options()).await {
                 Ok(conn) => break conn,
                 Err(_) => tokio::time::sleep(Duration::from_millis(200)).await,
@@ -257,7 +256,7 @@ pub fn srt_caller_sender(port: u16, mut stream: LoopingStream) -> Sender {
         loop {
             let msg = stream.next_message(PACKETS_PER_MESSAGE);
             pacer.wait(msg.len()).await;
-            if conn.send(Bytes::from(msg)).await.is_err() {
+            if conn.send(&msg).is_err() {
                 return;
             }
         }
@@ -268,18 +267,18 @@ pub fn srt_caller_sender(port: u16, mut stream: LoopingStream) -> Sender {
 /// SRT listener on `port` that pushes `stream` to the first caller (gammity in caller mode).
 pub fn srt_listener_sender(port: u16, mut stream: LoopingStream) -> Sender {
     let task = tokio::spawn(async move {
-        let mut server = SrtServer::bind(port, &srt_options())
+        let mut server = SrtServer::bind(port, &srt_options(), None)
             .await
             .expect("bind SRT listener");
         while let Some(request) = server.next_request().await {
-            let Ok(mut conn) = request.accept().await else {
+            let Ok(conn) = request.accept().await else {
                 continue;
             };
             let mut pacer = Pacer::new(stream.rate());
             loop {
                 let msg = stream.next_message(PACKETS_PER_MESSAGE);
                 pacer.wait(msg.len()).await;
-                if conn.send(Bytes::from(msg)).await.is_err() {
+                if conn.send(&msg).is_err() {
                     break;
                 }
             }
@@ -303,6 +302,22 @@ pub fn ffmpeg_sender(fixture: &str, url: &str) -> ChildGuard {
         .arg(fixture_path(fixture))
         .args(["-c", "copy", "-f", "mpegts"])
         .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn ffmpeg");
+    ChildGuard(child)
+}
+
+/// ffmpeg receiving SRT from `url` (it retries in caller mode until the peer listens) and
+/// re-muxing it (`-c copy`) to UDP datagrams on `127.0.0.1:udp_port`: an external libsrt
+/// receiver for gammity's SRT output.
+pub fn ffmpeg_srt_receiver(url: &str, udp_port: u16) -> ChildGuard {
+    let child = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-i", url])
+        .args(["-map", "0", "-c", "copy", "-f", "mpegts"])
+        .arg(format!("udp://127.0.0.1:{udp_port}?pkt_size=1316"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
