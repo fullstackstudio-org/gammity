@@ -168,6 +168,20 @@ impl Validator {
         if s.ffmpeg_path.as_deref().is_some_and(str::is_empty) {
             self.error("settings.ffmpeg_path", "must not be empty");
         }
+        let f = &s.failover;
+        self.min("settings.failover.down_after_s", f.down_after_s, 1);
+        self.fail_on("settings.failover.fail_on", &f.fail_on);
+    }
+
+    fn fail_on(&mut self, path: &str, list: &[crate::model::FailOn]) {
+        if list.is_empty() {
+            self.error(path, "at least one condition is required");
+        }
+        for (k, item) in list.iter().enumerate() {
+            if list[..k].contains(item) {
+                self.error(&format!("{path}[{k}]"), "duplicate condition");
+            }
+        }
     }
 
     fn http(&mut self, c: &Config) {
@@ -548,11 +562,17 @@ impl Validator {
             if let Some(t) = input.timeout_s() {
                 self.min(&format!("{ibase}.timeout_s"), t, 1);
             }
+            if let Some(p) = input.priority() {
+                self.min(&format!("{ibase}.priority"), p, 1);
+            }
             self.input(&ibase, input);
         }
 
-        if let Some(t) = s.backup.timeout_s {
-            self.min(&format!("{base}.backup.timeout_s"), t, 1);
+        if let Some(t) = s.backup.down_after_s {
+            self.min(&format!("{base}.backup.down_after_s"), t, 1);
+        }
+        if let Some(list) = &s.backup.fail_on {
+            self.fail_on(&format!("{base}.backup.fail_on"), list);
         }
 
         self.processing(base, &s.processing);
@@ -740,6 +760,9 @@ impl Validator {
         match output {
             Output::Udp(o) => self.udp_output(base, o),
             Output::HttpTs(o) => {
+                if let Some(play) = &o.play {
+                    self.play_policy(&format!("{base}.play"), play);
+                }
                 if let Some(n) = o.max_clients {
                     self.min(&format!("{base}.max_clients"), n, 1);
                 }
@@ -755,7 +778,18 @@ impl Validator {
                 self.min(&format!("{base}.segment_s"), o.segment_s, 1);
                 self.min(&format!("{base}.window"), o.window, 1);
             }
-            Output::Srt(o) => self.srt_output(base, o),
+            Output::Srt(o) => {
+                self.srt_output(base, o);
+                if let Some(play) = &o.play {
+                    self.play_policy(&format!("{base}.play"), play);
+                    if play.require != PlayRequire::None {
+                        self.warn(
+                            &format!("{base}.play.require"),
+                            "is not enforced for SRT outputs yet: only allow/deny apply",
+                        );
+                    }
+                }
+            }
             Output::Preview(o) => {
                 self.min(&format!("{base}.interval_s"), o.interval_s, 1);
                 self.range(&format!("{base}.width"), o.width.into(), 16, 4096);

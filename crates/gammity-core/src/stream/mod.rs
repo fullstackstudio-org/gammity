@@ -3,8 +3,12 @@
 //! A stream takes chunks from its active input (a [`crate::SourceSubscription`]), runs them
 //! through a [`Pipeline`] (a [`Selector`] that copies packets into the stream's own
 //! [`TsBatch`], then a chain of in-place [`PacketStage`]s) and publishes the result on its
-//! stream bus in chunks of at most 7 packets.
+//! stream bus in chunks of at most 7 packets. Which input is active is decided by the
+//! stream's failover controller ([`backup::BackupController`]).
 
+pub mod backup;
+pub mod control;
+pub mod health;
 pub mod stages;
 pub(crate) mod task;
 
@@ -14,12 +18,14 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
+use crate::analyzer::AnalyzerHandle;
 use crate::batch::TsBatch;
 use crate::bus::STREAM_BUS_CAPACITY;
 use crate::chunk::TsChunk;
 use crate::output::OutputSpec;
 use crate::source::{Demand, SourceFactory};
 
+pub use control::BackupHandle;
 pub use task::StreamError;
 
 /// Identity of a stream (from the config).
@@ -78,10 +84,49 @@ impl Default for StreamSettings {
 /// One input slot of a stream: which source to use and what is needed from it.
 #[derive(Debug, Clone)]
 pub struct InputSlotSpec {
+    /// Input id from the config.
+    pub id: String,
     /// Builds (or identifies, via its key) the shared source.
     pub source: Arc<dyn SourceFactory>,
     /// What this input needs from the source (program numbers for MPTS, later DVB).
     pub demand: Demand,
+    /// Selected program, for the PSI health check (`None`: the first program of the PAT).
+    pub pnr: Option<u16>,
+    /// Failover priority, 1 = highest.
+    pub priority: u32,
+    /// Default grace after the input starts before it may count as unavailable (per type).
+    pub initial_delay: Duration,
+    /// Analyzer of the raw TS of this input, fed while the input runs.
+    pub analyzer: AnalyzerHandle,
+}
+
+impl InputSlotSpec {
+    /// A slot with id `id`, priority 1, an initial delay of 5 s and a fresh analyzer handle.
+    pub fn new(id: impl Into<String>, source: Arc<dyn SourceFactory>, demand: Demand) -> Self {
+        Self {
+            id: id.into(),
+            source,
+            demand,
+            pnr: None,
+            priority: 1,
+            initial_delay: Duration::from_secs(5),
+            analyzer: AnalyzerHandle::new(),
+        }
+    }
+
+    /// Sets the priority.
+    #[must_use]
+    pub fn with_priority(mut self, priority: u32) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    /// Sets the default initial delay.
+    #[must_use]
+    pub fn with_initial_delay(mut self, delay: Duration) -> Self {
+        self.initial_delay = delay;
+        self
+    }
 }
 
 /// Runtime description of one stream, built from the config by the reload logic (task 1.8).
@@ -91,8 +136,11 @@ pub struct StreamSpec {
     pub id: StreamId,
     /// Descriptive data.
     pub meta: StreamMeta,
-    /// Ordered input slots (redundancy later); for now only the first one is used.
+    /// Input slots in config order; the failover controller picks the active one.
     pub inputs: Vec<InputSlotSpec>,
+    /// Failover policy, manual selection and published controller state; lives as long as the
+    /// stream.
+    pub backup: BackupHandle,
     /// Builds the processing pipeline; called again on every (re)start of the stream task.
     pub pipeline: Arc<dyn PipelineFactory>,
     /// Outputs on the stream bus.
@@ -109,6 +157,12 @@ pub struct StageCtx {
     pub now: Instant,
     /// Index of the active input slot.
     pub input: usize,
+    /// During [`Pipeline::input_switch`] only: the PAT/PMT already known of the new input, so
+    /// the selector can switch to its program plan without waiting for the next PMT.
+    pub input_psi: Option<Arc<crate::analyzer::PsiSnapshot>>,
+    /// Program number to select from the input on air (`None`: the spec's `pnr`, or the first
+    /// program of the PAT).
+    pub input_pnr: Option<u16>,
     /// The selected program and its PID plan, published by the selector
     /// ([`stages::ProgramSelector`]) and read by the later stages. Replaced (never mutated)
     /// when the PSI changes.
@@ -121,6 +175,8 @@ impl StageCtx {
         Self {
             now,
             input,
+            input_psi: None,
+            input_pnr: None,
             program: None,
         }
     }

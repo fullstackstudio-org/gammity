@@ -3,6 +3,7 @@
   // of multiviewer tiles. Everything updates once a second from the WebSocket.
   import type { StreamRow, StreamState } from '../lib/api-types';
   import { api, errorText } from '../lib/api';
+  import { auth } from '../lib/auth.svelte';
   import { bitrate, capital, duration, int } from '../lib/format';
   import { live } from '../lib/live.svelte';
   import { prefs, type StreamFilter } from '../lib/prefs.svelte';
@@ -200,9 +201,11 @@
       <input type="checkbox" bind:checked={errorsFirst} />
       Errors first
     </label>
-    <button type="button" class="btn" aria-pressed={selecting} class:on={selecting} onclick={toggleSelecting}>
-      {selecting ? 'Done selecting' : 'Select'}
-    </button>
+    {#if auth.canOperate}
+      <button type="button" class="btn" aria-pressed={selecting} class:on={selecting} onclick={toggleSelecting}>
+        {selecting ? 'Done selecting' : 'Select'}
+      </button>
+    {/if}
     <div class="seg" role="group" aria-label="View">
       <button type="button" aria-pressed={prefs.streamView === 'lijst'} onclick={() => prefs.setView('lijst')}>
         <Icon name="list" size={16} /> List
@@ -213,7 +216,7 @@
     </div>
   </div>
 
-  {#if selecting}
+  {#if selecting && auth.canOperate}
     <div class="bulk" role="region" aria-label="Actions for the selection">
       <strong class="num">{selectedIds.length} {selectedIds.length === 1 ? 'stream' : 'streams'} selected</strong>
       <button type="button" class="btn small" onclick={toggleAll}>{allVisibleSelected ? 'Clear listed' : 'Select all listed'}</button>

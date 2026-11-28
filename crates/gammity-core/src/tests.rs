@@ -35,10 +35,8 @@ fn spec(
         meta: StreamMeta {
             name: id.to_owned(),
         },
-        inputs: vec![InputSlotSpec {
-            source: source.as_factory(),
-            demand: Demand::all(),
-        }],
+        inputs: vec![InputSlotSpec::new("in", source.as_factory(), Demand::all())],
+        backup: Default::default(),
         pipeline,
         outputs,
         settings,
@@ -150,7 +148,8 @@ async fn streams_with_the_same_source_key_share_one_source_task() {
     let stats = registry
         .source_stats(&crate::SourceKey::new("udp://239.255.0.1:1234"))
         .expect("registered");
-    assert_eq!(stats.subscribers.get(), 2);
+    // Per stream: the input monitor and the pipeline.
+    assert_eq!(stats.subscribers.get(), 4);
 
     feed(&source_a, 0, 3).await;
     assert!(
@@ -212,7 +211,7 @@ async fn a_panicking_stage_restarts_only_its_stream() {
         mock::wait_until(WAIT, || {
             registry
                 .source_stats(&crate::SourceKey::new("mock://shared"))
-                .is_some_and(|s| s.subscribers.get() == 2)
+                .is_some_and(|s| s.subscribers.get() == 4)
         })
         .await
     );
@@ -243,14 +242,15 @@ async fn stopping_leaves_no_tasks_behind() {
     );
     sup.apply(ApplyPlan::Add(s)).await;
     assert!(mock::wait_until(WAIT, || source.is_running() && out.running() == 2).await);
-    // registry runner + source + stream runner + stream task + 2 x (output runner + output).
-    assert_eq!(tracker.len(), 8);
+    // registry runner + source + stream runner + stream task + input monitor
+    // + 2 x (output runner + output).
+    assert_eq!(tracker.len(), 9);
 
     sup.apply(ApplyPlan::Remove(StreamId::new("s"))).await;
     assert_eq!(out.running(), 0);
     assert!(sup.view().streams().is_empty());
     // Only the lingering source remains, until the linger time passes.
-    assert_eq!(tracker.len(), 2);
+    assert!(mock::wait_until(WAIT, || tracker.len() == 2).await);
     assert!(source.is_running());
     tokio::time::sleep(crate::registry::LINGER + Duration::from_millis(10)).await;
     assert!(!source.is_running());

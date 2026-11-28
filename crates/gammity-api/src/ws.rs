@@ -24,7 +24,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::ApiState;
 use crate::dto::{
-    ClientMessage, ConfigChanged, ConfigInvalid, Hello, LogBatch, LogLine, ServerMessage, WsError,
+    ClientMessage, ConfigChanged, ConfigInvalid, Hello, LogBatch, LogLine, ServerMessage, UserRole,
+    WsError,
 };
 use crate::logs::LogFilter;
 use crate::stats_hub::HubFrame;
@@ -93,6 +94,7 @@ struct Topics {
 /// State of one connection.
 struct Conn<'a> {
     api: &'a ApiState,
+    role: UserRole,
     out: mpsc::Sender<Message>,
     limits: WsLimits,
     topics: Topics,
@@ -151,7 +153,10 @@ impl Conn<'_> {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             revision: config.revision.clone(),
             server_time_ms: now_ms(),
-            role: "admin".to_owned(),
+            role: serde_json::to_value(self.role)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_default(),
             config,
         };
         self.send(&ServerMessage::Hello(hello));
@@ -346,7 +351,7 @@ async fn writer<K>(
     WriterEnd::Done
 }
 
-/// Serves one WebSocket connection until it ends; see the module docs.
+/// Serves one WebSocket connection of an administrator until it ends; see the module docs.
 ///
 /// `socket` is any message stream and sink (an axum `WebSocket`, or a fake in tests).
 pub async fn run_connection<S, E, K>(
@@ -354,6 +359,22 @@ pub async fn run_connection<S, E, K>(
     api: &ApiState,
     limits: WsLimits,
     cancel: CancellationToken,
+) -> CloseReason
+where
+    S: Stream<Item = Result<Message, E>> + Sink<Message, Error = K> + Send + Unpin + 'static,
+    E: Send + 'static,
+    K: Send + 'static,
+{
+    run_connection_as(socket, api, limits, cancel, UserRole::Admin).await
+}
+
+/// Like [`run_connection`], for a client with `role` (announced in `hello`).
+pub async fn run_connection_as<S, E, K>(
+    socket: S,
+    api: &ApiState,
+    limits: WsLimits,
+    cancel: CancellationToken,
+    role: UserRole,
 ) -> CloseReason
 where
     S: Stream<Item = Result<Message, E>> + Sink<Message, Error = K> + Send + Unpin + 'static,
@@ -368,6 +389,7 @@ where
     let mut frames = api.hub().subscribe();
     let mut logs = api.logs().subscribe();
     let mut config_events = api.config().subscribe();
+    let mut stream_events = api.runtime().events().subscribe();
     let mut flush = tokio::time::interval(limits.log_flush);
     flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut check = tokio::time::interval((limits.stall_limit / 4).max(Duration::from_millis(10)));
@@ -375,6 +397,7 @@ where
 
     let mut conn = Conn {
         api,
+        role,
         out,
         limits,
         topics: Topics::default(),
@@ -426,6 +449,13 @@ where
             event = config_events.recv() => {
                 if let Ok(event) = event {
                     conn.on_config_event(&event);
+                }
+            }
+            event = stream_events.recv() => {
+                if let Ok(event) = event
+                    && conn.topics.streams
+                {
+                    conn.send(&ServerMessage::StreamEvent(crate::convert::stream_event(&event)));
                 }
             }
             _ = check.tick() => {}

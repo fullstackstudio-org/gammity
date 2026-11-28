@@ -8,11 +8,12 @@ import '@fontsource/barlow-condensed/latin-600.css';
 import '@fontsource/barlow-condensed/latin-700.css';
 import './app.css';
 import App from './App.svelte';
-import { live } from './lib/live.svelte';
+import { auth } from './lib/auth.svelte';
 import { initTheme } from './lib/theme.svelte';
 
 initTheme();
-live.start();
+// The dashboard (and its live socket) starts once the server confirmed who we are.
+void auth.check();
 
 const target = document.getElementById('app');
 if (!target) throw new Error('#app is missing from index.html');

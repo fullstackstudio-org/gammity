@@ -16,11 +16,13 @@
 //! - [`stats`]: atomic counters readable by the API.
 //! - [`stream::stages`]: the processor (program select, PID filter/remap, PSI carousel, CC fix).
 //! - [`analyzer`]: TS analysis per input and per stream.
+//! - [`access`]: access decisions for play clients ([`AccessDecider`], [`AccessGate`]).
 //! - [`session`]: registry of client sessions (HTTP-TS viewers and the like).
 //! - [`psi_snapshot`]: the latest PAT/PMT of a stream, for clients that join late.
 //! - [`runtime`]: per stream how the config was resolved (inputs, analyzers, problems).
 #![forbid(unsafe_code)]
 
+pub mod access;
 pub mod analyzer;
 pub mod batch;
 pub mod bus;
@@ -39,6 +41,7 @@ pub mod supervisor;
 #[cfg(any(test, feature = "test-util"))]
 pub mod mock;
 
+pub use access::{AccessDecider, AccessGate, AccessProtocol, AccessRequest, Decision, DenyKind};
 pub use analyzer::{Analyzer, AnalyzerHandle, AnalyzerSnapshot, AnalyzerStage};
 pub use batch::{BatchError, TsBatch};
 pub use bus::{
@@ -51,12 +54,19 @@ pub use output::{
 pub use psi_snapshot::PsiSnapshot;
 pub use registry::{RegistryConfig, RegistryError, SourceRegistry, SourceSubscription};
 pub use restart::{Backoff, RestartPolicy};
-pub use runtime::{InputRuntime, OutputProblem, RuntimeRegistry, StreamRuntime, StreamStatus};
+pub use runtime::{
+    InputRuntime, OutputProblem, RuntimeRegistry, SelectInputError, StreamRuntime, StreamStatus,
+};
 pub use session::{
     NewSession, Session, SessionError, SessionGuard, SessionId, SessionProtocol, SessionRegistry,
     SessionSnapshot,
 };
 pub use source::{Demand, Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus};
+pub use stream::backup::{BackupMode, BackupPolicy, Health};
+pub use stream::control::{
+    BackupHandle, BackupStatus, InputBackupStatus, StreamEvent, StreamEventKind, StreamEvents,
+    SwitchRecord,
+};
 pub use stream::stages::{PidMapping, ProcessingSpec, ProcessorFactory, PsiMode, PsiVersionStore};
 pub use stream::{
     CarryState, InputSlotSpec, PacketStage, PassAll, PassthroughPipeline, Pipeline,

@@ -24,9 +24,9 @@ use tokio_util::sync::CancellationToken;
 use crate::convert;
 use crate::dto::PidKind;
 use crate::dto::{
-    HistoryResponse, InputInfo, InputRef, OutputInfo, OutputState, ServerMessage, SessionInfo,
-    SessionsSnapshot, SessionsUpdate, StreamCounters, StreamRow, StreamState, StreamStatus,
-    StreamsSnapshot, StreamsUpdate, SystemInfo, SystemStats,
+    HistoryResponse, InputHealth, InputInfo, InputRef, OutputInfo, OutputState, ServerMessage,
+    SessionInfo, SessionsSnapshot, SessionsUpdate, StreamCounters, StreamRow, StreamState,
+    StreamStatus, StreamsSnapshot, StreamsUpdate, SystemInfo, SystemStats,
 };
 use crate::history::{BUCKET_SECONDS, FleetSecond, History, StreamSecond};
 use crate::sys;
@@ -473,16 +473,27 @@ impl StatsHub {
         let active = runtime.active_input(&sid).map(|i| i.id);
         let sessions: Vec<SessionInfo> = self.session_infos(&runtime.sessions(&sid));
 
+        let backup = rt.as_ref().map(|rt| rt.backup.status());
         let inputs = cfg
             .inputs
             .iter()
-            .map(|input| {
+            .enumerate()
+            .map(|(position, input)| {
                 let irt = rt
                     .as_ref()
                     .and_then(|rt| rt.inputs.iter().find(|i| i.id == input.id()));
+                let state = backup
+                    .as_ref()
+                    .and_then(|b| b.inputs.iter().find(|i| i.id == input.id()));
+                let running = state.is_some_and(|s| s.running);
+                // A stopped input's analyzer only holds counters of an earlier run.
                 let analyzer = irt
                     .and_then(|i| i.analyzer.as_ref())
+                    .filter(|_| running)
                     .map(|h| convert::analyzer_info(&h.snapshot()));
+                let (health, health_reason) = state.map_or((InputHealth::Stopped, None), |s| {
+                    convert::input_health(s.health)
+                });
                 InputInfo {
                     id: input.id().to_owned(),
                     kind: input.kind().to_owned(),
@@ -490,13 +501,26 @@ impl StatsHub {
                         .ok()
                         .and_then(|v| convert::target_of(&v)),
                     enabled: input.enabled(),
+                    priority: irt.map_or_else(
+                        || {
+                            input
+                                .priority()
+                                .unwrap_or_else(|| u32::try_from(position + 1).unwrap_or(u32::MAX))
+                        },
+                        |i| i.priority,
+                    ),
                     active: active.as_deref() == Some(input.id()),
+                    running,
+                    health,
+                    health_reason,
+                    health_since_s: state.and_then(|s| s.since_ms).map(|ms| ms / 1000),
                     signal: analyzer.as_ref().is_some_and(|a| a.onair),
                     error: irt.and_then(|i| i.error.clone()),
                     analyzer,
                 }
             })
             .collect();
+        let backup = backup.map_or_else(convert::empty_backup, |b| convert::backup_info(&b));
 
         let outputs = cfg
             .outputs
@@ -572,6 +596,7 @@ impl StatsHub {
                 .map(|rt| rt.warnings.clone())
                 .unwrap_or_default(),
             inputs,
+            backup,
             outputs,
             output_analyzer,
             counters,
@@ -852,6 +877,7 @@ mod tests {
             output_analyzer: gammity_core::AnalyzerHandle::new(),
             output_problems: Vec::new(),
             warnings: Vec::new(),
+            backup: gammity_core::BackupHandle::default(),
         };
         let bus = gammity_core::StreamBusTx::new(16);
         let info = StreamInfo {

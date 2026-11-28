@@ -88,6 +88,20 @@ impl Input {
         }
     }
 
+    /// The configured failover priority, if set (1 = highest).
+    #[must_use]
+    pub fn priority(&self) -> Option<u32> {
+        match self {
+            Self::Udp(i) => i.priority,
+            Self::Http(i) => i.priority,
+            Self::Hls(i) => i.priority,
+            Self::Srt(i) => i.priority,
+            Self::File(i) => i.priority,
+            Self::Dvb(i) => i.priority,
+            Self::Stream(i) => i.priority,
+        }
+    }
+
     /// Seconds without data before the input counts as failed, if set.
     #[must_use]
     pub fn timeout_s(&self) -> Option<u32> {
@@ -118,6 +132,10 @@ pub struct UdpInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 65535))]
     pub pnr: Option<u16>,
+    /// Failover priority, 1 = highest. Default: the position in the stream's input list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub priority: Option<u32>,
     /// Seconds without data before the input counts as failed. Default: 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
@@ -162,6 +180,10 @@ pub struct HttpInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 65535))]
     pub pnr: Option<u16>,
+    /// Failover priority, 1 = highest. Default: the position in the stream's input list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub priority: Option<u32>,
     /// Seconds without data before the input counts as failed. Default: 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
@@ -255,6 +277,10 @@ pub struct HlsInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 65535))]
     pub pnr: Option<u16>,
+    /// Failover priority, 1 = highest. Default: the position in the stream's input list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub priority: Option<u32>,
     /// Seconds without data before the input counts as failed. Default: 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
@@ -314,6 +340,10 @@ pub struct SrtInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 65535))]
     pub pnr: Option<u16>,
+    /// Failover priority, 1 = highest. Default: the position in the stream's input list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub priority: Option<u32>,
     /// Seconds without data before the input counts as failed. Default: 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
@@ -378,6 +408,10 @@ pub struct FileInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 65535))]
     pub pnr: Option<u16>,
+    /// Failover priority, 1 = highest. Default: the position in the stream's input list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub priority: Option<u32>,
     /// Seconds without data before the input counts as failed. Default: 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
@@ -412,6 +446,10 @@ pub struct DvbInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 65535))]
     pub pnr: Option<u16>,
+    /// Failover priority, 1 = highest. Default: the position in the stream's input list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub priority: Option<u32>,
     /// Seconds without data before the input counts as failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
@@ -434,6 +472,10 @@ pub struct StreamInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 65535))]
     pub pnr: Option<u16>,
+    /// Failover priority, 1 = highest. Default: the position in the stream's input list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub priority: Option<u32>,
     /// Seconds without data before the input counts as failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]

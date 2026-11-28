@@ -87,7 +87,6 @@ fn default_threads() -> usize {
 async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer) -> Result<()> {
     let tracker = TaskTracker::new();
     let mut engine = Engine::new(store.boot_settings(), tracker.clone());
-    let play = gammity_api::PlayState::new(engine.play().clone(), engine.view());
     let cancel = tokio_util::sync::CancellationToken::new();
     let (api, mut commands) = gammity_api::ApiState::new(
         engine.runtime().clone(),
@@ -95,6 +94,15 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         logs,
         cancel.child_token(),
     );
+    // Stream access: the built-in policy decides for every output that records sessions
+    // (HTTP-TS, SRT listeners); play requests resolve their user with the API's sessions.
+    engine
+        .play()
+        .sessions()
+        .access()
+        .set(Arc::new(gammity_api::PolicyDecider::new(store.clone())));
+    let play = gammity_api::PlayState::new(engine.play().clone(), engine.view())
+        .with_auth(api.auth().clone());
     // The EPG sources load and refresh on their own; the API serves their store.
     let epg = epg::start(&tracker, &cancel);
     let api = api.with_epg(epg.clone());
@@ -133,6 +141,9 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
                 Ok(ConfigEvent::Changed { .. }) | Err(RecvError::Lagged(_)) => {
                     let config = store.config();
                     play.set_trusted_proxies(config.http.trusted_proxies.clone());
+                    // Sessions of removed or disabled users end now (they are also refused
+                    // per request).
+                    api.auth().prune();
                     apply_config(&store, &mut engine, &mut listeners, &epg, &config).await;
                     if config.logging != applied_logging {
                         log.apply(&config.logging);

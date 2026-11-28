@@ -25,6 +25,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use bytes::Bytes;
 use gammity_config::model::{HlsContainer, HlsOutput};
+use gammity_core::access::enforce_max_duration;
 use gammity_core::session::REASON_STREAM_STOPPED;
 use gammity_core::stats::OutputStats;
 use gammity_core::{
@@ -82,6 +83,8 @@ pub struct HlsClient {
     pub user_agent: Option<String>,
     /// The authenticated user, if the access policy knows one.
     pub user: Option<String>,
+    /// Longest the session may last (from the access decision); applied when it opens.
+    pub max_duration: Option<Duration>,
     /// The raw `token` query parameter, if any (session key; never displayed).
     pub token: Option<String>,
     /// Query parameters, already sanitised (see `gammity_core::session::sanitize_query`).
@@ -237,6 +240,7 @@ impl HlsEndpoint {
             _ => ClientKey::Address(client.remote.map(|a| a.ip()), client.user_agent.clone()),
         };
         let now = Instant::now();
+        let max_duration = client.max_duration;
         let mut clients = self.lock();
         match clients.get_mut(&key) {
             Some(Entry::Live { guard, last_seen }) => {
@@ -271,6 +275,9 @@ impl HlsEndpoint {
             )
             .ok()?;
         let session = Arc::clone(guard.session());
+        if let Some(max) = max_duration {
+            enforce_max_duration(&session, max);
+        }
         clients.insert(
             key,
             Entry::Live {

@@ -97,6 +97,92 @@
       ],
       "type": "object"
     },
+    "BackupInfo": {
+      "description": "Failover state of a stream.",
+      "properties": {
+        "active": {
+          "description": "The input the controller chose.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "all_failed": {
+          "description": "Every input has failed.",
+          "type": "boolean"
+        },
+        "automatic": {
+          "description": "Automatic input selection (no manual selection).",
+          "type": "boolean"
+        },
+        "last_switch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SwitchInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The last switch."
+        },
+        "manual": {
+          "description": "Input selected by hand, when not automatic.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BackupModeInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Mode in force (`settings.failover` merged with the stream's `backup`)."
+        },
+        "on_air": {
+          "description": "The input on air; differs from `active` while a switch waits for the new input's\nPAT/PMT.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preparing": {
+          "description": "Standby inputs were started because the active input is unavailable.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "automatic",
+        "all_failed",
+        "preparing"
+      ],
+      "type": "object"
+    },
+    "BackupModeInfo": {
+      "description": "How a stream chooses its active input.",
+      "oneOf": [
+        {
+          "const": "active",
+          "description": "Priority failover with automatic return.",
+          "type": "string"
+        },
+        {
+          "const": "passive",
+          "description": "Cycle to the next input on failure; no automatic return.",
+          "type": "string"
+        },
+        {
+          "const": "disabled",
+          "description": "Manual switching only.",
+          "type": "string"
+        }
+      ]
+    },
     "ClientMessage": {
       "description": "Messages from the client to the server.",
       "oneOf": [
@@ -870,11 +956,36 @@
       ],
       "type": "object"
     },
+    "InputHealth": {
+      "description": "Health of an input as the failover controller sees it.",
+      "oneOf": [
+        {
+          "const": "stopped",
+          "description": "Not running (cold standby, disabled or unusable).",
+          "type": "string"
+        },
+        {
+          "const": "starting",
+          "description": "Running, not healthy yet, within its initial delay.",
+          "type": "string"
+        },
+        {
+          "const": "healthy",
+          "description": "Running and none of the `fail_on` conditions holds.",
+          "type": "string"
+        },
+        {
+          "const": "unhealthy",
+          "description": "Running and failing.",
+          "type": "string"
+        }
+      ]
+    },
     "InputInfo": {
       "description": "One input of a stream, in the stream detail.",
       "properties": {
         "active": {
-          "description": "The stream task uses this input.",
+          "description": "The input is on air (the stream task is fed from it).",
           "type": "boolean"
         },
         "analyzer": {
@@ -899,6 +1010,26 @@
             "null"
           ]
         },
+        "health": {
+          "$ref": "#/$defs/InputHealth",
+          "description": "Health as the failover controller sees it."
+        },
+        "health_reason": {
+          "description": "Why the input is unhealthy (`no_data`, `no_psi`, `scrambled`, `cc_errors`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "health_since_s": {
+          "description": "Seconds in the current health (healthy or unhealthy), when known.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "id": {
           "description": "Input id.",
           "type": "string"
@@ -906,6 +1037,16 @@
         "kind": {
           "description": "Input type.",
           "type": "string"
+        },
+        "priority": {
+          "description": "Failover priority, 1 = highest (configured, or the position in the list).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "running": {
+          "description": "The input runs: it is subscribed and analyzed (active, standby or higher priority kept\nfor the return).",
+          "type": "boolean"
         },
         "signal": {
           "description": "Data arrives on this input.",
@@ -923,7 +1064,10 @@
         "id",
         "kind",
         "enabled",
+        "priority",
         "active",
+        "running",
+        "health",
         "signal"
       ],
       "type": "object"
@@ -1045,6 +1189,57 @@
         "level",
         "target",
         "message"
+      ],
+      "type": "object"
+    },
+    "LoginRequest": {
+      "additionalProperties": false,
+      "description": "`POST /auth/login` request body.",
+      "properties": {
+        "password": {
+          "description": "Password.",
+          "type": "string"
+        },
+        "user": {
+          "description": "User name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "user",
+        "password"
+      ],
+      "type": "object"
+    },
+    "MeInfo": {
+      "description": "`GET /auth/me` and `POST /auth/login`: who the client is.",
+      "properties": {
+        "auth_enabled": {
+          "description": "Whether login is in effect (false: no users configured, localhost only).",
+          "type": "boolean"
+        },
+        "csrf_token": {
+          "description": "Token to send in `X-CSRF-Token` on mutating requests (session logins only).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "$ref": "#/$defs/UserRole",
+          "description": "Role."
+        },
+        "user": {
+          "description": "User (or API token) name; `None` for the anonymous localhost administrator when no\nusers are configured.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "role",
+        "auth_enabled"
       ],
       "type": "object"
     },
@@ -1426,6 +1621,28 @@
         }
       ]
     },
+    "SelectInputRequest": {
+      "additionalProperties": false,
+      "description": "`POST /streams/{id}/input`: select an input by hand, or return to automatic selection with\n`{ \"input\": null }` or `{ \"auto\": true }`. Runtime state only; nothing is written to the\nconfig.",
+      "properties": {
+        "auto": {
+          "description": "`true` returns to automatic selection.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "input": {
+          "default": null,
+          "description": "Input id to put on air; `null` returns to automatic selection.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "ServerMessage": {
       "description": "Messages from the server to the client.",
       "oneOf": [
@@ -1561,6 +1778,20 @@
           "properties": {
             "type": {
               "const": "error",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/StreamEventInfo",
+          "description": "A failover event of a stream (topic `streams`).",
+          "properties": {
+            "type": {
+              "const": "stream.event",
               "type": "string"
             }
           },
@@ -1844,6 +2075,50 @@
       ],
       "type": "object"
     },
+    "StreamEventInfo": {
+      "description": "An event of one stream (`stream.event`): input switches with their reason, inputs that go\ndown or come back, all inputs failed, manual selections.",
+      "properties": {
+        "at_ms": {
+          "description": "When, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "from": {
+          "description": "The previous input of a switch.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "input": {
+          "description": "The input concerned (the new input of a switch).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "description": "`input_switch`, `input_down`, `input_up`, `all_failed`, `stopped` or `manual`.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why, for people.",
+          "type": "string"
+        },
+        "stream": {
+          "description": "Stream id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stream",
+        "kind",
+        "reason",
+        "at_ms"
+      ],
+      "type": "object"
+    },
     "StreamRow": {
       "description": "One row of the stream table.",
       "properties": {
@@ -2036,12 +2311,16 @@
     "StreamStatus": {
       "description": "Everything about one stream (`GET /streams/{id}/status`).",
       "properties": {
+        "backup": {
+          "$ref": "#/$defs/BackupInfo",
+          "description": "Failover state."
+        },
         "counters": {
           "$ref": "#/$defs/StreamCounters",
           "description": "Datapath counters."
         },
         "inputs": {
-          "description": "All inputs in priority order.",
+          "description": "All inputs, in config order (each carries its priority).",
           "items": {
             "$ref": "#/$defs/InputInfo"
           },
@@ -2081,6 +2360,7 @@
         "summary",
         "warnings",
         "inputs",
+        "backup",
         "outputs",
         "output_analyzer",
         "counters",
@@ -2149,6 +2429,38 @@
         "seq",
         "changed",
         "removed"
+      ],
+      "type": "object"
+    },
+    "SwitchInfo": {
+      "description": "The last switch of the input on air.",
+      "properties": {
+        "at_ms": {
+          "description": "When, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "from": {
+          "description": "Previous input.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "Why, for people.",
+          "type": "string"
+        },
+        "to": {
+          "description": "New input.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "to",
+        "reason",
+        "at_ms"
       ],
       "type": "object"
     },
@@ -2354,6 +2666,31 @@
       ],
       "type": "object"
     },
+    "UserRole": {
+      "description": "Role of a dashboard user or API token.",
+      "oneOf": [
+        {
+          "const": "admin",
+          "description": "Everything.",
+          "type": "string"
+        },
+        {
+          "const": "operator",
+          "description": "Read access plus stream actions (restart, switch input, close sessions).",
+          "type": "string"
+        },
+        {
+          "const": "observer",
+          "description": "Read-only.",
+          "type": "string"
+        },
+        {
+          "const": "stream",
+          "description": "Stream delivery only; no API access.",
+          "type": "string"
+        }
+      ]
+    },
     "WsError": {
       "description": "A protocol error (`error`).",
       "properties": {
@@ -2403,8 +2740,17 @@
     "log_line": {
       "$ref": "#/$defs/LogLine"
     },
+    "login_request": {
+      "$ref": "#/$defs/LoginRequest"
+    },
+    "me": {
+      "$ref": "#/$defs/MeInfo"
+    },
     "reload": {
       "$ref": "#/$defs/ReloadResponse"
+    },
+    "select_input": {
+      "$ref": "#/$defs/SelectInputRequest"
     },
     "server_message": {
       "$ref": "#/$defs/ServerMessage"
@@ -2437,7 +2783,10 @@
     "client_message",
     "epg_source",
     "epg_channel",
-    "epg_now_next"
+    "epg_now_next",
+    "select_input",
+    "login_request",
+    "me"
   ],
   "title": "gammity API",
   "type": "object"

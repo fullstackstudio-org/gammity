@@ -12,6 +12,7 @@ import type {
   StreamRow,
   SystemStats,
 } from './api-types';
+import { auth } from './auth.svelte';
 import { api } from './api';
 import { shortRevision } from './format';
 import { streamsOf, type CfgStream } from './streamcfg';
@@ -66,6 +67,7 @@ class LiveState {
   private attempt = 0;
   private retryAt = 0;
   private started = false;
+  private ticking = false;
   private lastRevision = '';
 
   /** The streams in config order. */
@@ -81,13 +83,26 @@ class LiveState {
   start() {
     if (this.started) return;
     this.started = true;
-    window.setInterval(() => {
-      this.now = Date.now();
-      if (this.conn === 'closed') {
-        this.retryInSec = Math.max(0, Math.ceil((this.retryAt - this.now) / 1000));
-      }
-    }, 1000);
+    if (!this.ticking) {
+      this.ticking = true;
+      window.setInterval(() => {
+        this.now = Date.now();
+        if (this.conn === 'closed') {
+          this.retryInSec = Math.max(0, Math.ceil((this.retryAt - this.now) / 1000));
+        }
+      }, 1000);
+    }
+    this.attempt = 0;
     this.connect();
+  }
+
+  /** Closes the socket and stops reconnecting (after logout or when the session ended). */
+  stop() {
+    this.started = false;
+    const ws = this.ws;
+    this.ws = null;
+    ws?.close();
+    this.conn = 'closed';
   }
 
   /** Drops a session from the list right away (after the user closed it); the server confirms. */
@@ -118,6 +133,7 @@ class LiveState {
   }
 
   private connect() {
+    if (!this.started) return;
     this.conn = 'connecting';
     const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
     const ws = new WebSocket(`${scheme}://${window.location.host}/api/v1/ws`);
@@ -142,6 +158,11 @@ class LiveState {
       if (this.ws !== ws) return;
       this.ws = null;
       this.conn = 'closed';
+      // The server ends the socket when the session ended (logout, expiry, user removed);
+      // the upgrade of a reconnect would be refused, so ask who we are first.
+      void auth.check().then((status) => {
+        if (status === 'login') this.stop();
+      });
       const delay = Math.min(BACKOFF_START_MS * 2 ** this.attempt, BACKOFF_MAX_MS);
       this.attempt += 1;
       const jittered = delay + Math.random() * 250;

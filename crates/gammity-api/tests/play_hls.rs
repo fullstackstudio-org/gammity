@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use gammity_api::{PlayState, router_with_play, serve_router};
 use gammity_config::model::HlsOutput;
+use gammity_core::access::{AccessDecider, AccessProtocol, AccessRequest, Decision};
 use gammity_core::mock::{MockSourceFactory, wait_until};
 use gammity_core::{
     ApplyPlan, OutputId, OutputSpec, SessionProtocol, SessionRegistry, SourceRegistry, Supervisor,
@@ -21,6 +22,21 @@ use gammity_output::{HlsFactory, PlayRegistry};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
+
+/// Allows only `?token=good`, as user `alice`, and only for HLS.
+#[derive(Debug)]
+struct TokenOnly;
+
+#[async_trait::async_trait]
+impl AccessDecider for TokenOnly {
+    async fn decide(&self, request: &AccessRequest) -> Decision {
+        if request.protocol == AccessProtocol::Hls && request.token.as_deref() == Some("good") {
+            Decision::allow(Some("alice".into()))
+        } else {
+            Decision::unauthorized("token required")
+        }
+    }
+}
 
 const WAIT: Duration = Duration::from_secs(15);
 
@@ -173,6 +189,41 @@ async fn hls_playlist_and_segments_over_http() {
         r.header("access-control-allow-origin"),
         Some("https://player.example")
     );
+
+    // The access gate decides on every request with protocol `hls`; the playlist's token
+    // travels along to the segments and the decided user lands in the session.
+    sessions.access().set(Arc::new(TokenOnly));
+    let r = request(addr, "GET", "/hls/s1/index.m3u8").await;
+    assert_eq!(r.status, 401);
+    assert_eq!(
+        r.header("access-control-allow-origin"),
+        Some("https://player.example")
+    );
+    let r = request(addr, "GET", "/hls/s1/index.m3u8?token=good").await;
+    assert_eq!(r.status, 200);
+    let text = r.text();
+    let uri = text.lines().rfind(|l| !l.starts_with('#')).unwrap();
+    assert!(uri.ends_with("?token=good"));
+    assert_eq!(
+        request(addr, "GET", &format!("/hls/s1/{uri}")).await.status,
+        200
+    );
+    let bare = uri.split('?').next().unwrap();
+    assert_eq!(
+        request(addr, "GET", &format!("/hls/s1/{bare}"))
+            .await
+            .status,
+        401
+    );
+    assert!(
+        sessions
+            .snapshots()
+            .iter()
+            .any(|s| s.protocol == SessionProtocol::Hls && s.user.as_deref() == Some("alice"))
+    );
+    sessions
+        .access()
+        .set(Arc::new(gammity_core::access::AllowAll));
 
     if ffprobe_available() {
         let url = format!("http://{addr}/hls/s1/index.m3u8");

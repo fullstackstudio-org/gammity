@@ -1,5 +1,8 @@
 <script lang="ts">
+  import { auth } from './lib/auth.svelte';
+  import { live } from './lib/live.svelte';
   import { router } from './lib/router.svelte';
+  import Login from './pages/Login.svelte';
   import Banners from './lib/components/Banners.svelte';
   import TallyRibbon from './lib/components/TallyRibbon.svelte';
   import TopBar from './lib/components/TopBar.svelte';
@@ -12,7 +15,19 @@
   import StreamDetail from './pages/StreamDetail.svelte';
   import Streams from './pages/Streams.svelte';
   import System from './pages/System.svelte';
+
+  // The live socket runs only while someone is logged in.
+  $effect(() => {
+    if (auth.status === 'ready') live.start();
+    else if (auth.status === 'login') live.stop();
+  });
 </script>
+
+{#if auth.status === 'login'}
+  <Login />
+{:else if auth.status === 'checking'}
+  <div class="checking" aria-busy="true"></div>
+{:else}
 
 <div class="shell">
   <header class="chrome">
@@ -45,6 +60,8 @@
   </main>
 </div>
 
+{/if}
+
 <Toasts />
 
 <style>
@@ -57,6 +74,10 @@
     position: sticky;
     top: 0;
     z-index: 40;
+  }
+  .checking {
+    min-height: 100vh;
+    background: var(--paper);
   }
   main {
     flex: 1;

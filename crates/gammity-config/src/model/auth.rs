@@ -102,9 +102,12 @@ impl Default for PlayPolicy {
 pub enum Role {
     /// Full access.
     Admin,
+    /// Read access plus stream actions (restart, switch input, close sessions, refresh EPG);
+    /// no config or user changes.
+    Operator,
     /// Read-only access; secrets are redacted.
     Observer,
-    /// Access to stream delivery only.
+    /// Access to stream delivery only (play routes with `require: "user"`); no API.
     Stream,
 }
 

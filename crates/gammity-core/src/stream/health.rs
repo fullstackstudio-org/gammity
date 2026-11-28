@@ -1,0 +1,320 @@
+//! Health of the inputs of a stream, for the failover controller.
+//!
+//! Every input that runs has an input monitor ([`InputMonitor`]): a task that subscribes to the
+//! shared source and feeds an [`Analyzer`] with the raw TS. The subscription is what keeps the
+//! source running, so starting and stopping monitors is how the stream task starts and stops
+//! standby inputs. The analyzer publishes into the input's [`AnalyzerHandle`], which the API
+//! reads as well.
+//!
+//! [`HealthProbe`] turns what the handle publishes into the failover [`Conditions`] of the
+//! input. It is pure: the caller passes the time, so it is tested without a runtime.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use tokio_util::sync::CancellationToken;
+
+use crate::analyzer::{Analyzer, AnalyzerHandle, PsiSnapshot};
+use crate::bus::RecvError;
+use crate::registry::SourceRegistry;
+use crate::source::{Demand, SourceFactory};
+use crate::stream::backup::Conditions;
+
+/// An input counts as `no_data` when no packet, or no elementary-stream packet, arrived for
+/// this long.
+pub const NO_DATA_AFTER: Duration = Duration::from_secs(1);
+
+/// An input counts as `cc_errors` with at least this many continuity errors per second.
+pub const CC_ERRORS_PER_S: u64 = 10;
+
+/// Wait before an input monitor subscribes again after its source bus closed.
+const MONITOR_RETRY: Duration = Duration::from_secs(1);
+
+/// What a [`HealthProbe`] reads from an analyzer handle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HealthSample {
+    /// Packets analyzed.
+    pub packets: u64,
+    /// Elementary-stream packets analyzed.
+    pub es_packets: u64,
+    /// Continuity errors.
+    pub cc_errors: u64,
+    /// Scrambled packets in the last window.
+    pub scrambled: bool,
+    /// PAT and the PMT of the selected program are known.
+    pub psi: bool,
+}
+
+impl HealthSample {
+    /// Reads `handle`; `pnr` is the selected program (`None`: the first program of the PAT).
+    pub fn read(handle: &AnalyzerHandle, pnr: Option<u16>) -> Self {
+        Self {
+            packets: handle.packets(),
+            es_packets: handle.es_packets(),
+            cc_errors: handle.cc_errors(),
+            scrambled: handle.scrambled(),
+            psi: handle.psi().is_some_and(|psi| program_known(&psi, pnr)),
+        }
+    }
+}
+
+/// Whether the PAT and the PMT of the program (`pnr`, or the first program of the PAT) are
+/// known.
+pub fn program_known(psi: &PsiSnapshot, pnr: Option<u16>) -> bool {
+    let Some(pat) = &psi.pat else {
+        return false;
+    };
+    let number = match pnr {
+        Some(n) => n,
+        None => match pat.entries.iter().find(|e| e.program_number != 0) {
+            Some(e) => e.program_number,
+            None => return false,
+        },
+    };
+    psi.pmt(number).is_some()
+}
+
+/// Derives [`Conditions`] from successive [`HealthSample`]s.
+#[derive(Debug, Clone)]
+pub struct HealthProbe {
+    started: Instant,
+    last: HealthSample,
+    data_at: Option<Instant>,
+    es_at: Option<Instant>,
+    cc_window: (Instant, u64),
+    cc_bad: bool,
+}
+
+impl HealthProbe {
+    /// Starts probing at `now`; `baseline` are the counters at that moment (handles keep their
+    /// counters across restarts, so only growth counts).
+    pub fn new(baseline: HealthSample, now: Instant) -> Self {
+        Self {
+            started: now,
+            last: baseline,
+            data_at: None,
+            es_at: None,
+            cc_window: (now, baseline.cc_errors),
+            cc_bad: false,
+        }
+    }
+
+    /// When the data stopped, while the input is `no_data`: the last packet (or the last
+    /// elementary-stream packet, whichever is older), or the start of probing if none came. A
+    /// failover timer counts from there, so detecting the gap ([`NO_DATA_AFTER`]) does not delay
+    /// the switch.
+    pub fn no_data_since(&self, now: Instant) -> Option<Instant> {
+        let stale = |at: Option<Instant>| match at {
+            Some(t) if now.saturating_duration_since(t) < NO_DATA_AFTER => None,
+            Some(t) => Some(t),
+            None => Some(self.started),
+        };
+        match (stale(self.data_at), stale(self.es_at)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Takes a new sample and returns the conditions at `now`.
+    pub fn update(&mut self, sample: HealthSample, now: Instant) -> Conditions {
+        if sample.packets > self.last.packets {
+            self.data_at = Some(now);
+        }
+        if sample.es_packets > self.last.es_packets {
+            self.es_at = Some(now);
+        }
+        let (since, base) = self.cc_window;
+        let elapsed = now.saturating_duration_since(since);
+        if elapsed >= Duration::from_secs(1) {
+            let errors = sample.cc_errors.saturating_sub(base);
+            let secs = elapsed.as_secs_f64();
+            #[allow(clippy::cast_precision_loss)]
+            let rate = errors as f64 / secs;
+            #[allow(clippy::cast_precision_loss)]
+            let threshold = CC_ERRORS_PER_S as f64;
+            self.cc_bad = rate >= threshold;
+            self.cc_window = (now, sample.cc_errors);
+        }
+        self.last = sample;
+        let fresh = |at: Option<Instant>| {
+            at.is_some_and(|t| now.saturating_duration_since(t) < NO_DATA_AFTER)
+        };
+        Conditions {
+            no_data: !fresh(self.data_at) || !fresh(self.es_at),
+            no_psi: !sample.psi,
+            scrambled: sample.scrambled,
+            cc_errors: self.cc_bad,
+        }
+    }
+}
+
+/// A running input monitor; dropping it stops the task (and with it the subscription).
+#[derive(Debug)]
+pub(crate) struct InputMonitor {
+    cancel: CancellationToken,
+}
+
+impl Drop for InputMonitor {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+impl InputMonitor {
+    /// Starts a monitor of `factory`'s source that analyzes into `handle`. The handle's live
+    /// state is cleared right away, so nothing stale from an earlier run is read as current.
+    pub(crate) fn spawn(
+        registry: &SourceRegistry,
+        factory: Arc<dyn SourceFactory>,
+        demand: Demand,
+        handle: AnalyzerHandle,
+        parent: &CancellationToken,
+    ) -> Self {
+        handle.clear_live();
+        let cancel = parent.child_token();
+        registry.tracker().spawn(run_monitor(
+            registry.clone(),
+            factory,
+            demand,
+            handle,
+            cancel.clone(),
+        ));
+        Self { cancel }
+    }
+}
+
+/// Feeds the raw TS of one source into an analyzer until cancelled.
+async fn run_monitor(
+    registry: SourceRegistry,
+    factory: Arc<dyn SourceFactory>,
+    demand: Demand,
+    handle: AnalyzerHandle,
+    cancel: CancellationToken,
+) {
+    let mut analyzer = Analyzer::new(handle.clone());
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    while !cancel.is_cancelled() {
+        let mut sub = match registry.subscribe(&factory, demand.clone()) {
+            Ok(sub) => sub,
+            Err(e) => {
+                tracing::debug!(source = %factory.key(), "input monitor cannot subscribe: {e}");
+                tokio::select! {
+                    () = cancel.cancelled() => break,
+                    () = tokio::time::sleep(MONITOR_RETRY) => continue,
+                }
+            }
+        };
+        loop {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => break,
+                _ = tick.tick() => analyzer.tick(tokio::time::Instant::now()),
+                received = sub.rx().recv() => match received {
+                    Ok(chunk) => analyzer.feed_chunk(&chunk, tokio::time::Instant::now()),
+                    Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => break,
+                },
+            }
+        }
+        analyzer.reset();
+        tokio::select! {
+            () = cancel.cancelled() => break,
+            () = tokio::time::sleep(MONITOR_RETRY) => {}
+        }
+    }
+    handle.clear_live();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gammity_ts::{Pat, PatEntry, Pmt};
+
+    fn at(base: Instant, ms: u64) -> Instant {
+        base + Duration::from_millis(ms)
+    }
+
+    fn sample(packets: u64, es: u64, cc: u64, psi: bool) -> HealthSample {
+        HealthSample {
+            packets,
+            es_packets: es,
+            cc_errors: cc,
+            scrambled: false,
+            psi,
+        }
+    }
+
+    #[test]
+    fn no_data_after_a_second_without_packets_or_es() {
+        let t0 = Instant::now();
+        let mut p = HealthProbe::new(sample(100, 80, 0, false), t0);
+        // Counters that do not grow are no data, even if they are large.
+        assert!(p.update(sample(100, 80, 0, true), at(t0, 100)).no_data);
+        let c = p.update(sample(200, 150, 0, true), at(t0, 200));
+        assert!(!c.no_data);
+        assert!(!c.no_psi);
+        // Data stops: within a second still fine, after a second no data.
+        assert!(!p.update(sample(200, 150, 0, true), at(t0, 1100)).no_data);
+        assert!(p.update(sample(200, 150, 0, true), at(t0, 1200)).no_data);
+        // The failure is dated back to the last packet.
+        assert_eq!(p.no_data_since(at(t0, 1200)), Some(at(t0, 200)));
+        // Only PSI keeps flowing (a stalled upstream with a carousel): still no data.
+        p.update(sample(300, 150, 0, true), at(t0, 1300));
+        assert!(p.update(sample(400, 150, 0, true), at(t0, 2300)).no_data);
+        assert!(!p.update(sample(500, 160, 0, true), at(t0, 2400)).no_data);
+    }
+
+    #[test]
+    fn cc_errors_per_second() {
+        let t0 = Instant::now();
+        let mut p = HealthProbe::new(sample(0, 0, 0, true), t0);
+        assert!(!p.update(sample(10, 10, 5, true), at(t0, 1000)).cc_errors);
+        assert!(p.update(sample(20, 20, 25, true), at(t0, 2000)).cc_errors);
+        // The flag holds until the next full window.
+        assert!(p.update(sample(30, 30, 25, true), at(t0, 2500)).cc_errors);
+        assert!(!p.update(sample(40, 40, 26, true), at(t0, 3000)).cc_errors);
+    }
+
+    #[test]
+    fn program_known_follows_pnr() {
+        let mut psi = PsiSnapshot::default();
+        assert!(!program_known(&psi, None));
+        psi.pat = Some(Pat::new(
+            1,
+            0,
+            vec![
+                PatEntry {
+                    program_number: 0,
+                    pid: 0x10,
+                },
+                PatEntry {
+                    program_number: 7,
+                    pid: 0x100,
+                },
+                PatEntry {
+                    program_number: 8,
+                    pid: 0x200,
+                },
+            ],
+        ));
+        assert!(!program_known(&psi, None));
+        psi.pmts.push(crate::analyzer::PmtEntry {
+            pid: 0x200,
+            pmt: Pmt {
+                program_number: 8,
+                version: 0,
+                current_next: true,
+                section_number: 0,
+                last_section_number: 0,
+                pcr_pid: 0x201,
+                program_descriptors: Vec::new(),
+                streams: Vec::new(),
+            },
+        });
+        assert!(program_known(&psi, Some(8)));
+        assert!(!program_known(&psi, Some(7)));
+        // Without a pnr the first program of the PAT counts.
+        assert!(!program_known(&psi, None));
+    }
+}

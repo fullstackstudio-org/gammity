@@ -7,17 +7,20 @@
 //! Stream rules (matched on `id`; a disabled stream counts as absent):
 //!
 //! - identical: [`StreamChange::Unchanged`];
-//! - only `name`, `description`, `tags`, `play`, `epg` or `processing.service` differ:
-//!   [`StreamChange::UpdateMeta`] (a new service name only moves the SDT version)
+//! - only `name`, `description`, `tags`, `play`, `epg`, `backup` or `processing.service`
+//!   differ: [`StreamChange::UpdateMeta`] (a new service name only moves the SDT version, new
+//!   `backup` values reach the running failover controller)
 //!   (the datapath keeps running; `epg` will switch a carousel entry once EPG exists);
 //! - only `outputs` differ (possibly together with the fields above):
 //!   [`StreamChange::ReconcileOutputs`];
-//! - anything else (inputs, processing, backup, on_demand, ...): [`StreamChange::Restart`];
+//! - anything else (inputs, processing, on_demand, ...): [`StreamChange::Restart`];
 //! - new or newly enabled: [`StreamChange::Add`]; gone or disabled: [`StreamChange::Remove`].
 //!
 //! Global sections: `users`, `api_tokens`, `auth`, `logging` and `epg` are applied live;
 //! `http` rebinds listeners; `settings.flush_ms` restarts every running stream (it is a
-//! datapath tunable); `settings.threads` and the bus sizes need a process restart.
+//! datapath tunable); `settings.failover` is applied live (the failover controllers of the
+//! running streams get the new values); `settings.threads` and the bus sizes need a process
+//! restart.
 
 use std::fmt;
 
@@ -224,6 +227,7 @@ pub fn stream_change(old: &Stream, new: &Stream) -> StreamChange {
 
 /// The stream without the fields that can change while the stream task keeps running.
 ///
+/// `backup` reaches the running failover controller live.
 /// `processing.service` (and `name`, its fallback) reach a running stream live: the SDT is
 /// rebuilt with the next version and nothing else changes. The EIT default depends on whether
 /// the stream has an `epg` section, so the effective EIT setting counts instead of `epg`.
@@ -237,6 +241,7 @@ fn datapath(s: &Stream) -> Stream {
         tags: Vec::new(),
         epg: None,
         play: None,
+        backup: crate::model::Backup::default(),
         outputs: Vec::new(),
         processing,
         ..s.clone()
@@ -308,6 +313,7 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
         "preview_concurrency",
         &mut live,
     );
+    field(old.failover != new.failover, "failover", &mut live);
     for (action, fields) in [
         (SectionAction::ProcessRestartRequired, process),
         (SectionAction::RestartStreams, streams),
@@ -503,6 +509,37 @@ mod tests {
             restart_required(&a.settings, &b.settings),
             vec!["settings.threads", "settings.stream_bus_chunks"]
         );
+    }
+
+    #[test]
+    fn failover_changes_are_live() {
+        let a = config(&stream("a", OUT_UDP), "");
+        // Global failover defaults: a live settings change, no stream restarts.
+        let b = config(
+            &stream("a", OUT_UDP),
+            r#""settings": { "failover": { "down_after_s": 2, "warm_standby": true } },"#,
+        );
+        let d = diff(&a, &b);
+        assert_eq!(d.stream("a"), Some(StreamChange::Unchanged));
+        assert!(!d.needs(SectionAction::RestartStreams));
+        assert!(d.sections.iter().any(|s| s.section == Section::Settings
+            && s.action == SectionAction::Live
+            && s.fields == vec!["settings.failover".to_owned()]));
+        // Per-stream overrides: the stream keeps running.
+        let c = config(
+            &stream(
+                "a",
+                &format!(r#"{OUT_UDP}, "backup": {{ "mode": "passive", "return_after_s": 3 }}"#),
+            ),
+            "",
+        );
+        assert_eq!(diff(&a, &c).stream("a"), Some(StreamChange::UpdateMeta));
+        // A new priority is an input change and restarts the stream.
+        let e = config(
+            r#"{ "id": "a", "inputs": [{ "type": "file", "id": "a", "path": "/x.ts", "priority": 3 }], "outputs": [{ "type": "udp", "id": "u", "address": "127.0.0.1", "port": 5000 }] }"#,
+            "",
+        );
+        assert_eq!(diff(&a, &e).stream("a"), Some(StreamChange::Restart));
     }
 
     #[test]

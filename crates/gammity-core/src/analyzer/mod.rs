@@ -65,6 +65,8 @@ pub struct AnalyzerHandle(Arc<Shared>);
 
 struct Shared {
     packets: Counter,
+    /// Elementary-stream packets (not PSI/SI, not null), for the failover health check.
+    es_packets: Counter,
     cc_errors: Counter,
     sync_errors: Counter,
     tei_errors: Counter,
@@ -95,6 +97,7 @@ impl AnalyzerHandle {
     pub fn new() -> Self {
         Self(Arc::new(Shared {
             packets: Counter::default(),
+            es_packets: Counter::default(),
             cc_errors: Counter::default(),
             sync_errors: Counter::default(),
             tei_errors: Counter::default(),
@@ -130,6 +133,38 @@ impl AnalyzerHandle {
     /// Subscribes to PAT/PMT model changes.
     pub fn subscribe_psi(&self) -> watch::Receiver<Option<Arc<PsiSnapshot>>> {
         self.0.psi.subscribe()
+    }
+
+    /// Packets analyzed (same as the snapshot's `packets`, without copying the tables).
+    pub fn packets(&self) -> u64 {
+        self.0.packets.get()
+    }
+
+    /// Elementary-stream packets analyzed (not PSI/SI, not null packets).
+    pub fn es_packets(&self) -> u64 {
+        self.0.es_packets.get()
+    }
+
+    /// Continuity errors over all PIDs.
+    pub fn cc_errors(&self) -> u64 {
+        self.0.cc_errors.get()
+    }
+
+    /// Whether a scrambled packet was seen in the last closed window.
+    pub fn scrambled(&self) -> bool {
+        self.0.scrambled.get() != 0
+    }
+
+    /// Clears what describes the live signal (bitrate, on air, scrambled, PID table, PSI) when
+    /// nothing feeds this handle any more, for example a standby input that was stopped.
+    /// Counters stay.
+    pub fn clear_live(&self) {
+        let s = &self.0;
+        s.bitrate_bps.set(0);
+        s.onair.set(0);
+        s.scrambled.set(0);
+        s.pids.store(Arc::new(Vec::new()));
+        s.psi.send_if_modified(|psi| psi.take().is_some());
     }
 }
 
@@ -273,6 +308,9 @@ impl Analyzer {
         self.window_es_packets = self.window_es_packets.saturating_add(es);
         let s = &self.handle.0;
         s.packets.add(count);
+        if es > 0 {
+            s.es_packets.add(es);
+        }
         if cc_errors > 0 {
             s.cc_errors.add(cc_errors);
         }

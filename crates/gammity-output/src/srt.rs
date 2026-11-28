@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use gammity_config::model::{SrtMode, SrtOutput};
+use gammity_core::access::{AccessProtocol, AccessRequest, enforce_max_duration};
 use gammity_core::session::{
     REASON_CLIENT_CLOSED, REASON_SLOW_CONSUMER, REASON_STREAM_STOPPED, SessionProtocol,
 };
@@ -28,7 +29,8 @@ use gammity_core::{
     Session, SessionGuard, SessionRegistry, StreamId, TsChunk,
 };
 use gammity_srt::{
-    Sent, SrtConnection, SrtEndpoint, SrtError, SrtLinkStats, SrtOptions, SrtRequest, SrtServer,
+    RejectKind, Sent, SrtConnection, SrtEndpoint, SrtError, SrtLinkStats, SrtOptions, SrtRequest,
+    SrtServer,
 };
 use tokio::time::MissedTickBehavior;
 
@@ -363,6 +365,22 @@ impl SrtOutputTask {
         let stats = &f.stats;
         let peer = request.peer();
         let stream_id = request.stream_id();
+        // The access policy (CIDR lists for now; backends in task 3.4b) decides before the
+        // handshake is completed.
+        let mut access =
+            AccessRequest::new(f.stream.clone(), f.output.clone(), AccessProtocol::Srt);
+        access.ip = Some(peer.ip().to_canonical());
+        access.srt_streamid.clone_from(&stream_id);
+        let decision = f.sessions.access().decide(&access).await;
+        if !decision.allow {
+            stats.rejected.inc();
+            let reason = decision
+                .reason
+                .unwrap_or_else(|| "access denied".to_owned());
+            tracing::warn!(stream = %ctx.stream_id, output = %ctx.output_id, "SRT caller {peer} refused by the access policy: {reason}");
+            request.reject(RejectKind::Other(reason)).await;
+            return;
+        }
         let conn = match request.accept().await {
             Ok(conn) => conn,
             Err(SrtError::Rejected(kind)) => {
@@ -386,7 +404,7 @@ impl SrtOutputTask {
                 user_agent: None,
                 protocol: SessionProtocol::Srt,
                 peer_info: stream_id.map(|id| format!("streamid={id}")),
-                user: None,
+                user: decision.user,
                 query: Vec::new(),
                 parent_cancel: ctx.cancel.clone(),
             },
@@ -395,6 +413,9 @@ impl SrtOutputTask {
         match opened {
             Ok(guard) => {
                 stats.connections.inc();
+                if let Some(max) = decision.max_duration {
+                    enforce_max_duration(guard.session(), max);
+                }
                 tracing::info!(stream = %ctx.stream_id, output = %ctx.output_id, "SRT caller {peer} connected");
                 peers.push(Peer {
                     session: Arc::clone(guard.session()),

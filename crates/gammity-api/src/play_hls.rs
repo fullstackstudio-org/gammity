@@ -1,7 +1,9 @@
 //! HLS routes of the play router: `{base}/index.m3u8` and `{base}/{sequence}.ts` of the
 //! running HLS outputs (base `/hls/{id}` by default).
 //!
-//! Every request goes through the same access hook as HTTP-TS ([`PlayAccess::authorize`]).
+//! Every request (playlist and segments) goes through the same access gate as HTTP-TS
+//! (`SessionRegistry::access`, protocol `hls`); a play token signs the stream id, so the
+//! token of the playlist URL, which is appended to every segment URI, works for all of them.
 //! Responses carry the cache headers a CDN or player needs: the playlist must be re-read
 //! (`no-cache`), a segment never changes (its name is a sequence number that is never
 //! reused, so it gets a long `max-age` and `immutable`). Browsers (hls.js) need CORS: every
@@ -16,10 +18,11 @@ use std::task::{Context, Poll};
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
+use gammity_core::access::{AccessProtocol, AccessRequest, DenyKind};
 use gammity_core::session::sanitize_query;
 use gammity_output::{HlsClient, HlsReply};
 
-use super::{MAX_USER_AGENT, PlayRequest, PlayState, forwarded_client};
+use super::{MAX_USER_AGENT, PlayState, forwarded_client, raw_query};
 
 /// Path prefix of the default HLS routes; an unknown path below it is a 404, not the SPA.
 const HLS_PREFIX: &str = "/hls/";
@@ -29,7 +32,7 @@ const PLAYLIST_CACHE: &str = "no-cache";
 const SEGMENT_CACHE: &str = "max-age=86400, immutable";
 
 /// Serves `uri` if it is an HLS path. Returns `None` when it is not.
-pub(super) fn serve(
+pub(super) async fn serve(
     state: &PlayState,
     method: &Method,
     uri: &Uri,
@@ -72,34 +75,46 @@ pub(super) fn serve(
         return Some(with_cors(state, r));
     }
 
-    let trusted = state.trusted_proxies.load();
-    let remote = state
-        .access
-        .client_addr(forwarded_client(peer, headers, &trusted), headers);
-    let request = PlayRequest {
-        path,
-        query: uri.query(),
-        stream: endpoint.stream(),
-        output: endpoint.output(),
-        remote,
-        headers,
-    };
-    if let Err(denied) = state.access.authorize(&request) {
-        return Some(with_cors(
-            state,
-            (denied.status, format!("{}\n", denied.message)).into_response(),
-        ));
-    }
-
+    let remote = forwarded_client(peer, headers, &state.trusted_proxies.load());
+    let ip = remote.map(|a| a.ip().to_canonical());
     let user_agent = headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
         .map(|v| v.chars().take(MAX_USER_AGENT).collect::<String>());
     let token = uri.query().and_then(token_of);
+    let mut access = AccessRequest::new(
+        endpoint.stream().clone(),
+        endpoint.output().clone(),
+        AccessProtocol::Hls,
+    );
+    access.ip = ip;
+    access.user_agent.clone_from(&user_agent);
+    access.query = raw_query(uri.query());
+    access.token.clone_from(&token);
+    access.user = state
+        .auth
+        .as_ref()
+        .and_then(|auth| auth.identify(headers, ip).ok().flatten())
+        .and_then(|p| p.user);
+    let decision = state.registry.sessions().access().decide(&access).await;
+    if !decision.allow {
+        let status = match decision.deny {
+            DenyKind::Unauthorized => StatusCode::UNAUTHORIZED,
+            DenyKind::Forbidden => StatusCode::FORBIDDEN,
+        };
+        let reason = decision.reason.as_deref().unwrap_or("access denied");
+        tracing::debug!(stream = %endpoint.stream(), client = ?ip, %reason, "hls client refused");
+        return Some(with_cors(
+            state,
+            (status, format!("{reason}\n")).into_response(),
+        ));
+    }
+
     let client = HlsClient {
         remote,
         user_agent,
-        user: None,
+        user: decision.user,
+        max_duration: decision.max_duration,
         token,
         query: uri.query().map(sanitize_query).unwrap_or_default(),
         raw_query: uri.query().map(str::to_owned),

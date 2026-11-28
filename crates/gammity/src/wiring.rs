@@ -2,27 +2,30 @@
 //!
 //! Pure functions, no tasks: [`build_stream`] turns one [`Stream`] of the config into a
 //! [`StreamSpec`] for the supervisor plus the [`StreamRuntime`] record for the API. Parts of
-//! the config that this build does not implement yet (redundancy, ...) are ignored with a
+//! the config that this build does not implement yet (on demand, ...) are ignored with a
 //! warning instead of failing the stream; problems that make an input or output unusable are
 //! recorded in the runtime record.
 
+use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::Duration;
 
 use gammity_config::model::{
-    Input, Output, PassDrop, PidLayout as ConfigPidLayout, PidSelector, Processing,
-    PsiMode as ConfigPsiMode, Settings, Stream, TdtMode,
+    BackupMode as ConfigBackupMode, FailOn as ConfigFailOn, Failover, OnAllFailed, Output,
+    PassDrop, PidLayout as ConfigPidLayout, PidSelector, Processing, PsiMode as ConfigPsiMode,
+    Settings, Stream, TdtMode, default_initial_delay_s,
 };
+use gammity_core::stream::backup::{AllFailed, BackupMode, BackupPolicy, FailOn};
 use gammity_core::stream::stages::{
     Lang, Languages, LiveService, PidLayout, PidRef, ServiceSpec, SiPolicy, SiTables, TdtPolicy,
     codec_by_name,
 };
 use gammity_core::{
-    AnalyzerHandle, Demand, InputRuntime, InputSlotSpec, OutputId, OutputProblem, OutputSpec,
-    PidMapping, ProcessingSpec, ProcessorFactory, PsiMode, PsiVersionStore, SourceFactory,
-    StreamId, StreamMeta, StreamRuntime, StreamSettings, StreamSpec, StreamStatus,
+    AnalyzerHandle, BackupHandle, Demand, InputRuntime, InputSlotSpec, OutputId, OutputProblem,
+    OutputSpec, PidMapping, ProcessingSpec, ProcessorFactory, PsiMode, PsiVersionStore, SourceKey,
+    StreamEvents, StreamId, StreamMeta, StreamRuntime, StreamSettings, StreamSpec, StreamStatus,
 };
 use gammity_output::PlayRegistry;
 
@@ -35,6 +38,8 @@ pub struct WiringCtx<'a> {
     pub versions: &'a PsiVersionStore,
     /// Datapath tunables for every stream.
     pub settings: StreamSettings,
+    /// Global failover defaults (`settings.failover`).
+    pub failover: &'a Failover,
 }
 
 /// Live handles of a stream, kept by the caller across restarts so counters do not reset on a
@@ -46,17 +51,35 @@ pub struct StreamAnalyzers {
     /// SDT service settings (`processing.service`, falling back to the stream name); updated
     /// on every build, read by the running pipeline.
     pub service: LiveService,
+    /// Failover controller handle (policy, manual selection, state); the policy is updated on
+    /// every build.
+    pub backup: BackupHandle,
+    /// Analyzers of the raw TS per input id, with the key of the source they analyze (a new
+    /// source starts with fresh counters).
+    pub inputs: HashMap<String, (SourceKey, AnalyzerHandle)>,
 }
 
-/// One input the stream task uses, for the caller to attach an input analyzer to.
-#[derive(Debug, Clone)]
-pub struct UsedInput {
-    /// Input id from the config.
-    pub id: String,
-    /// Slot index in the stream task.
-    pub slot: usize,
-    /// The source factory (shared with the stream task through the source registry).
-    pub factory: Arc<dyn SourceFactory>,
+impl StreamAnalyzers {
+    /// Fresh handles whose failover events go to `events`.
+    #[must_use]
+    pub fn new(events: StreamEvents) -> Self {
+        Self {
+            backup: BackupHandle::new(events),
+            ..Self::default()
+        }
+    }
+
+    /// The analyzer of input `id` on source `key`, reused while both stay the same.
+    fn input(&mut self, id: &str, key: &SourceKey) -> AnalyzerHandle {
+        match self.inputs.get(id) {
+            Some((k, h)) if k == key => h.clone(),
+            _ => {
+                let h = AnalyzerHandle::new();
+                self.inputs.insert(id.to_owned(), (key.clone(), h.clone()));
+                h
+            }
+        }
+    }
 }
 
 /// Result of [`build_stream`].
@@ -64,10 +87,8 @@ pub struct UsedInput {
 pub struct BuiltStream {
     /// What the supervisor runs.
     pub spec: StreamSpec,
-    /// What the API shows (input analyzers are filled in by the caller).
+    /// What the API shows.
     pub runtime: StreamRuntime,
-    /// The inputs the stream task uses.
-    pub used_inputs: Vec<UsedInput>,
 }
 
 /// Datapath tunables from the settings. The bus capacity comes from the settings the process
@@ -94,28 +115,32 @@ pub fn output_fingerprint(output: &Output) -> u64 {
 
 /// Builds the runtime description of one (enabled) stream.
 ///
-/// For now one input is used: the first enabled input whose driver exists. All inputs are
-/// listed in the runtime record. A stream without a usable input is still built (without
-/// inputs, so it emits nothing) and gets [`StreamStatus::Failed`].
+/// Every enabled input whose driver exists becomes an input slot of the stream task, with its
+/// failover priority (the configured `priority`, else its position in the list); the failover
+/// controller decides which one is on air. All inputs are listed in the runtime record. A
+/// stream without a usable input is still built (without inputs, so it emits nothing) and gets
+/// [`StreamStatus::Failed`].
 #[must_use]
 pub fn build_stream(
     stream: &Stream,
     ctx: WiringCtx<'_>,
-    analyzers: &StreamAnalyzers,
+    analyzers: &mut StreamAnalyzers,
 ) -> BuiltStream {
     let id = StreamId::new(&stream.id);
     let base = format!("streams[id={}]", stream.id);
     let mut warnings = Vec::new();
 
     let mut inputs = Vec::new();
-    let mut slots = Vec::new();
-    let mut used_inputs = Vec::new();
-    let mut chosen: Option<&Input> = None;
-    for input in &stream.inputs {
+    let mut slots: Vec<InputSlotSpec> = Vec::new();
+    for (position, input) in stream.inputs.iter().enumerate() {
+        let priority = input
+            .priority()
+            .unwrap_or_else(|| u32::try_from(position + 1).unwrap_or(u32::MAX));
         let mut rt = InputRuntime {
             id: input.id().to_owned(),
             kind: input.kind().to_owned(),
             enabled: input.enabled(),
+            priority,
             slot: None,
             source: None,
             analyzer: None,
@@ -124,38 +149,42 @@ pub fn build_stream(
         if input.enabled() {
             match gammity_input::factory_for(input) {
                 Ok(factory) => {
-                    rt.source = Some(factory.key());
-                    if chosen.is_none() {
-                        let slot = slots.len();
-                        rt.slot = Some(slot);
-                        slots.push(InputSlotSpec {
-                            source: Arc::clone(&factory),
-                            demand: input
-                                .pnr()
-                                .map_or_else(Demand::all, |p| Demand::programs([p])),
-                        });
-                        used_inputs.push(UsedInput {
-                            id: input.id().to_owned(),
-                            slot,
-                            factory,
-                        });
-                        chosen = Some(input);
-                    }
+                    let key = factory.key();
+                    let analyzer = analyzers.input(input.id(), &key);
+                    rt.source = Some(key);
+                    rt.slot = Some(slots.len());
+                    rt.analyzer = Some(analyzer.clone());
+                    slots.push(InputSlotSpec {
+                        id: input.id().to_owned(),
+                        source: factory,
+                        demand: input
+                            .pnr()
+                            .map_or_else(Demand::all, |p| Demand::programs([p])),
+                        pnr: input.pnr(),
+                        priority,
+                        initial_delay: Duration::from_secs(u64::from(default_initial_delay_s(
+                            input.kind(),
+                        ))),
+                        analyzer,
+                    });
                 }
                 Err(e) => rt.error = Some(e.to_string()),
             }
         }
         inputs.push(rt);
     }
-    let enabled = stream.inputs.iter().filter(|i| i.enabled()).count();
-    if enabled > 1 {
-        warnings.push(format!(
-            "{base}.inputs: redundancy is not supported yet; only the first usable input is used"
-        ));
+    analyzers
+        .inputs
+        .retain(|input_id, _| slots.iter().any(|s| &s.id == input_id));
+    // A manual selection of an input that is gone ends; the stream is automatic again.
+    if analyzers
+        .backup
+        .manual()
+        .is_some_and(|m| !slots.iter().any(|s| s.id == m))
+    {
+        analyzers.backup.select(None);
     }
-    let status = if chosen.is_some() {
-        StreamStatus::Running
-    } else {
+    let status = if slots.is_empty() {
         let reasons: Vec<String> = inputs
             .iter()
             .filter_map(|i| i.error.as_ref().map(|e| format!("{}: {e}", i.id)))
@@ -167,17 +196,23 @@ pub fn build_stream(
                 format!("no usable input ({})", reasons.join("; "))
             },
         }
+    } else {
+        StreamStatus::Running
     };
 
+    // The selector follows the program number of the input on air (each slot carries its own).
     let processing = processing_spec(
         &stream.processing,
-        chosen.and_then(Input::pnr),
+        None,
         stream.epg.is_some(),
         &base,
         &mut warnings,
     );
     unsupported_stream_fields(stream, &base, &mut warnings);
     analyzers.service.set(service_spec(stream));
+    analyzers
+        .backup
+        .set_policy(backup_policy(stream, ctx.failover));
     let pipeline = ProcessorFactory::new(processing)
         .with_version_store(ctx.versions.clone(), id.clone())
         .with_output_analyzer(analyzers.output.clone())
@@ -205,6 +240,7 @@ pub fn build_stream(
             name: stream.name.clone().unwrap_or_else(|| stream.id.clone()),
         },
         inputs: slots,
+        backup: analyzers.backup.clone(),
         pipeline: Arc::new(pipeline),
         outputs,
         settings: ctx.settings,
@@ -216,11 +252,47 @@ pub fn build_stream(
         output_analyzer: analyzers.output.clone(),
         output_problems,
         warnings,
+        backup: analyzers.backup.clone(),
     };
-    BuiltStream {
-        spec,
-        runtime,
-        used_inputs,
+    BuiltStream { spec, runtime }
+}
+
+/// The failover policy of a stream: `settings.failover` with the stream's `backup` overrides.
+#[must_use]
+pub fn backup_policy(stream: &Stream, global: &Failover) -> BackupPolicy {
+    let eff = stream.backup.resolve(global);
+    let v = &eff.values;
+    let mut fail_on = FailOn {
+        no_data: false,
+        no_psi: false,
+        scrambled: false,
+        cc_errors: false,
+    };
+    for f in &v.fail_on {
+        match f {
+            ConfigFailOn::NoData => fail_on.no_data = true,
+            ConfigFailOn::NoPsi => fail_on.no_psi = true,
+            ConfigFailOn::Scrambled => fail_on.scrambled = true,
+            ConfigFailOn::CcErrors => fail_on.cc_errors = true,
+        }
+    }
+    let secs = |s: u32| Duration::from_secs(u64::from(s));
+    BackupPolicy {
+        mode: match eff.mode {
+            ConfigBackupMode::Active => BackupMode::Active,
+            ConfigBackupMode::Passive => BackupMode::Passive,
+            ConfigBackupMode::Disabled => BackupMode::Disabled,
+        },
+        down_after: secs(v.down_after_s.max(1)),
+        return_after: secs(v.return_after_s),
+        initial_delay: v.initial_delay_s.map(secs),
+        start_delay: secs(v.start_delay_s),
+        on_all_failed: match v.on_all_failed {
+            OnAllFailed::KeepLast => AllFailed::KeepLast,
+            OnAllFailed::Stop => AllFailed::Stop,
+        },
+        warm_standby: v.warm_standby,
+        fail_on,
     }
 }
 
@@ -447,67 +519,134 @@ mod tests {
     #[test]
     fn rebuilding_updates_the_live_service() {
         let (play, versions) = ctx_parts();
+        let failover = Failover::default();
         let ctx = WiringCtx {
             play: &play,
             versions: &versions,
             settings: StreamSettings::default(),
+            failover: &failover,
         };
-        let analyzers = StreamAnalyzers::default();
+        let mut analyzers = StreamAnalyzers::default();
         let a = stream(
             r#"{ "id": "a", "inputs": [{ "type": "file", "id": "f", "path": "/x.ts" }],
                  "processing": { "service": { "name": "One" } } }"#,
         );
-        let _ = build_stream(&a, ctx, &analyzers);
+        let _ = build_stream(&a, ctx, &mut analyzers);
         assert_eq!(analyzers.service.get().name.as_deref(), Some("One"));
         let b = stream(
             r#"{ "id": "a", "inputs": [{ "type": "file", "id": "f", "path": "/x.ts" }],
                  "processing": { "service": { "name": "Two" } } }"#,
         );
-        let _ = build_stream(&b, ctx, &analyzers);
+        let _ = build_stream(&b, ctx, &mut analyzers);
         assert_eq!(analyzers.service.get().name.as_deref(), Some("Two"));
     }
 
     #[test]
-    fn first_usable_input_and_failed_status() {
+    fn every_usable_input_is_a_slot_with_its_priority() {
         let (play, versions) = ctx_parts();
+        let failover = Failover::default();
         let ctx = WiringCtx {
             play: &play,
             versions: &versions,
             settings: StreamSettings::default(),
+            failover: &failover,
         };
         let s = stream(
             r#"{ "id": "a",
                  "inputs": [
                    { "type": "file", "id": "off", "path": "/x.ts", "enabled": false },
-                   { "type": "file", "id": "f", "path": "/y.ts" },
-                   { "type": "file", "id": "g", "path": "/z.ts" }
+                   { "type": "file", "id": "f", "path": "/y.ts", "pnr": 3 },
+                   { "type": "file", "id": "g", "path": "/z.ts", "priority": 1 }
                  ],
                  "outputs": [
                    { "type": "udp", "id": "u", "address": "127.0.0.1", "port": 5000 },
                    { "type": "http_ts", "id": "h", "enabled": false }
                  ] }"#,
         );
-        let built = build_stream(&s, ctx, &StreamAnalyzers::default());
+        let mut analyzers = StreamAnalyzers::default();
+        let built = build_stream(&s, ctx, &mut analyzers);
         assert_eq!(built.runtime.status, StreamStatus::Running);
-        assert_eq!(built.spec.inputs.len(), 1);
-        assert_eq!(built.used_inputs[0].id, "f");
+        let ids: Vec<&str> = built.spec.inputs.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, vec!["f", "g"]);
+        // Priority: configured, else the position in the list (disabled inputs count).
+        let prios: Vec<u32> = built.spec.inputs.iter().map(|i| i.priority).collect();
+        assert_eq!(prios, vec![2, 1]);
+        assert_eq!(built.spec.inputs[0].pnr, Some(3));
         let slots: Vec<Option<usize>> = built.runtime.inputs.iter().map(|i| i.slot).collect();
-        assert_eq!(slots, vec![None, Some(0), None]);
+        assert_eq!(slots, vec![None, Some(0), Some(1)]);
+        let rt_prios: Vec<u32> = built.runtime.inputs.iter().map(|i| i.priority).collect();
+        assert_eq!(rt_prios, vec![1, 2, 1]);
+        assert!(built.runtime.inputs[1].analyzer.is_some());
         assert_eq!(built.spec.outputs.len(), 1);
         assert!(
-            built
+            !built
                 .runtime
                 .warnings
                 .iter()
                 .any(|w| w.contains("redundancy"))
         );
+        // A rebuild keeps the analyzer handles of unchanged inputs.
+        let first = built.spec.inputs[1].analyzer.clone();
+        let mut packet = [0xFFu8; 188];
+        packet[..4].copy_from_slice(&[0x47, 0x01, 0x00, 0x10]);
+        gammity_core::Analyzer::new(first).feed(&packet, tokio::time::Instant::now());
+        let again = build_stream(&s, ctx, &mut analyzers);
+        assert_eq!(again.spec.inputs[1].analyzer.packets(), 1, "same handle");
+        assert_eq!(analyzers.inputs.len(), 2);
 
         let none = stream(
             r#"{ "id": "b", "inputs": [{ "type": "file", "id": "off", "path": "/x.ts", "enabled": false }] }"#,
         );
-        let built = build_stream(&none, ctx, &StreamAnalyzers::default());
+        let built = build_stream(&none, ctx, &mut StreamAnalyzers::default());
         assert!(matches!(built.runtime.status, StreamStatus::Failed { .. }));
         assert!(built.spec.inputs.is_empty());
+    }
+
+    #[test]
+    fn backup_policy_merges_global_defaults_and_stream_overrides() {
+        use gammity_core::stream::backup::{AllFailed, BackupMode};
+        let global: Failover = serde_json::from_str(
+            r#"{ "down_after_s": 3, "return_after_s": 20, "warm_standby": true,
+                 "fail_on": ["no_data"] }"#,
+        )
+        .expect("failover");
+        let plain =
+            stream(r#"{ "id": "a", "inputs": [{ "type": "file", "id": "f", "path": "/x.ts" }] }"#);
+        let p = backup_policy(&plain, &global);
+        assert_eq!(p.mode, BackupMode::Active);
+        assert_eq!(p.down_after, Duration::from_secs(3));
+        assert_eq!(p.return_after, Duration::from_secs(20));
+        assert_eq!(p.start_delay, Duration::from_secs(5));
+        assert_eq!(p.initial_delay, None);
+        assert!(p.warm_standby);
+        assert!(p.fail_on.no_data && !p.fail_on.no_psi);
+
+        let over = stream(
+            r#"{ "id": "a", "inputs": [{ "type": "file", "id": "f", "path": "/x.ts" }],
+                 "backup": { "mode": "passive", "down_after_s": 7, "warm_standby": false,
+                             "on_all_failed": "stop", "initial_delay_s": 2,
+                             "fail_on": ["no_psi", "scrambled"] } }"#,
+        );
+        let p = backup_policy(&over, &global);
+        assert_eq!(p.mode, BackupMode::Passive);
+        assert_eq!(p.down_after, Duration::from_secs(7));
+        assert_eq!(p.return_after, Duration::from_secs(20), "global value");
+        assert_eq!(p.initial_delay, Some(Duration::from_secs(2)));
+        assert_eq!(p.on_all_failed, AllFailed::Stop);
+        assert!(!p.warm_standby);
+        assert!(!p.fail_on.no_data && p.fail_on.no_psi && p.fail_on.scrambled);
+
+        // Building a stream pushes its policy into the live handle.
+        let (play, versions) = ctx_parts();
+        let ctx = WiringCtx {
+            play: &play,
+            versions: &versions,
+            settings: StreamSettings::default(),
+            failover: &global,
+        };
+        let mut analyzers = StreamAnalyzers::default();
+        let _ = build_stream(&over, ctx, &mut analyzers);
+        assert_eq!(analyzers.backup.policy(), p);
     }
 
     #[test]
