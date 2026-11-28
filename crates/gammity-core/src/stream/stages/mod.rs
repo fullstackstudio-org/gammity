@@ -8,8 +8,8 @@
 //!   path needs no lock. The selector also forwards SI that passes (CAT, NIT, TDT/TOT) and
 //!   rewrites the EIT of the selected service to the outgoing ids.
 //! - [`FilterRemap`] applies the plan's PID table in place (drop, remap, PCR-only).
-//! - [`PsiCarousel`] inserts the regenerated PAT/PMT/SDT (and a generated TDT) at their
-//!   interval.
+//! - [`PsiCarousel`] inserts the regenerated PAT/PMT/SDT (and a generated TDT and EIT) at
+//!   their interval.
 //! - [`CcFix`] keeps continuity counters continuous across input switches.
 //!
 //! [`ProcessingSpec`] is the core-side description of `processing` in the config; PID
@@ -18,6 +18,7 @@
 
 pub mod carousel;
 pub mod cc_fix;
+pub mod eit_feed;
 pub mod filter_remap;
 pub mod layout;
 pub mod psi_builder;
@@ -33,8 +34,9 @@ use gammity_ts::{Pat, Pmt};
 use crate::analyzer::{AnalyzerHandle, AnalyzerStage};
 use crate::stream::{PacketStage, Pipeline, PipelineFactory, StageCtx, StreamId};
 
-pub use carousel::{Carousel, CarouselError, PsiCarousel, PsiVersionStore, TableKey};
+pub use carousel::{Carousel, CarouselError, PsiCarousel, PsiVersionStore, TableKey, TablePart};
 pub use cc_fix::CcFix;
+pub use eit_feed::{EitFeed, LiveEit, SiPart, SiTable};
 pub use filter_remap::{FilterRemap, PidAction, PidTable};
 pub use layout::{CODEC_NAMES, Lang, Languages, PidLayout, PidRef, codec_by_name};
 pub use psi_builder::{InputService, LiveService, PmtHook, ServiceSpec};
@@ -69,6 +71,19 @@ pub enum SiPolicy {
     Drop,
 }
 
+/// Handling of the EIT actual of the selected service (PID 0x12) in regenerate mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EitPolicy {
+    /// Forward it with the ids rewritten to the outgoing ones.
+    #[default]
+    Pass,
+    /// Remove it.
+    Drop,
+    /// Remove it and send the EIT generated from the stream's EPG channel instead (see
+    /// [`LiveEit`] and [`ProcessorFactory::with_eit`]).
+    Generate,
+}
+
 /// Handling of TDT/TOT (PID 0x14) in regenerate mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TdtPolicy {
@@ -77,7 +92,9 @@ pub enum TdtPolicy {
     Pass,
     /// Remove them.
     Drop,
-    /// Remove them and send a TDT from the system clock every [`TDT_INTERVAL`].
+    /// Remove them and send a TDT from the system clock every [`TDT_INTERVAL`]. No TOT is
+    /// generated: the config has no time zone or country for its `local_time_offset`
+    /// descriptor (AD-12 does not define one), and a TOT without one adds nothing to the TDT.
     Generate,
 }
 
@@ -87,8 +104,8 @@ pub enum TdtPolicy {
 pub struct SiTables {
     /// NIT (PID 0x10, forwarded unchanged).
     pub nit: SiPolicy,
-    /// EIT actual of the selected service (PID 0x12, ids rewritten).
-    pub eit: SiPolicy,
+    /// EIT actual of the selected service (PID 0x12, ids rewritten), or generated.
+    pub eit: EitPolicy,
     /// CAT (PID 0x01, forwarded unchanged).
     pub cat: SiPolicy,
     /// TDT/TOT (PID 0x14).
@@ -100,7 +117,7 @@ impl Default for SiTables {
     fn default() -> Self {
         Self {
             nit: SiPolicy::Drop,
-            eit: SiPolicy::Pass,
+            eit: EitPolicy::Pass,
             cat: SiPolicy::Drop,
             tdt: TdtPolicy::Pass,
         }
@@ -232,6 +249,7 @@ pub struct ProcessorFactory {
     versions: Option<(PsiVersionStore, StreamId)>,
     analyzer: Option<AnalyzerHandle>,
     service: LiveService,
+    eit: Option<LiveEit>,
     hooks: Arc<[Arc<dyn PmtHook>]>,
 }
 
@@ -243,6 +261,7 @@ impl ProcessorFactory {
             versions: None,
             analyzer: None,
             service: LiveService::default(),
+            eit: None,
             hooks: Arc::from(Vec::new()),
         }
     }
@@ -268,6 +287,19 @@ impl ProcessorFactory {
     pub fn with_service(mut self, service: LiveService) -> Self {
         self.service = service;
         self
+    }
+
+    /// Takes the generated EIT from `eit` (used when the spec's EIT policy is
+    /// [`EitPolicy::Generate`]). New feeds reach running pipelines without a restart.
+    #[must_use]
+    pub fn with_eit(mut self, eit: LiveEit) -> Self {
+        self.eit = Some(eit);
+        self
+    }
+
+    /// The live EIT handle, if any.
+    pub fn eit(&self) -> Option<&LiveEit> {
+        self.eit.as_ref()
     }
 
     /// Adds a hook that may adjust the descriptors of the regenerated PMT.
@@ -296,6 +328,9 @@ impl PipelineFactory for ProcessorFactory {
             PsiCarousel::new(Arc::clone(&self.spec)).with_service(self.service.clone());
         if let Some((store, stream)) = &self.versions {
             carousel = carousel.with_version_store(store.clone(), stream.clone());
+        }
+        if let Some(eit) = &self.eit {
+            carousel = carousel.with_eit(eit.clone());
         }
         let mut stages: Vec<Box<dyn PacketStage>> = vec![
             Box::new(FilterRemap::new()),

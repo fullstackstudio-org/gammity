@@ -155,13 +155,24 @@ impl Gammity {
     /// Starts gammity with the given `streams` (a JSON array) and an HTTP listener on a free
     /// loopback port, and waits until that listener accepts connections.
     pub fn start(streams: serde_json::Value) -> Self {
+        Self::start_with(serde_json::json!({}), streams)
+    }
+
+    /// Like [`Gammity::start`], with more top-level config sections (`extra` is a JSON object
+    /// merged into the config, for example `{"epg": {...}}`).
+    pub fn start_with(extra: serde_json::Value, streams: serde_json::Value) -> Self {
         let dir = TempDir::new("run");
         let http_port = tcp_port();
-        let config = serde_json::json!({
+        let mut config = serde_json::json!({
             "version": 1,
             "http": { "listeners": [{ "bind": format!("127.0.0.1:{http_port}") }] },
             "streams": streams,
         });
+        if let (Some(config), Some(extra)) = (config.as_object_mut(), extra.as_object()) {
+            for (k, v) in extra {
+                config.insert(k.clone(), v.clone());
+            }
+        }
         let config_path = dir.path().join("gammity.json");
         std::fs::write(
             &config_path,

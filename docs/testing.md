@@ -74,6 +74,9 @@ Paths:
 - SRT interop with ffmpeg and `srt-live-transmit` in both modes (`tests/external_peers.rs`).
 - MPTS with three programs: `pnr` 101, 102, 103 (audio only), and the behavior without `pnr` (first
   program).
+- EPG (`tests/epg.rs`): an XMLTV file written by the test (programmes around the current time, non-ASCII
+  titles) as EPG source of a file -> HTTP-TS stream; the generated EIT present/following and schedule are
+  checked with our own parser and `tsp -P tables --pid 0x12` (titles and start times).
 
 Each path runs without processing, with `drop_pids` (audio dropped) and with `pid_map` (video to `0x200`, or
 `0x250` when the fixture uses that PID itself as PMT PID), and a few paths with both at once.
