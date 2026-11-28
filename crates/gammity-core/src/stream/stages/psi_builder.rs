@@ -27,7 +27,7 @@ use gammity_ts::{KnownDescriptor, Pat, PatEntry, Pmt, PmtStream, Sdt, SdtService
 use crate::analyzer::psi::PidSet;
 use crate::stream::stages::eit_feed::EitFeed;
 use crate::stream::stages::filter_remap::{PidAction, PidTable};
-use crate::stream::stages::layout::resolve;
+use crate::stream::stages::layout::{Layout, resolve};
 use crate::stream::stages::{
     EitPolicy, InputProgram, OutputPsi, ProcessingSpec, SiPolicy, TdtPolicy,
 };
@@ -58,8 +58,18 @@ pub fn build_output(
     input: &InputProgram,
     hooks: &[Arc<dyn PmtHook>],
 ) -> (PidTable, OutputPsi, Option<u16>) {
+    build_output_with_layout(spec, input, &resolve(spec, input), hooks)
+}
+
+/// [`build_output`] with a layout decided by the caller instead of [`resolve`] (the
+/// multiplexer assigns PIDs from its own blocks). `layout` must describe `input`.
+pub fn build_output_with_layout(
+    spec: &ProcessingSpec,
+    input: &InputProgram,
+    layout: &Layout,
+    hooks: &[Arc<dyn PmtHook>],
+) -> (PidTable, OutputPsi, Option<u16>) {
     let pmt = &input.pmt;
-    let layout = resolve(spec, input);
     let mut table = PidTable::drop_all();
     let mut used = PidSet::default();
 
