@@ -31,7 +31,7 @@ use std::{
 use bytes::{Bytes, BytesMut};
 use gammity_config::{
     diff::AdapterChange,
-    model::{Adapter, PidFilterMode},
+    model::{Adapter, PidFilterMode, Tune},
 };
 use gammity_core::{Demand, SourceBusTx, TsChunk, stats::SourceStats};
 use gammity_ts::aligner::{Aligned, TsAligner};
@@ -44,6 +44,10 @@ use crate::{
     diseqc::{SecOutcome, run_sequence},
     params::{ParamError, Prepared, prepare},
     pidplan::{PlanInput, Planned, plan},
+    scan::{
+        Queue, ScanJob, ScanMode, ScanProgress, ScanState, ScanTransponder, TransponderOrigin,
+        band_tunes, is_complete, lcn_map, nit_transponders, orbital_position, same_transponder,
+    },
     si::{AdapterServices, CaHook, SiMonitor},
     status::{AdapterEvent, AdapterEventKind, AdapterStatus, FilterMode, SignalStatus},
     time::Sleeper,
@@ -67,6 +71,7 @@ pub(crate) struct TaskEnv {
     pub ca_hook: Arc<dyn CaHook>,
     pub time_unit: Duration,
     pub events: broadcast::Sender<AdapterEvent>,
+    pub scan_updates: broadcast::Sender<Arc<ScanProgress>>,
     pub runtime: tokio::runtime::Handle,
 }
 
@@ -119,6 +124,12 @@ pub(crate) struct Shared {
     pub generation_tx: watch::Sender<u64>,
     pub si_pids: PidSet,
     pub events: broadcast::Sender<AdapterEvent>,
+    /// The running scan, or the result of the last one.
+    pub scan: watch::Sender<Option<Arc<ScanProgress>>>,
+    /// The cancel token of the running scan.
+    pub scan_cancel: std::sync::Mutex<Option<CancellationToken>>,
+    /// Set while an interrupting scan has the device: the pump publishes nothing on the bus.
+    pub scanning: AtomicBool,
     /// Cancelled when the adapter stops for good.
     pub stopped: CancellationToken,
     next_attachment: AtomicU64,
@@ -202,6 +213,8 @@ pub(crate) enum ControlCmd {
     ReadFailed(Failure),
     /// Close and open again now.
     Restart(String),
+    /// Run an interrupting scan (the control thread has the device for it).
+    Scan(ScanJob),
     /// Stop for good.
     Stop,
 }
@@ -241,6 +254,9 @@ impl AdapterTask {
             generation_tx: watch::Sender::new(0),
             si_pids: PidSet::new(),
             events: env.events.clone(),
+            scan: watch::Sender::new(None),
+            scan_cancel: std::sync::Mutex::new(None),
+            scanning: AtomicBool::new(false),
             stopped: CancellationToken::new(),
             next_attachment: AtomicU64::new(0),
         });
@@ -298,6 +314,24 @@ impl AdapterTask {
     /// Closes and opens the device again.
     pub fn restart(&self, reason: &str) {
         let _ = self.control.send(ControlCmd::Restart(reason.to_owned()));
+    }
+
+    /// Starts a scan: `current` as a task beside the adapter, the others on the control
+    /// thread.
+    pub fn scan(&self, job: ScanJob, env: &TaskEnv) {
+        *self
+            .shared
+            .scan_cancel
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(job.cancel.clone());
+        if job.request.mode == ScanMode::Current {
+            env.runtime
+                .spawn(scan_current(Arc::clone(&self.shared), job, env.time_unit));
+        } else if let Err(std_mpsc::SendError(ControlCmd::Scan(job))) =
+            self.control.send(ControlCmd::Scan(job))
+        {
+            job.finish(ScanState::Failed, Some("the adapter stopped".to_owned()));
+        }
     }
 
     /// Stops everything; returns whether the control thread ended within [`STOP_TIMEOUT`]
@@ -478,6 +512,7 @@ impl Control {
             ControlCmd::NoData => self.machine.no_data(now),
             ControlCmd::ReadFailed(failure) => self.machine.on_failure(now, &failure),
             ControlCmd::Restart(reason) => self.machine.restart(now, &reason),
+            ControlCmd::Scan(job) => self.run_scan(&job),
             ControlCmd::Stop => self.stop = true,
         }
     }
@@ -724,6 +759,426 @@ impl Control {
     }
 }
 
+// -- interrupting scans --------------------------------------------------------------------
+
+/// What happened to the adapter while a scan had it, to be acted on afterwards.
+#[derive(Debug, Default)]
+struct Deferred {
+    restart: Option<String>,
+    failure: Option<Failure>,
+}
+
+/// How a wait inside a scan ended.
+enum ScanWait {
+    /// The time passed.
+    Elapsed,
+    /// Cancelled, or the adapter stops.
+    Abort,
+}
+
+impl Control {
+    /// Runs an interrupting scan (`nit` or `list`) on the device, then tunes back to the
+    /// configured transponder. Blocks the control thread for the duration: commands that
+    /// arrive meanwhile are kept (filters, config) or acted on afterwards (restart).
+    fn run_scan(&mut self, job: &ScanJob) {
+        if self.tuner.is_none() {
+            let state = self.machine.state();
+            job.finish(
+                ScanState::Failed,
+                Some(format!("the device is not open (adapter state {state})")),
+            );
+            return;
+        }
+        tracing::info!(adapter = %self.shared.id, mode = job.request.mode.as_str(), "scan started");
+        self.shared.scanning.store(true, Ordering::SeqCst);
+        self.shared.update(|s| {
+            s.state = AdapterState::Scanning;
+            s.since = SystemTime::now();
+            s.error = None;
+            true
+        });
+        // The whole TS while scanning: every table of every transponder.
+        if let Some(tuner) = self.tuner.as_mut()
+            && let Err(err) = tuner.apply_filters(&FilterPlan::WholeTs)
+        {
+            tracing::warn!(adapter = %self.shared.id, "scan: the whole-TS filter failed: {err}");
+        }
+
+        let mut queue = Queue::default();
+        let mut failed = None;
+        match job.request.mode {
+            ScanMode::Nit => {
+                queue.push(self.adapter.tune.clone(), TransponderOrigin::Configured);
+            }
+            ScanMode::List | ScanMode::Current => {
+                for tune in &job.request.transponders {
+                    queue.push(tune.clone(), TransponderOrigin::List);
+                }
+                if let Some(band) = &job.request.band {
+                    match band_tunes(&self.adapter.tune, band) {
+                        Ok(tunes) => {
+                            for tune in tunes {
+                                queue.push(tune, TransponderOrigin::List);
+                            }
+                        }
+                        Err(e) => failed = Some(e),
+                    }
+                }
+            }
+        }
+
+        let mut deferred = Deferred::default();
+        let mut results: Vec<ScanTransponder> = Vec::new();
+        let mut nits: Vec<Arc<gammity_ts::Nit>> = Vec::new();
+        let mut orbital = None;
+        let outcome = loop {
+            if failed.is_some() {
+                break ScanState::Failed;
+            }
+            if job.cancel.is_cancelled() || self.stop || self.abort.load(Ordering::SeqCst) {
+                break ScanState::Cancelled;
+            }
+            let Some((tune, origin)) = queue.pop() else {
+                break ScanState::Completed;
+            };
+            let done = results.len();
+            let total = done + 1 + queue.len();
+            job.update(|p| {
+                p.current = done + 1;
+                p.total = total;
+                p.transponder = Some(tune.clone());
+            });
+            let Some((mut result, services)) =
+                self.scan_transponder(job, &tune, origin, &mut deferred)
+            else {
+                break ScanState::Cancelled;
+            };
+            if let Some(services) = services {
+                if let (Some(onid), Some(tsid)) =
+                    (services.original_network_id, services.transport_stream_id)
+                {
+                    queue.seen_stream(onid, tsid);
+                    if orbital.is_none() {
+                        orbital = services
+                            .nit
+                            .as_ref()
+                            .and_then(|n| orbital_position(n, onid, tsid));
+                    }
+                }
+                let tables: Vec<Arc<gammity_ts::Nit>> = services
+                    .nit
+                    .iter()
+                    .chain(services.nit_other.values())
+                    .cloned()
+                    .collect();
+                if job.request.mode == ScanMode::Nit {
+                    for nit in &tables {
+                        queue.push_nit(nit_transponders(nit, &self.adapter.tune, orbital));
+                    }
+                }
+                nits.extend(tables);
+            }
+            let lcns = lcn_map(nits.iter().map(AsRef::as_ref));
+            result.apply_lcns(&lcns);
+            results.push(result);
+            let snapshot: Vec<ScanTransponder> = results
+                .iter()
+                .cloned()
+                .map(|mut t| {
+                    t.apply_lcns(&lcns);
+                    t
+                })
+                .collect();
+            job.update(|p| p.transponders = snapshot);
+        };
+
+        self.shared.scanning.store(false, Ordering::SeqCst);
+        tracing::info!(
+            adapter = %self.shared.id,
+            state = outcome.as_str(),
+            transponders = results.len(),
+            "scan ended; tuning back"
+        );
+        job.finish(outcome, failed);
+
+        // Back to the configured transponder (with the full SEC sequence).
+        let now = self.now();
+        if let Some(failure) = deferred.failure {
+            self.machine.on_failure(now, &failure);
+        }
+        match deferred.restart {
+            Some(reason) => self.machine.restart(now, &reason),
+            None => self.machine.retune(now, "scan finished"),
+        }
+        self.forced_whole = false;
+        self.apply_filters();
+        // The status says `scanning` until the machine's state is written again.
+        let (state, error) = (
+            self.machine.state(),
+            self.machine.error().map(str::to_owned),
+        );
+        self.shared.update(|s| {
+            s.state = state;
+            s.error = error;
+            s.since = SystemTime::now();
+            true
+        });
+    }
+
+    /// Visits one transponder: tune, wait for lock, wait for the tables. `None` when the scan
+    /// was cancelled (or the adapter stops) meanwhile.
+    fn scan_transponder(
+        &mut self,
+        job: &ScanJob,
+        tune: &Tune,
+        origin: TransponderOrigin,
+        deferred: &mut Deferred,
+    ) -> Option<(ScanTransponder, Option<Arc<AdapterServices>>)> {
+        let configured = same_transponder(tune, &self.adapter.tune);
+        let mut result = ScanTransponder::new(tune.clone(), origin, configured);
+        let adapter = Adapter {
+            tune: tune.clone(),
+            ..(*self.adapter).clone()
+        };
+        let prepared = match prepare(&adapter) {
+            Ok(p) => p,
+            Err(err) => {
+                result.error = Some(err.to_string());
+                return Some((result, None));
+            }
+        };
+        let generation = self.shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.shared.generation_tx.send_replace(generation);
+        let poll = self
+            .machine
+            .timing()
+            .tuning_poll
+            .max(Duration::from_millis(1));
+        let lock_timeout = self.machine.timing().lock_timeout;
+
+        if let Err(error) = self.scan_tune(&prepared, deferred) {
+            result.error = error;
+            return if result.error.is_some() {
+                Some((result, None))
+            } else {
+                None
+            };
+        }
+
+        // Lock.
+        let started = Instant::now();
+        loop {
+            let Some(tuner) = self.tuner.as_mut() else {
+                result.error = Some("the device was closed".to_owned());
+                return Some((result, None));
+            };
+            match tuner.status() {
+                Ok(status) if status.lock => {
+                    result.locked = true;
+                    result.signal = tuner
+                        .signal()
+                        .ok()
+                        .map(|r| SignalStatus::from_reading(status, &r, None, None));
+                    break;
+                }
+                Ok(status) => {
+                    if started.elapsed() >= lock_timeout {
+                        result.error = Some("no lock".to_owned());
+                        result.signal = Some(SignalStatus::from_status(status));
+                        return Some((result, None));
+                    }
+                }
+                Err(err) => {
+                    result.error = Some(format!("status read failed: {err}"));
+                    if crate::backend::is_device_gone(&err) {
+                        deferred.failure = Some(Failure::DeviceGone);
+                    }
+                    return Some((result, None));
+                }
+            }
+            if let ScanWait::Abort = self.scan_wait(job, poll, deferred) {
+                return None;
+            }
+        }
+
+        // The tables.
+        let timeout = self.unit.saturating_mul(job.request.timeout_s);
+        let started = Instant::now();
+        let services = loop {
+            let services = Arc::clone(&self.shared.services.borrow());
+            let current = services.generation == generation;
+            if current && is_complete(&services) {
+                break Some(services);
+            }
+            if started.elapsed() >= timeout {
+                break current.then_some(services);
+            }
+            if let ScanWait::Abort = self.scan_wait(job, poll, deferred) {
+                return None;
+            }
+        };
+        match &services {
+            Some(s) => {
+                result.fill(s);
+                if !result.complete {
+                    result.error = Some(incomplete_reason(s));
+                }
+            }
+            None => result.error = Some("no tables received".to_owned()),
+        }
+        Some((result, services))
+    }
+
+    /// Runs the SEC sequence and the tune of a scan step. `Err(None)`: cancelled;
+    /// `Err(Some(reason))`: failed.
+    fn scan_tune(
+        &mut self,
+        prepared: &Prepared,
+        deferred: &mut Deferred,
+    ) -> Result<(), Option<String>> {
+        let Some(tuner) = self.tuner.as_mut() else {
+            return Err(Some("the device was closed".to_owned()));
+        };
+        let steps = prepared.sec_sequence(false);
+        let tuned = run_sequence(tuner.as_mut(), &steps, self.sleeper.as_ref(), &self.abort)
+            .and_then(|outcome| match outcome {
+                SecOutcome::Completed => tuner.tune(&prepared.props).map(|()| true),
+                SecOutcome::Cancelled => Ok(false),
+            });
+        match tuned {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(None),
+            Err(err) => {
+                if crate::backend::is_device_gone(&err) {
+                    deferred.failure = Some(Failure::DeviceGone);
+                }
+                Err(Some(format!("tune failed: {err}")))
+            }
+        }
+    }
+
+    /// Waits `duration` inside a scan, handling the commands that arrive.
+    fn scan_wait(
+        &mut self,
+        job: &ScanJob,
+        duration: Duration,
+        deferred: &mut Deferred,
+    ) -> ScanWait {
+        let until = Instant::now() + duration;
+        loop {
+            if job.cancel.is_cancelled() || self.stop || self.abort.load(Ordering::SeqCst) {
+                return ScanWait::Abort;
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return ScanWait::Elapsed;
+            }
+            match self.rx.recv_timeout(left) {
+                Ok(cmd) => match cmd {
+                    ControlCmd::Stop => {
+                        self.stop = true;
+                        return ScanWait::Abort;
+                    }
+                    ControlCmd::Config(adapter, change) => {
+                        self.prepared = prepare(&adapter);
+                        self.machine
+                            .set_timing(Timing::from_adapter(&adapter, self.unit));
+                        self.adapter = adapter;
+                        if change == AdapterChange::Restart {
+                            deferred.restart = Some("config changed".to_owned());
+                        }
+                    }
+                    ControlCmd::Filters(plan) => self.wanted = plan,
+                    ControlCmd::NoData => {}
+                    ControlCmd::ReadFailed(failure) => deferred.failure = Some(failure),
+                    ControlCmd::Restart(reason) => deferred.restart = Some(reason),
+                    ControlCmd::Scan(other) => {
+                        other.finish(
+                            ScanState::Failed,
+                            Some("another scan is running".to_owned()),
+                        );
+                    }
+                },
+                Err(std_mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std_mpsc::RecvTimeoutError::Disconnected) => {
+                    self.stop = true;
+                    return ScanWait::Abort;
+                }
+            }
+        }
+    }
+}
+
+/// What is missing from the tables of a transponder.
+fn incomplete_reason(s: &AdapterServices) -> String {
+    let mut missing = Vec::new();
+    if s.pat_version.is_none() {
+        missing.push("PAT");
+    } else if !s.all_pmts_known() {
+        missing.push("PMT");
+    }
+    if s.sdt_version.is_none() && !s.services.is_empty() {
+        missing.push("SDT");
+    }
+    if s.nit.is_none() {
+        missing.push("NIT");
+    }
+    format!("incomplete tables (missing {})", missing.join(", "))
+}
+
+/// A `current` scan: waits until the tables of the tuned transponder are complete (or the
+/// timeout passes), without touching the device or the pump.
+async fn scan_current(shared: Arc<Shared>, job: ScanJob, unit: Duration) {
+    let timeout = unit.saturating_mul(job.request.timeout_s);
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut services_rx = shared.services.subscribe();
+    let tune = shared.config.borrow().tune.clone();
+    job.update(|p| {
+        p.current = 1;
+        p.total = 1;
+        p.transponder = Some(tune.clone());
+    });
+    let cancelled = loop {
+        let services = Arc::clone(&services_rx.borrow_and_update());
+        if is_complete(&services) {
+            break false;
+        }
+        tokio::select! {
+            () = job.cancel.cancelled() => break true,
+            () = shared.stopped.cancelled() => break true,
+            () = tokio::time::sleep_until(deadline) => break false,
+            changed = services_rx.changed() => if changed.is_err() { break true },
+        }
+    };
+    if cancelled {
+        job.finish(ScanState::Cancelled, None);
+        return;
+    }
+    let services = Arc::clone(&shared.services.borrow());
+    let status = shared.status.borrow().clone();
+    let mut result = ScanTransponder::new(tune, TransponderOrigin::Configured, true);
+    result.locked = status.state == AdapterState::Locked;
+    result.signal.clone_from(&status.signal);
+    result.fill(&services);
+    if !result.complete {
+        result.error = Some(if result.locked || !services.services.is_empty() {
+            incomplete_reason(&services)
+        } else {
+            format!("no lock (adapter state {})", status.state)
+        });
+    }
+    let lcns = lcn_map(
+        services
+            .nit
+            .iter()
+            .chain(services.nit_other.values())
+            .map(AsRef::as_ref),
+    );
+    result.apply_lcns(&lcns);
+    job.update(|p| p.transponders = vec![result]);
+    job.finish(ScanState::Completed, None);
+}
+
 /// Logs a fallback to the whole TS: a warning with `pid_filter: on`, else for information.
 fn log_fallback(id: &str, mode: PidFilterMode, reason: &str) {
     if mode == PidFilterMode::On {
@@ -872,6 +1327,9 @@ impl Pump {
     fn publish(&self, aligner: &mut TsAligner, data: &Bytes, attachment: Option<&Attachment>) {
         let recv = Instant::now();
         let generation = self.shared.generation.load(Ordering::Relaxed);
+        // An interrupting scan has the device: what comes out is not the configured
+        // transponder, so the streams get nothing.
+        let attachment = attachment.filter(|_| !self.shared.scanning.load(Ordering::Relaxed));
         aligner.push(data, |run| {
             let bytes = match run {
                 Aligned::Input { offset, packets } => data.slice(offset..offset + packets.len()),

@@ -98,7 +98,8 @@ impl Default for EpgChannels {
     }
 }
 
-/// One EPG source: an XMLTV file (`url` or `path`) or the EIT of a stream (`stream`).
+/// One EPG source: an XMLTV file (`url` or `path`), or the EIT of a stream (`stream`) or of
+/// a DVB adapter's transponder (`adapter`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EpgSource {
@@ -137,9 +138,14 @@ pub struct EpgSource {
     /// Channel id replacement table `{"old-id": "new-id"}`, applied when the source is read.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub id_map: BTreeMap<String, String>,
-    /// `eit` only: id of the stream whose signal is read.
+    /// `eit` only: id of the stream whose signal is read. Exclusive with `adapter`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream: Option<String>,
+    /// `eit` only: id of a DVB adapter whose transponder is read: the EIT of every service on
+    /// it (actual and other), without tuning to the whole transport stream. Exclusive with
+    /// `stream`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter: Option<String>,
     /// `eit` only: id of an input of that stream (default: the input on air, followed when
     /// the stream switches).
     #[serde(default, skip_serializing_if = "Option::is_none")]

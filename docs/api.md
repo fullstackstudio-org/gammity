@@ -35,7 +35,7 @@ Roles (one matrix in `crates/gammity-api/src/auth/roles.rs`; unknown reads need 
 | `GET` anything (config with secrets as `***`, streams, sessions, logs, system, EPG, EPG exports, WebSocket) except users | yes | yes | yes | no |
 | `POST /auth/password` (own password, dashboard sessions only) | yes | yes | yes | no |
 | `POST /streams/{id}/restart`, `POST /streams/{id}/input`, `POST /streams/{id}/enable`, `POST /streams/{id}/disable`, `POST /multiplexes/{id}/restart`, `POST /multiplexes/{id}/enable`, `POST /multiplexes/{id}/disable`, `DELETE /sessions/{id}`, `POST /epg/sources/{id}/refresh` | yes | yes | no | no |
-| `GET /users`, `POST /config/validate`, `POST /config/reload`, `POST /adapters/{id}/restart` and every other mutation (`PUT /config`, stream, multiplex and adapter create/replace/patch/delete, user changes) | yes | no | no | no |
+| `GET /users`, `POST /config/validate`, `POST /config/reload`, `POST /adapters/{id}/restart`, `POST`/`DELETE /adapters/{id}/scan`, `POST /adapters/{id}/scan/streams` and every other mutation (`PUT /config`, stream, multiplex and adapter create/replace/patch/delete, user changes) | yes | no | no | no |
 
 Enable/disable write `enabled` back to the file but count as stream (or multiplex) actions, like restart. Validation is
 admin-only: only admins can change the config, so only they need to check a draft.
@@ -109,6 +109,10 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `GET /adapters/devices` | the frontends found on this machine: name, systems, frequency range, `device_path`, `accessible` (with the reason when not), `used_by` (the adapter id) |
 | `POST /adapters/{id}/restart` | close and open the device again (writes nothing; admin only) |
 | `POST /adapters`, `PUT /adapters/{id}`, `DELETE /adapters/{id}` | add, replace or remove an adapter in the config (revision required, like streams); a tuning change retunes the adapter in place and no stream restarts; `DELETE` while a stream reads from the adapter: 409 `adapter_in_use`, with the streams in `details` |
+| `POST /adapters/{id}/scan` | start a transponder scan (`202 { scan_id }`, admin only, writes nothing; see [Scans](#scans)) |
+| `GET /adapters/{id}/scan` | the running scan, or the result of the last one (kept for an hour) |
+| `DELETE /adapters/{id}/scan` | cancel the running scan; the adapter tunes back to its transponder |
+| `POST /adapters/{id}/scan/streams` | stream configs with a `dvb` input for services of the last scan: a preview, or written in one config change with `"write": true` (revision required) |
 | `GET /sessions`, `DELETE /sessions/{id}` | list and close sessions (the dashboard uses the `sessions` topic instead of polling this) |
 | `GET /system` | version, uptime, CPU, memory, threads, load, network, ffmpeg present |
 | `GET /history?minutes=60` | per-minute history of the last hour (1 to 60 minutes), see below |
@@ -175,9 +179,9 @@ Server to client: `hello`, `streams.snapshot`, `streams.update` (1 Hz, full rows
 `removed`), `sessions.snapshot` and `sessions.update` (topic `sessions`, see below), `stream.event` (topic `streams`: `input_switch` with `from`, `input` and `reason`, `input_down`,
 `input_up`, `all_failed`, `stopped`, `manual`), `system.stats` (1 Hz), `log` (batched, max 10 Hz, with `dropped`),
 `stream.preview` (topic `streams`, a new preview picture: `stream`, `etag`, `time_ms`),
-`history.tick` (1 per minute, only with topic `history`), `adapters.snapshot`, `adapters.update`, `adapter.detail`
-and `adapter.event` (topics `adapters` and `adapter:<id>`, see below), `config.changed`, `config.invalid`, `error`,
-`pong`.
+`history.tick` (1 per minute, only with topic `history`), `adapters.snapshot`, `adapters.update`, `adapter.detail`,
+`adapter.event` and `adapter.scan` (topics `adapters` and `adapter:<id>`, see below), `config.changed`,
+`config.invalid`, `error`, `pong`.
 
 ## DVB adapters
 
@@ -222,6 +226,72 @@ second with the rows that changed and the ids that `removed`. `adapter:<id>` sen
 A restart is an admin action because it interrupts reception; reading is open to every dashboard role. Request
 errors have their own codes: `adapter_not_found`, `adapter_exists`, `adapter_in_use`, `adapter_not_running`,
 `adapters_unavailable`.
+
+### Scans
+
+`POST /adapters/{id}/scan` with
+
+```json
+{ "mode": "current" | "nit" | "list", "transponders": [ <tune>, ... ],
+  "band": { "from_mhz": 474, "to_mhz": 858, "step_mhz": 8 }, "interrupt": false, "timeout_s": 15 }
+```
+
+(an empty body scans the current transponder) answers `202 { "scan_id": n }`. The modes:
+
+| `mode` | What it does | Interrupts streams |
+|---|---|---|
+| `current` | no retune: waits until PAT, every PMT, SDT actual and NIT actual of the tuned transponder are complete (or `timeout_s` passes) | no |
+| `nit` | the configured transponder, then every transponder its NIT (actual and other) announces with a delivery descriptor of the adapter's family (satellite on the same orbital position, terrestrial T/T2, cable), one after the other | yes |
+| `list` | the tunings in `transponders` (the shape of `adapters[].tune`) and/or the steps of `band` (terrestrial and cable: the adapter's tuning with another frequency) | yes |
+
+`nit` and `list` take the adapter for themselves: while streams read from it they are refused with
+`409 adapter_in_use` unless `"interrupt": true`. During such a scan the adapter state is `scanning` and the streams
+on it get no data (they fall back to their other inputs); afterwards, also after a cancel or a failure, the adapter
+tunes back to its configured transponder with the full DiSEqC sequence. Per transponder the lock wait is the
+adapter's `lock_timeout_s` and the table wait `timeout_s` (1..300, default 15). A scan visits at most 512
+transponders, each once. One scan per adapter at a time (`409 scan_running`); `400 invalid_scan` for a request
+that cannot run.
+
+`GET /adapters/{id}/scan` (and the `adapter.scan` message on topic `adapter:<id>`, sent at every step and once
+after subscribing) is:
+
+```json
+{ "scan_id": 3, "adapter": "a1", "mode": "nit", "state": "running", "started_ms": 1767225600000,
+  "finished_ms": null, "current": 2, "total": 4, "transponder": { "system": "dvbt", "frequency_mhz": 482 },
+  "services_found": 2, "error": null,
+  "transponders": [
+    { "tune": { "system": "dvbt", "frequency_mhz": 474 }, "summary": "474 MHz", "origin": "configured",
+      "configured": true, "locked": true, "complete": true, "error": null, "signal": { ... },
+      "transport_stream_id": 1, "original_network_id": 8193, "network_id": 12289, "network_name": "Net",
+      "services": [ { "pnr": 101, "pmt_pid": 256, "name": "TV 1", "provider": "P", "service_type": 1,
+                      "scrambled": false, "ca_system_ids": [], "lcn": 11, "video": 1, "audio": 1 } ] } ] }
+```
+
+`state` is `running`, `completed`, `cancelled` or `failed`; `origin` is `configured`, `nit` or `list`. A
+transponder without lock has `locked: false` and `error: "no lock"`; one whose tables were not all complete in
+time keeps what arrived, with `complete: false` and the missing tables in `error`. `lcn` comes from the logical
+channel descriptors (0x83 EACEM/NorDig v1, 0x87 NorDig v2) of the NITs seen during the scan. Results live in
+memory until the next scan of the adapter, for at most an hour (`404 scan_not_found` afterwards).
+`DELETE /adapters/{id}/scan` cancels (`409 scan_not_running` when nothing runs).
+
+`POST /adapters/{id}/scan/streams` turns services of the last scan into stream configs:
+
+```json
+{ "transponder": 0, "services": [101, 102], "apply_tune": false, "id_prefix": "sat-",
+  "outputs": [{ "type": "udp", "id": "out", "address": "239.255.1.1", "port": 5000 }], "port_step": 2,
+  "write": false }
+```
+
+Every stream gets the id of its service name (lowercase, dashes; `<adapter>-<pnr>` without a name, made unique
+against the existing streams with `-2`, `-3`, ...), the name, one input
+`{ "type": "dvb", "id": "dvb", "adapter": <id>, "pnr": <pnr> }` and the output templates, in which `{id}`,
+`{pnr}`, `{name}` and `{index}` are replaced and every `port` is raised by `port_step` per stream. Defaults: the
+configured transponder and all its services. Without `write` the answer only shows the configs
+(`{ "streams", "adapter_tune", "written": false }`); with `"write": true` and the revision (`If-Match` or
+`"revision"`) they are added in one config change. A transponder other than the configured one needs
+`"apply_tune": true`, which sets the adapter's `tune` to it in the same change (otherwise `409
+other_transponder`). Other codes: `scan_not_found`, `scan_running`, `no_transponder`, `unknown_service`,
+`no_services`, `invalid_template`, `stream_exists` and the usual mutation errors.
 
 `history.tick` (1 per minute, only with topic `history`), `multiplexes.snapshot` and `multiplexes.update` (topic
 `multiplexes`), `multiplex.detail` and `multiplex.psi` (topic `multiplex:<id>`), `config.changed` (with

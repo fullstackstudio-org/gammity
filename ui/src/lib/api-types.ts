@@ -149,6 +149,34 @@ export interface AdapterSample {
   unc?: number | null;
 }
 
+/** A scan as it runs, and its result (`GET /adapters/{id}/scan`, `adapter.scan`). */
+export interface AdapterScan {
+  /** The adapter. */
+  adapter: string;
+  /** The transponder being visited, counting from 1. */
+  current: number;
+  /** Why the scan failed. */
+  error?: string | null;
+  /** End, milliseconds since the Unix epoch. */
+  finished_ms?: number | null;
+  /** The mode. */
+  mode: ScanModeName;
+  /** The id of the scan. */
+  scan_id: number;
+  /** Services found so far. */
+  services_found: number;
+  /** Start, milliseconds since the Unix epoch. */
+  started_ms: number;
+  /** Where it is. */
+  state: ScanStateName;
+  /** The transponders known so far (visited and queued). */
+  total: number;
+  /** The tuning being visited. */
+  transponder?: Tune | null;
+  /** The transponders visited, in order. */
+  transponders: ScanTransponderInfo[];
+}
+
 /** One service of the transponder an adapter is tuned to. Names come from the air: show them
  * as text. */
 export interface AdapterService {
@@ -296,6 +324,9 @@ export interface AnalyzerInfo {
   tei_errors: number;
 }
 
+/** ITU-T J.83 annex of a cable channel. */
+export type Annex = "a" | "b" | "c";
+
 /** Body of an error response (`{ "ok": false, "error": ... }`). */
 export interface ApiError {
   /** Machine-readable code (`not_found`, `config_invalid`, ...). */
@@ -329,6 +360,9 @@ export interface BackupInfo {
 
 /** How a stream chooses its active input. */
 export type BackupModeInfo = "active" | "passive" | "disabled";
+
+/** Modulation of a cable channel. */
+export type CableModulation = "auto" | "qam16" | "qam32" | "qam64" | "qam128" | "qam256";
 
 /** The CAT. */
 export interface CatInfo {
@@ -724,6 +758,12 @@ export interface EsRow {
   stream_type: number;
 }
 
+/** Inner FEC / code rate. */
+export type Fec = "auto" | "none" | "1/2" | "1/3" | "1/4" | "2/3" | "2/5" | "3/4" | "3/5" | "4/5" | "5/6" | "7/8" | "8/9" | "9/10";
+
+/** OFDM guard interval. */
+export type GuardInterval = "auto" | "1/32" | "1/16" | "1/8" | "1/4" | "1/128" | "19/128" | "19/256";
+
 /** First message of a connection. */
 export interface Hello {
   /** State of the config file. */
@@ -737,6 +777,9 @@ export interface Hello {
   /** gammity version. */
   version: string;
 }
+
+/** OFDM hierarchy. */
+export type Hierarchy = "auto" | "none" | "1" | "2" | "4";
 
 /** One minute of history (`history.tick` and the buckets of `GET /history`). */
 export interface HistoryBucket {
@@ -1289,6 +1332,20 @@ export interface PidsResponse {
   stream: string;
 }
 
+/** Pilot symbols. */
+export type Pilot = "auto" | "on" | "off";
+
+/** Physical layer scrambling of a DVB-S2 transponder. */
+export interface Pls {
+  /** The code, 0-262143. */
+  code: number;
+  /** Whether `code` is a root or a gold code. */
+  mode: PlsMode;
+}
+
+/** How a PLS code is expressed. */
+export type PlsMode = "root" | "gold";
+
 /** A PMT. */
 export interface PmtInfo {
   /** Program descriptors. */
@@ -1320,6 +1377,9 @@ export interface PmtStreamInfo {
   /** `stream_type`. */
   stream_type: number;
 }
+
+/** Polarization of a satellite signal. */
+export type Polarization = "h" | "v" | "l" | "r";
 
 /** The preview of a stream; only present when the stream has an enabled preview output. */
 export interface PreviewInfo {
@@ -1424,6 +1484,139 @@ export type ReloadResult = "unchanged" | "changed";
 /** Role of a user or API token. */
 export type Role = "admin" | "operator" | "observer" | "stream";
 
+/** Roll-off factor. */
+export type Rolloff = "auto" | "35" | "25" | "20";
+
+/** Modulation of a DVB-S2 transponder. */
+export type SatModulation = "auto" | "qpsk" | "8psk" | "16apsk" | "32apsk";
+
+/** A frequency band stepped through (terrestrial and cable), with the adapter's tuning as the
+ * template for everything but the frequency. */
+export interface ScanBand {
+  /** First frequency in MHz. */
+  from_mhz: number;
+  /** Step in MHz. */
+  step_mhz: number;
+  /** Last frequency in MHz. */
+  to_mhz: number;
+}
+
+/** What a scan does. */
+export type ScanModeName = "current" | "nit" | "list";
+
+/** Why a transponder is in a scan. */
+export type ScanOrigin = "configured" | "nit" | "list";
+
+/** Body of `POST /adapters/{id}/scan`. */
+export interface ScanRequestBody {
+  /** `list`: a band to step through (terrestrial and cable). */
+  band?: ScanBand | null;
+  /** Allow `nit` and `list` while streams read from the adapter (they lose their input
+   * for the duration). Without it such a scan is refused with `409 adapter_in_use`. */
+  interrupt?: boolean;
+  /** The mode (default `current`). */
+  mode?: ScanModeName;
+  /** Seconds to wait for the tables of one transponder (default 15, at most 300). */
+  timeout_s?: number;
+  /** `list`: the tunings to visit (the shape of `adapters[].tune`). */
+  transponders?: Tune[];
+}
+
+/** One service found by a scan. Names come from the air: show them as text. */
+export interface ScanServiceInfo {
+  /** Audio streams. */
+  audio: number;
+  /** CA system ids of the PMT. */
+  ca_system_ids: number[];
+  /** Logical channel number (NIT), if announced. */
+  lcn?: number | null;
+  /** Service name (SDT). */
+  name?: string | null;
+  /** The PMT PID. */
+  pmt_pid: number;
+  /** `program_number` / `service_id` (the `pnr` of a `dvb` input). */
+  pnr: number;
+  /** Provider name (SDT). */
+  provider?: string | null;
+  /** Scrambled: `free_CA_mode` or CA descriptors in the PMT. */
+  scrambled: boolean;
+  /** `service_type` (SDT): 1 TV, 2 radio, 0x19 HD TV, ... */
+  service_type?: number | null;
+  /** Video streams. */
+  video: number;
+}
+
+/** Answer to `POST /adapters/{id}/scan` (`202 Accepted`). */
+export interface ScanStarted {
+  /** The id of the scan. */
+  scan_id: number;
+}
+
+/** Where a scan is. */
+export type ScanStateName = "running" | "completed" | "cancelled" | "failed";
+
+/** Body of `POST /adapters/{id}/scan/streams`: stream configs for services of the last scan.
+ * Without `write` nothing is changed (a preview); with it the streams are added in one
+ * config change (revision required, like every mutation). */
+export interface ScanStreamsRequest {
+  /** Required (true) for a transponder other than the configured one: the adapter is
+   * retuned to it in the same change. */
+  apply_tune?: boolean;
+  /** Put before every generated stream id. */
+  id_prefix?: string;
+  /** Output templates for every stream. Strings may hold `{id}`, `{pnr}`, `{name}` and
+   * `{index}` (0, 1, ... in the order of the streams). */
+  outputs?: unknown[];
+  /** Added to every `port` of the output templates per stream (0: the same port). */
+  port_step?: number;
+  /** Program numbers to make streams for (default: every service of the transponder). */
+  services?: number[] | null;
+  /** Index of the transponder in the scan result (default: the configured one). */
+  transponder?: number | null;
+  /** Write the streams (default false: preview). */
+  write?: boolean;
+}
+
+/** Answer of `POST /adapters/{id}/scan/streams`. */
+export interface ScanStreamsResult {
+  /** The tuning the adapter gets (with `apply_tune`), else `null`. */
+  adapter_tune?: Tune | null;
+  /** The stream configs (written, or what would be written). */
+  streams: unknown[];
+  /** Whether the streams were written. */
+  written: boolean;
+}
+
+/** One transponder visited by a scan. */
+export interface ScanTransponderInfo {
+  /** PAT, every PMT, SDT actual and NIT actual were complete in time. */
+  complete: boolean;
+  /** It is the adapter's configured transponder. */
+  configured: boolean;
+  /** Why nothing (or not everything) was found. */
+  error?: string | null;
+  /** The frontend locked. */
+  locked: boolean;
+  /** `network_id` of the NIT actual. */
+  network_id?: number | null;
+  /** Network name of the NIT actual. */
+  network_name?: string | null;
+  /** Why it was visited. */
+  origin: ScanOrigin;
+  /** `original_network_id`. */
+  original_network_id?: number | null;
+  /** The services, by program number. */
+  services: ScanServiceInfo[];
+  /** The signal at lock. */
+  signal?: AdapterSignal | null;
+  /** Short description, e.g. `11778 V 27500` or `474 MHz`. */
+  summary: string;
+  /** `transport_stream_id`. */
+  transport_stream_id?: number | null;
+  /** The tuning (the shape of `adapters[].tune`). */
+  tune: Tune;
+}
+
 /** An SDT (actual or other). */
 export interface SdtInfo {
   /** SDT actual (`0x42`) or other (`0x46`). */
@@ -1517,6 +1710,8 @@ export type ServerMessage = (Hello & {
   type: "adapter.detail";
 }) | (AdapterEventInfo & {
   type: "adapter.event";
+}) | (AdapterScan & {
+  type: "adapter.scan";
 }) | {
   type: "pong";
 };
@@ -1833,11 +2028,96 @@ export interface SystemStats {
   uptime_s: number;
 }
 
+/** Modulation of a terrestrial channel. */
+export type TerrModulation = "auto" | "qpsk" | "qam16" | "qam64" | "qam256";
+
 /** The TOT (its descriptors; the time itself is in `PsiDetail::time_ms`). */
 export interface TotInfo {
   /** Descriptors (local time offsets). */
   descriptors: DescriptorInfo[];
 }
+
+/** OFDM transmission mode. */
+export type TransmissionMode = "auto" | "1k" | "2k" | "4k" | "8k" | "16k" | "32k";
+
+/** What an adapter tunes to. The `system` key selects the variant. */
+export type Tune = {
+  /** Inner FEC. Default: `auto`. */
+  fec?: Fec;
+  /** Transponder downlink frequency in MHz. */
+  frequency_mhz: number;
+  /** Polarization: `h`, `v`, `l` or `r`. */
+  polarization: Polarization;
+  /** Symbol rate in kSym/s (1000-72000). */
+  symbol_rate: number;
+  system: "dvbs";
+} | {
+  /** Inner FEC. Default: `auto`. */
+  fec?: Fec;
+  /** Transponder downlink frequency in MHz. */
+  frequency_mhz: number;
+  /** Modulation. Default: `auto`. */
+  modulation?: SatModulation;
+  /** Pilot symbols. Default: `auto`. */
+  pilot?: Pilot;
+  /** Physical layer scrambling. */
+  pls?: Pls | null;
+  /** Polarization: `h`, `v`, `l` or `r`. */
+  polarization: Polarization;
+  /** Roll-off. Default: `auto`. */
+  rolloff?: Rolloff;
+  /** Input stream id (multistream, 0-255). */
+  stream_id?: number | null;
+  /** Symbol rate in kSym/s (1000-72000). */
+  symbol_rate: number;
+  system: "dvbs2";
+} | {
+  /** Channel bandwidth in MHz: 5, 6, 7 or 8. Omit for automatic. */
+  bandwidth_mhz?: number | null;
+  /** Code rate (high priority stream). Default: `auto`. */
+  fec?: Fec;
+  /** Channel centre frequency in MHz (42-870). */
+  frequency_mhz: number;
+  /** Guard interval. Default: `auto`. */
+  guard_interval?: GuardInterval;
+  /** Hierarchy. Default: `auto`. */
+  hierarchy?: Hierarchy;
+  /** Modulation. Default: `auto`. */
+  modulation?: TerrModulation;
+  system: "dvbt";
+  /** Transmission mode. Default: `auto`. */
+  transmission_mode?: TransmissionMode;
+} | {
+  /** Channel bandwidth in MHz: 1.7, 5, 6, 7, 8 or 10. Omit for automatic. */
+  bandwidth_mhz?: number | null;
+  /** Code rate. Default: `auto`. */
+  fec?: Fec;
+  /** Channel centre frequency in MHz (42-870). */
+  frequency_mhz: number;
+  /** Guard interval. Default: `auto`. */
+  guard_interval?: GuardInterval;
+  /** Hierarchy. Default: `auto`. */
+  hierarchy?: Hierarchy;
+  /** Modulation. Default: `auto`. */
+  modulation?: TerrModulation;
+  /** Physical layer pipe id (0-255). */
+  plp_id?: number | null;
+  system: "dvbt2";
+  /** Transmission mode. Default: `auto`. */
+  transmission_mode?: TransmissionMode;
+} | {
+  /** ITU-T J.83 annex. Default: `a`. */
+  annex?: Annex;
+  /** Inner FEC: `auto` or `none`. Default: `auto`. */
+  fec?: Fec;
+  /** Channel frequency in MHz (42-1002). */
+  frequency_mhz: number;
+  /** Modulation. Default: `auto`. */
+  modulation?: CableModulation;
+  /** Symbol rate in kSym/s (870-7200). */
+  symbol_rate: number;
+  system: "dvbc";
+};
 
 /** `PUT /users/{name}` request body: every field is optional. */
 export interface UpdateUserRequest {

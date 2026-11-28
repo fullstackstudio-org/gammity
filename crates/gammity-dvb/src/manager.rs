@@ -6,8 +6,11 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::Duration,
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime},
 };
 
 use gammity_config::{
@@ -20,6 +23,10 @@ use tokio::sync::{broadcast, watch};
 use crate::{
     adapter::{AdapterTask, Shared, TaskEnv},
     backend::{DeviceInfo, FilterPlan, TunerBackend},
+    scan::{
+        MAX_TIMEOUT_S, MAX_TRANSPONDERS, ScanError, ScanJob, ScanMode, ScanProgress, ScanRequest,
+        ScanState, band_tunes,
+    },
     si::{AdapterServices, CaHook, NoCaHook},
     source::DvbSourceFactory,
     status::{AdapterEvent, AdapterStatus},
@@ -94,6 +101,7 @@ pub struct ShutdownReport {
 pub(crate) struct ManagerInner {
     env: TaskEnv,
     adapters: Mutex<BTreeMap<String, AdapterTask>>,
+    next_scan: AtomicU64,
 }
 
 impl ManagerInner {
@@ -130,6 +138,7 @@ impl AdapterManager {
     #[must_use]
     pub fn new(backend: Arc<dyn TunerBackend>, options: ManagerOptions) -> Self {
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
+        let (scan_updates, _) = broadcast::channel(EVENT_CAPACITY);
         Self {
             inner: Arc::new(ManagerInner {
                 env: TaskEnv {
@@ -138,9 +147,11 @@ impl AdapterManager {
                     ca_hook: options.ca_hook,
                     time_unit: options.time_unit,
                     events,
+                    scan_updates,
                     runtime: tokio::runtime::Handle::current(),
                 },
                 adapters: Mutex::new(BTreeMap::new()),
+                next_scan: AtomicU64::new(0),
             }),
         }
     }
@@ -356,6 +367,126 @@ impl AdapterManager {
     #[must_use]
     pub fn source_factory_for(&self, id: &str) -> Arc<dyn SourceFactory> {
         Arc::new(DvbSourceFactory::new(Arc::clone(&self.inner), id))
+    }
+
+    /// Starts a scan of adapter `id` (DVB-AD-9); returns its id. The progress and the result
+    /// are read with [`Self::scan`] and arrive on [`Self::scan_updates`].
+    ///
+    /// # Errors
+    ///
+    /// [`ScanError::Unknown`] when the adapter does not run, [`ScanError::Running`] while
+    /// another scan of it runs, [`ScanError::InUse`] for an interrupting scan while streams
+    /// read from it (without `interrupt`), [`ScanError::Invalid`] for a bad request.
+    pub fn start_scan(&self, id: &str, request: ScanRequest) -> Result<u64, ScanError> {
+        let adapters = self.inner.adapters();
+        let task = adapters
+            .get(id)
+            .ok_or_else(|| ScanError::Unknown(id.to_owned()))?;
+        let shared = &task.shared;
+        if shared
+            .scan
+            .borrow()
+            .as_ref()
+            .is_some_and(|p| p.state == ScanState::Running)
+        {
+            return Err(ScanError::Running(id.to_owned()));
+        }
+        if request.timeout_s == 0 || request.timeout_s > MAX_TIMEOUT_S {
+            return Err(ScanError::Invalid(format!(
+                "timeout_s must be 1..{MAX_TIMEOUT_S}"
+            )));
+        }
+        match request.mode {
+            ScanMode::Current | ScanMode::Nit => {
+                if !request.transponders.is_empty() || request.band.is_some() {
+                    return Err(ScanError::Invalid(format!(
+                        "transponders and band are only valid with mode \"list\" (not \"{}\")",
+                        request.mode.as_str()
+                    )));
+                }
+            }
+            ScanMode::List => {
+                let band = match &request.band {
+                    Some(band) => band_tunes(&shared.config.borrow().tune, band)
+                        .map_err(ScanError::Invalid)?
+                        .len(),
+                    None => 0,
+                };
+                let count = request.transponders.len() + band;
+                if count == 0 {
+                    return Err(ScanError::Invalid(
+                        "mode \"list\" needs transponders or a band".to_owned(),
+                    ));
+                }
+                if count > MAX_TRANSPONDERS {
+                    return Err(ScanError::Invalid(format!(
+                        "{count} transponders; at most {MAX_TRANSPONDERS} per scan"
+                    )));
+                }
+            }
+        }
+        let subscribers = shared.status.borrow().subscribers;
+        if request.mode.interrupts() && subscribers > 0 && !request.interrupt {
+            return Err(ScanError::InUse {
+                adapter: id.to_owned(),
+                subscribers,
+            });
+        }
+        let scan_id = self.inner.next_scan.fetch_add(1, Ordering::Relaxed) + 1;
+        tracing::info!(adapter = %id, scan = scan_id, mode = request.mode.as_str(), "scan requested");
+        let job = ScanJob::new(
+            scan_id,
+            id,
+            request,
+            shared.scan.clone(),
+            self.inner.env.scan_updates.clone(),
+        );
+        task.scan(job, &self.inner.env);
+        Ok(scan_id)
+    }
+
+    /// The running scan of adapter `id`, or the result of its last one (kept for
+    /// [`crate::scan::RESULT_TTL`]).
+    #[must_use]
+    pub fn scan(&self, id: &str) -> Option<Arc<ScanProgress>> {
+        let shared = self.inner.shared(id)?;
+        let progress = shared.scan.borrow().clone()?;
+        (!progress.expired(SystemTime::now())).then_some(progress)
+    }
+
+    /// Cancels the running scan of adapter `id`; false when none runs.
+    #[must_use]
+    pub fn cancel_scan(&self, id: &str) -> bool {
+        let Some(shared) = self.inner.shared(id) else {
+            return false;
+        };
+        let running = shared
+            .scan
+            .borrow()
+            .as_ref()
+            .is_some_and(|p| p.state == ScanState::Running);
+        if !running {
+            return false;
+        }
+        let token = shared
+            .scan_cancel
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        match token {
+            Some(token) => {
+                tracing::info!(adapter = %id, "scan cancel requested");
+                token.cancel();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Every change of every scan, as it happens.
+    #[must_use]
+    pub fn scan_updates(&self) -> broadcast::Receiver<Arc<ScanProgress>> {
+        self.inner.env.scan_updates.subscribe()
     }
 
     /// Stops every adapter.

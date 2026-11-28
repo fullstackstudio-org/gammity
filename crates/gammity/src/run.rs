@@ -101,8 +101,15 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         .access()
         .set(Arc::new(gammity_api::PolicyDecider::new(store.clone())));
     // The EPG sources load and refresh on their own; the API serves their store. Sources of
-    // type `eit` tap the inputs of running streams through the engine's source registry.
-    let epg = epg::start(&tracker, &cancel, engine.sources(), engine.runtime());
+    // type `eit` tap the inputs of running streams (or the transponder of a DVB adapter)
+    // through the engine's source registry.
+    let epg = epg::start_with_adapters(
+        &tracker,
+        &cancel,
+        engine.sources(),
+        engine.runtime(),
+        Some(engine.adapters()),
+    );
     // The play listeners also serve the XMLTV exports with `http: true` (`/epg/{id}.xml`).
     let play = gammity_api::PlayState::new(engine.play().clone(), engine.view())
         .with_auth(api.auth().clone())

@@ -393,6 +393,54 @@ impl T2Delivery {
         })
     }
 
+    /// The centre frequencies of the cells, in units of 10 Hz, in wire order and without
+    /// repeats (EN 300 468, 6.4.6.3: per cell a `cell_id`, then one `centre_frequency` or,
+    /// with `tfs_flag`, a frequency loop, then the subcell loop). Transposer frequencies of
+    /// subcells are not included. A truncated loop yields the frequencies read so far.
+    #[must_use]
+    pub fn centre_frequencies(&self) -> Vec<u32> {
+        let Some(ext) = self.extended else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut data = self.cells.as_slice();
+        let add = |f: u32, out: &mut Vec<u32>| {
+            if f != 0 && !out.contains(&f) {
+                out.push(f);
+            }
+        };
+        let take_u32 = |data: &mut &[u8]| -> Option<u32> {
+            let (head, rest) = data.split_at_checked(4)?;
+            *data = rest;
+            Some(u32::from_be_bytes(<[u8; 4]>::try_from(head).ok()?))
+        };
+        // A cell is at least cell_id (2) + one frequency (4) + subcell length (1).
+        while data.len() >= 7 {
+            data = &data[2..];
+            if ext.tfs {
+                let Some((&len, rest)) = data.split_first() else {
+                    break;
+                };
+                data = rest;
+                let Some((mut freqs, rest)) = data.split_at_checked(usize::from(len)) else {
+                    break;
+                };
+                data = rest;
+                while let Some(f) = take_u32(&mut freqs) {
+                    add(f, &mut out);
+                }
+            } else {
+                let Some(f) = take_u32(&mut data) else { break };
+                add(f, &mut out);
+            }
+            let Some((&sub_len, rest)) = data.split_first() else {
+                break;
+            };
+            data = rest.get(usize::from(sub_len)..).unwrap_or_default();
+        }
+        out
+    }
+
     /// Appends the payload after the `descriptor_tag_extension` byte.
     pub fn write(&self, out: &mut Vec<u8>) -> Result<(), PsiError> {
         out.push(self.plp_id);
@@ -542,5 +590,61 @@ mod tests {
             fec_inner: 0,
         };
         assert!(too_big.write(&mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn t2_cell_centre_frequencies() {
+        let ext = T2Extended {
+            siso_miso: 0,
+            bandwidth: 0,
+            guard_interval: 0,
+            transmission_mode: 0,
+            other_frequency: false,
+            tfs: false,
+        };
+        // Two cells: 474 MHz with one subcell, then 498 MHz (and 474 again in a third cell).
+        let mut cells = vec![0x00, 0x01];
+        cells.extend(47_400_000u32.to_be_bytes());
+        cells.extend([5, 0x01, 0x00, 0x00, 0x00, 0x01]);
+        cells.extend([0x00, 0x02]);
+        cells.extend(49_800_000u32.to_be_bytes());
+        cells.push(0);
+        cells.extend([0x00, 0x03]);
+        cells.extend(47_400_000u32.to_be_bytes());
+        cells.push(0);
+        let d = T2Delivery {
+            plp_id: 1,
+            t2_system_id: 2,
+            extended: Some(ext),
+            cells: cells.clone(),
+        };
+        assert_eq!(d.centre_frequencies(), [47_400_000, 49_800_000]);
+
+        // TFS: a frequency loop per cell.
+        let mut tfs = vec![0x00, 0x01, 8];
+        tfs.extend(47_400_000u32.to_be_bytes());
+        tfs.extend(50_600_000u32.to_be_bytes());
+        tfs.push(0);
+        let d = T2Delivery {
+            extended: Some(T2Extended { tfs: true, ..ext }),
+            cells: tfs,
+            ..d
+        };
+        assert_eq!(d.centre_frequencies(), [47_400_000, 50_600_000]);
+
+        // Truncated and garbage loops never panic.
+        for len in 0..cells.len() {
+            let d = T2Delivery {
+                extended: Some(ext),
+                cells: cells[..len].to_vec(),
+                ..d.clone()
+            };
+            let _ = d.centre_frequencies();
+        }
+        let d = T2Delivery {
+            extended: None,
+            ..d
+        };
+        assert!(d.centre_frequencies().is_empty());
     }
 }

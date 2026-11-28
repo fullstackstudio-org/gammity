@@ -125,9 +125,9 @@ that descriptor tells a receiver nothing the TDT does not.
 
 ## EPG from the signal: sources of type `eit`
 
-A source of type `eit` reads the EIT (and the SDT, for the channel names) of a stream's input and puts what it
-finds in the EPG store, next to the XMLTV sources. Streams can generate their EIT from it, and exports read it
-like any other source.
+A source of type `eit` reads the EIT (and the SDT, for the channel names) of a stream's input, or of the
+transponder a DVB adapter is tuned to, and puts what it finds in the EPG store, next to the XMLTV sources.
+Streams can generate their EIT from it, and exports read it like any other source.
 
 ```json
 "epg": { "sources": [
@@ -138,8 +138,9 @@ like any other source.
 
 | Field | Meaning |
 | --- | --- |
-| `stream` | The stream whose signal is read (required). |
-| `input` | An input of that stream. Default: the input on air, followed when the stream switches. A named input is read even while it is a standby (reading it keeps its source running). |
+| `stream` | The stream whose signal is read. Either `stream` or `adapter` is required. |
+| `adapter` | Instead of a stream: the id of a DVB adapter (`adapters[]`); the EIT of every service on its transponder is read (with `tables`, actual and other). The adapter must exist (a disabled one is a warning). No stream is needed. |
+| `input` | An input of that stream (not with `adapter`). Default: the input on air, followed when the stream switches. A named input is read even while it is a standby (reading it keeps its source running). |
 | `tables` | `actual` (the transport stream itself), `other` (other transport streams it describes) or `both` (default). |
 | `services` | `"all"` (default) or a list of service ids. |
 | `schedule` | Also read the schedule tables (default `true`); `false` reads present/following only. |
@@ -154,6 +155,12 @@ packet path. It reassembles the sections of PID 0x11 and 0x12, drops the endless
 there (a section whose header and CRC were seen before) and hands the new ones over a bounded channel to the
 source's task. Sections lost because that task fell behind are counted (`dropped_sections`). Several `eit`
 sources on the same input share one tap.
+
+With `adapter` the tap subscribes to the adapter's registry source (`dvb://<id>`, the same one its streams share)
+with a demand of no programs and the PIDs 0x11 and 0x12. The adapter adds those to its hardware PID filters next
+to its base PIDs (PAT, CAT, NIT 0x10, SDT, TDT and the PMTs) and the programs its streams want, so it does not
+have to take the whole transport stream for the EPG. During a scan that retunes the adapter the tap gets nothing
+(the EIT of other transponders never reaches the source); it resumes when the adapter is back.
 
 Per service (`original_network_id`, `transport_stream_id`, `service_id`) the source keeps every EIT sub-table
 with its version and the sections received; a repeated section is ignored and a new version replaces the
@@ -186,11 +193,11 @@ sections arrive, every 5 minutes without changes (so ended programmes leave the 
 
 ### Status
 
-`GET /api/v1/epg/sources` shows an `eit` source with `location` `stream <id>` (or `stream <id>, input <id>`) and
-an `eit` object: the input read, services seen, services with a schedule and with a complete schedule, events
+`GET /api/v1/epg/sources` shows an `eit` source with `location` `stream <id>` (or `stream <id>, input <id>`,
+or `adapter <id>`) and an `eit` object: the input read (for an adapter its source, `dvb://<id>`), services seen, services with a schedule and with a complete schedule, events
 held, sections stored, malformed and dropped, and the time of the last new section. A stream that does not run,
-an input that cannot be used, or no EIT at all within 30 s of tapping is reported as the source's error; data
-collected before stays served.
+an input that cannot be used, an adapter that does not run, or no EIT at all within 30 s of tapping is reported
+as the source's error; data collected before stays served.
 
 ## XMLTV exports
 

@@ -658,6 +658,7 @@ impl Validator {
         }
         let eit_only = [
             ("stream", s.stream.is_some()),
+            ("adapter", s.adapter.is_some()),
             ("input", s.input.is_some()),
             ("tables", s.tables.is_some()),
             ("services", s.services.is_some()),
@@ -689,12 +690,27 @@ impl Validator {
                 "only valid for sources of type \"xmltv\"",
             );
         }
-        match s.stream.as_deref() {
-            None => self.error(
+        match (s.stream.as_deref(), s.adapter.as_deref()) {
+            (None, None) => self.error(
                 &format!("{base}.stream"),
-                "specify the stream to read the EIT from",
+                "specify the stream (or the adapter) to read the EIT from",
             ),
-            Some(stream_id) => match c.stream(stream_id) {
+            (Some(_), Some(_)) => self.error(
+                &format!("{base}.adapter"),
+                "give either a stream or an adapter, not both",
+            ),
+            (None, Some(adapter_id)) => match c.adapters.iter().find(|a| a.id == adapter_id) {
+                None => self.error(
+                    &format!("{base}.adapter"),
+                    format!("adapter {adapter_id:?} does not exist"),
+                ),
+                Some(a) if !a.enabled => self.warn(
+                    &format!("{base}.adapter"),
+                    format!("adapter {adapter_id:?} is disabled; the source stays empty"),
+                ),
+                Some(_) => {}
+            },
+            (Some(stream_id), None) => match c.stream(stream_id) {
                 None => self.error(
                     &format!("{base}.stream"),
                     format!("stream {stream_id:?} does not exist"),

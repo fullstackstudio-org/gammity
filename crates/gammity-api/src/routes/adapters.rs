@@ -4,6 +4,10 @@
 //! file, applied live through the same diff as a reload: a tuning change retunes the adapter
 //! in place and no stream restarts).
 //!
+//! Scans (`POST`, `GET` and `DELETE /adapters/{id}/scan`) run on the manager and write
+//! nothing; `POST /adapters/{id}/scan/streams` turns services of the last scan into stream
+//! configs with a `dvb` input (a preview, or one config change with `"write": true`).
+//!
 //! The body of `POST /adapters` and `PUT /adapters/{id}` is an adapter object (the shape of an
 //! element of `adapters[]`). Deleting an adapter that a stream input still reads from is
 //! refused with `409 adapter_in_use` and the ids of those streams.
@@ -20,8 +24,13 @@ use axum::response::Response;
 use gammity_config::MutationError;
 use serde_json::{Value, json};
 
+use gammity_dvb::ScanError;
+
 use super::mutate::{self, edit_json};
-use crate::dto::AdapterWrite;
+use crate::dto::{
+    AdapterWrite, ScanRequestBody, ScanServiceInfo, ScanStarted, ScanStateName, ScanStreamsRequest,
+    ScanStreamsResult,
+};
 use crate::router::{fail, ok};
 use crate::{AdapterHub, ApiState};
 
@@ -348,4 +357,388 @@ fn adapter_in_use(id: &str, users: &[String]) -> Response {
         })),
     )
         .into_response()
+}
+
+// -- scans -----------------------------------------------------------------------------------
+
+fn scan_not_found(id: &str) -> Response {
+    fail(
+        StatusCode::NOT_FOUND,
+        "scan_not_found",
+        &format!("adapter '{id}' has no scan (or its result expired)"),
+        &[],
+    )
+}
+
+/// `POST /adapters/{id}/scan`: starts a scan (`202 { scan_id }`). The body is a
+/// [`ScanRequestBody`]; an empty body scans the current transponder.
+pub(crate) async fn scan_start(
+    State(api): State<ApiState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let hub = match hub(&api) {
+        Ok(hub) => hub,
+        Err(r) => return r,
+    };
+    let value = match mutate::json_body(&body) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let request: ScanRequestBody = match serde_json::from_value(value) {
+        Ok(r) => r,
+        Err(e) => {
+            return fail(
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                &format!("invalid scan request: {e}"),
+                &[],
+            );
+        }
+    };
+    match hub.start_scan(&id, &request) {
+        Ok(scan_id) => {
+            let mut response = ok(&api, &ScanStarted { scan_id });
+            *response.status_mut() = StatusCode::ACCEPTED;
+            response
+        }
+        Err(ScanError::Unknown(_)) if hub.exists(&id) => fail(
+            StatusCode::CONFLICT,
+            "adapter_not_running",
+            &format!("adapter '{id}' is not running"),
+            &[],
+        ),
+        Err(ScanError::Unknown(_)) => not_found(&id),
+        Err(e @ ScanError::Running(_)) => {
+            fail(StatusCode::CONFLICT, "scan_running", &e.to_string(), &[])
+        }
+        Err(e @ ScanError::InUse { .. }) => {
+            fail(StatusCode::CONFLICT, "adapter_in_use", &e.to_string(), &[])
+        }
+        Err(e @ ScanError::Invalid(_)) => {
+            fail(StatusCode::BAD_REQUEST, "invalid_scan", &e.to_string(), &[])
+        }
+    }
+}
+
+/// `GET /adapters/{id}/scan`: the running scan, or the result of the last one (kept for an
+/// hour).
+pub(crate) async fn scan_get(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
+    let hub = match hub(&api) {
+        Ok(hub) => hub,
+        Err(r) => return r,
+    };
+    match hub.scan(&id) {
+        Some(scan) => ok(&api, &scan),
+        None if hub.exists(&id) => scan_not_found(&id),
+        None => not_found(&id),
+    }
+}
+
+/// `DELETE /adapters/{id}/scan`: cancels the running scan; the adapter tunes back to its
+/// transponder.
+pub(crate) async fn scan_cancel(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
+    let hub = match hub(&api) {
+        Ok(hub) => hub,
+        Err(r) => return r,
+    };
+    if hub.cancel_scan(&id) {
+        ok(&api, &json!({ "cancelled": true }))
+    } else if hub.exists(&id) {
+        fail(
+            StatusCode::CONFLICT,
+            "scan_not_running",
+            &format!("no scan of adapter '{id}' is running"),
+            &[],
+        )
+    } else {
+        not_found(&id)
+    }
+}
+
+/// A stream id from a service name: lowercase letters, digits and dashes.
+fn slug(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_end_matches('-').chars().take(48).collect()
+}
+
+/// `base` made unique against `taken` (`-2`, `-3`, ...), within the 64 characters of an id.
+fn unique_id(base: &str, taken: &std::collections::BTreeSet<String>) -> String {
+    let base: String = base.chars().take(56).collect();
+    if !taken.contains(&base) {
+        return base;
+    }
+    (2..)
+        .map(|n| format!("{base}-{n}"))
+        .find(|c| !taken.contains(c))
+        .unwrap_or(base)
+}
+
+/// The placeholders of an output template replaced.
+fn fill_template(value: &Value, vars: &[(&str, String)], port_add: u32) -> Result<Value, String> {
+    Ok(match value {
+        Value::String(s) => {
+            let mut text = s.clone();
+            for (key, val) in vars {
+                text = text.replace(&format!("{{{key}}}"), val);
+            }
+            Value::String(text)
+        }
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|v| fill_template(v, vars, port_add))
+                .collect::<Result<_, _>>()?,
+        ),
+        Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (key, v) in map {
+                let filled = match (key.as_str(), v.as_u64()) {
+                    ("port", Some(port)) if port_add > 0 => {
+                        let port = port + u64::from(port_add);
+                        if port > 65_535 {
+                            return Err(format!("port {port} is out of range"));
+                        }
+                        Value::from(port)
+                    }
+                    _ => fill_template(v, vars, port_add)?,
+                };
+                out.insert(key.clone(), filled);
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
+    })
+}
+
+fn unprocessable(code: &str, message: &str) -> Response {
+    fail(StatusCode::UNPROCESSABLE_ENTITY, code, message, &[])
+}
+
+/// `POST /adapters/{id}/scan/streams`: stream configs with a `dvb` input for services of the
+/// last scan. A preview by default; with `"write": true` the streams (and, with `apply_tune`,
+/// the adapter's new tuning) are written in one config change, which needs the revision.
+#[allow(clippy::too_many_lines)]
+pub(crate) async fn scan_streams(
+    State(api): State<ApiState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let hub = match hub(&api) {
+        Ok(hub) => hub,
+        Err(r) => return r,
+    };
+    let mut value = match mutate::json_body(&body) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let write = value.get("write").and_then(Value::as_bool) == Some(true);
+    let revision = if write {
+        match mutate::revision_of(&headers, Some(&mut value)) {
+            Ok(r) => Some(r),
+            Err(r) => return r,
+        }
+    } else {
+        if let Some(map) = value.as_object_mut() {
+            map.remove("revision");
+        }
+        None
+    };
+    let request: ScanStreamsRequest = match serde_json::from_value(value) {
+        Ok(r) => r,
+        Err(e) => {
+            return fail(
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                &format!("invalid request: {e}"),
+                &[],
+            );
+        }
+    };
+    if !hub.exists(&id) {
+        return not_found(&id);
+    }
+    let Some(scan) = hub.scan(&id) else {
+        return scan_not_found(&id);
+    };
+    if scan.state == ScanStateName::Running {
+        return fail(
+            StatusCode::CONFLICT,
+            "scan_running",
+            "the scan is still running; wait for its result",
+            &[],
+        );
+    }
+    let index = match request.transponder {
+        Some(i) => usize::try_from(i).unwrap_or(usize::MAX),
+        None => match scan.transponders.iter().position(|t| t.configured) {
+            Some(i) => i,
+            None => {
+                return unprocessable(
+                    "no_transponder",
+                    "the scan has no result for the configured transponder; name one with \
+                     \"transponder\"",
+                );
+            }
+        },
+    };
+    let Some(transponder) = scan.transponders.get(index) else {
+        return unprocessable(
+            "no_transponder",
+            &format!(
+                "the scan has {} transponder(s); there is no index {index}",
+                scan.transponders.len()
+            ),
+        );
+    };
+    if !transponder.configured && !request.apply_tune {
+        return fail(
+            StatusCode::CONFLICT,
+            "other_transponder",
+            &format!(
+                "transponder {index} ({}) is not the one adapter '{id}' is tuned to; set \
+                 \"apply_tune\": true to retune the adapter to it",
+                transponder.summary
+            ),
+            &[],
+        );
+    }
+    let services: Vec<&ScanServiceInfo> = match &request.services {
+        None => transponder.services.iter().collect(),
+        Some(pnrs) => {
+            let mut out = Vec::new();
+            for pnr in pnrs {
+                match transponder.services.iter().find(|s| s.pnr == *pnr) {
+                    Some(s) => out.push(s),
+                    None => {
+                        return unprocessable(
+                            "unknown_service",
+                            &format!("transponder {index} has no service {pnr}"),
+                        );
+                    }
+                }
+            }
+            out
+        }
+    };
+    if services.is_empty() {
+        return unprocessable("no_services", "no services to make streams for");
+    }
+
+    let config = api.config().config();
+    let mut taken: std::collections::BTreeSet<String> =
+        config.streams.iter().map(|s| s.id.clone()).collect();
+    let mut streams = Vec::with_capacity(services.len());
+    for (i, service) in services.iter().enumerate() {
+        let name = service.name.clone().filter(|n| !n.trim().is_empty());
+        let base = match name.as_deref().map(slug).filter(|s| !s.is_empty()) {
+            Some(s) => format!("{}{s}", request.id_prefix),
+            None => format!("{}{id}-{}", request.id_prefix, service.pnr),
+        };
+        let stream_id = unique_id(&base, &taken);
+        taken.insert(stream_id.clone());
+        let vars = [
+            ("id", stream_id.clone()),
+            ("pnr", service.pnr.to_string()),
+            ("name", name.clone().unwrap_or_default()),
+            ("index", i.to_string()),
+        ];
+        let port_add = u32::from(request.port_step) * u32::try_from(i).unwrap_or(u32::MAX);
+        let outputs: Result<Vec<Value>, String> = request
+            .outputs
+            .iter()
+            .map(|o| fill_template(o, &vars, port_add))
+            .collect();
+        let outputs = match outputs {
+            Ok(o) => o,
+            Err(e) => return unprocessable("invalid_template", &e),
+        };
+        let mut stream = json!({
+            "id": stream_id,
+            "inputs": [{ "type": "dvb", "id": "dvb", "adapter": id, "pnr": service.pnr }],
+            "outputs": outputs,
+        });
+        if let (Some(name), Value::Object(map)) = (name, &mut stream) {
+            map.insert("name".to_owned(), Value::String(name));
+        }
+        streams.push(stream);
+    }
+    let adapter_tune =
+        (request.apply_tune && !transponder.configured).then(|| transponder.tune.clone());
+
+    let Some(revision) = revision else {
+        return ok(
+            &api,
+            &ScanStreamsResult {
+                streams,
+                adapter_tune,
+                written: false,
+            },
+        );
+    };
+    let reply = ScanStreamsResult {
+        streams: streams.clone(),
+        adapter_tune: adapter_tune.clone(),
+        written: true,
+    };
+    let target = id.clone();
+    mutate::run(
+        &api,
+        revision,
+        move |config| {
+            edit_json(config, move |next, original| {
+                let existing: Vec<String> = original
+                    .get("streams")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|s| s.get("id").and_then(Value::as_str))
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for s in &streams {
+                    let sid = s.get("id").and_then(Value::as_str).unwrap_or_default();
+                    if existing.iter().any(|e| e == sid) {
+                        return Err(MutationError::rejected(
+                            409,
+                            "stream_exists",
+                            format!("a stream with id '{sid}' already exists"),
+                        ));
+                    }
+                }
+                if let Some(tune) = &adapter_tune {
+                    let adapters = adapters_mut(next)?;
+                    let i =
+                        position(adapters, &target).ok_or_else(|| rejected_not_found(&target))?;
+                    let tune =
+                        serde_json::to_value(tune).map_err(|e| MutationError::Io(e.to_string()))?;
+                    if let Some(map) = adapters[i].as_object_mut() {
+                        map.insert("tune".to_owned(), tune);
+                    }
+                }
+                let Value::Object(map) = next else {
+                    return Err(MutationError::Io("the config is not an object".to_owned()));
+                };
+                let list = map
+                    .entry("streams")
+                    .or_insert_with(|| Value::Array(Vec::new()));
+                let Some(list) = list.as_array_mut() else {
+                    return Err(MutationError::Io("streams is not a list".to_owned()));
+                };
+                list.extend(streams);
+                Ok(())
+            })
+        },
+        move |_| reply,
+    )
+    .await
 }

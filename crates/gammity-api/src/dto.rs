@@ -1292,6 +1292,9 @@ pub enum ServerMessage {
     /// Something happened to an adapter, at once (topics `adapters` and `adapter:<id>`).
     #[serde(rename = "adapter.event")]
     AdapterEvent(AdapterEventInfo),
+    /// Progress of a scan of an adapter, at once (topic `adapter:<id>`).
+    #[serde(rename = "adapter.scan")]
+    AdapterScan(Box<AdapterScan>),
     /// Answer to `ping`.
     #[serde(rename = "pong")]
     Pong,
@@ -2078,6 +2081,221 @@ pub struct AdapterWrite {
     pub revision: String,
 }
 
+// -- DVB scans -------------------------------------------------------------------------------
+
+/// What a scan does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanModeName {
+    /// The tuned transponder only, without a retune; never interrupts streams.
+    #[default]
+    Current,
+    /// The configured transponder and every transponder its NIT (actual and other) points
+    /// at. Interrupts streams.
+    Nit,
+    /// The given tunings and/or a frequency band. Interrupts streams.
+    List,
+}
+
+/// A frequency band stepped through (terrestrial and cable), with the adapter's tuning as the
+/// template for everything but the frequency.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ScanBand {
+    /// First frequency in MHz.
+    pub from_mhz: f64,
+    /// Last frequency in MHz.
+    pub to_mhz: f64,
+    /// Step in MHz.
+    pub step_mhz: f64,
+}
+
+fn default_scan_timeout() -> u32 {
+    gammity_dvb::scan::DEFAULT_TIMEOUT_S
+}
+
+/// Body of `POST /adapters/{id}/scan`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ScanRequestBody {
+    /// The mode (default `current`).
+    #[serde(default)]
+    pub mode: ScanModeName,
+    /// `list`: the tunings to visit (the shape of `adapters[].tune`).
+    #[serde(default)]
+    pub transponders: Vec<gammity_config::model::Tune>,
+    /// `list`: a band to step through (terrestrial and cable).
+    #[serde(default)]
+    pub band: Option<ScanBand>,
+    /// Allow `nit` and `list` while streams read from the adapter (they lose their input
+    /// for the duration). Without it such a scan is refused with `409 adapter_in_use`.
+    #[serde(default)]
+    pub interrupt: bool,
+    /// Seconds to wait for the tables of one transponder (default 15, at most 300).
+    #[serde(default = "default_scan_timeout")]
+    pub timeout_s: u32,
+}
+
+/// Answer to `POST /adapters/{id}/scan` (`202 Accepted`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ScanStarted {
+    /// The id of the scan.
+    pub scan_id: u64,
+}
+
+/// Where a scan is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanStateName {
+    /// Running.
+    Running,
+    /// Every transponder was visited.
+    Completed,
+    /// Cancelled (or the adapter stopped).
+    Cancelled,
+    /// Could not run (see `error`).
+    Failed,
+}
+
+/// Why a transponder is in a scan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanOrigin {
+    /// The adapter's configured transponder.
+    Configured,
+    /// Announced in a NIT.
+    Nit,
+    /// From the request.
+    List,
+}
+
+/// One service found by a scan. Names come from the air: show them as text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ScanServiceInfo {
+    /// `program_number` / `service_id` (the `pnr` of a `dvb` input).
+    pub pnr: u16,
+    /// The PMT PID.
+    pub pmt_pid: u16,
+    /// Service name (SDT).
+    pub name: Option<String>,
+    /// Provider name (SDT).
+    pub provider: Option<String>,
+    /// `service_type` (SDT): 1 TV, 2 radio, 0x19 HD TV, ...
+    pub service_type: Option<u8>,
+    /// Scrambled: `free_CA_mode` or CA descriptors in the PMT.
+    pub scrambled: bool,
+    /// CA system ids of the PMT.
+    pub ca_system_ids: Vec<u16>,
+    /// Logical channel number (NIT), if announced.
+    pub lcn: Option<u16>,
+    /// Video streams.
+    pub video: u32,
+    /// Audio streams.
+    pub audio: u32,
+}
+
+/// One transponder visited by a scan.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ScanTransponderInfo {
+    /// The tuning (the shape of `adapters[].tune`).
+    pub tune: gammity_config::model::Tune,
+    /// Short description, e.g. `11778 V 27500` or `474 MHz`.
+    pub summary: String,
+    /// Why it was visited.
+    pub origin: ScanOrigin,
+    /// It is the adapter's configured transponder.
+    pub configured: bool,
+    /// The frontend locked.
+    pub locked: bool,
+    /// PAT, every PMT, SDT actual and NIT actual were complete in time.
+    pub complete: bool,
+    /// Why nothing (or not everything) was found.
+    pub error: Option<String>,
+    /// The signal at lock.
+    pub signal: Option<AdapterSignal>,
+    /// `transport_stream_id`.
+    pub transport_stream_id: Option<u16>,
+    /// `original_network_id`.
+    pub original_network_id: Option<u16>,
+    /// `network_id` of the NIT actual.
+    pub network_id: Option<u16>,
+    /// Network name of the NIT actual.
+    pub network_name: Option<String>,
+    /// The services, by program number.
+    pub services: Vec<ScanServiceInfo>,
+}
+
+/// A scan as it runs, and its result (`GET /adapters/{id}/scan`, `adapter.scan`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AdapterScan {
+    /// The id of the scan.
+    pub scan_id: u64,
+    /// The adapter.
+    pub adapter: String,
+    /// The mode.
+    pub mode: ScanModeName,
+    /// Where it is.
+    pub state: ScanStateName,
+    /// Start, milliseconds since the Unix epoch.
+    pub started_ms: u64,
+    /// End, milliseconds since the Unix epoch.
+    pub finished_ms: Option<u64>,
+    /// The transponder being visited, counting from 1.
+    pub current: u32,
+    /// The transponders known so far (visited and queued).
+    pub total: u32,
+    /// The tuning being visited.
+    pub transponder: Option<gammity_config::model::Tune>,
+    /// Services found so far.
+    pub services_found: u32,
+    /// The transponders visited, in order.
+    pub transponders: Vec<ScanTransponderInfo>,
+    /// Why the scan failed.
+    pub error: Option<String>,
+}
+
+/// Body of `POST /adapters/{id}/scan/streams`: stream configs for services of the last scan.
+/// Without `write` nothing is changed (a preview); with it the streams are added in one
+/// config change (revision required, like every mutation).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ScanStreamsRequest {
+    /// Index of the transponder in the scan result (default: the configured one).
+    #[serde(default)]
+    pub transponder: Option<u32>,
+    /// Program numbers to make streams for (default: every service of the transponder).
+    #[serde(default)]
+    pub services: Option<Vec<u16>>,
+    /// Required (true) for a transponder other than the configured one: the adapter is
+    /// retuned to it in the same change.
+    #[serde(default)]
+    pub apply_tune: bool,
+    /// Put before every generated stream id.
+    #[serde(default)]
+    pub id_prefix: String,
+    /// Output templates for every stream. Strings may hold `{id}`, `{pnr}`, `{name}` and
+    /// `{index}` (0, 1, ... in the order of the streams).
+    #[serde(default)]
+    pub outputs: Vec<serde_json::Value>,
+    /// Added to every `port` of the output templates per stream (0: the same port).
+    #[serde(default)]
+    pub port_step: u16,
+    /// Write the streams (default false: preview).
+    #[serde(default)]
+    pub write: bool,
+}
+
+/// Answer of `POST /adapters/{id}/scan/streams`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ScanStreamsResult {
+    /// The stream configs (written, or what would be written).
+    pub streams: Vec<serde_json::Value>,
+    /// The tuning the adapter gets (with `apply_tune`), else `null`.
+    pub adapter_tune: Option<gammity_config::model::Tune>,
+    /// Whether the streams were written.
+    pub written: bool,
+}
+
 /// All API types in one struct, only to bundle their schemas ([`api_schema`]).
 #[derive(Debug, Serialize, JsonSchema)]
 #[allow(dead_code)]
@@ -2115,6 +2333,11 @@ struct ApiTypes {
     adapter_services: AdapterServicesInfo,
     adapter_device: AdapterDevice,
     adapter_write: AdapterWrite,
+    scan_request: ScanRequestBody,
+    scan_started: ScanStarted,
+    adapter_scan: AdapterScan,
+    scan_streams_request: ScanStreamsRequest,
+    scan_streams_result: ScanStreamsResult,
     mux_row: MuxRow,
     mux_status: MuxStatus,
     mux_psi: MuxPsiResponse,
