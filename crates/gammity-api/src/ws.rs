@@ -337,6 +337,7 @@ where
     let mut frames = api.hub().subscribe();
     let mut logs = api.logs().subscribe();
     let mut config_events = api.config().subscribe();
+    let mut stream_events = api.runtime().events().subscribe();
     let mut flush = tokio::time::interval(limits.log_flush);
     flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut check = tokio::time::interval((limits.stall_limit / 4).max(Duration::from_millis(10)));
@@ -390,6 +391,13 @@ where
             event = config_events.recv() => {
                 if let Ok(event) = event {
                     conn.on_config_event(&event);
+                }
+            }
+            event = stream_events.recv() => {
+                if let Ok(event) = event
+                    && conn.topics.streams
+                {
+                    conn.send(&ServerMessage::StreamEvent(crate::convert::stream_event(&event)));
                 }
             }
             _ = check.tick() => {}

@@ -490,6 +490,53 @@ fn input_switch_keeps_cc_continuous_and_marks_pcr_discontinuity() {
     check_clean(&run);
 }
 
+#[test]
+fn input_switch_takes_the_known_psi_of_the_new_input() {
+    // The new input has another PID layout. The stream task switches once its monitor knows
+    // the new PAT/PMT and hands them over, so its packets pass before its next PMT arrives.
+    let first = fixture("h264_aac_spts.ts");
+    let second = fixture("mpeg2_mp2_spts.ts");
+    let mut run = Run {
+        out: Vec::new(),
+        times: Vec::new(),
+    };
+    let mut d = Driver::new(ProcessingSpec::default());
+    d.feed(&first, &packet_times(&first), 7, &mut run);
+    let known = AnalyzerHandle::new();
+    Analyzer::new(known.clone()).feed(&second, Instant::now());
+    let (pmt_pid, pmt) = input_pmt(&second, None);
+    let video = pmt
+        .streams
+        .iter()
+        .find(|s| s.stream_type == stream_type::MPEG2_VIDEO)
+        .expect("mpeg2 video")
+        .pid;
+    // The new input's data without any PAT/PMT: only a plan from the known PSI passes it.
+    let stripped: Vec<u8> = packets(&second)
+        .iter()
+        .filter(|p| {
+            let pid = TsPacket::new(p).pid();
+            pid != 0 && pid != pmt_pid
+        })
+        .flatten()
+        .copied()
+        .collect();
+    d.ctx.input_psi = known.psi();
+    d.pipeline.input_switch(&mut d.ctx);
+    d.ctx.input_psi = None;
+    let before = run.out.len();
+    let later: Vec<Duration> = packet_times(&stripped)
+        .iter()
+        .map(|t| *t + Duration::from_secs(60))
+        .collect();
+    d.feed(&stripped, &later, 7, &mut run);
+    let after = &run.out[before..];
+    assert!(
+        after.iter().any(|p| TsPacket::new(p).pid() == video),
+        "the new input's video passes without its PMT on the wire"
+    );
+}
+
 /// Builds a synthetic SPTS: PSI every `psi_every` packets, ES packets on the PMT's PIDs.
 struct Synth {
     out: Vec<u8>,

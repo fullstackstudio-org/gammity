@@ -65,21 +65,30 @@
     },
     "Backup": {
       "additionalProperties": false,
-      "description": "Redundancy between the inputs of a stream.",
+      "description": "Per-stream overrides of `settings.failover`: every field is optional and falls back to the\nglobal value.",
       "properties": {
+        "down_after_s": {
+          "description": "Seconds the active input must be unavailable without a break before the stream fails\nover.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "fail_on": {
-          "default": [
-            "no_data",
-            "no_psi"
-          ],
-          "description": "Conditions that make an input fail. Default: `no_data` and `no_psi`.",
+          "description": "Conditions that make an input unavailable.",
           "items": {
             "$ref": "#/$defs/FailOn"
           },
-          "type": "array"
+          "minItems": 1,
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "initial_delay_s": {
-          "description": "Seconds to wait for an input to come up at start. Default per input type: udp, srt and\nfile 5, http and hls 10.",
+          "description": "Seconds after an input starts before it may count as unavailable. Default per input\ntype: udp, srt and file 5, http and hls 10, dvb 120.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -88,41 +97,51 @@
           ]
         },
         "mode": {
-          "$ref": "#/$defs/BackupMode",
-          "default": "active",
-          "description": "How the active input is chosen."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BackupMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the active input is chosen. Default: `active`."
         },
         "on_all_failed": {
-          "$ref": "#/$defs/OnAllFailed",
-          "default": "keep_last",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OnAllFailed"
+            },
+            {
+              "type": "null"
+            }
+          ],
           "description": "Behaviour when every input has failed."
         },
-        "return_delay_s": {
-          "default": 10,
-          "description": "Seconds an input must be healthy before returning to it.",
+        "return_after_s": {
+          "description": "Seconds a higher priority input must be healthy without a break before the stream\nreturns to it.",
           "format": "uint32",
           "minimum": 0,
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "start_delay_s": {
-          "default": 5,
-          "description": "Seconds to wait before starting a lower priority input.",
+          "description": "Seconds the active input must be unavailable before standby inputs are started.",
           "format": "uint32",
           "minimum": 0,
-          "type": "integer"
-        },
-        "timeout_s": {
-          "description": "Seconds without data before an input counts as failed; overrides the input's `timeout_s`.",
-          "format": "uint32",
-          "minimum": 1,
           "type": [
             "integer",
             "null"
           ]
         },
         "warm_standby": {
-          "description": "Keep lower priority inputs running so a switch is instant.",
-          "type": "boolean"
+          "description": "Keep every input running and analyzed, so a switch is instant.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "type": "object"
@@ -132,12 +151,12 @@
       "oneOf": [
         {
           "const": "active",
-          "description": "Fail over to the next healthy input and return to a higher priority input when it recovers.",
+          "description": "Fail over to the healthy input with the highest priority and return to an input with a\nstrictly higher priority once it has been healthy for `return_after_s`.",
           "type": "string"
         },
         {
           "const": "passive",
-          "description": "Fail over and stop the previous input; no automatic return.",
+          "description": "Fail over to the next input in priority order and stop the previous one; after the last\ninput comes the first again. No automatic return.",
           "type": "string"
         },
         {
@@ -526,7 +545,7 @@
       "oneOf": [
         {
           "const": "no_data",
-          "description": "No packets within the input timeout.",
+          "description": "No packets, or no elementary-stream data, for a second.",
           "type": "string"
         },
         {
@@ -541,10 +560,68 @@
         },
         {
           "const": "cc_errors",
-          "description": "Continuity counter errors above a threshold.",
+          "description": "At least 10 continuity counter errors per second.",
           "type": "string"
         }
       ]
+    },
+    "Failover": {
+      "additionalProperties": false,
+      "description": "Failover defaults for every stream (`settings.failover`); `streams[].backup` overrides any\nof them per stream. Changes apply to running streams without a restart.",
+      "properties": {
+        "down_after_s": {
+          "default": 5,
+          "description": "Seconds the active input must be unavailable without a break before the stream fails\nover.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "fail_on": {
+          "default": [
+            "no_data",
+            "no_psi"
+          ],
+          "description": "Conditions that make an input unavailable. Default: `no_data` and `no_psi`.",
+          "items": {
+            "$ref": "#/$defs/FailOn"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "initial_delay_s": {
+          "description": "Seconds after an input starts before it may count as unavailable. Default per input\ntype: udp, srt and file 5, http and hls 10, dvb 120.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "on_all_failed": {
+          "$ref": "#/$defs/OnAllFailed",
+          "default": "keep_last",
+          "description": "Behaviour when every input has failed."
+        },
+        "return_after_s": {
+          "default": 10,
+          "description": "Seconds a higher priority input must be healthy without a break before the stream\nreturns to it.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start_delay_s": {
+          "default": 5,
+          "description": "Seconds the active input must be unavailable before standby inputs are started.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "warm_standby": {
+          "description": "Keep every input running and analyzed, so a switch is instant.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
     },
     "FilePace": {
       "description": "Pacing of a file input.",
@@ -718,6 +795,15 @@
               "minimum": 0,
               "type": "integer"
             },
+            "priority": {
+              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "rtp": {
               "$ref": "#/$defs/RtpMode",
               "default": "auto",
@@ -792,6 +878,15 @@
               "description": "Program number to select from a multi-program source.",
               "format": "uint16",
               "maximum": 65535,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "priority": {
+              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "format": "uint32",
               "minimum": 1,
               "type": [
                 "integer",
@@ -873,6 +968,15 @@
               "description": "Program number to select from a multi-program source.",
               "format": "uint16",
               "maximum": 65535,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "priority": {
+              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "format": "uint32",
               "minimum": 1,
               "type": [
                 "integer",
@@ -1006,6 +1110,15 @@
               "minimum": 0,
               "type": "integer"
             },
+            "priority": {
+              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "streamid": {
               "description": "SRT stream id (access control string).",
               "type": [
@@ -1072,6 +1185,15 @@
                 "null"
               ]
             },
+            "priority": {
+              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "timeout_s": {
               "description": "Seconds without data before the input counts as failed. Default: 5.",
               "format": "uint32",
@@ -1122,6 +1244,15 @@
                 "null"
               ]
             },
+            "priority": {
+              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "timeout_s": {
               "description": "Seconds without data before the input counts as failed.",
               "format": "uint32",
@@ -1160,6 +1291,15 @@
               "description": "Program number to select from a multi-program source.",
               "format": "uint16",
               "maximum": 65535,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "priority": {
+              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "format": "uint32",
               "minimum": 1,
               "type": [
                 "integer",
@@ -2200,6 +2340,11 @@
           "description": "Whether the API may write changes back to the config file.",
           "type": "boolean"
         },
+        "failover": {
+          "$ref": "#/$defs/Failover",
+          "default": {},
+          "description": "Failover defaults for every stream; `streams[].backup` overrides them per stream.\nChanges apply to running streams without a restart."
+        },
         "ffmpeg_path": {
           "description": "Path of the ffmpeg binary used for previews. Default: `ffmpeg` from `PATH`.",
           "type": [
@@ -2270,7 +2415,7 @@
         "backup": {
           "$ref": "#/$defs/Backup",
           "default": {},
-          "description": "Redundancy between the inputs."
+          "description": "Redundancy between the inputs: overrides of `settings.failover` for this stream."
         },
         "description": {
           "description": "Free-form description.",
@@ -2301,7 +2446,7 @@
           "type": "string"
         },
         "inputs": {
-          "description": "Inputs in priority order; at least one.",
+          "description": "Inputs; at least one. An input's `priority` (1 = highest) defaults to its position in\nthis list.",
           "items": {
             "$ref": "#/$defs/Input"
           },

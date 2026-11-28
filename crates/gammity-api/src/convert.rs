@@ -8,6 +8,7 @@ use gammity_core::{AnalyzerSnapshot, OutputStatus, SessionSnapshot};
 use gammity_ts::{Codec, StreamKind};
 use serde_json::Value;
 
+use crate::dto;
 use crate::dto::{
     AnalyzerInfo, ConfigProblem, EsRow, OutputState, PidKind, PidRow, ProgramRow, PsiTree,
     SessionInfo,
@@ -351,6 +352,58 @@ fn redact_url_keep_path(url: &str) -> String {
     match authority.rsplit_once('@') {
         Some((_, host)) => format!("{scheme}://{REDACTED}@{host}{tail}"),
         None => url.to_owned(),
+    }
+}
+
+/// The API form of an input's failover health and its cause.
+pub(crate) fn input_health(health: gammity_core::Health) -> (dto::InputHealth, Option<String>) {
+    use gammity_core::Health;
+    match health {
+        Health::Stopped => (dto::InputHealth::Stopped, None),
+        Health::Starting => (dto::InputHealth::Starting, None),
+        Health::Healthy => (dto::InputHealth::Healthy, None),
+        Health::Unhealthy(cause) => (dto::InputHealth::Unhealthy, Some(cause.as_str().to_owned())),
+    }
+}
+
+/// The API form of a stream's failover state.
+pub(crate) fn backup_info(status: &gammity_core::BackupStatus) -> dto::BackupInfo {
+    use gammity_core::BackupMode;
+    dto::BackupInfo {
+        mode: status.mode.map(|m| match m {
+            BackupMode::Active => dto::BackupModeInfo::Active,
+            BackupMode::Passive => dto::BackupModeInfo::Passive,
+            BackupMode::Disabled => dto::BackupModeInfo::Disabled,
+        }),
+        automatic: status.manual.is_none(),
+        manual: status.manual.clone(),
+        active: status.active.clone(),
+        on_air: status.on_air.clone(),
+        all_failed: status.all_failed,
+        preparing: status.preparing,
+        last_switch: status.last_switch.as_ref().map(|s| dto::SwitchInfo {
+            from: s.from.clone(),
+            to: s.to.clone(),
+            reason: s.reason.clone(),
+            at_ms: s.at_ms,
+        }),
+    }
+}
+
+/// Failover state of a stream that does not run.
+pub(crate) fn empty_backup() -> dto::BackupInfo {
+    backup_info(&gammity_core::BackupStatus::default())
+}
+
+/// The API form of a stream event.
+pub(crate) fn stream_event(e: &gammity_core::StreamEvent) -> dto::StreamEventInfo {
+    dto::StreamEventInfo {
+        stream: e.stream.to_string(),
+        kind: e.kind.as_str().to_owned(),
+        input: e.input.clone(),
+        from: e.from.clone(),
+        reason: e.reason.clone(),
+        at_ms: e.at_ms,
     }
 }
 

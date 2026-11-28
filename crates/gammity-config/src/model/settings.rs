@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use super::{
     defaults::{self as d, is_default},
     net::Cidr,
+    stream::Failover,
 };
 
 /// Process-wide tuning. Changing `threads` or the bus sizes needs a process restart.
@@ -44,6 +45,11 @@ pub struct Settings {
     #[schemars(transform = d::preview_concurrency::schema)]
     #[schemars(range(min = 1))]
     pub preview_concurrency: u32,
+    /// Failover defaults for every stream; `streams[].backup` overrides them per stream.
+    /// Changes apply to running streams without a restart.
+    #[serde(skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<Failover>)]
+    pub failover: Failover,
 }
 
 impl Default for Settings {
@@ -56,6 +62,7 @@ impl Default for Settings {
             config_writable: d::yes::get(),
             ffmpeg_path: None,
             preview_concurrency: d::preview_concurrency::get(),
+            failover: Failover::default(),
         }
     }
 }

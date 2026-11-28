@@ -35,10 +35,11 @@ pub struct Stream {
     /// Start the stream only while someone is watching.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_demand: Option<OnDemand>,
-    /// Inputs in priority order; at least one.
+    /// Inputs; at least one. An input's `priority` (1 = highest) defaults to its position in
+    /// this list.
     #[schemars(length(min = 1))]
     pub inputs: Vec<Input>,
-    /// Redundancy between the inputs.
+    /// Redundancy between the inputs: overrides of `settings.failover` for this stream.
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<Backup>)]
     pub backup: Backup,
@@ -80,10 +81,12 @@ impl Default for OnDemand {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum BackupMode {
-    /// Fail over to the next healthy input and return to a higher priority input when it recovers.
+    /// Fail over to the healthy input with the highest priority and return to an input with a
+    /// strictly higher priority once it has been healthy for `return_after_s`.
     #[default]
     Active,
-    /// Fail over and stop the previous input; no automatic return.
+    /// Fail over to the next input in priority order and stop the previous one; after the last
+    /// input comes the first again. No automatic return.
     Passive,
     /// Only manual switching.
     Disabled,
@@ -104,65 +107,143 @@ pub enum OnAllFailed {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FailOn {
-    /// No packets within the input timeout.
+    /// No packets, or no elementary-stream data, for a second.
     NoData,
     /// No PAT/PMT for the selected program.
     NoPsi,
     /// The selected program is scrambled.
     Scrambled,
-    /// Continuity counter errors above a threshold.
+    /// At least 10 continuity counter errors per second.
     CcErrors,
 }
 
-/// Redundancy between the inputs of a stream.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// Per-stream overrides of `settings.failover`: every field is optional and falls back to the
+/// global value.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct Backup {
-    /// How the active input is chosen.
-    #[serde(skip_serializing_if = "is_default")]
-    #[schemars(transform = d::default_schema::<BackupMode>)]
-    pub mode: BackupMode,
-    /// Seconds to wait for an input to come up at start. Default per input type: udp, srt and
-    /// file 5, http and hls 10.
+    /// How the active input is chosen. Default: `active`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub initial_delay_s: Option<u32>,
-    /// Seconds to wait before starting a lower priority input.
-    #[serde(skip_serializing_if = "d::backup_start_delay_s::is")]
-    #[schemars(transform = d::backup_start_delay_s::schema)]
-    pub start_delay_s: u32,
-    /// Seconds an input must be healthy before returning to it.
-    #[serde(skip_serializing_if = "d::backup_return_delay_s::is")]
-    #[schemars(transform = d::backup_return_delay_s::schema)]
-    pub return_delay_s: u32,
-    /// Seconds without data before an input counts as failed; overrides the input's `timeout_s`.
+    pub mode: Option<BackupMode>,
+    /// Seconds the active input must be unavailable without a break before the stream fails
+    /// over.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
-    pub timeout_s: Option<u32>,
+    pub down_after_s: Option<u32>,
+    /// Seconds a higher priority input must be healthy without a break before the stream
+    /// returns to it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub return_after_s: Option<u32>,
+    /// Seconds after an input starts before it may count as unavailable. Default per input
+    /// type: udp, srt and file 5, http and hls 10, dvb 120.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_delay_s: Option<u32>,
+    /// Seconds the active input must be unavailable before standby inputs are started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_delay_s: Option<u32>,
+    /// Behaviour when every input has failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on_all_failed: Option<OnAllFailed>,
+    /// Keep every input running and analyzed, so a switch is instant.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warm_standby: Option<bool>,
+    /// Conditions that make an input unavailable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
+    pub fail_on: Option<Vec<FailOn>>,
+}
+
+/// Failover defaults for every stream (`settings.failover`); `streams[].backup` overrides any
+/// of them per stream. Changes apply to running streams without a restart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct Failover {
+    /// Seconds the active input must be unavailable without a break before the stream fails
+    /// over.
+    #[serde(skip_serializing_if = "d::failover_down_after_s::is")]
+    #[schemars(transform = d::failover_down_after_s::schema)]
+    #[schemars(range(min = 1))]
+    pub down_after_s: u32,
+    /// Seconds a higher priority input must be healthy without a break before the stream
+    /// returns to it.
+    #[serde(skip_serializing_if = "d::failover_return_after_s::is")]
+    #[schemars(transform = d::failover_return_after_s::schema)]
+    pub return_after_s: u32,
+    /// Seconds after an input starts before it may count as unavailable. Default per input
+    /// type: udp, srt and file 5, http and hls 10, dvb 120.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_delay_s: Option<u32>,
+    /// Seconds the active input must be unavailable before standby inputs are started.
+    #[serde(skip_serializing_if = "d::failover_start_delay_s::is")]
+    #[schemars(transform = d::failover_start_delay_s::schema)]
+    pub start_delay_s: u32,
     /// Behaviour when every input has failed.
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<OnAllFailed>)]
     pub on_all_failed: OnAllFailed,
-    /// Keep lower priority inputs running so a switch is instant.
+    /// Keep every input running and analyzed, so a switch is instant.
     #[serde(skip_serializing_if = "is_false")]
     pub warm_standby: bool,
-    /// Conditions that make an input fail. Default: `no_data` and `no_psi`.
+    /// Conditions that make an input unavailable. Default: `no_data` and `no_psi`.
     #[serde(skip_serializing_if = "d::fail_on::is")]
     #[schemars(transform = d::fail_on::schema)]
+    #[schemars(length(min = 1))]
     pub fail_on: Vec<FailOn>,
 }
 
-impl Default for Backup {
+impl Default for Failover {
     fn default() -> Self {
         Self {
-            mode: BackupMode::default(),
+            down_after_s: d::failover_down_after_s::get(),
+            return_after_s: d::failover_return_after_s::get(),
             initial_delay_s: None,
-            start_delay_s: d::backup_start_delay_s::get(),
-            return_delay_s: d::backup_return_delay_s::get(),
-            timeout_s: None,
+            start_delay_s: d::failover_start_delay_s::get(),
             on_all_failed: OnAllFailed::default(),
             warm_standby: false,
             fail_on: d::fail_on::get(),
         }
+    }
+}
+
+/// The failover settings in force for one stream: `settings.failover` with the stream's
+/// `backup` overrides applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectiveFailover {
+    /// How the active input is chosen.
+    pub mode: BackupMode,
+    /// The merged values.
+    pub values: Failover,
+}
+
+impl Backup {
+    /// Applies these overrides to the global defaults.
+    #[must_use]
+    pub fn resolve(&self, global: &Failover) -> EffectiveFailover {
+        EffectiveFailover {
+            mode: self.mode.unwrap_or_default(),
+            values: Failover {
+                down_after_s: self.down_after_s.unwrap_or(global.down_after_s),
+                return_after_s: self.return_after_s.unwrap_or(global.return_after_s),
+                initial_delay_s: self.initial_delay_s.or(global.initial_delay_s),
+                start_delay_s: self.start_delay_s.unwrap_or(global.start_delay_s),
+                on_all_failed: self.on_all_failed.unwrap_or(global.on_all_failed),
+                warm_standby: self.warm_standby.unwrap_or(global.warm_standby),
+                fail_on: self
+                    .fail_on
+                    .clone()
+                    .unwrap_or_else(|| global.fail_on.clone()),
+            },
+        }
+    }
+}
+
+/// Default `initial_delay_s` of an input type (the `type` key of the input).
+#[must_use]
+pub fn default_initial_delay_s(kind: &str) -> u32 {
+    match kind {
+        "http" | "hls" => 10,
+        "dvb" => 120,
+        _ => 5,
     }
 }
 

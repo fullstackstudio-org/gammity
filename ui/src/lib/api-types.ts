@@ -32,6 +32,30 @@ export interface ApiError {
   message: string;
 }
 
+/** Failover state of a stream. */
+export interface BackupInfo {
+  /** The input the controller chose. */
+  active?: string | null;
+  /** Every input has failed. */
+  all_failed: boolean;
+  /** Automatic input selection (no manual selection). */
+  automatic: boolean;
+  /** The last switch. */
+  last_switch?: SwitchInfo | null;
+  /** Input selected by hand, when not automatic. */
+  manual?: string | null;
+  /** Mode in force (`settings.failover` merged with the stream's `backup`). */
+  mode?: BackupModeInfo | null;
+  /** The input on air; differs from `active` while a switch waits for the new input's
+   * PAT/PMT. */
+  on_air?: string | null;
+  /** Standby inputs were started because the active input is unavailable. */
+  preparing: boolean;
+}
+
+/** How a stream chooses its active input. */
+export type BackupModeInfo = "active" | "passive" | "disabled";
+
 /** Messages from the client to the server. */
 export type ClientMessage = {
   /** The topics. */
@@ -288,9 +312,12 @@ export interface HistoryStream {
   no_signal_seconds: number;
 }
 
+/** Health of an input as the failover controller sees it. */
+export type InputHealth = "stopped" | "starting" | "healthy" | "unhealthy";
+
 /** One input of a stream, in the stream detail. */
 export interface InputInfo {
-  /** The stream task uses this input. */
+  /** The input is on air (the stream task is fed from it). */
   active: boolean;
   /** Numbers of the raw TS of this input. */
   analyzer?: AnalyzerInfo | null;
@@ -298,10 +325,21 @@ export interface InputInfo {
   enabled: boolean;
   /** Why the input cannot be used. */
   error?: string | null;
+  /** Health as the failover controller sees it. */
+  health: InputHealth;
+  /** Why the input is unhealthy (`no_data`, `no_psi`, `scrambled`, `cc_errors`). */
+  health_reason?: string | null;
+  /** Seconds in the current health (healthy or unhealthy), when known. */
+  health_since_s?: number | null;
   /** Input id. */
   id: string;
   /** Input type. */
   kind: string;
+  /** Failover priority, 1 = highest (configured, or the position in the list). */
+  priority: number;
+  /** The input runs: it is subscribed and analyzed (active, standby or higher priority kept
+   * for the return). */
+  running: boolean;
   /** Data arrives on this input. */
   signal: boolean;
   /** Address, URL (without credentials) or path. */
@@ -446,6 +484,16 @@ export interface ReloadResponse {
 /** What `POST /config/reload` did. */
 export type ReloadResult = "unchanged" | "changed";
 
+/** `POST /streams/{id}/input`: select an input by hand, or return to automatic selection with
+ * `{ "input": null }` or `{ "auto": true }`. Runtime state only; nothing is written to the
+ * config. */
+export interface SelectInputRequest {
+  /** `true` returns to automatic selection. */
+  auto?: boolean | null;
+  /** Input id to put on air; `null` returns to automatic selection. */
+  input?: string | null;
+}
+
 /** Messages from the server to the client. */
 export type ServerMessage = (Hello & {
   type: "hello";
@@ -463,6 +511,8 @@ export type ServerMessage = (Hello & {
   type: "config.invalid";
 }) | (WsError & {
   type: "error";
+}) | (StreamEventInfo & {
+  type: "stream.event";
 }) | (HistoryBucket & {
   type: "history.tick";
 }) | {
@@ -507,6 +557,23 @@ export interface StreamCounters {
   restarts: number;
   /** Times the stream task was started. */
   starts: number;
+}
+
+/** An event of one stream (`stream.event`): input switches with their reason, inputs that go
+ * down or come back, all inputs failed, manual selections. */
+export interface StreamEventInfo {
+  /** When, Unix milliseconds. */
+  at_ms: number;
+  /** The previous input of a switch. */
+  from?: string | null;
+  /** The input concerned (the new input of a switch). */
+  input?: string | null;
+  /** `input_switch`, `input_down`, `input_up`, `all_failed`, `stopped` or `manual`. */
+  kind: string;
+  /** Why, for people. */
+  reason: string;
+  /** Stream id. */
+  stream: string;
 }
 
 /** One row of the stream table. */
@@ -563,9 +630,11 @@ export type StreamState = "onair" | "error" | "off" | "starting";
 
 /** Everything about one stream (`GET /streams/{id}/status`). */
 export interface StreamStatus {
+  /** Failover state. */
+  backup: BackupInfo;
   /** Datapath counters. */
   counters: StreamCounters;
-  /** All inputs in priority order. */
+  /** All inputs, in config order (each carries its priority). */
   inputs: InputInfo[];
   /** Numbers and PSI of the outgoing transport stream. */
   output_analyzer: AnalyzerInfo;
@@ -597,6 +666,18 @@ export interface StreamsUpdate {
   removed: string[];
   /** Sequence number. */
   seq: number;
+}
+
+/** The last switch of the input on air. */
+export interface SwitchInfo {
+  /** When, Unix milliseconds. */
+  at_ms: number;
+  /** Previous input. */
+  from?: string | null;
+  /** Why, for people. */
+  reason: string;
+  /** New input. */
+  to: string;
 }
 
 /** `GET /system`. */

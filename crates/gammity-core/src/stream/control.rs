@@ -1,0 +1,246 @@
+//! [`BackupHandle`]: the live connection between a stream's failover controller and the rest
+//! of the process.
+//!
+//! The handle lives as long as the stream (across restarts of its task). Through it:
+//!
+//! - the runtime pushes the failover policy (`settings.failover` merged with the stream's
+//!   `backup`); a change reaches the running controller without a restart;
+//! - the API selects an input by hand or returns to automatic operation (runtime state, never
+//!   written to the config);
+//! - the stream task publishes the controller state ([`BackupStatus`]) for the API and the
+//!   dashboard, and sends [`StreamEvent`]s (input switches with their reason) to the event bus.
+
+use std::fmt;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use arc_swap::ArcSwap;
+use tokio::sync::{broadcast, watch};
+
+use crate::stream::StreamId;
+use crate::stream::backup::{BackupMode, BackupPolicy, Health};
+
+/// Capacity of the process-wide stream event bus.
+pub const EVENT_BUS_CAPACITY: usize = 256;
+
+/// What happened, in a [`StreamEvent`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamEventKind {
+    /// The input on air changed.
+    InputSwitch,
+    /// An input became unavailable.
+    InputDown,
+    /// An input became available.
+    InputUp,
+    /// Every input has failed.
+    AllFailed,
+    /// The stream stopped sending because every input failed (`on_all_failed: stop`).
+    Stopped,
+    /// A manual selection was made or cleared.
+    Manual,
+}
+
+impl StreamEventKind {
+    /// Stable lowercase name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::InputSwitch => "input_switch",
+            Self::InputDown => "input_down",
+            Self::InputUp => "input_up",
+            Self::AllFailed => "all_failed",
+            Self::Stopped => "stopped",
+            Self::Manual => "manual",
+        }
+    }
+}
+
+/// An event of one stream (the `stream.event` WebSocket message).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamEvent {
+    /// The stream.
+    pub stream: StreamId,
+    /// What happened.
+    pub kind: StreamEventKind,
+    /// The input concerned (the new input of a switch).
+    pub input: Option<String>,
+    /// The previous input of a switch.
+    pub from: Option<String>,
+    /// Why, for people.
+    pub reason: String,
+    /// When, Unix milliseconds.
+    pub at_ms: u64,
+}
+
+/// Process-wide bus of [`StreamEvent`]s. Cheap to clone.
+#[derive(Debug, Clone)]
+pub struct StreamEvents(broadcast::Sender<StreamEvent>);
+
+impl Default for StreamEvents {
+    fn default() -> Self {
+        Self(broadcast::Sender::new(EVENT_BUS_CAPACITY))
+    }
+}
+
+impl StreamEvents {
+    /// Creates a bus.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Publishes an event (dropped when nobody listens).
+    pub fn send(&self, event: StreamEvent) {
+        let _ = self.0.send(event);
+    }
+
+    /// Receives every event from now on.
+    pub fn subscribe(&self) -> broadcast::Receiver<StreamEvent> {
+        self.0.subscribe()
+    }
+}
+
+/// Unix milliseconds now.
+pub(crate) fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// State of one input in a [`BackupStatus`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputBackupStatus {
+    /// Input id.
+    pub id: String,
+    /// Priority, 1 = highest.
+    pub priority: u32,
+    /// The input runs (subscribed and analyzed).
+    pub running: bool,
+    /// Health as the controller sees it.
+    pub health: Health,
+    /// Milliseconds in the current health (healthy or unhealthy), when known.
+    pub since_ms: Option<u64>,
+}
+
+/// The last switch of the input on air.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwitchRecord {
+    /// Previous input.
+    pub from: Option<String>,
+    /// New input.
+    pub to: String,
+    /// Why, for people.
+    pub reason: String,
+    /// When, Unix milliseconds.
+    pub at_ms: u64,
+}
+
+/// Published state of a stream's failover controller.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BackupStatus {
+    /// Mode in force.
+    pub mode: Option<BackupMode>,
+    /// Input selected by hand, if any.
+    pub manual: Option<String>,
+    /// The input the controller chose.
+    pub active: Option<String>,
+    /// The input the pipeline is fed from (on air). Differs from `active` while a switch waits
+    /// for the PAT/PMT of the new input.
+    pub on_air: Option<String>,
+    /// Every input has failed.
+    pub all_failed: bool,
+    /// Standby inputs were started because the active input is unavailable.
+    pub preparing: bool,
+    /// Per input, in config order.
+    pub inputs: Vec<InputBackupStatus>,
+    /// The last switch.
+    pub last_switch: Option<SwitchRecord>,
+}
+
+struct Inner {
+    policy: watch::Sender<BackupPolicy>,
+    manual: watch::Sender<Option<String>>,
+    status: ArcSwap<BackupStatus>,
+    events: StreamEvents,
+}
+
+/// See the module docs. Cheap to clone; clones share state.
+#[derive(Clone)]
+pub struct BackupHandle(Arc<Inner>);
+
+impl fmt::Debug for BackupHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BackupHandle")
+            .field("policy", &*self.0.policy.borrow())
+            .field("manual", &*self.0.manual.borrow())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for BackupHandle {
+    fn default() -> Self {
+        Self::new(StreamEvents::new())
+    }
+}
+
+impl BackupHandle {
+    /// Creates a handle with the default policy that publishes events on `events`.
+    pub fn new(events: StreamEvents) -> Self {
+        Self(Arc::new(Inner {
+            policy: watch::Sender::new(BackupPolicy::default()),
+            manual: watch::Sender::new(None),
+            status: ArcSwap::from_pointee(BackupStatus::default()),
+            events,
+        }))
+    }
+
+    /// Sets the policy; running controllers pick it up. Returns true if it changed.
+    pub fn set_policy(&self, policy: BackupPolicy) -> bool {
+        self.0.policy.send_if_modified(|p| {
+            let changed = *p != policy;
+            *p = policy;
+            changed
+        })
+    }
+
+    /// The policy in force.
+    pub fn policy(&self) -> BackupPolicy {
+        *self.0.policy.borrow()
+    }
+
+    /// Selects an input by id (`Some`) or returns to automatic operation (`None`).
+    pub fn select(&self, input: Option<String>) {
+        self.0.manual.send_if_modified(|m| {
+            let changed = *m != input;
+            *m = input;
+            changed
+        });
+    }
+
+    /// The manual selection, if any.
+    pub fn manual(&self) -> Option<String> {
+        self.0.manual.borrow().clone()
+    }
+
+    /// The latest published controller state.
+    pub fn status(&self) -> Arc<BackupStatus> {
+        self.0.status.load_full()
+    }
+
+    /// The event bus.
+    pub fn events(&self) -> &StreamEvents {
+        &self.0.events
+    }
+
+    pub(crate) fn subscribe_policy(&self) -> watch::Receiver<BackupPolicy> {
+        self.0.policy.subscribe()
+    }
+
+    pub(crate) fn subscribe_manual(&self) -> watch::Receiver<Option<String>> {
+        self.0.manual.subscribe()
+    }
+
+    pub(crate) fn publish(&self, status: BackupStatus) {
+        if *self.0.status.load_full() != status {
+            self.0.status.store(Arc::new(status));
+        }
+    }
+}

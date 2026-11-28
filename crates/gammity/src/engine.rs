@@ -6,46 +6,35 @@
 //! [`ApplyPlan`] and hands them to the supervisor, removals first. Because it always diffs
 //! against what it really applied, it does not matter how many config events it missed.
 //!
-//! Per stream it also runs one input tap per used input: a subscriber on the shared source
-//! that feeds an [`Analyzer`] with the raw TS. Taps and analyzer handles survive restarts of
-//! the stream as long as the input stays the same, so counters do not reset on a reload.
+//! The analyzer handles of a stream (outgoing TS, raw TS per input) and its failover handle
+//! survive restarts of the stream as long as the input stays the same, so counters do not
+//! reset on a reload and a manual input selection stays. The inputs themselves are analyzed by
+//! the stream task (its input monitors), which also decides which inputs run. Failover
+//! settings (`settings.failover`, `streams[].backup`) reach running streams without a
+//! restart.
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use gammity_config::model::{Settings, Stream};
 use gammity_config::{Config, ConfigDiff, StreamChange};
 use gammity_core::{
-    Analyzer, AnalyzerHandle, ApplyPlan, Demand, PsiVersionStore, RecvError, RegistryConfig,
-    RuntimeRegistry, SessionRegistry, SourceFactory, SourceKey, SourceRegistry, StreamId,
-    StreamRuntime, StreamSettings, Supervisor, SupervisorConfig, SupervisorView, TaskTracker,
+    ApplyPlan, PsiVersionStore, RegistryConfig, RuntimeRegistry, SessionRegistry, SourceRegistry,
+    StreamId, StreamRuntime, StreamSettings, Supervisor, SupervisorConfig, SupervisorView,
+    TaskTracker,
 };
 use gammity_output::PlayRegistry;
-use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::wiring::{self, StreamAnalyzers, UsedInput, WiringCtx};
+use crate::wiring::{self, StreamAnalyzers, WiringCtx};
 
 /// Session close reason when a stream is removed from the config.
 const REASON_STREAM_REMOVED: &str = "stream removed from the config";
-/// Wait before an input tap subscribes again after its source failed.
-const TAP_RETRY: Duration = Duration::from_secs(1);
-
-/// One input analyzer task.
-#[derive(Debug)]
-struct Tap {
-    source: SourceKey,
-    handle: AnalyzerHandle,
-    cancel: CancellationToken,
-}
 
 /// Runtime state the engine keeps per stream besides the supervisor slot.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct StreamExtras {
     analyzers: StreamAnalyzers,
-    /// Input taps by input id.
-    taps: HashMap<String, Tap>,
 }
 
 /// Applies configs; see the module docs.
@@ -131,6 +120,7 @@ impl Engine {
         let mut plans = Vec::new();
         let mut removed = Vec::new();
         let mut built = Vec::new();
+        let mut rebuilt = std::collections::HashSet::new();
         for change in diff.changed_streams() {
             let id = StreamId::new(&change.id);
             if change.change == StreamChange::Remove {
@@ -141,33 +131,37 @@ impl Engine {
             let Some(stream) = config.stream(&change.id) else {
                 continue;
             };
-            let (plan, runtime, used) = self.prepare(stream, &id, settings, change.change);
+            let (plan, runtime) = self.prepare(stream, &id, settings, &config, change.change);
             plans.push(plan);
-            built.push((id, runtime, used));
+            rebuilt.insert(id);
+            built.push(runtime);
         }
         tracing::debug!(plans = plans.len(), "applying config");
         self.supervisor.apply_all(plans).await;
 
         for id in removed {
-            if let Some(extras) = self.extras.remove(&id) {
-                for tap in extras.taps.into_values() {
-                    tap.cancel.cancel();
-                }
-            }
+            self.extras.remove(&id);
             let closed = self.sessions.close_stream(&id, REASON_STREAM_REMOVED);
             if closed > 0 {
                 tracing::info!(stream = %id, sessions = closed, "closed sessions of removed stream");
             }
             self.runtime.remove(&id);
         }
-        for (id, mut runtime, used) in built {
-            self.sync_taps(&id, &used);
-            if let Some(extras) = self.extras.get(&id) {
-                for input in &mut runtime.inputs {
-                    input.analyzer = extras.taps.get(&input.id).map(|t| t.handle.clone());
-                }
-            }
+        for runtime in built {
             self.runtime.insert(runtime);
+        }
+        // `settings.failover` applies live: streams that were not rebuilt get the new policy.
+        for stream in config.streams.iter().filter(|s| s.enabled) {
+            let id = StreamId::new(&stream.id);
+            if rebuilt.contains(&id) {
+                continue;
+            }
+            if let Some(extras) = self.extras.get(&id) {
+                extras
+                    .analyzers
+                    .backup
+                    .set_policy(wiring::backup_policy(stream, &config.settings.failover));
+            }
         }
         self.applied = config;
         diff
@@ -179,19 +173,27 @@ impl Engine {
         stream: &Stream,
         id: &StreamId,
         settings: StreamSettings,
+        config: &Config,
         change: StreamChange,
-    ) -> (ApplyPlan, StreamRuntime, Vec<UsedInput>) {
-        let extras = self.extras.entry(id.clone()).or_default();
+    ) -> (ApplyPlan, StreamRuntime) {
+        let events = self.runtime.events().clone();
+        let extras = self
+            .extras
+            .entry(id.clone())
+            .or_insert_with(|| StreamExtras {
+                analyzers: StreamAnalyzers::new(events.clone()),
+            });
         if change == StreamChange::Add {
-            // A new stream starts with fresh counters.
-            *extras = StreamExtras::default();
+            // A new stream starts with fresh counters and in automatic input selection.
+            extras.analyzers = StreamAnalyzers::new(events);
         }
         let ctx = WiringCtx {
             play: &self.play,
             versions: &self.versions,
             settings,
+            failover: &config.settings.failover,
         };
-        let b = wiring::build_stream(stream, ctx, &extras.analyzers);
+        let b = wiring::build_stream(stream, ctx, &mut extras.analyzers);
         for w in &b.runtime.warnings {
             tracing::warn!(stream = %id, "{w}");
         }
@@ -207,7 +209,7 @@ impl Engine {
             StreamChange::Restart => ApplyPlan::Restart(b.spec),
             _ => ApplyPlan::Add(b.spec),
         };
-        (plan, b.runtime, b.used_inputs)
+        (plan, b.runtime)
     }
 
     /// Restarts one stream with the config it runs with; nothing is written to the config.
@@ -223,56 +225,13 @@ impl Engine {
         let sid = StreamId::new(id);
         let settings = wiring::stream_settings(&self.boot, &config.settings);
         tracing::info!(stream = %sid, "restart requested");
-        let (plan, mut runtime, used) = self.prepare(stream, &sid, settings, StreamChange::Restart);
+        let (plan, runtime) = self.prepare(stream, &sid, settings, &config, StreamChange::Restart);
         self.supervisor.apply(plan).await;
-        self.sync_taps(&sid, &used);
-        if let Some(extras) = self.extras.get(&sid) {
-            for input in &mut runtime.inputs {
-                input.analyzer = extras.taps.get(&input.id).map(|t| t.handle.clone());
-            }
-        }
         self.runtime.insert(runtime);
         Ok(())
     }
 
-    /// Starts, keeps or stops the input taps of a stream so they match `used`.
-    fn sync_taps(&mut self, id: &StreamId, used: &[UsedInput]) {
-        let Some(extras) = self.extras.get_mut(id) else {
-            return;
-        };
-        extras.taps.retain(|input_id, tap| {
-            let keep = used
-                .iter()
-                .any(|u| &u.id == input_id && u.factory.key() == tap.source);
-            if !keep {
-                tap.cancel.cancel();
-            }
-            keep
-        });
-        for u in used {
-            if extras.taps.contains_key(&u.id) {
-                continue;
-            }
-            let handle = AnalyzerHandle::new();
-            let cancel = self.cancel.child_token();
-            self.registry.tracker().spawn(run_tap(
-                self.registry.clone(),
-                Arc::clone(&u.factory),
-                handle.clone(),
-                cancel.clone(),
-            ));
-            extras.taps.insert(
-                u.id.clone(),
-                Tap {
-                    source: u.factory.key(),
-                    handle,
-                    cancel,
-                },
-            );
-        }
-    }
-
-    /// Stops every stream, output and input tap, then the sources.
+    /// Stops every stream and output, then the sources.
     pub async fn shutdown(&mut self) {
         self.cancel.cancel();
         let ids: Vec<StreamId> = self.extras.keys().cloned().collect();
@@ -291,45 +250,4 @@ impl Engine {
 
 fn empty_config() -> Config {
     Config::default()
-}
-
-/// Feeds the raw TS of one source into an analyzer until cancelled.
-async fn run_tap(
-    registry: SourceRegistry,
-    factory: Arc<dyn SourceFactory>,
-    handle: AnalyzerHandle,
-    cancel: CancellationToken,
-) {
-    let mut analyzer = Analyzer::new(handle);
-    let mut tick = tokio::time::interval(Duration::from_secs(1));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    while !cancel.is_cancelled() {
-        let mut sub = match registry.subscribe(&factory, Demand::all()) {
-            Ok(sub) => sub,
-            Err(e) => {
-                tracing::debug!(source = %factory.key(), "input tap cannot subscribe: {e}");
-                tokio::select! {
-                    () = cancel.cancelled() => return,
-                    () = tokio::time::sleep(TAP_RETRY) => continue,
-                }
-            }
-        };
-        loop {
-            tokio::select! {
-                biased;
-                () = cancel.cancelled() => return,
-                _ = tick.tick() => analyzer.tick(Instant::now()),
-                received = sub.rx().recv() => match received {
-                    Ok(chunk) => analyzer.feed_chunk(&chunk, Instant::now()),
-                    Err(RecvError::Lagged(_)) => {}
-                    Err(RecvError::Closed) => break,
-                },
-            }
-        }
-        analyzer.reset();
-        tokio::select! {
-            () = cancel.cancelled() => return,
-            () = tokio::time::sleep(TAP_RETRY) => {}
-        }
-    }
 }

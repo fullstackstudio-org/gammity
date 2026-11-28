@@ -46,13 +46,21 @@ pub struct ProgramSelector {
     eit_ids: Option<EitIds>,
     plan: Option<Arc<ProgramPlan>>,
     generation: u64,
+    /// The program followed now: the `pnr` of the input on air ([`StageCtx::input_pnr`]),
+    /// else the spec's.
+    pnr: Option<u16>,
+}
+
+fn filter_for(pnr: Option<u16>) -> ProgramFilter {
+    pnr.map_or(ProgramFilter::First, ProgramFilter::Number)
 }
 
 impl ProgramSelector {
     /// Creates a selector for `spec`.
     pub fn new(spec: Arc<ProcessingSpec>) -> Self {
-        let filter = spec.pnr.map_or(ProgramFilter::First, ProgramFilter::Number);
+        let filter = filter_for(spec.pnr);
         let mut s = Self {
+            pnr: spec.pnr,
             spec,
             hooks: Arc::from(Vec::new()),
             psi: PsiTracker::new(filter),
@@ -180,6 +188,7 @@ impl ProgramSelector {
 
 impl Selector for ProgramSelector {
     fn select(&mut self, chunk: &TsChunk, batch: &mut TsBatch, ctx: &mut StageCtx) {
+        self.follow_pnr(ctx);
         let data = chunk.data();
         // Copy runs of consecutive wanted packets with one call each.
         let mut run: Option<usize> = None;
@@ -245,10 +254,68 @@ impl Selector for ProgramSelector {
         }
     }
 
-    fn on_input_switch(&mut self, _ctx: &mut StageCtx) {
+    fn on_input_switch(&mut self, ctx: &mut StageCtx) {
+        self.follow_pnr(ctx);
         self.psi.reset();
         self.sdt.reset();
         self.eit.reset();
+        // The stream task switches only once the new input's PAT/PMT are known; take its
+        // program from there, so a different PID layout does not wait for the next PMT. An
+        // identical program keeps the current plan (and the PMT version).
+        if let Some(input) = ctx
+            .input_psi
+            .as_deref()
+            .and_then(|psi| self.program_in(psi))
+        {
+            let unchanged = self
+                .plan
+                .as_ref()
+                .is_some_and(|p| p.input.as_ref() == Some(&input));
+            if !unchanged {
+                let service = self
+                    .plan
+                    .as_ref()
+                    .filter(|p| {
+                        p.input.as_ref().map(|i| i.pmt.program_number)
+                            == Some(input.pmt.program_number)
+                    })
+                    .and_then(|p| p.input_service.clone());
+                self.publish(Some(input), service);
+                ctx.program.clone_from(&self.plan);
+            }
+        }
+    }
+}
+
+impl ProgramSelector {
+    /// Follows the program number of the input on air (inputs of one stream may carry the
+    /// program under different numbers).
+    fn follow_pnr(&mut self, ctx: &StageCtx) {
+        let pnr = ctx.input_pnr.or(self.spec.pnr);
+        if pnr != self.pnr {
+            self.pnr = pnr;
+            self.psi = PsiTracker::new(filter_for(pnr));
+        }
+    }
+
+    /// The selected program in an analyzer's PSI model: `pnr`, or the first program of the PAT.
+    fn program_in(&self, psi: &crate::analyzer::PsiSnapshot) -> Option<InputProgram> {
+        let pat = psi.pat.as_ref()?;
+        let number = match self.pnr {
+            Some(n) => n,
+            None => {
+                pat.entries
+                    .iter()
+                    .find(|e| e.program_number != 0)?
+                    .program_number
+            }
+        };
+        let entry = psi.pmt(number)?;
+        Some(InputProgram {
+            transport_stream_id: pat.transport_stream_id,
+            pmt_pid: entry.pid,
+            pmt: entry.pmt.clone(),
+        })
     }
 }
 

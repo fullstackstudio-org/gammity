@@ -85,7 +85,7 @@ fn serialization_omits_defaults() {
         }
     }
     // Non-default values survive.
-    assert!(text.contains("\"return_delay_s\": 15"));
+    assert!(text.contains("\"return_after_s\": 15"));
     assert!(text.contains("\"ttl\": 8"));
     assert!(text.contains("\"interval_s\": 20"));
     assert!(
@@ -99,13 +99,17 @@ fn explicit_defaults_normalize_to_the_same_bytes() {
     let plain = load_str(&base().to_string()).unwrap().config;
 
     let mut verbose = base();
-    verbose["settings"] =
-        json!({ "flush_ms": 5, "config_writable": true, "preview_concurrency": 2 });
+    verbose["settings"] = json!({
+        "flush_ms": 5, "config_writable": true, "preview_concurrency": 2,
+        "failover": {
+            "down_after_s": 5, "return_after_s": 10, "start_delay_s": 5,
+            "on_all_failed": "keep_last", "warm_standby": false, "fail_on": ["no_data", "no_psi"]
+        }
+    });
     verbose["logging"] =
         json!({ "level": "info", "format": "text", "stdout": true, "ring_size": 2000 });
     verbose["streams"][0]["enabled"] = json!(true);
-    verbose["streams"][0]["backup"] =
-        json!({ "mode": "active", "start_delay_s": 5, "return_delay_s": 10 });
+    verbose["streams"][0]["backup"] = json!({});
     verbose["streams"][0]["inputs"][0]["rtp"] = json!("auto");
     verbose["streams"][0]["inputs"][0]["enabled"] = json!(true);
     verbose["streams"][0]["processing"] =

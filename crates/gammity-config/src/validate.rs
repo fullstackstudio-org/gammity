@@ -168,6 +168,20 @@ impl Validator {
         if s.ffmpeg_path.as_deref().is_some_and(str::is_empty) {
             self.error("settings.ffmpeg_path", "must not be empty");
         }
+        let f = &s.failover;
+        self.min("settings.failover.down_after_s", f.down_after_s, 1);
+        self.fail_on("settings.failover.fail_on", &f.fail_on);
+    }
+
+    fn fail_on(&mut self, path: &str, list: &[crate::model::FailOn]) {
+        if list.is_empty() {
+            self.error(path, "at least one condition is required");
+        }
+        for (k, item) in list.iter().enumerate() {
+            if list[..k].contains(item) {
+                self.error(&format!("{path}[{k}]"), "duplicate condition");
+            }
+        }
     }
 
     fn http(&mut self, c: &Config) {
@@ -548,11 +562,17 @@ impl Validator {
             if let Some(t) = input.timeout_s() {
                 self.min(&format!("{ibase}.timeout_s"), t, 1);
             }
+            if let Some(p) = input.priority() {
+                self.min(&format!("{ibase}.priority"), p, 1);
+            }
             self.input(&ibase, input);
         }
 
-        if let Some(t) = s.backup.timeout_s {
-            self.min(&format!("{base}.backup.timeout_s"), t, 1);
+        if let Some(t) = s.backup.down_after_s {
+            self.min(&format!("{base}.backup.down_after_s"), t, 1);
+        }
+        if let Some(list) = &s.backup.fail_on {
+            self.fail_on(&format!("{base}.backup.fail_on"), list);
         }
 
         self.processing(base, &s.processing);

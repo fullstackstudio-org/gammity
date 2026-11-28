@@ -21,6 +21,7 @@ use crate::output::OutputId;
 use crate::session::{SessionRegistry, SessionSnapshot};
 use crate::source::SourceKey;
 use crate::stream::StreamId;
+use crate::stream::control::{BackupHandle, StreamEvents};
 use crate::supervisor::{StreamInfo, SupervisorView};
 
 /// Whether a configured stream can run.
@@ -45,6 +46,8 @@ pub struct InputRuntime {
     pub kind: String,
     /// Disabled inputs are listed but not used.
     pub enabled: bool,
+    /// Failover priority, 1 = highest (the configured value or the position in the list).
+    pub priority: u32,
     /// Index of the input slot in the stream task, when the stream uses this input.
     pub slot: Option<usize>,
     /// Key of the shared source, when the input could be built.
@@ -80,6 +83,19 @@ pub struct StreamRuntime {
     /// Config fields that are ignored by this build (for example `processing.set_pnr`
     /// before phase 2), as config paths with an explanation.
     pub warnings: Vec<String>,
+    /// Failover controller of the stream: policy, manual selection, published state.
+    pub backup: BackupHandle,
+}
+
+/// Why a manual input selection was refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SelectInputError {
+    /// The stream does not run.
+    #[error("stream '{0}' does not exist or is not running")]
+    UnknownStream(String),
+    /// The stream has no usable input with this id.
+    #[error("input '{0}' does not exist or cannot be used")]
+    UnknownInput(String),
 }
 
 /// Lock-free registry of [`StreamRuntime`]s, joined with the supervisor and session views.
@@ -89,6 +105,7 @@ pub struct RuntimeRegistry {
     streams: Arc<ArcSwap<BTreeMap<StreamId, Arc<StreamRuntime>>>>,
     view: SupervisorView,
     sessions: SessionRegistry,
+    events: StreamEvents,
 }
 
 impl RuntimeRegistry {
@@ -98,7 +115,28 @@ impl RuntimeRegistry {
             streams: Arc::new(ArcSwap::from_pointee(BTreeMap::new())),
             view,
             sessions,
+            events: StreamEvents::new(),
         }
+    }
+
+    /// The stream event bus (input switches and failover events of every stream).
+    pub fn events(&self) -> &StreamEvents {
+        &self.events
+    }
+
+    /// Selects input `input` of stream `id` by hand, or returns the stream to automatic input
+    /// selection (`None`). Runtime state only; nothing is written to the config.
+    pub fn select_input(&self, id: &StreamId, input: Option<&str>) -> Result<(), SelectInputError> {
+        let rt = self
+            .get(id)
+            .ok_or_else(|| SelectInputError::UnknownStream(id.to_string()))?;
+        if let Some(input) = input
+            && !rt.inputs.iter().any(|i| i.id == input && i.slot.is_some())
+        {
+            return Err(SelectInputError::UnknownInput(input.to_owned()));
+        }
+        rt.backup.select(input.map(str::to_owned));
+        Ok(())
     }
 
     /// All streams, ordered by id.

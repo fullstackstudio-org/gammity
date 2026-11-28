@@ -213,8 +213,21 @@ pub struct InputInfo {
     pub target: Option<String>,
     /// Enabled in the config.
     pub enabled: bool,
-    /// The stream task uses this input.
+    /// Failover priority, 1 = highest (configured, or the position in the list).
+    pub priority: u32,
+    /// The input is on air (the stream task is fed from it).
     pub active: bool,
+    /// The input runs: it is subscribed and analyzed (active, standby or higher priority kept
+    /// for the return).
+    pub running: bool,
+    /// Health as the failover controller sees it.
+    pub health: InputHealth,
+    /// Why the input is unhealthy (`no_data`, `no_psi`, `scrambled`, `cc_errors`).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub health_reason: Option<String>,
+    /// Seconds in the current health (healthy or unhealthy), when known.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub health_since_s: Option<u64>,
     /// Data arrives on this input.
     pub signal: bool,
     /// Why the input cannot be used.
@@ -223,6 +236,107 @@ pub struct InputInfo {
     /// Numbers of the raw TS of this input.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub analyzer: Option<AnalyzerInfo>,
+}
+
+/// Health of an input as the failover controller sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InputHealth {
+    /// Not running (cold standby, disabled or unusable).
+    Stopped,
+    /// Running, not healthy yet, within its initial delay.
+    Starting,
+    /// Running and none of the `fail_on` conditions holds.
+    Healthy,
+    /// Running and failing.
+    Unhealthy,
+}
+
+/// How a stream chooses its active input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupModeInfo {
+    /// Priority failover with automatic return.
+    Active,
+    /// Cycle to the next input on failure; no automatic return.
+    Passive,
+    /// Manual switching only.
+    Disabled,
+}
+
+/// The last switch of the input on air.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SwitchInfo {
+    /// Previous input.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub from: Option<String>,
+    /// New input.
+    pub to: String,
+    /// Why, for people.
+    pub reason: String,
+    /// When, Unix milliseconds.
+    pub at_ms: u64,
+}
+
+/// Failover state of a stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BackupInfo {
+    /// Mode in force (`settings.failover` merged with the stream's `backup`).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub mode: Option<BackupModeInfo>,
+    /// Automatic input selection (no manual selection).
+    pub automatic: bool,
+    /// Input selected by hand, when not automatic.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub manual: Option<String>,
+    /// The input the controller chose.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub active: Option<String>,
+    /// The input on air; differs from `active` while a switch waits for the new input's
+    /// PAT/PMT.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub on_air: Option<String>,
+    /// Every input has failed.
+    pub all_failed: bool,
+    /// Standby inputs were started because the active input is unavailable.
+    pub preparing: bool,
+    /// The last switch.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last_switch: Option<SwitchInfo>,
+}
+
+/// `POST /streams/{id}/input`: select an input by hand, or return to automatic selection with
+/// `{ "input": null }` or `{ "auto": true }`. Runtime state only; nothing is written to the
+/// config.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SelectInputRequest {
+    /// Input id to put on air; `null` returns to automatic selection.
+    #[serde(default)]
+    pub input: Option<String>,
+    /// `true` returns to automatic selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto: Option<bool>,
+}
+
+/// An event of one stream (`stream.event`): input switches with their reason, inputs that go
+/// down or come back, all inputs failed, manual selections.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StreamEventInfo {
+    /// Stream id.
+    pub stream: String,
+    /// `input_switch`, `input_down`, `input_up`, `all_failed`, `stopped` or `manual`.
+    pub kind: String,
+    /// The input concerned (the new input of a switch).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub input: Option<String>,
+    /// The previous input of a switch.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub from: Option<String>,
+    /// Why, for people.
+    pub reason: String,
+    /// When, Unix milliseconds.
+    pub at_ms: u64,
 }
 
 /// State of an output.
@@ -319,8 +433,10 @@ pub struct StreamStatus {
     pub summary: StreamRow,
     /// Config fields this build ignores.
     pub warnings: Vec<String>,
-    /// All inputs in priority order.
+    /// All inputs, in config order (each carries its priority).
     pub inputs: Vec<InputInfo>,
+    /// Failover state.
+    pub backup: BackupInfo,
     /// All outputs.
     pub outputs: Vec<OutputInfo>,
     /// Numbers and PSI of the outgoing transport stream.
@@ -648,6 +764,9 @@ pub enum ServerMessage {
     /// A protocol error.
     #[serde(rename = "error")]
     Error(WsError),
+    /// A failover event of a stream (topic `streams`).
+    #[serde(rename = "stream.event")]
+    StreamEvent(StreamEventInfo),
     /// A minute of history was closed, once per minute (topic `history`).
     #[serde(rename = "history.tick")]
     HistoryTick(HistoryBucket),
@@ -884,6 +1003,7 @@ struct ApiTypes {
     epg_source: EpgSourceStatus,
     epg_channel: EpgChannelInfo,
     epg_now_next: EpgNowNext,
+    select_input: SelectInputRequest,
 }
 
 /// The JSON schema of all API types (REST data and WebSocket messages).

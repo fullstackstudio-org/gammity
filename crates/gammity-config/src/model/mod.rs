@@ -33,8 +33,9 @@ pub use settings::{
     HttpConfig, Listener, ListenerRole, LogFile, LogFormat, LogLevel, Logging, Settings, Tls,
 };
 pub use stream::{
-    Backup, BackupMode, FailOn, Languages, OnAllFailed, OnDemand, PassDrop, PidLayout, PidMapEntry,
-    Processing, Psi, PsiMode, ServiceInfo, Stream, TdtMode,
+    Backup, BackupMode, EffectiveFailover, FailOn, Failover, Languages, OnAllFailed, OnDemand,
+    PassDrop, PidLayout, PidMapEntry, Processing, Psi, PsiMode, ServiceInfo, Stream, TdtMode,
+    default_initial_delay_s,
 };
 
 /// The schema version this build understands.
