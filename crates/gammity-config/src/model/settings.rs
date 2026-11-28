@@ -23,6 +23,13 @@ pub struct Settings {
     #[schemars(transform = d::flush_ms::schema)]
     #[schemars(range(min = 1, max = 1000))]
     pub flush_ms: u32,
+    /// UDP outputs without `cbr_kbps` send at most one batch of datagrams per this many
+    /// milliseconds (one `sendmmsg` call on Linux); chunks arriving in between wait for the
+    /// end of the window. `0` sends every chunk at once. Applies live.
+    #[serde(skip_serializing_if = "d::udp_flush_ms::is")]
+    #[schemars(transform = d::udp_flush_ms::schema)]
+    #[schemars(range(max = 100))]
+    pub udp_flush_ms: u32,
     /// Capacity of a source bus, in chunks.
     #[serde(skip_serializing_if = "d::source_bus_chunks::is")]
     #[schemars(transform = d::source_bus_chunks::schema)]
@@ -62,6 +69,7 @@ impl Default for Settings {
         Self {
             threads: None,
             flush_ms: d::flush_ms::get(),
+            udp_flush_ms: d::udp_flush_ms::get(),
             source_bus_chunks: d::source_bus_chunks::get(),
             stream_bus_chunks: d::stream_bus_chunks::get(),
             config_writable: d::yes::get(),

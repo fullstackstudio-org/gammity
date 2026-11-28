@@ -53,3 +53,88 @@ other way round with `tsp -P descrambler`. Both with `--no-entropy-reduction` (6
 used as given) and with TSDuck's default entropy reduction (our side given the checksum-corrected
 word). In all four directions the result was byte-identical to the original, and our scrambled file
 was byte-identical to TSDuck's.
+
+## Datapath: CPU per Mbit/s (phase 6.3)
+
+Measured 2026-11-28 on the test VM: 4 vCPUs of an Intel Xeon E7-4870 (2.4 GHz, 2011), 7 GiB RAM,
+Ubuntu 26.04 (kernel 7.0), release build. Other jobs shared the VM; the load average is noted per
+series. "CPU" is the process's user + system time as a percentage of one core, "ctxsw" the context
+switches per second summed over all threads (voluntary and involuntary).
+
+### What changed
+
+- **UDP outputs (no CBR)**: when a chunk arrives the output takes every chunk that is ready and sends
+  them with `sendmmsg` (up to 64 datagrams per call; one `send` per datagram on macOS). After a batch it
+  does not read the bus for `settings.udp_flush_ms` (default 4 ms, live): a busy output sends at most one
+  batch per window, a slow one sends each chunk at once. A full send buffer waits for room as before.
+  RTP, `ts_size: 204`, TTL/multicast/interface options and the CBR pacer path (including the
+  pre-shaped hand-over of a multiplex) are unchanged; the pacer shares the `sendmmsg` helper.
+- **SRT input**: every wake-up takes all messages that are ready (`SrtConnection::recv_batch`, at most
+  32), and publishes them as zero-copy 7-packet slices.
+- **File input**: wakes at most every 4 ms and publishes everything due (in 7-packet chunks) instead of
+  sleeping per chunk.
+- Stream chunks stay at 7 packets: HLS/DASH/preview/analyzer/CC-fix and failover see no change in TS
+  semantics or timing.
+
+### Before / after
+
+Real SRT feeds (10 channels, about 80 Mbit/s in, each with one UDP output to a local socket that is
+bound but never read, plus one idle HTTP-TS output). Interleaved runs, 45 s windows, load average 0.6
+to 2.9:
+
+| Build  | CPU per run (% of one core)          | Mean | ctxsw/s | RSS     | Threads |
+|--------|--------------------------------------|-----:|--------:|--------:|--------:|
+| before | 66.9, 72.0, 84.8, 71.6, 72.9, 78.9, 68.8, 70.1 | 73.3 | 12 400 to 12 900 | 58-70 MiB | 39 |
+| after  | 64.0, 63.3, 74.2, 62.4, 72.3, 70.3, 65.4, 62.9 | 66.9 | 11 300 to 12 100 | 75 MiB | 39 |
+
+`sendto`/`sendmmsg` calls in 10 s (`perf stat`): 79 239 `sendto` before, 7 272 `sendmmsg` after
+(11 datagrams per call on average).
+
+100 synthetic file -> UDP streams of the 0.2 Mbit/s fixture (about 20 Mbit/s in total): 14.1 to 17.6 %
+before, 14.6 to 15.6 % after, 8 threads, 81-99 MiB. At this bitrate the per-stream fixed costs (control
+tick, PSI carousel, analyzer windows) dominate; batching neither helps nor hurts.
+
+### Load test (`scripts/loadtest.sh`)
+
+N file -> UDP streams in one process, every output to its own bound-but-unread local port.
+
+| Streams x bitrate          | Total in  | Before CPU | After CPU | After ctxsw/s | After RSS | On air  |
+|----------------------------|----------:|-----------:|----------:|--------------:|----------:|--------:|
+| 100 x 0.2 Mbit/s (fixture) | 20 Mbit/s | 17.5 %     | 18.6 %    | 846           | 94 MiB    | 100/100 |
+| 500 x 0.2 Mbit/s (fixture) | 99 Mbit/s | 81.9 %     | 85.2 %    | 1 941         | 276 MiB   | 500/500 |
+| 20 x 8 Mbit/s (`-b 8`)     | 171 Mbit/s| 53.7, 51.9 % | 33.4, 33.2 % | 1 474       | 100 MiB   | 20/20   |
+| 100 x 8 Mbit/s (`-b 8`)    | 823 Mbit/s| 185.5 %    | 115.7 %   | 1 898         | 124 MiB   | 100/100 |
+
+Commands: `scripts/loadtest.sh -n 100 -w 20 -d 40`, `-n 500`, `-n 20 -b 8 -w 15 -d 40`, `-n 100 -b 8`.
+
+### Reading the numbers
+
+- Where the bitrate dominates (8 Mbit/s file streams), CPU per Mbit/s drops from about 0.31 % to 0.19 %
+  of a core, and 100 channels x 8 Mbit/s go from 1.86 to 1.16 cores of this 2011 Xeon (-38 %), within the 1.5-core target
+  for modern hardware.
+- The real-SRT scenario improves by about 9 %, not the 2x aimed for. A per-thread breakdown
+  (`/proc/<pid>/task/*`) shows why: of about 70 % of a core, libsrt's own threads take about 35 %
+  (`SRT:RcvQ` one `recvmsg` per UDP packet, about 27 %; `SRT:TsbPd` about 6 %; the shared
+  `gammity-srt` epoll thread 2 %), and none of that is reachable through the libsrt API. gammity's
+  tokio workers went from about 34 % to 27.5 %.
+- libsrt already releases received messages in bursts (about 70 epoll wake-ups per second per 8 Mbit/s
+  channel, not 760), so the input was not woken per message to begin with. A read window (waiting a few
+  ms between reads) was tried and dropped: `srt_recvmsg` signals the TSBPD thread on every call, so it
+  only moved wake-ups from our workers to libsrt.
+- libsrt threads: per caller connection one receive and one send queue thread (its own UDP
+  multiplexer, because each caller binds its own port) plus one TSBPD thread, so 3 per SRT input. A
+  shared multiplexer would need every caller bound to one local port (`SRTO_REUSEADDR`); that saves
+  threads but not the per-packet `recvmsg`, puts all SRT receive work on one thread and changes the
+  source port peers see, so it was not done. Receiving through one shared epoll thread is already the
+  case (`gammity-srt`).
+- The SRT output was left as it is: libsrt has no batched send, and chunks already arrive in bursts.
+- RSS grows by about 10 MiB with 10 SRT inputs (receive slabs sized for a whole batch).
+
+### Caveats
+
+- A shared, loaded VM: runs of the same build differ by up to 15 %. Compare means of interleaved runs,
+  not single numbers.
+- UDP outputs send to local sockets that never read; the kernel drops what does not fit. A real network
+  path adds NIC cost on both sides. Sending to a closed port is not representative: every second send
+  then fails with `ECONNREFUSED` (ICMP port unreachable), which also splits `sendmmsg` batches.
+- The real feeds come from outside the VM; their bitrate varies a little between runs.

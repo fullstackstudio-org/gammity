@@ -118,6 +118,41 @@ async fn plain_udp_delivers_identical_ts_one_chunk_per_datagram() {
     sup.shutdown().await;
 }
 
+/// Large input chunks (like a batched SRT read) become bursts of many stream chunks; the
+/// output sends each burst in batches and must keep every datagram, in order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bursts_are_sent_complete_and_in_order() {
+    let data = read_fixture("h264_aac_spts.ts");
+    let (sock, port) = receiver().await;
+    let (spec_out, stats) = udp_spec(&udp_config(port, serde_json::json!({})));
+    let source = MockSourceFactory::new("mock://udp-burst");
+    let (_r, mut sup) = setup();
+    sup.apply(ApplyPlan::Add(stream_spec("s1", &source, vec![spec_out])))
+        .await;
+    assert!(wait_until(WAIT, || source.is_running()).await);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let reader = tokio::spawn(async move { collect(&sock, data.len(), 0).await });
+    let data = read_fixture("h264_aac_spts.ts");
+    // 140 packets (20 datagrams) per input chunk, every 5 ms.
+    for chunk in data.chunks(140 * TS_PACKET_SIZE) {
+        source.feed(TsChunk::new_unchecked(
+            bytes::Bytes::copy_from_slice(chunk),
+            std::time::Instant::now(),
+        ));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let datagrams = reader.await.unwrap();
+    assert!(
+        datagrams
+            .iter()
+            .all(|d| d.len() <= 7 * TS_PACKET_SIZE && d.len() % TS_PACKET_SIZE == 0)
+    );
+    assert_eq!(datagrams.concat(), data);
+    assert_eq!(stats.datagrams.get(), datagrams.len() as u64);
+    assert_eq!(stats.send_errors.get(), 0);
+    sup.shutdown().await;
+}
+
 #[tokio::test]
 async fn packets_per_datagram_splits_chunks() {
     let data = read_fixture("h264_aac_spts.ts");

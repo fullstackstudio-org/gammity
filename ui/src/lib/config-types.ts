@@ -1680,6 +1680,10 @@ export interface Settings {
   stream_bus_chunks?: number;
   /** Number of tokio worker threads. Default: the number of CPU cores. */
   threads?: number | null;
+  /** UDP outputs without `cbr_kbps` send at most one batch of datagrams per this many
+   * milliseconds (one `sendmmsg` call on Linux); chunks arriving in between wait for the
+   * end of the window. `0` sends every chunk at once. Applies live. */
+  udp_flush_ms?: number;
 }
 
 /** A softcam server that supplies control words for descrambling.

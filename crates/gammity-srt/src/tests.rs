@@ -120,6 +120,43 @@ async fn caller_and_listener_exchange_data_encrypted() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn recv_batch_takes_every_ready_message_in_order() {
+    let port = free_port();
+    let server = tokio::spawn(serve_one(port, opts(None, 16)));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut caller = connect(&format!("127.0.0.1:{port}"), &opts(None, 16))
+        .await
+        .unwrap();
+    let (_server, accepted) = server.await.unwrap();
+    let sender = accepted.unwrap();
+    let total = 200usize;
+    for i in 0..total {
+        assert_eq!(sender.send(&[i as u8; 1316]).unwrap(), Sent::Queued);
+    }
+    // Let everything pass the latency buffer, then read in batches.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let mut got = Vec::new();
+    let mut batches = 0;
+    while got.len() < total * 1316 {
+        let batch = tokio::time::timeout(Duration::from_secs(3), caller.recv_batch())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(batch.len() % 1316, 0);
+        assert!(batch.len() <= MAX_BATCH_MESSAGES * 1316);
+        got.extend_from_slice(&batch);
+        batches += 1;
+    }
+    assert!(
+        batches < total / 2,
+        "{batches} batches for {total} messages"
+    );
+    for (i, message) in got.chunks(1316).enumerate() {
+        assert!(message.iter().all(|&b| b == i as u8), "message {i}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn wrong_passphrase_is_reported_on_both_sides() {
     let port = free_port();
     let server = tokio::spawn(serve_one(port, opts(Some("0123456789ab"), 16)));

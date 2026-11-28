@@ -3,10 +3,12 @@
 //! This module uses `unsafe` for three libc calls that std and socket2 do not offer:
 //! `sendmmsg` (one system call for a batch of datagrams), `prctl(PR_SET_TIMERSLACK)` and
 //! `sched_setscheduler(SCHED_FIFO)`. Everything is Linux-only; other Unix systems (macOS for
-//! development) fall back to one `send` per datagram and skip the tuning.
+//! development) fall back to one `send` per datagram and skip the tuning. The UDP output
+//! without CBR uses the same batched send ([`send_some`]).
 
 use std::io;
 use std::net::UdpSocket;
+use std::os::fd::AsFd;
 
 /// Result of sending one batch.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -44,77 +46,82 @@ impl BatchResult {
     }
 }
 
-/// Sends `datagrams` in order on the connected, non-blocking `socket`.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-pub(crate) fn send_batch(socket: &UdpSocket, datagrams: &[&[u8]]) -> BatchResult {
-    use std::os::fd::AsRawFd;
+/// Datagrams handed to the kernel per system call at most.
+pub(crate) const MAX_BATCH: usize = 64;
 
-    let mut result = BatchResult::default();
-    let mut iovecs: Vec<libc::iovec> = datagrams
-        .iter()
-        .map(|d| libc::iovec {
-            iov_base: d.as_ptr().cast_mut().cast(),
-            iov_len: d.len(),
-        })
-        .collect();
-    // SAFETY: an all-zero mmsghdr is valid (null pointers, zero lengths).
-    let mut msgs: Vec<libc::mmsghdr> = vec![unsafe { std::mem::zeroed() }; datagrams.len()];
-    for (msg, iov) in msgs.iter_mut().zip(iovecs.iter_mut()) {
-        msg.msg_hdr.msg_iov = std::ptr::from_mut(iov);
-        msg.msg_hdr.msg_iovlen = 1;
-    }
-    let mut done = 0;
-    while done < msgs.len() {
-        let batch = &mut msgs[done..];
-        let len = libc::c_uint::try_from(batch.len()).unwrap_or(libc::c_uint::MAX);
-        // SAFETY: `batch` points at `len` initialised mmsghdr structs whose iovecs point at
-        // the live datagram slices; the kernel only reads them (and writes `msg_len`).
-        let n = unsafe {
-            libc::sendmmsg(
-                socket.as_raw_fd(),
-                batch.as_mut_ptr(),
-                len,
-                // glibc takes the flags as `c_int`, musl as `c_uint`; the value is a small
-                // positive constant either way.
-                libc::MSG_DONTWAIT as _,
-            )
-        };
-        if n < 0 {
-            let e = io::Error::last_os_error();
-            if e.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            done += result.record(&e, msgs.len() - done);
-        } else {
-            // `n` is non-negative here and at most `len`.
-            let n = n as usize;
-            result.sent += n;
-            done += n.max(1).min(msgs.len() - done);
-            if n == 0 {
-                // Nothing sent and no error: count the head as lost to avoid spinning.
-                result.errors += 1;
-            }
-        }
-    }
-    result
-}
-
-/// Sends `datagrams` in order on the connected, non-blocking `socket`.
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+/// Sends `datagrams` in order on the connected, non-blocking `socket`. Errors are counted
+/// and skipped (a full send buffer drops the rest of the batch); it never waits.
 pub(crate) fn send_batch(socket: &UdpSocket, datagrams: &[&[u8]]) -> BatchResult {
     let mut result = BatchResult::default();
     let mut done = 0;
     while done < datagrams.len() {
-        match socket.send(datagrams[done]) {
-            Ok(_) => {
-                result.sent += 1;
-                done += 1;
+        match send_some(socket, &datagrams[done..]) {
+            Ok(n) => {
+                result.sent += n;
+                done += n;
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => done += result.record(&e, datagrams.len() - done),
         }
     }
     result
+}
+
+/// One system call: sends the front of `datagrams` (at most [`MAX_BATCH`] of them) on the
+/// connected, non-blocking `socket` with `sendmmsg`. Returns how many were sent (at least
+/// one unless `datagrams` is empty), or the error of the first datagram.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn send_some<S: AsFd>(socket: &S, datagrams: &[&[u8]]) -> io::Result<usize> {
+    use std::os::fd::AsRawFd;
+
+    let n = datagrams.len().min(MAX_BATCH);
+    if n == 0 {
+        return Ok(0);
+    }
+    let mut iovecs = [libc::iovec {
+        iov_base: std::ptr::null_mut(),
+        iov_len: 0,
+    }; MAX_BATCH];
+    // SAFETY: an all-zero mmsghdr is valid (null pointers, zero lengths).
+    let mut msgs: [libc::mmsghdr; MAX_BATCH] = unsafe { std::mem::zeroed() };
+    for ((msg, iov), d) in msgs.iter_mut().zip(iovecs.iter_mut()).zip(datagrams) {
+        iov.iov_base = d.as_ptr().cast_mut().cast();
+        iov.iov_len = d.len();
+        msg.msg_hdr.msg_iov = std::ptr::from_mut(iov);
+        msg.msg_hdr.msg_iovlen = 1;
+    }
+    // `n` is at most MAX_BATCH, so it fits.
+    let len = n as libc::c_uint;
+    // SAFETY: `msgs` holds `n` initialised mmsghdr structs whose iovecs point at the live
+    // datagram slices; the kernel only reads them (and writes `msg_len`). The socket fd is
+    // borrowed for the duration of the call.
+    let sent = unsafe {
+        libc::sendmmsg(
+            socket.as_fd().as_raw_fd(),
+            msgs.as_mut_ptr(),
+            len,
+            libc::MSG_DONTWAIT as _,
+        )
+    };
+    if sent < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // Non-negative and at most `n` here. Zero (nothing sent, no error) is counted as an
+    // error by the callers through `Other`, so they never spin.
+    match sent as usize {
+        0 => Err(io::Error::other("sendmmsg sent nothing")),
+        k => Ok(k),
+    }
+}
+
+/// One `send` per call outside Linux (development platforms): sends the first datagram.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub(crate) fn send_some<S: AsFd>(socket: &S, datagrams: &[&[u8]]) -> io::Result<usize> {
+    let Some(first) = datagrams.first() else {
+        return Ok(0);
+    };
+    socket2::SockRef::from(socket).send(first)?;
+    Ok(1)
 }
 
 /// Tunes the calling thread for precise wake-ups: 1 ns timer slack, and `SCHED_FIFO` when
