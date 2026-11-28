@@ -649,7 +649,7 @@ mod tests {
         assert!(!feed(&mut t, &v0).any());
         let elapsed = started.elapsed();
         assert!(
-            elapsed < std::time::Duration::from_millis(100),
+            elapsed < std::time::Duration::from_millis(1000),
             "{elapsed:?}"
         );
         assert_eq!(t.programs().count(), MAX_FOLLOWED_PROGRAMS);

@@ -13,6 +13,8 @@ workspace = true
 [dependencies]
 flate2.workspace = true
 gammity-config.workspace = true
+gammity-core.workspace = true
+gammity-ts.workspace = true
 jiff.workspace = true
 quick-xml.workspace = true
 reqwest.workspace = true
@@ -23,5 +25,5 @@ tokio-util = { workspace = true, features = ["rt"] }
 tracing.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["sync", "time", "rt", "rt-multi-thread", "macros", "fs", "net", "io-util"] }
+tokio = { workspace = true, features = ["sync", "time", "rt", "rt-multi-thread", "macros", "fs", "net", "io-util", "test-util"] }
 serde_json.workspace = true

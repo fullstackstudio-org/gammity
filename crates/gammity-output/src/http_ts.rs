@@ -29,6 +29,8 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::OutputBuildError;
+use crate::hls::HlsRegistry;
+use crate::preview::PreviewRegistry;
 
 /// Default per-client queue, in KiB (`client_buffer_kb`).
 pub const DEFAULT_CLIENT_BUFFER_KB: u32 = 1024;
@@ -333,11 +335,13 @@ pub enum PlayRegistryError {
     PathInUse(String),
 }
 
-/// The paths served by running HTTP-TS outputs, plus the session registry of their clients.
-/// Cheap to clone; clones share state.
+/// The paths served by running HTTP-TS and HLS outputs, plus the session registry of their
+/// clients. Cheap to clone; clones share state.
 #[derive(Debug, Clone, Default)]
 pub struct PlayRegistry {
     endpoints: Arc<RwLock<HashMap<String, Arc<PlayEndpoint>>>>,
+    hls: HlsRegistry,
+    previews: PreviewRegistry,
     sessions: SessionRegistry,
 }
 
@@ -346,8 +350,27 @@ impl PlayRegistry {
     pub fn new(sessions: SessionRegistry) -> Self {
         Self {
             endpoints: Arc::default(),
+            hls: HlsRegistry::default(),
+            previews: PreviewRegistry::default(),
             sessions,
         }
+    }
+
+    /// The base paths of the running HLS outputs.
+    pub fn hls(&self) -> &HlsRegistry {
+        &self.hls
+    }
+
+    /// The paths of the running preview outputs and the preview decoder.
+    pub fn previews(&self) -> &PreviewRegistry {
+        &self.previews
+    }
+
+    /// The same registry with another [`PreviewRegistry`] (tests with a fake decoder).
+    #[must_use]
+    pub fn with_previews(mut self, previews: PreviewRegistry) -> Self {
+        self.previews = previews;
+        self
     }
 
     /// The registry of client sessions.

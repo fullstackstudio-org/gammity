@@ -1,0 +1,352 @@
+//! Tests of the HLS output: a stream bus fed with a synthetic stream, the output task, and
+//! requests on its endpoint.
+
+use std::time::{Duration, Instant};
+
+use gammity_core::mock::wait_until;
+use gammity_core::session::REASON_ADMIN;
+use gammity_core::{StreamBusTx, TsChunk};
+use gammity_segment::testing::{Synth, chunks};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+
+use super::*;
+
+#[allow(clippy::needless_pass_by_value)]
+fn cfg(v: serde_json::Value) -> HlsOutput {
+    let mut base = serde_json::json!({ "type": "hls", "id": "hls" });
+    for (k, val) in v.as_object().into_iter().flatten() {
+        base[k] = val.clone();
+    }
+    base.as_object_mut().unwrap().remove("type");
+    serde_json::from_value(base).unwrap()
+}
+
+#[test]
+fn resources_parse() {
+    assert_eq!(
+        HlsResource::parse("index.m3u8"),
+        Some(HlsResource::Playlist)
+    );
+    assert_eq!(
+        HlsResource::parse("1764300000.ts"),
+        Some(HlsResource::Segment(1_764_300_000))
+    );
+    for bad in [
+        "",
+        ".ts",
+        "x.ts",
+        "1.ts.ts",
+        "-1.ts",
+        "1.m3u8",
+        "99999999999999999999999.ts",
+    ] {
+        assert_eq!(HlsResource::parse(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn base_path_defaults_and_validation() {
+    let reg = PlayRegistry::default();
+    let f = HlsFactory::new("tv1", &cfg(serde_json::json!({})), reg.clone()).unwrap();
+    assert_eq!(f.base(), "/hls/tv1");
+    let f = HlsFactory::new(
+        "tv1",
+        &cfg(serde_json::json!({"path": "/play/{id}/"})),
+        reg.clone(),
+    )
+    .unwrap();
+    assert_eq!(f.base(), "/play/tv1");
+    for bad in ["hls", "/a?b", "/", "/api/x", "/a//b"] {
+        assert!(
+            HlsFactory::new("tv1", &cfg(serde_json::json!({"path": bad})), reg.clone()).is_err(),
+            "{bad}"
+        );
+    }
+    assert!(matches!(
+        HlsFactory::new("tv1", &cfg(serde_json::json!({"container": "fmp4"})), reg),
+        Err(OutputBuildError::Unsupported(_))
+    ));
+}
+
+struct Running {
+    bus: StreamBusTx,
+    play: PlayRegistry,
+    cancel: CancellationToken,
+    task: JoinHandle<Result<(), OutputError>>,
+    stats: Arc<OutputStats>,
+}
+
+impl Running {
+    async fn start(output: serde_json::Value) -> Self {
+        let play = PlayRegistry::default();
+        let factory = HlsFactory::new("s1", &cfg(output), play.clone()).unwrap();
+        let bus = StreamBusTx::new(1 << 16);
+        let cancel = CancellationToken::new();
+        let stats = Arc::new(OutputStats::default());
+        let ctx = OutputCtx {
+            stream_id: StreamId::new("s1"),
+            output_id: OutputId::new("hls"),
+            bus: bus.subscribe(),
+            status: watch::channel(OutputStatus::Idle).0,
+            cancel: cancel.clone(),
+            stats: Arc::clone(&stats),
+        };
+        let task = tokio::spawn(factory.create().unwrap().run(ctx));
+        assert!(
+            wait_until(Duration::from_secs(5), || play
+                .hls()
+                .endpoint("/hls/s1")
+                .is_some())
+            .await
+        );
+        Self {
+            bus,
+            play,
+            cancel,
+            task,
+            stats,
+        }
+    }
+
+    fn endpoint(&self) -> Arc<HlsEndpoint> {
+        self.play.hls().endpoint("/hls/s1").unwrap()
+    }
+
+    /// Sends `data` in bus-sized chunks, giving the output task time to keep up.
+    async fn send(&self, data: &[u8]) {
+        for (i, c) in chunks(data).into_iter().enumerate() {
+            self.bus.send(TsChunk::new_unchecked(c, Instant::now()));
+            if i % 64 == 63 {
+                tokio::task::yield_now().await;
+            }
+        }
+    }
+
+    async fn wait_segments(&self, n: usize) {
+        let ep = self.endpoint();
+        assert!(
+            wait_until(Duration::from_secs(5), || ep.store().len() >= n).await,
+            "only {} segments",
+            ep.store().len()
+        );
+    }
+
+    async fn stop(self) {
+        self.cancel.cancel();
+        self.task.await.unwrap().unwrap();
+    }
+}
+
+fn client(ip: &str, ua: &str) -> HlsClient {
+    HlsClient {
+        remote: Some(format!("{ip}:5000").parse().unwrap()),
+        user_agent: Some(ua.to_owned()),
+        ..HlsClient::default()
+    }
+}
+
+#[tokio::test]
+async fn playlist_waits_for_two_segments_then_lists_the_window() {
+    let out = Running::start(serde_json::json!({ "segment_s": 1, "window": 3 })).await;
+    let ep = out.endpoint();
+    let lookup = out.play.hls().lookup("/hls/s1/index.m3u8").unwrap();
+    assert_eq!(lookup.1, HlsResource::Playlist);
+    assert!(out.play.hls().lookup("/hls/s1/x.m3u8").is_none());
+    assert!(out.play.hls().lookup("/hls/other/index.m3u8").is_none());
+
+    let mut synth = Synth::video(25, 25);
+    out.send(&synth.frames(25 + 5)).await; // one segment finished at most
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        ep.serve(HlsResource::Playlist, client("10.0.0.1", "a"), false),
+        HlsReply::NotReady { retry_after_s: 1 }
+    );
+
+    out.send(&synth.frames(25 * 8)).await;
+    out.wait_segments(5).await;
+    let HlsReply::Playlist(text) = ep.serve(
+        HlsResource::Playlist,
+        HlsClient {
+            raw_query: Some("token=abc".into()),
+            token: Some("abc".into()),
+            ..client("10.0.0.1", "a")
+        },
+        false,
+    ) else {
+        panic!("no playlist");
+    };
+    assert!(text.starts_with("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n"));
+    let uris: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+    assert_eq!(uris.len(), 3, "{text}");
+    assert!(uris.iter().all(|u| u.ends_with(".ts?token=abc")));
+    assert_eq!(text.matches("#EXTINF:1.000,").count(), 3);
+    let first: u64 = uris[0].split('.').next().unwrap().parse().unwrap();
+    assert!(text.contains(&format!("#EXT-X-MEDIA-SEQUENCE:{first}\n")));
+
+    // Listed segments and the margin are served, older ones are gone.
+    let latest = ep.store().latest().unwrap().sequence;
+    for seq in latest - 4..=latest {
+        let r = ep.serve(HlsResource::Segment(seq), client("10.0.0.1", "a"), false);
+        assert!(matches!(r, HlsReply::Segment { .. }), "{seq}");
+    }
+    out.send(&synth.frames(25 * 2)).await;
+    out.wait_segments(5).await;
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            ep.serve(
+                HlsResource::Segment(latest - 4),
+                client("10.0.0.1", "a"),
+                false,
+            ) == HlsReply::NotFound
+        })
+        .await
+    );
+    out.stop().await;
+}
+
+#[tokio::test]
+async fn sessions_per_client_count_bytes_and_expire() {
+    let out = Running::start(serde_json::json!({ "segment_s": 1, "window": 3 })).await;
+    let ep = out.endpoint();
+    let mut synth = Synth::video(25, 25);
+    out.send(&synth.frames(25 * 5)).await;
+    out.wait_segments(3).await;
+    let sessions = out.play.sessions().clone();
+    let seq = ep.store().latest().unwrap().sequence;
+    let len = ep.store().get(seq).unwrap().len();
+
+    ep.serve(HlsResource::Playlist, client("10.0.0.1", "VLC/3.0"), false);
+    ep.serve(
+        HlsResource::Segment(seq),
+        client("10.0.0.1", "VLC/3.0"),
+        false,
+    );
+    ep.serve(
+        HlsResource::Segment(seq),
+        client("10.0.0.1", "hls.js"),
+        false,
+    );
+    let token = HlsClient {
+        token: Some("t1".into()),
+        ..client("10.0.0.2", "x")
+    };
+    ep.serve(HlsResource::Segment(seq), token.clone(), false);
+    // Same token from another address and agent: same session.
+    let moved = HlsClient {
+        token: Some("t1".into()),
+        ..client("10.0.0.3", "y")
+    };
+    ep.serve(HlsResource::Segment(seq), moved, false);
+    // HEAD counts no bytes.
+    ep.serve(HlsResource::Segment(seq), token, true);
+
+    let snaps = sessions.snapshots();
+    assert_eq!(snaps.len(), 3);
+    assert!(snaps.iter().all(|s| s.protocol == SessionProtocol::Hls));
+    let vlc = snaps
+        .iter()
+        .find(|s| s.user_agent.as_deref() == Some("VLC/3.0"))
+        .unwrap();
+    assert_eq!(vlc.bytes_sent, len as u64);
+    assert_eq!(vlc.output.as_str(), "hls");
+    let tok = snaps
+        .iter()
+        .find(|s| s.user_agent.as_deref() == Some("x"))
+        .unwrap();
+    assert_eq!(tok.bytes_sent, 2 * len as u64);
+    assert_eq!(out.stats.bytes.get(), 4 * len as u64);
+
+    // No request for 3 segment durations: the sessions end.
+    ep.expire_sessions(Instant::now() + Duration::from_millis(2900));
+    assert_eq!(sessions.len(), 3);
+    ep.expire_sessions(Instant::now() + Duration::from_secs(3));
+    assert_eq!(sessions.len(), 0);
+    out.stop().await;
+}
+
+#[tokio::test]
+async fn closed_session_is_refused_until_the_client_stays_away() {
+    let out = Running::start(serde_json::json!({ "segment_s": 1, "window": 3 })).await;
+    let ep = out.endpoint();
+    let mut synth = Synth::video(25, 25);
+    out.send(&synth.frames(25 * 4)).await;
+    out.wait_segments(2).await;
+    let sessions = out.play.sessions().clone();
+    assert!(matches!(
+        ep.serve(HlsResource::Playlist, client("10.0.0.1", "a"), false),
+        HlsReply::Playlist(_)
+    ));
+    let id = sessions.snapshots()[0].id;
+    assert!(sessions.close(id, REASON_ADMIN));
+    assert_eq!(
+        ep.serve(HlsResource::Playlist, client("10.0.0.1", "a"), false),
+        HlsReply::SessionClosed
+    );
+    assert!(
+        wait_until(Duration::from_secs(2), || sessions.is_empty()).await,
+        "closed session leaves the list"
+    );
+    // Another client is not affected.
+    assert!(matches!(
+        ep.serve(HlsResource::Playlist, client("10.0.0.9", "a"), false),
+        HlsReply::Playlist(_)
+    ));
+    ep.expire_sessions(Instant::now() + CLOSED_LINGER);
+    assert!(matches!(
+        ep.serve(HlsResource::Playlist, client("10.0.0.1", "a"), false),
+        HlsReply::Playlist(_)
+    ));
+    out.stop().await;
+}
+
+#[tokio::test]
+async fn stopping_the_output_ends_sessions_and_unregisters() {
+    let out = Running::start(serde_json::json!({ "segment_s": 1 })).await;
+    let ep = out.endpoint();
+    let mut synth = Synth::video(25, 25);
+    out.send(&synth.frames(25 * 4)).await;
+    out.wait_segments(2).await;
+    ep.serve(HlsResource::Playlist, client("10.0.0.1", "a"), false);
+    let sessions = out.play.sessions().clone();
+    let play = out.play.clone();
+    assert_eq!(sessions.len(), 1);
+    out.stop().await;
+    assert!(play.hls().endpoint("/hls/s1").is_none());
+    drop(ep);
+    assert!(wait_until(Duration::from_secs(2), || sessions.is_empty()).await);
+}
+
+/// Memory of the output: the store holds `window` + 2 segments and costs no more than their
+/// share of the stream (window x bitrate, with the margin) plus 20 %.
+#[tokio::test]
+async fn memory_stays_within_window_times_bitrate_plus_20_percent() {
+    let window = 5;
+    let out = Running::start(serde_json::json!({ "segment_s": 1, "window": window })).await;
+    let ep = out.endpoint();
+    let mut synth = Synth::video(25, 25);
+    synth.video_packets = 60; // about 2.3 Mbit/s
+    let seconds = 30;
+    let data = synth.frames(25 * seconds);
+    let bitrate_bytes_per_s = data.len() as f64 / seconds as f64;
+    out.send(&data).await;
+    let kept = window as usize + gammity_segment::DEFAULT_MARGIN;
+    out.wait_segments(kept).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let store = ep.store();
+    assert_eq!(store.len(), kept, "window + margin");
+    let held_seconds: f64 = store
+        .segments()
+        .iter()
+        .map(|s| s.segment.duration_secs())
+        .sum();
+    let budget = 1.2 * bitrate_bytes_per_s * held_seconds;
+    let memory = store.memory() as f64;
+    assert!(
+        memory <= budget,
+        "store memory {memory} > budget {budget} ({held_seconds} s at {bitrate_bytes_per_s} B/s)"
+    );
+    // And the data itself is the stream share (PAT/PMT headers aside), so the bound is tight.
+    assert!(memory >= 0.9 * bitrate_bytes_per_s * held_seconds);
+    out.stop().await;
+}

@@ -7,5 +7,13 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[features]
+# Exposes the `testing` module (synthetic stream generator) to tests in other crates.
+test-util = []
+
+[dependencies]
+bytes.workspace = true
+gammity-ts.workspace = true
+
 [lints]
 workspace = true

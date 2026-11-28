@@ -18,6 +18,7 @@ gammity-epg = { path = "crates/gammity-epg", version = "0.1.0" }
 gammity-input = { path = "crates/gammity-input", version = "0.1.0" }
 gammity-output = { path = "crates/gammity-output", version = "0.1.0" }
 gammity-srt = { path = "crates/gammity-srt", version = "0.1.0" }
+gammity-segment = { path = "crates/gammity-segment", version = "0.1.0" }
 gammity-srt-sys = { path = "crates/gammity-srt-sys", version = "0.1.0" }
 
 gammity-ts = { path = "crates/gammity-ts", version = "0.1.0" }

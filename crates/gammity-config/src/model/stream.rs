@@ -278,7 +278,7 @@ pub enum TdtMode {
     Pass,
     /// Remove.
     Drop,
-    /// Generate from the system clock.
+    /// Generate a TDT from the system clock (no TOT).
     Generate,
 }
 
@@ -309,7 +309,8 @@ pub struct Psi {
     #[serde(skip_serializing_if = "is_nit_default")]
     #[schemars(extend("default" = "drop"))]
     pub nit: PassDrop,
-    /// EIT handling. Default: `pass`, or `drop` when the stream has an `epg`.
+    /// EIT handling of a stream without `epg`. Default: `pass`. With an `epg` section the EIT is
+    /// generated from the EPG and replaces the input EIT; this setting is then ignored.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub eit: Option<PassDrop>,
     /// CAT handling. Default: `drop`.

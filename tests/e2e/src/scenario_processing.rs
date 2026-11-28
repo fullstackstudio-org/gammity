@@ -227,14 +227,26 @@ pub async fn service_rename_is_live(fx: &str, mut ch: Channel) {
         .map(|s| (s.version, s.services[0].name()))
         .collect();
     distinct.dedup();
+    // Under load the startup SDT can settle once (the input SDT arriving after the 1 s wait,
+    // with its provider name) before the rename, so only the transition to the new name is
+    // checked: exactly one version step, and nothing after it.
+    let first_new = distinct
+        .iter()
+        .position(|(_, name)| name.as_deref() == Some(ch.name.as_str()))
+        .expect("renamed SDT present");
+    assert!(
+        first_new >= 1,
+        "an SDT with the old name came first: {distinct:?}"
+    );
     assert_eq!(
         distinct.len(),
-        2,
-        "one SDT version step for the rename: {distinct:?}"
+        first_new + 1,
+        "one SDT version step for the rename and none after it: {distinct:?}"
     );
-    assert_eq!(distinct[0].1.as_deref(), Some(old_name.as_str()));
-    assert_eq!(distinct[1].1.as_deref(), Some(ch.name.as_str()));
-    assert_eq!(distinct[1].0, (distinct[0].0 + 1) & 0x1F);
+    let (old_version, old) = &distinct[first_new - 1];
+    let (new_version, _) = &distinct[first_new];
+    assert_eq!(old.as_deref(), Some(old_name.as_str()));
+    assert_eq!(*new_version, (old_version + 1) & 0x1F);
     let psi = pat_pmt_versions(&after.data);
     assert_eq!(psi.len(), 2, "PAT and PMT kept one version each: {psi:?}");
     let log = g.log();

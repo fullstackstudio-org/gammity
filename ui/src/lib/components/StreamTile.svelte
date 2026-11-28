@@ -8,7 +8,8 @@
   import Sparkline from './Sparkline.svelte';
   import PreviewFrame from './PreviewFrame.svelte';
 
-  let { row }: { row: StreamRow } = $props();
+  // `wall`: only the picture and the name, for a multiviewer wall.
+  let { row, wall = false }: { row: StreamRow; wall?: boolean } = $props();
 
   const edge: Record<StreamRow['status'], string> = {
     onair: 'var(--onair)',
@@ -20,6 +21,7 @@
 
 <a
   class="tile"
+  class:wall
   class:error={row.status === 'error'}
   href={streamHref(row.id)}
   aria-label="{row.name}, {row.status === 'onair' ? 'online' : row.status === 'error' ? 'error' : row.status === 'off' ? 'off' : 'waiting'}"
@@ -28,6 +30,7 @@
   <div class="body">
     <PreviewFrame {row} />
     <div class="name display" title={row.name}>{row.name}</div>
+    {#if !wall}
     <div class="line">
       <span class="src">
         {#if row.active_input}
@@ -50,6 +53,9 @@
       <div class="reason" title={row.issue}>{capital(row.issue)}</div>
     {:else if row.cc_errors_1m > 0}
       <div class="cc num">{row.cc_errors_1m} CC errors in the last minute</div>
+    {/if}
+    {:else if row.issue}
+      <div class="reason" title={row.issue}>{capital(row.issue)}</div>
     {/if}
   </div>
 </a>
@@ -83,6 +89,13 @@
     flex-direction: column;
     gap: 6px;
     padding: 8px 10px 9px 8px;
+  }
+  .tile.wall .body {
+    gap: 4px;
+    padding-bottom: 7px;
+  }
+  .tile.wall .name {
+    font-size: 17px;
   }
   .name {
     overflow: hidden;

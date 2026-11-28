@@ -31,6 +31,66 @@ pub struct InputRef {
     pub kind: String,
 }
 
+/// When the preview pictures of a stream are made (`mode` of the preview output).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewMode {
+    /// No pictures.
+    Disabled,
+    /// A picture is made when someone asks for it.
+    OnDemand,
+    /// A picture is made every few seconds in the background.
+    Enabled,
+}
+
+/// How the preview of a stream is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewState {
+    /// Mode `disabled`: there is no preview.
+    Disabled,
+    /// `ffmpeg` is not installed (or not found): previews are not supported here.
+    Unavailable,
+    /// No picture yet.
+    Waiting,
+    /// A picture can be fetched.
+    Ready,
+    /// The last attempt failed and there is no picture.
+    Error,
+}
+
+/// The preview of a stream; only present when the stream has an enabled preview output.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PreviewInfo {
+    /// Id of the preview output.
+    pub output: String,
+    /// When pictures are made.
+    pub mode: PreviewMode,
+    /// How it is doing.
+    pub state: PreviewState,
+    /// Why it is in the `error` state.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub reason: Option<String>,
+    /// Entity tag of the latest picture, when there is one.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub etag: Option<String>,
+    /// When the latest picture was made, Unix milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub time_ms: Option<u64>,
+}
+
+/// A new preview picture exists (`stream.preview`, topic `streams`). Fetch it from
+/// `/api/v1/streams/{stream}/preview.jpg`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StreamPreview {
+    /// Stream id.
+    pub stream: String,
+    /// Entity tag of the picture.
+    pub etag: String,
+    /// When the picture was made, Unix milliseconds.
+    pub time_ms: u64,
+}
+
 /// One row of the stream table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StreamRow {
@@ -85,6 +145,9 @@ pub struct StreamRow {
     /// Bitrate history in kbit/s, one sample per second (oldest first). Only in snapshots.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub spark: Option<Vec<u32>>,
+    /// The preview picture of the stream, when it has a preview output.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub preview: Option<PreviewInfo>,
 }
 
 /// Broad role of a PID, for the PID table.
@@ -353,6 +416,8 @@ pub enum OutputState {
     Failed,
     /// Stopped.
     Stopped,
+    /// Cannot work here (a preview output without ffmpeg); the rest of the stream runs.
+    Unavailable,
     /// Disabled in the config.
     Disabled,
 }
@@ -822,6 +887,9 @@ pub enum ServerMessage {
     /// A failover event of a stream (topic `streams`).
     #[serde(rename = "stream.event")]
     StreamEvent(StreamEventInfo),
+    /// A new preview picture (topic `streams`).
+    #[serde(rename = "stream.preview")]
+    StreamPreview(StreamPreview),
     /// A minute of history was closed, once per minute (topic `history`).
     #[serde(rename = "history.tick")]
     HistoryTick(HistoryBucket),

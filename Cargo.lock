@@ -642,6 +642,7 @@ name = "gammity-e2e"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "gammity-output",
  "gammity-srt",
  "gammity-ts",
  "serde_json",
@@ -654,6 +655,8 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "gammity-config",
+ "gammity-core",
+ "gammity-ts",
  "jiff",
  "quick-xml",
  "reqwest",
@@ -690,11 +693,13 @@ dependencies = [
 name = "gammity-output"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
  "async-trait",
  "bytes",
  "gammity-config",
  "gammity-core",
  "gammity-output",
+ "gammity-segment",
  "gammity-srt",
  "gammity-ts",
  "getrandom 0.4.3",
@@ -710,6 +715,10 @@ dependencies = [
 [[package]]
 name = "gammity-segment"
 version = "0.1.0"
+dependencies = [
+ "bytes",
+ "gammity-ts",
+]
 
 [[package]]
 name = "gammity-srt"

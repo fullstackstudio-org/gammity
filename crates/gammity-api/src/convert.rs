@@ -212,6 +212,7 @@ pub fn output_state(status: &OutputStatus) -> (OutputState, Option<String>) {
         OutputStatus::Running => (OutputState::Running, None),
         OutputStatus::Failed { reason } => (OutputState::Failed, Some(reason.clone())),
         OutputStatus::Stopped => (OutputState::Stopped, None),
+        OutputStatus::Unavailable { reason } => (OutputState::Unavailable, Some(reason.clone())),
         _ => (OutputState::Idle, None),
     }
 }

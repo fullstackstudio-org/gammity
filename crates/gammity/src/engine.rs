@@ -19,9 +19,9 @@ use std::sync::Arc;
 use gammity_config::model::{Settings, Stream};
 use gammity_config::{Config, ConfigDiff, StreamChange};
 use gammity_core::{
-    ApplyPlan, PsiVersionStore, RegistryConfig, RuntimeRegistry, SessionRegistry, SourceRegistry,
-    StreamId, StreamRuntime, StreamSettings, Supervisor, SupervisorConfig, SupervisorView,
-    TaskTracker,
+    ApplyPlan, LiveEit, PsiVersionStore, RegistryConfig, RuntimeRegistry, SessionRegistry,
+    SourceRegistry, StreamId, StreamRuntime, StreamSettings, Supervisor, SupervisorConfig,
+    SupervisorView, TaskTracker,
 };
 use gammity_output::PlayRegistry;
 use tokio_util::sync::CancellationToken;
@@ -108,6 +108,12 @@ impl Engine {
         &self.registry
     }
 
+    /// The live EIT handle of a running stream (the EIT generator writes into it). A stream
+    /// that is added again gets a new handle.
+    pub fn live_eit(&self, id: &StreamId) -> Option<LiveEit> {
+        self.extras.get(id).map(|e| e.analyzers.eit.clone())
+    }
+
     /// The config applied last.
     pub fn applied(&self) -> &Arc<Config> {
         &self.applied
@@ -116,6 +122,12 @@ impl Engine {
     /// Brings the running streams in line with `config` and returns what changed.
     pub async fn apply(&mut self, config: Arc<Config>) -> ConfigDiff {
         let diff = gammity_config::diff(&self.applied, &config);
+        // `settings.ffmpeg_path` and `settings.preview_concurrency` apply live; the preview
+        // outputs follow the runtime (available or unavailable) without a restart.
+        self.play.previews().runtime().configure(
+            config.settings.ffmpeg_path.as_deref(),
+            config.settings.preview_concurrency,
+        );
         let settings = wiring::stream_settings(&self.boot, &config.settings);
         let mut plans = Vec::new();
         let mut removed = Vec::new();

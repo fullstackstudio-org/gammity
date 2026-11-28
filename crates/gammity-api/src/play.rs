@@ -1,4 +1,5 @@
-//! The play router: serves the HTTP-TS outputs (`/play/{id}` by default).
+//! The play router: serves the HTTP-TS outputs (`/play/{id}` by default) and the HLS outputs
+//! (`/hls/{id}/index.m3u8` and `/hls/{id}/{n}.ts` by default, see [`hls`]).
 //!
 //! HTTP-TS outputs register their URL path in a [`PlayRegistry`] while they run; this module
 //! looks the request path up there, finds the stream's bus through the [`SupervisorView`] and
@@ -34,6 +35,11 @@ use gammity_output::{ClientRequest, ClientStream, PlayRegistry};
 
 use crate::auth::AuthState;
 
+#[path = "play_hls.rs"]
+mod hls;
+#[path = "play_preview.rs"]
+mod preview;
+
 /// Path prefix of the default play routes; an unknown path below it is a 404, not the SPA.
 const PLAY_PREFIX: &str = "/play/";
 /// Longest `User-Agent` kept in the session.
@@ -47,6 +53,8 @@ pub struct PlayState {
     auth: Option<AuthState>,
     /// `http.trusted_proxies`; shared by all clones, so a config reload reaches every listener.
     trusted_proxies: Arc<ArcSwap<Vec<Cidr>>>,
+    /// `Access-Control-Allow-Origin` of HLS responses (`None`: no CORS header).
+    cors_origin: Arc<arc_swap::ArcSwapOption<HeaderValue>>,
 }
 
 impl PlayState {
@@ -59,6 +67,23 @@ impl PlayState {
             view,
             auth: None,
             trusted_proxies: Arc::new(ArcSwap::from_pointee(Vec::new())),
+            cors_origin: Arc::new(arc_swap::ArcSwapOption::from_pointee(
+                HeaderValue::from_static("*"),
+            )),
+        }
+    }
+
+    /// Sets the `Access-Control-Allow-Origin` value of HLS responses (default `*`, so
+    /// browser players on any site can play); `None` sends no CORS header. A value that is
+    /// not a valid header value is ignored. Takes effect at once, on all clones.
+    pub fn set_cors_origin(&self, origin: Option<&str>) {
+        match origin {
+            None => self.cors_origin.store(None),
+            Some(o) => {
+                if let Ok(v) = HeaderValue::from_str(o) {
+                    self.cors_origin.store(Some(Arc::new(v)));
+                }
+            }
         }
     }
 
@@ -93,6 +118,12 @@ pub(crate) async fn serve(
             .and_then(|p| state.registry.lookup(p))
     });
     let Some(endpoint) = endpoint else {
+        if let Some(response) = preview::serve(state, method, uri, headers, peer).await {
+            return Some(response);
+        }
+        if let Some(response) = hls::serve(state, method, uri, headers, peer).await {
+            return Some(response);
+        }
         return path
             .starts_with(PLAY_PREFIX)
             .then(|| (StatusCode::NOT_FOUND, "no such stream\n").into_response());

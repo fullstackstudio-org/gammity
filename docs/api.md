@@ -87,7 +87,31 @@ Client to server: `{"type":"subscribe","topics":["streams","system","sessions","
 Server to client: `hello`, `streams.snapshot`, `streams.update` (1 Hz, full rows of changed streams plus
 `removed`), `sessions.snapshot` and `sessions.update` (topic `sessions`, see below), `stream.event` (topic `streams`: `input_switch` with `from`, `input` and `reason`, `input_down`,
 `input_up`, `all_failed`, `stopped`, `manual`), `system.stats` (1 Hz), `log` (batched, max 10 Hz, with `dropped`),
+`stream.preview` (topic `streams`, a new preview picture: `stream`, `etag`, `time_ms`),
 `history.tick` (1 per minute, only with topic `history`), `config.changed`, `config.invalid`, `error`, `pong`.
+
+## Previews
+
+A stream with a `preview` output has a JPEG picture made by `ffmpeg` (`settings.ffmpeg_path`, default `ffmpeg` from
+`PATH`; at most `settings.preview_concurrency` run at once). `GET /api/v1/streams/{id}/preview.jpg` (any dashboard
+role) and `GET /preview/{id}.jpg` (play role, stream access policy; the path can be changed with `path`) serve it.
+The mode of the output decides how:
+
+- `enabled` (default): a background task makes a picture every `interval_s` seconds (30); requests only read the
+  cache and never start `ffmpeg`. Before the first picture the answer is `503 preview_pending`.
+- `on_demand`: a request makes the picture when the cached one is older than `cache_s` seconds (10). Requests that
+  arrive meanwhile wait for the same picture (one `ffmpeg` for all of them); a request waits at most 6 seconds and
+  then gets the previous picture with `X-Preview-Stale: 1`, or `504 preview_timeout`.
+- `disabled`: `404 preview_disabled`; nothing is buffered.
+
+Without `ffmpeg` the preview output reports the state `unavailable` and the routes answer `503 preview_unavailable`;
+everything else keeps running. Pictures carry an `ETag` (`If-None-Match` gives `304`), `Cache-Control: private,
+max-age=2` and `X-Preview-Time-Ms`. Stream rows have a `preview` object (`mode`, `state`: `disabled`, `unavailable`,
+`waiting`, `ready` or `error`, and the `etag` and `time_ms` of the latest picture); the dashboard fetches a new picture
+when `stream.preview` or the row names a new `etag`.
+
+The picture is made from a small buffer of the stream: PAT/PMT and the video PID from the latest keyframe, four
+pictures long (at most 4 MiB), however long the GOP is. Audio is not buffered.
 
 ## Redundancy
 

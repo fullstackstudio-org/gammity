@@ -24,8 +24,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::ApiState;
 use crate::dto::{
-    ClientMessage, ConfigChanged, ConfigInvalid, Hello, LogBatch, LogLine, ServerMessage, UserRole,
-    WsError,
+    ClientMessage, ConfigChanged, ConfigInvalid, Hello, LogBatch, LogLine, ServerMessage,
+    StreamPreview, UserRole, WsError,
 };
 use crate::logs::LogFilter;
 use crate::stats_hub::HubFrame;
@@ -328,6 +328,24 @@ impl Conn<'_> {
     }
 }
 
+/// The next picture event; `None` when events were missed (the receiver catches up with the
+/// next call). Without a registry, or once it is gone, this never completes.
+async fn next_preview(
+    rx: &mut Option<broadcast::Receiver<gammity_output::PreviewEvent>>,
+) -> Option<gammity_output::PreviewEvent> {
+    let Some(receiver) = rx.as_mut() else {
+        return std::future::pending().await;
+    };
+    match receiver.recv().await {
+        Ok(event) => Some(event),
+        Err(broadcast::error::RecvError::Lagged(_)) => None,
+        Err(broadcast::error::RecvError::Closed) => {
+            *rx = None;
+            None
+        }
+    }
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -390,6 +408,9 @@ where
     let mut logs = api.logs().subscribe();
     let mut config_events = api.config().subscribe();
     let mut stream_events = api.runtime().events().subscribe();
+    let mut previews = api
+        .previews()
+        .map(gammity_output::PreviewRegistry::subscribe);
     let mut flush = tokio::time::interval(limits.log_flush);
     flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut check = tokio::time::interval((limits.stall_limit / 4).max(Duration::from_millis(10)));
@@ -456,6 +477,18 @@ where
                     && conn.topics.streams
                 {
                     conn.send(&ServerMessage::StreamEvent(crate::convert::stream_event(&event)));
+                }
+            }
+            event = next_preview(&mut previews) => {
+                if let Some(event) = event
+                    && conn.topics.streams
+                {
+                    // Latest wins: a lost message is made up for by the next row update.
+                    conn.send(&ServerMessage::StreamPreview(StreamPreview {
+                        stream: event.stream.to_string(),
+                        etag: event.etag,
+                        time_ms: event.time_ms,
+                    }));
                 }
             }
             _ = check.tick() => {}

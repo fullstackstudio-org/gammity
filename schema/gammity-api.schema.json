@@ -1378,6 +1378,11 @@
           "type": "string"
         },
         {
+          "const": "unavailable",
+          "description": "Cannot work here (a preview output without ffmpeg); the rest of the stream runs.",
+          "type": "string"
+        },
+        {
           "const": "disabled",
           "description": "Disabled in the config.",
           "type": "string"
@@ -1480,6 +1485,102 @@
         "scrambled"
       ],
       "type": "object"
+    },
+    "PreviewInfo": {
+      "description": "The preview of a stream; only present when the stream has an enabled preview output.",
+      "properties": {
+        "etag": {
+          "description": "Entity tag of the latest picture, when there is one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "$ref": "#/$defs/PreviewMode",
+          "description": "When pictures are made."
+        },
+        "output": {
+          "description": "Id of the preview output.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why it is in the `error` state.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/PreviewState",
+          "description": "How it is doing."
+        },
+        "time_ms": {
+          "description": "When the latest picture was made, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "output",
+        "mode",
+        "state"
+      ],
+      "type": "object"
+    },
+    "PreviewMode": {
+      "description": "When the preview pictures of a stream are made (`mode` of the preview output).",
+      "oneOf": [
+        {
+          "const": "disabled",
+          "description": "No pictures.",
+          "type": "string"
+        },
+        {
+          "const": "on_demand",
+          "description": "A picture is made when someone asks for it.",
+          "type": "string"
+        },
+        {
+          "const": "enabled",
+          "description": "A picture is made every few seconds in the background.",
+          "type": "string"
+        }
+      ]
+    },
+    "PreviewState": {
+      "description": "How the preview of a stream is doing.",
+      "oneOf": [
+        {
+          "const": "disabled",
+          "description": "Mode `disabled`: there is no preview.",
+          "type": "string"
+        },
+        {
+          "const": "unavailable",
+          "description": "`ffmpeg` is not installed (or not found): previews are not supported here.",
+          "type": "string"
+        },
+        {
+          "const": "waiting",
+          "description": "No picture yet.",
+          "type": "string"
+        },
+        {
+          "const": "ready",
+          "description": "A picture can be fetched.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "The last attempt failed and there is no picture.",
+          "type": "string"
+        }
+      ]
     },
     "ProgramRow": {
       "description": "One program of the PAT with its PMT (when received).",
@@ -1792,6 +1893,20 @@
           "properties": {
             "type": {
               "const": "stream.event",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/StreamPreview",
+          "description": "A new preview picture (topic `streams`).",
+          "properties": {
+            "type": {
+              "const": "stream.preview",
               "type": "string"
             }
           },
@@ -2119,6 +2234,31 @@
       ],
       "type": "object"
     },
+    "StreamPreview": {
+      "description": "A new preview picture exists (`stream.preview`, topic `streams`). Fetch it from\n`/api/v1/streams/{stream}/preview.jpg`.",
+      "properties": {
+        "etag": {
+          "description": "Entity tag of the picture.",
+          "type": "string"
+        },
+        "stream": {
+          "description": "Stream id.",
+          "type": "string"
+        },
+        "time_ms": {
+          "description": "When the picture was made, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "stream",
+        "etag",
+        "time_ms"
+      ],
+      "type": "object"
+    },
     "StreamRow": {
       "description": "One row of the stream table.",
       "properties": {
@@ -2215,6 +2355,17 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "preview": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PreviewInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The preview picture of the stream, when it has a preview output."
         },
         "restarts": {
           "description": "Times the stream task restarted after a failure.",

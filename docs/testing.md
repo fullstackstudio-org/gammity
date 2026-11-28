@@ -74,6 +74,9 @@ Paths:
 - SRT interop with ffmpeg and `srt-live-transmit` in both modes (`tests/external_peers.rs`).
 - MPTS with three programs: `pnr` 101, 102, 103 (audio only), and the behavior without `pnr` (first
   program).
+- EPG (`tests/epg.rs`): an XMLTV file written by the test (programmes around the current time, non-ASCII
+  titles) as EPG source of a file -> HTTP-TS stream; the generated EIT present/following and schedule are
+  checked with our own parser and `tsp -P tables --pid 0x12` (titles and start times).
 
 Each path runs without processing, with `drop_pids` (audio dropped) and with `pid_map` (video to `0x200`, or
 `0x250` when the fixture uses that PID itself as PMT PID), and a few paths with both at once.
@@ -92,6 +95,39 @@ TSDuck's `pcrverify` is deliberately not used on the capture files: it compares 
 file read time and reports jitter for every VBR stream. PCR order is checked in our own analysis.
 A jitter measurement against the real arrival time (`tsp -I udp -P pcrverify`) belongs with the
 CBR pacing of phase 6.
+
+### HLS (`tests/hls.rs`)
+
+ffmpeg generates a 7 second clip (H.264 with a keyframe every second, AAC) that a looping file input plays
+into an HLS output with `segment_s: 2` and `window: 5`. The test reads `/hls/s1/index.m3u8` with its own
+strict playlist parser (version 3, `EXT-X-TARGETDURATION` is the rounded-up longest `#EXTINF`,
+consecutive segment names from `EXT-X-MEDIA-SEQUENCE`, 3 decimals per `#EXTINF`), downloads every listed
+segment and checks that it consists of whole packets, starts with PAT and PMT, and that ffprobe finds H.264
+and AAC in it. The video duration ffprobe measures per segment (`-show_packets`: first PTS to the end of the
+last frame) must match the `#EXTINF` within one frame. The file wrap gives a segment that ends early and a
+following segment with `#EXT-X-DISCONTINUITY`. Finally ffprobe opens the playlist URL itself and the
+downloads must show up in `/api/v1/sessions` with protocol `hls` and their user agent.
+
+### JPEG previews (`tests/preview.rs`)
+
+Previews need `ffmpeg`. The tests start the real binary and make `ffmpeg` run through a wrapper script
+(`settings.ffmpeg_path`) that logs the start and end of every process, so they can count how many `ffmpeg`
+processes gammity really started and how many ran at once:
+
+- the H.264, HEVC and MPEG-2 fixtures each give a valid JPEG (start and end marker, width read from the frame
+  header) of the configured width;
+- `enabled`: 300 requests (100 per second for three seconds) after the first picture start no `ffmpeg` at all, and
+  requests before the first picture are answered `503 preview_pending` without starting one;
+- `on_demand`: 20 concurrent requests for one stream start exactly one `ffmpeg`, and 20 more within `cache_s` none;
+- 50 streams with `interval_s: 10` and `preview_concurrency: 2` never have more than 2 `ffmpeg` processes at once;
+- with a `PATH` that holds no executables gammity starts normally, the preview answers `503 preview_unavailable`,
+  `GET /system` says `ffmpeg: false` and the stream itself is served; `disabled` answers `404 preview_disabled`.
+
+The unit tests in `crates/gammity-output/src/preview_tests.rs` cover the same rules with a counting fake decoder
+(`PreviewDecoder`), plus single flight with failures, stale pictures, live `ffmpeg_path` changes and the real
+`ffmpeg` on the fixtures; `crates/gammity/tests/preview.rs` covers the routes, ETags, the WebSocket event and the
+stream rows with the real engine. Without `ffmpeg` the tests that need it skip (or fail with
+`E2E_REQUIRE=all` or `E2E_REQUIRE=ffmpeg`).
 
 `tests/harness.rs` tests the harness itself: the analysis must really see lost packets, broken sync bytes and
 unexplained PIDs, otherwise a passing scenario says nothing.
@@ -118,5 +154,27 @@ Other ffmpeg versions give other bytes. After regenerating, `cargo test -p gammi
 
 ## Manual smoke tests per release
 
-Players need a human: play `/play/<id>` in VLC and (once available) the HLS and DASH output in
-hls.js, dash.js and Shaka. Check picture, sound and that switching between streams gives no error messages.
+Players need a human: play `/play/<id>` in VLC and the HLS output in hls.js (and, once available, the DASH
+output in dash.js and Shaka). Check picture, sound and that switching between streams gives no error messages.
+
+### HLS in hls.js
+
+1. Run gammity with a stream that has an HLS output, for example
+   `{ "type": "hls", "id": "hls", "segment_s": 4, "window": 5 }` (playlist at `/hls/<stream>/index.m3u8`).
+2. Check from the command line first:
+   `curl -i http://<host>:8000/hls/<stream>/index.m3u8` gives `200` with
+   `Content-Type: application/vnd.apple.mpegurl`, `Cache-Control: no-cache` and
+   `Access-Control-Allow-Origin: *` (a `503` with `Retry-After` means fewer than two segments exist yet), and
+   `ffprobe http://<host>:8000/hls/<stream>/index.m3u8` lists the video and audio streams.
+3. Open the hls.js demo page (`https://hlsjs.dev/demo/`) or a local page with the hls.js player, and enter
+   the playlist URL. The CORS header lets a page on another origin load it; if gammity runs on plain HTTP,
+   serve the test page over HTTP too (browsers block HTTP media on an HTTPS page).
+4. Check: playback starts within about two segment durations, picture and sound are in sync, the
+   latency stays around three segments, and the hls.js log shows no errors while it reloads the playlist
+   for a few minutes.
+5. Switch the stream's input (for example stop the primary source so the backup takes over): playback
+   continues after a short hiccup; the playlist shows `#EXT-X-DISCONTINUITY` before the first segment of the
+   new input.
+6. The viewer appears in the dashboard's session list with protocol `hls`, the browser's user agent and
+   growing bytes; after closing the tab it disappears within three segment durations. Closing the session
+   from the dashboard makes the player stop with HTTP 403 errors.

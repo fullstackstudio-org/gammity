@@ -696,7 +696,8 @@ fn analyzer_on_raw_input() {
 
 use gammity_core::StreamId;
 use gammity_core::stream::stages::{
-    Languages, LiveService, PidLayout, PsiVersionStore, ServiceSpec, SiPolicy, SiTables, TdtPolicy,
+    EitPolicy, Languages, LiveService, PidLayout, PsiVersionStore, ServiceSpec, SiPolicy, SiTables,
+    TdtPolicy,
 };
 use gammity_ts::{Eit, Sdt, Tdt};
 
@@ -1003,7 +1004,7 @@ fn eit_is_rewritten_and_si_policies_apply() {
         set_onid: Some(5),
         tables: SiTables {
             nit: SiPolicy::Pass,
-            eit: SiPolicy::Pass,
+            eit: EitPolicy::Pass,
             cat: SiPolicy::Drop,
             tdt: TdtPolicy::Drop,
         },
@@ -1048,7 +1049,7 @@ fn eit_is_rewritten_and_si_policies_apply() {
 fn eit_drop_and_tdt_generate() {
     let spec = ProcessingSpec {
         tables: SiTables {
-            eit: SiPolicy::Drop,
+            eit: EitPolicy::Drop,
             tdt: TdtPolicy::Generate,
             ..SiTables::default()
         },
@@ -1127,4 +1128,223 @@ fn selectors_and_languages_on_the_hevc_fixture() {
         ..ProcessingSpec::default()
     };
     assert_eq!(out_pids(only), vec![0xFB0, 0xFB2]);
+}
+
+// ---- Generated EIT (task 4.2) ----
+
+use gammity_core::stream::stages::{EitFeed, LiveEit, SiPart, SiTable};
+
+/// A feed with a present/following table whose present event is called `title`, and with
+/// `schedule` a schedule table of two parts (ids are placeholders, as the generator makes
+/// them).
+fn feed(title: &str, schedule: bool) -> EitFeed {
+    use gammity_ts::descriptor::{Language, ShortEventDescriptor};
+    use gammity_ts::text::Charset;
+    use gammity_ts::{EitEvent, EitService, KnownDescriptor};
+
+    let ids = EitService {
+        service_id: 0,
+        transport_stream_id: 0,
+        original_network_id: 0,
+    };
+    let event = |start: i64, name: &str| {
+        EitEvent::new(
+            start,
+            1800,
+            vec![
+                KnownDescriptor::ShortEvent(ShortEventDescriptor::new(
+                    Language(*b"nld"),
+                    name,
+                    "",
+                    Charset::Utf8,
+                ))
+                .to_descriptor()
+                .expect("descriptor"),
+            ],
+        )
+    };
+    let pf = Eit::present_following(
+        ids,
+        true,
+        0,
+        Some(event(1_764_288_000, title)),
+        Some(event(1_764_289_800, "Next")),
+    );
+    let mut tables = vec![SiTable {
+        table_id: 0x4E,
+        parts: vec![SiPart {
+            interval: Duration::from_secs(2),
+            sections: pf.iter().map(|e| e.to_section().expect("pf")).collect(),
+        }],
+    }];
+    if schedule {
+        let sections = Eit::schedule(
+            ids,
+            true,
+            0,
+            1_764_288_000,
+            &[
+                event(1_764_288_000, title),
+                event(1_764_288_000 + 4 * 3600, "Later"),
+            ],
+        )
+        .expect("schedule");
+        let bytes: Vec<Vec<u8>> = sections
+            .iter()
+            .map(|e| e.to_section().expect("s"))
+            .collect();
+        let (first, rest) = bytes.split_at(1);
+        tables.push(SiTable {
+            table_id: 0x50,
+            parts: vec![
+                SiPart {
+                    interval: Duration::from_millis(500),
+                    sections: first.to_vec(),
+                },
+                SiPart {
+                    interval: Duration::from_secs(1),
+                    sections: rest.to_vec(),
+                },
+            ],
+        });
+    }
+    EitFeed {
+        present_following: true,
+        schedule,
+        tables,
+    }
+}
+
+fn eits(run: &Run) -> Vec<(Duration, Eit)> {
+    sections(run, 0x12)
+        .into_iter()
+        .map(|(t, s)| (t, Eit::parse(&s).expect("EIT CRC")))
+        .collect()
+}
+
+fn present_title(e: &Eit) -> Option<String> {
+    e.events
+        .first()
+        .and_then(|ev| ev.short_event())
+        .map(|s| s.event_name.decode())
+}
+
+/// The generated EIT replaces the input's, carries the outgoing ids and its own versions,
+/// shares PID 0x12 without CC errors, and a new feed (new EPG data) reaches the running
+/// pipeline: only the changed table moves its version, the SDT flags follow.
+#[test]
+fn generated_eit_replaces_the_input_eit_and_follows_the_feed() {
+    let (data, times) = si_stream();
+    let live = LiveEit::new();
+    live.set(feed("Één", false));
+    let spec = ProcessingSpec {
+        set_pnr: Some(9),
+        set_tsid: Some(77),
+        set_onid: Some(5),
+        tables: SiTables {
+            eit: EitPolicy::Generate,
+            ..SiTables::default()
+        },
+        ..ProcessingSpec::default()
+    };
+    let factory = ProcessorFactory::new(spec)
+        .with_eit(live.clone())
+        .with_version_store(PsiVersionStore::new(), StreamId::new("s"));
+    let mut run = empty_run();
+    let mut d = Driver::with_factory(&factory);
+    d.feed(&data, &times, 7, &mut run);
+
+    let first = eits(&run);
+    assert!(first.len() >= 2, "p/f sent: {}", first.len());
+    for (_, e) in &first {
+        assert_eq!(e.table_id, 0x4E);
+        assert_eq!(
+            (e.service_id, e.transport_stream_id, e.original_network_id),
+            (9, 77, 5)
+        );
+        assert_eq!(e.version, 0);
+        // The input's event (start 1_800_000_000) never passes.
+        assert!(
+            e.events
+                .iter()
+                .all(|ev| ev.start_unix() != Some(1_800_000_000))
+        );
+    }
+    let pf_times: Vec<(Duration, &Eit)> = first
+        .iter()
+        .filter(|(_, e)| e.section_number == 0)
+        .map(|(t, e)| (*t, e))
+        .collect();
+    assert_eq!(present_title(pf_times[0].1).as_deref(), Some("Één"));
+    // Present/following every 2 s.
+    for w in pf_times.windows(2) {
+        let gap = w[1].0 - w[0].0;
+        assert!(
+            (Duration::from_millis(1950)..=Duration::from_millis(2050)).contains(&gap),
+            "p/f interval {gap:?}"
+        );
+    }
+    let sdt = sdts(&run).pop().expect("SDT").1;
+    assert!(sdt.services[0].eit_present_following);
+    assert!(!sdt.services[0].eit_schedule);
+    let sdt_version = sdt.version;
+
+    // New EPG data: another present event and a schedule.
+    live.set(feed("Twee", true));
+    let later: Vec<Duration> = times.iter().map(|t| *t + Duration::from_secs(3)).collect();
+    d.pipeline.input_switch(&mut d.ctx);
+    let mut second = empty_run();
+    d.feed(&data, &later, 7, &mut second);
+    let after = eits(&second);
+    let pf: Vec<&Eit> = after
+        .iter()
+        .map(|(_, e)| e)
+        .filter(|e| e.table_id == 0x4E && e.section_number == 0)
+        .collect();
+    assert!(!pf.is_empty());
+    assert!(pf.iter().all(|e| e.version == 1));
+    assert_eq!(present_title(pf[0]).as_deref(), Some("Twee"));
+    let schedule: Vec<&Eit> = after
+        .iter()
+        .map(|(_, e)| e)
+        .filter(|e| e.table_id == 0x50)
+        .collect();
+    assert!(schedule.len() >= 4, "schedule sent: {}", schedule.len());
+    assert!(schedule.iter().all(|e| e.version == 0 && e.service_id == 9));
+    let sdt = sdts(&second).pop().expect("SDT").1;
+    assert!(sdt.services[0].eit_schedule);
+    assert_eq!(sdt.version, (sdt_version + 1) & 0x1F);
+
+    let mut all = run;
+    all.out.extend(second.out);
+    all.times.extend(second.times);
+    check_clean(&all);
+
+    // Schedule gone from the feed: its table stops.
+    live.set(feed("Twee", false));
+    let latest: Vec<Duration> = times.iter().map(|t| *t + Duration::from_secs(6)).collect();
+    d.pipeline.input_switch(&mut d.ctx);
+    let mut third = empty_run();
+    d.feed(&data, &latest, 7, &mut third);
+    assert!(eits(&third).iter().all(|(_, e)| e.table_id == 0x4E));
+}
+
+/// With EIT generation and an empty feed (no generator yet), nothing is sent on 0x12 and the
+/// SDT does not announce EIT.
+#[test]
+fn generate_without_feed_sends_no_eit() {
+    let (data, times) = si_stream();
+    let spec = ProcessingSpec {
+        tables: SiTables {
+            eit: EitPolicy::Generate,
+            ..SiTables::default()
+        },
+        ..ProcessingSpec::default()
+    };
+    let factory = ProcessorFactory::new(spec).with_eit(LiveEit::new());
+    let mut run = empty_run();
+    Driver::with_factory(&factory).feed(&data, &times, 7, &mut run);
+    assert_eq!(run.count(0x12), 0);
+    let s = &sdts(&run)[0].1.services[0];
+    assert!(!s.eit_present_following && !s.eit_schedule);
 }
