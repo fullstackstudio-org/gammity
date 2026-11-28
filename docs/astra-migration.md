@@ -4,6 +4,11 @@ This guide maps Astra's concepts, configuration options and API commands to gamm
 public documentation (see [research/cesbo-astra.md](research/cesbo-astra.md)); option names in Astra may differ
 between versions. Where gammity works differently, the difference is named.
 
+**Convert automatically.** `gammity import astra /etc/astra/astra.conf -o gammity.json` (or
+Settings > Tools > Import in the dashboard) converts an Astra 5 JSON config or an older Lua script,
+validates the result and reports everything it could not map. See [import.md](import.md); the
+tables below explain the concepts behind that mapping.
+
 The big picture is the same: both work at the MPEG-TS level (no transcoding), both keep one JSON file as the
 configuration, and both restart only the stream that changed. Differences in principle:
 
@@ -128,7 +133,8 @@ Astra's commands are `POST /control/` with `{"cmd": ...}` or `GET /api/<cmd>/<id
 Differences worth knowing:
 
 - A stream body is gammity's stream object, not Astra's `make_stream` structure; convert the file once (inputs
-  become typed objects, Astra URL options may stay in `url`).
+  become typed objects, Astra URL options may stay in `url`). `gammity import astra` and
+  `POST /api/v1/import/astra` do that conversion ([import.md](import.md)).
 - Secrets read back as `***`; sending `***` back keeps the stored value, so a client can round-trip a stream
   without knowing its passphrases.
 - API tokens (`Authorization: Bearer`) replace Astra's login for scripts; a dashboard login uses a session

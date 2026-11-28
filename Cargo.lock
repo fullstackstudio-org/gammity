@@ -700,6 +700,7 @@ dependencies = [
  "gammity-csa",
  "gammity-dvb",
  "gammity-epg",
+ "gammity-import",
  "gammity-input",
  "gammity-output",
  "gammity-srt",
@@ -737,6 +738,7 @@ dependencies = [
  "gammity-core",
  "gammity-dvb",
  "gammity-epg",
+ "gammity-import",
  "gammity-output",
  "gammity-segment",
  "gammity-ts",
@@ -884,6 +886,16 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+]
+
+[[package]]
+name = "gammity-import"
+version = "0.1.0"
+dependencies = [
+ "gammity-config",
+ "schemars",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,0 +1,30 @@
+{
+  "interface": { "order": "status", "title": "headend.example.com", "arrange": "$dvb" },
+  "dvb_tune": [
+    { "device": 0, "enable": true, "name": "474,00 | 12", "id": "t001", "frequency": "474", "adapter": 12, "symbolrate": "6900", "type": "C" },
+    { "device": 0, "enable": true, "name": "482,00 | 6", "id": "t002", "frequency": "482", "adapter": 6, "symbolrate": "6900", "type": "C" },
+    { "device": 0, "enable": false, "name": "490,00 | 22", "id": "t003", "frequency": "490", "adapter": 22, "symbolrate": "6900", "type": "C" }
+  ],
+  "softcam": [
+    { "user": "user1", "name": "Card server via relay", "id": "c0rv", "host": "198.51.100.20", "port": "15051", "type": "newcamd", "pass": "example-pass-1", "ignore_cw": true, "disable_emm": true },
+    { "user": "user2", "name": "Card server", "id": "c00y", "host": "198.51.100.21", "port": "15051", "type": "newcamd", "pass": "example-pass-2", "ignore_cw": true, "disable_emm": true },
+    { "user": "user3", "name": "Card server backup", "pass": "example-pass-3", "host": "198.51.100.22", "port": "15052", "type": "newcamd", "id": "c00yy", "caid": "0604", "disable_emm": false }
+  ],
+  "log": { "api_access": true, "http_access_log": true },
+  "gid": 123456,
+  "settings": { "http_keep_active": "-1", "xmltv_address": "file:///var/www/html/", "http_play_stream": true },
+  "hls": { "quantity": "3", "duration": "2" },
+  "users": {
+    "admin": { "interface": { "arrange": "$dvb" }, "cipher": "00000000000000000000000000000000", "type": 1, "created": 1572382866, "enable": true },
+    "viewer": { "enable": true, "created": 1793434624, "type": 2, "cipher": "11111111111111111111111111111111" }
+  },
+  "make_stream": [
+    { "input": ["dvb://t003#pnr=1101&cam=c00y"], "type": "spts", "id": "s001", "enable": false, "name": "Channel Asia" },
+    { "input": ["dvb://t001#pnr=1102&cam=c00y"], "name": "Channel One", "output": ["srt://eth9@:9001"], "enable": true, "type": "spts", "id": "s002", "epg_export": "file:///var/www/html/channel-one.xml" },
+    { "enable": true, "name": "Nature HD", "id": "s003", "backup_type": "active", "http_keep_active": "-1", "epg_export_codepage": "21", "backup_initial_delay": "10", "input": ["dvb://t002#pnr=1103&cam=c00y", "dvb://t002#pnr=1103&cam=c00yy"], "backup_start_delay": "5", "epg_export": "file:///var/www/html/nature.xml", "backup_return_delay": "30", "type": "spts", "output": ["srt://eth9@:9002"], "no_event": false },
+    { "enable": true, "name": "Regional | One", "id": "s004", "backup_type": "active", "filter~": "101,102", "backup_initial_delay": "10", "input": ["dvb://t001#pnr=1104&cam=c00y", "dvb://t001#pnr=1104&cam=c00yy"], "backup_start_delay": "5", "no_event": false, "type": "spts", "backup_return_delay": "30", "output": ["srt://eth9@:9003"], "epg_export": "file:///var/www/html/regional.xml" },
+    { "enable": true, "name": "Kids", "output": ["srt://eth9@:9004"], "backup_type": "active", "backup_initial_delay": "10", "input": ["dvb://t002#pnr=1105&cam=c00y&filter=103", "dvb://t002#pnr=1105&cam=c00yy&filter=103"], "backup_start_delay": "5", "type": "spts", "backup_return_delay": "30", "id": "s005", "no_event": false },
+    { "enable": true, "name": "News EPG", "output": [], "http_keep_active": -1, "xmltv_id": "news.example", "input": ["dvb://t001#pnr=1106&no_analyze"], "type": "spts", "epg_export": "file:///var/www/html/news.xml", "id": "epg-news", "no_event": true },
+    { "enable": true, "name": "Missing cam", "id": "s006", "input": ["dvb://t001#pnr=1107&cam=unknown"], "type": "spts" }
+  ]
+}

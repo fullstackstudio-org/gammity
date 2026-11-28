@@ -2025,6 +2025,26 @@ pub struct ChangePlan {
     pub validation: ValidationResult,
 }
 
+/// Result of `POST /import/{platform}`. Nothing is saved.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct ImportResponse {
+    /// The source platform (`astra`).
+    pub platform: String,
+    /// The converted config (canonical form). It validates on its own; its secrets are the
+    /// ones of the uploaded file, as plain text.
+    pub config: serde_json::Value,
+    /// What was converted approximately, left out or not understood.
+    pub report: Vec<gammity_import::ReportItem>,
+    /// With `?merge=`: the running config combined with the import, ready for `PUT /config`.
+    /// The running config's secrets are `***` (they are kept on save).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merged: Option<serde_json::Value>,
+    /// With `?merge=`: errors of the combined config (empty when it can be saved).
+    pub merge_problems: Vec<ConfigIssue>,
+    /// With `?merge=`: warnings of the combined config.
+    pub merge_warnings: Vec<ConfigIssue>,
+}
+
 // -- DVB adapters ----------------------------------------------------------------------------
 
 /// State of a DVB adapter.
@@ -2651,6 +2671,7 @@ struct ApiTypes {
     write_result: WriteResult,
     validation: ValidationResult,
     change_plan: ChangePlan,
+    import: ImportResponse,
     softcam: SoftcamInfo,
     cas_snapshot: CasSnapshot,
     ui_server: UiServerInfo,

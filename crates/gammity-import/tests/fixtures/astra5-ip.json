@@ -1,0 +1,70 @@
+{
+  "settings": {
+    "http_play_hls": true,
+    "http_play_playlist": true,
+    "http_port": "8000",
+    "trusted_proxies": "10.0.0.0/8, 192.0.2.1",
+    "auth": { "http_ip_allow": "192.0.2.0/24 198.51.100.*", "http_ip_deny": ["192.0.2.66"], "securetoken": "example-secret" },
+    "tsdb_interval": 60
+  },
+  "hls": { "quantity": 5, "duration": 4 },
+  "categories": [ { "name": "Genre" }, { "name": "Language" } ],
+  "dvb_tune": [
+    { "id": "sat1", "name": "Astra 19.2E 11766H", "type": "S2", "adapter": 0, "device": 0, "tp": "11766:H:27500", "lnb": "9750:10600:11700", "diseqc": 2, "modulation": "PSK8", "fec": "23", "rolloff": "35", "stream_id": 3 },
+    { "id": "sat2", "type": "S", "adapter": "1.1", "frequency": 12188, "polarization": "v", "symbolrate": 27500, "lnb": "10750:0:0", "fec": "3/4", "lnb_sharing": true, "budget": true },
+    { "id": "ter1", "type": "T2", "adapter": 2, "frequency": 474, "bandwidth": "8MHz", "stream_id": 1, "guardinterval": "19/256", "transmitmode": "32K" },
+    { "id": "cab1", "type": "C/B", "adapter": 3, "frequency": 610000, "symbolrate": 5361, "modulation": "QAM256", "ca_pmt_delay": 5 },
+    { "id": "us1", "type": "ATSC", "adapter": 4, "frequency": 503 },
+    { "id": "uni", "type": "S2", "adapter": 5, "tp": "11954:H:27500", "unicable": "1:1210" }
+  ],
+  "softcam": [
+    { "id": "oscam", "type": "newcamd", "host": "cam.example.com", "port": 15000, "user": "u", "pass": "p", "key": "0102030405060708091011121314", "timeout": 5, "split_cam": true, "shift": 400 },
+    { "id": "cc", "type": "cccam", "host": "cam.example.com", "port": 12000, "user": "u", "pass": "p" }
+  ],
+  "users": {
+    "operator": { "type": 1, "enable": true, "cipher": "22222222222222222222222222222222", "ip": "192.0.2.0/24" },
+    "player": { "type": 3, "enable": false, "token": "example-token", "packages": ["Sports"] }
+  },
+  "make_stream": [
+    {
+      "id": "News 24", "name": "News 24", "type": "spts", "enable": true,
+      "groups": { "Language": "English", "Genre": "News" },
+      "input": [
+        "udp://eth1@239.255.1.1:1234#src=198.51.100.1&renew=60&socket_size=2097152&pnr=101&set_pnr=1&map.video=101&map.audio.eng=102&no_sdt&cc_limit=5",
+        "rtp://239.255.1.2:5000#pnr=101&set_pnr=1&map.video=101&map.audio.eng=102&no_sdt&cc_limit=5",
+        "http://origin.example.com/news.ts#ua=VLC%2F3.0&referrer=https://example.com/&timeout=10",
+        "http://origin.example.com/news/index.m3u8#bandwidth=3000000"
+      ],
+      "backup_type": "passive", "backup_initial_delay": 5,
+      "output": [
+        "udp://eth2@239.255.2.1:1234#ttl=8&sap&join&reload=0400&ts_size=204&cbr=8000",
+        "http://0:8080/play/news24",
+        "hls:///var/www/hls/news24/index.m3u8",
+        "file:///var/rec/news24.ts",
+        "udp://239.255.2.2#biss=1234567890AB"
+      ]
+    },
+    {
+      "id": "sport", "name": "Sport", "type": "spts", "backup_type": "disable",
+      "set_tsid": 7, "service_name": "Sport HD", "service_provider": "Example",
+      "input": [
+        "srt://srt.example.com:9000#latency=200&passphrase=example-passphrase&streamid=sport&pbkeylen=16",
+        "rtsp://camera.example.com/stream1#tcp",
+        "file:///var/media/slate.ts"
+      ],
+      "output": [ "srt://:9100#latency=150&oheadbw=30", "rtp://239.255.3.1:5004" ],
+      "lcn": 12,
+      "http_keep_active": 30
+    },
+    {
+      "id": "biss", "name": "Feed", "type": "spts",
+      "input": [ "dvb://sat1#pnr=50&biss=1122334455667788&no_tdt", "dvb://us1#pnr=3", "t2mi://sat1" ],
+      "output": [ "np://modulator0" ]
+    },
+    { "id": "ci", "name": "CI channel", "input": [ "dvb://sat2#pnr=7&cam&ecm_pid=1500" ] },
+    { "id": "mux", "name": "Multiplex", "type": "mpts", "input": [ "dvb://sat1" ] },
+    { "id": "weird", "name": "Weird", "input": [ "udp://not-an-ip:1234", "magic://x" ], "unknown_option": 1 }
+  ],
+  "cas": { "super_cas_id": "0x4AE10000" },
+  "servers": [ { "name": "edge", "host": "edge.example.com" } ]
+}

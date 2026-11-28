@@ -1127,6 +1127,24 @@ export interface HistoryStream {
   no_signal_seconds: number;
 }
 
+/** Result of `POST /import/{platform}`. Nothing is saved. */
+export interface ImportResponse {
+  /** The converted config (canonical form). It validates on its own; its secrets are the
+   * ones of the uploaded file, as plain text. */
+  config: unknown;
+  /** With `?merge=`: errors of the combined config (empty when it can be saved). */
+  merge_problems: ConfigIssue[];
+  /** With `?merge=`: warnings of the combined config. */
+  merge_warnings: ConfigIssue[];
+  /** With `?merge=`: the running config combined with the import, ready for `PUT /config`.
+   * The running config's secrets are `***` (they are kept on save). */
+  merged?: unknown;
+  /** The source platform (`astra`). */
+  platform: string;
+  /** What was converted approximately, left out or not understood. */
+  report: ReportItem[];
+}
+
 /** Health of an input as the failover controller sees it. */
 export type InputHealth = "stopped" | "starting" | "healthy" | "unhealthy";
 
@@ -1823,6 +1841,22 @@ export interface ReloadResponse {
 
 /** What `POST /config/reload` did. */
 export type ReloadResult = "unchanged" | "changed";
+
+/** One finding of an import. */
+export interface ReportItem {
+  /** What happened, for people. */
+  message: string;
+  /** Where in the source it is, for example `make_stream[3].input[1]` or
+   * `line 12: make_channel`; empty for the whole file. */
+  path_in_source: string;
+  /** How much attention it needs. */
+  severity: ReportSeverity;
+  /** What to do about it, when there is something to do. */
+  suggestion?: string | null;
+}
+
+/** How much attention a report item needs. */
+export type ReportSeverity = "info" | "warning" | "unsupported";
 
 /** Role of a user or API token. */
 export type Role = "admin" | "operator" | "observer" | "stream";

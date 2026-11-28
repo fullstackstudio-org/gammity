@@ -101,6 +101,9 @@ const MATRIX: &[(On, &str, Level)] = &[
     // a plan needs the role of the write it simulates.
     (On::Post, "/config/reload", Level::Admin),
     (On::Post, "/config/validate", Level::Admin),
+    // Converting another platform's config writes nothing, but the body and the answer are
+    // a whole config with its secrets: admin only, like editing the config.
+    (On::Post, "/import/*", Level::Admin),
     (On::Get, "/users", Level::Admin),
     (On::Get, "/users/*", Level::Admin),
 ];

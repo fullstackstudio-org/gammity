@@ -1,0 +1,147 @@
+{
+  "config": {
+    "adapters": [
+      {
+        "diseqc": {
+          "committed": 1
+        },
+        "id": "sat",
+        "tune": {
+          "frequency_mhz": 12515.0,
+          "polarization": "h",
+          "symbol_rate": 22000,
+          "system": "dvbs2"
+        }
+      },
+      {
+        "adapter": 1,
+        "id": "terr",
+        "tune": {
+          "bandwidth_mhz": 8.0,
+          "frequency_mhz": 506.0,
+          "system": "dvbt"
+        }
+      }
+    ],
+    "softcam": [
+      {
+        "des_key": "0102030405060708091011121314",
+        "emm": true,
+        "host": "198.51.100.30",
+        "id": "oscam",
+        "name": "oscam",
+        "password": "example-pass",
+        "port": 15000,
+        "type": "newcamd",
+        "user": "astra"
+      }
+    ],
+    "streams": [
+      {
+        "id": "channel-a",
+        "inputs": [
+          {
+            "adapter": "sat",
+            "descramble": {
+              "cams": [
+                "oscam"
+              ],
+              "type": "cam"
+            },
+            "id": "main",
+            "pnr": 1001,
+            "type": "dvb"
+          }
+        ],
+        "name": "Channel A",
+        "outputs": [
+          {
+            "address": "239.255.50.10",
+            "id": "udp",
+            "port": 1234,
+            "ttl": 4,
+            "type": "udp"
+          }
+        ]
+      },
+      {
+        "id": "channel-b",
+        "inputs": [
+          {
+            "adapter": "terr",
+            "id": "main",
+            "pnr": 2001,
+            "type": "dvb"
+          }
+        ],
+        "name": "Channel B",
+        "outputs": [
+          {
+            "address": "239.255.50.11",
+            "id": "udp",
+            "port": 1234,
+            "type": "udp"
+          }
+        ]
+      }
+    ],
+    "version": 1
+  },
+  "report": [
+    {
+      "message": "global setting not converted",
+      "path_in_source": "line 2: log.set",
+      "severity": "info"
+    },
+    {
+      "message": "T2-MI decapsulation is not supported by gammity",
+      "path_in_source": "line 43: make_t2mi_decap",
+      "severity": "unsupported",
+      "suggestion": "decapsulate T2-MI upstream (for example with TSDuck `t2mi`) and feed gammity the inner transport stream"
+    },
+    {
+      "message": "a `function` block (Lua code is not executed) is not converted",
+      "path_in_source": "line 45",
+      "severity": "unsupported",
+      "suggestion": "rewrite what it builds as plain make_channel/dvb_tune tables, or add it to the gammity config by hand"
+    },
+    {
+      "message": "the password and DES key are copied into the config as plain text",
+      "path_in_source": "line 17: newcamd",
+      "severity": "info",
+      "suggestion": "move them to the environment: `\"password\": \"${env:NAME}\"`"
+    },
+    {
+      "message": "stream id `Channel A` became `channel-a`",
+      "path_in_source": "line 26: make_channel",
+      "severity": "info"
+    },
+    {
+      "message": "input is an expression with `..`, which is not evaluated; not imported",
+      "path_in_source": "line 32: make_channel.input[1]",
+      "severity": "unsupported",
+      "suggestion": "write the address as one string literal"
+    },
+    {
+      "message": "stream id `Channel B` became `channel-b`",
+      "path_in_source": "line 32: make_channel",
+      "severity": "info"
+    },
+    {
+      "message": "input is an expression with `..`, which is not evaluated; not imported",
+      "path_in_source": "line 38: make_stream.input[0]",
+      "severity": "unsupported",
+      "suggestion": "write the address as one string literal"
+    },
+    {
+      "message": "none of the stream's inputs could be converted; stream not imported",
+      "path_in_source": "line 38: make_stream",
+      "severity": "unsupported"
+    },
+    {
+      "message": "gammity warns: http.listeners: no listener with the api role: the API and the dashboard are unreachable",
+      "path_in_source": "",
+      "severity": "warning"
+    }
+  ]
+}

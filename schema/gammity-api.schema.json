@@ -3841,6 +3841,50 @@
       ],
       "type": "object"
     },
+    "ImportResponse": {
+      "description": "Result of `POST /import/{platform}`. Nothing is saved.",
+      "properties": {
+        "config": {
+          "description": "The converted config (canonical form). It validates on its own; its secrets are the\nones of the uploaded file, as plain text."
+        },
+        "merge_problems": {
+          "description": "With `?merge=`: errors of the combined config (empty when it can be saved).",
+          "items": {
+            "$ref": "#/$defs/ConfigIssue"
+          },
+          "type": "array"
+        },
+        "merge_warnings": {
+          "description": "With `?merge=`: warnings of the combined config.",
+          "items": {
+            "$ref": "#/$defs/ConfigIssue"
+          },
+          "type": "array"
+        },
+        "merged": {
+          "description": "With `?merge=`: the running config combined with the import, ready for `PUT /config`.\nThe running config's secrets are `***` (they are kept on save)."
+        },
+        "platform": {
+          "description": "The source platform (`astra`).",
+          "type": "string"
+        },
+        "report": {
+          "description": "What was converted approximately, left out or not understood.",
+          "items": {
+            "$ref": "#/$defs/ReportItem"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "platform",
+        "config",
+        "report",
+        "merge_problems",
+        "merge_warnings"
+      ],
+      "type": "object"
+    },
     "InputHealth": {
       "description": "Health of an input as the failover controller sees it.",
       "oneOf": [
@@ -6264,6 +6308,56 @@
         {
           "const": "changed",
           "description": "A new config is running.",
+          "type": "string"
+        }
+      ]
+    },
+    "ReportItem": {
+      "description": "One finding of an import.",
+      "properties": {
+        "message": {
+          "description": "What happened, for people.",
+          "type": "string"
+        },
+        "path_in_source": {
+          "description": "Where in the source it is, for example `make_stream[3].input[1]` or\n`line 12: make_channel`; empty for the whole file.",
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/ReportSeverity",
+          "description": "How much attention it needs."
+        },
+        "suggestion": {
+          "description": "What to do about it, when there is something to do.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "severity",
+        "path_in_source",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ReportSeverity": {
+      "description": "How much attention a report item needs.",
+      "oneOf": [
+        {
+          "const": "info",
+          "description": "Converted; the note explains a renamed id, a default or a small difference.",
+          "type": "string"
+        },
+        {
+          "const": "warning",
+          "description": "Converted, but the behaviour may differ or a manual step is needed.",
+          "type": "string"
+        },
+        {
+          "const": "unsupported",
+          "description": "Not converted: gammity has no equivalent, or the source could not be understood.",
           "type": "string"
         }
       ]
@@ -9527,6 +9621,9 @@
     "history": {
       "$ref": "#/$defs/HistoryResponse"
     },
+    "import": {
+      "$ref": "#/$defs/ImportResponse"
+    },
     "log_line": {
       "$ref": "#/$defs/LogLine"
     },
@@ -9675,6 +9772,7 @@
     "write_result",
     "validation",
     "change_plan",
+    "import",
     "softcam",
     "cas_snapshot",
     "ui_server",
