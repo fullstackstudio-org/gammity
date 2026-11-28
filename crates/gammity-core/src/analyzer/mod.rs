@@ -23,6 +23,7 @@
 
 pub mod bitrate;
 pub mod cc;
+pub mod eit_tap;
 pub mod psi;
 
 use std::fmt;
@@ -42,6 +43,7 @@ use crate::stream::{PacketStage, StageCtx};
 
 pub use bitrate::{BitrateWindow, DEFAULT_WINDOW, bps};
 pub use cc::{CcEvent, CcState};
+pub use eit_tap::{SectionSubscription, SectionTaps, TapSection, TapStats};
 pub use psi::{PmtEntry, ProgramFilter, PsiChange, PsiSnapshot, PsiTracker};
 
 /// Per-PID statistics as published once per window.

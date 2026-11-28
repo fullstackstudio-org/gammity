@@ -393,10 +393,10 @@
     },
     "EpgSource": {
       "additionalProperties": false,
-      "description": "One EPG source: an XMLTV file (`url` or `path`) or, later, EIT from a stream.",
+      "description": "One EPG source: an XMLTV file (`url` or `path`) or the EIT of a stream (`stream`).",
       "properties": {
         "days": {
-          "description": "`eit` only: number of days to keep (default 7).",
+          "description": "`eit` only: number of days ahead to keep (default 7).",
           "format": "uint32",
           "maximum": 14,
           "minimum": 1,
@@ -417,7 +417,7 @@
           "type": "object"
         },
         "input": {
-          "description": "`eit` only: id of an input of that stream (default: the active input).",
+          "description": "`eit` only: id of an input of that stream (default: the input on air, followed when\nthe stream switches).",
           "type": [
             "string",
             "null"
@@ -515,7 +515,7 @@
         },
         {
           "const": "eit",
-          "description": "EPG read from the EIT tables of a stream (not supported yet).",
+          "description": "EPG read from the EIT tables of a stream's input.",
           "type": "string"
         }
       ]

@@ -918,7 +918,7 @@ pub struct EpgText {
 pub enum EpgSourceKind {
     /// An XMLTV file or URL.
     Xmltv,
-    /// EIT read from a stream (not supported yet).
+    /// EIT read from the signal of a stream.
     Eit,
 }
 
@@ -941,13 +941,14 @@ pub struct EpgSourceStatus {
     pub id: String,
     /// Source type.
     pub kind: EpgSourceKind,
-    /// URL (without credentials and query string) or file path; empty for `eit`.
+    /// URL (without credentials and query string) or file path; for `eit` the stream (and
+    /// input) it reads, as `stream <id>` or `stream <id>, input <id>`.
     pub location: String,
     /// Outcome of the last refresh.
     pub state: EpgSourceState,
     /// A refresh is running now.
     pub refreshing: bool,
-    /// Refresh interval in seconds.
+    /// Refresh interval in seconds (for `eit`: the most frequent publication).
     pub refresh_s: u32,
     /// RFC 3339 time the last refresh started.
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -972,6 +973,34 @@ pub struct EpgSourceStatus {
     pub loads: u64,
     /// Notes about the data currently served.
     pub warnings: Vec<String>,
+    /// Collection state of an `eit` source.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub eit: Option<EpgEitStatus>,
+}
+
+/// Collection state of an `eit` source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EpgEitStatus {
+    /// Id of the input the EIT is read from, while one is tapped.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub input: Option<String>,
+    /// Services with EIT data.
+    pub services: u64,
+    /// Services that have schedule tables.
+    pub services_with_schedule: u64,
+    /// Services whose schedule is complete (every segment received).
+    pub schedule_complete: u64,
+    /// Events held while collecting (before the `days` window and the event limit).
+    pub stored_events: u64,
+    /// New sections stored.
+    pub sections: u64,
+    /// Malformed sections (bad CRC, truncated).
+    pub invalid_sections: u64,
+    /// Sections lost because collection fell behind, or dropped by a limit.
+    pub dropped_sections: u64,
+    /// RFC 3339 time the last new section arrived.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last_section: Option<String>,
 }
 
 /// `GET /epg/channels`: one channel of one source.

@@ -559,6 +559,7 @@ impl State<'_> {
                 id,
                 display_names: b.names.into_boxed_slice(),
                 icon: b.icon,
+                service: None,
             });
         }
     }

@@ -121,21 +121,22 @@ impl Harness {
         let store = ConfigStore::open(&config_path).expect("open config");
         let tracker = TaskTracker::new();
         let cancel = CancellationToken::new();
+        let sources = gammity_core::SourceRegistry::new(tracker.clone());
         let runtime = RuntimeRegistry::new(
             gammity_core::Supervisor::new(
-                gammity_core::SourceRegistry::new(tracker.clone()),
+                sources.clone(),
                 gammity_core::SupervisorConfig::default(),
             )
             .view(),
             SessionRegistry::new(),
         );
         let (api, _commands) = ApiState::new(
-            runtime,
+            runtime.clone(),
             store.clone(),
             LogBuffer::new(100),
             cancel.child_token(),
         );
-        let manager = epg::start(&tracker, &cancel);
+        let manager = epg::start(&tracker, &cancel, &sources, &runtime);
         let api = api.with_epg(manager.clone());
         api.start();
         let mut events = store.subscribe();

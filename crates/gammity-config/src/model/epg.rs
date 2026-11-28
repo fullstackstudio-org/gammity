@@ -36,7 +36,7 @@ pub enum EpgSourceType {
     /// An XMLTV file (URL or local path).
     #[default]
     Xmltv,
-    /// EPG read from the EIT tables of a stream (not supported yet).
+    /// EPG read from the EIT tables of a stream's input.
     Eit,
 }
 
@@ -98,7 +98,7 @@ impl Default for EpgChannels {
     }
 }
 
-/// One EPG source: an XMLTV file (`url` or `path`) or, later, EIT from a stream.
+/// One EPG source: an XMLTV file (`url` or `path`) or the EIT of a stream (`stream`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EpgSource {
@@ -140,7 +140,8 @@ pub struct EpgSource {
     /// `eit` only: id of the stream whose signal is read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream: Option<String>,
-    /// `eit` only: id of an input of that stream (default: the active input).
+    /// `eit` only: id of an input of that stream (default: the input on air, followed when
+    /// the stream switches).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<String>,
     /// `eit` only: which tables to collect (default `both`).
@@ -152,7 +153,7 @@ pub struct EpgSource {
     /// `eit` only: also collect the schedule tables (default true).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<bool>,
-    /// `eit` only: number of days to keep (default 7).
+    /// `eit` only: number of days ahead to keep (default 7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 14))]
     pub days: Option<u32>,

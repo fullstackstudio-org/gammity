@@ -649,6 +649,7 @@ dependencies = [
 name = "gammity-epg"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "flate2",
  "gammity-config",
  "gammity-core",

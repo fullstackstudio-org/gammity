@@ -225,8 +225,7 @@ fn epg_sources_keep_xmltv_and_eit_fields_apart() {
         "only valid for sources of type",
     );
 
-    // An eit source needs an existing stream (and an existing input of it), and warns that
-    // it is not supported yet.
+    // An eit source needs an existing stream (and an existing input of it).
     let stream_id = c["streams"][0]["id"].as_str().unwrap().to_owned();
     c["epg"] = json!({ "sources": [{ "id": "sig", "type": "eit" }] });
     assert_error(&c, "epg.sources[0].stream", "specify the stream");
@@ -241,7 +240,9 @@ fn epg_sources_keep_xmltv_and_eit_fields_apart() {
         "services": [100, 101], "schedule": true, "days": 3
     }] });
     assert_valid(&c);
-    assert_warning(&c, "epg.sources[0]", "not supported yet");
+    c["streams"][0]["enabled"] = json!(false);
+    assert_warning(&c, "epg.sources[0].stream", "is disabled");
+    c["streams"][0]["enabled"] = json!(true);
     c["epg"]["sources"][0]["days"] = json!(30);
     assert_error(&c, "epg.sources[0].days", "between 1 and 14");
     c["epg"]["sources"][0]["days"] = json!(3);

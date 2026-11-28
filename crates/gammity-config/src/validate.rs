@@ -376,10 +376,6 @@ impl Validator {
     }
 
     fn eit_source(&mut self, c: &Config, base: &str, s: &EpgSource) {
-        self.warn(
-            base,
-            format!("sources of type \"eit\" are {NOT_SUPPORTED} and stay empty"),
-        );
         for (name, set) in [("url", s.url.is_some()), ("path", s.path.is_some())] {
             if set {
                 self.error(
@@ -405,6 +401,12 @@ impl Validator {
                     format!("stream {stream_id:?} does not exist"),
                 ),
                 Some(stream) => {
+                    if !stream.enabled {
+                        self.warn(
+                            &format!("{base}.stream"),
+                            format!("stream {stream_id:?} is disabled; the source stays empty"),
+                        );
+                    }
                     if let Some(input) = &s.input
                         && !stream.inputs.iter().any(|i| i.id() == input)
                     {
