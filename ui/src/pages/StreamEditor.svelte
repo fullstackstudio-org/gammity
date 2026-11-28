@@ -504,6 +504,8 @@
           {:else if tab === 'access'}
             <p class="intro">Who may watch this stream. Without an override the global access policy applies.</p>
             <Field node={sprops.play} bind:value={draft.play} path="play" label="Override the access policy for this stream" />
+          {:else if tab === 'quality'}
+            <Field node={sprops.quality} bind:value={draft.quality} path="quality" bare />
           {/if}
         </div>
       </FormScope>

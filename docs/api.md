@@ -127,6 +127,7 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `POST /users/{name}/password` | `{ "password" }`: set a user's password |
 | `POST /auth/password` | `{ "current_password", "new_password" }`: change your own password (dashboard session; revision optional) |
 | `GET /streams/{id}/status` | inputs (priority, health, on air), failover state, outputs, analyzer numbers, PID table, PAT/PMT model, sessions |
+| `GET /streams/{id}/quality` | quality monitoring: current state, the last 50 incidents and five minutes of short-term loudness per audio track; `404 not_monitored` without monitoring (see [Quality monitoring](#quality-monitoring)) |
 | `POST /streams/{id}/restart` | restart a stream (writes nothing) |
 | `POST /streams/{id}/input` | `{"input": "<id>"}` puts an input on air by hand; `{"input": null}` or `{"auto": true}` returns to automatic selection (runtime only, writes nothing) |
 | `GET /adapters` | the DVB adapters of the config, each with its status (see [DVB adapters](#dvb-adapters)) |
@@ -312,7 +313,7 @@ Besides these topics, `stream:<id>` brings the detail of one stream and `multipl
 (at most four of each per connection).
 Server to client: `hello`, `streams.snapshot`, `streams.update` (1 Hz, full rows of changed streams plus
 `removed`), `sessions.snapshot` and `sessions.update` (topic `sessions`, see below), `stream.event` (topic `streams`: `input_switch` with `from`, `input` and `reason`, `input_down`,
-`input_up`, `all_failed`, `stopped`, `manual`), `system.stats` (1 Hz), `log` (batched, max 10 Hz, with `dropped`),
+`input_up`, `all_failed`, `stopped`, `manual`, and the quality events of [Quality monitoring](#quality-monitoring)), `system.stats` (1 Hz), `log` (batched, max 10 Hz, with `dropped`),
 `stream.preview` (topic `streams`, a new preview picture: `stream`, `etag`, `time_ms`),
 `history.tick` (1 per minute, only with topic `history`), `adapters.snapshot`, `adapters.update`, `adapter.detail`,
 `adapter.event` and `adapter.scan` (topics `adapters` and `adapter:<id>`, see below), `cas.snapshot` and `cas.update`
@@ -567,6 +568,25 @@ when `stream.preview` or the row names a new `etag`.
 
 The picture is made from a small buffer of the stream: PAT/PMT and the video PID from the latest keyframe, four
 pictures long (at most 4 MiB), however long the GOP is. Audio is not buffered.
+
+## Quality monitoring
+
+Streams with quality monitoring (`streams[].quality`, `settings.quality`, see [quality.md](quality.md)) carry a
+`quality` badge in their row (`state`: `ok`, `black`, `frozen`, `silent`, `loud`, `quiet` or `unavailable`, and
+`since_ms`) and a `quality` block in `GET /streams/{id}/status` and `stream.detail`: the state with `reason` when
+it is `unavailable`, the modes, the since-times per condition, the audio tracks with their momentary, short-term
+and integrated loudness (LUFS) and true peak (dBTP), incident counts, `dropped_chunks` (data the monitor skipped
+because ffmpeg was too slow; the stream is not affected) and `restarts` of the monitor's ffmpeg.
+`GET /streams/{id}/quality` adds the incident history (newest first, `kind` `black`, `freeze`, `silence` or
+`loudness`, `pid`, `started_ms`, `ended_ms`, `detail`), `loudness_history` (one short-term value per second per
+track) and the loudness target.
+
+Changes arrive as `stream.event` (topic `streams` or `stream:<id>`) with `kind` `black_start`, `black_end`,
+`freeze_start`, `freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range` or `loudness_in_range` and
+a `reason` such as `audio PID 257 (deu) is silent`. Prometheus families: `gammity_quality_state{stream,kind}` (1
+while `black`, `frozen`, `silent`, `loud`, `quiet` or `unavailable` holds), `gammity_loudness_lufs{stream,pid,type}`
+(`momentary`, `short`, `integrated`) and `gammity_quality_incidents_total{stream,kind}` (`black`, `freeze`,
+`silence`, `loudness`).
 
 ## Redundancy
 

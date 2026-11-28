@@ -18,6 +18,7 @@
   import Sparkline from '../lib/components/Sparkline.svelte';
   import StatusMark from '../lib/components/StatusMark.svelte';
   import CaBadge from '../lib/components/CaBadge.svelte';
+  import QualityBadge from '../lib/components/QualityBadge.svelte';
   import StreamTile from '../lib/components/StreamTile.svelte';
   import Switch from '../lib/components/Switch.svelte';
 
@@ -345,6 +346,7 @@
                 <div class="state">
                   <StatusMark status={s.status} />
                   <CaBadge ca={s.ca} />
+                  <QualityBadge quality={s.quality} />
                   {#if s.status === 'onair' && s.online_since_ms}
                     <span class="t-small num">since {duration((live.now - s.online_since_ms) / 1000)}</span>
                   {:else if cfg?.on_demand}

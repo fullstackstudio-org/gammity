@@ -7,4 +7,6 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
-- Nothing yet.
+- Streams can now be checked for a black or frozen picture, silence and loudness (EBU R128), using ffmpeg
+  if it is installed. Problems show up in the dashboard, the logs, `/metrics`, webhooks, InfluxDB and Zabbix.
+  Off by default; see docs/quality.md.

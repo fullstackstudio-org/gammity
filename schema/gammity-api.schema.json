@@ -4144,6 +4144,53 @@
       ],
       "type": "object"
     },
+    "LufsPoint": {
+      "description": "One second of short-term loudness.",
+      "properties": {
+        "at_ms": {
+          "description": "Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lufs": {
+          "description": "Short-term loudness, LUFS; absent without a measurement (silence, start).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "at_ms"
+      ],
+      "type": "object"
+    },
+    "LufsSeries": {
+      "description": "The short-term loudness history of one track (the last five minutes).",
+      "properties": {
+        "pid": {
+          "description": "PID.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "points": {
+          "description": "One point per second, oldest first.",
+          "items": {
+            "$ref": "#/$defs/LufsPoint"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "pid",
+        "points"
+      ],
+      "type": "object"
+    },
     "MeInfo": {
       "description": "`GET /auth/me` and `POST /auth/login`: who the client is.",
       "properties": {
@@ -6227,6 +6274,341 @@
       ],
       "type": "object"
     },
+    "QualityBadge": {
+      "description": "The quality of a stream in the stream table.",
+      "properties": {
+        "since_ms": {
+          "description": "Since when (Unix milliseconds) the state holds, for every state but `ok` and\n`unavailable`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/QualityState",
+          "description": "Overall state."
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    },
+    "QualityCounts": {
+      "description": "Incidents per kind since the monitor was first started.",
+      "properties": {
+        "black": {
+          "description": "Black picture.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "freeze": {
+          "description": "Frozen picture.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "loudness": {
+          "description": "Loudness out of range.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "silence": {
+          "description": "Silence.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "black",
+        "freeze",
+        "silence",
+        "loudness"
+      ],
+      "type": "object"
+    },
+    "QualityIncident": {
+      "description": "One incident of the quality history.",
+      "properties": {
+        "detail": {
+          "description": "What happened, for people.",
+          "type": "string"
+        },
+        "ended_ms": {
+          "description": "Ended, Unix milliseconds; absent while it lasts.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "kind": {
+          "description": "`black`, `freeze`, `silence` or `loudness`.",
+          "type": "string"
+        },
+        "loudness": {
+          "description": "For `loudness`: `loud` or `quiet`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pid": {
+          "description": "The audio PID, for audio incidents.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "started_ms": {
+          "description": "Began, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "started_ms",
+        "detail"
+      ],
+      "type": "object"
+    },
+    "QualityInfo": {
+      "description": "Quality monitoring of a stream (in the stream status and `stream.detail`).",
+      "properties": {
+        "audio": {
+          "description": "How the audio is checked: `off`, `silence` or `loudness`.",
+          "type": "string"
+        },
+        "black_since_ms": {
+          "description": "Black since, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "dropped_chunks": {
+          "description": "Chunks the monitor dropped because ffmpeg did not keep up (the stream itself is not\naffected).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "frozen_since_ms": {
+          "description": "Frozen since, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "incidents_total": {
+          "$ref": "#/$defs/QualityCounts",
+          "description": "Incidents per kind since the monitor was first started."
+        },
+        "loudness_since_ms": {
+          "description": "Loudness out of range since (the earliest track), Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "Why monitoring is unavailable, for people.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "restarts": {
+          "description": "Times the monitor's ffmpeg restarted after it exited.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "silent_since_ms": {
+          "description": "Silent since (the earliest silent track), Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/QualityState",
+          "description": "Overall state."
+        },
+        "tracks": {
+          "description": "The checked audio tracks.",
+          "items": {
+            "$ref": "#/$defs/QualityTrack"
+          },
+          "type": "array"
+        },
+        "video": {
+          "description": "How the picture is checked: `off`, `keyframes` or `full`.",
+          "type": "string"
+        },
+        "video_pid": {
+          "description": "The video PID being checked.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "video",
+        "audio",
+        "tracks",
+        "incidents_total",
+        "dropped_chunks",
+        "restarts"
+      ],
+      "type": "object"
+    },
+    "QualityState": {
+      "description": "Overall picture and audio quality of a stream, most important first.",
+      "oneOf": [
+        {
+          "const": "unavailable",
+          "description": "Monitoring cannot run (no ffmpeg, no data, nothing to check, ffmpeg failing).",
+          "type": "string"
+        },
+        {
+          "const": "black",
+          "description": "The picture is black.",
+          "type": "string"
+        },
+        {
+          "const": "frozen",
+          "description": "The picture is frozen.",
+          "type": "string"
+        },
+        {
+          "const": "silent",
+          "description": "An audio track is silent.",
+          "type": "string"
+        },
+        {
+          "const": "loud",
+          "description": "An audio track is louder than the target range.",
+          "type": "string"
+        },
+        {
+          "const": "quiet",
+          "description": "An audio track is quieter than the target range.",
+          "type": "string"
+        },
+        {
+          "const": "ok",
+          "description": "Nothing wrong.",
+          "type": "string"
+        }
+      ]
+    },
+    "QualityTrack": {
+      "description": "One checked audio track.",
+      "properties": {
+        "codec": {
+          "description": "Codec (`aac`, `mp2`, `ac3`, ...).",
+          "type": "string"
+        },
+        "integrated_lufs": {
+          "description": "Integrated loudness since the monitor started, LUFS.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "language": {
+          "description": "ISO 639 language from the PMT.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "loudness": {
+          "description": "`in_range`, `loud` or `quiet`.",
+          "type": "string"
+        },
+        "loudness_since_ms": {
+          "description": "Out of range since, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "momentary_lufs": {
+          "description": "Momentary loudness (400 ms), LUFS, rounded to 0.1. Absent without a measurement.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "pid": {
+          "description": "PID.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "short_term_lufs": {
+          "description": "Short-term loudness (3 s), LUFS.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "silent_since_ms": {
+          "description": "Silent since, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "true_peak_dbtp": {
+          "description": "Highest true peak since the monitor started, dBTP.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "pid",
+        "codec",
+        "loudness"
+      ],
+      "type": "object"
+    },
     "ReloadResponse": {
       "description": "`POST /config/reload`.",
       "properties": {
@@ -8118,7 +8500,7 @@
           ]
         },
         "kind": {
-          "description": "`input_switch`, `input_down`, `input_up`, `all_failed`, `stopped` or `manual`; for\ndescrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and `cam_down`.",
+          "description": "`input_switch`, `input_down`, `input_up`, `all_failed`, `stopped` or `manual`; for\ndescrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and `cam_down`; for\nquality monitoring `black_start`, `black_end`, `freeze_start`, `freeze_end`,\n`silence_start`, `silence_end`, `loudness_out_of_range` and `loudness_in_range`.",
           "type": "string"
         },
         "reason": {
@@ -8191,6 +8573,52 @@
       },
       "required": [
         "stream"
+      ],
+      "type": "object"
+    },
+    "StreamQualityReport": {
+      "description": "`GET /streams/{id}/quality`: the quality state with the incident history and the\nloudness history.",
+      "properties": {
+        "incidents": {
+          "description": "The last incidents, newest first (at most 50).",
+          "items": {
+            "$ref": "#/$defs/QualityIncident"
+          },
+          "type": "array"
+        },
+        "loudness_history": {
+          "description": "Short-term loudness per track.",
+          "items": {
+            "$ref": "#/$defs/LufsSeries"
+          },
+          "type": "array"
+        },
+        "quality": {
+          "$ref": "#/$defs/QualityInfo",
+          "description": "The current state."
+        },
+        "stream": {
+          "description": "Stream id.",
+          "type": "string"
+        },
+        "target_lufs": {
+          "description": "Target loudness, LUFS.",
+          "format": "double",
+          "type": "number"
+        },
+        "tolerance_lu": {
+          "description": "Allowed distance from the target, LU.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "stream",
+        "quality",
+        "incidents",
+        "loudness_history",
+        "target_lufs",
+        "tolerance_lu"
       ],
       "type": "object"
     },
@@ -8327,6 +8755,17 @@
           ],
           "description": "The preview picture of the stream, when it has a preview output."
         },
+        "quality": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QualityBadge"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Picture and audio quality at a glance, when the stream is monitored."
+        },
         "restarts": {
           "description": "Times the stream task restarted after a failure.",
           "format": "uint64",
@@ -8452,6 +8891,17 @@
             "$ref": "#/$defs/OutputInfo"
           },
           "type": "array"
+        },
+        "quality": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QualityInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Picture and audio quality monitoring, when the stream is monitored."
         },
         "scramble": {
           "anyOf": [
@@ -9593,6 +10043,9 @@
     "softcam": {
       "$ref": "#/$defs/SoftcamInfo"
     },
+    "stream_quality": {
+      "$ref": "#/$defs/StreamQualityReport"
+    },
     "stream_row": {
       "$ref": "#/$defs/StreamRow"
     },
@@ -9632,6 +10085,7 @@
     "stream_status",
     "psi",
     "pids",
+    "stream_quality",
     "session",
     "system",
     "update_status",

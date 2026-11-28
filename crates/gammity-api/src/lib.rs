@@ -24,6 +24,7 @@ pub mod play;
 mod playlist;
 mod preview_http;
 mod psi_detail;
+pub mod quality;
 mod router;
 mod routes;
 pub mod snapshot;
@@ -233,6 +234,14 @@ impl ApiState {
                 metrics: inner.metrics.clone(),
             }),
         }
+    }
+
+    /// The same state with the quality monitoring of `registry` (the engine's) in the stream
+    /// rows, the stream status, `GET /streams/{id}/quality` and the metrics.
+    #[must_use]
+    pub fn with_quality(&self, registry: gammity_output::quality::QualityRegistry) -> Self {
+        self.inner.hub.set_quality(registry);
+        self.clone()
     }
 
     /// The same state with the softcam routes, the `cas` topic and the `descramble` blocks

@@ -412,6 +412,9 @@ export function labelOf(key: string): string {
     [/_ms$/, ' (ms)'],
     [/_mhz$/, ' (MHz)'],
     [/_s$/, ' (s)'],
+    [/_db$/, ' (dB)'],
+    [/_lufs$/, ' (LUFS)'],
+    [/_lu$/, ' (LU)'],
   ];
   let unit = '';
   let base = key;

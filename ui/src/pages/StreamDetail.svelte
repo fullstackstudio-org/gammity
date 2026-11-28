@@ -27,6 +27,7 @@
   import PsiTreeView from '../lib/components/PsiTreeView.svelte';
   import PictureControl from '../lib/components/PictureControl.svelte';
   import PreviewFrame from '../lib/components/PreviewFrame.svelte';
+  import QualityPanel from '../lib/components/QualityPanel.svelte';
   import SessionsTable from '../lib/components/SessionsTable.svelte';
   import SignalChain from '../lib/components/SignalChain.svelte';
   import StatusMark from '../lib/components/StatusMark.svelte';
@@ -419,6 +420,7 @@
             </ul>
           </div>
         {/if}
+        <QualityPanel {id} quality={detail.quality} />
         <div class="panel chainbox">
           <div class="panel-head">Signal chain</div>
           <div class="chainpad">

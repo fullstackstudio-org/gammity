@@ -148,6 +148,22 @@ pub enum WebhookEvent {
     AllFailed,
     /// A stream's continuity errors over the last minute reached `errors_threshold`.
     ErrorsHigh,
+    /// The picture of a stream turned black (quality monitoring).
+    BlackStart,
+    /// The picture is no longer black.
+    BlackEnd,
+    /// The picture froze.
+    FreezeStart,
+    /// The picture moves again.
+    FreezeEnd,
+    /// An audio track went silent.
+    SilenceStart,
+    /// An audio track has sound again.
+    SilenceEnd,
+    /// The loudness of an audio track left the target range.
+    LoudnessOutOfRange,
+    /// The loudness of an audio track is back in the target range.
+    LoudnessInRange,
 }
 
 impl WebhookEvent {
@@ -162,11 +178,19 @@ impl WebhookEvent {
             Self::InputUp => "input_up",
             Self::AllFailed => "all_failed",
             Self::ErrorsHigh => "errors_high",
+            Self::BlackStart => "black_start",
+            Self::BlackEnd => "black_end",
+            Self::FreezeStart => "freeze_start",
+            Self::FreezeEnd => "freeze_end",
+            Self::SilenceStart => "silence_start",
+            Self::SilenceEnd => "silence_end",
+            Self::LoudnessOutOfRange => "loudness_out_of_range",
+            Self::LoudnessInRange => "loudness_in_range",
         }
     }
 
     /// Every event.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 15] = [
         Self::StreamOnair,
         Self::StreamOffair,
         Self::InputSwitch,
@@ -174,6 +198,14 @@ impl WebhookEvent {
         Self::InputUp,
         Self::AllFailed,
         Self::ErrorsHigh,
+        Self::BlackStart,
+        Self::BlackEnd,
+        Self::FreezeStart,
+        Self::FreezeEnd,
+        Self::SilenceStart,
+        Self::SilenceEnd,
+        Self::LoudnessOutOfRange,
+        Self::LoudnessInRange,
     ];
 }
 

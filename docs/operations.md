@@ -424,7 +424,9 @@ written as `${env:NAME}`.
 Line protocol is posted every `interval_s` (default 10) to `/api/v2/write?org=..&bucket=..&precision=ns`
 (`"api": "v1"` uses `/write?db=..`, with `database`, and optional `username` and `password`). Measurements:
 `gammity_system`, `gammity_stream` (tag `stream`), `gammity_stream_sessions` (tags `stream`, `protocol`),
-`gammity_input` (tags `stream`, `input`) and `gammity_output` (tags `stream`, `output`). Counters are integer
+`gammity_input` (tags `stream`, `input`), `gammity_output` (tags `stream`, `output`) and, for streams with
+quality monitoring, `gammity_stream_loudness` (tags `stream`, `pid`; fields `momentary_lufs`, `short_term_lufs`,
+`integrated_lufs`); `gammity_stream` then also has `quality` (the state) and `quality_incidents`. Counters are integer
 fields (`cc_errors`, `bytes`, ...), states are strings (`health`, `state`, `status`). Every point has the same
 nanosecond timestamp per push; `tags` are added to every point.
 
@@ -452,6 +454,7 @@ One JSON object per event is posted (`Content-Type: application/json`):
 | `input_down`, `input_up` | an input became unavailable or available | `input`, `reason` |
 | `all_failed` | every input of a stream failed | `reason` |
 | `errors_high` | a stream's continuity errors over the last minute reached `errors_threshold` (once per episode; needs the threshold) | `value`, `reason` |
+| `black_start`, `black_end`, `freeze_start`, `freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range`, `loudness_in_range` | quality monitoring of a stream found or lost a problem (see [quality.md](quality.md)) | `reason` |
 
 `events` selects what is sent (default: all). A failed delivery (connection error or a non-2xx answer) is retried
 `retries` times (default 5) with exponential backoff, 1 s doubling up to 60 s, then the event is dropped with a
@@ -472,7 +475,8 @@ The Zabbix sender protocol is spoken to the trapper port (10051 when omitted). T
   `gammity.out_bps`, `gammity.process.cpu_seconds`, `gammity.process.rss_bytes`, `gammity.process.threads`,
   `gammity.process.open_fds`
 - per stream `gammity.stream.<item>[<stream>]`: `onair`, `status`, `input_bps`, `output_bps`, `cc_errors`,
-  `pes_errors`, `pcr_errors`, `sessions`, `failovers`
+  `pes_errors`, `pcr_errors`, `sessions`, `failovers`, and with quality monitoring `quality` (the state) and
+  `quality_incidents`
 - per input `gammity.input.<item>[<stream>,<input>]`: `up`, `bitrate_bps`, `health`, `cc_errors`
 - per output `gammity.output.<item>[<stream>,<output>]`: `state`, `bytes`, `dropped_chunks`
 - discovery (JSON for low-level discovery rules): `gammity.streams.discovery` (`{#STREAM}`),

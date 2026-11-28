@@ -117,6 +117,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     let api = api
         .with_epg(epg.clone())
         .with_previews(engine.play().previews().clone())
+        .with_quality(engine.quality().clone())
         .with_adapters(engine.adapters().clone())
         .with_cas(engine.cas().clone());
     let mut eit = epg::EitGenerators::new(epg.store().clone(), &tracker, &cancel);

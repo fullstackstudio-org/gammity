@@ -34,6 +34,7 @@ pub mod modulator;
 mod net;
 pub mod pacer;
 pub mod preview;
+pub mod quality;
 mod rtp;
 mod sap;
 mod segmented;

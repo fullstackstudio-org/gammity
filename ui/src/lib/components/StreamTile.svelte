@@ -6,6 +6,7 @@
   import { live } from '../live.svelte';
   import { streamHref } from '../router.svelte';
   import CaBadge from './CaBadge.svelte';
+  import QualityBadge from './QualityBadge.svelte';
   import Sparkline from './Sparkline.svelte';
   import PreviewFrame from './PreviewFrame.svelte';
 
@@ -31,7 +32,7 @@
   <span class="edge" style:background={edge[row.status]} aria-hidden="true"></span>
   <div class="body">
     <PreviewFrame {row} />
-    <div class="name display" title={row.name}>{row.name}{#if row.ca && row.ca !== 'clear'}<span class="ca"><CaBadge ca={row.ca} word={false} size={13} /></span>{/if}</div>
+    <div class="name display" title={row.name}>{row.name}{#if row.ca && row.ca !== 'clear'}<span class="ca"><CaBadge ca={row.ca} word={false} size={13} /></span>{/if}<span class="ca"><QualityBadge quality={row.quality} size={13} /></span></div>
     {#if !wall}
     <div class="line">
       <span class="src">

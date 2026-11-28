@@ -141,6 +141,106 @@ impl Validator {
         self.range(path, value.into(), min, u64::MAX);
     }
 
+    fn real(&mut self, path: &str, value: Option<f64>, min: f64, max: f64) {
+        if let Some(v) = value
+            && (!v.is_finite() || v < min || v > max)
+        {
+            self.error(path, format!("must be between {min} and {max} (got {v})"));
+        }
+    }
+
+    /// The threshold blocks shared by `settings.quality` and `streams[].quality`.
+    fn quality_checks(
+        &mut self,
+        base: &str,
+        interval: Option<u32>,
+        black: &crate::model::BlackCheck,
+        freeze: &crate::model::FreezeCheck,
+        silence: &crate::model::SilenceCheck,
+        loudness: &crate::model::LoudnessCheck,
+    ) {
+        if let Some(i) = interval {
+            self.range(&format!("{base}.keyframe_interval_s"), i.into(), 1, 60);
+        }
+        self.real(
+            &format!("{base}.black.threshold"),
+            black.threshold,
+            0.0,
+            1.0,
+        );
+        self.real(
+            &format!("{base}.black.min_duration_s"),
+            black.min_duration_s,
+            0.1,
+            3600.0,
+        );
+        self.real(
+            &format!("{base}.freeze.min_duration_s"),
+            freeze.min_duration_s,
+            0.1,
+            3600.0,
+        );
+        self.real(
+            &format!("{base}.silence.threshold_db"),
+            silence.threshold_db,
+            -120.0,
+            0.0,
+        );
+        self.real(
+            &format!("{base}.silence.min_duration_s"),
+            silence.min_duration_s,
+            0.1,
+            3600.0,
+        );
+        self.real(
+            &format!("{base}.loudness.target_lufs"),
+            loudness.target_lufs,
+            -70.0,
+            0.0,
+        );
+        self.real(
+            &format!("{base}.loudness.tolerance_lu"),
+            loudness.tolerance_lu,
+            0.5,
+            40.0,
+        );
+        self.real(
+            &format!("{base}.loudness.min_duration_s"),
+            loudness.min_duration_s,
+            1.0,
+            3600.0,
+        );
+    }
+
+    fn stream_quality(&mut self, base: &str, q: &crate::model::StreamQuality) {
+        let base = format!("{base}.quality");
+        self.quality_checks(
+            &base,
+            q.keyframe_interval_s,
+            &q.black,
+            &q.freeze,
+            &q.silence,
+            &q.loudness,
+        );
+        if let Some(pid) = q.video_pid {
+            self.range(&format!("{base}.video_pid"), pid.into(), 16, 8190);
+        }
+        for (k, pid) in q.audio_pids.iter().enumerate() {
+            self.range(&format!("{base}.audio_pids[{k}]"), (*pid).into(), 16, 8190);
+            if q.audio_pids[..k].contains(pid) {
+                self.error(&format!("{base}.audio_pids[{k}]"), "duplicate PID");
+            }
+        }
+        for (k, lang) in q.audio_languages.iter().enumerate() {
+            if lang.len() != 3 || !lang.bytes().all(|b| b.is_ascii_lowercase()) {
+                self.error(
+                    &format!("{base}.audio_languages[{k}]"),
+                    "must be a three-letter lowercase ISO 639 code, for example `deu`",
+                );
+            }
+        }
+    }
+
     fn secret(&mut self, path: &str, secret: &Secret) {
         match secret.kind() {
             SecretKind::Literal => {}
@@ -199,6 +299,15 @@ impl Validator {
         let f = &s.failover;
         self.min("settings.failover.down_after_s", f.down_after_s, 1);
         self.fail_on("settings.failover.fail_on", &f.fail_on);
+        let q = &s.quality;
+        self.quality_checks(
+            "settings.quality",
+            q.keyframe_interval_s,
+            &q.black,
+            &q.freeze,
+            &q.silence,
+            &q.loudness,
+        );
     }
 
     fn fail_on(&mut self, path: &str, list: &[crate::model::FailOn]) {
@@ -1092,6 +1201,13 @@ impl Validator {
         }
 
         self.processing(base, &s.processing);
+        self.stream_quality(base, &s.quality);
+        if s.scramble.is_some() && s.quality.resolve(&c.settings.quality).is_some() {
+            self.warn(
+                &format!("{base}.quality"),
+                "a scrambled stream cannot be checked; quality monitoring stays off for it",
+            );
+        }
 
         if let Some(epg) = &s.epg {
             self.stream_epg(c, &format!("{base}.epg"), epg);

@@ -90,6 +90,9 @@ export interface ApiToken {
   token_hash: string;
 }
 
+/** How the audio is checked. */
+export type AudioCheck = "off" | "silence" | "loudness";
+
 /** Authentication and default stream access. */
 export interface Auth {
   /** Access backends that a `play` or `publish` policy can name in `backend`. */
@@ -267,6 +270,15 @@ export type BackupMode = "active" | "passive" | "disabled";
 
 /** How the checksum bytes of a BISS session word are treated. */
 export type BissChecksum = "auto" | "none";
+
+/** Black picture detection. */
+export interface BlackCheck {
+  /** Seconds of black picture before it is reported. Default: 2. */
+  min_duration_s?: number | null;
+  /** A pixel is black when its luma is below this share of the luma range (0 to 1). The
+   * picture is black when 98 % of its pixels are. Default: 0.1. */
+  threshold?: number | null;
+}
 
 /** What to do with the CA signalling (CA descriptors, ECM, EMM, CAT) of a stream. */
 export type CaMode = "auto" | "strip" | "pass";
@@ -698,6 +710,12 @@ export type FecInner = "auto" | "1/2" | "2/3" | "3/4" | "5/6" | "7/8" | "8/9" | 
 /** Pacing of a file input. */
 export type FilePace = "pcr";
 
+/** Frozen picture detection. */
+export interface FreezeCheck {
+  /** Seconds of an unchanged picture before it is reported. Default: 5. */
+  min_duration_s?: number | null;
+}
+
 /** OFDM guard interval. */
 export type GuardInterval = "auto" | "1/32" | "1/16" | "1/8" | "1/4" | "1/128" | "19/128" | "19/256";
 
@@ -1093,6 +1111,17 @@ export interface Logging {
   stdout?: boolean;
   /** Optional syslog destination (RFC 5424). */
   syslog?: Syslog | null;
+}
+
+/** Loudness check (EBU R128, only with `audio: loudness`). */
+export interface LoudnessCheck {
+  /** Seconds out of range before it is reported. Default: 10. */
+  min_duration_s?: number | null;
+  /** Target loudness in LUFS. Default: -23 (EBU R128). */
+  target_lufs?: number | null;
+  /** How far the short-term loudness (3 s) may be from the target, in LU. Further away for
+   * `min_duration_s` is reported as `loud` or `quiet`. Default: 5. */
+  tolerance_lu?: number | null;
 }
 
 /** Which modulator driver an output uses. */
@@ -1613,6 +1642,27 @@ export interface Psi {
 /** Whether PSI is rebuilt or passed through. */
 export type PsiMode = "regenerate" | "passthrough";
 
+/** Defaults of the quality monitoring for every stream (`settings.quality`);
+ * `streams[].quality` overrides any of them per stream. Applies live. */
+export interface QualityDefaults {
+  /** How the audio is checked. Default: `loudness`. */
+  audio?: AudioCheck;
+  /** Black picture detection. */
+  black?: BlackCheck;
+  /** Monitor every stream (a stream's `quality.enabled` overrides it). Default: off. */
+  enabled?: boolean;
+  /** Frozen picture detection. */
+  freeze?: FreezeCheck;
+  /** Seconds between two keyframe checks (`video: keyframes`). Default: 2. */
+  keyframe_interval_s?: number | null;
+  /** Loudness check. */
+  loudness?: LoudnessCheck;
+  /** Silence detection. */
+  silence?: SilenceCheck;
+  /** How the picture is checked. Default: `keyframes`. */
+  video?: VideoCheck;
+}
+
 /** Role of a user or API token. */
 export type Role = "admin" | "operator" | "observer" | "stream";
 
@@ -1697,12 +1747,16 @@ export interface Settings {
   /** Failover defaults for every stream; `streams[].backup` overrides them per stream.
    * Changes apply to running streams without a restart. */
   failover?: Failover;
-  /** Path of the ffmpeg binary used for previews. Default: `ffmpeg` from `PATH`. */
+  /** Path of the ffmpeg binary used for previews and quality monitoring. Default: `ffmpeg` from `PATH`. */
   ffmpeg_path?: string | null;
   /** Flush an incomplete chunk after this many milliseconds. */
   flush_ms?: number;
   /** Maximum number of concurrent preview decodes. */
   preview_concurrency?: number;
+  /** Picture and audio quality monitoring defaults (black, frozen picture, silence,
+   * loudness); `streams[].quality` overrides them per stream. Needs ffmpeg. Applies live:
+   * only the monitors restart, never the streams. See `docs/quality.md`. */
+  quality?: QualityDefaults;
   /** Capacity of a source bus, in chunks. */
   source_bus_chunks?: number;
   /** Capacity of a stream bus, in chunks. */
@@ -1720,6 +1774,14 @@ export interface Settings {
    * nothing about this server. Set to `false` to turn it off (for example on hosts without
    * internet access). Applies live. */
   update_check?: boolean;
+}
+
+/** Silence detection. */
+export interface SilenceCheck {
+  /** Seconds of silence before it is reported. Default: 5. */
+  min_duration_s?: number | null;
+  /** Audio below this level (dBFS) counts as silent. Default: -60. */
+  threshold_db?: number | null;
 }
 
 /** A softcam server that supplies control words for descrambling.
@@ -1839,6 +1901,10 @@ export interface Stream {
   play?: PlayPolicy | null;
   /** Processing of the transport stream. */
   processing?: Processing;
+  /** Picture and audio quality monitoring (black, frozen picture, silence, loudness):
+   * overrides of `settings.quality`. Needs ffmpeg. A change restarts only the monitor,
+   * never the stream. See `docs/quality.md`. */
+  quality?: StreamQuality;
   /** DVB Simulcrypt scrambling of everything this stream sends (every output is
    * scrambled; `hls`, `dash` and `preview` outputs are not possible then). */
   scramble?: Scramble | null;
@@ -1869,6 +1935,34 @@ export interface StreamEpg {
   source: string;
   /** Channel id of this stream in exports; overrides the export's `channel_id` template. */
   xmltv_id?: string | null;
+}
+
+/** Quality monitoring of one stream: overrides of `settings.quality`. Every field is optional. */
+export interface StreamQuality {
+  /** How the audio is checked. Default: `settings.quality.audio` (`loudness`). */
+  audio?: AudioCheck | null;
+  /** Check only the audio tracks with these ISO 639 language codes (for example `deu`).
+   * Ignored when `audio_pids` is set. */
+  audio_languages?: string[];
+  /** PIDs of the audio tracks to check. Default: every audio track (or those of
+   * `audio_languages`). */
+  audio_pids?: number[];
+  /** Black picture detection. */
+  black?: BlackCheck;
+  /** Monitor this stream. Default: `settings.quality.enabled` (off). */
+  enabled?: boolean | null;
+  /** Frozen picture detection. */
+  freeze?: FreezeCheck;
+  /** Seconds between two keyframe checks (`video: keyframes`). */
+  keyframe_interval_s?: number | null;
+  /** Loudness check. */
+  loudness?: LoudnessCheck;
+  /** Silence detection. */
+  silence?: SilenceCheck;
+  /** How the picture is checked. Default: `settings.quality.video` (`keyframes`). */
+  video?: VideoCheck | null;
+  /** PID of the video to check. Default: the first video of the program. */
+  video_pid?: number | null;
 }
 
 /** Simulcrypt super_CAS_id: exactly eight hex digits (CA_system_id and CA_subsystem_id), for example `7F010000`. */
@@ -2032,8 +2126,11 @@ export interface User {
   role: Role;
 }
 
+/** How the picture is checked. */
+export type VideoCheck = "off" | "keyframes" | "full";
+
 /** An event a webhook can be told about. */
-export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high";
+export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range";
 
 /** Orbital position side. */
 export type WestEast = "west" | "east";

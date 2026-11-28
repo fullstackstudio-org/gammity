@@ -7,7 +7,7 @@
 //! Stream rules (matched on `id`; a disabled stream counts as absent):
 //!
 //! - identical: [`StreamChange::Unchanged`];
-//! - only `name`, `description`, `tags`, `category`, `logo`, `image`, `tvg_id`, `play`, `packages`, `epg`, `backup` or
+//! - only `name`, `description`, `tags`, `category`, `logo`, `image`, `tvg_id`, `play`, `packages`, `epg`, `backup`, `quality` or
 //!   `processing.service` differ: [`StreamChange::UpdateMeta`] (a new service name only moves the SDT version, new
 //!   `backup` values reach the running failover controller)
 //!   (the datapath keeps running; a changed `epg` only re-points the stream's EIT generator,
@@ -432,7 +432,8 @@ pub fn stream_change(old: &Stream, new: &Stream) -> StreamChange {
 
 /// The stream without the fields that can change while the stream task keeps running.
 ///
-/// `backup` reaches the running failover controller live. `image` (the dashboard picture) and
+/// `backup` reaches the running failover controller live; `quality` only restarts the
+/// stream's quality monitor. `image` (the dashboard picture) and
 /// `packages` (read by the access backends on every decision) are only read by the API.
 /// `processing.service` (and `name`, its fallback) reach a running stream live: the SDT is
 /// rebuilt with the next version and nothing else changes. With an `epg` section the EIT is
@@ -467,6 +468,7 @@ fn datapath(s: &Stream) -> Stream {
         }),
         play: None,
         backup: crate::model::Backup::default(),
+        quality: crate::model::StreamQuality::default(),
         outputs: Vec::new(),
         processing,
         ..s.clone()
@@ -632,6 +634,7 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
         &mut live,
     );
     field(old.failover != new.failover, "failover", &mut live);
+    field(old.quality != new.quality, "quality", &mut live);
     field(
         old.update_check != new.update_check,
         "update_check",
@@ -689,6 +692,27 @@ mod tests {
             .iter()
             .map(|s| (s.id.as_str(), s.change))
             .collect()
+    }
+
+    #[test]
+    fn quality_settings_never_restart_a_stream() {
+        let a = config(&stream("a", OUT_UDP), "");
+        let monitored =
+            format!(r#"{OUT_UDP}, "quality": {{ "enabled": true, "audio": "silence" }}"#);
+        let b = config(&stream("a", &monitored), "");
+        assert_eq!(
+            changes(&diff(&a, &b)),
+            vec![("a", StreamChange::UpdateMeta)]
+        );
+        let c = config(
+            &stream("a", OUT_UDP),
+            r#""settings": { "quality": { "enabled": true, "black": { "threshold": 0.2 } } },"#,
+        );
+        let d = diff(&a, &c);
+        assert_eq!(changes(&d), vec![("a", StreamChange::Unchanged)]);
+        assert_eq!(d.sections.len(), 1);
+        assert_eq!(d.sections[0].action, SectionAction::Live);
+        assert_eq!(d.sections[0].fields, vec!["settings.quality"]);
     }
 
     #[test]
