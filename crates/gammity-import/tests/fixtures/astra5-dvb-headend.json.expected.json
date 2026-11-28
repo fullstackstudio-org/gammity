@@ -1,0 +1,546 @@
+{
+  "config": {
+    "adapters": [
+      {
+        "adapter": 12,
+        "id": "t001",
+        "name": "474,00 | 12",
+        "tune": {
+          "frequency_mhz": 474.0,
+          "symbol_rate": 6900,
+          "system": "dvbc"
+        }
+      },
+      {
+        "adapter": 6,
+        "id": "t002",
+        "name": "482,00 | 6",
+        "tune": {
+          "frequency_mhz": 482.0,
+          "symbol_rate": 6900,
+          "system": "dvbc"
+        }
+      },
+      {
+        "adapter": 22,
+        "enabled": false,
+        "id": "t003",
+        "name": "490,00 | 22",
+        "tune": {
+          "frequency_mhz": 490.0,
+          "symbol_rate": 6900,
+          "system": "dvbc"
+        }
+      }
+    ],
+    "epg": {
+      "exports": [
+        {
+          "file": "/var/www/html/channel-one.xml",
+          "id": "s002",
+          "sources": [
+            "eit-s002"
+          ]
+        },
+        {
+          "file": "/var/www/html/nature.xml",
+          "id": "s003",
+          "sources": [
+            "eit-s003"
+          ]
+        },
+        {
+          "file": "/var/www/html/regional.xml",
+          "id": "s004",
+          "sources": [
+            "eit-s004"
+          ]
+        },
+        {
+          "channel_id": "news.example",
+          "file": "/var/www/html/news.xml",
+          "id": "epg-news",
+          "sources": [
+            "eit-epg-news"
+          ]
+        }
+      ],
+      "sources": [
+        {
+          "id": "eit-s002",
+          "services": [
+            1102
+          ],
+          "stream": "s002",
+          "tables": "actual",
+          "type": "eit"
+        },
+        {
+          "id": "eit-s003",
+          "services": [
+            1103
+          ],
+          "stream": "s003",
+          "tables": "actual",
+          "type": "eit"
+        },
+        {
+          "id": "eit-s004",
+          "services": [
+            1104
+          ],
+          "stream": "s004",
+          "tables": "actual",
+          "type": "eit"
+        },
+        {
+          "id": "eit-epg-news",
+          "services": [
+            1106
+          ],
+          "stream": "epg-news",
+          "tables": "actual",
+          "type": "eit"
+        }
+      ]
+    },
+    "softcam": [
+      {
+        "des_key": "0102030405060708091011121314",
+        "host": "198.51.100.20",
+        "id": "c0rv",
+        "name": "Card server via relay",
+        "password": "example-pass-1",
+        "port": 15051,
+        "type": "newcamd",
+        "user": "user1"
+      },
+      {
+        "des_key": "0102030405060708091011121314",
+        "host": "198.51.100.21",
+        "id": "c00y",
+        "name": "Card server",
+        "password": "example-pass-2",
+        "port": 15051,
+        "type": "newcamd",
+        "user": "user2"
+      },
+      {
+        "caid": "0604",
+        "des_key": "0102030405060708091011121314",
+        "emm": true,
+        "host": "198.51.100.22",
+        "id": "c00yy",
+        "name": "Card server backup",
+        "password": "example-pass-3",
+        "port": 15052,
+        "type": "newcamd",
+        "user": "user3"
+      }
+    ],
+    "streams": [
+      {
+        "enabled": false,
+        "id": "s001",
+        "inputs": [
+          {
+            "adapter": "t003",
+            "descramble": {
+              "cams": [
+                "c00y"
+              ],
+              "type": "cam"
+            },
+            "id": "main",
+            "pnr": 1101,
+            "type": "dvb"
+          }
+        ],
+        "name": "Channel Asia",
+        "outputs": [
+          {
+            "id": "play",
+            "type": "http_ts"
+          }
+        ]
+      },
+      {
+        "id": "s002",
+        "inputs": [
+          {
+            "adapter": "t001",
+            "descramble": {
+              "cams": [
+                "c00y"
+              ],
+              "type": "cam"
+            },
+            "id": "main",
+            "pnr": 1102,
+            "type": "dvb"
+          }
+        ],
+        "name": "Channel One",
+        "outputs": [
+          {
+            "id": "srt",
+            "interface": "eth9",
+            "mode": "listener",
+            "port": 9001,
+            "type": "srt"
+          },
+          {
+            "id": "play",
+            "type": "http_ts"
+          }
+        ]
+      },
+      {
+        "backup": {
+          "initial_delay_s": 10,
+          "return_after_s": 30,
+          "start_delay_s": 5
+        },
+        "id": "s003",
+        "inputs": [
+          {
+            "adapter": "t002",
+            "descramble": {
+              "cams": [
+                "c00y"
+              ],
+              "type": "cam"
+            },
+            "id": "main",
+            "pnr": 1103,
+            "type": "dvb"
+          },
+          {
+            "adapter": "t002",
+            "descramble": {
+              "cams": [
+                "c00yy"
+              ],
+              "type": "cam"
+            },
+            "id": "backup",
+            "pnr": 1103,
+            "type": "dvb"
+          }
+        ],
+        "name": "Nature HD",
+        "outputs": [
+          {
+            "id": "srt",
+            "interface": "eth9",
+            "mode": "listener",
+            "port": 9002,
+            "type": "srt"
+          },
+          {
+            "id": "play",
+            "type": "http_ts"
+          }
+        ]
+      },
+      {
+        "backup": {
+          "initial_delay_s": 10,
+          "return_after_s": 30,
+          "start_delay_s": 5
+        },
+        "id": "s004",
+        "inputs": [
+          {
+            "adapter": "t001",
+            "descramble": {
+              "cams": [
+                "c00y"
+              ],
+              "type": "cam"
+            },
+            "id": "main",
+            "pnr": 1104,
+            "type": "dvb"
+          },
+          {
+            "adapter": "t001",
+            "descramble": {
+              "cams": [
+                "c00yy"
+              ],
+              "type": "cam"
+            },
+            "id": "backup",
+            "pnr": 1104,
+            "type": "dvb"
+          }
+        ],
+        "name": "Regional | One",
+        "outputs": [
+          {
+            "id": "srt",
+            "interface": "eth9",
+            "mode": "listener",
+            "port": 9003,
+            "type": "srt"
+          },
+          {
+            "id": "play",
+            "type": "http_ts"
+          }
+        ],
+        "processing": {
+          "keep_pids": [
+            101,
+            102
+          ]
+        }
+      },
+      {
+        "backup": {
+          "initial_delay_s": 10,
+          "return_after_s": 30,
+          "start_delay_s": 5
+        },
+        "id": "s005",
+        "inputs": [
+          {
+            "adapter": "t002",
+            "descramble": {
+              "cams": [
+                "c00y"
+              ],
+              "type": "cam"
+            },
+            "id": "main",
+            "pnr": 1105,
+            "type": "dvb"
+          },
+          {
+            "adapter": "t002",
+            "descramble": {
+              "cams": [
+                "c00yy"
+              ],
+              "type": "cam"
+            },
+            "id": "backup",
+            "pnr": 1105,
+            "type": "dvb"
+          }
+        ],
+        "name": "Kids",
+        "outputs": [
+          {
+            "id": "srt",
+            "interface": "eth9",
+            "mode": "listener",
+            "port": 9004,
+            "type": "srt"
+          },
+          {
+            "id": "play",
+            "type": "http_ts"
+          }
+        ],
+        "processing": {
+          "drop_pids": [
+            103
+          ]
+        }
+      },
+      {
+        "id": "epg-news",
+        "inputs": [
+          {
+            "adapter": "t001",
+            "id": "main",
+            "pnr": 1106,
+            "type": "dvb"
+          }
+        ],
+        "name": "News EPG",
+        "outputs": [
+          {
+            "id": "play",
+            "type": "http_ts"
+          }
+        ]
+      },
+      {
+        "id": "s006",
+        "inputs": [
+          {
+            "adapter": "t001",
+            "id": "main",
+            "pnr": 1107,
+            "type": "dvb"
+          }
+        ],
+        "name": "Missing cam",
+        "outputs": [
+          {
+            "id": "play",
+            "type": "http_ts"
+          }
+        ]
+      }
+    ],
+    "users": [
+      {
+        "enabled": false,
+        "name": "admin",
+        "password_hash": "$argon2id$v=19$m=19456,t=2,p=1$aW1wb3J0ZWRmcm9tYXN0cmE$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "role": "admin"
+      },
+      {
+        "enabled": false,
+        "name": "viewer",
+        "password_hash": "$argon2id$v=19$m=19456,t=2,p=1$aW1wb3J0ZWRmcm9tYXN0cmE$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "role": "observer"
+      }
+    ],
+    "version": 1
+  },
+  "report": [
+    {
+      "message": "the Astra licence group id has no meaning in gammity",
+      "path_in_source": "gid",
+      "severity": "info"
+    },
+    {
+      "message": "dashboard layout settings of Astra are not converted",
+      "path_in_source": "interface",
+      "severity": "info"
+    },
+    {
+      "message": "logging settings are not converted",
+      "path_in_source": "log",
+      "severity": "info",
+      "suggestion": "set `logging` (level, file, syslog) in gammity; see docs/operations.md"
+    },
+    {
+      "message": "every stream gets an `http_ts` output (served at /play/<id>)",
+      "path_in_source": "settings.http_play_stream",
+      "severity": "info",
+      "suggestion": "make sure an `http.listeners` entry has the `play` role"
+    },
+    {
+      "message": "not converted: EPG export files are written to the paths in `epg.exports`",
+      "path_in_source": "settings.xmltv_address",
+      "severity": "info"
+    },
+    {
+      "message": "no DES key is set; Astra's default newcamd key 0102030405060708091011121314 is used, as Astra does",
+      "path_in_source": "softcam[0]",
+      "severity": "info"
+    },
+    {
+      "message": "the password and DES key are copied into the config as plain text",
+      "path_in_source": "softcam[0]",
+      "severity": "info",
+      "suggestion": "move them to the environment: `\"password\": \"${env:NAME}\"`"
+    },
+    {
+      "message": "`ignore_cw` has no gammity equivalent; gammity checks every control word",
+      "path_in_source": "softcam[0].ignore_cw",
+      "severity": "info"
+    },
+    {
+      "message": "no DES key is set; Astra's default newcamd key 0102030405060708091011121314 is used, as Astra does",
+      "path_in_source": "softcam[1]",
+      "severity": "info"
+    },
+    {
+      "message": "the password and DES key are copied into the config as plain text",
+      "path_in_source": "softcam[1]",
+      "severity": "info",
+      "suggestion": "move them to the environment: `\"password\": \"${env:NAME}\"`"
+    },
+    {
+      "message": "`ignore_cw` has no gammity equivalent; gammity checks every control word",
+      "path_in_source": "softcam[1].ignore_cw",
+      "severity": "info"
+    },
+    {
+      "message": "no DES key is set; Astra's default newcamd key 0102030405060708091011121314 is used, as Astra does",
+      "path_in_source": "softcam[2]",
+      "severity": "info"
+    },
+    {
+      "message": "the password and DES key are copied into the config as plain text",
+      "path_in_source": "softcam[2]",
+      "severity": "info",
+      "suggestion": "move them to the environment: `\"password\": \"${env:NAME}\"`"
+    },
+    {
+      "message": "EPG of the stream (its EIT) is exported to /var/www/html/channel-one.xml by the EPG source `eit-s002` and export `s002`",
+      "path_in_source": "make_stream[1].epg_export",
+      "severity": "info"
+    },
+    {
+      "message": "EPG of the stream (its EIT) is exported to /var/www/html/nature.xml by the EPG source `eit-s003` and export `s003`",
+      "path_in_source": "make_stream[2].epg_export",
+      "severity": "info"
+    },
+    {
+      "message": "codepage 21 is not needed: gammity decodes the EIT text by its DVB character table and writes UTF-8",
+      "path_in_source": "make_stream[2].epg_export_codepage",
+      "severity": "info"
+    },
+    {
+      "message": "EPG of the stream (its EIT) is exported to /var/www/html/regional.xml by the EPG source `eit-s004` and export `s004`",
+      "path_in_source": "make_stream[3].epg_export",
+      "severity": "info"
+    },
+    {
+      "message": "`no_analyze` not converted: gammity always analyzes inputs",
+      "path_in_source": "make_stream[5].input[0]",
+      "severity": "info"
+    },
+    {
+      "message": "EPG of the stream (its EIT) is exported to /var/www/html/news.xml by the EPG source `eit-epg-news` and export `epg-news`",
+      "path_in_source": "make_stream[5].epg_export",
+      "severity": "info"
+    },
+    {
+      "message": "`no_event` (no statistics): gammity always monitors streams",
+      "path_in_source": "make_stream[5].no_event",
+      "severity": "info"
+    },
+    {
+      "message": "softcam `unknown` is not defined in the config; the input is imported without descrambling",
+      "path_in_source": "make_stream[6].input[0]",
+      "severity": "warning",
+      "suggestion": "add the softcam to `softcam[]` and set `descramble: { \"type\": \"cam\", \"cams\": [...] }` on the input"
+    },
+    {
+      "message": "user `admin` is created disabled, with role `admin` and a placeholder password that matches no password: Astra stores only a hash of the password, which cannot be turned into gammity's argon2id hash",
+      "path_in_source": "users.admin",
+      "severity": "warning",
+      "suggestion": "set a new password (Settings > Users, `POST /api/v1/users/admin/password` or `gammity hash-password`), then enable the user"
+    },
+    {
+      "message": "user `viewer` is created disabled, with role `observer` and a placeholder password that matches no password: Astra stores only a hash of the password, which cannot be turned into gammity's argon2id hash",
+      "path_in_source": "users.viewer",
+      "severity": "warning",
+      "suggestion": "set a new password (Settings > Users, `POST /api/v1/users/viewer/password` or `gammity hash-password`), then enable the user"
+    },
+    {
+      "message": "gammity warns: http.listeners: no listener with the api role: the API and the dashboard are unreachable",
+      "path_in_source": "settings",
+      "severity": "warning"
+    },
+    {
+      "message": "gammity warns: epg.exports[3].channel_id: has no placeholder: every EIT channel gets the same id and only the first is exported",
+      "path_in_source": "make_stream[5].epg_export",
+      "severity": "warning"
+    },
+    {
+      "message": "gammity warns: streams[0].inputs[0].adapter: adapter \"t003\" is disabled: this input receives nothing",
+      "path_in_source": "make_stream[0].input[0]",
+      "severity": "warning"
+    }
+  ]
+}

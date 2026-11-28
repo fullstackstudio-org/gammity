@@ -52,6 +52,35 @@ enum Command {
         #[command(subcommand)]
         command: TokenCommand,
     },
+    /// Convert the configuration of another restreamer (Cesbo Astra) to a gammity config.
+    ///
+    /// Prints the config (canonical JSON) on stdout or to `-o`, and a report of what could
+    /// not be converted on stderr. Exit code 0: converted; 2: converted, but some items are
+    /// unsupported (see the report); 1: the input could not be read.
+    Import {
+        /// Source platform: `astra`.
+        #[arg(value_parser = parse_platform)]
+        platform: gammity_import::Platform,
+        /// The source configuration file, or `-` for stdin.
+        file: PathBuf,
+        /// Write the config to this file instead of stdout.
+        #[arg(short, long, value_name = "PATH")]
+        output: Option<PathBuf>,
+        /// Add the import to this gammity config and print the result.
+        #[arg(long, value_name = "PATH")]
+        merge_into: Option<PathBuf>,
+        /// With --merge-into: what happens to imported objects whose id already exists.
+        /// `replace` replaces the streams, adapters, softcams and EPG and keeps listeners,
+        /// access settings and users.
+        #[arg(long, value_enum, default_value = "rename", requires = "merge_into")]
+        on_collision: CollisionArg,
+        /// Also write the report as JSON to this file.
+        #[arg(long, value_name = "PATH")]
+        report: Option<PathBuf>,
+        /// Format of the report on stderr.
+        #[arg(long, value_enum, default_value = "text")]
+        report_format: cli::import::ReportFormat,
+    },
     /// Write a starter configuration file.
     Init {
         /// Where to write the configuration file.
@@ -115,6 +144,30 @@ impl From<TokenFormatArg> for gammity_config::model::TokenFormat {
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum CollisionArg {
+    /// Leave the existing object, do not add the imported one.
+    Skip,
+    /// Add the imported object under a new id (`-2`, `-3`, ...).
+    Rename,
+    /// Replace streams, adapters, softcams and EPG of the existing config.
+    Replace,
+}
+
+impl From<CollisionArg> for gammity_import::MergeMode {
+    fn from(c: CollisionArg) -> Self {
+        match c {
+            CollisionArg::Skip => Self::Skip,
+            CollisionArg::Rename => Self::Rename,
+            CollisionArg::Replace => Self::Replace,
+        }
+    }
+}
+
+fn parse_platform(s: &str) -> Result<gammity_import::Platform, String> {
+    s.parse()
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
 enum RoleArg {
     Admin,
     Operator,
@@ -148,6 +201,23 @@ fn main() -> ExitCode {
         Command::Schema => report(cli::schema::run().map_err(Into::into)),
         Command::HashPassword => report(cli::hash_password::run()),
         Command::Init { path } => report(cli::init::run(&path)),
+        Command::Import {
+            platform,
+            file,
+            output,
+            merge_into,
+            on_collision,
+            report,
+            report_format,
+        } => cli::import::run(&cli::import::Options {
+            platform,
+            input: file,
+            output,
+            merge_into,
+            on_collision: on_collision.into(),
+            report,
+            report_format,
+        }),
         Command::Token { command } => match command {
             TokenCommand::Create { name, role } => report(cli::token::create(&name, role.into())),
             TokenCommand::Sign {

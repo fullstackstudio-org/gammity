@@ -163,6 +163,12 @@
                 <System />
               {:else if section.key === 'logs'}
                 <Logs />
+              {:else if section.key === 'import'}
+                {#await import('./pages/Import.svelte')}
+                  <div class="loading" aria-busy="true">Loading the import.</div>
+                {:then page}
+                  <page.default />
+                {/await}
               {:else}
                 <Config />
               {/if}

@@ -46,6 +46,9 @@ cargo test --workspace
 cargo deny check          # licences and advisories
 ```
 
+Coming from Cesbo Astra? `gammity import astra /etc/astra/astra.conf -o gammity.json` converts
+the config and reports what it could not map ([docs/import.md](docs/import.md)).
+
 For UI development run `npm run dev` in `ui/`; the dev server proxies `/api` to
 `127.0.0.1:8000`.
 
@@ -69,6 +72,7 @@ gammity ships no keys, card data or server addresses, and you are responsible fo
 - [docs/multiplex.md](docs/multiplex.md): multiplexes.
 - [docs/operations.md](docs/operations.md): TLS, metrics, playlists, "no signal" slates, radio, the mosaic, several servers in one dashboard, logging.
 - [docs/astra-migration.md](docs/astra-migration.md): moving from Cesbo Astra: concepts, config options and API commands mapped to gammity.
+- [docs/import.md](docs/import.md): converting an Astra config (JSON or Lua) with `gammity import astra` or Settings > Tools > Import, and what is mapped or reported.
 - [docs/testing.md](docs/testing.md): tests and the manual checks per release.
 
 ## License

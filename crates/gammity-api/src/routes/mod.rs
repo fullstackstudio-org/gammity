@@ -5,6 +5,7 @@ pub(crate) mod cas;
 pub(crate) mod config;
 pub(crate) mod epg;
 pub(crate) mod image;
+pub(crate) mod import;
 pub(crate) mod multiplexes;
 pub(crate) mod mutate;
 pub(crate) mod preview;

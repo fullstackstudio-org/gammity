@@ -104,6 +104,9 @@ export const api = {
    */
   change: <T>(method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, revision: string, body?: unknown) =>
     request<T>(method, path, body, revision),
+  /** A POST whose body is raw data (an imported configuration), not JSON. */
+  raw: async <T>(path: string, data: Blob, type: string) =>
+    (await request<T>('POST', path, undefined, undefined, { data, type })).data,
   /** A config change whose body is a file (a stream picture). */
   upload: <T>(path: string, revision: string, data: Blob, type: string) =>
     request<T>('POST', path, undefined, revision, { data, type }),

@@ -127,6 +127,7 @@ pub fn router_with_api(
                 .route("/config/schema", get(get_schema))
                 .route("/config/reload", post(reload_config))
                 .route("/config/validate", post(routes::config::validate))
+                .route("/import/{platform}", post(routes::import::import))
                 .route("/streams", get(list_streams).post(routes::streams::create))
                 .route(
                     "/streams/{id}",

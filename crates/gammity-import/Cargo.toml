@@ -1,0 +1,17 @@
+[package]
+name = "gammity-import"
+description = "Pure converters from other restreamers' configurations (Cesbo Astra, ...) to gammity."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gammity-config.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true

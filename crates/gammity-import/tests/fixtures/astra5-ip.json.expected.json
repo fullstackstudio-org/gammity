@@ -1,0 +1,534 @@
+{
+  "config": {
+    "adapters": [
+      {
+        "diseqc": {
+          "committed": 2
+        },
+        "id": "sat1",
+        "name": "Astra 19.2E 11766H",
+        "tune": {
+          "fec": "2/3",
+          "frequency_mhz": 11766.0,
+          "modulation": "8psk",
+          "polarization": "h",
+          "rolloff": "35",
+          "stream_id": 3,
+          "symbol_rate": 27500,
+          "system": "dvbs2"
+        }
+      },
+      {
+        "adapter": 1,
+        "ci": {},
+        "frontend": 1,
+        "id": "sat2",
+        "lnb": {
+          "lof1": 10750.0,
+          "type": "single",
+          "voltage": "off"
+        },
+        "pid_filter": "off",
+        "tune": {
+          "fec": "3/4",
+          "frequency_mhz": 12188.0,
+          "polarization": "v",
+          "symbol_rate": 27500,
+          "system": "dvbs"
+        }
+      },
+      {
+        "adapter": 2,
+        "id": "ter1",
+        "tune": {
+          "bandwidth_mhz": 8.0,
+          "frequency_mhz": 474.0,
+          "guard_interval": "19/256",
+          "plp_id": 1,
+          "system": "dvbt2",
+          "transmission_mode": "32k"
+        }
+      },
+      {
+        "adapter": 3,
+        "ci": {
+          "ca_delay_s": 5
+        },
+        "id": "cab1",
+        "tune": {
+          "annex": "b",
+          "frequency_mhz": 610.0,
+          "modulation": "qam256",
+          "symbol_rate": 5361,
+          "system": "dvbc"
+        }
+      }
+    ],
+    "auth": {
+      "play": {
+        "allow": [
+          "192.0.2.0/24",
+          "198.51.100.0/24"
+        ],
+        "deny": [
+          "192.0.2.66"
+        ]
+      }
+    },
+    "http": {
+      "playlist": {
+        "enabled": true
+      },
+      "trusted_proxies": [
+        "10.0.0.0/8",
+        "192.0.2.1"
+      ]
+    },
+    "softcam": [
+      {
+        "des_key": "0102030405060708091011121314",
+        "emm": true,
+        "host": "cam.example.com",
+        "id": "oscam",
+        "password": "p",
+        "port": 15000,
+        "shift_ms": 400,
+        "split_cam": true,
+        "timeout_s": 5,
+        "type": "newcamd",
+        "user": "u"
+      }
+    ],
+    "streams": [
+      {
+        "backup": {
+          "fail_on": [
+            "no_data",
+            "no_psi",
+            "cc_errors"
+          ],
+          "initial_delay_s": 5,
+          "mode": "passive"
+        },
+        "category": "News",
+        "id": "news-24",
+        "inputs": [
+          {
+            "address": "239.255.1.1",
+            "id": "main",
+            "igmp_renew_s": 60,
+            "interface": "eth1",
+            "pnr": 101,
+            "socket_buffer_kb": 2048,
+            "source": "198.51.100.1",
+            "type": "udp"
+          },
+          {
+            "address": "239.255.1.2",
+            "id": "backup",
+            "pnr": 101,
+            "port": 5000,
+            "rtp": true,
+            "type": "udp"
+          },
+          {
+            "headers": {
+              "Referer": "https://example.com/"
+            },
+            "id": "backup2",
+            "timeout_s": 10,
+            "type": "http",
+            "url": "http://origin.example.com/news.ts",
+            "user_agent": "VLC/3.0"
+          },
+          {
+            "id": "backup3",
+            "type": "hls",
+            "url": "http://origin.example.com/news/index.m3u8",
+            "variant": {
+              "max_bandwidth": 3000000
+            }
+          }
+        ],
+        "name": "News 24",
+        "outputs": [
+          {
+            "address": "239.255.2.1",
+            "cbr_kbps": 8000,
+            "id": "udp",
+            "interface": "eth2",
+            "join": true,
+            "port": 1234,
+            "reload": "04:00",
+            "sap": true,
+            "ts_size": 204,
+            "ttl": 8,
+            "type": "udp"
+          },
+          {
+            "id": "play",
+            "path": "/play/news24",
+            "type": "http_ts"
+          },
+          {
+            "id": "hls",
+            "type": "hls"
+          }
+        ],
+        "processing": {
+          "pid_map": [
+            {
+              "from": "video",
+              "to": 101
+            },
+            {
+              "from": "audio:eng",
+              "to": 102
+            }
+          ],
+          "set_pnr": 1
+        },
+        "tags": [
+          "News",
+          "English"
+        ]
+      },
+      {
+        "backup": {
+          "mode": "disabled"
+        },
+        "id": "sport",
+        "inputs": [
+          {
+            "host": "srt.example.com",
+            "id": "main",
+            "latency_ms": 200,
+            "mode": "caller",
+            "passphrase": "example-passphrase",
+            "pbkeylen": 16,
+            "port": 9000,
+            "streamid": "sport",
+            "type": "srt"
+          },
+          {
+            "id": "backup",
+            "type": "rtsp",
+            "url": "rtsp://camera.example.com/stream1"
+          },
+          {
+            "id": "backup2",
+            "path": "/var/media/slate.ts",
+            "type": "file"
+          }
+        ],
+        "name": "Sport",
+        "outputs": [
+          {
+            "id": "srt",
+            "latency_ms": 150,
+            "mode": "listener",
+            "oheadbw": 30,
+            "port": 9100,
+            "type": "srt"
+          },
+          {
+            "address": "239.255.3.1",
+            "id": "udp",
+            "port": 5004,
+            "rtp": true,
+            "type": "udp"
+          },
+          {
+            "id": "hls",
+            "type": "hls"
+          }
+        ],
+        "processing": {
+          "service": {
+            "name": "Sport HD",
+            "provider": "Example"
+          },
+          "set_tsid": 7
+        }
+      },
+      {
+        "id": "biss",
+        "inputs": [
+          {
+            "adapter": "sat1",
+            "descramble": {
+              "key": "1122334455667788",
+              "type": "biss"
+            },
+            "id": "main",
+            "pnr": 50,
+            "type": "dvb"
+          }
+        ],
+        "name": "Feed",
+        "outputs": [
+          {
+            "id": "hls",
+            "type": "hls"
+          }
+        ],
+        "processing": {
+          "psi": {
+            "tdt": "drop"
+          }
+        }
+      },
+      {
+        "id": "ci",
+        "inputs": [
+          {
+            "adapter": "sat2",
+            "descramble": {
+              "type": "ci"
+            },
+            "id": "main",
+            "pnr": 7,
+            "type": "dvb"
+          }
+        ],
+        "name": "CI channel",
+        "outputs": [
+          {
+            "id": "hls",
+            "type": "hls"
+          }
+        ]
+      }
+    ],
+    "users": [
+      {
+        "allow": [
+          "192.0.2.0/24"
+        ],
+        "enabled": false,
+        "name": "operator",
+        "password_hash": "$argon2id$v=19$m=19456,t=2,p=1$aW1wb3J0ZWRmcm9tYXN0cmE$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "role": "admin"
+      },
+      {
+        "enabled": false,
+        "name": "player",
+        "password_hash": "$argon2id$v=19$m=19456,t=2,p=1$aW1wb3J0ZWRmcm9tYXN0cmE$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "role": "stream"
+      }
+    ],
+    "version": 1
+  },
+  "report": [
+    {
+      "message": "Simulcrypt CAS settings are not converted",
+      "path_in_source": "cas",
+      "severity": "unsupported",
+      "suggestion": "configure `cas` and the `scramble` section of the streams by hand; see docs/cas.md"
+    },
+    {
+      "message": "the server list of the Astra dashboard is not converted",
+      "path_in_source": "servers",
+      "severity": "info",
+      "suggestion": "list other gammity instances in `ui.servers`"
+    },
+    {
+      "message": "Astra securetoken is not converted",
+      "path_in_source": "settings.auth.securetoken",
+      "severity": "unsupported",
+      "suggestion": "use `auth.play.require: \"token\"` with a `token_secret`; clients need new token URLs (`gammity token sign`)"
+    },
+    {
+      "message": "every stream gets an `hls` output (served at /hls/<id>/index.m3u8)",
+      "path_in_source": "settings.http_play_hls",
+      "severity": "info"
+    },
+    {
+      "message": "the M3U playlist is served at /playlist.m3u8",
+      "path_in_source": "settings.http_play_playlist",
+      "severity": "info"
+    },
+    {
+      "message": "not converted: HTTP play is served on `http.listeners` with the `play` role; add one for this port",
+      "path_in_source": "settings.http_port",
+      "severity": "info"
+    },
+    {
+      "message": "not converted: gammity keeps its own history; see `monitoring` for exports",
+      "path_in_source": "settings.tsdb_interval",
+      "severity": "info"
+    },
+    {
+      "message": "the password and DES key are copied into the config as plain text",
+      "path_in_source": "softcam[0]",
+      "severity": "info",
+      "suggestion": "move them to the environment: `\"password\": \"${env:NAME}\"`"
+    },
+    {
+      "message": "softcam type `cccam` is not supported; only newcamd is",
+      "path_in_source": "softcam[1]",
+      "severity": "unsupported",
+      "suggestion": "expose the card through a newcamd port of your card server (OSCam supports this)"
+    },
+    {
+      "message": "LNB sharing: the LNB voltage is switched off; another receiver must power the LNB and select the band",
+      "path_in_source": "dvb_tune[1]",
+      "severity": "warning"
+    },
+    {
+      "message": "adapter not imported: delivery system `atsc` is not supported by gammity",
+      "path_in_source": "dvb_tune[4]",
+      "severity": "unsupported"
+    },
+    {
+      "message": "adapter not imported: Unicable (EN 50494/50607) is not supported by gammity",
+      "path_in_source": "dvb_tune[5]",
+      "severity": "unsupported"
+    },
+    {
+      "message": "this input's remap, filter or table options differ from the first input's; the first input's apply to the whole stream",
+      "path_in_source": "make_stream[0].input[2]",
+      "severity": "warning",
+      "suggestion": "make the options equal on all inputs, as Astra recommends for a seamless switch"
+    },
+    {
+      "message": "this input's remap, filter or table options differ from the first input's; the first input's apply to the whole stream",
+      "path_in_source": "make_stream[0].input[3]",
+      "severity": "warning",
+      "suggestion": "make the options equal on all inputs, as Astra recommends for a seamless switch"
+    },
+    {
+      "message": "stream id `News 24` became `news-24`",
+      "path_in_source": "make_stream[0]",
+      "severity": "info"
+    },
+    {
+      "message": "`no_sdt`: gammity always sends an SDT for a stream",
+      "path_in_source": "make_stream[0]",
+      "severity": "unsupported",
+      "suggestion": "drop the SDT downstream if a receiver needs it gone"
+    },
+    {
+      "message": "`cc_limit=5`: gammity fails over at 10 continuity errors per second; the limit itself is not configurable",
+      "path_in_source": "make_stream[0]",
+      "severity": "warning"
+    },
+    {
+      "message": "HTTP output `0:8080` is served on gammity's `play` listeners; the address and port in the URL are not used",
+      "path_in_source": "make_stream[0].output[1]",
+      "severity": "info",
+      "suggestion": "add an `http.listeners` entry with the `play` role for that port"
+    },
+    {
+      "message": "HLS written to `/var/www/hls/news24/index.m3u8` becomes an HLS output served over HTTP at /hls/<id>/index.m3u8; gammity does not write segment files",
+      "path_in_source": "make_stream[0].output[2]",
+      "severity": "warning",
+      "suggestion": "point clients or the CDN at gammity's HLS URL"
+    },
+    {
+      "message": "recording to a file is not supported (gammity has no DVR)",
+      "path_in_source": "make_stream[0].output[3]",
+      "severity": "unsupported"
+    },
+    {
+      "message": "BISS scrambling of an output is not supported by gammity yet; the output is not imported rather than sent clear",
+      "path_in_source": "make_stream[0].output[4]",
+      "severity": "unsupported",
+      "suggestion": "scramble downstream, or use DVB Simulcrypt (`scramble`) where a CAS is available"
+    },
+    {
+      "message": "the group of the first category is the stream's `category`; all groups are kept as `tags`",
+      "path_in_source": "make_stream[0].groups",
+      "severity": "info"
+    },
+    {
+      "message": "HTTP keep-active of 30 s is not converted; the stream runs continuously",
+      "path_in_source": "make_stream[1].http_keep_active",
+      "severity": "warning",
+      "suggestion": "to stop the stream without viewers, set `on_demand: { \"idle_timeout_s\": 30 }`"
+    },
+    {
+      "message": "`lcn`: logical channel numbers apply to a multiplex",
+      "path_in_source": "make_stream[1].lcn",
+      "severity": "unsupported",
+      "suggestion": "set `lcn` on the service in `multiplexes[]`"
+    },
+    {
+      "message": "the BISS key is copied into the config as plain text",
+      "path_in_source": "make_stream[2].input[0]",
+      "severity": "info",
+      "suggestion": "move it to the environment: `\"key\": \"${env:NAME}\"`"
+    },
+    {
+      "message": "adapter `us1` was not imported (delivery system `atsc` is not supported by gammity); input not imported",
+      "path_in_source": "make_stream[2].input[1]",
+      "severity": "unsupported"
+    },
+    {
+      "message": "input type `t2mi://` is not supported; not imported",
+      "path_in_source": "make_stream[2].input[2]",
+      "severity": "unsupported"
+    },
+    {
+      "message": "modulator output `np://` is not converted",
+      "path_in_source": "make_stream[2].output[0]",
+      "severity": "unsupported",
+      "suggestion": "gammity's modulator output (`type: \"modulator\"`) is experimental; see docs/modulators.md"
+    },
+    {
+      "message": "MPTS streams are not converted",
+      "path_in_source": "make_stream[4]",
+      "severity": "unsupported",
+      "suggestion": "build the multiplex in `multiplexes[]` from single-program streams; see docs/multiplex.md"
+    },
+    {
+      "message": "UDP address `not-an-ip` is not an IP address; not imported",
+      "path_in_source": "make_stream[5].input[0]",
+      "severity": "unsupported"
+    },
+    {
+      "message": "input type `magic://` is not supported; not imported",
+      "path_in_source": "make_stream[5].input[1]",
+      "severity": "unsupported"
+    },
+    {
+      "message": "none of the stream's inputs could be converted; stream not imported",
+      "path_in_source": "make_stream[5]",
+      "severity": "unsupported"
+    },
+    {
+      "message": "user `operator` is created disabled, with role `admin` and a placeholder password that matches no password: Astra stores only a hash of the password, which cannot be turned into gammity's argon2id hash",
+      "path_in_source": "users.operator",
+      "severity": "warning",
+      "suggestion": "set a new password (Settings > Users, `POST /api/v1/users/operator/password` or `gammity hash-password`), then enable the user"
+    },
+    {
+      "message": "user `player` is created disabled, with role `stream` and a placeholder password that matches no password (it was disabled in Astra too): Astra stores only a hash of the password, which cannot be turned into gammity's argon2id hash",
+      "path_in_source": "users.player",
+      "severity": "warning",
+      "suggestion": "set a new password (Settings > Users, `POST /api/v1/users/player/password` or `gammity hash-password`), then enable the user"
+    },
+    {
+      "message": "per-user packages are not converted",
+      "path_in_source": "users.player.packages",
+      "severity": "unsupported",
+      "suggestion": "play access per package: a static or HTTP entry in `auth.backends` with `packages`, and `streams[].packages`"
+    },
+    {
+      "message": "user option `token` is not converted",
+      "path_in_source": "users.player.token",
+      "severity": "unsupported",
+      "suggestion": "play users with tokens, expiry and connection limits: a static entry in `auth.backends`; see docs/auth-backend.md"
+    },
+    {
+      "message": "stream users can only play streams on routes with `require: \"user\"`",
+      "path_in_source": "users.player",
+      "severity": "info"
+    },
+    {
+      "message": "gammity warns: http.listeners: no listener with the api role: the API and the dashboard are unreachable",
+      "path_in_source": "settings",
+      "severity": "warning"
+    }
+  ]
+}
