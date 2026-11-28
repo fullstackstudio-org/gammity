@@ -6,6 +6,15 @@
 //!   caller is a session in the [`SessionRegistry`] (peer address, stream id in place of a
 //!   user agent), so it shows up in the API and can be closed by an administrator. Callers
 //!   beyond the limit are refused during the handshake (SRT reject "overload").
+//! - Access: every caller that completed the handshake is checked by the
+//!   [`gammity_core::AccessGate`] of the session registry (protocol `srt`, with its peer
+//!   address and stream id). libsrt's listen callback never waits for that decision: the
+//!   caller's connection is accepted at the SRT level and held *pending* (it receives no data)
+//!   while the decision runs in a task of its own, so neither the handshake thread nor the
+//!   other peers wait for an access backend. A cached decision is there at once; otherwise
+//!   the backend answers (or its `timeout_ms` expires and `on_error` applies). A refused
+//!   caller is disconnected. At most [`MAX_PENDING`] callers wait for a decision at a time;
+//!   further ones are disconnected right away.
 //! - One bus chunk (at most 7 packets, 1316 bytes) is one SRT message. Sending never waits:
 //!   when libsrt's send buffer of a peer is full the chunk is dropped for that peer and
 //!   counted. A peer that keeps falling behind (3 lag episodes within 10 s, or a full buffer
@@ -19,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use gammity_config::model::{SrtMode, SrtOutput};
-use gammity_core::access::{AccessProtocol, AccessRequest, enforce_max_duration};
+use gammity_core::access::{AccessProtocol, AccessRequest, Decision, supervise};
 use gammity_core::session::{
     REASON_CLIENT_CLOSED, REASON_SLOW_CONSUMER, REASON_STREAM_STOPPED, SessionProtocol,
 };
@@ -32,6 +41,7 @@ use gammity_srt::{
     RejectKind, Sent, SrtConnection, SrtEndpoint, SrtError, SrtLinkStats, SrtOptions, SrtRequest,
     SrtServer,
 };
+use tokio::task::JoinSet;
 use tokio::time::MissedTickBehavior;
 
 use crate::OutputBuildError;
@@ -44,6 +54,17 @@ const MIN_BACKOFF: Duration = Duration::from_millis(500);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 /// How often link statistics are copied and closed peers are cleaned up.
 const TICK: Duration = Duration::from_secs(1);
+/// Most callers waiting for an access decision at the same time.
+pub const MAX_PENDING: usize = 64;
+/// Longest wait for an access decision (backends time out well before this).
+const MAX_DECISION_WAIT: Duration = Duration::from_secs(65);
+
+/// A caller whose access decision is done.
+struct Decided {
+    conn: SrtConnection,
+    access: AccessRequest,
+    decision: Decision,
+}
 
 /// Counters of an SRT output; they survive restarts of the output.
 ///
@@ -323,15 +344,22 @@ impl SrtOutputTask {
         tracing::info!(stream = %ctx.stream_id, output = %ctx.output_id, "SRT output listening on {}", server.local_addr());
         ctx.set_status(OutputStatus::Running);
         let mut peers: Vec<Peer> = Vec::new();
+        // Callers waiting for their access decision; dropping the set disconnects them.
+        let mut pending: JoinSet<Decided> = JoinSet::new();
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let reason = loop {
             tokio::select! {
                 biased;
                 request = server.next_request() => match request {
-                    Some(request) => self.admit(request, &mut peers, &ctx).await,
+                    Some(request) => self.admit(request, &mut pending, &ctx).await,
                     None => break Err(OutputError::Other("SRT listener stopped".into())),
                 },
+                Some(decided) = pending.join_next(), if !pending.is_empty() => {
+                    if let Ok(decided) = decided {
+                        self.open_peer(decided, &mut peers, &ctx);
+                    }
+                }
                 ev = ctx.next() => match ev {
                     OutputEvent::Chunk(chunk) => {
                         let now = Instant::now();
@@ -359,26 +387,17 @@ impl SrtOutputTask {
         reason
     }
 
-    /// Opens a session for an accepted caller, or counts a refused one.
-    async fn admit(&self, request: SrtRequest, peers: &mut Vec<Peer>, ctx: &OutputCtx) {
+    /// Takes a caller that completed the handshake and starts its access decision (see the
+    /// module docs), or counts a caller that libsrt refused.
+    async fn admit(&self, request: SrtRequest, pending: &mut JoinSet<Decided>, ctx: &OutputCtx) {
         let f = &self.factory;
         let stats = &f.stats;
         let peer = request.peer();
         let stream_id = request.stream_id();
-        // The access policy (CIDR lists for now; backends in task 3.4b) decides before the
-        // handshake is completed.
-        let mut access =
-            AccessRequest::new(f.stream.clone(), f.output.clone(), AccessProtocol::Srt);
-        access.ip = Some(peer.ip().to_canonical());
-        access.srt_streamid.clone_from(&stream_id);
-        let decision = f.sessions.access().decide(&access).await;
-        if !decision.allow {
+        if request.check().is_ok() && pending.len() >= MAX_PENDING {
             stats.rejected.inc();
-            let reason = decision
-                .reason
-                .unwrap_or_else(|| "access denied".to_owned());
-            tracing::warn!(stream = %ctx.stream_id, output = %ctx.output_id, "SRT caller {peer} refused by the access policy: {reason}");
-            request.reject(RejectKind::Other(reason)).await;
+            tracing::warn!(stream = %ctx.stream_id, output = %ctx.output_id, "SRT caller {peer} refused: too many callers waiting for an access decision");
+            request.reject(RejectKind::Busy).await;
             return;
         }
         let conn = match request.accept().await {
@@ -396,6 +415,42 @@ impl SrtOutputTask {
                 return;
             }
         };
+        let mut access =
+            AccessRequest::new(f.stream.clone(), f.output.clone(), AccessProtocol::Srt)
+                .with_srt_streamid(stream_id);
+        access.ip = Some(peer.ip().to_canonical());
+        let gate = f.sessions.access().clone();
+        pending.spawn(async move {
+            let decision = tokio::time::timeout(MAX_DECISION_WAIT, gate.decide(&access))
+                .await
+                .unwrap_or_else(|_| Decision::forbidden("access decision timed out"));
+            Decided {
+                conn,
+                access,
+                decision,
+            }
+        });
+    }
+
+    /// Opens a session for a caller whose access was decided, or disconnects a refused one.
+    fn open_peer(&self, decided: Decided, peers: &mut Vec<Peer>, ctx: &OutputCtx) {
+        let f = &self.factory;
+        let stats = &f.stats;
+        let Decided {
+            conn,
+            access,
+            decision,
+        } = decided;
+        let peer = conn.peer();
+        if !decision.allow {
+            stats.rejected.inc();
+            let reason = decision.reason.as_deref().unwrap_or("access denied");
+            tracing::warn!(stream = %ctx.stream_id, output = %ctx.output_id, "SRT caller {peer} refused by the access policy: {reason}");
+            // Dropping the connection disconnects the caller.
+            drop(conn);
+            return;
+        }
+        let stream_id = access.srt_streamid.clone();
         let opened = f.sessions.open(
             NewSession {
                 stream: f.stream.clone(),
@@ -404,7 +459,7 @@ impl SrtOutputTask {
                 user_agent: None,
                 protocol: SessionProtocol::Srt,
                 peer_info: stream_id.map(|id| format!("streamid={id}")),
-                user: decision.user,
+                user: decision.user.clone(),
                 query: Vec::new(),
                 parent_cancel: ctx.cancel.clone(),
             },
@@ -413,9 +468,7 @@ impl SrtOutputTask {
         match opened {
             Ok(guard) => {
                 stats.connections.inc();
-                if let Some(max) = decision.max_duration {
-                    enforce_max_duration(guard.session(), max);
-                }
+                supervise(f.sessions.access(), &access, &decision, guard.session());
                 tracing::info!(stream = %ctx.stream_id, output = %ctx.output_id, "SRT caller {peer} connected");
                 peers.push(Peer {
                     session: Arc::clone(guard.session()),

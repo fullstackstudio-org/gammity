@@ -1,18 +1,18 @@
-//! Access decisions for stream delivery (play clients) and, later, publishers.
+//! Access decisions for stream delivery (play clients) and for SRT publishers.
 //!
 //! Every place that admits a client to a stream (the HTTP-TS play router, SRT listener
-//! outputs, later HLS/DASH and SRT publish listeners) builds an [`AccessRequest`] and asks the
-//! [`AccessDecider`] of its [`AccessGate`] for a [`Decision`]. The gate is shared through the
-//! [`crate::SessionRegistry`] ([`crate::SessionRegistry::access`]), so every output that
+//! outputs, HLS/DASH, SRT listener inputs for publishers) builds an [`AccessRequest`] and asks
+//! the [`AccessDecider`] of its [`AccessGate`] for a [`Decision`]. The gate is shared through
+//! the [`crate::SessionRegistry`] ([`crate::SessionRegistry::access`]), so every output that
 //! records sessions reaches the same policy without extra wiring.
 //!
-//! The built-in policy (CIDR allow/deny, signed tokens, logged-in users) lives in
-//! `gammity-api`; task 3.4b adds external backends by implementing [`AccessDecider`] (or by
-//! wrapping the built-in one). A decider must never be called on the packet path: callers ask
-//! once per connection attempt.
+//! The policy (CIDR allow/deny, signed tokens, logged-in users and the access backends of
+//! `auth.backends`) lives in `gammity-api`. A decider must never be called on the packet
+//! path: callers ask once per connection attempt, plus once per re-check interval
+//! ([`Decision::recheck`], see [`supervise`]).
 //!
-//! Deciders are async because a backend may ask a remote service. Callers that must not wait
-//! long (the SRT listener) bound the wait themselves.
+//! Deciders are async because a backend may ask a remote service. Callers that must not stall
+//! other clients while waiting (the SRT listener) run the decision in a task of its own.
 
 use std::fmt;
 use std::net::IpAddr;
@@ -28,6 +28,8 @@ use crate::stream::StreamId;
 
 /// Close reason when a session reached the `max_duration` of its access decision.
 pub const REASON_MAX_DURATION: &str = "max_duration";
+/// Close reason when a re-check of a running session was refused.
+pub const REASON_ACCESS_REVOKED: &str = "access_revoked";
 
 /// The delivery protocol a client uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -40,7 +42,7 @@ pub enum AccessProtocol {
     Dash,
     /// SRT caller connecting to a listener output.
     Srt,
-    /// SRT caller publishing to a listener input (task 3.4b).
+    /// SRT caller publishing to a listener input.
     SrtPublish,
 }
 
@@ -95,6 +97,12 @@ pub struct AccessRequest {
     /// The user already authenticated by the transport (dashboard session cookie or API
     /// token on an HTTP request), if any.
     pub user: Option<String>,
+    /// The session the request belongs to. Known on re-checks; `None` when the client is
+    /// asking to connect (its session does not exist yet).
+    pub session_id: Option<u64>,
+    /// True when a running session is re-checked ([`supervise`]) rather than a client
+    /// connecting. Backends skip their cache for re-checks.
+    pub recheck: bool,
 }
 
 impl AccessRequest {
@@ -111,7 +119,31 @@ impl AccessRequest {
             query: Vec::new(),
             srt_streamid: None,
             user: None,
+            session_id: None,
+            recheck: false,
         }
+    }
+
+    /// Sets the SRT stream id of a caller. A stream id in the SRT access control syntax
+    /// (`#!::r=live,u=ann,s=secret,m=request`) also sets [`AccessRequest::token`] to its `s`
+    /// (session) field.
+    #[must_use]
+    pub fn with_srt_streamid(mut self, streamid: Option<String>) -> Self {
+        self.token = streamid
+            .as_deref()
+            .and_then(|raw| parse_srt_streamid(raw).into_iter().find(|(k, _)| k == "s"))
+            .map(|(_, v)| v);
+        self.srt_streamid = streamid;
+        self
+    }
+
+    /// The fields of the SRT stream id in the access control syntax (empty otherwise).
+    #[must_use]
+    pub fn srt_fields(&self) -> Vec<(String, String)> {
+        self.srt_streamid
+            .as_deref()
+            .map(parse_srt_streamid)
+            .unwrap_or_default()
     }
 
     /// The first query parameter named `key`.
@@ -134,8 +166,35 @@ impl fmt::Debug for AccessRequest {
             .field("ip", &self.ip)
             .field("user", &self.user)
             .field("token", &self.token.as_ref().map(|_| "***"))
+            .field("session_id", &self.session_id)
+            .field("recheck", &self.recheck)
             .finish_non_exhaustive()
     }
+}
+
+/// Longest SRT stream id looked at (libsrt allows 512 bytes).
+const MAX_STREAMID: usize = 512;
+
+/// Parses an SRT stream id in the access control syntax of the SRT specification:
+/// `#!::key=value,key=value` (standard keys: `r` resource, `u` user, `h` host, `s` session,
+/// `t` type, `m` mode). Returns the key/value pairs in order; keys are kept as written. A
+/// stream id without the `#!::` prefix (or one that is too long) gives no fields.
+#[must_use]
+pub fn parse_srt_streamid(raw: &str) -> Vec<(String, String)> {
+    if raw.len() > MAX_STREAMID {
+        return Vec::new();
+    }
+    let Some(body) = raw.strip_prefix("#!::") else {
+        return Vec::new();
+    };
+    body.split(',')
+        .filter(|p| !p.is_empty())
+        .filter_map(|p| {
+            let (k, v) = p.split_once('=')?;
+            let k = k.trim();
+            (!k.is_empty()).then(|| (k.to_owned(), v.to_owned()))
+        })
+        .collect()
 }
 
 /// Why a client was refused; maps onto the HTTP status of a refusal.
@@ -160,6 +219,9 @@ pub struct Decision {
     pub max_duration: Option<Duration>,
     /// Kind of refusal; ignored when `allow` is true.
     pub deny: DenyKind,
+    /// Ask the decider again this often while the session runs; a refusal closes the
+    /// session with [`REASON_ACCESS_REVOKED`]. Ignored when `allow` is false.
+    pub recheck: Option<Duration>,
 }
 
 impl Decision {
@@ -172,6 +234,7 @@ impl Decision {
             reason: None,
             max_duration: None,
             deny: DenyKind::Forbidden,
+            recheck: None,
         }
     }
 
@@ -194,6 +257,7 @@ impl Decision {
             reason: Some(reason.into()),
             max_duration: None,
             deny,
+            recheck: None,
         }
     }
 
@@ -272,6 +336,94 @@ impl AccessGate {
     }
 }
 
+/// Enforces an admission on a running session: closes it after `decision.max_duration`
+/// ([`REASON_MAX_DURATION`]) and re-checks it every `decision.recheck` with `request` (marked
+/// as a re-check and carrying the session id); a refusal closes it with
+/// [`REASON_ACCESS_REVOKED`]. Does nothing when the decision has neither. Needs a tokio
+/// runtime.
+pub fn supervise(
+    gate: &AccessGate,
+    request: &AccessRequest,
+    decision: &Decision,
+    session: &Arc<Session>,
+) {
+    let mut request = request.clone();
+    request.session_id = Some(session.id().get());
+    let closer = Arc::clone(session);
+    supervise_with(
+        gate,
+        request,
+        decision,
+        session.cancel_token().clone(),
+        move |reason| closer.close(reason),
+    );
+}
+
+/// [`supervise`] for a client that is not a [`Session`] (an SRT publisher): `ended` is
+/// cancelled when the client goes away, `close` ends it with a reason.
+pub fn supervise_with(
+    gate: &AccessGate,
+    mut request: AccessRequest,
+    decision: &Decision,
+    ended: tokio_util::sync::CancellationToken,
+    close: impl Fn(&'static str) + Send + 'static,
+) {
+    if !decision.allow || (decision.max_duration.is_none() && decision.recheck.is_none()) {
+        return;
+    }
+    let gate = gate.clone();
+    let max = decision.max_duration;
+    let mut interval = decision.recheck;
+    request.recheck = true;
+    tokio::spawn(async move {
+        let deadline = max.map(|m| tokio::time::Instant::now() + m);
+        loop {
+            let until_deadline = async {
+                match deadline {
+                    Some(d) => tokio::time::sleep_until(d).await,
+                    None => std::future::pending().await,
+                }
+            };
+            let next_check = async {
+                match interval {
+                    Some(i) => tokio::time::sleep(i).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                () = ended.cancelled() => return,
+                () = until_deadline => {
+                    close(REASON_MAX_DURATION);
+                    return;
+                }
+                () = next_check => {
+                    let again = gate.decide(&request).await;
+                    if ended.is_cancelled() {
+                        return;
+                    }
+                    if !again.allow {
+                        tracing::info!(
+                            stream = %request.stream,
+                            output = %request.output,
+                            protocol = %request.protocol,
+                            session = ?request.session_id,
+                            reason = again.reason.as_deref().unwrap_or("refused"),
+                            "access revoked on re-check; closing the session"
+                        );
+                        close(REASON_ACCESS_REVOKED);
+                        return;
+                    }
+                    // A config change may switch re-checks off (or change the interval).
+                    interval = again.recheck;
+                    if interval.is_none() && deadline.is_none() {
+                        return;
+                    }
+                }
+            }
+        }
+    });
+}
+
 /// Closes `session` after `max` unless it ended before. Needs a tokio runtime.
 pub fn enforce_max_duration(session: &Arc<Session>, max: Duration) {
     let session = Arc::clone(session);
@@ -315,6 +467,93 @@ mod tests {
         let d = clone.decide(&request).await;
         assert!(!d.allow);
         assert_eq!(d.deny, DenyKind::Forbidden);
+    }
+
+    #[test]
+    fn srt_streamid_fields() {
+        let fields = parse_srt_streamid("#!::r=live/one,u=ann,s=tok=en,m=publish,custom=1");
+        assert_eq!(
+            fields,
+            vec![
+                ("r".to_owned(), "live/one".to_owned()),
+                ("u".to_owned(), "ann".to_owned()),
+                ("s".to_owned(), "tok=en".to_owned()),
+                ("m".to_owned(), "publish".to_owned()),
+                ("custom".to_owned(), "1".to_owned()),
+            ]
+        );
+        assert!(parse_srt_streamid("live/one").is_empty());
+        assert!(parse_srt_streamid(&format!("#!::r={}", "x".repeat(600))).is_empty());
+        let r = AccessRequest::new(StreamId::new("s"), OutputId::new("o"), AccessProtocol::Srt)
+            .with_srt_streamid(Some("#!::u=ann,s=secret".into()));
+        assert_eq!(r.token.as_deref(), Some("secret"));
+        let r = AccessRequest::new(StreamId::new("s"), OutputId::new("o"), AccessProtocol::Srt)
+            .with_srt_streamid(Some("plain".into()));
+        assert_eq!(r.token, None);
+        assert_eq!(r.srt_streamid.as_deref(), Some("plain"));
+    }
+
+    /// Admits until `revoked` is set; counts the re-checks.
+    #[derive(Debug, Default)]
+    struct Revocable {
+        revoked: std::sync::atomic::AtomicBool,
+        rechecks: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl AccessDecider for Revocable {
+        async fn decide(&self, request: &AccessRequest) -> Decision {
+            use std::sync::atomic::Ordering;
+            if request.recheck {
+                assert!(request.session_id.is_some());
+                self.rechecks.fetch_add(1, Ordering::SeqCst);
+            }
+            if self.revoked.load(Ordering::SeqCst) {
+                Decision::forbidden("revoked")
+            } else {
+                let mut d = Decision::allow(None);
+                d.recheck = Some(Duration::from_secs(10));
+                d
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn supervise_closes_a_revoked_session() {
+        use std::sync::atomic::Ordering;
+        let decider = Arc::new(Revocable::default());
+        let gate = AccessGate::new(decider.clone());
+        let sessions = crate::SessionRegistry::new();
+        let guard = sessions
+            .open(
+                crate::NewSession {
+                    stream: StreamId::new("s"),
+                    output: OutputId::new("o"),
+                    remote: None,
+                    user_agent: None,
+                    protocol: crate::session::SessionProtocol::HttpTs,
+                    peer_info: None,
+                    user: None,
+                    query: Vec::new(),
+                    parent_cancel: tokio_util::sync::CancellationToken::new(),
+                },
+                None,
+            )
+            .unwrap();
+        let request = AccessRequest::new(
+            StreamId::new("s"),
+            OutputId::new("o"),
+            AccessProtocol::HttpTs,
+        );
+        let decision = gate.decide(&request).await;
+        supervise(&gate, &request, &decision, guard.session());
+        tokio::time::sleep(Duration::from_secs(25)).await;
+        assert_eq!(decider.rechecks.load(Ordering::SeqCst), 2);
+        assert!(!guard.session().is_closed());
+        decider.revoked.store(true, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert!(guard.session().is_closed());
+        assert_eq!(guard.session().close_reason(), Some(REASON_ACCESS_REVOKED));
     }
 
     #[test]

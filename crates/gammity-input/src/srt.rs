@@ -7,6 +7,12 @@
 //!   a wrong passphrase or mismatching encryption is rejected by libsrt and reported with a
 //!   clear status; the listener keeps running.
 //! - Both: a connection without data for `timeout_s` (default 5 s) is dropped.
+//! - Publish access (listener): when the factory was given a [`PublishAccess`] (the engine
+//!   always does), every sender that completed the handshake is checked by the
+//!   [`AccessGate`] with protocol `srt_publish` (its peer address and stream id; the request's
+//!   output is the input id) before a single byte of its data is read. A refused sender is
+//!   disconnected; the listener keeps waiting. With re-checks (`recheck_s` of the backend) a
+//!   refusal later disconnects the sender with the reason `access revoked`.
 //!
 //! The transport hands out SRT messages as zero-copy slices of a 64 KiB receive slab; the
 //! aligner publishes zero-copy slices of those messages.
@@ -19,9 +25,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 use gammity_config::model::SrtInput;
+use gammity_core::access::{AccessGate, AccessProtocol, AccessRequest, supervise_with};
 use gammity_core::stats::Counter;
 use gammity_core::{
-    Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus, TsChunk,
+    OutputId, Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus, StreamId,
+    TsChunk,
 };
 use gammity_srt::{
     RejectKind, SrtConnection, SrtEndpoint, SrtError, SrtLinkStats, SrtOptions, SrtRequest,
@@ -29,6 +37,7 @@ use gammity_srt::{
 };
 use gammity_ts::aligner::{Aligned, TsAligner};
 use tokio::time::{Instant, MissedTickBehavior};
+use tokio_util::sync::CancellationToken;
 
 use crate::{AlignStats, AlignerSync, InputError, net};
 
@@ -82,6 +91,17 @@ pub struct SrtStats {
     pub align: AlignStats,
 }
 
+/// Who decides about senders publishing to a listener input.
+#[derive(Debug, Clone)]
+pub struct PublishAccess {
+    /// The stream the input belongs to.
+    pub stream: StreamId,
+    /// The input id (sent as the request's output).
+    pub input: String,
+    /// The gate that decides.
+    pub gate: AccessGate,
+}
+
 /// Creates SRT sources from an [`SrtInput`].
 ///
 /// Keep a clone of [`SrtFactory::stats`] to read the counters.
@@ -91,6 +111,7 @@ pub struct SrtFactory {
     endpoint: SrtEndpoint,
     key: SourceKey,
     stats: Arc<SrtStats>,
+    access: Option<PublishAccess>,
 }
 
 impl SrtFactory {
@@ -133,7 +154,16 @@ impl SrtFactory {
             endpoint,
             input: input.clone(),
             stats: Arc::new(SrtStats::default()),
+            access: None,
         })
+    }
+
+    /// Lets `access` decide about senders (listener mode); without it every sender that
+    /// passes the handshake is accepted.
+    #[must_use]
+    pub fn with_publish_access(mut self, access: PublishAccess) -> Self {
+        self.access = Some(access);
+        self
     }
 
     /// Counters shared by every source this factory creates.
@@ -203,6 +233,7 @@ impl SourceFactory for SrtFactory {
             stats: Arc::clone(&self.stats),
             aligner: TsAligner::new(),
             aligner_sync: AlignerSync::default(),
+            access: self.access.clone(),
         }))
     }
 }
@@ -234,6 +265,7 @@ struct SrtSource {
     stats: Arc<SrtStats>,
     aligner: TsAligner,
     aligner_sync: AlignerSync,
+    access: Option<PublishAccess>,
 }
 
 /// How one connection ended.
@@ -273,7 +305,7 @@ impl SrtSource {
             let reason = match attempt {
                 Ok(conn) => {
                     tracing::info!(source = %ctx.key, "SRT connected to {}", conn.peer());
-                    match self.receive(conn, None, ctx).await {
+                    match self.receive(conn, None, None, ctx).await {
                         Ended::Cancelled => return Ok(()),
                         // Only reported when `receive` was given a listener.
                         Ended::ListenerGone => "listener gone".to_owned(),
@@ -328,13 +360,32 @@ impl SrtSource {
             };
             let reason = match accepted {
                 Ok(conn) => {
-                    tracing::info!(source = %ctx.key, "SRT sender {peer} connected");
-                    match self.receive(conn, Some(&mut server), ctx).await {
-                        Ended::Cancelled => return Ok(()),
-                        Ended::ListenerGone => {
-                            return Err(SourceError::Other("SRT listener stopped".into()));
+                    let Some(admitted) = self.check_publisher(&conn, ctx).await else {
+                        return Ok(());
+                    };
+                    match admitted {
+                        Err(reason) => {
+                            self.stats.rejected.inc();
+                            conn.close().await;
+                            format!("sender {peer} refused by the access policy: {reason}")
                         }
-                        Ended::Lost { reason, .. } => format!("sender {peer}: {reason}"),
+                        Ok(revoked) => {
+                            tracing::info!(source = %ctx.key, "SRT sender {peer} connected");
+                            let ended = self
+                                .receive(conn, Some(&mut server), revoked.as_ref(), ctx)
+                                .await;
+                            if let Some(revoked) = &revoked {
+                                // Ends the re-check task.
+                                revoked.cancel();
+                            }
+                            match ended {
+                                Ended::Cancelled => return Ok(()),
+                                Ended::ListenerGone => {
+                                    return Err(SourceError::Other("SRT listener stopped".into()));
+                                }
+                                Ended::Lost { reason, .. } => format!("sender {peer}: {reason}"),
+                            }
+                        }
                     }
                 }
                 Err(SrtError::Rejected(kind)) => {
@@ -352,12 +403,58 @@ impl SrtSource {
         }
     }
 
+    /// Asks the publish access gate about a sender (when there is one). `None` when the
+    /// source was cancelled meanwhile; `Some(Err(reason))` for a refused sender;
+    /// `Some(Ok(revoked))` for an admitted one, where `revoked` (when re-checks run) is
+    /// cancelled once a re-check refuses it.
+    async fn check_publisher(
+        &self,
+        conn: &SrtConnection,
+        ctx: &SourceCtx,
+    ) -> Option<Result<Option<CancellationToken>, String>> {
+        let Some(access) = &self.access else {
+            return Some(Ok(None));
+        };
+        let mut request = AccessRequest::new(
+            access.stream.clone(),
+            OutputId::new(&access.input),
+            AccessProtocol::SrtPublish,
+        )
+        .with_srt_streamid(conn.stream_id());
+        request.ip = Some(conn.peer().ip().to_canonical());
+        let decision = tokio::select! {
+            biased;
+            () = ctx.cancel.cancelled() => return None,
+            d = access.gate.decide(&request) => d,
+        };
+        if !decision.allow {
+            return Some(Err(decision
+                .reason
+                .unwrap_or_else(|| "access denied".to_owned())));
+        }
+        if decision.recheck.is_none() && decision.max_duration.is_none() {
+            return Some(Ok(None));
+        }
+        let revoked = CancellationToken::new();
+        let closer = revoked.clone();
+        supervise_with(
+            &access.gate,
+            request,
+            &decision,
+            revoked.clone(),
+            move |_reason| closer.cancel(),
+        );
+        Some(Ok(Some(revoked)))
+    }
+
     /// Receives from one connection until it ends. In listener mode `server` is polled too,
-    /// so that further callers are rejected while this sender is connected.
+    /// so that further callers are rejected while this sender is connected. A cancelled
+    /// `revoked` ends the connection (publish access revoked or expired).
     async fn receive(
         &mut self,
         mut conn: SrtConnection,
         mut server: Option<&mut SrtServer>,
+        revoked: Option<&CancellationToken>,
         ctx: &SourceCtx,
     ) -> Ended {
         self.stats.connections.inc();
@@ -373,6 +470,7 @@ impl SrtSource {
             tokio::select! {
                 biased;
                 () = ctx.cancel.cancelled() => break Ended::Cancelled,
+                () = cancelled(revoked) => break Ended::Lost { reason: "access ended by the access policy".into(), got_data },
                 data = conn.recv() => match data {
                     Some(payload) => {
                         got_data = true;
@@ -430,6 +528,14 @@ impl SrtSource {
             ctx.publish(TsChunk::new_unchecked(data, now));
         });
         self.aligner_sync.sync(&self.aligner, &self.stats.align);
+    }
+}
+
+/// Waits until `token` is cancelled, or forever without one.
+async fn cancelled(token: Option<&CancellationToken>) {
+    match token {
+        Some(token) => token.cancelled().await,
+        None => std::future::pending().await,
     }
 }
 

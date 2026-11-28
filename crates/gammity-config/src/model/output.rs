@@ -282,7 +282,7 @@ pub struct SrtOutput {
     #[schemars(range(min = 1))]
     pub max_clients: Option<u32>,
     /// Access policy for callers of this listener; replaces the stream's `play` and
-    /// `auth.play`. Only `allow`/`deny` apply to SRT for now.
+    /// `auth.play`. `allow`, `deny` and `backend` apply to SRT; `require` does not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play: Option<PlayPolicy>,
 }

@@ -12,32 +12,56 @@
 //! - `user`: a logged-in dashboard user or an API token (session cookie or
 //!   `Authorization: Bearer`), of any role.
 //!
-//! The most specific policy wins as a whole: output, then stream, then `auth.play`. SRT
-//! listener outputs only apply `allow`/`deny` for now; `require` is enforced for HTTP
-//! protocols only (task 3.4b adds backends that can decide about SRT callers).
+//! `require` is enforced for HTTP protocols (HTTP-TS, HLS, DASH) only; SRT callers and SRT
+//! publishers are checked by the address lists and the backend.
+//!
+//! Then, when the policy names a `backend` (an entry of `auth.backends`), that backend must
+//! admit the client as well (see [`super::backend`]). Precedence, first refusal wins:
+//!
+//! 1. `deny` (always wins), then `allow`;
+//! 2. `require` (HTTP protocols);
+//! 3. the backend. Its answer supplies the session's user (else the user of step 2), the
+//!    `max_duration` and, with `recheck_s`, periodic re-checks of the running session.
+//!
+//! The most specific policy wins as a whole: output, then stream, then `auth.play`. For SRT
+//! publishers (protocol `srt_publish`, where the request's output is the input id) the
+//! policy is the input's `publish`, else `auth.publish`; the stream's `play` never applies to
+//! publishers.
 
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use gammity_config::ConfigStore;
-use gammity_config::model::{Config, Output, PlayPolicy, PlayRequire};
-use gammity_core::access::{AccessDecider, AccessRequest, Decision};
+use gammity_config::model::{Config, Input, Output, PlayPolicy, PlayRequire};
+use gammity_core::access::{AccessDecider, AccessProtocol, AccessRequest, Decision};
 
+use super::backend::BackendSet;
 use super::crypto::{ct_eq, hex, hmac_sha256};
 
-/// The built-in policy, reading the current config on every decision (so a reload applies to
-/// the next client).
+/// The stream access policy, reading the current config on every decision (so a reload
+/// applies to the next client and to the next re-check).
 #[derive(Debug, Clone)]
 pub struct PolicyDecider {
     config: ConfigStore,
+    backends: Arc<BackendSet>,
 }
 
 impl PolicyDecider {
     /// A decider over the config in `config`.
     #[must_use]
     pub fn new(config: ConfigStore) -> Self {
-        Self { config }
+        Self {
+            config,
+            backends: Arc::new(BackendSet::default()),
+        }
+    }
+
+    /// The access backends of the current config (for tests and diagnostics).
+    #[must_use]
+    pub fn backend(&self, id: &str) -> Option<Arc<super::backend::Backend>> {
+        self.backends.get(&self.config.config(), id)
     }
 }
 
@@ -45,9 +69,51 @@ impl PolicyDecider {
 impl AccessDecider for PolicyDecider {
     async fn decide(&self, request: &AccessRequest) -> Decision {
         let config = self.config.config();
-        let policy = effective_policy(&config, request.stream.as_str(), request.output.as_str());
-        decide_with(policy, request, now_unix())
+        let policy = request_policy(&config, request);
+        let decision = decide_with(policy, request, now_unix());
+        let Some(id) = policy.backend.as_deref() else {
+            return decision;
+        };
+        if !decision.allow {
+            return decision;
+        }
+        let Some(backend) = self.backends.get(&config, id) else {
+            // Validation refuses unknown ids; fail closed if one slips through.
+            tracing::warn!(stream = %request.stream, backend = id, "access backend not defined; refusing the client");
+            return Decision::forbidden("access backend not available");
+        };
+        let mut answer = backend.decide(request).await;
+        if answer.allow {
+            answer.user = answer.user.or(decision.user);
+            answer.recheck = backend.recheck();
+        }
+        answer
     }
+}
+
+/// The policy that applies to `request`: [`effective_policy`] for play clients,
+/// [`publish_policy`] for SRT publishers.
+#[must_use]
+pub fn request_policy<'a>(config: &'a Config, request: &AccessRequest) -> &'a PlayPolicy {
+    if request.protocol == AccessProtocol::SrtPublish {
+        publish_policy(config, request.stream.as_str(), request.output.as_str())
+    } else {
+        effective_policy(config, request.stream.as_str(), request.output.as_str())
+    }
+}
+
+/// The policy for senders publishing to input `input` of `stream`.
+#[must_use]
+pub fn publish_policy<'a>(config: &'a Config, stream: &str, input: &str) -> &'a PlayPolicy {
+    config
+        .stream(stream)
+        .and_then(|s| {
+            s.inputs.iter().find_map(|i| match i {
+                Input::Srt(srt) if srt.id == input => srt.publish.as_ref(),
+                _ => None,
+            })
+        })
+        .unwrap_or(&config.auth.publish)
 }
 
 /// The policy that applies to `output` of `stream`.
@@ -79,7 +145,7 @@ pub fn decide_with(policy: &PlayPolicy, request: &AccessRequest, now: u64) -> De
         }
     }
     if !request.protocol.is_http() {
-        // SRT: only the address lists apply until auth backends exist (task 3.4b).
+        // SRT: `require` does not apply (no URL, no cookie); the backend may decide.
         return Decision::allow(None);
     }
     match policy.require {

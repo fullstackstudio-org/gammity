@@ -14,7 +14,10 @@ mod stream;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub use auth::{ApiToken, Auth, PlayPolicy, PlayRequire, Role, User};
+pub use auth::{
+    ApiToken, Auth, AuthBackend, AuthFormat, AuthMethod, AuthOnError, HttpAuthBackend, PlayPolicy,
+    PlayRequire, Role, StaticAuthBackend, StaticToken, StaticUser, User,
+};
 pub use epg::{
     AllKeyword, EpgChannels, EpgCharset, EpgConfig, EpgDefaults, EpgExport, EpgResolved,
     EpgServices, EpgSource, EpgSourceType, EpgTables, StreamEpg,

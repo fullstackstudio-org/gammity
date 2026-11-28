@@ -28,7 +28,7 @@ use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use gammity_config::model::Cidr;
-use gammity_core::access::{AccessProtocol, AccessRequest, DenyKind, enforce_max_duration};
+use gammity_core::access::{AccessProtocol, AccessRequest, DenyKind, supervise};
 use gammity_core::session::sanitize_query;
 use gammity_core::{SessionError, SupervisorView};
 use gammity_output::{ClientRequest, ClientStream, PlayRegistry};
@@ -182,14 +182,18 @@ pub(crate) async fn serve(
         ClientRequest {
             remote,
             user_agent,
-            user: decision.user,
+            user: decision.user.clone(),
             query,
         },
     ) {
         Ok(client) => {
-            if let Some(max) = decision.max_duration {
-                enforce_max_duration(client.session(), max);
-            }
+            // `max_duration` and the backend's periodic re-checks.
+            supervise(
+                state.registry.sessions().access(),
+                &access,
+                &decision,
+                client.session(),
+            );
             Some(ts_response(Body::from_stream(ClientBody {
                 inner: client,
                 ended: false,
