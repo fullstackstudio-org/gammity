@@ -50,9 +50,12 @@ The policy of a client is the most specific of `outputs[].play` (HTTP-TS and SRT
   or `"<stream id>|<expires>|<client ip>"` with `token_bind_ip`. One token covers every URL of the stream.
   `GAMMITY_TOKEN_SECRET=... gammity token sign --stream a --ttl 3600 [--ip 192.0.2.1]` prints the query string.
 
-SRT listener outputs only apply `allow`/`deny` for now (a refused caller is disconnected right after the
-handshake); `require` for SRT comes with the auth backends of task 3.4b. The user of a decision is recorded in the
-session.
+`require` applies to HTTP protocols only; SRT callers are checked by `allow`/`deny` (a refused caller is
+disconnected right after the handshake). A policy can also name an access backend (`"backend": "<id>"`, an entry of
+`auth.backends`: an HTTP endpoint such as a PHP script, or a static list of tokens and users) that must admit the
+client after the address lists and `require`; backends decide about SRT callers and SRT publishers too (policy
+`inputs[].publish`, else `auth.publish`). See [auth-backend.md](auth-backend.md). The user of a decision is recorded in
+the session.
 
 ## Responses
 

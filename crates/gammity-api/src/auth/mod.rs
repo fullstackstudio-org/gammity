@@ -16,9 +16,11 @@
 //! - Sessions are checked against the *current* config on every request: a user that was
 //!   removed, disabled or whose `allow` list no longer contains the client loses access at
 //!   the next request after a reload; [`AuthState::prune`] also frees their memory.
-//! - Stream access (play routes, SRT listener outputs) goes through the
-//!   [`gammity_core::AccessGate`]; [`play_policy::PolicyDecider`] is the built-in policy.
+//! - Stream access (play routes, SRT listener outputs, SRT publishers) goes through the
+//!   [`gammity_core::AccessGate`]; [`play_policy::PolicyDecider`] is the policy, which asks
+//!   the access backends of `auth.backends` ([`backend`]) when a policy names one.
 
+pub mod backend;
 pub mod crypto;
 pub(crate) mod handlers;
 pub mod password;

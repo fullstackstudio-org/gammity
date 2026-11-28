@@ -30,7 +30,7 @@ use gammity_ts::aligner::TsAligner;
 pub use file::{FileFactory, FileStats};
 pub use http_ts::{HttpFactory, HttpStats};
 pub use rtp::RtpStats;
-pub use srt::{SrtFactory, SrtStats};
+pub use srt::{PublishAccess, SrtFactory, SrtStats};
 pub use udp::{UdpFactory, UdpStats};
 
 /// Size of the receive slab: one allocation serves many reads.
@@ -59,6 +59,25 @@ pub enum InputError {
     /// The input type is not implemented by this crate (yet).
     #[error("input type `{0}` is not supported by this build")]
     Unsupported(&'static str),
+}
+
+/// Builds the source factory for input `input` of stream `stream`, like [`factory_for`];
+/// SRT listener inputs get `gate` to decide about publishers ([`PublishAccess`]).
+pub fn factory_for_stream(
+    stream: &str,
+    input: &Input,
+    gate: &gammity_core::AccessGate,
+) -> Result<Arc<dyn SourceFactory>, InputError> {
+    match input {
+        Input::Srt(i) if i.mode == gammity_config::model::SrtMode::Listener => Ok(Arc::new(
+            SrtFactory::new(i)?.with_publish_access(PublishAccess {
+                stream: gammity_core::StreamId::new(stream),
+                input: i.id.clone(),
+                gate: gate.clone(),
+            }),
+        )),
+        other => factory_for(other),
+    }
 }
 
 /// Builds the source factory for a configured input.

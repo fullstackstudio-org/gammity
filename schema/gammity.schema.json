@@ -38,8 +38,12 @@
       "additionalProperties": false,
       "description": "Authentication and default stream access.",
       "properties": {
-        "backend": {
-          "description": "Reserved for external authentication backends. Must be absent."
+        "backends": {
+          "description": "Access backends that a `play` or `publish` policy can name in `backend`.",
+          "items": {
+            "$ref": "#/$defs/AuthBackend"
+          },
+          "type": "array"
         },
         "login_rate_limit": {
           "default": 5,
@@ -53,6 +57,11 @@
           "default": {},
           "description": "Default access policy for stream delivery; a stream can override it."
         },
+        "publish": {
+          "$ref": "#/$defs/PlayPolicy",
+          "default": {},
+          "description": "Default access policy for senders that publish to SRT listener inputs; an input can\noverride it with its own `publish`. Only `allow`, `deny` and `backend` apply."
+        },
         "session_ttl_s": {
           "default": 43200,
           "description": "Lifetime of a dashboard session in seconds.",
@@ -62,6 +71,187 @@
         }
       },
       "type": "object"
+    },
+    "AuthBackend": {
+      "description": "An access backend. The `type` key selects the variant. See `docs/auth-backend.md`.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Asks an HTTP endpoint (for example a PHP script) about every client.",
+          "properties": {
+            "cache_s": {
+              "default": 30,
+              "description": "Seconds an admission is remembered (0 = ask on every connection).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "deny_cache_s": {
+              "default": 5,
+              "description": "Seconds a refusal is remembered (0 = ask on every connection).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "format": {
+              "$ref": "#/$defs/AuthFormat",
+              "default": "form",
+              "description": "Body format for `POST`."
+            },
+            "headers": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Secret"
+              },
+              "description": "Extra request headers (for example `Authorization`); the values are secrets.",
+              "type": "object"
+            },
+            "id": {
+              "description": "Unique backend id.",
+              "type": "string"
+            },
+            "max_concurrency": {
+              "default": 32,
+              "description": "Most requests to this backend in flight at the same time; further clients wait.",
+              "format": "uint32",
+              "maximum": 1024,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "method": {
+              "$ref": "#/$defs/AuthMethod",
+              "default": "GET",
+              "description": "HTTP method."
+            },
+            "on_error": {
+              "$ref": "#/$defs/AuthOnError",
+              "default": "deny",
+              "description": "What happens when the backend fails or does not answer in time."
+            },
+            "recheck_s": {
+              "description": "Seconds between re-checks of running sessions; a refusal closes the session with the\nreason `access_revoked` (0 = off).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "timeout_ms": {
+              "default": 2000,
+              "description": "How long to wait for an answer, in milliseconds.",
+              "format": "uint32",
+              "maximum": 60000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": {
+              "const": "http",
+              "type": "string"
+            },
+            "url": {
+              "description": "`http://` or `https://` URL of the endpoint.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A fixed list of tokens and users in the config.",
+          "properties": {
+            "id": {
+              "description": "Unique backend id.",
+              "type": "string"
+            },
+            "packages": {
+              "additionalProperties": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "description": "Named groups of stream ids that tokens and users can refer to.",
+              "type": "object"
+            },
+            "recheck_s": {
+              "description": "Seconds between re-checks of running sessions, so that an entry that expired or was\nremoved closes them (0 = off).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "tokens": {
+              "description": "Accepted tokens (`?token=` on HTTP, `s=` in an SRT stream id).",
+              "items": {
+                "$ref": "#/$defs/StaticToken"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "static",
+              "type": "string"
+            },
+            "users": {
+              "description": "Accepted users: a gammity user (dashboard session or API token) of this name, or a\nclient presenting the name and password (`?user=&password=` on HTTP, `u=` and `s=` in\nan SRT stream id).",
+              "items": {
+                "$ref": "#/$defs/StaticUser"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "AuthFormat": {
+      "description": "Body format of a `POST` to an HTTP access backend.",
+      "oneOf": [
+        {
+          "const": "form",
+          "description": "`application/x-www-form-urlencoded` (PHP `$_POST`).",
+          "type": "string"
+        },
+        {
+          "const": "json",
+          "description": "A JSON object with string values.",
+          "type": "string"
+        }
+      ]
+    },
+    "AuthMethod": {
+      "description": "HTTP method of an HTTP access backend.",
+      "oneOf": [
+        {
+          "const": "GET",
+          "description": "Fields in the query string.",
+          "type": "string"
+        },
+        {
+          "const": "POST",
+          "description": "Fields in the body (see `format`).",
+          "type": "string"
+        }
+      ]
+    },
+    "AuthOnError": {
+      "description": "What a client gets when an HTTP access backend cannot be asked.",
+      "oneOf": [
+        {
+          "const": "deny",
+          "description": "Refuse the client (fail closed).",
+          "type": "string"
+        },
+        {
+          "const": "allow",
+          "description": "Admit the client (fail open).",
+          "type": "string"
+        }
+      ]
     },
     "Backup": {
       "additionalProperties": false,
@@ -1123,6 +1313,17 @@
                 "null"
               ]
             },
+            "publish": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlayPolicy"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Access policy for senders publishing to this listener; replaces `auth.publish`. Only\n`allow`, `deny` and `backend` apply."
+            },
             "streamid": {
               "description": "SRT stream id (access control string).",
               "type": [
@@ -1887,7 +2088,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Access policy for callers of this listener; replaces the stream's `play` and\n`auth.play`. Only `allow`/`deny` apply to SRT for now."
+              "description": "Access policy for callers of this listener; replaces the stream's `play` and\n`auth.play`. `allow`, `deny` and `backend` apply to SRT; `require` does not."
             },
             "port": {
               "description": "Remote port (caller) or local port (listener).",
@@ -2060,6 +2261,13 @@
             "$ref": "#/$defs/Cidr"
           },
           "type": "array"
+        },
+        "backend": {
+          "description": "Id of an entry in `auth.backends` that must also admit the client. It is asked after\nthe address lists and `require` admitted the client.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "deny": {
           "description": "Networks that may never play. Wins over `allow`.",
@@ -2442,6 +2650,98 @@
           "type": "string"
         }
       ]
+    },
+    "StaticToken": {
+      "additionalProperties": false,
+      "description": "A token of a static access backend.",
+      "properties": {
+        "expires": {
+          "description": "Expiry as Unix time in seconds; from then on the token is refused.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "packages": {
+          "description": "Packages (of the backend) this token is valid for.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "streams": {
+          "description": "Streams this token is valid for. With `packages` also empty: all streams.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "token": {
+          "$ref": "#/$defs/Secret",
+          "description": "The token value."
+        },
+        "user": {
+          "description": "User name recorded in the session.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "token"
+      ],
+      "type": "object"
+    },
+    "StaticUser": {
+      "additionalProperties": false,
+      "description": "A user of a static access backend.",
+      "properties": {
+        "expires": {
+          "description": "Expiry as Unix time in seconds; from then on the user is refused.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "User name.",
+          "type": "string"
+        },
+        "packages": {
+          "description": "Packages (of the backend) this user may access.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "password": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Password for clients that log in with name and password. Without it only a gammity\nuser of this name (dashboard session or API token) matches."
+        },
+        "streams": {
+          "description": "Streams this user may access. With `packages` also empty: all streams.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
     },
     "Stream": {
       "additionalProperties": false,

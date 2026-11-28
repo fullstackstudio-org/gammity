@@ -6,6 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
+    auth::PlayPolicy,
     defaults::{self as d, is_default},
     net::RtpMode,
 };
@@ -383,6 +384,10 @@ pub struct SrtInput {
     #[schemars(transform = d::srt_connect_timeout_s::schema)]
     #[schemars(range(min = 1))]
     pub connect_timeout_s: u32,
+    /// Access policy for senders publishing to this listener; replaces `auth.publish`. Only
+    /// `allow`, `deny` and `backend` apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publish: Option<PlayPolicy>,
 }
 
 /// Pacing of a file input.

@@ -147,7 +147,8 @@ pub fn build_stream(
             error: None,
         };
         if input.enabled() {
-            match gammity_input::factory_for(input) {
+            match gammity_input::factory_for_stream(&stream.id, input, ctx.play.sessions().access())
+            {
                 Ok(factory) => {
                     let key = factory.key();
                     let analyzer = analyzers.input(input.id(), &key);

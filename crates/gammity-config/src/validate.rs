@@ -11,10 +11,11 @@ use std::{
 
 use crate::{
     model::{
-        Config, EpgChannels, EpgDefaults, EpgExport, EpgServices, EpgSource, EpgSourceType,
-        FileInput, HlsInput, HttpInput, Input, ListenerRole, Output, PidLayout, PlayPolicy,
-        PlayRequire, PreviewMode, Processing, PsiMode, SCHEMA_VERSION, ServiceInfo, SrtInput,
-        SrtMode, SrtOutput, Stream, StreamEpg, UdpInput, UdpOutput,
+        AuthBackend, Config, EpgChannels, EpgDefaults, EpgExport, EpgServices, EpgSource,
+        EpgSourceType, FileInput, HlsInput, HttpAuthBackend, HttpInput, Input, ListenerRole,
+        Output, PidLayout, PlayPolicy, PlayRequire, PreviewMode, Processing, PsiMode,
+        SCHEMA_VERSION, ServiceInfo, SrtInput, SrtMode, SrtOutput, StaticAuthBackend, Stream,
+        StreamEpg, UdpInput, UdpOutput,
     },
     secret::{Secret, SecretKind},
 };
@@ -94,6 +95,10 @@ const NOT_SUPPORTED: &str = "not supported yet";
 #[derive(Default)]
 struct Validator {
     issues: Vec<Issue>,
+    /// Ids of `auth.backends`, for the `backend` references of policies.
+    backend_ids: Vec<String>,
+    /// Stream ids, for the stream lists of static backends.
+    stream_ids: Vec<String>,
 }
 
 impl Validator {
@@ -227,10 +232,10 @@ impl Validator {
         let a = &c.auth;
         self.min("auth.session_ttl_s", a.session_ttl_s, 1);
         self.min("auth.login_rate_limit", a.login_rate_limit, 1);
+        self.stream_ids = c.streams.iter().map(|s| s.id.clone()).collect();
+        self.backends(&a.backends);
         self.play_policy("auth.play", &a.play);
-        if a.backend.as_ref().is_some_and(|b| !b.is_null()) {
-            self.error("auth.backend", NOT_SUPPORTED);
-        }
+        self.publish_policy("auth.publish", &a.publish);
 
         let mut seen: HashMap<&str, usize> = HashMap::new();
         for (i, u) in c.users.iter().enumerate() {
@@ -274,7 +279,148 @@ impl Validator {
         }
     }
 
+    fn backends(&mut self, backends: &[AuthBackend]) {
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        for (i, b) in backends.iter().enumerate() {
+            let base = format!("auth.backends[{i}]");
+            if !valid_id(b.id()) {
+                self.error(&format!("{base}.id"), ID_RULE);
+            } else if let Some(first) = seen.insert(b.id(), i) {
+                self.error(
+                    &format!("{base}.id"),
+                    format!(
+                        "backend id {:?} also appears in auth.backends[{first}]",
+                        b.id()
+                    ),
+                );
+            }
+            match b {
+                AuthBackend::Http(h) => self.http_backend(&base, h),
+                AuthBackend::Static(s) => self.static_backend(&base, s),
+            }
+        }
+        self.backend_ids = backends.iter().map(|b| b.id().to_owned()).collect();
+    }
+
+    fn http_backend(&mut self, base: &str, h: &HttpAuthBackend) {
+        if !is_http_url(&h.url) {
+            self.error(&format!("{base}.url"), URL_RULE);
+        }
+        self.range(
+            &format!("{base}.timeout_ms"),
+            h.timeout_ms.into(),
+            1,
+            60_000,
+        );
+        self.range(
+            &format!("{base}.max_concurrency"),
+            h.max_concurrency.into(),
+            1,
+            1024,
+        );
+        for (name, value) in &h.headers {
+            let path = format!("{base}.headers.{name}");
+            let valid_name = !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
+            if !valid_name {
+                self.error(&path, "not a valid HTTP header name");
+            }
+            self.secret(&path, value);
+        }
+        if h.recheck_s > 0 && h.recheck_s < 5 {
+            self.warn(
+                &format!("{base}.recheck_s"),
+                "re-checks more often than every 5 s ask the backend for every session that often",
+            );
+        }
+    }
+
+    fn static_backend(&mut self, base: &str, s: &StaticAuthBackend) {
+        for (name, streams) in &s.packages {
+            for stream in streams {
+                if !self.stream_ids.iter().any(|id| id == stream) {
+                    self.warn(
+                        &format!("{base}.packages.{name}"),
+                        format!("stream {stream:?} does not exist"),
+                    );
+                }
+            }
+        }
+        let mut grants = Vec::new();
+        for (i, t) in s.tokens.iter().enumerate() {
+            let tbase = format!("{base}.tokens[{i}]");
+            self.secret(&format!("{tbase}.token"), &t.token);
+            if t.token.literal().is_some_and(str::is_empty) {
+                self.error(&format!("{tbase}.token"), "must not be empty");
+            }
+            grants.push((tbase, &t.streams, &t.packages));
+        }
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        for (i, u) in s.users.iter().enumerate() {
+            let ubase = format!("{base}.users[{i}]");
+            if u.name.is_empty() {
+                self.error(&format!("{ubase}.name"), "must not be empty");
+            } else if let Some(first) = seen.insert(&u.name, i) {
+                self.error(
+                    &format!("{ubase}.name"),
+                    format!("user {:?} also appears in {base}.users[{first}]", u.name),
+                );
+            }
+            if let Some(password) = &u.password {
+                self.secret(&format!("{ubase}.password"), password);
+                if password.literal().is_some_and(str::is_empty) {
+                    self.error(&format!("{ubase}.password"), "must not be empty");
+                }
+            }
+            grants.push((ubase, &u.streams, &u.packages));
+        }
+        for (path, streams, packages) in grants {
+            for stream in streams {
+                if !self.stream_ids.iter().any(|id| id == stream) {
+                    self.warn(
+                        &format!("{path}.streams"),
+                        format!("stream {stream:?} does not exist"),
+                    );
+                }
+            }
+            for package in packages {
+                if !s.packages.contains_key(package) {
+                    self.error(
+                        &format!("{path}.packages"),
+                        format!("package {package:?} is not defined in {base}.packages"),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Checks the `backend` reference of a policy.
+    fn policy_backend(&mut self, base: &str, p: &PlayPolicy) {
+        if let Some(id) = &p.backend
+            && !self.backend_ids.iter().any(|b| b == id)
+        {
+            self.error(
+                &format!("{base}.backend"),
+                format!("backend {id:?} is not defined in auth.backends"),
+            );
+        }
+    }
+
+    /// A policy for SRT publishers: only `allow`, `deny` and `backend` apply.
+    fn publish_policy(&mut self, base: &str, p: &PlayPolicy) {
+        self.play_policy(base, p);
+        if p.require != PlayRequire::None {
+            self.warn(
+                &format!("{base}.require"),
+                "is not enforced for SRT publishers: use allow/deny or a backend",
+            );
+        }
+    }
+
     fn play_policy(&mut self, base: &str, p: &PlayPolicy) {
+        self.policy_backend(base, p);
         self.min(&format!("{base}.token_ttl_s"), p.token_ttl_s, 1);
         if let Some(secret) = &p.token_secret {
             self.secret(&format!("{base}.token_secret"), secret);
@@ -699,6 +845,15 @@ impl Validator {
     }
 
     fn srt_input(&mut self, base: &str, i: &SrtInput) {
+        if let Some(publish) = &i.publish {
+            self.publish_policy(&format!("{base}.publish"), publish);
+            if i.mode != SrtMode::Listener {
+                self.warn(
+                    &format!("{base}.publish"),
+                    "is ignored: only relevant when mode = \"listener\"",
+                );
+            }
+        }
         self.srt_common(
             base,
             SrtCommon {
@@ -785,7 +940,7 @@ impl Validator {
                     if play.require != PlayRequire::None {
                         self.warn(
                             &format!("{base}.play.require"),
-                            "is not enforced for SRT outputs yet: only allow/deny apply",
+                            "is not enforced for SRT outputs: use allow/deny or a backend",
                         );
                     }
                 }

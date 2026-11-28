@@ -491,9 +491,64 @@ fn reserved_sections_must_be_empty() {
         c[section] = json!([{ "anything": true }]);
         assert_error(&c, section, "not supported yet");
     }
+}
+
+#[test]
+fn auth_backends_are_checked() {
     let mut c = base();
-    c["auth"] = json!({ "backend": { "type": "ldap" } });
-    assert_error(&c, "auth.backend", "not supported yet");
+    c["auth"] = json!({
+        "backends": [
+            { "type": "http", "id": "php", "url": "https://auth.example/check.php",
+              "method": "POST", "format": "json", "headers": { "X-Key": "${env:GAMMITY_TEST_UNSET_KEY}" } },
+            { "type": "static", "id": "list",
+              "packages": { "basic": ["a"] },
+              "tokens": [{ "token": "t0ken-value", "packages": ["basic"], "expires": 4_000_000_000_u64 }],
+              "users": [{ "name": "viewer", "password": "pw-value", "streams": ["a"] }] }
+        ],
+        "play": { "backend": "php" },
+        "publish": { "backend": "list" }
+    });
+    assert_valid(&c);
+    assert_warning(
+        &c,
+        "auth.backends[0].headers.X-Key",
+        "GAMMITY_TEST_UNSET_KEY",
+    );
+
+    let mut bad = c.clone();
+    bad["auth"]["backends"][1]["id"] = json!("php");
+    assert_error(&bad, "auth.backends[1].id", "also appears");
+    let mut bad = c.clone();
+    bad["auth"]["backends"][0]["url"] = json!("ftp://x");
+    assert_error(&bad, "auth.backends[0].url", "http://");
+    let mut bad = c.clone();
+    bad["auth"]["backends"][0]["timeout_ms"] = json!(0);
+    assert_error(&bad, "auth.backends[0].timeout_ms", "between 1 and 60000");
+    let mut bad = c.clone();
+    bad["auth"]["backends"][0]["headers"] = json!({ "bad header": "x" });
+    assert_error(&bad, "auth.backends[0].headers.bad header", "header name");
+    let mut bad = c.clone();
+    bad["auth"]["backends"][1]["tokens"][0]["packages"] = json!(["gold"]);
+    assert_error(&bad, "auth.backends[1].tokens[0].packages", "\"gold\"");
+    let mut bad = c.clone();
+    bad["auth"]["backends"][1]["users"][0]["streams"] = json!(["nope"]);
+    assert_warning(&bad, "auth.backends[1].users[0].streams", "\"nope\"");
+    let mut bad = c.clone();
+    bad["auth"]["play"]["backend"] = json!("missing");
+    assert_error(&bad, "auth.play.backend", "not defined");
+    let mut bad = c.clone();
+    stream(&mut bad, 0)["outputs"][0]["play"] = json!({ "backend": "missing" });
+    assert_error(&bad, "streams[0].outputs[0].play.backend", "not defined");
+    let mut bad = c.clone();
+    stream(&mut bad, 0)["inputs"] = json!([{ "id": "s", "type": "srt", "mode": "listener",
+        "port": 9000, "publish": { "backend": "missing", "require": "token", "token_secret": "x" } }]);
+    assert_error(&bad, "streams[0].inputs[0].publish.backend", "not defined");
+    assert_warning(&bad, "streams[0].inputs[0].publish.require", "not enforced");
+
+    // The old reserved key is gone.
+    let mut old = base();
+    old["auth"] = json!({ "backend": { "type": "ldap" } });
+    assert!(gammity_config::parse_value(&old).is_err());
 }
 
 #[test]
