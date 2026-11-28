@@ -8,4 +8,4 @@ cd "$(dirname "$0")/.."
 
 cargo run -q -p gammity-api --example api_schema > schema/gammity-api.schema.json
 node scripts/schema-to-ts.mjs schema/gammity-api.schema.json ui/src/lib/api-types.ts
-echo "geschreven: schema/gammity-api.schema.json, ui/src/lib/api-types.ts"
+echo "written: schema/gammity-api.schema.json, ui/src/lib/api-types.ts"
