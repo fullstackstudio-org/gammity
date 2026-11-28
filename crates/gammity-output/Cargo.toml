@@ -21,6 +21,8 @@ gammity-segment.workspace = true
 gammity-srt.workspace = true
 gammity-ts.workspace = true
 getrandom.workspace = true
+# tz-system: the daily `reload` of UDP outputs follows the local time zone.
+jiff = { workspace = true, features = ["tz-system"] }
 libc.workspace = true
 socket2.workspace = true
 thiserror.workspace = true

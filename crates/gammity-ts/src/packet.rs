@@ -347,6 +347,22 @@ pub fn set_discontinuity(packet: &mut [u8], on: bool) -> Result<bool, PacketErro
     Ok(true)
 }
 
+/// Overwrites the PCR of a packet that already carries one.
+///
+/// Returns `Ok(false)` (and changes nothing) if the packet has no adaptation field with the
+/// `PCR_flag` set.
+pub fn set_pcr(packet: &mut [u8], pcr: Pcr) -> Result<bool, PacketError> {
+    let p = header_mut(packet)?;
+    if TsPacket::new(p)
+        .adaptation_field()
+        .is_none_or(|af| !af.has_pcr())
+    {
+        return Ok(false);
+    }
+    p[6..12].copy_from_slice(&pcr.to_bytes());
+    Ok(true)
+}
+
 /// Builds a packet with only an adaptation field that has `discontinuity_indicator = 1`.
 ///
 /// Such a packet carries no payload, so it does not advance the continuity counter: `cc` must
@@ -388,6 +404,24 @@ pub fn write_null_packet(packet: &mut [u8]) -> Result<(), PacketError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn set_pcr_rewrites_only_pcr_packets() {
+        // Adaptation field of 7 bytes: flags with PCR_flag, then the PCR.
+        let mut p = [0xFFu8; TS_PACKET_SIZE];
+        p[..4].copy_from_slice(&[SYNC_BYTE, 0x01, 0x00, 0x30]);
+        p[4] = 7;
+        p[5] = 0x10;
+        let pcr = Pcr::from_27mhz(123_456_789);
+        assert!(set_pcr(&mut p, pcr).unwrap());
+        assert_eq!(TsPacket::new(&p).pcr(), Some(pcr));
+
+        let mut plain = [0xFFu8; TS_PACKET_SIZE];
+        plain[..4].copy_from_slice(&[SYNC_BYTE, 0x01, 0x00, 0x10]);
+        let before = plain;
+        assert!(!set_pcr(&mut plain, pcr).unwrap());
+        assert_eq!(plain, before);
+    }
 
     fn payload_packet(pid: u16, cc: u8, pusi: bool) -> [u8; TS_PACKET_SIZE] {
         let mut p = [0u8; TS_PACKET_SIZE];

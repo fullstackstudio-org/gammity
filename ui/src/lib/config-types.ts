@@ -453,6 +453,9 @@ export type Input = {
   latency_ms?: number;
   /** `caller` connects to `host`, `listener` waits on `port`. */
   mode: SrtMode;
+  /** libsrt packet filter (`SRTO_PACKETFILTER`), for example `fec,cols:10,rows:5` for
+   * forward error correction. The peer must support the same filter. */
+  packetfilter?: string | null;
   /** Encryption passphrase (10 to 79 characters). */
   passphrase?: Secret | null;
   /** Key length in bytes: 16, 24 or 32. Only valid together with `passphrase`. */
@@ -466,6 +469,9 @@ export type Input = {
   /** Access policy for senders publishing to this listener; replaces `auth.publish`. Only
    * `allow`, `deny` and `backend` apply. */
   publish?: PlayPolicy | null;
+  /** Log the libsrt statistics of the connection every this many seconds as one JSON line
+   * (log target `gammity::srt::stats`). */
+  statsout_s?: number | null;
   /** SRT stream id (access control string). */
   streamid?: string | null;
   /** Seconds without data before the input counts as failed. Default: 5. */
@@ -596,22 +602,40 @@ export interface OnDemand {
 export type Output = {
   /** Destination address (unicast or multicast). */
   address: string;
-  /** Constant bitrate in kbit/s (pads with null packets). Off by default. */
+  /** With `cbr_kbps`: how long packets may wait when the stream is above the target
+   * bitrate before they are dropped, in milliseconds. Default: 200. */
+  cbr_buffer_ms?: number | null;
+  /** Constant bitrate in kbit/s of the transport stream (188-byte packets): the output is
+   * paced, padded with null packets and its PCRs are restamped. Off by default. */
   cbr_kbps?: number | null;
+  /** DSCP value (0 to 63) of the outgoing packets; written as the upper six bits of the
+   * IPv4 TOS byte or the IPv6 traffic class (46 = EF, 34 = AF41). */
+  dscp?: number | null;
   /** Disabled outputs are not started. */
   enabled?: boolean;
   /** Output id, unique within the stream. */
   id: string;
   /** Network interface (name or IP address) to send from. */
   interface?: string | null;
+  /** Join the destination multicast group on the sending socket, for switches that only
+   * forward a group with a member on the port. Multicast only. */
+  join?: boolean;
   /** TS packets per datagram (1 to 7). */
   packets_per_datagram?: number;
   /** Destination port. */
   port: number;
+  /** Re-create the output socket every day at this local time, `HH:MM` (24 hours). */
+  reload?: string | null;
   /** Wrap the packets in RTP. */
   rtp?: boolean;
+  /** Announce the stream with SAP/SDP (RFC 2974) on 224.2.127.254:9875 (IPv4) or
+   * `ff0e::2:7ffe` (IPv6), with the stream name as session name. Multicast only. */
+  sap?: boolean;
   /** Socket send buffer in KiB. */
   socket_buffer_kb?: number | null;
+  /** Bytes per TS packet on the wire: 188, or 204 (each packet followed by 16 zero bytes,
+   * for ISDB-T equipment that expects 204-byte packets). */
+  ts_size?: number;
   /** Multicast TTL. */
   ttl?: number;
   type: "udp";
@@ -664,14 +688,27 @@ export type Output = {
   host?: string | null;
   /** Output id, unique within the stream. */
   id: string;
+  /** Expected input rate in kbit/s (`SRTO_INPUTBW`); the bandwidth limit is this rate plus
+   * `oheadbw` percent. Default: libsrt measures the input rate. */
+  inputbw_kbps?: number | null;
   /** Local network interface (name or IP address). */
   interface?: string | null;
   /** Latency in milliseconds. */
   latency_ms?: number;
   /** Maximum number of simultaneous callers (listener mode only). */
   max_clients?: number | null;
+  /** Maximum send bandwidth in kbit/s, retransmissions included (`SRTO_MAXBW`).
+   * Default: libsrt's (1 Gbit/s in live mode), or relative to the input rate when
+   * `inputbw_kbps` or `oheadbw` is set. */
+  maxbw_kbps?: number | null;
   /** `caller` connects to `host`, `listener` waits on `port`. */
   mode: SrtMode;
+  /** Bandwidth for retransmissions in percent above the input rate, 5 to 100
+   * (`SRTO_OHEADBW`; libsrt default 25). Not together with `maxbw_kbps`. */
+  oheadbw?: number | null;
+  /** libsrt packet filter (`SRTO_PACKETFILTER`), for example `fec,cols:10,rows:5` for
+   * forward error correction. The peer must support the same filter. */
+  packetfilter?: string | null;
   /** Encryption passphrase (10 to 79 characters). */
   passphrase?: Secret | null;
   /** Key length in bytes: 16, 24 or 32. Only valid together with `passphrase`. */
@@ -681,6 +718,9 @@ export type Output = {
   play?: PlayPolicy | null;
   /** Remote port (caller) or local port (listener). */
   port: number;
+  /** Log the libsrt statistics of every connection every this many seconds as one JSON
+   * line (log target `gammity::srt::stats`). */
+  statsout_s?: number | null;
   /** SRT stream id (access control string). */
   streamid?: string | null;
   type: "srt";

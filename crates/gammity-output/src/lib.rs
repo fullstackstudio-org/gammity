@@ -4,7 +4,8 @@
 //! `gammity-config` output type; use [`factory_for`] to get the right one for an
 //! [`Output`] of the config.
 //!
-//! - [`UdpOutputFactory`]: UDP or RTP over UDP, unicast or multicast, one chunk per datagram.
+//! - [`UdpOutputFactory`]: UDP or RTP over UDP, unicast or multicast, one chunk per datagram;
+//!   with `cbr_kbps` paced at a constant bitrate by the shared [`pacer`] thread.
 //! - [`SrtOutputFactory`]: SRT caller or listener (libsrt), one chunk per SRT message;
 //!   listener callers are sessions in the session registry of the [`PlayRegistry`].
 //! - [`HttpTsFactory`]: MPEG-TS over HTTP. The output does not listen itself; it registers its
@@ -28,8 +29,10 @@ pub mod hls;
 pub mod http_ts;
 #[allow(unsafe_code)] // Interface lookups (`getifaddrs`, `if_nametoindex`) need libc; see `net`.
 mod net;
+pub mod pacer;
 pub mod preview;
 mod rtp;
+mod sap;
 mod segmented;
 mod srt;
 #[cfg(any(test, feature = "test-util"))]
@@ -38,7 +41,7 @@ mod udp;
 
 use std::sync::Arc;
 
-use gammity_config::model::Output;
+use gammity_config::model::{Output, Stream};
 use gammity_core::OutputFactory;
 
 pub use dash::{
@@ -83,8 +86,29 @@ pub fn factory_for(
     output: &Output,
     play: &PlayRegistry,
 ) -> Result<Arc<dyn OutputFactory>, OutputBuildError> {
+    factory_with_name(stream_id, None, output, play)
+}
+
+/// Like [`factory_for`], with the whole stream: its `name` becomes the SAP session name of
+/// UDP outputs with `sap` (default: the stream id).
+pub fn factory_for_stream(
+    stream: &Stream,
+    output: &Output,
+    play: &PlayRegistry,
+) -> Result<Arc<dyn OutputFactory>, OutputBuildError> {
+    factory_with_name(&stream.id, stream.name.as_deref(), output, play)
+}
+
+fn factory_with_name(
+    stream_id: &str,
+    stream_name: Option<&str>,
+    output: &Output,
+    play: &PlayRegistry,
+) -> Result<Arc<dyn OutputFactory>, OutputBuildError> {
     match output {
-        Output::Udp(o) => Ok(Arc::new(UdpOutputFactory::new(o)?)),
+        Output::Udp(o) => Ok(Arc::new(
+            UdpOutputFactory::new(o)?.with_session_name(stream_name.map(str::to_owned)),
+        )),
         Output::HttpTs(o) => Ok(Arc::new(HttpTsFactory::new(stream_id, o, play.clone())?)),
         Output::Hls(o) => Ok(Arc::new(HlsFactory::new(stream_id, o, play.clone())?)),
         Output::Dash(o) => Ok(Arc::new(DashFactory::new(stream_id, o, play.clone())?)),

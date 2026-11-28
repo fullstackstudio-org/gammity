@@ -24,8 +24,14 @@
 //!   callers that do not set `pbkeylen` (ffmpeg and srt-live-transmit defaults) connect.
 //! - Encryption is enforced (`SRTO_ENFORCEDENCRYPTION`): a wrong passphrase or a passphrase on
 //!   one side only rejects the connection.
-//! - Live mode only (`SRTT_LIVE`), at most [`MAX_PAYLOAD`] bytes per message; no packet
-//!   filter (FEC) and no bonding (the config schema has no such options).
+//! - Live mode only (`SRTT_LIVE`), at most [`MAX_PAYLOAD`] bytes per message; no bonding.
+//! - Optional libsrt packet filter (`packetfilter`, e.g. FEC `fec,cols:10,rows:5`) and
+//!   bandwidth limits (`maxbw_kbps`, `inputbw_kbps`, `oheadbw`). A listener's options are
+//!   inherited by the connections it accepts.
+//! - `statsout`: every connection can log its statistics periodically as one JSON line on the
+//!   log target `gammity::srt::stats` (see [`SrtOptions::statsout`]). A log line was chosen
+//!   over a CSV file per connection: it needs no file management (rotation, clean-up of
+//!   short-lived connections), works in containers and goes wherever the log goes.
 //!
 //! See `docs/decisions/srt.md` for the interop measurements.
 
@@ -49,6 +55,9 @@ use rt::{ConnectError, Incoming, LastError, Sock};
 
 /// Largest payload of one SRT data packet in live mode (7 TS packets).
 pub const MAX_PAYLOAD: usize = 1316;
+
+/// Upper bound of the bandwidth options (10 Gbit/s).
+const MAX_BW_KBPS: u64 = 10_000_000;
 
 /// Receive buffers keep at least this much free room (largest SRT payload is 1456 bytes).
 const RECV_ROOM: usize = 1500;
@@ -176,6 +185,21 @@ pub struct SrtOptions {
     /// Local address to bind (caller: source address; listener: listen address). `None`
     /// binds to all IPv4 addresses.
     pub local_ip: Option<IpAddr>,
+    /// libsrt packet filter (`SRTO_PACKETFILTER`), e.g. `fec,cols:10,rows:5`.
+    pub packetfilter: Option<String>,
+    /// Absolute send bandwidth limit in kbit/s (`SRTO_MAXBW`).
+    pub maxbw_kbps: Option<u64>,
+    /// Expected input rate in kbit/s (`SRTO_INPUTBW`); makes the limit relative.
+    pub inputbw_kbps: Option<u64>,
+    /// Retransmission overhead in percent above the input rate (`SRTO_OHEADBW`, 5 to 100);
+    /// makes the limit relative.
+    pub oheadbw: Option<u8>,
+    /// Interval of the JSON statistics log line of every connection; `None` = off. The line
+    /// is written from [`SrtConnection::stats`], which the drivers call about once a
+    /// second, so the effective interval is rounded up to their polling period.
+    pub statsout: Option<Duration>,
+    /// Name of the endpoint in the statistics line (the input or output id).
+    pub stats_label: Option<String>,
 }
 
 impl Default for SrtOptions {
@@ -189,41 +213,64 @@ impl Default for SrtOptions {
             connect_timeout: Duration::from_secs(5),
             peer_idle_timeout: Duration::from_secs(5),
             local_ip: None,
+            packetfilter: None,
+            maxbw_kbps: None,
+            inputbw_kbps: None,
+            oheadbw: None,
+            statsout: None,
+            stats_label: None,
         }
     }
 }
 
 /// The fields that the SRT input and output share in the config.
 struct CommonConfig<'a> {
+    id: &'a str,
     latency_ms: u32,
     passphrase: Option<&'a Secret>,
     pbkeylen: Option<u8>,
     streamid: Option<&'a String>,
     connect_timeout_s: u32,
+    packetfilter: Option<&'a String>,
+    statsout_s: Option<u32>,
 }
 
 impl SrtOptions {
     /// Options of an SRT input. Resolves the passphrase (environment references are read now);
     /// `local_ip` is left unset, the driver resolves `interface`/`host` itself.
     pub fn from_input(input: &SrtInput) -> Result<Self, SrtError> {
-        Self::from_common(&CommonConfig {
+        let opts = Self::from_common(&CommonConfig {
+            id: &input.id,
             latency_ms: input.latency_ms,
             passphrase: input.passphrase.as_ref(),
             pbkeylen: input.pbkeylen,
             streamid: input.streamid.as_ref(),
             connect_timeout_s: input.connect_timeout_s,
-        })
+            packetfilter: input.packetfilter.as_ref(),
+            statsout_s: input.statsout_s,
+        })?;
+        opts.validate()?;
+        Ok(opts)
     }
 
     /// Options of an SRT output; see [`SrtOptions::from_input`].
     pub fn from_output(output: &SrtOutput) -> Result<Self, SrtError> {
-        Self::from_common(&CommonConfig {
+        let mut opts = Self::from_common(&CommonConfig {
+            id: &output.id,
             latency_ms: output.latency_ms,
             passphrase: output.passphrase.as_ref(),
             pbkeylen: output.pbkeylen,
             streamid: output.streamid.as_ref(),
             connect_timeout_s: output.connect_timeout_s,
-        })
+            packetfilter: output.packetfilter.as_ref(),
+            statsout_s: output.statsout_s,
+        })?;
+        // Bandwidth limits only matter for the sending side.
+        opts.maxbw_kbps = output.maxbw_kbps;
+        opts.inputbw_kbps = output.inputbw_kbps;
+        opts.oheadbw = output.oheadbw;
+        opts.validate()?;
+        Ok(opts)
     }
 
     fn from_common(c: &CommonConfig<'_>) -> Result<Self, SrtError> {
@@ -242,9 +289,13 @@ impl SrtOptions {
             pbkeylen: c.pbkeylen.unwrap_or(16),
             streamid: c.streamid.cloned(),
             connect_timeout: Duration::from_secs(u64::from(c.connect_timeout_s.max(1))),
+            packetfilter: c.packetfilter.cloned(),
+            statsout: c
+                .statsout_s
+                .map(|s| Duration::from_secs(u64::from(s.max(1)))),
+            stats_label: Some(c.id.to_owned()),
             ..Self::default()
         };
-        opts.validate()?;
         Ok(opts)
     }
 
@@ -263,7 +314,65 @@ impl SrtOptions {
         if self.connect_timeout.is_zero() {
             return Err(SrtError::Invalid("connect timeout must not be 0".into()));
         }
+        if let Some(filter) = &self.packetfilter {
+            gammity_config::model::check_packetfilter(filter)
+                .map_err(|e| SrtError::Invalid(format!("packetfilter {e}")))?;
+        }
+        if let Some(pct) = self.oheadbw
+            && !(5..=100).contains(&pct)
+        {
+            return Err(SrtError::Invalid("oheadbw must be 5 to 100 percent".into()));
+        }
+        if self.maxbw_kbps.is_some() && (self.oheadbw.is_some() || self.inputbw_kbps.is_some()) {
+            return Err(SrtError::Invalid(
+                "maxbw_kbps cannot be combined with inputbw_kbps or oheadbw".into(),
+            ));
+        }
+        for (name, v) in [
+            ("maxbw_kbps", self.maxbw_kbps),
+            ("inputbw_kbps", self.inputbw_kbps),
+        ] {
+            if v.is_some_and(|k| !(1..=MAX_BW_KBPS).contains(&k)) {
+                return Err(SrtError::Invalid(format!(
+                    "{name} must be 1 to {MAX_BW_KBPS}"
+                )));
+            }
+        }
+        if self.statsout.is_some_and(|d| d.is_zero()) {
+            return Err(SrtError::Invalid("statsout interval must not be 0".into()));
+        }
         Ok(())
+    }
+
+    /// Sets the bandwidth options. libsrt: `SRTO_MAXBW` > 0 is an absolute limit; 0 makes
+    /// the limit `INPUTBW` (or the measured input rate) plus `OHEADBW` percent.
+    fn set_bandwidth(&self, s: &Sock) -> Result<(), SrtError> {
+        // kbit/s to bytes/s; validate() bounds the values, so this cannot overflow.
+        let bytes = |kbps: u64| i64::try_from(kbps * 125).unwrap_or(i64::MAX);
+        if let Some(max) = self.maxbw_kbps {
+            s.set_i64(ffi::SRTO_MAXBW, bytes(max))
+                .map_err(|e| SrtError::Invalid(format!("maxbw_kbps: {e}")))?;
+        } else if self.inputbw_kbps.is_some() || self.oheadbw.is_some() {
+            s.set_i64(ffi::SRTO_MAXBW, 0)
+                .map_err(|e| SrtError::Invalid(format!("maxbw_kbps: {e}")))?;
+            if let Some(input) = self.inputbw_kbps {
+                s.set_i64(ffi::SRTO_INPUTBW, bytes(input))
+                    .map_err(|e| SrtError::Invalid(format!("inputbw_kbps: {e}")))?;
+            }
+            if let Some(pct) = self.oheadbw {
+                s.set_int(ffi::SRTO_OHEADBW, i32::from(pct))
+                    .map_err(|e| SrtError::Invalid(format!("oheadbw: {e}")))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn stats_out(&self) -> Option<StatsOut> {
+        self.statsout.map(|every| StatsOut {
+            every,
+            label: self.stats_label.clone().unwrap_or_default(),
+            next: std::sync::Mutex::new(std::time::Instant::now() + every),
+        })
     }
 
     fn local(&self, port: u16, v6: bool) -> SocketAddr {
@@ -296,6 +405,11 @@ impl SrtOptions {
                 s.set_int(ffi::SRTO_PBKEYLEN, i32::from(self.pbkeylen))?;
             }
         }
+        if let Some(filter) = &self.packetfilter {
+            s.set_bytes(ffi::SRTO_PACKETFILTER, filter.as_bytes())
+                .map_err(|e| SrtError::Invalid(format!("packetfilter: {e}")))?;
+        }
+        self.set_bandwidth(&s)?;
         if caller && let Some(sid) = &self.streamid {
             s.set_bytes(ffi::SRTO_STREAMID, sid.as_bytes())
                 .map_err(|e| SrtError::Invalid(format!("streamid: {e}")))?;
@@ -329,11 +443,10 @@ pub async fn connect(remote: &str, opts: &SrtOptions) -> Result<SrtConnection, S
     // libsrt enforces the connect timeout itself; the outer limit is a safety net.
     let limit = opts.connect_timeout + Duration::from_secs(1);
     match rt::connect(sock, target, limit).await {
-        Ok(conn) => Ok(SrtConnection::new(
-            conn,
-            Some(target),
-            opts.streamid.clone(),
-        )),
+        Ok(conn) => Ok(
+            SrtConnection::new(conn, Some(target), opts.streamid.clone())
+                .with_stats_out(opts.stats_out()),
+        ),
         Err(ConnectError::Timeout) => Err(SrtError::Timeout),
         Err(ConnectError::Rejected(code)) if code == ffi::SRT_REJ_TIMEOUT => Err(SrtError::Timeout),
         Err(ConnectError::Rejected(code)) => Err(SrtError::Rejected(RejectKind::from_code(code))),
@@ -352,6 +465,8 @@ pub struct SrtServer {
     _listener: rt::Listener,
     incoming: mpsc::Receiver<Incoming>,
     local: SocketAddr,
+    /// Options of the listener; accepted connections take their `statsout` from it.
+    opts: SrtOptions,
 }
 
 impl SrtServer {
@@ -373,6 +488,7 @@ impl SrtServer {
             _listener: listener,
             incoming,
             local,
+            opts: opts.clone(),
         })
     }
 
@@ -392,7 +508,9 @@ impl SrtServer {
                     conn,
                     peer,
                     stream_id,
-                } => Request::Connected(Box::new(SrtConnection::new(conn, peer, stream_id))),
+                } => Request::Connected(Box::new(
+                    SrtConnection::new(conn, peer, stream_id).with_stats_out(self.opts.stats_out()),
+                )),
                 Incoming::Failed {
                     peer,
                     stream_id,
@@ -510,6 +628,44 @@ pub struct SrtLinkStats {
     pub tx_dropped: u64,
     /// Bytes sent (as libsrt counts them: payload plus SRT/UDP headers).
     pub tx_bytes: u64,
+    /// Control packets added by the packet filter on the sending side (FEC packets).
+    pub tx_filter_extra: u64,
+    /// Control packets received by the packet filter (FEC packets).
+    pub rx_filter_extra: u64,
+    /// Lost packets the packet filter rebuilt (FEC recoveries).
+    pub rx_filter_recovered: u64,
+    /// Lost packets the packet filter could not rebuild.
+    pub rx_filter_lost: u64,
+}
+
+impl SrtLinkStats {
+    /// The statistics as a JSON object (the `statsout` log line).
+    #[must_use]
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "rtt_ms": self.rtt.map(|d| d.as_secs_f64() * 1000.0),
+            "bandwidth_kbps": self.bandwidth_kbps,
+            "rx_rate_kbps": self.rx_rate_kbps,
+            "tx_rate_kbps": self.tx_rate_kbps,
+            "rx_packets": self.rx_packets,
+            "rx_lost": self.rx_lost,
+            "rx_loss_reports": self.rx_loss_reports,
+            "rx_retransmitted": self.rx_retransmitted,
+            "rx_dropped": self.rx_dropped,
+            "rx_decrypt_errors": self.rx_decrypt_errors,
+            "rx_bytes": self.rx_bytes,
+            "tx_packets": self.tx_packets,
+            "tx_lost": self.tx_lost,
+            "tx_loss_reports": self.tx_loss_reports,
+            "tx_retransmitted": self.tx_retransmitted,
+            "tx_dropped": self.tx_dropped,
+            "tx_bytes": self.tx_bytes,
+            "tx_filter_extra": self.tx_filter_extra,
+            "rx_filter_extra": self.rx_filter_extra,
+            "rx_filter_recovered": self.rx_filter_recovered,
+            "rx_filter_lost": self.rx_filter_lost,
+        })
+    }
 }
 
 impl From<&ffi::SRT_TRACEBSTATS> for SrtLinkStats {
@@ -546,6 +702,10 @@ impl From<&ffi::SRT_TRACEBSTATS> for SrtLinkStats {
             tx_retransmitted: i(s.pktRetransTotal),
             tx_dropped: i(s.pktSndDropTotal),
             tx_bytes: s.byteSentTotal,
+            tx_filter_extra: i(s.pktSndFilterExtraTotal),
+            rx_filter_extra: i(s.pktRcvFilterExtraTotal),
+            rx_filter_recovered: i(s.pktRcvFilterSupplyTotal),
+            rx_filter_lost: i(s.pktRcvFilterLossTotal),
         }
     }
 }
@@ -570,6 +730,15 @@ pub struct SrtConnection {
     drain: Option<(tokio::time::Instant, Pin<Box<tokio::time::Sleep>>)>,
     peer: Option<SocketAddr>,
     stream_id: Option<String>,
+    stats_out: Option<StatsOut>,
+}
+
+/// Periodic statistics log of one connection (`statsout`).
+#[derive(Debug)]
+struct StatsOut {
+    every: Duration,
+    label: String,
+    next: std::sync::Mutex<std::time::Instant>,
 }
 
 impl SrtConnection {
@@ -581,7 +750,36 @@ impl SrtConnection {
             drain: None,
             peer,
             stream_id,
+            stats_out: None,
         }
+    }
+
+    fn with_stats_out(mut self, stats_out: Option<StatsOut>) -> Self {
+        self.stats_out = stats_out;
+        self
+    }
+
+    /// Writes the `statsout` line when it is due.
+    fn log_stats(&self, stats: &SrtLinkStats) {
+        let Some(out) = &self.stats_out else { return };
+        let now = std::time::Instant::now();
+        {
+            let mut next = out
+                .next
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if now < *next {
+                return;
+            }
+            *next = now + out.every;
+        }
+        let mut line = stats.to_json();
+        line["id"] = out.label.clone().into();
+        line["peer"] = self.peer().to_string().into();
+        if let Some(sid) = &self.stream_id {
+            line["streamid"] = sid.clone().into();
+        }
+        tracing::info!(target: "gammity::srt::stats", "{line}");
     }
 
     /// Address of the peer (unspecified when unknown).
@@ -603,7 +801,9 @@ impl SrtConnection {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(now) = self.conn.sock().stats() {
-            *last = Some(SrtLinkStats::from(&now));
+            let now = SrtLinkStats::from(&now);
+            self.log_stats(&now);
+            *last = Some(now);
         }
         *last
     }

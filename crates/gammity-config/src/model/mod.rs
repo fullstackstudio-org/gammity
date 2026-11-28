@@ -33,7 +33,7 @@ pub use monitoring::{
 pub use net::{Cidr, RtpMode};
 pub use output::{
     DashOutput, HlsContainer, HlsOutput, HttpTsOutput, Output, PreviewMode, PreviewOutput,
-    SrtOutput, UdpOutput,
+    SrtOutput, UdpOutput, check_packetfilter, parse_hhmm,
 };
 pub use pid::{CODEC_NAMES, MAX_PID, PidSelector};
 pub use settings::{

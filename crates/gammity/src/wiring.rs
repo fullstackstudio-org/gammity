@@ -231,7 +231,7 @@ pub fn build_stream(
     let mut outputs = Vec::new();
     let mut output_problems = Vec::new();
     for output in stream.outputs.iter().filter(|o| o.enabled()) {
-        match gammity_output::factory_for(&stream.id, output, ctx.play) {
+        match gammity_output::factory_for_stream(stream, output, ctx.play) {
             Ok(factory) => outputs.push(OutputSpec {
                 id: OutputId::new(output.id()),
                 fingerprint: output_fingerprint(output),

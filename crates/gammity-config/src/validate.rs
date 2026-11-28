@@ -1067,6 +1067,10 @@ impl Validator {
                 connect_timeout_s: i.connect_timeout_s,
             },
         );
+        self.srt_packetfilter(base, i.packetfilter.as_deref());
+        if let Some(s) = i.statsout_s {
+            self.min(&format!("{base}.statsout_s"), s, 1);
+        }
     }
 
     fn srt_common(&mut self, base: &str, c: SrtCommon<'_>) {
@@ -1189,6 +1193,39 @@ impl Validator {
         if let Some(kb) = o.socket_buffer_kb {
             self.min(&format!("{base}.socket_buffer_kb"), kb, 1);
         }
+        if let Some(ms) = o.cbr_buffer_ms {
+            self.range(&format!("{base}.cbr_buffer_ms"), ms.into(), 10, 5000);
+            if o.cbr_kbps.is_none() {
+                self.warn(
+                    &format!("{base}.cbr_buffer_ms"),
+                    "is ignored: only relevant together with cbr_kbps",
+                );
+            }
+        }
+        if !matches!(o.ts_size, 188 | 204) {
+            self.error(&format!("{base}.ts_size"), "must be 188 or 204");
+        }
+        let multicast = o.address.is_multicast();
+        if o.sap && !multicast {
+            self.error(&format!("{base}.sap"), "needs a multicast address");
+        }
+        if o.join && !multicast {
+            self.error(&format!("{base}.join"), "needs a multicast address");
+        }
+        if let Err(e) = o.reload_time() {
+            self.error(&format!("{base}.reload"), e);
+        }
+        if let Some(dscp) = o.dscp {
+            self.range(&format!("{base}.dscp"), dscp.into(), 0, 63);
+        }
+    }
+
+    fn srt_packetfilter(&mut self, base: &str, filter: Option<&str>) {
+        if let Some(f) = filter
+            && let Err(e) = crate::model::check_packetfilter(f)
+        {
+            self.error(&format!("{base}.packetfilter"), e);
+        }
     }
 
     fn srt_output(&mut self, base: &str, o: &SrtOutput) {
@@ -1211,6 +1248,33 @@ impl Validator {
                 );
             }
             self.min(&format!("{base}.max_clients"), n, 1);
+        }
+        self.srt_packetfilter(base, o.packetfilter.as_deref());
+        if let Some(pct) = o.oheadbw {
+            self.range(&format!("{base}.oheadbw"), pct.into(), 5, 100);
+            if o.maxbw_kbps.is_some() {
+                self.error(
+                    &format!("{base}.oheadbw"),
+                    "is not allowed together with maxbw_kbps (libsrt ignores it then)",
+                );
+            }
+        }
+        if o.inputbw_kbps.is_some() && o.maxbw_kbps.is_some() {
+            self.error(
+                &format!("{base}.inputbw_kbps"),
+                "is not allowed together with maxbw_kbps (libsrt ignores it then)",
+            );
+        }
+        for (name, v) in [
+            ("maxbw_kbps", o.maxbw_kbps),
+            ("inputbw_kbps", o.inputbw_kbps),
+        ] {
+            if let Some(kbps) = v {
+                self.range(&format!("{base}.{name}"), kbps, 1, 10_000_000);
+            }
+        }
+        if let Some(s) = o.statsout_s {
+            self.min(&format!("{base}.statsout_s"), s, 1);
         }
     }
 

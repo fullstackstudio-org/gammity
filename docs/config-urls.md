@@ -60,6 +60,8 @@ bind: `srt://0.0.0.0:9000#mode=listener`. IPv6 hosts go in brackets: `srt://[200
 | `streamid` | `streamid` | |
 | `interface` | `interface` | local interface |
 | `connect_timeout` | `connect_timeout_s` | seconds |
+| `packetfilter` | `packetfilter` | libsrt packet filter, e.g. `fec,cols:10,rows:5` |
+| `statsout` | `statsout_s` | seconds between JSON statistics log lines |
 | `timeout`, `pnr` | `timeout_s`, `pnr` | as above |
 
 ## `udp`

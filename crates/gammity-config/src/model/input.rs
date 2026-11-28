@@ -388,6 +388,15 @@ pub struct SrtInput {
     /// `allow`, `deny` and `backend` apply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publish: Option<PlayPolicy>,
+    /// libsrt packet filter (`SRTO_PACKETFILTER`), for example `fec,cols:10,rows:5` for
+    /// forward error correction. The peer must support the same filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packetfilter: Option<String>,
+    /// Log the libsrt statistics of the connection every this many seconds as one JSON line
+    /// (log target `gammity::srt::stats`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub statsout_s: Option<u32>,
 }
 
 /// Pacing of a file input.

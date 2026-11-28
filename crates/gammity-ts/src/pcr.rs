@@ -70,6 +70,28 @@ impl Pcr {
         let then = earlier.to_27mhz() % PCR_WRAP;
         (now + PCR_WRAP - then) % PCR_WRAP
     }
+
+    /// Signed distance in 27 MHz ticks from `other` to `self`: the shorter way around the
+    /// wrap, so a value just after a wrap counts as later.
+    #[must_use]
+    pub fn signed_ticks_since(self, other: Pcr) -> i64 {
+        let forward = self.ticks_since(other);
+        // PCR_WRAP < 2^42, so both values fit in an i64.
+        if forward > PCR_WRAP / 2 {
+            forward as i64 - PCR_WRAP as i64
+        } else {
+            forward as i64
+        }
+    }
+
+    /// The PCR moved by `ticks` (may be negative), wrapped into the PCR range.
+    #[must_use]
+    pub fn wrapping_add(self, ticks: i64) -> Pcr {
+        let wrap = PCR_WRAP as i64;
+        let now = (self.to_27mhz() % PCR_WRAP) as i64;
+        // rem_euclid of a positive modulus is never negative.
+        Pcr::from_27mhz((now + ticks.rem_euclid(wrap)).rem_euclid(wrap) as u64)
+    }
 }
 
 #[cfg(test)]
@@ -107,5 +129,9 @@ mod tests {
         let before = Pcr::from_27mhz(PCR_WRAP - 100);
         let after = Pcr::from_27mhz(200);
         assert_eq!(after.ticks_since(before), 300);
+        assert_eq!(after.signed_ticks_since(before), 300);
+        assert_eq!(before.signed_ticks_since(after), -300);
+        assert_eq!(before.wrapping_add(300), after);
+        assert_eq!(after.wrapping_add(-300), before);
     }
 }
