@@ -74,7 +74,9 @@ pub(crate) fn send_batch(socket: &UdpSocket, datagrams: &[&[u8]]) -> BatchResult
                 socket.as_raw_fd(),
                 batch.as_mut_ptr(),
                 len,
-                libc::MSG_DONTWAIT,
+                // glibc takes the flags as `c_int`, musl as `c_uint`; the value is a small
+                // positive constant either way.
+                libc::MSG_DONTWAIT as _,
             )
         };
         if n < 0 {
@@ -127,9 +129,11 @@ pub(crate) fn tune_current_thread(realtime: bool) -> bool {
     if !realtime {
         return false;
     }
-    let param = libc::sched_param {
-        sched_priority: PACER_RT_PRIORITY,
-    };
+    // musl's sched_param has extra (unused) fields, so start from all zeros and set only
+    // the priority instead of using a struct literal.
+    // SAFETY: sched_param is a plain C struct of integers; all zeros is a valid value.
+    let mut param: libc::sched_param = unsafe { std::mem::zeroed() };
+    param.sched_priority = PACER_RT_PRIORITY;
     // SAFETY: pid 0 is the calling thread; `param` is a valid sched_param for the call.
     let ret = unsafe { libc::sched_setscheduler(0, libc::SCHED_FIFO, &raw const param) };
     if ret == 0 {
