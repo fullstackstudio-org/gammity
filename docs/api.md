@@ -141,7 +141,7 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `GET /streams/{id}/image` | the picture of the stream (`image` in its config): a local PNG/JPEG (relative paths resolved against `settings.data_dir`) with `ETag` and `Cache-Control: no-cache`, or a 302 to an `http(s)://` picture; 404 `image_not_set` |
 | `POST /streams/{id}/image` | operator: the body is the raw PNG or JPEG (at most 1 MiB; 413 `image_too_large`, 415 `image_type`), stored as `<data_dir>/images/<id>.png\|.jpg`; sets `image` to `images/<id>.<ext>` in the config (revision required, like enable/disable) |
 | `DELETE /streams/{id}/image` | operator: removes `image` from the config and deletes a picture this API stored (a file named by hand stays) |
-| `GET /servers` | the servers of `ui.servers`: `name`, `url`, `has_token`; `token` only for the operator and admin roles |
+| `GET /servers` | the servers of `ui.servers`: `name`, `url`, `has_token`; `token` only for the admin role; operators and observers use `GET /servers/overview` or paste a token of their own |
 | `GET /servers/overview` | this server and every server of `ui.servers` with `reachable`, `error`, `version`, `hostname`, `uptime_s`, `streams_total`, `streams_onair`, `streams_error`, `sessions`; this server asks the others itself (`GET /api/v1/system` with their token, 4 s timeout, cached 5 s), so no token reaches the browser |
 | `GET /sessions`, `DELETE /sessions/{id}` | list and close sessions (the dashboard uses the `sessions` topic instead of polling this) |
 | `GET /system` | version, uptime, CPU, memory, threads, load, network, ffmpeg present |
@@ -188,13 +188,18 @@ Every change from the API is written back to the config file (AD-11); the file s
 - **Read-only.** With `settings.config_writable: false` or `gammity run --read-only-config` every config mutation
   (including enable/disable and user changes) answers 403 `config_read_only`; runtime actions (restart, input
   selection, closing sessions, EPG refresh) keep working. `GET /config` reports `writable`.
-- **Secrets.** `GET /config` and `GET /streams/{id}` show secrets as `***` (also the user info of URLs:
-  `http://***@host/...`). The string `"***"` is a sentinel: sent back in a secret field (`passphrase`,
-  `token_secret`, `password`, `password_hash`, `token`, `token_hash`, a `headers` value or URL user info) it keeps
-  the stored value, so a form can submit the redacted config unchanged. The stored value is found by path, with list
-  entries matched by `id` (or `name`); entries without either (static backend tokens) are matched by position and
-  only while the list keeps its length. A placeholder without a stored value is a 422 with its path, and a
-  placeholder is never written to the file; `"***"` therefore cannot be used as an actual secret.
+- **Secrets.** `GET /config`, `GET /streams/{id}`, `GET /multiplexes/{id}` and the `config` of `GET /adapters/{id}`
+  (and `adapter.detail`) show secrets as `***`, for every role: `passphrase`, `token_secret`, `password`,
+  `password_hash`, `token`, `token_hash`, `des_key`, each element of `auth.token_deny`, every value of a `headers` or
+  `query` object, the key material of `descramble`/`scramble` (`key`, `esw`, `id`), and in URLs the user info and the
+  values of query parameters (`http://***@host/live.ts?token=***`; the parameter names stay). `${env:NAME}` references
+  stay visible. The string `"***"` is a sentinel: sent back in one of these places it keeps the stored value, so a
+  form can submit the redacted config unchanged. The stored value is found by path, with list entries matched by `id`
+  (or `name`); entries without either (static backend tokens, `token_deny` elements) are matched by position and
+  only while the list keeps its length. The secrets of a URL come back only while its scheme, host, port and path are
+  unchanged (query values are matched by parameter name), so a changed address never receives the old
+  credentials. A placeholder without a stored value is a 422 with its path, and a placeholder is never written to
+  the file; `"***"` therefore cannot be used as an actual secret.
 - **Writing.** The file is written in canonical form (fixed key order, two-space indentation, defaults left out),
   atomically: temporary file in the same directory (mode 0600, then the permissions and, as root, the owner of the
   old file), `fsync`, `rename`, `fsync` of the directory. A symlinked config path stays a symlink. The previous

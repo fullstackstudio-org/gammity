@@ -421,15 +421,27 @@ impl HttpBackend {
 
     /// `GET url?<configured query><the client's query>` with the client's details in
     /// `X-Real-*` headers (the shape Flussonic and Astra use for middleware checks).
+    ///
+    /// A client parameter whose name the configured query (or the query of `url`) already
+    /// has is dropped: a client must not override or duplicate the configured values (an
+    /// API key, for example) that the portal reads.
     fn forward_request(
         &self,
         request: &AccessRequest,
         fields: &[(String, String)],
         extra_query: &[(String, String)],
     ) -> reqwest::RequestBuilder {
+        let configured: std::collections::HashSet<String> = extra_query
+            .iter()
+            .map(|(k, _)| k.clone())
+            .chain(self.url.query_pairs().map(|(k, _)| k.into_owned()))
+            .collect();
         let mut pairs: Vec<(String, String)> = extra_query.to_vec();
         for (k, v) in &request.query {
-            pairs.push((percent_decode(k), percent_decode(v)));
+            let name = percent_decode(k);
+            if !configured.contains(&name) {
+                pairs.push((name, percent_decode(v)));
+            }
         }
         let field = |name: &str| {
             fields
@@ -438,7 +450,10 @@ impl HttpBackend {
                 .map(|(_, v)| v.clone())
                 .unwrap_or_default()
         };
-        if !request.protocol.is_http() && !field("token").is_empty() {
+        if !request.protocol.is_http()
+            && !field("token").is_empty()
+            && !configured.contains("token")
+        {
             // SRT callers have no query: the stream id's session field is the token.
             pairs.push(("token".into(), field("token")));
         }

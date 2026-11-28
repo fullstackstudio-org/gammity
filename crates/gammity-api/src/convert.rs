@@ -413,8 +413,8 @@ pub fn target_of(config: &Value) -> Option<String> {
 }
 
 /// Replaces secrets in a serialized config with `***` (references like `${env:NAME}` stay;
-/// URLs keep their query and only lose the user info). See [`gammity_config::redact`], which
-/// also restores them when a redacted config is sent back.
+/// URLs lose their user info and the values of their query parameters). See
+/// [`gammity_config::redact`], which also restores them when a redacted config is sent back.
 pub fn redact_config(value: &mut Value) {
     gammity_config::redact::redact(value);
 }
@@ -489,7 +489,12 @@ mod tests {
     #[test]
     fn config_secrets_are_redacted() {
         let mut v = json!({
-            "auth": { "play": { "token_secret": "hunter2", "other": "x" } },
+            "auth": {
+                "play": { "token_secret": "hunter2", "other": "x" },
+                "token_deny": ["revoked-token"],
+                "backends": [{ "type": "flussonic", "id": "m", "url": "https://portal/check?key=portal-key",
+                               "query": { "api_key": "query-key" } }]
+            },
             "users": [{ "name": "a", "password_hash": "$argon2id$..." }],
             "streams": [{ "inputs": [
                 { "type": "http", "url": "https://u:p@h/x?a=1", "headers": { "Authorization": "Bearer abc", "X": "${env:X}" } },
@@ -501,12 +506,27 @@ mod tests {
         assert_eq!(v["auth"]["play"]["other"], "x");
         assert_eq!(v["users"][0]["password_hash"], REDACTED);
         let http = &v["streams"][0]["inputs"][0];
-        assert_eq!(http["url"], "https://***@h/x?a=1");
+        assert_eq!(http["url"], "https://***@h/x?a=***");
+        assert_eq!(v["auth"]["token_deny"][0], REDACTED);
+        assert_eq!(v["auth"]["backends"][0]["query"]["api_key"], REDACTED);
+        assert_eq!(
+            v["auth"]["backends"][0]["url"],
+            "https://portal/check?key=***"
+        );
         assert_eq!(http["headers"]["Authorization"], REDACTED);
         assert_eq!(http["headers"]["X"], "${env:X}");
         assert_eq!(v["streams"][0]["inputs"][1]["passphrase"], "${env:SRT}");
         let text = v.to_string();
-        assert!(!text.contains("hunter2") && !text.contains("Bearer abc") && !text.contains("u:p"));
+        for secret in [
+            "hunter2",
+            "Bearer abc",
+            "u:p",
+            "revoked-token",
+            "portal-key",
+            "query-key",
+        ] {
+            assert!(!text.contains(secret), "{secret} leaked: {text}");
+        }
     }
 
     #[test]

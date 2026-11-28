@@ -13,7 +13,7 @@ pub fn hash(password: &str) -> Result<String> {
     }
     let hash = Argon2::default()
         .hash_password(password.as_bytes())
-        .map_err(|e| anyhow!("hashen mislukt: {e}"))?;
+        .map_err(|e| anyhow!("hashing failed: {e}"))?;
     Ok(hash.to_string())
 }
 

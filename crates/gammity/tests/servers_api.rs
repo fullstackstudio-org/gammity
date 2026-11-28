@@ -35,6 +35,7 @@ fn hash(password: &str) -> String {
 struct Tokens {
     observer: String,
     operator: String,
+    admin: String,
 }
 
 fn config(tokens: &[(&str, &str, &str)], extra: &str) -> String {
@@ -60,15 +61,24 @@ fn config(tokens: &[(&str, &str, &str)], extra: &str) -> String {
 async fn start(tag: &str, extra: &str) -> (Server, Tokens) {
     let (observer, observer_hash) = gammity_api::auth::new_api_token().unwrap();
     let (operator, operator_hash) = gammity_api::auth::new_api_token().unwrap();
+    let (admin, admin_hash) = gammity_api::auth::new_api_token().unwrap();
     let text = config(
         &[
             ("obs", "observer", &observer_hash),
             ("ops", "operator", &operator_hash),
+            ("adm", "admin", &admin_hash),
         ],
         extra,
     );
     let s = Server::start(tag, &text).await;
-    (s, Tokens { observer, operator })
+    (
+        s,
+        Tokens {
+            observer,
+            operator,
+            admin,
+        },
+    )
 }
 
 async fn send(
@@ -268,7 +278,67 @@ async fn a_picture_url_is_a_redirect_and_validation_checks_the_field() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn servers_list_hides_tokens_from_observers_and_the_overview_asks_each_server() {
+async fn concurrent_picture_uploads_leave_one_consistent_picture() {
+    let (s, t) = start("image-race", "").await;
+    let s = std::sync::Arc::new(s);
+    let op = bearer(&t.operator);
+    let rev = revision(&s);
+    // Eight uploads with the same revision, each with its own content: one wins, the others
+    // get 409, and the file on disk is the winner's.
+    let bodies: Vec<Vec<u8>> = (0u8..8).map(|i| [PNG, &[i; 64][..]].concat()).collect();
+    let mut tasks = Vec::new();
+    for body in bodies.clone() {
+        let (s, op, rev) = (std::sync::Arc::clone(&s), op.clone(), rev.clone());
+        tasks.push(tokio::spawn(async move {
+            let (r, _) = send(
+                &s,
+                Method::POST,
+                "/api/v1/streams/a/image",
+                &[("authorization", &op), ("if-match", &rev)],
+                body.clone(),
+            )
+            .await;
+            (r.status, body)
+        }));
+    }
+    let mut won = Vec::new();
+    for task in tasks {
+        let (status, body) = task.await.unwrap();
+        match status {
+            StatusCode::OK => won.push(body),
+            StatusCode::CONFLICT => {}
+            other => panic!("unexpected status {other}"),
+        }
+    }
+    assert_eq!(won.len(), 1, "exactly one upload commits");
+    let stored = s.dir.join("data/images/a.png");
+    assert_eq!(std::fs::read(&stored).unwrap(), won[0]);
+    assert_eq!(
+        s.store.config().stream("a").unwrap().image.as_deref(),
+        Some("images/a.png")
+    );
+    // No scratch files stay behind.
+    let names: Vec<String> = std::fs::read_dir(s.dir.join("data/images"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["a.png"], "{names:?}");
+
+    // A refused upload (stale revision) keeps the stored picture.
+    let (r, _) = send(
+        &s,
+        Method::POST,
+        "/api/v1/streams/a/image",
+        &[("authorization", &op), ("if-match", &rev)],
+        [PNG, &[0xEE; 64][..]].concat(),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.text);
+    assert_eq!(std::fs::read(&stored).unwrap(), won[0]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn servers_list_gives_tokens_to_admins_only_and_the_overview_asks_each_server() {
     // Server B is the remote one; A lists it with B's observer token.
     let (b, b_tokens) = start("servers-b", "").await;
     let extra = format!(
@@ -298,11 +368,30 @@ async fn servers_list_hides_tokens_from_observers_and_the_overview_asks_each_ser
     );
     assert_eq!(list[1]["has_token"], false);
 
+    // Operators get no token either (they use the overview or paste a token of their own).
     let (r, _) = send(
         &a,
         Method::GET,
         "/api/v1/servers",
         &[("authorization", &bearer(&t.operator))],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let list = r.json()["data"].clone();
+    assert!(
+        list[0].get("token").is_none(),
+        "operators never see a token: {list}"
+    );
+    assert_eq!(list[0]["has_token"], true);
+    assert!(!r.text.contains(&b_tokens.observer), "{}", r.text);
+
+    // Admins get the token.
+    let (r, _) = send(
+        &a,
+        Method::GET,
+        "/api/v1/servers",
+        &[("authorization", &bearer(&t.admin))],
         Vec::new(),
     )
     .await;
@@ -342,6 +431,7 @@ async fn servers_list_hides_tokens_from_observers_and_the_overview_asks_each_ser
     assert_eq!(all[2]["name"], "down");
     assert_eq!(all[2]["reachable"], false);
     assert!(all[2]["error"].is_string());
+    assert!(!r.text.contains(&b_tokens.observer), "{}", r.text);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

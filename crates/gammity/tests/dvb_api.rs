@@ -1033,3 +1033,63 @@ async fn streams_are_made_from_scan_results_preview_first() {
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn adapter_key_material_is_redacted_and_kept_on_replace() {
+    const KEY: &str = "A1B2C3D4E5F6";
+    let h = Harness::start("secrets").await;
+    let rev = h.revision().await;
+    let r = h
+        .call(
+            &h.admin,
+            Method::PUT,
+            "/api/v1/adapters/off",
+            Some(&rev),
+            Some(json!({
+                "id": "off", "enabled": false, "adapter": 1,
+                "tune": { "system": "dvbt", "frequency_mhz": 482 },
+                "descramble": { "type": "biss", "key": KEY }
+            })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    // Neither the REST detail nor the WebSocket detail shows the key, not even to an admin.
+    for token in [&h.observer, &h.admin] {
+        let r = h
+            .call(token, Method::GET, "/api/v1/adapters/off", None, None)
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        assert_eq!(r.body["data"]["config"]["descramble"]["key"], "***");
+        assert!(!r.body.to_string().contains(KEY), "{}", r.body);
+    }
+    let mut client = h.ws(&h.observer).await;
+    next_of(&mut client, "hello").await;
+    send(
+        &mut client,
+        &json!({ "type": "subscribe", "topics": ["adapter:off"] }),
+    )
+    .await;
+    let detail = next_of(&mut client, "adapter.detail").await;
+    assert_eq!(detail["config"]["descramble"]["key"], "***");
+    assert!(!detail.to_string().contains(KEY), "{detail}");
+
+    // The redacted config sent back (with another change) keeps the stored key.
+    let mut back = h.get("/api/v1/adapters/off").await.body["data"]["config"].clone();
+    back["name"] = json!("Renamed");
+    let rev = h.revision().await;
+    let r = h
+        .call(
+            &h.admin,
+            Method::PUT,
+            "/api/v1/adapters/off",
+            Some(&rev),
+            Some(back),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let file = std::fs::read_to_string(h.dir.join("gammity.json")).unwrap();
+    assert!(file.contains(KEY), "the stored key was kept");
+    assert!(file.contains("Renamed"));
+    assert!(!file.contains("\"***\""));
+}

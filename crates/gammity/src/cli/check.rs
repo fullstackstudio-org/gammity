@@ -44,32 +44,11 @@ fn print_inputs(config: &gammity_config::Config) {
     }
 }
 
-/// Hides secrets in an input: the passphrase, header values and credentials inside the URL.
-/// `${env:NAME}` references stay visible, they are not secret themselves.
+/// Hides secrets in an input the way the API does (see [`gammity_config::redact`]):
+/// passphrase, header values, user info and query values of the URL. `${env:NAME}`
+/// references stay visible, they are not secret themselves.
 fn redact(value: &mut serde_json::Value) {
-    let Some(object) = value.as_object_mut() else {
-        return;
-    };
-    let hide = |v: &mut serde_json::Value| {
-        if v.as_str().is_some_and(|s| !s.starts_with("${env:")) {
-            *v = "***".into();
-        }
-    };
-    if let Some(passphrase) = object.get_mut("passphrase") {
-        hide(passphrase);
-    }
-    if let Some(headers) = object.get_mut("headers").and_then(|h| h.as_object_mut()) {
-        headers.values_mut().for_each(hide);
-    }
-    if let Some(url) = object.get_mut("url")
-        && let Some(text) = url.as_str()
-        && let Some((scheme, rest)) = text.split_once("://")
-    {
-        let (authority, tail) = rest.find('/').map_or((rest, ""), |n| rest.split_at(n));
-        if let Some((_, host)) = authority.split_once('@') {
-            *url = format!("{scheme}://***@{host}{tail}").into();
-        }
-    }
+    gammity_config::redact::redact(value);
 }
 
 #[cfg(test)]
@@ -82,13 +61,13 @@ mod tests {
         let mut v = json!({
             "type": "srt", "passphrase": "0123456789abc",
             "headers": { "Authorization": "Bearer x", "X-Key": "${env:KEY}" },
-            "url": "http://user:pw@host/path"
+            "url": "http://user:pw@host/path?token=t"
         });
         redact(&mut v);
         assert_eq!(v["passphrase"], "***");
         assert_eq!(v["headers"]["Authorization"], "***");
         assert_eq!(v["headers"]["X-Key"], "${env:KEY}");
-        assert_eq!(v["url"], "http://***@host/path");
+        assert_eq!(v["url"], "http://***@host/path?token=***");
         let mut plain = json!({ "url": "http://host/a@b" });
         redact(&mut plain);
         assert_eq!(plain["url"], "http://host/a@b");

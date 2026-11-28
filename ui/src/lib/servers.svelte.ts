@@ -1,6 +1,6 @@
 // The other gammity servers of `ui.servers` and the switch between them. The list comes from this
-// server (`GET /servers`); operators and admins get the API token of a server with it, observers
-// (or a server without a configured token) can paste a token, which lives in this tab only
+// server (`GET /servers`); admins get the API token of a server with it, operators and observers
+// (or anyone, for a server without a configured token) can paste a token, which lives in this tab only
 // (sessionStorage) and is never sent anywhere but to that server.
 
 import { api, ApiFailure } from './api';

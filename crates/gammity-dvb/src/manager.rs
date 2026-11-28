@@ -222,7 +222,8 @@ impl AdapterManager {
     /// everything but [`AdapterChange::Removed`]).
     ///
     /// - `Added`: start; `Removed`: stop.
-    /// - `Live` (name, `max_filters`): the new config is used for planning, nothing retunes.
+    /// - `Live` (name, `max_filters`, `ci.enabled`/`max_services`/`ca_delay_s`): the new
+    ///   config is used for planning and reaches the CA hook, nothing retunes.
     /// - `Retune`: retune in place; the source in the registry keeps running.
     /// - `Restart`: close every descriptor and open again; the source keeps running too.
     ///

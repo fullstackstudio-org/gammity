@@ -136,7 +136,7 @@ How a check looks:
 
 | Part | Value |
 | --- | --- |
-| Request | `GET <url>?<query><the client's query parameters>`. The client's parameters are forwarded as they are (so `token`, and whatever else the portal put in the URL, arrive unchanged), after the fixed `query` of the backend. |
+| Request | `GET <url>?<query><the client's query parameters>`. The client's parameters are forwarded as they are (so `token`, and whatever else the portal put in the URL, arrive unchanged), after the fixed `query` of the backend. A client parameter with the name of a fixed one (from `query` or the query of `url`) is dropped, so a client cannot override or repeat the backend's own values. |
 | Headers | `X-Session-ID` (gammity session on re-checks), `X-Channel-ID` (stream id), `X-Real-IP`, `X-Real-Path` (the request path, `/play/<stream>` when unknown), `X-Real-UA`, `X-Real-Host`, plus `X-Gammity-Protocol` and `X-Gammity-Packages`, and the backend's own `headers`. |
 | SRT callers | No query exists, so `token` (the `s` field of the stream id) is sent as the only parameter. |
 | Answer | `200` admits, `401` and `403` refuse, anything else, a transport error or a timeout follows `on_error`. The header `X-Session-Name` names the user (shown in the dashboard); an optional JSON body works as for `http` backends. |

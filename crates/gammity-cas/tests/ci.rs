@@ -11,7 +11,10 @@
 
 use std::{
     collections::HashMap,
-    sync::Arc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -23,11 +26,17 @@ use gammity_cas::{
         fake_scramble,
     },
 };
-use gammity_config::{diff::AdapterChange, model::Adapter};
+use gammity_config::{
+    diff::{AdapterChange, adapter_change},
+    model::Adapter,
+};
 use gammity_core::{Demand, SourceRegistry, TaskTracker};
 use gammity_dvb::{
-    AdapterManager, CiProgramState, CiState, ManagerOptions, ManualClock,
-    backend::fake::{CamScript, DeviceScript, FakeBackend, Scenario, TransponderScript},
+    AdapterManager, CaDevice, CaSlotInfo, CiProgramState, CiState, CiTsPipe, ManagerOptions,
+    ManualClock,
+    backend::fake::{
+        CamScript, DeviceScript, FakeBackend, FakeCaFactory, Scenario, TransponderScript,
+    },
     testing::{MptsSpec, ProgramSpec, build_mpts},
 };
 
@@ -566,4 +575,323 @@ async fn an_external_ci_card_descrambles_a_multiplex_for_three_streams() {
     assert_eq!(cam.active_programs(), [101, 102, 103]);
     feeder.abort();
     manager.shutdown().await;
+}
+
+// ---- reloads and stop/start races ---------------------------------------------------------
+
+/// The fake CAMs behind a driver-like layer: optionally one open CA device per slot at a time
+/// (`EBUSY` otherwise, like a real driver), and a device whose next `receive` hangs for a
+/// while, like a slow driver call.
+struct Driver {
+    cams: Arc<FakeCamFactory>,
+    exclusive: bool,
+    /// CA devices open right now.
+    open: Arc<AtomicUsize>,
+    /// Opens refused because another device was open.
+    busy: AtomicUsize,
+    /// Number of the last opened device.
+    opened: AtomicUsize,
+    /// The device whose next `receive` hangs, and for how long.
+    stall: Arc<Mutex<Option<(usize, Duration)>>>,
+    /// Set when the hanging `receive` began.
+    stalling: Arc<AtomicBool>,
+}
+
+struct DriverDevice {
+    number: usize,
+    inner: Box<dyn CaDevice>,
+    open: Arc<AtomicUsize>,
+    stall: Arc<Mutex<Option<(usize, Duration)>>>,
+    stalling: Arc<AtomicBool>,
+}
+
+impl Drop for DriverDevice {
+    fn drop(&mut self) {
+        self.open.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl CaDevice for DriverDevice {
+    fn reset(&mut self) -> std::io::Result<()> {
+        self.inner.reset()
+    }
+
+    fn slot_info(&mut self) -> std::io::Result<CaSlotInfo> {
+        self.inner.slot_info()
+    }
+
+    fn send(&mut self, tcid: u8, tpdu: &[u8]) -> std::io::Result<()> {
+        self.inner.send(tcid, tpdu)
+    }
+
+    fn receive(&mut self, buf: &mut Vec<u8>, timeout: Duration) -> std::io::Result<Option<u8>> {
+        let stall = {
+            let mut stall = self.stall.lock().unwrap();
+            match *stall {
+                Some((number, duration)) if number == self.number => {
+                    *stall = None;
+                    Some(duration)
+                }
+                _ => None,
+            }
+        };
+        if let Some(duration) = stall {
+            self.stalling.store(true, Ordering::SeqCst);
+            // Hangs and then reports nothing: the stalled thread takes no TPDU of the CAM.
+            std::thread::sleep(duration);
+            return Ok(None);
+        }
+        self.inner.receive(buf, timeout)
+    }
+}
+
+impl FakeCaFactory for Driver {
+    fn open_ca(&self, script: &CamScript) -> std::io::Result<Box<dyn CaDevice>> {
+        if self.exclusive && self.open.load(Ordering::SeqCst) > 0 {
+            self.busy.fetch_add(1, Ordering::SeqCst);
+            return Err(std::io::Error::from_raw_os_error(16)); // EBUSY
+        }
+        let inner = self.cams.open_ca(script)?;
+        self.open.fetch_add(1, Ordering::SeqCst);
+        let number = self.opened.fetch_add(1, Ordering::SeqCst) + 1;
+        Ok(Box::new(DriverDevice {
+            number,
+            inner,
+            open: Arc::clone(&self.open),
+            stall: Arc::clone(&self.stall),
+            stalling: Arc::clone(&self.stalling),
+        }))
+    }
+
+    fn open_ci_ts(&self, script: &CamScript) -> std::io::Result<CiTsPipe> {
+        self.cams.open_ci_ts(script)
+    }
+
+    fn descramble(&self, adapter: u32, data: &mut [u8]) {
+        self.cams.descramble(adapter, data);
+    }
+}
+
+impl Driver {
+    /// Makes the next `receive` of the device opened last hang for `duration`, and waits
+    /// until it hangs.
+    async fn stall_current(&self, duration: Duration) {
+        self.stalling.store(false, Ordering::SeqCst);
+        *self.stall.lock().unwrap() = Some((self.opened.load(Ordering::SeqCst), duration));
+        wait_until("the device call to hang", Duration::from_secs(5), || {
+            self.stalling.load(Ordering::SeqCst)
+        })
+        .await;
+    }
+}
+
+fn driver_rig(exclusive: bool) -> (Rig, Arc<Driver>) {
+    let backend = FakeBackend::new(Scenario {
+        devices: vec![
+            DeviceScript::new(0, 0).with_transponder(transponder(498.0, scrambled_mpts(false))),
+        ],
+        cams: vec![CamScript::default()],
+    });
+    let cams = Arc::new(FakeCamFactory::new());
+    let driver = Arc::new(Driver {
+        cams: Arc::clone(&cams),
+        exclusive,
+        open: Arc::new(AtomicUsize::new(0)),
+        busy: AtomicUsize::new(0),
+        opened: AtomicUsize::new(0),
+        stall: Arc::new(Mutex::new(None)),
+        stalling: Arc::new(AtomicBool::new(false)),
+    });
+    backend.set_ca_factory(Arc::clone(&driver) as _);
+    let service = CiService::new();
+    let manager = AdapterManager::new(
+        Arc::new(backend),
+        ManagerOptions {
+            time_unit: UNIT,
+            sleeper: Arc::new(ManualClock::new()),
+            ca_hooks: Arc::new(service.clone()),
+            ..ManagerOptions::default()
+        },
+    );
+    let rig = Rig {
+        manager,
+        registry: SourceRegistry::new(TaskTracker::new()),
+        cams,
+        service,
+    };
+    (rig, driver)
+}
+
+/// Applies a config change of adapter `a1` the way a reload does: the diff decides the kind.
+async fn reload(rig: &Rig, old: &Adapter, new: &Adapter, expected: AdapterChange) {
+    let change = adapter_change(old, new).unwrap();
+    assert_eq!(change, expected, "{old:?} -> {new:?}");
+    rig.manager.apply("a1", change, Some(new)).await.unwrap();
+}
+
+fn all_descrambling(stats: &[Arc<DescrambleStats>]) -> bool {
+    stats
+        .iter()
+        .all(|s| s.state() == DescrambleState::Descrambling)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reload_that_flips_ci_enabled_stops_and_starts_the_cam() {
+    let (rig, driver) = driver_rig(false);
+    let stats = want(&rig.service, &[101]);
+    let on = adapter(498, serde_json::json!({}));
+    let off = adapter(498, serde_json::json!({ "enabled": false }));
+    rig.manager.start(&on).unwrap();
+    let factory = rig.manager.source_factory_for("a1");
+    let _one = rig
+        .registry
+        .subscribe(&factory, Demand::programs([101]))
+        .unwrap();
+    wait_until("descrambling", Duration::from_secs(10), || {
+        all_descrambling(&stats)
+    })
+    .await;
+
+    // Disabled: the CAM thread stops, closes the CA device, the status and the input are off.
+    reload(&rig, &on, &off, AdapterChange::Live).await;
+    wait_until("the CA device closed", Duration::from_secs(5), || {
+        driver.open.load(Ordering::SeqCst) == 0
+    })
+    .await;
+    assert!(ci_status(&rig).is_none());
+    assert_eq!(stats[0].state(), DescrambleState::Off);
+
+    // Enabled again: a new CAM thread opens the device and descrambles.
+    reload(&rig, &off, &on, AdapterChange::Live).await;
+    wait_until("descrambling again", Duration::from_secs(10), || {
+        all_descrambling(&stats) && driver.open.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    assert_eq!(driver.opened.load(Ordering::SeqCst), 2);
+    assert!(ci_status(&rig).is_some_and(|s| s.state == CiState::Ready));
+    rig.manager.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reload_that_changes_max_services_reaches_the_running_cam() {
+    let (rig, _driver) = driver_rig(false);
+    let stats = want(&rig.service, &[101, 102, 103]);
+    let unlimited = adapter(498, serde_json::json!({}));
+    let two = adapter(498, serde_json::json!({ "max_services": 2 }));
+    rig.manager.start(&unlimited).unwrap();
+    let factory = rig.manager.source_factory_for("a1");
+    let _all = rig
+        .registry
+        .subscribe(&factory, Demand::programs([101, 102, 103]))
+        .unwrap();
+    wait_until(
+        "three programs descrambling",
+        Duration::from_secs(10),
+        || all_descrambling(&stats),
+    )
+    .await;
+
+    reload(&rig, &unlimited, &two, AdapterChange::Live).await;
+    wait_until("ci_limit for the third", Duration::from_secs(10), || {
+        stats[2].state() == DescrambleState::CiLimit && all_descrambling(&stats[..2])
+    })
+    .await;
+    let cam = cam(&rig).await;
+    wait_until(
+        "the CAM keeps two programs",
+        Duration::from_secs(10),
+        || cam.active_programs() == [101, 102],
+    )
+    .await;
+
+    // And back: all three again.
+    reload(&rig, &two, &unlimited, AdapterChange::Live).await;
+    wait_until("three programs again", Duration::from_secs(10), || {
+        all_descrambling(&stats)
+    })
+    .await;
+    rig.manager.shutdown().await;
+}
+
+/// A stop and a start in quick succession while the old CAM thread hangs in a device call
+/// longer than the new one waits for it: the old thread must not set the inputs (or the
+/// status) of the new run to `off` when it finally ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fast_stop_and_start_keeps_the_status_of_the_new_cam() {
+    let (rig, driver) = driver_rig(false);
+    let stats = want(&rig.service, &[101]);
+    let on = adapter(498, serde_json::json!({}));
+    let off = adapter(498, serde_json::json!({ "enabled": false }));
+    rig.manager.start(&on).unwrap();
+    let factory = rig.manager.source_factory_for("a1");
+    let _one = rig
+        .registry
+        .subscribe(&factory, Demand::programs([101]))
+        .unwrap();
+    wait_until("descrambling", Duration::from_secs(10), || {
+        all_descrambling(&stats)
+    })
+    .await;
+
+    // Longer than the new thread waits for the old one (2 s).
+    let hang = Duration::from_millis(3_000);
+    driver.stall_current(hang).await;
+    let stalled = Instant::now();
+    reload(&rig, &on, &off, AdapterChange::Live).await;
+    reload(&rig, &off, &on, AdapterChange::Live).await;
+    wait_until("the new CAM descrambling", Duration::from_secs(15), || {
+        all_descrambling(&stats) && ci_status(&rig).is_some_and(|s| s.state == CiState::Ready)
+    })
+    .await;
+    // Until well after the old thread ended, the state stays.
+    while stalled.elapsed() < hang + Duration::from_millis(700) {
+        assert_eq!(stats[0].state(), DescrambleState::Descrambling);
+        assert!(
+            ci_status(&rig).is_some_and(|s| s.state == CiState::Ready),
+            "{:?}",
+            ci_status(&rig)
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        driver.open.load(Ordering::SeqCst),
+        1,
+        "the old device closed"
+    );
+    rig.manager.shutdown().await;
+}
+
+/// With a driver that allows one open CA device, the new CAM thread waits for the old one
+/// to close it instead of failing with `EBUSY`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fast_stop_and_start_waits_for_the_old_thread_to_close_the_device() {
+    let (rig, driver) = driver_rig(true);
+    let stats = want(&rig.service, &[101]);
+    let on = adapter(498, serde_json::json!({}));
+    let off = adapter(498, serde_json::json!({ "enabled": false }));
+    rig.manager.start(&on).unwrap();
+    let factory = rig.manager.source_factory_for("a1");
+    let _one = rig
+        .registry
+        .subscribe(&factory, Demand::programs([101]))
+        .unwrap();
+    wait_until("descrambling", Duration::from_secs(10), || {
+        all_descrambling(&stats)
+    })
+    .await;
+
+    driver.stall_current(Duration::from_millis(400)).await;
+    reload(&rig, &on, &off, AdapterChange::Live).await;
+    reload(&rig, &off, &on, AdapterChange::Live).await;
+    wait_until("the new CAM descrambling", Duration::from_secs(15), || {
+        all_descrambling(&stats) && driver.opened.load(Ordering::SeqCst) == 2
+    })
+    .await;
+    assert_eq!(
+        driver.busy.load(Ordering::SeqCst),
+        0,
+        "the new thread opened the device while the old one still held it"
+    );
+    assert!(ci_status(&rig).is_some_and(|s| s.state == CiState::Ready));
+    rig.manager.shutdown().await;
 }

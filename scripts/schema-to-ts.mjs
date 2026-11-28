@@ -88,9 +88,9 @@ function ts(node, indent = '') {
       if (node.properties) return object(node, indent);
       // Only annotations (for example serde_json::Value with a doc comment): any value.
       if (Object.keys(node).every((k) => k === 'description' || k === 'title')) return 'unknown';
-      return fail('onbekend schemaknooppunt', node);
+      return fail('unknown schema node', node);
     default:
-      return fail('onbekend type', node);
+      return fail('unknown type', node);
   }
 }
 

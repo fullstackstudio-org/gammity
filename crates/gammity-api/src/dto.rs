@@ -1780,7 +1780,7 @@ pub struct UiServerInfo {
     pub url: String,
     /// Whether the config holds an API token for it.
     pub has_token: bool,
-    /// The API token, only for callers with the operator or admin role.
+    /// The API token, only for callers with the admin role.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub token: Option<String>,
 }

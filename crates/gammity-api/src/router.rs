@@ -305,7 +305,7 @@ pub(crate) fn fail(
 }
 
 async fn api_not_found() -> Response {
-    fail(StatusCode::NOT_FOUND, "not_found", "onbekend pad", &[])
+    fail(StatusCode::NOT_FOUND, "not_found", "unknown path", &[])
 }
 
 // ---- access guard ----------------------------------------------------------------------
@@ -607,7 +607,7 @@ async fn reload_config(State(api): State<ApiState>) -> Response {
         Err(_) => fail(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
-            "herladen is mislukt",
+            "the reload failed",
             &[],
         ),
     }

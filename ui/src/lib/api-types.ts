@@ -2581,7 +2581,7 @@ export interface UiServerInfo {
   has_token: boolean;
   /** Display name. */
   name: string;
-  /** The API token, only for callers with the operator or admin role. */
+  /** The API token, only for callers with the admin role. */
   token?: string | null;
   /** Base URL of its API (no trailing slash). */
   url: string;
