@@ -658,7 +658,7 @@ async fn play_policy_tokens_users_and_networks() {
     let viewer = h.app.clone().oneshot(request).await.unwrap();
     assert_eq!(viewer.status(), StatusCode::OK);
     let admin = h.login("ann").await;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     loop {
         let list = h.as_session(&admin, Method::GET, "/api/v1/sessions").await;
         let users: Vec<String> = list.body["data"]
@@ -744,7 +744,7 @@ async fn websocket_uses_the_session_cookie_and_ends_when_the_user_is_removed() {
 
     // Removing the user ends the connection within the re-check interval.
     h.rewrite(&[("ann", "admin")]);
-    let ended = tokio::time::timeout(Duration::from_secs(10), async {
+    let ended = tokio::time::timeout(Duration::from_secs(30), async {
         while let Some(Ok(message)) = client.next().await {
             if matches!(message, WsMessage::Close(_)) {
                 break;

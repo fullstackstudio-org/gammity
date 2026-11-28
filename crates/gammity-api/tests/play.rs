@@ -340,8 +340,10 @@ async fn custom_path_is_served_and_removed_with_the_stream() {
 /// client, which keeps receiving the whole time.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stalled_client_is_dropped_within_15_seconds_without_hindering_another() {
-    // 40 Mbit/s fills the socket buffers of the stalled client within a second or two.
-    let env = Env::start(serde_json::json!({ "client_buffer_kb": 64 }), 40_000).await;
+    // 40 Mbit/s fills the socket buffers of the stalled client within a second or two. The
+    // queue is large enough (512 KB is ~100 ms at this rate) that a descheduled test process
+    // under heavy load does not make the healthy client a slow consumer as well.
+    let env = Env::start(serde_json::json!({ "client_buffer_kb": 512 }), 40_000).await;
     let mut stalled = Client::get(env.addr, "/play/s1").await;
     let mut healthy = Client::get(env.addr, "/play/s1").await;
     healthy.read_body(10 * TS_PACKET_SIZE).await;

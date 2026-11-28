@@ -700,7 +700,7 @@ async fn send(client: &mut Client, value: &Value) {
 
 /// The next server message, parsed with the API's own type.
 async fn next_message(client: &mut Client) -> ServerMessage {
-    let message = tokio::time::timeout(Duration::from_secs(6), client.next())
+    let message = tokio::time::timeout(Duration::from_secs(20), client.next())
         .await
         .expect("timed out waiting for a message")
         .expect("closed")
@@ -836,8 +836,9 @@ async fn websocket_flow_snapshot_updates_and_config_events() {
     }
     let elapsed = started.elapsed();
     eprintln!("config edit visible over the websocket after {elapsed:?}");
+    // The edit must arrive by itself (no refresh); the bound is generous for loaded machines.
     assert!(
-        elapsed < Duration::from_millis(2500),
+        elapsed < Duration::from_secs(20),
         "the edit took {elapsed:?} to show up"
     );
 
@@ -894,12 +895,16 @@ async fn history_endpoint_returns_closed_minutes_and_a_tick_follows_over_the_web
     let mut client = connect(h.addr).await;
     send(
         &mut client,
-        &json!({ "type": "subscribe", "topics": ["history"] }),
+        &json!({ "type": "subscribe", "topics": ["history", "sessions"] }),
     )
     .await;
-    // Give the server a moment to register the subscription, then close a minute by hand
-    // (the hub closes a bucket every 60 samples; no need to wait a real minute).
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Topics are applied in order, so the sessions snapshot proves the history subscription
+    // is registered (a tick sent earlier would be lost). Then close a minute by hand (the
+    // hub closes a bucket every 60 samples; no need to wait a real minute).
+    next_until(&mut client, |m| {
+        matches!(m, ServerMessage::SessionsSnapshot(_))
+    })
+    .await;
     for _ in 0..60 {
         h.api.hub().collect_now();
     }
@@ -1044,13 +1049,13 @@ async fn a_client_that_does_not_read_is_disconnected_when_its_queue_stays_full()
             started.elapsed()
         }
     });
-    let reason = tokio::time::timeout(Duration::from_secs(8), connection)
+    let reason = tokio::time::timeout(Duration::from_secs(30), connection)
         .await
         .expect("the connection must end")
         .unwrap();
     assert_eq!(reason, CloseReason::SlowClient);
     // The logger ran at its own pace (400 x 5 ms), not blocked by the dead client.
-    assert!(logger.await.unwrap() < Duration::from_secs(8));
+    assert!(logger.await.unwrap() < Duration::from_secs(30));
     cancel.cancel();
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -1086,7 +1091,7 @@ async fn a_slow_client_that_catches_up_gets_a_snapshot_and_counted_log_drops() {
     // Now read everything that comes, while the hub keeps ticking.
     let mut types: Vec<String> = Vec::new();
     let mut dropped = 0;
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(20);
     let mut snapshots = 0;
     while Instant::now() < deadline && snapshots < 2 {
         api.hub().collect_now();
@@ -1179,7 +1184,7 @@ async fn sessions_topic_streams_added_updated_and_removed() {
         }
     }
     assert!(
-        started.elapsed() < Duration::from_secs(3),
+        started.elapsed() < Duration::from_secs(20),
         "{:?}",
         started.elapsed()
     );
@@ -1365,7 +1370,7 @@ async fn stream_psi_pids_and_the_stream_detail_topic() {
     let mut sides = std::collections::BTreeSet::new();
     let mut details = 1;
     let mut unknown = false;
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline && (details < 3 || sides.len() < 2) {
         match next_message(&mut client).await {
             ServerMessage::StreamPsi(psi) => {

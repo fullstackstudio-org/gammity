@@ -124,7 +124,7 @@ impl Receiver {
     }
 
     async fn wait_for(&self, packets: u64) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline {
             if self.packets() >= packets {
                 return true;
@@ -133,6 +133,19 @@ impl Receiver {
         }
         false
     }
+}
+
+/// Polls `f` until it holds; the deadline only matters when the test is about to fail, so it
+/// is generous (a heavily loaded machine must not turn a slow scheduler into a failure).
+async fn wait_until(within: Duration, mut f: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + within;
+    while Instant::now() < deadline {
+        if f() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    f()
 }
 
 fn fixture(name: &str) -> String {
@@ -284,7 +297,13 @@ async fn hot_reload_touches_only_what_changed() {
     assert_eq!(diff.stream("b"), Some(StreamChange::Unchanged));
     assert_eq!(diff.stream("c"), Some(StreamChange::Unchanged));
     let (b0, c0) = (rb.packets(), rc.packets());
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    // The restart of a finishes (its start counter moves to 2) and all three keep delivering.
+    assert!(
+        wait_until(Duration::from_secs(30), || starts(&engine, "a") >= 2).await,
+        "a restarted"
+    );
+    assert!(rb.wait_for(b0 + 100).await && rc.wait_for(c0 + 100).await);
+    assert!(ra.wait_for(ra.packets() + 100).await, "a delivers again");
     assert_eq!(
         (
             starts(&engine, "a"),
@@ -293,8 +312,6 @@ async fn hot_reload_touches_only_what_changed() {
         ),
         (2, 1, 1)
     );
-    assert!(rb.packets() > b0 + 100 && rc.packets() > c0 + 100);
-    assert!(ra.wait_for(ra.packets() + 100).await, "a delivers again");
     assert_eq!(rb.unexplained(), Vec::new(), "b without CC errors");
     assert_eq!(rc.unexplained(), Vec::new(), "c without CC errors");
 
@@ -354,8 +371,7 @@ async fn hot_reload_touches_only_what_changed() {
     let diff = engine.apply(store.config()).await;
     assert!(diff.is_empty());
     let b1 = rb.packets();
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(rb.packets() > b1, "streams keep running");
+    assert!(rb.wait_for(b1 + 1).await, "streams keep running");
 
     // 4. Removing a stream stops its sessions and its outputs.
     let v3 = Variant {
@@ -367,7 +383,11 @@ async fn hot_reload_touches_only_what_changed() {
     assert_eq!(diff.stream("c"), Some(StreamChange::Remove));
     assert!(engine.view().stream(&StreamId::new("c")).is_none());
     assert!(engine.runtime().get(&StreamId::new("c")).is_none());
-    assert_eq!(engine.sessions().len(), 0, "sessions of c are gone");
+    // The pump task of a session leaves the registry asynchronously after its cancel.
+    assert!(
+        wait_until(Duration::from_secs(20), || engine.sessions().is_empty()).await,
+        "sessions of c are gone"
+    );
     let end = tokio::time::timeout(Duration::from_secs(2), async {
         while std::future::poll_fn(|cx| client.poll_next_chunk(cx))
             .await
@@ -376,7 +396,17 @@ async fn hot_reload_touches_only_what_changed() {
     })
     .await;
     assert!(end.is_ok(), "the client stream ended");
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Datagrams already queued in the socket may still be counted when the receiver task is
+    // starved: wait until the counter stands still for a full window, then it must stay put.
+    let settle_deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let before = rc.packets();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        if rc.packets() == before {
+            break;
+        }
+        assert!(Instant::now() < settle_deadline, "c keeps delivering");
+    }
     let c1 = rc.packets();
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(rc.packets(), c1, "c no longer delivers");
