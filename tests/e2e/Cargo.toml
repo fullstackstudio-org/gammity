@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 bytes.workspace = true
+flate2.workspace = true
 gammity-srt.workspace = true
 gammity-ts.workspace = true
 serde_json.workspace = true

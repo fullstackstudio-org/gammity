@@ -399,6 +399,29 @@
       ],
       "type": "object"
     },
+    "EpgBrief": {
+      "description": "A programme in short: what a channel list shows as now and next.",
+      "properties": {
+        "start": {
+          "description": "RFC 3339 start time (UTC).",
+          "type": "string"
+        },
+        "stop": {
+          "description": "RFC 3339 end time (UTC).",
+          "type": "string"
+        },
+        "title": {
+          "description": "The first title.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "start",
+        "stop"
+      ],
+      "type": "object"
+    },
     "EpgChannelInfo": {
       "description": "`GET /epg/channels`: one channel of one source.",
       "properties": {
@@ -425,6 +448,28 @@
             "$ref": "#/$defs/EpgText"
           },
           "type": "array"
+        },
+        "next": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EpgBrief"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The programme after it, if any."
+        },
+        "now": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EpgBrief"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The programme on air now, if any."
         },
         "source": {
           "description": "Id of the source.",
@@ -507,6 +552,187 @@
         "sections",
         "invalid_sections",
         "dropped_sections"
+      ],
+      "type": "object"
+    },
+    "EpgExportState": {
+      "description": "How the last build of an EPG export went.",
+      "oneOf": [
+        {
+          "const": "pending",
+          "description": "Nothing built yet (waiting for the sources).",
+          "type": "string"
+        },
+        {
+          "const": "ok",
+          "description": "The last build and file write succeeded.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "The last build or file write failed; the last good document is still served.",
+          "type": "string"
+        }
+      ]
+    },
+    "EpgExportStatus": {
+      "description": "`GET /epg/exports`: one XMLTV export and its status.",
+      "properties": {
+        "api_xml": {
+          "description": "API path of the plain document for logged-in users.",
+          "type": "string"
+        },
+        "builds": {
+          "description": "Builds so far.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "bytes": {
+          "description": "Size of the uncompressed document in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "channels": {
+          "description": "Channels in the document.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "days": {
+          "description": "Days of programmes in the document.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "etag": {
+          "description": "ETag of the document (without quotes).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file": {
+          "description": "The file the export writes, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gz_bytes": {
+          "description": "Size of the gzip document in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gzip": {
+          "description": "Whether the file is gzip-compressed.",
+          "type": "boolean"
+        },
+        "http": {
+          "description": "Whether the export is served on the play listeners at `url_xml` and `url_gz`.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "Export id.",
+          "type": "string"
+        },
+        "last_build": {
+          "description": "RFC 3339 time of the last build.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_change": {
+          "description": "RFC 3339 time the content last changed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_error": {
+          "description": "Message of the last failure; absent after a success.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_error_at": {
+          "description": "RFC 3339 time of the last failure.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_write": {
+          "description": "RFC 3339 time the file was last written.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "programmes": {
+          "description": "Programmes in the document.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sources": {
+          "description": "Ids of the sources the export reads.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "state": {
+          "$ref": "#/$defs/EpgExportState",
+          "description": "Outcome of the last build."
+        },
+        "url_gz": {
+          "description": "Path of the gzip document on the play listeners (present with `http`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url_xml": {
+          "description": "Path of the plain document on the play listeners (present with `http`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "warnings": {
+          "description": "Notes about the current document: channel id conflicts, sources without data.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "writes": {
+          "description": "File writes so far.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "state",
+        "sources",
+        "days",
+        "gzip",
+        "http",
+        "api_xml",
+        "channels",
+        "programmes",
+        "bytes",
+        "gz_bytes",
+        "builds",
+        "writes",
+        "warnings"
       ],
       "type": "object"
     },
@@ -2958,6 +3184,9 @@
     "epg_channel": {
       "$ref": "#/$defs/EpgChannelInfo"
     },
+    "epg_export": {
+      "$ref": "#/$defs/EpgExportStatus"
+    },
     "epg_now_next": {
       "$ref": "#/$defs/EpgNowNext"
     },
@@ -3017,6 +3246,7 @@
     "epg_source",
     "epg_channel",
     "epg_now_next",
+    "epg_export",
     "select_input",
     "login_request",
     "me"

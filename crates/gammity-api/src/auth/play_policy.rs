@@ -23,6 +23,10 @@
 //! 3. the backend. Its answer supplies the session's user (else the user of step 2), the
 //!    `max_duration` and, with `recheck_s`, periodic re-checks of the running session.
 //!
+//! XMLTV exports (protocol `epg`, the stream is the fixed name `epg`, the output the export
+//! id) use `auth.play` as it is: address lists, `require` and the backend. A signed token is
+//! made for the stream name `epg` and so opens every export.
+//!
 //! The most specific policy wins as a whole: output, then stream, then `auth.play`. For SRT
 //! publishers (protocol `srt_publish`, where the request's output is the input id) the
 //! policy is the input's `publish`, else `auth.publish`; the stream's `play` never applies to
@@ -97,6 +101,9 @@ impl AccessDecider for PolicyDecider {
 pub fn request_policy<'a>(config: &'a Config, request: &AccessRequest) -> &'a PlayPolicy {
     if request.protocol == AccessProtocol::SrtPublish {
         publish_policy(config, request.stream.as_str(), request.output.as_str())
+    } else if request.protocol == AccessProtocol::Epg {
+        // An export is not a stream: the global play policy applies.
+        &config.auth.play
     } else {
         effective_policy(config, request.stream.as_str(), request.output.as_str())
     }

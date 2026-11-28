@@ -4,7 +4,7 @@
 //! A missing tool normally skips the scenario that needs it, with a visible message. Set
 //! `E2E_REQUIRE` to a comma-separated list of tool names (or `all`) to turn a missing tool
 //! into a failure instead: CI requires `ffmpeg,ffprobe`, the Linux test VM requires `all`.
-//! Tool names: `ffmpeg`, `ffprobe`, `ffmpeg-srt`, `tsp`, `srt-live-transmit`.
+//! Tool names: `ffmpeg`, `ffprobe`, `ffmpeg-srt`, `tsp`, `srt-live-transmit`, `xmllint`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -39,6 +39,7 @@ fn available(tool: &str) -> bool {
         "ffmpeg-srt" => runs("ffmpeg", "-version") && ffmpeg_has_srt(),
         "tsp" => runs("tsp", "--version"),
         "srt-live-transmit" => runs("srt-live-transmit", "-version"),
+        "xmllint" => runs("xmllint", "--version"),
         other => panic!("unknown tool name {other:?}"),
     }
 }

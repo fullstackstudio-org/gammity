@@ -581,10 +581,6 @@ impl Validator {
     }
 
     fn epg_export(&mut self, c: &Config, base: &str, e: &EpgExport) {
-        self.warn(
-            base,
-            format!("EPG exports are {NOT_SUPPORTED} and are ignored"),
-        );
         let mut seen: HashMap<&str, usize> = HashMap::new();
         for (j, id) in e.sources.iter().enumerate() {
             if !c.epg.sources.iter().any(|s| &s.id == id) {
@@ -611,10 +607,15 @@ impl Validator {
                 self.error(&format!("{base}.channels"), "channel ids must not be empty");
             }
         }
-        if let Some(template) = &e.channel_id
-            && let Some(problem) = channel_id_template_problem(template)
-        {
-            self.error(&format!("{base}.channel_id"), problem);
+        if let Some(template) = &e.channel_id {
+            if let Some(problem) = channel_id_template_problem(template) {
+                self.error(&format!("{base}.channel_id"), problem);
+            } else if !template.contains('{') {
+                self.warn(
+                    &format!("{base}.channel_id"),
+                    "has no placeholder: every EIT channel gets the same id and only the first is exported",
+                );
+            }
         }
         self.id_map(&format!("{base}.id_map"), &e.id_map);
         self.range(&format!("{base}.days"), e.days.into(), 1, 14);
@@ -622,20 +623,41 @@ impl Validator {
         if e.file.as_deref().is_some_and(str::is_empty) {
             self.error(&format!("{base}.file"), "must not be empty");
         }
+        if let Some(file) = e.file.as_deref().filter(|f| !f.is_empty())
+            && let Some(first) = c
+                .epg
+                .exports
+                .iter()
+                .find(|o| o.file.as_deref() == Some(file))
+            && first.id != e.id
+        {
+            self.error(
+                &format!("{base}.file"),
+                format!("{file:?} is also the file of export {:?}", first.id),
+            );
+        }
         if e.file.is_none() && !e.http {
             self.warn(
                 base,
-                "has neither a file nor http: the export is not published anywhere",
+                "has neither a file nor http: the export is only available through the API",
             );
         }
     }
 
     fn id_map(&mut self, base: &str, map: &BTreeMap<String, String>) {
+        let mut targets: HashMap<&str, &str> = HashMap::new();
         for (from, to) in map {
             if from.is_empty() || to.is_empty() {
                 self.error(
                     &format!("{base}[{from:?}]"),
                     "channel ids in an id_map must not be empty",
+                );
+            } else if let Some(first) = targets.insert(to, from) {
+                self.error(
+                    &format!("{base}[{from:?}]"),
+                    format!(
+                        "{from:?} and {first:?} are both replaced by {to:?}: two channels cannot share an id"
+                    ),
                 );
             }
         }
@@ -760,6 +782,23 @@ impl Validator {
         }
         if epg.channel.is_empty() {
             self.error(&format!("{base}.channel"), "must not be empty");
+        }
+        if let Some(id) = &epg.xmltv_id {
+            if id.is_empty() {
+                self.error(&format!("{base}.xmltv_id"), "must not be empty");
+            } else if let Some(first) = c.streams.iter().find(|other| {
+                other.epg.as_ref().is_some_and(|e| {
+                    e.xmltv_id.as_deref() == Some(id.as_str()) && !std::ptr::eq(e, epg)
+                })
+            }) {
+                self.error(
+                    &format!("{base}.xmltv_id"),
+                    format!(
+                        "{id:?} is also the xmltv_id of stream {:?}: two channels cannot share an id",
+                        first.id
+                    ),
+                );
+            }
         }
         if let Some(lang) = &epg.language {
             self.lang(&format!("{base}.language"), lang);

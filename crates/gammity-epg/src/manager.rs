@@ -27,6 +27,7 @@ use tokio_util::task::TaskTracker;
 use crate::assemble::CollectSpec;
 use crate::demand::{Demand, demands};
 use crate::eit_source::{self, EitInputs, EitSourceTask, EitTarget};
+use crate::export::ExportManager;
 use crate::idmap::{IdTable, SourceIdMap};
 use crate::source::{self, LoadSpec, Loaded, Location, Validators};
 use crate::store::{EpgStore, SourceInfo};
@@ -57,6 +58,7 @@ struct Inner {
     cancel: CancellationToken,
     limits: Limits,
     eit: Option<EitInputs>,
+    exports: ExportManager,
     tasks: Mutex<HashMap<String, TaskHandle>>,
 }
 
@@ -82,6 +84,7 @@ impl EpgManager {
         cancel: CancellationToken,
         limits: Limits,
     ) -> Self {
+        let exports = ExportManager::new(store.clone(), tracker.clone(), cancel.child_token());
         Self {
             inner: Arc::new(Inner {
                 store,
@@ -89,6 +92,7 @@ impl EpgManager {
                 cancel,
                 limits,
                 eit: None,
+                exports,
                 tasks: Mutex::new(HashMap::new()),
             }),
         }
@@ -102,6 +106,7 @@ impl EpgManager {
         cancel: CancellationToken,
         eit: EitInputs,
     ) -> Self {
+        let exports = ExportManager::new(store.clone(), tracker.clone(), cancel.child_token());
         Self {
             inner: Arc::new(Inner {
                 store,
@@ -109,6 +114,7 @@ impl EpgManager {
                 cancel,
                 limits: Limits::default(),
                 eit: Some(eit),
+                exports,
                 tasks: Mutex::new(HashMap::new()),
             }),
         }
@@ -120,9 +126,21 @@ impl EpgManager {
         &self.inner.store
     }
 
-    /// Brings the running source tasks in line with `config`. Must be called inside the
-    /// runtime. Sources that are unchanged are left alone.
+    /// The XMLTV exports of the config.
+    #[must_use]
+    pub fn exports(&self) -> &ExportManager {
+        &self.inner.exports
+    }
+
+    /// Brings the running source tasks and the exports in line with `config`. Must be called
+    /// inside the runtime. Sources that are unchanged are left alone; exports follow their
+    /// new settings without restarting.
     pub fn apply(&self, config: &Config) {
+        self.apply_sources(config);
+        self.inner.exports.apply(config);
+    }
+
+    fn apply_sources(&self, config: &Config) {
         let inner = &self.inner;
         let demand = demands(config);
         let mut tasks = inner.tasks.lock().unwrap_or_else(PoisonError::into_inner);
@@ -297,6 +315,7 @@ impl EpgManager {
 
     /// Stops every source task. In-progress parses abort at their next check.
     pub fn shutdown(&self) {
+        self.inner.exports.shutdown();
         self.inner.cancel.cancel();
         self.inner
             .tasks

@@ -4,26 +4,31 @@
 //! - `POST /epg/sources/{id}/refresh`: refresh a source now.
 //! - `GET /epg/channels?source=&q=&limit=`: the channels of one source or of all sources.
 //! - `GET /epg/channels/{id}/now?source=`: the programme on air and the next one.
+//! - `GET /epg/exports`: every XMLTV export with its status.
+//! - `GET /epg/exports/{id}.xml` (and `.xml.gz`): the document of an export, for logged-in
+//!   users, whether or not the export is also served publicly (`http`).
 //!
 //! All times in responses are RFC 3339 in UTC.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::Response;
 use gammity_config::model::EpgSourceType;
 use gammity_epg::{
-    ChannelSnapshot, LangText, Programme, SourceState, SourceStatus, SystemValue, format_rfc3339,
+    ChannelSnapshot, ExportState, ExportStatus, LangText, Programme, SourceState, SourceStatus,
+    SystemValue, format_rfc3339,
 };
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::ApiState;
 use crate::dto::{
-    EpgChannelInfo, EpgEitStatus, EpgNowNext, EpgProgramme, EpgSourceKind, EpgSourceState,
-    EpgSourceStatus, EpgSystemValue, EpgText,
+    EpgBrief, EpgChannelInfo, EpgEitStatus, EpgExportState, EpgExportStatus, EpgNowNext,
+    EpgProgramme, EpgSourceKind, EpgSourceState, EpgSourceStatus, EpgSystemValue, EpgText,
 };
+use crate::epg_http;
 use crate::router::{fail, ok};
 
 /// Default and maximum number of channels returned by `GET /epg/channels`.
@@ -71,13 +76,24 @@ fn programme(p: &Programme) -> EpgProgramme {
     }
 }
 
-fn channel_info(source: &str, snapshot: &ChannelSnapshot) -> EpgChannelInfo {
+fn brief(p: &Programme) -> EpgBrief {
+    EpgBrief {
+        title: p.primary_title().unwrap_or_default().to_owned(),
+        start: format_rfc3339(p.start),
+        stop: format_rfc3339(p.stop),
+    }
+}
+
+fn channel_info(source: &str, snapshot: &ChannelSnapshot, at: i64) -> EpgChannelInfo {
+    let now_next = snapshot.now_next(at);
     EpgChannelInfo {
         source: source.to_owned(),
         id: snapshot.channel.id.to_string(),
         names: texts(&snapshot.channel.display_names),
         icon: snapshot.channel.icon.as_deref().map(str::to_owned),
         events: count(snapshot.programmes.len()),
+        now: now_next.now.as_ref().map(brief),
+        next: now_next.next.as_ref().map(brief),
     }
 }
 
@@ -183,6 +199,7 @@ pub(crate) async fn list_channels(
         .filter(|q| !q.is_empty())
         .map(str::to_lowercase);
     let limit = query.limit.unwrap_or(CHANNEL_DEFAULT).clamp(1, CHANNEL_MAX);
+    let at = unix_now();
     let channels: Vec<EpgChannelInfo> = entries
         .iter()
         .filter(|e| {
@@ -196,7 +213,7 @@ pub(crate) async fn list_channels(
             })
         })
         .take(limit)
-        .map(|e| channel_info(&e.source, &e.snapshot))
+        .map(|e| channel_info(&e.source, &e.snapshot, at))
         .collect();
     ok(&api, &channels)
 }
@@ -244,4 +261,83 @@ pub(crate) async fn channel_now(
             next: now_next.next.as_ref().map(programme),
         },
     )
+}
+
+fn export_status(e: &ExportStatus) -> EpgExportStatus {
+    let time = |t: Option<i64>| t.map(format_rfc3339);
+    EpgExportStatus {
+        id: e.id.clone(),
+        state: match e.state {
+            ExportState::Pending => EpgExportState::Pending,
+            ExportState::Ok => EpgExportState::Ok,
+            ExportState::Error => EpgExportState::Error,
+        },
+        sources: e.sources.clone(),
+        days: e.days,
+        file: e.file.clone(),
+        gzip: e.gzip,
+        http: e.http,
+        url_xml: e.http.then(|| format!("/epg/{}.xml", e.id)),
+        url_gz: e.http.then(|| format!("/epg/{}.xml.gz", e.id)),
+        api_xml: format!("/api/v1/epg/exports/{}.xml", e.id),
+        last_build: time(e.last_build),
+        last_change: time(e.last_change),
+        last_write: time(e.last_write),
+        last_error: e.last_error.clone(),
+        last_error_at: time(e.last_error_at),
+        channels: count(e.channels),
+        programmes: count(e.programmes),
+        bytes: e.bytes,
+        gz_bytes: e.gz_bytes,
+        etag: e.etag.clone(),
+        builds: e.builds,
+        writes: e.writes,
+        warnings: e.warnings.clone(),
+    }
+}
+
+pub(crate) async fn list_exports(State(api): State<ApiState>) -> Response {
+    let exports: Vec<EpgExportStatus> = api
+        .epg()
+        .map(|epg| epg.exports().status().iter().map(export_status).collect())
+        .unwrap_or_default();
+    ok(&api, &exports)
+}
+
+/// `GET /epg/exports/{id}.xml` and `{id}.xml.gz`.
+pub(crate) async fn export_document(
+    State(api): State<ApiState>,
+    Path(file): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let not_found = |id: &str| {
+        fail(
+            StatusCode::NOT_FOUND,
+            "epg_export_not_found",
+            &format!("EPG export '{id}' does not exist"),
+            &[],
+        )
+    };
+    let Some((id, form)) = epg_http::parse_file(&file) else {
+        return not_found(&file);
+    };
+    let Some(epg) = api.epg() else {
+        return not_found(id);
+    };
+    if epg.exports().status_of(id).is_none() {
+        return not_found(id);
+    }
+    let Some((doc, _)) = epg.exports().content(id) else {
+        let mut r = fail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "epg_export_pending",
+            "the export has not been built yet",
+            &[],
+        );
+        r.headers_mut()
+            .insert(header::RETRY_AFTER, header::HeaderValue::from_static("5"));
+        return r;
+    };
+    epg_http::response(&doc, form, &headers, method == Method::HEAD)
 }

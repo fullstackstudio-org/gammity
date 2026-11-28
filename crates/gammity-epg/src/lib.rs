@@ -12,13 +12,18 @@
 //! - [`assemble`], [`eit_source`]: sources of type `eit`, which collect the EIT of a stream's
 //!   input into the store.
 //!
-//! XMLTV exports (task 4.5) plug into the same store: a loader publishes a [`SourceData`]
-//! with [`EpgStore::publish`], an exporter or the EIT generator reads with [`EpgStore::channels`] and follows a channel with [`EpgStore::watch`].
+//! - [`export`], [`xmltv_write`]: XMLTV exports of any combination of sources, to a file and/or
+//!   kept ready for HTTP, with channel id templates and replacement.
+//!
+//! A loader publishes a [`SourceData`] with [`EpgStore::publish`]; an exporter or the EIT
+//! generator reads with [`EpgStore::channels`] and follows a channel with
+//! [`EpgStore::watch`].
 
 pub mod assemble;
 pub mod demand;
 pub mod eit;
 pub mod eit_source;
+pub mod export;
 pub mod generator;
 pub mod idmap;
 pub mod manager;
@@ -27,9 +32,13 @@ pub mod schedule;
 pub mod source;
 pub mod store;
 pub mod xmltv;
+pub mod xmltv_write;
 
 pub use demand::{DAY_S, Demand, demands};
 pub use eit_source::{EitInputs, EitTarget as EitSourceTarget};
+pub use export::{
+    ChannelFilter, ExportManager, ExportSpec, ExportState, ExportStatus, Rendered, StreamLink,
+};
 pub use generator::{Clock, EitGenerator, EitTarget, SystemClock};
 pub use idmap::{IdTable, SourceIdMap, apply_tables};
 pub use manager::EpgManager;
@@ -48,4 +57,39 @@ pub fn format_rfc3339(unix_seconds: i64) -> String {
     jiff::Timestamp::from_second(unix_seconds)
         .map(|t| t.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
         .unwrap_or_default()
+}
+
+/// Formats Unix seconds as an HTTP date (`Sun, 06 Nov 1994 08:49:37 GMT`).
+#[must_use]
+pub fn format_http_date(unix_seconds: i64) -> String {
+    jiff::Timestamp::from_second(unix_seconds)
+        .map(|t| t.strftime("%a, %d %b %Y %H:%M:%S GMT").to_string())
+        .unwrap_or_default()
+}
+
+/// Parses an HTTP date in the preferred (IMF-fixdate) form into Unix seconds.
+#[must_use]
+pub fn parse_http_date(text: &str) -> Option<i64> {
+    let broken = jiff::fmt::strtime::parse("%a, %d %b %Y %H:%M:%S GMT", text.trim()).ok()?;
+    let datetime = broken.to_datetime().ok()?;
+    let timestamp = jiff::tz::Offset::UTC.to_timestamp(datetime).ok()?;
+    Some(timestamp.as_second())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn http_dates_round_trip() {
+        assert_eq!(
+            format_http_date(784_111_777),
+            "Sun, 06 Nov 1994 08:49:37 GMT"
+        );
+        assert_eq!(
+            parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT"),
+            Some(784_111_777)
+        );
+        assert_eq!(parse_http_date("yesterday"), None);
+    }
 }

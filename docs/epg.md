@@ -191,3 +191,117 @@ an `eit` object: the input read, services seen, services with a schedule and wit
 held, sections stored, malformed and dropped, and the time of the last new section. A stream that does not run,
 an input that cannot be used, or no EIT at all within 30 s of tapping is reported as the source's error; data
 collected before stays served.
+
+## XMLTV exports
+
+`epg.exports[]` turns the sources in the store (XMLTV and `eit`, any mix) into one XMLTV document, written to a
+file on disk and/or served over HTTP. Exports are built by a task of their own outside the packet path; a stream
+is never touched by them.
+
+```json
+"epg": {
+  "sources": [
+    { "id": "sat", "type": "eit", "stream": "mux1" },
+    { "id": "nl", "url": "https://epg.example.net/nl.xml.gz" }
+  ],
+  "id_map": { "17501.1019.1": "npo1.nl" },
+  "exports": [{
+    "id": "all", "sources": ["sat", "nl"], "channels": "all", "days": 7,
+    "channel_id": "{service_name}.dvb",
+    "id_map": { "npo1.nl": "npo-1.nl" },
+    "file": "/var/lib/gammity/guide.xml.gz", "gzip": true, "write_interval_s": 60,
+    "http": true
+  }]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Unique id; also the name in the URL. |
+| `sources` | Which sources to export, in output order. Default (empty): all sources in config order. |
+| `channels` | `"all"` (default) or a list of channel ids as they are in the source (after the source's and the global `id_map`). |
+| `channel_id` | Template for the id of EIT channels, see below. |
+| `id_map` | Replacement table applied last. |
+| `days` | Days of programmes (1..14, default 7). |
+| `file` | Path to write. Atomic: a temporary file in the same directory, then a rename. The directory is created. |
+| `gzip` | Write `file` gzip-compressed. |
+| `write_interval_s` | Least time between two builds caused by new data (default 60). A change of the export's own settings is built at once. |
+| `http` | Serve the export at `/epg/{id}.xml` and `/epg/{id}.xml.gz`. |
+
+### The channel id in the output
+
+The first of these that applies:
+
+1. the `xmltv_id` of a stream whose `epg` section points at the channel (`epg.source` and `epg.channel`);
+2. for a channel of an `eit` source, when the export has a `channel_id` template: the template. Placeholders:
+   `{service_id}`, `{tsid}`, `{onid}`, `{service_name}` (the SDT name in lowercase, other characters as single
+   dashes; the service id when the name is unknown) and `{stream_id}` (the stream whose `epg` section points at the
+   channel; a channel without such a stream gets `{service_id}.{tsid}.{onid}` instead);
+3. the id of the channel in the store. For an `eit` channel that is `{service_id}.{tsid}.{onid}` after the source's
+   `id_map` and the global one, so renaming a service once in the source `id_map` renames it in every export.
+
+Then the `id_map` of the export is applied to that result. The whole order, from the signal to the output:
+source `id_map` (at reading), global `epg.id_map` (at reading), then `xmltv_id` or `channel_id`, then the export's
+`id_map`. Every table is applied once to the result of the previous step and never chains with itself
+(`{"a": "b", "b": "c"}` renames `a` to `b` and `b` to `c`). The same id is written in `channel@id` and in every
+`programme@channel`.
+
+Two channels with the same output id cannot both be exported. Where that is visible in the config, validation
+refuses it: two entries of one `id_map` with the same replacement, two streams with the same `xmltv_id`, two exports
+with the same `file`. Otherwise (for example two sources that both have a channel `bbc1.uk`) the export keeps the
+first one, in the order of `sources`, and lists a warning that names both channels and both sources; the warning is
+in the export's status.
+
+### The document
+
+A document follows the XMLTV DTD (`tv` with `generator-info-name`, then every `channel`, then every `programme`):
+
+- `channel`: `display-name` (with `lang` when known), `icon`. A channel without a name gets its id as name.
+- `programme`: `start` and `stop` as `YYYYMMDDhhmmss +0000`, `title`, `sub-title`, `desc`, `category` (all with
+  `lang`), `episode-num` and `rating` (`system` and `value`) when present, in the order the DTD requires. A
+  programme without a title is left out (the DTD requires one) and counted in a warning.
+- Text is escaped for XML 1.0; characters XML cannot carry are dropped.
+
+The window starts at the beginning of the current hour and ends `days` later. Moving per hour means a guide that
+did not change gives the same document within the hour, so the file is only written when the content changed.
+The document is streamed while it is built (no tree, no string of the whole document) and kept in memory only in
+gzip form; `.xml` is decompressed while it is sent. `xmltv.dtd` validation is part of the tests (see
+`tests/fixtures/README.md`).
+
+### The file and the URL
+
+File and URL have the same content: the plain document is byte-for-byte what `/epg/{id}.xml` sends, and with
+`gzip` the file is the same gzip stream as `/epg/{id}.xml.gz` (deterministic: no timestamp in the header).
+
+`/epg/{id}.xml` and `/epg/{id}.xml.gz` are served by the listeners with the `play` role. Both carry an `ETag` (a
+digest of the document, `-gz` added for the compressed form), `Last-Modified` (when the content last changed) and
+`Cache-Control: no-cache`, and answer `If-None-Match` and `If-Modified-Since` with `304`. Before the first build
+(it waits for its sources to finish their first refresh, at most two minutes) the answer is `503` with
+`Retry-After`. An export without `http` is 404 there.
+
+Access goes through the same gate as streams, with protocol `epg`: the policy is `auth.play` as it is (address
+lists, `require`, an access backend). The request's stream is the fixed name `epg` and its output the export id, so
+
+- a signed token for `epg` opens every export: `gammity token sign --stream epg --ttl 3600` (the URL then ends in
+  `?token=...&expires=...`);
+- a static backend with `streams` lists must list `epg`; an `http` backend sees `stream=epg`, `output=<export id>`,
+  `protocol=epg`;
+- stream-specific `play` policies never apply to exports.
+
+A fetch opens no session. Logged-in dashboard users can also read any export (public or not) from
+`GET /api/v1/epg/exports/{id}.xml` and `.xml.gz`; that route follows the API's login rules, not `auth.play`.
+
+### Hot reload
+
+Changing `exports` or any `id_map` in the config applies without restarting streams or reloading unchanged
+sources: an export that changed rebuilds at once (the file and the URL follow within a moment), a removed export
+disappears with its URL, and a changed source `id_map` or global `id_map` reloads only the sources it touches, after
+which the exports follow.
+
+### Status
+
+`GET /api/v1/epg/exports` lists every export: `state` (`pending` until the first build, `ok`, `error`), the time of
+the last build, of the last change of content and of the last file write, `channels`, `programmes`, `bytes` (plain
+and gzip), the `etag`, the number of builds and writes, `warnings` (conflicts, sources without data or that failed
+their last refresh) and `last_error` (for example a file that cannot be written; the document is still served).
+The dashboard shows the same on the EPG page, with copy buttons for the URLs.

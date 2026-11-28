@@ -238,10 +238,16 @@ impl Gammity {
     /// Replaces the `streams` of the running config file; the config watcher picks the change
     /// up and applies it as a hot reload.
     pub fn rewrite_streams(&self, streams: serde_json::Value) {
+        self.rewrite_section("streams", streams);
+    }
+
+    /// Replaces one top-level section (`epg`, `streams`, ...) of the running config file; the
+    /// config watcher picks the change up and applies it as a hot reload.
+    pub fn rewrite_section(&self, section: &str, value: serde_json::Value) {
         let path = self.dir.path().join("gammity.json");
         let text = std::fs::read(&path).expect("read config");
         let mut config: serde_json::Value = serde_json::from_slice(&text).expect("config json");
-        config["streams"] = streams;
+        config[section] = value;
         // Write next to it and rename, so the watcher never sees a half-written file.
         let tmp = self.dir.path().join("gammity.json.tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(&config).expect("json")).expect("write");

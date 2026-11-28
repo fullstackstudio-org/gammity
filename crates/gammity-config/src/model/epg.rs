@@ -168,15 +168,22 @@ pub struct EpgExport {
     /// Ids of the sources to export. Default (empty): all sources.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
-    /// `"all"` (default) or a list of channel ids.
+    /// `"all"` (default) or a list of channel ids as they are in the source (after the
+    /// `id_map` of the source and the global one).
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<EpgChannels>)]
     pub channels: EpgChannels,
     /// Template for the channel id of EIT channels: `{service_id}`, `{tsid}`, `{onid}`,
-    /// `{service_name}`, `{stream_id}`. Default `{service_id}.{tsid}.{onid}`.
+    /// `{service_name}` (lowercase, dashes), `{stream_id}` (the stream whose `epg` section
+    /// points at the channel; without one the default template is used). Without a template
+    /// an EIT channel keeps its id in the source, which is `{service_id}.{tsid}.{onid}` after
+    /// the `id_map` of the source and the global one. The `xmltv_id` of a stream overrides
+    /// both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_id: Option<String>,
-    /// Channel id replacement table, applied last.
+    /// Channel id replacement table, applied last (to the id after the template, the
+    /// stream's `xmltv_id` and the source tables). It renames the channel and the
+    /// programmes on it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub id_map: BTreeMap<String, String>,
     /// Number of days of programmes to export.
@@ -187,10 +194,11 @@ pub struct EpgExport {
     #[schemars(transform = d::epg_export_days::schema)]
     #[schemars(range(min = 1, max = 14))]
     pub days: u32,
-    /// Compress the file and serve `.xml.gz`.
+    /// Write `file` gzip-compressed. `/epg/{id}.xml.gz` is always available with `http`.
     #[serde(default, skip_serializing_if = "d::is_false")]
     pub gzip: bool,
-    /// Path of the file to write (atomically).
+    /// Path of the file to write: atomic (a temporary file in the same directory, then a
+    /// rename), only when the content changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     /// Minimum seconds between two writes of the file.
@@ -201,7 +209,8 @@ pub struct EpgExport {
     #[schemars(transform = d::epg_write_interval_s::schema)]
     #[schemars(range(min = 1))]
     pub write_interval_s: u32,
-    /// Serve the export at `/epg/{id}.xml` and `/epg/{id}.xml.gz`.
+    /// Serve the export at `/epg/{id}.xml` and `/epg/{id}.xml.gz` on the listeners with the
+    /// `play` role (access: `auth.play`).
     #[serde(default, skip_serializing_if = "d::is_false")]
     pub http: bool,
 }

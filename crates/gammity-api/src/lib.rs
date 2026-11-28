@@ -11,6 +11,7 @@
 pub mod auth;
 mod convert;
 pub mod dto;
+mod epg_http;
 pub mod history;
 pub mod logs;
 pub mod play;

@@ -132,6 +132,8 @@ pub fn router_with_api(
                     "/epg/sources/{id}/refresh",
                     post(routes::epg::refresh_source),
                 )
+                .route("/epg/exports", get(routes::epg::list_exports))
+                .route("/epg/exports/{file}", get(routes::epg::export_document))
                 .route("/epg/channels", get(routes::epg::list_channels))
                 .route("/epg/channels/{id}/now", get(routes::epg::channel_now))
                 .route("/system", get(system))

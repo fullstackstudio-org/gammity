@@ -13,6 +13,7 @@
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
   import Icon from '../lib/components/Icon.svelte';
   import LogView from '../lib/components/LogView.svelte';
+  import NowNext from '../lib/components/NowNext.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
   import PreviewFrame from '../lib/components/PreviewFrame.svelte';
   import SessionsTable from '../lib/components/SessionsTable.svelte';
@@ -34,6 +35,13 @@
 
   const row = $derived(live.rows[id] ?? detail?.summary ?? null);
   const cfg = $derived(live.streamConfig[id]);
+  /** The guide channel of the stream (its `epg` section), for the now/next block. */
+  const guide = $derived.by(() => {
+    const epg = cfg?.epg as { source?: unknown; channel?: unknown } | undefined;
+    return typeof epg?.source === 'string' && typeof epg.channel === 'string'
+      ? { source: epg.source, channel: epg.channel }
+      : null;
+  });
 
   $effect(() => {
     const streamId = id;
@@ -220,6 +228,7 @@
       {#each row.tags as t (t)}<span class="tag">{t}</span>{/each}
       {#if row.description}<span class="t-small">{row.description}</span>{/if}
     </div>
+    {#if guide}<NowNext source={guide.source} channel={guide.channel} />{/if}
   {:else}
     <h1 class="title display">{id}</h1>
   {/if}
