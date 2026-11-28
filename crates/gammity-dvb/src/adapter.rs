@@ -605,11 +605,17 @@ impl Control {
         }
     }
 
+    /// Starts a new generation of the tables (a retune), returning it.
+    fn bump_generation(&self) -> u64 {
+        let generation = self.shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.shared.generation_tx.send_replace(generation);
+        generation
+    }
+
     fn tune(&mut self, first_tune: bool) {
         self.machine.on_retune_started();
         self.publish();
-        let generation = self.shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        self.shared.generation_tx.send_replace(generation);
+        self.bump_generation();
         let Some(tuner) = self.tuner.as_mut() else {
             return;
         };
@@ -630,6 +636,12 @@ impl Control {
         let now = self.origin.elapsed();
         match result {
             Ok(true) => {
+                // Data of the previous tune still in flight in the pump does not count for this
+                // one, and after a scan the streams get the bus back only now that the device
+                // is on the configured transponder again (the flag is cleared after the
+                // generation, see the pump).
+                self.bump_generation();
+                self.shared.scanning.store(false, Ordering::SeqCst);
                 self.unc.retuned();
                 self.machine.on_tuned(now);
                 self.last_status = FeStatus::default();
@@ -892,7 +904,7 @@ impl Control {
             job.update(|p| p.transponders = snapshot);
         };
 
-        self.shared.scanning.store(false, Ordering::SeqCst);
+        // `scanning` stays set until the tune back has happened (see `tune`).
         tracing::info!(
             adapter = %self.shared.id,
             state = outcome.as_str(),
@@ -947,8 +959,7 @@ impl Control {
                 return Some((result, None));
             }
         };
-        let generation = self.shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        self.shared.generation_tx.send_replace(generation);
+        self.bump_generation();
         let poll = self
             .machine
             .timing()
@@ -964,6 +975,10 @@ impl Control {
                 None
             };
         }
+
+        // Tables seen before the tune took effect (in flight in the pump) are not of this
+        // transponder: a second generation starts here, once the device really is tuned.
+        let generation = self.bump_generation();
 
         // Lock.
         let started = Instant::now();
@@ -1236,6 +1251,12 @@ impl Pump {
                 slab = BytesMut::with_capacity(SLAB_SIZE);
             }
             slab.resize(READ_MAX, 0);
+            // What a chunk read from here on belongs to is decided when the read starts, not when
+            // it ends: data that was in flight across a retune (or the end of a scan) must not
+            // count for the new tune. `scanning` is loaded first: the control thread stores the
+            // generation before it clears the flag, so a cleared flag implies the new generation.
+            let scanning = self.shared.scanning.load(Ordering::SeqCst);
+            let generation = self.shared.generation.load(Ordering::SeqCst);
             let event = tokio::select! {
                 biased;
                 () = self.shared.stopped.cancelled() => PumpEvent::Stop,
@@ -1285,7 +1306,12 @@ impl Pump {
                     let data = slab.split().freeze();
                     last_data = Instant::now();
                     bytes += n as u64;
-                    self.publish(&mut aligner, &data, attachment.as_deref());
+                    self.publish(
+                        &mut aligner,
+                        &data,
+                        attachment.as_deref(),
+                        (generation, scanning),
+                    );
                 }
                 PumpEvent::Read(Err(err)) if is_overflow(&err) => {
                     overflows += 1;
@@ -1324,12 +1350,24 @@ impl Pump {
         }
     }
 
-    fn publish(&self, aligner: &mut TsAligner, data: &Bytes, attachment: Option<&Attachment>) {
+    fn publish(
+        &self,
+        aligner: &mut TsAligner,
+        data: &Bytes,
+        attachment: Option<&Attachment>,
+        (generation, scanning): (u64, bool),
+    ) {
         let recv = Instant::now();
-        let generation = self.shared.generation.load(Ordering::Relaxed);
         // An interrupting scan has the device: what comes out is not the configured
-        // transponder, so the streams get nothing.
-        let attachment = attachment.filter(|_| !self.shared.scanning.load(Ordering::Relaxed));
+        // transponder, so the streams get nothing. A read can span the start or the end of a
+        // scan, so the chunk is dropped if a scan was active when the read started (end of a
+        // scan: the device may not be back yet) or is active now (start of a scan: the read may
+        // have blocked across the scan's tune).
+        let scanning = scanning || self.shared.scanning.load(Ordering::SeqCst);
+        let attachment = attachment.filter(|_| !scanning);
+        // Likewise for the tables: data read across a retune may belong to either tune, so it
+        // only counts when the generation did not change during the read.
+        let same_generation = self.shared.generation.load(Ordering::SeqCst) == generation;
         aligner.push(data, |run| {
             let bytes = match run {
                 Aligned::Input { offset, packets } => data.slice(offset..offset + packets.len()),
@@ -1341,7 +1379,7 @@ impl Pump {
                     .si_pids
                     .contains((u16::from(p[1] & 0x1F) << 8) | u16::from(p[2]))
             });
-            if si {
+            if si && same_generation {
                 // Full queue: the monitor misses a repetition, never the stream.
                 let _ = self.si.try_send((generation, chunk.clone()));
             }
