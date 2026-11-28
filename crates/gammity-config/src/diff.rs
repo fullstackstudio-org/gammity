@@ -23,12 +23,19 @@
 //! running streams get the new values); `settings.threads` and the bus sizes need a process
 //! restart.
 //!
+//! `softcam` entries are matched on `id`: any added, removed or changed entry is one
+//! [`SectionAction::ReconnectCam`] section naming them (`softcam[cam1]`); streams do not
+//! restart for it. A changed `descramble` of an input or `processing.ca` restarts the stream
+//! (both are part of its datapath), a changed `scramble` only reconciles that output, and a
+//! changed `adapters[].descramble` restarts the streams with a `dvb` input on that adapter
+//! that have no `descramble` of their own (the adapter itself is not retuned).
+//!
 //! Adapters (matched on `id`; a disabled adapter counts as absent) are reconciled one by one,
 //! see [`AdapterChange`]: they are started before and stopped after the streams that use them.
 
 use std::fmt;
 
-use crate::model::{Adapter, Config, Settings, Stream};
+use crate::model::{Adapter, Config, Input, Settings, Stream};
 
 mod mux;
 
@@ -151,6 +158,8 @@ pub enum Section {
     Monitoring,
     /// `adapters`; the per-adapter changes are in [`ConfigDiff::adapters`].
     Adapters,
+    /// `softcam`; the changed entries are named in [`SectionDiff::fields`].
+    Softcam,
 }
 
 impl Section {
@@ -167,6 +176,7 @@ impl Section {
             Self::Epg => "epg",
             Self::Monitoring => "monitoring",
             Self::Adapters => "adapters",
+            Self::Softcam => "softcam",
         }
     }
 }
@@ -185,6 +195,9 @@ pub enum SectionAction {
     /// Adapters are started, stopped, retuned or restarted one by one
     /// ([`ConfigDiff::adapters`]).
     ReconcileAdapters,
+    /// Softcam connections are added, dropped or reconnected with the new settings; streams
+    /// do not restart.
+    ReconnectCam,
 }
 
 /// One changed global section.
@@ -276,6 +289,7 @@ pub fn diff(old: &Config, new: &Config) -> ConfigDiff {
         .iter()
         .any(|s| s.action == SectionAction::RestartStreams);
 
+    let descramble_adapters = adapters_with_new_descramble(old, new);
     let mut streams = Vec::new();
     for o in old.streams.iter().filter(|s| s.enabled) {
         if !new.streams.iter().any(|n| n.id == o.id && n.enabled) {
@@ -290,7 +304,8 @@ pub fn diff(old: &Config, new: &Config) -> ConfigDiff {
             None => StreamChange::Add,
             Some(o) => {
                 let change = stream_change(o, n);
-                if restart_all && change != StreamChange::Restart {
+                let adapter_default = uses_adapter_default(n, &descramble_adapters);
+                if (restart_all || adapter_default) && change != StreamChange::Restart {
                     StreamChange::Restart
                 } else {
                     change
@@ -453,6 +468,14 @@ fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
         old.monitoring != new.monitoring,
         SectionAction::Live,
     );
+    let cams = softcam_fields(old, new);
+    if !cams.is_empty() {
+        out.push(SectionDiff {
+            section: Section::Softcam,
+            action: SectionAction::ReconnectCam,
+            fields: cams,
+        });
+    }
     let adapters = adapter_diffs(old, new);
     if !adapters.is_empty() {
         out.push(SectionDiff {
@@ -465,6 +488,45 @@ fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
         });
     }
     out
+}
+
+/// The softcam entries that were added, removed or changed, as `softcam[<id>]` (removed ones
+/// first, then the new order).
+fn softcam_fields(old: &Config, new: &Config) -> Vec<String> {
+    let mut out = Vec::new();
+    for o in &old.softcam {
+        if !new.softcam.iter().any(|n| n.id == o.id) {
+            out.push(format!("softcam[{}]", o.id));
+        }
+    }
+    for n in &new.softcam {
+        if old.softcam.iter().find(|o| o.id == n.id) != Some(n) {
+            out.push(format!("softcam[{}]", n.id));
+        }
+    }
+    out
+}
+
+/// Ids of the adapters whose default `descramble` differs between the configs.
+fn adapters_with_new_descramble(old: &Config, new: &Config) -> Vec<String> {
+    new.adapters
+        .iter()
+        .filter(|n| {
+            old.adapters
+                .iter()
+                .any(|o| o.id == n.id && o.descramble != n.descramble)
+        })
+        .map(|n| n.id.clone())
+        .collect()
+}
+
+/// Whether `stream` has a `dvb` input without its own `descramble` on one of `adapters`: it
+/// takes the adapter's default, so it must restart when that changes.
+fn uses_adapter_default(stream: &Stream, adapters: &[String]) -> bool {
+    stream.inputs.iter().any(|i| match i {
+        Input::Dvb(d) => d.descramble.is_none() && adapters.contains(&d.adapter),
+        _ => false,
+    })
 }
 
 fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {

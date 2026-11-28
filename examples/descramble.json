@@ -1,0 +1,43 @@
+{
+  "$schema": "../schema/gammity.schema.json",
+  "version": 1,
+  "http": {
+    "listeners": [
+      { "bind": "127.0.0.1:8000" }
+    ]
+  },
+  "streams": [
+    {
+      "id": "feed-biss",
+      "name": "Contribution feed (BISS)",
+      "inputs": [
+        {
+          "id": "primary", "type": "udp", "address": "232.10.2.1", "port": 5000,
+          "descramble": { "type": "biss", "key": "${env:FEED_BISS}" }
+        },
+        { "id": "clear-backup", "type": "udp", "address": "232.10.2.2", "port": 5000 }
+      ],
+      "outputs": [
+        { "id": "out", "type": "udp", "address": "239.255.0.20", "port": 1234 }
+      ]
+    },
+    {
+      "id": "feed-biss-e",
+      "name": "Contribution feed (BISS-E)",
+      "inputs": [
+        {
+          "id": "primary", "type": "srt", "mode": "caller", "host": "uplink.example.net", "port": 9000,
+          "descramble": {
+            "type": "biss_e",
+            "esw": "${env:FEED_BISSE_ESW}",
+            "id": "${env:FEED_BISSE_ID}",
+            "on_missing_key": "pass"
+          }
+        }
+      ],
+      "outputs": [
+        { "id": "http", "type": "http_ts" }
+      ]
+    }
+  ]
+}

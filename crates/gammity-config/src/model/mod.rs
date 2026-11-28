@@ -3,6 +3,7 @@
 
 mod adapter;
 mod auth;
+mod cas;
 mod defaults;
 mod epg;
 mod input;
@@ -27,6 +28,10 @@ pub use adapter::{
 pub use auth::{
     ApiToken, Auth, AuthBackend, AuthFormat, AuthMethod, AuthOnError, HttpAuthBackend, PlayPolicy,
     PlayRequire, Role, StaticAuthBackend, StaticToken, StaticUser, User,
+};
+pub use cas::{
+    BissChecksum, BissDescramble, BissEDescramble, BissScramble, CaMode, Caid, CamDescramble,
+    CiDescramble, Descramble, OnMissingKey, OutputScramble, ScramblePids, Softcam, SoftcamType,
 };
 pub use epg::{
     AllKeyword, EpgChannels, EpgCharset, EpgConfig, EpgDefaults, EpgExport, EpgResolved,
@@ -110,10 +115,11 @@ pub struct Config {
     /// DVB adapters.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub adapters: Vec<Adapter>,
-    /// Softcam definitions. Reserved: must be empty.
+    /// Softcam servers that supply control words to `descramble` of type `cam`. Descrambling
+    /// is only lawful for content you hold the rights to or have the provider's permission
+    /// for; see docs/cas.md.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(length(max = 0))]
-    pub softcam: Vec<serde_json::Value>,
+    pub softcam: Vec<Softcam>,
     /// Conditional access definitions. Reserved: must be empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 0))]
@@ -150,6 +156,29 @@ impl Config {
     #[must_use]
     pub fn stream(&self, id: &str) -> Option<&Stream> {
         self.streams.iter().find(|s| s.id == id)
+    }
+
+    /// The descrambling that applies to `input`: its own `descramble`, else (for a `dvb` input)
+    /// the `descramble` of its adapter, else none.
+    #[must_use]
+    pub fn input_descramble<'a>(&'a self, input: &'a Input) -> Option<&'a Descramble> {
+        if let Some(own) = input.descramble() {
+            return Some(own);
+        }
+        match input {
+            Input::Dvb(dvb) => self
+                .adapters
+                .iter()
+                .find(|a| a.id == dvb.adapter)
+                .and_then(|a| a.descramble.as_ref()),
+            _ => None,
+        }
+    }
+
+    /// Find a softcam by id.
+    #[must_use]
+    pub fn softcam(&self, id: &str) -> Option<&Softcam> {
+        self.softcam.iter().find(|s| s.id == id)
     }
 
     /// Find a multiplex by id.

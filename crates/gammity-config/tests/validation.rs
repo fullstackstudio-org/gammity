@@ -530,11 +530,9 @@ fn ssm_source_requires_a_multicast_address() {
 
 #[test]
 fn reserved_sections_must_be_empty() {
-    for section in ["softcam", "cas"] {
-        let mut c = base();
-        c[section] = json!([{ "anything": true }]);
-        assert_error(&c, section, "not supported yet");
-    }
+    let mut c = base();
+    c["cas"] = json!([{ "anything": true }]);
+    assert_error(&c, "cas", "not supported yet");
 }
 
 #[test]
@@ -736,7 +734,7 @@ fn numeric_limits_are_enforced() {
 fn all_errors_are_reported_at_once() {
     let mut c = base();
     c["version"] = json!(9);
-    c["softcam"] = json!([1]);
+    c["cas"] = json!([1]);
     c["streams"][0]["id"] = json!("BAD");
     let found = errors(&c);
     assert!(found.len() >= 3, "{found:?}");

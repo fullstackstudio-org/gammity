@@ -5,6 +5,9 @@
 //!
 //! - the values of the keys in [`SECRET_KEYS`] (`passphrase`, `token_secret`, `password`,
 //!   `password_hash`, `token`, `token_hash`),
+//! - the key material of `descramble` and `scramble` objects (`key`, `esw`, `id`; these names
+//!   are only secret inside such an object: `id` is the name of every list entry and `key` is
+//!   a file path in `settings...tls`),
 //! - every value of a `headers` object,
 //! - the user info of a `url` (`http://***@host/path`).
 //!
@@ -35,7 +38,16 @@ pub const SECRET_KEYS: &[&str] = &[
     "password_hash",
     "token",
     "token_hash",
+    "des_key",
 ];
+
+/// Keys of the objects under a `descramble` or `scramble` key that hold key material.
+const CAS_SECRET_KEYS: &[&str] = &["key", "esw", "id"];
+
+/// Whether `key` names an object whose [`CAS_SECRET_KEYS`] are secrets.
+fn is_cas_object_key(key: &str) -> bool {
+    key == "descramble" || key == "scramble"
+}
 
 /// Whether a JSON key holds a secret.
 #[must_use]
@@ -63,6 +75,14 @@ pub fn redact(value: &mut Value) {
             for (key, v) in map.iter_mut() {
                 if is_secret_key(key) {
                     redact_string(v);
+                } else if is_cas_object_key(key) {
+                    if let Value::Object(cas) = v {
+                        for (name, value) in cas.iter_mut() {
+                            if CAS_SECRET_KEYS.contains(&name.as_str()) {
+                                redact_string(value);
+                            }
+                        }
+                    }
                 } else if key == "headers" {
                     if let Value::Object(headers) = v {
                         headers.values_mut().for_each(redact_string);
@@ -138,6 +158,16 @@ fn restore_at(incoming: &mut Value, current: Option<&Value>, path: &str, out: &m
                 let stored = current.and_then(|c| c.get(key));
                 if is_secret_key(key) {
                     restore_secret(v, stored, &here, out);
+                } else if is_cas_object_key(key) && v.is_object() {
+                    if let Value::Object(cas) = v {
+                        let stored = stored.and_then(Value::as_object);
+                        for (name, value) in cas.iter_mut() {
+                            if CAS_SECRET_KEYS.contains(&name.as_str()) {
+                                let at = join(&here, name);
+                                restore_secret(value, stored.and_then(|s| s.get(name)), &at, out);
+                            }
+                        }
+                    }
                 } else if key == "headers" && v.is_object() {
                     if let Value::Object(headers) = v {
                         let stored = stored.and_then(Value::as_object);
@@ -242,6 +272,15 @@ fn collect_object(map: &Map<String, Value>, path: &str, found: &mut Vec<String>)
         if is_secret_key(key) {
             if v.as_str() == Some(REDACTED) {
                 found.push(here);
+            }
+        } else if is_cas_object_key(key) && v.is_object() {
+            if let Value::Object(cas) = v {
+                for (name, value) in cas {
+                    if CAS_SECRET_KEYS.contains(&name.as_str()) && value.as_str() == Some(REDACTED)
+                    {
+                        found.push(join(&here, name));
+                    }
+                }
             }
         } else if key == "headers" && v.is_object() {
             if let Value::Object(headers) = v {

@@ -1,0 +1,202 @@
+//! Validation of `softcam[]`, of `descramble` (inputs and adapters) and of output `scramble`.
+
+use std::collections::HashMap;
+
+use super::{ID_RULE, Validator, valid_id};
+use crate::{
+    model::{
+        BissDescramble, BissEDescramble, CamDescramble, Config, Descramble, Input, OutputScramble,
+        PsiMode, Softcam, Stream,
+    },
+    secret::{Secret, SecretKind},
+};
+
+/// Longest shift of the control word switch, in milliseconds.
+const SHIFT_MAX_MS: u64 = 10_000;
+/// Most ECMs that may be skipped.
+const SKIP_ECM_MAX: u64 = 100;
+
+impl Validator {
+    pub(super) fn softcams(&mut self, c: &Config) {
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        for (i, s) in c.softcam.iter().enumerate() {
+            let base = format!("softcam[{i}]");
+            if !valid_id(&s.id) {
+                self.error(&format!("{base}.id"), ID_RULE);
+            } else if let Some(first) = seen.insert(&s.id, i) {
+                self.error(
+                    &format!("{base}.id"),
+                    format!("softcam id {:?} also appears in softcam[{first}]", s.id),
+                );
+            }
+            self.softcam(&base, s);
+        }
+    }
+
+    fn softcam(&mut self, base: &str, s: &Softcam) {
+        if s.host.trim().is_empty() {
+            self.error(&format!("{base}.host"), "must not be empty");
+        }
+        if s.port == 0 {
+            self.error(&format!("{base}.port"), "port 0 is not allowed");
+        }
+        self.secret(&format!("{base}.password"), &s.password);
+        self.hex_secret(&format!("{base}.des_key"), &s.des_key, &[28]);
+        self.min(&format!("{base}.timeout_s"), s.timeout_s, 1);
+        self.min(&format!("{base}.ecm_timeout_ms"), s.ecm_timeout_ms, 100);
+        self.cam_tunables(base, Some(s.shift_ms), Some(s.skip_ecm));
+    }
+
+    /// `shift_ms` and `skip_ecm`, shared by softcams and `cam` descrambling.
+    fn cam_tunables(&mut self, base: &str, shift_ms: Option<u32>, skip_ecm: Option<u32>) {
+        if let Some(v) = shift_ms {
+            self.range(&format!("{base}.shift_ms"), v.into(), 0, SHIFT_MAX_MS);
+        }
+        if let Some(v) = skip_ecm {
+            self.range(&format!("{base}.skip_ecm"), v.into(), 0, SKIP_ECM_MAX);
+        }
+    }
+
+    /// Check a secret that must be a hex string of one of `lengths` digits. An `${env:..}`
+    /// reference is checked for presence only; the value is never part of a message.
+    fn hex_secret(&mut self, path: &str, secret: &Secret, lengths: &[usize]) {
+        self.secret(path, secret);
+        if let SecretKind::Literal = secret.kind() {
+            let text = secret.raw();
+            let hex = text.bytes().all(|b| b.is_ascii_hexdigit());
+            if !hex || !lengths.contains(&text.len()) {
+                let wanted = lengths
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" or ");
+                self.error(path, format!("must be {wanted} hex digits"));
+            }
+        }
+    }
+
+    /// The `descramble` of every adapter.
+    pub(super) fn adapter_descrambles(&mut self, c: &Config) {
+        for (i, a) in c.adapters.iter().enumerate() {
+            if let Some(d) = &a.descramble {
+                let base = format!("adapters[{i}].descramble");
+                if matches!(d, Descramble::Cam(_)) {
+                    self.error(
+                        &format!("{base}.type"),
+                        "type \"cam\" is not allowed as an adapter default: set it on the input",
+                    );
+                } else {
+                    self.descramble(c, &base, d, true);
+                }
+            }
+        }
+    }
+
+    /// The descrambling of one input (its own, or the default of its adapter) in `stream`.
+    pub(super) fn input_descramble(
+        &mut self,
+        c: &Config,
+        base: &str,
+        input: &Input,
+        stream: &Stream,
+    ) {
+        if let Some(d) = input.descramble() {
+            self.descramble(
+                c,
+                &format!("{base}.descramble"),
+                d,
+                matches!(input, Input::Dvb(_)),
+            );
+        }
+        if let Some(d) = c.input_descramble(input)
+            && stream.processing.psi.mode == PsiMode::Passthrough
+        {
+            let path = if input.descramble().is_some() {
+                format!("{base}.descramble")
+            } else {
+                format!("{base}.adapter")
+            };
+            self.warn(
+                &path,
+                format!(
+                    "{} descrambling with processing.psi.mode = \"passthrough\": the CA \
+                     descriptors stay in the PMT",
+                    d.kind()
+                ),
+            );
+        }
+    }
+
+    fn descramble(&mut self, c: &Config, base: &str, d: &Descramble, ci_allowed: bool) {
+        match d {
+            Descramble::Biss(b) => self.biss_descramble(base, b),
+            Descramble::BissE(b) => self.biss_e_descramble(base, b),
+            Descramble::Cam(cam) => self.cam_descramble(c, base, cam),
+            Descramble::Ci(_) => {
+                if ci_allowed {
+                    self.not_supported_descramble(base, "ci");
+                } else {
+                    self.error(
+                        &format!("{base}.type"),
+                        "type \"ci\" is only allowed on a dvb input",
+                    );
+                }
+            }
+        }
+    }
+
+    fn not_supported_descramble(&mut self, base: &str, kind: &str) {
+        self.warn(
+            &format!("{base}.type"),
+            format!("{kind} descrambling is not supported yet: the input will not be descrambled"),
+        );
+    }
+
+    fn biss_descramble(&mut self, base: &str, b: &BissDescramble) {
+        self.hex_secret(&format!("{base}.key"), &b.key, &[12, 16]);
+    }
+
+    fn biss_e_descramble(&mut self, base: &str, b: &BissEDescramble) {
+        self.hex_secret(&format!("{base}.esw"), &b.esw, &[16]);
+        self.hex_secret(&format!("{base}.id"), &b.id, &[14, 16]);
+    }
+
+    fn cam_descramble(&mut self, c: &Config, base: &str, cam: &CamDescramble) {
+        if cam.cams.is_empty() {
+            self.error(&format!("{base}.cams"), "at least one softcam is required");
+        }
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        for (j, id) in cam.cams.iter().enumerate() {
+            let path = format!("{base}.cams[{j}]");
+            if let Some(first) = seen.insert(id, j) {
+                self.error(
+                    &path,
+                    format!("softcam {id:?} is already listed in {base}.cams[{first}]"),
+                );
+                continue;
+            }
+            match c.softcam(id) {
+                None => self.error(&path, format!("softcam {id:?} does not exist in softcam")),
+                Some(s) if !s.enabled => self.warn(
+                    &path,
+                    format!("softcam {id:?} is disabled: it is never asked for control words"),
+                ),
+                Some(_) => {}
+            }
+        }
+        if let Some(pid) = cam.ecm_pid {
+            self.range(&format!("{base}.ecm_pid"), pid.into(), 0x20, 0x1FFE);
+        }
+        self.cam_tunables(base, cam.shift_ms, cam.skip_ecm);
+        self.not_supported_descramble(base, "cam");
+    }
+
+    /// The `scramble` of an output at `base`.
+    pub(super) fn output_scramble(&mut self, base: &str, scramble: &OutputScramble) {
+        let base = format!("{base}.scramble");
+        match scramble {
+            OutputScramble::Biss(b) => self.hex_secret(&format!("{base}.key"), &b.key, &[12, 16]),
+        }
+        self.error(&base, "BISS output scrambling is not supported yet");
+    }
+}
