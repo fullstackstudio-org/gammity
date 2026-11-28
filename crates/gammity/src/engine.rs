@@ -26,6 +26,7 @@ use gammity_core::{
     SupervisorView, TaskTracker, Wake,
 };
 use gammity_output::PlayRegistry;
+use gammity_output::quality::QualityRegistry;
 use tokio_util::sync::CancellationToken;
 
 use crate::dvb::Dvb;
@@ -52,6 +53,8 @@ pub struct Engine {
     registry: SourceRegistry,
     sessions: SessionRegistry,
     play: PlayRegistry,
+    /// Picture and audio quality monitors (`streams[].quality`, `settings.quality`).
+    quality: QualityRegistry,
     versions: PsiVersionStore,
     runtime: RuntimeRegistry,
     dvb: Dvb,
@@ -119,6 +122,7 @@ impl Engine {
             registry,
             sessions,
             play,
+            quality: QualityRegistry::new(),
             versions,
             runtime,
             dvb: Dvb::with_options(
@@ -194,6 +198,11 @@ impl Engine {
     /// Paths of the HTTP-TS outputs.
     pub fn play(&self) -> &PlayRegistry {
         &self.play
+    }
+
+    /// The quality monitors.
+    pub fn quality(&self) -> &QualityRegistry {
+        &self.quality
     }
 
     /// The source registry.
@@ -341,6 +350,24 @@ impl Engine {
         self.supervisor
             .set_on_demand(on_demand.iter().map(|(id, _)| id.clone()).collect());
         self.supervisor.apply_all(plans).await;
+        // Quality monitors follow the config live: a changed `quality` restarts only the
+        // monitor; a scrambled stream cannot be decoded.
+        let wanted = config
+            .streams
+            .iter()
+            .filter(|s| s.enabled && s.scramble.is_none())
+            .filter_map(|s| {
+                s.quality
+                    .resolve(&config.settings.quality)
+                    .map(|q| (StreamId::new(&s.id), q))
+            })
+            .collect();
+        self.quality.apply(
+            config.settings.ffmpeg_path.as_deref(),
+            wanted,
+            &self.supervisor.view(),
+            self.runtime.events(),
+        );
         // Adapters that went away last: the streams that read them are gone or changed.
         self.dvb.apply_after_streams(&diff).await;
         self.runtime.on_demand().configure(
@@ -510,6 +537,7 @@ impl Engine {
         // Every client ends with the same reason, whatever it is attached to; the records
         // of the sessions that are still open are written by the caller (`finish_sessions`).
         self.sessions.close_all(REASON_SHUTDOWN);
+        self.quality.shutdown().await;
         for id in self.muxes.ids() {
             self.sessions.close_stream(&id, REASON_SHUTDOWN);
         }

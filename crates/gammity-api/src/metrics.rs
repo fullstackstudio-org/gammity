@@ -674,6 +674,41 @@ pub fn render_snapshot(snap: &Snapshot) -> String {
         fds.add(&[], v);
     }
 
+    let mut quality_state = gauge(
+        "gammity_quality_state",
+        "1 while the quality condition `kind` holds (black, frozen, silent, loud, quiet, unavailable); only monitored streams.",
+    );
+    let mut loudness = gauge(
+        "gammity_loudness_lufs",
+        "Loudness of an audio track (EBU R128), LUFS; `type` is momentary, short or integrated.",
+    );
+    let mut incidents = counter(
+        "gammity_quality_incidents_total",
+        "Quality incidents since the monitor started; `kind` is black, freeze, silence or loudness.",
+    );
+    for s in &snap.streams {
+        let Some(q) = &s.quality else { continue };
+        for (kind, on) in &q.active {
+            quality_state.add(&[("stream", &s.id), ("kind", kind)], flag(*on));
+        }
+        for (kind, n) in [
+            ("black", q.incidents.black),
+            ("freeze", q.incidents.freeze),
+            ("silence", q.incidents.silence),
+            ("loudness", q.incidents.loudness),
+        ] {
+            incidents.add(&[("stream", &s.id), ("kind", kind)], n);
+        }
+        for (pid, m, st, i) in &q.loudness {
+            let pid = pid.to_string();
+            for (kind, v) in [("momentary", m), ("short", st), ("integrated", i)] {
+                if let Some(v) = v {
+                    loudness.add(&[("stream", &s.id), ("pid", &pid), ("type", kind)], v);
+                }
+            }
+        }
+    }
+
     let mut out = String::with_capacity(16 * 1024);
     for family in [
         &build,
@@ -703,6 +738,9 @@ pub fn render_snapshot(snap: &Snapshot) -> String {
         &output_bytes,
         &output_drops,
         &output_failures,
+        &quality_state,
+        &loudness,
+        &incidents,
     ] {
         family.render(&mut out);
     }

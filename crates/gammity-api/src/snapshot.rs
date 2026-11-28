@@ -58,6 +58,26 @@ pub struct OutputSample {
     pub counters: Option<(u64, u64, u64)>,
 }
 
+/// Quality monitoring of one stream.
+#[derive(Debug, Clone)]
+pub struct QualitySample {
+    /// Overall state.
+    pub state: crate::dto::QualityState,
+    /// The conditions that hold now: `black`, `frozen`, `silent`, `loud`, `quiet`,
+    /// `unavailable` (all of [`QUALITY_KINDS`], `true` when it holds).
+    pub active: Vec<(&'static str, bool)>,
+    /// Incidents per kind since the monitor was first started.
+    pub incidents: crate::dto::QualityCounts,
+    /// Per audio track: PID, momentary, short-term and integrated loudness (LUFS).
+    pub loudness: Vec<TrackLoudness>,
+}
+
+/// PID, momentary, short-term and integrated loudness (LUFS) of one audio track.
+pub type TrackLoudness = (u16, Option<f64>, Option<f64>, Option<f64>);
+
+/// The conditions of [`QualitySample::active`], in order.
+pub const QUALITY_KINDS: [&str; 6] = ["black", "frozen", "silent", "loud", "quiet", "unavailable"];
+
 /// One stream.
 #[derive(Debug, Clone)]
 pub struct StreamSample {
@@ -85,6 +105,8 @@ pub struct StreamSample {
     pub inputs: Vec<InputSample>,
     /// Outputs in config order.
     pub outputs: Vec<OutputSample>,
+    /// Quality monitoring, when the stream is monitored.
+    pub quality: Option<QualitySample>,
 }
 
 impl StreamSample {
@@ -193,6 +215,37 @@ pub struct Snapshot {
     pub streams: Vec<StreamSample>,
     /// Multiplexes in config order.
     pub muxes: Vec<MuxSample>,
+}
+
+fn quality_sample(q: &gammity_output::quality::QualitySnapshot) -> QualitySample {
+    use gammity_output::quality::{LoudnessState, QualityLevel};
+    let info = crate::quality::info(q);
+    let loud = |want: LoudnessState| q.tracks.iter().any(|t| t.loudness == want);
+    let active = [
+        q.black_since_ms.is_some(),
+        q.frozen_since_ms.is_some(),
+        q.silent_since_ms.is_some(),
+        loud(LoudnessState::Loud),
+        loud(LoudnessState::Quiet),
+        q.level == QualityLevel::Unavailable,
+    ];
+    QualitySample {
+        state: info.state,
+        active: QUALITY_KINDS.iter().copied().zip(active).collect(),
+        incidents: info.incidents_total,
+        loudness: info
+            .tracks
+            .iter()
+            .map(|t| {
+                (
+                    t.pid,
+                    t.momentary_lufs,
+                    t.short_term_lufs,
+                    t.integrated_lufs,
+                )
+            })
+            .collect(),
+    }
 }
 
 /// Reads the current state.
@@ -305,6 +358,10 @@ pub fn collect(api: &ApiState) -> Snapshot {
                 restarts: info.as_ref().map(|i| i.stats.restarts.get()),
                 inputs,
                 outputs,
+                quality: hub
+                    .quality()
+                    .and_then(|q| q.snapshot(&sid))
+                    .map(|q| quality_sample(&q)),
             }
         })
         .collect();

@@ -152,6 +152,22 @@ pub enum WebhookEvent {
     SessionStart,
     /// A client session ended, with its duration and bytes. Only sent when listed in `events`.
     SessionEnd,
+    /// The picture of a stream turned black (quality monitoring).
+    BlackStart,
+    /// The picture is no longer black.
+    BlackEnd,
+    /// The picture froze.
+    FreezeStart,
+    /// The picture moves again.
+    FreezeEnd,
+    /// An audio track went silent.
+    SilenceStart,
+    /// An audio track has sound again.
+    SilenceEnd,
+    /// The loudness of an audio track left the target range.
+    LoudnessOutOfRange,
+    /// The loudness of an audio track is back in the target range.
+    LoudnessInRange,
 }
 
 impl WebhookEvent {
@@ -168,11 +184,19 @@ impl WebhookEvent {
             Self::ErrorsHigh => "errors_high",
             Self::SessionStart => "session_start",
             Self::SessionEnd => "session_end",
+            Self::BlackStart => "black_start",
+            Self::BlackEnd => "black_end",
+            Self::FreezeStart => "freeze_start",
+            Self::FreezeEnd => "freeze_end",
+            Self::SilenceStart => "silence_start",
+            Self::SilenceEnd => "silence_end",
+            Self::LoudnessOutOfRange => "loudness_out_of_range",
+            Self::LoudnessInRange => "loudness_in_range",
         }
     }
 
     /// Every event.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 17] = [
         Self::StreamOnair,
         Self::StreamOffair,
         Self::InputSwitch,
@@ -182,6 +206,14 @@ impl WebhookEvent {
         Self::ErrorsHigh,
         Self::SessionStart,
         Self::SessionEnd,
+        Self::BlackStart,
+        Self::BlackEnd,
+        Self::FreezeStart,
+        Self::FreezeEnd,
+        Self::SilenceStart,
+        Self::SilenceEnd,
+        Self::LoudnessOutOfRange,
+        Self::LoudnessInRange,
     ];
 }
 

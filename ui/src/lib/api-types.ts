@@ -1233,6 +1233,22 @@ export interface LoginRequest {
   user: string;
 }
 
+/** One second of short-term loudness. */
+export interface LufsPoint {
+  /** Unix milliseconds. */
+  at_ms: number;
+  /** Short-term loudness, LUFS; absent without a measurement (silence, start). */
+  lufs?: number | null;
+}
+
+/** The short-term loudness history of one track (the last five minutes). */
+export interface LufsSeries {
+  /** PID. */
+  pid: number;
+  /** One point per second, oldest first. */
+  points: LufsPoint[];
+}
+
 /** `GET /auth/me` and `POST /auth/login`: who the client is. */
 export interface MeInfo {
   /** Whether login is in effect (false: no users configured, localhost only). */
@@ -1831,6 +1847,101 @@ export interface PsiTree {
   version: number;
 }
 
+/** The quality of a stream in the stream table. */
+export interface QualityBadge {
+  /** Since when (Unix milliseconds) the state holds, for every state but `ok` and
+   * `unavailable`. */
+  since_ms?: number | null;
+  /** Overall state. */
+  state: QualityState;
+}
+
+/** Incidents per kind since the monitor was first started. */
+export interface QualityCounts {
+  /** Black picture. */
+  black: number;
+  /** Frozen picture. */
+  freeze: number;
+  /** Loudness out of range. */
+  loudness: number;
+  /** Silence. */
+  silence: number;
+}
+
+/** One incident of the quality history. */
+export interface QualityIncident {
+  /** What happened, for people. */
+  detail: string;
+  /** Ended, Unix milliseconds; absent while it lasts. */
+  ended_ms?: number | null;
+  /** `black`, `freeze`, `silence` or `loudness`. */
+  kind: string;
+  /** For `loudness`: `loud` or `quiet`. */
+  loudness?: string | null;
+  /** The audio PID, for audio incidents. */
+  pid?: number | null;
+  /** Began, Unix milliseconds. */
+  started_ms: number;
+}
+
+/** Quality monitoring of a stream (in the stream status and `stream.detail`). */
+export interface QualityInfo {
+  /** How the audio is checked: `off`, `silence` or `loudness`. */
+  audio: string;
+  /** Black since, Unix milliseconds. */
+  black_since_ms?: number | null;
+  /** Chunks the monitor dropped because ffmpeg did not keep up (the stream itself is not
+   * affected). */
+  dropped_chunks: number;
+  /** Frozen since, Unix milliseconds. */
+  frozen_since_ms?: number | null;
+  /** Incidents per kind since the monitor was first started. */
+  incidents_total: QualityCounts;
+  /** Loudness out of range since (the earliest track), Unix milliseconds. */
+  loudness_since_ms?: number | null;
+  /** Why monitoring is unavailable, for people. */
+  reason?: string | null;
+  /** Times the monitor's ffmpeg restarted after it exited. */
+  restarts: number;
+  /** Silent since (the earliest silent track), Unix milliseconds. */
+  silent_since_ms?: number | null;
+  /** Overall state. */
+  state: QualityState;
+  /** The checked audio tracks. */
+  tracks: QualityTrack[];
+  /** How the picture is checked: `off`, `keyframes` or `full`. */
+  video: string;
+  /** The video PID being checked. */
+  video_pid?: number | null;
+}
+
+/** Overall picture and audio quality of a stream, most important first. */
+export type QualityState = "unavailable" | "black" | "frozen" | "silent" | "loud" | "quiet" | "ok";
+
+/** One checked audio track. */
+export interface QualityTrack {
+  /** Codec (`aac`, `mp2`, `ac3`, ...). */
+  codec: string;
+  /** Integrated loudness since the monitor started, LUFS. */
+  integrated_lufs?: number | null;
+  /** ISO 639 language from the PMT. */
+  language?: string | null;
+  /** `in_range`, `loud` or `quiet`. */
+  loudness: string;
+  /** Out of range since, Unix milliseconds. */
+  loudness_since_ms?: number | null;
+  /** Momentary loudness (400 ms), LUFS, rounded to 0.1. Absent without a measurement. */
+  momentary_lufs?: number | null;
+  /** PID. */
+  pid: number;
+  /** Short-term loudness (3 s), LUFS. */
+  short_term_lufs?: number | null;
+  /** Silent since, Unix milliseconds. */
+  silent_since_ms?: number | null;
+  /** Highest true peak since the monitor started, dBTP. */
+  true_peak_dbtp?: number | null;
+}
+
 /** `POST /config/reload`. */
 export interface ReloadResponse {
   /** What happened. */
@@ -2419,7 +2530,9 @@ export interface StreamEventInfo {
   /** The input concerned (the new input of a switch). */
   input?: string | null;
   /** `input_switch`, `input_down`, `input_up`, `all_failed`, `stopped` or `manual`; for
-   * descrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and `cam_down`. */
+   * descrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and `cam_down`; for
+   * quality monitoring `black_start`, `black_end`, `freeze_start`, `freeze_end`,
+   * `silence_start`, `silence_end`, `loudness_out_of_range` and `loudness_in_range`. */
   kind: string;
   /** Why, for people. */
   reason: string;
@@ -2447,6 +2560,23 @@ export interface StreamPsi {
   stream: string;
   /** The tree; absent when it was cleared (input stopped, stream gone). */
   tree?: PsiDetail | null;
+}
+
+/** `GET /streams/{id}/quality`: the quality state with the incident history and the
+ * loudness history. */
+export interface StreamQualityReport {
+  /** The last incidents, newest first (at most 50). */
+  incidents: QualityIncident[];
+  /** Short-term loudness per track. */
+  loudness_history: LufsSeries[];
+  /** The current state. */
+  quality: QualityInfo;
+  /** Stream id. */
+  stream: string;
+  /** Target loudness, LUFS. */
+  target_lufs: number;
+  /** Allowed distance from the target, LU. */
+  tolerance_lu: number;
 }
 
 /** One row of the stream table. */
@@ -2491,6 +2621,8 @@ export interface StreamRow {
   outputs_total: number;
   /** The preview picture of the stream, when it has a preview output. */
   preview?: PreviewInfo | null;
+  /** Picture and audio quality at a glance, when the stream is monitored. */
+  quality?: QualityBadge | null;
   /** Times the stream task restarted after a failure. */
   restarts: number;
   /** A scrambled packet was seen in the last second. */
@@ -2525,6 +2657,8 @@ export interface StreamStatus {
   output_analyzer: AnalyzerInfo;
   /** All outputs. */
   outputs: OutputInfo[];
+  /** Picture and audio quality monitoring, when the stream is monitored. */
+  quality?: QualityInfo | null;
   /** Simulcrypt scrambling, when the stream has `scramble`. */
   scramble?: ScrambleInfo | null;
   /** Client sessions of this stream. */

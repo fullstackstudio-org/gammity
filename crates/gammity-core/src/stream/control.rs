@@ -38,6 +38,22 @@ pub enum StreamEventKind {
     Stopped,
     /// A manual selection was made or cleared.
     Manual,
+    /// The picture turned black (quality monitoring).
+    BlackStart,
+    /// The picture is no longer black.
+    BlackEnd,
+    /// The picture froze (did not change for the configured time).
+    FreezeStart,
+    /// The picture moves again.
+    FreezeEnd,
+    /// An audio track went silent.
+    SilenceStart,
+    /// The audio track is no longer silent.
+    SilenceEnd,
+    /// The short-term loudness of an audio track left the target range.
+    LoudnessOutOfRange,
+    /// The short-term loudness of an audio track is back in the target range.
+    LoudnessInRange,
 }
 
 impl StreamEventKind {
@@ -50,7 +66,30 @@ impl StreamEventKind {
             Self::AllFailed => "all_failed",
             Self::Stopped => "stopped",
             Self::Manual => "manual",
+            Self::BlackStart => "black_start",
+            Self::BlackEnd => "black_end",
+            Self::FreezeStart => "freeze_start",
+            Self::FreezeEnd => "freeze_end",
+            Self::SilenceStart => "silence_start",
+            Self::SilenceEnd => "silence_end",
+            Self::LoudnessOutOfRange => "loudness_out_of_range",
+            Self::LoudnessInRange => "loudness_in_range",
         }
+    }
+
+    /// Whether this is a quality monitoring event.
+    pub fn is_quality(self) -> bool {
+        matches!(
+            self,
+            Self::BlackStart
+                | Self::BlackEnd
+                | Self::FreezeStart
+                | Self::FreezeEnd
+                | Self::SilenceStart
+                | Self::SilenceEnd
+                | Self::LoudnessOutOfRange
+                | Self::LoudnessInRange
+        )
     }
 }
 

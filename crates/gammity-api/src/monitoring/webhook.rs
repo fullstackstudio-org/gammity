@@ -240,7 +240,7 @@ async fn session_events(
     }
 }
 
-/// Feeds `queue` with the failover events of the bus.
+/// Feeds `queue` with the failover and quality events of the bus.
 async fn bus_events(
     cfg: &WebhookExporter,
     api: &ApiState,
@@ -266,6 +266,14 @@ async fn bus_events(
             StreamEventKind::InputDown => WebhookEvent::InputDown,
             StreamEventKind::InputUp => WebhookEvent::InputUp,
             StreamEventKind::AllFailed => WebhookEvent::AllFailed,
+            StreamEventKind::BlackStart => WebhookEvent::BlackStart,
+            StreamEventKind::BlackEnd => WebhookEvent::BlackEnd,
+            StreamEventKind::FreezeStart => WebhookEvent::FreezeStart,
+            StreamEventKind::FreezeEnd => WebhookEvent::FreezeEnd,
+            StreamEventKind::SilenceStart => WebhookEvent::SilenceStart,
+            StreamEventKind::SilenceEnd => WebhookEvent::SilenceEnd,
+            StreamEventKind::LoudnessOutOfRange => WebhookEvent::LoudnessOutOfRange,
+            StreamEventKind::LoudnessInRange => WebhookEvent::LoudnessInRange,
             StreamEventKind::Stopped | StreamEventKind::Manual => continue,
         };
         if !wants(cfg, kind) {

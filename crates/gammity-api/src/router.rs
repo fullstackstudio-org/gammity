@@ -182,6 +182,7 @@ pub fn router_with_api(
                 )
                 .route("/users/{name}/password", post(routes::users::set_password))
                 .route("/streams/{id}/status", get(stream_status))
+                .route("/streams/{id}/quality", get(stream_quality))
                 .route("/streams/{id}/psi", get(stream_psi))
                 .route("/streams/{id}/pids", get(stream_pids))
                 .route("/streams/{id}/preview.jpg", get(routes::preview::get))
@@ -640,6 +641,28 @@ async fn stream_status(State(api): State<ApiState>, Path(id): Path<String>) -> R
     match api.hub().stream_status(&id) {
         Some(status) => ok(&api, &status),
         None => stream_not_found(&id),
+    }
+}
+
+/// `GET /streams/{id}/quality`: 404 `not_monitored` when the stream has no quality monitor.
+async fn stream_quality(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
+    if api.config().config().stream(&id).is_none() {
+        return stream_not_found(&id);
+    }
+    match api
+        .hub()
+        .quality()
+        .and_then(|q| q.snapshot(&gammity_core::StreamId::new(&id)))
+    {
+        Some(s) => ok(&api, &crate::quality::report(&id, &s)),
+        None => fail(
+            StatusCode::NOT_FOUND,
+            "not_monitored",
+            &format!(
+                "stream '{id}' has no quality monitoring (streams[].quality or settings.quality)"
+            ),
+            &[],
+        ),
     }
 }
 

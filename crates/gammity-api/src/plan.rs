@@ -648,7 +648,7 @@ impl Ctx<'_> {
         let prefix = format!("streams[{id}]");
         let fields = match (old, new) {
             (Some(o), Some(n)) => changed_fields(&prefix, &json(o), &json(n)),
-            _ => vec![prefix],
+            _ => vec![prefix.clone()],
         };
         let mut item = PlanItem {
             kind: PlanItemKind::Stream,
@@ -665,10 +665,18 @@ impl Ctx<'_> {
             StreamChange::Unchanged => return None,
             StreamChange::UpdateMeta => {
                 item.severity = PlanSeverity::Meta;
-                item.description = format!(
-                    "Updates stream `{id}` while it runs (descriptive settings, picture, access, \
-                     failover, EPG mapping or service name); nothing restarts."
-                );
+                let quality = format!("{prefix}.quality");
+                item.description = if item.fields.iter().any(|f| f.starts_with(&quality)) {
+                    format!(
+                        "Updates stream `{id}` while it runs; only its quality monitor restarts, \
+                         the stream and its viewers are not interrupted."
+                    )
+                } else {
+                    format!(
+                        "Updates stream `{id}` while it runs (descriptive settings, picture, \
+                         access, failover, EPG mapping or service name); nothing restarts."
+                    )
+                };
             }
             StreamChange::ReconcileOutputs => {
                 let (o, n) = (json(&old?), json(&new?));
@@ -1467,6 +1475,32 @@ mod tests {
         assert_eq!(plan.severity, PlanSeverity::Meta);
         assert_eq!(plan.items[0].action, "update_meta");
         assert_eq!(plan.items[0].fields, vec!["streams[a].name"]);
+        assert!(!plan.items[0].interrupts);
+
+        // Quality monitoring settings only restart the monitor.
+        let mut monitored = file_stream("a");
+        monitored["quality"] = json!({ "enabled": true, "video": "full" });
+        let plan = plan_of(
+            &before,
+            &base(vec![monitored, file_stream("b"), file_stream("c")]),
+        );
+        assert_eq!(plan.severity, PlanSeverity::Meta);
+        assert_eq!(plan.items[0].action, "update_meta");
+        assert_eq!(plan.items[0].fields, vec!["streams[a].quality"]);
+        assert!(!plan.items[0].interrupts);
+        assert!(
+            plan.items[0].description.contains("quality monitor"),
+            "{}",
+            plan.items[0].description
+        );
+        let global = with(
+            before.clone(),
+            "settings",
+            json!({ "quality": { "enabled": true } }),
+        );
+        let plan = plan_of(&before, &global);
+        assert_eq!(plan.severity, PlanSeverity::Meta);
+        assert_eq!(plan.items[0].fields, vec!["settings.quality"]);
         assert!(!plan.items[0].interrupts);
 
         let mut restarted = file_stream("a");

@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use super::{
     defaults::{self as d, is_default, is_false},
     net::Cidr,
+    quality::QualityDefaults,
     stream::Failover,
 };
 
@@ -44,7 +45,7 @@ pub struct Settings {
     #[serde(skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub config_writable: bool,
-    /// Path of the ffmpeg binary used for previews. Default: `ffmpeg` from `PATH`.
+    /// Path of the ffmpeg binary used for previews and quality monitoring. Default: `ffmpeg` from `PATH`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ffmpeg_path: Option<String>,
     /// Directory for files gammity keeps itself, such as uploaded stream pictures
@@ -62,6 +63,12 @@ pub struct Settings {
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<Failover>)]
     pub failover: Failover,
+    /// Picture and audio quality monitoring defaults (black, frozen picture, silence,
+    /// loudness); `streams[].quality` overrides them per stream. Needs ffmpeg. Applies live:
+    /// only the monitors restart, never the streams. See `docs/quality.md`.
+    #[serde(skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<QualityDefaults>)]
+    pub quality: QualityDefaults,
     /// Check GitHub for a newer gammity release (once at start-up after a minute, then every
     /// 12 hours) and show an "update available" notice in the dashboard and in
     /// `GET /api/v1/system/update`. Nothing is ever installed automatically: updating stays a
@@ -123,6 +130,7 @@ impl Default for Settings {
             data_dir: None,
             preview_concurrency: d::preview_concurrency::get(),
             failover: Failover::default(),
+            quality: QualityDefaults::default(),
             update_check: d::yes::get(),
             sessions: SessionStats::default(),
         }

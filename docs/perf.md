@@ -138,3 +138,38 @@ Commands: `scripts/loadtest.sh -n 100 -w 20 -d 40`, `-n 500`, `-n 20 -b 8 -w 15 
   path adds NIC cost on both sides. Sending to a closed port is not representative: every second send
   then fails with `ECONNREFUSED` (ICMP port unreachable), which also splits `sendmmsg` batches.
 - The real feeds come from outside the VM; their bitrate varies a little between runs.
+
+## Quality monitoring
+
+Measured 2026-11-28 on the test VM (4 vCPUs of an Intel Xeon E7-4870, 2.4 GHz, 2011; Ubuntu 26.04, ffmpeg
+8.0.1), release build. The stream is a 60 s file played in a loop: 1080p25 H.264 at 6 Mbit/s (GOP 2 s, x264
+`veryfast`, test pattern), an MP2 stereo and an AC-3 stereo track, 7 Mbit/s in total. Two identical streams ran
+per mode; "CPU" is gammity plus its ffmpeg children (live ones and the ones it reaped), user + system time over
+60 s after a 20 s warm-up, as a percentage of one core, divided by the number of streams. Other jobs shared the
+VM (load 1 to 11), so the numbers are good to a percent or two.
+
+| Mode | CPU per stream | Of which the monitoring |
+|---|---:|---:|
+| no monitoring (baseline: the stream itself) | 1.8 % | - |
+| `video: keyframes`, `audio: off` (interval 2 s) | 14.3 % | 12.5 % |
+| `video: full`, `audio: off` | 39.3 % | 37.5 % |
+| `video: off`, `audio: silence` (two tracks) | 4.2 % | 2.4 % |
+| `video: off`, `audio: loudness` (two tracks) | 7.2 % | 5.4 % |
+| `video: keyframes`, `audio: loudness` (the defaults) | 20.6 % | 18.8 % |
+
+What the numbers mean:
+
+- `keyframes` costs one short ffmpeg run per check, about 0.21 s of CPU on this machine (one stream over 60 s:
+  10.4 % in the ffmpeg runs, 30 of them, and 1.2 % in gammity for the keyframe buffer). Almost all of it is
+  ffmpeg starting up (0.13 s for a run that decodes nothing); decoding the one keyframe (one thread, other
+  pictures skipped) and scaling it to 64x36 is the rest. The cost does not depend on the bitrate, only on the
+  interval: `keyframe_interval_s: 5` brings it to about 5 %. Before the decoder was limited to one thread and to
+  keyframes it was 17.3 %.
+- `full` is a complete H.264 decode of every picture plus `blackdetect` and `freezedetect`. This test pattern is
+  easy to decode; real broadcast HD costs more, and HEVC more again. Keep it for the channels that need
+  frame-accurate detection.
+- Audio checks are cheap: decoding two stereo tracks and `silencedetect` cost about 1.2 % per track, `ebur128`
+  (with true peak) adds about 1.5 % per track.
+
+With the defaults (`keyframes` + `loudness`) one core of this 2011 machine monitors about five HD streams; a
+current CPU is several times faster per core, and the ffmpeg start-up cost shrinks with it.

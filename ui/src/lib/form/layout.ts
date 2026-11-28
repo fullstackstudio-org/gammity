@@ -36,6 +36,8 @@ export const PRIMARY: Record<string, string[]> = {
   MuxNit: ['mode', 'scope', 'lcn', 'descriptors'],
   MuxPids: ['mode', 'start', 'block'],
   Backup: ['mode', 'on_all_failed', 'fail_on', 'down_after_s', 'return_after_s'],
+  StreamQuality: ['enabled', 'video', 'audio', 'keyframe_interval_s', 'audio_languages', 'black', 'freeze', 'silence', 'loudness'],
+  QualityDefaults: ['enabled', 'video', 'audio', 'keyframe_interval_s', 'black', 'freeze', 'silence', 'loudness'],
   // Settings pages: what each entry of a list shows first.
   Listener: ['bind', 'roles', 'tls'],
   EpgSource: ['id', 'type', 'url', 'path', 'refresh_s', 'timeout_s', 'stream', 'adapter', 'input', 'days', 'timezone'],

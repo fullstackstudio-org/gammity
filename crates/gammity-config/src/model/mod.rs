@@ -12,6 +12,7 @@ mod multiplex;
 mod net;
 mod output;
 mod pid;
+mod quality;
 mod settings;
 mod stream;
 mod ui;
@@ -64,6 +65,10 @@ pub use output::{
     UdpOutput, check_packetfilter, parse_hhmm,
 };
 pub use pid::{CODEC_NAMES, MAX_PID, PidSelector};
+pub use quality::{
+    AudioCheck, BlackCheck, EffectiveQuality, FreezeCheck, LoudnessCheck, QualityDefaults,
+    SilenceCheck, StreamQuality, VideoCheck, defaults as quality_defaults,
+};
 pub use settings::{
     HttpConfig, Listener, ListenerRole, LogFile, LogFormat, LogLevel, Logging, Playlist,
     PlaylistOutput, SessionStats, Settings, Syslog, SyslogFacility, SyslogTarget, Tls,

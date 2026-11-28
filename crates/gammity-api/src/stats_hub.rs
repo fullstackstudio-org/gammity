@@ -18,6 +18,7 @@ use gammity_core::{
     RuntimeRegistry, SessionSnapshot, StreamId, StreamInfo, StreamRuntime,
     StreamStatus as CoreStatus,
 };
+use gammity_output::quality::QualityRegistry;
 use gammity_output::{PreviewRegistry, PreviewState as EpState};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
@@ -99,6 +100,8 @@ struct Inner {
     previews: OnceLock<PreviewRegistry>,
     /// Conditional access, once the server has set it up.
     cas: OnceLock<crate::CasHub>,
+    /// Quality monitoring, once the server has set it up.
+    quality: OnceLock<QualityRegistry>,
     /// Decoded PSI/SI trees of the multiplexes, by id, with the revision they were made from.
     mux_trees: Mutex<HashMap<String, (u64, Arc<PsiDetail>)>>,
     /// The result of the background update check (`settings.update_check`).
@@ -127,6 +130,7 @@ impl StatsHub {
                 rates: Mutex::new(sys::Rates::new()),
                 previews: OnceLock::new(),
                 cas: OnceLock::new(),
+                quality: OnceLock::new(),
                 mux_trees: Mutex::new(HashMap::new()),
                 update: Mutex::new(None),
             }),
@@ -143,6 +147,18 @@ impl StatsHub {
     /// the first hub set counts.
     pub fn set_cas(&self, cas: crate::CasHub) {
         let _ = self.inner.cas.set(cas);
+    }
+
+    /// Lets the rows and the stream status show the quality monitoring state. Only the first
+    /// registry set counts.
+    pub fn set_quality(&self, quality: QualityRegistry) {
+        let _ = self.inner.quality.set(quality);
+    }
+
+    /// The registry set with [`StatsHub::set_quality`].
+    #[must_use]
+    pub fn quality(&self) -> Option<&QualityRegistry> {
+        self.inner.quality.get()
     }
 
     /// Records the result of the background update check; the `system.stats` frames carry its
@@ -386,6 +402,7 @@ impl StatsHub {
                 now.saturating_duration_since(first_seen),
                 self.inner.previews.get(),
                 self.inner.cas.get(),
+                self.inner.quality.get(),
             );
             if row.status == StreamState::Onair {
                 row.online_since_ms = Some(
@@ -761,6 +778,12 @@ impl StatsHub {
             counters,
             sessions,
             scramble: self.inner.cas.get().and_then(|c| c.stream_scramble(id)),
+            quality: self
+                .inner
+                .quality
+                .get()
+                .and_then(|q| q.snapshot(&StreamId::new(id)))
+                .map(|s| crate::quality::info(&s)),
         })
     }
 }
@@ -889,6 +912,7 @@ fn build_row(
     age: Duration,
     previews: Option<&PreviewRegistry>,
     cas: Option<&crate::CasHub>,
+    quality: Option<&QualityRegistry>,
 ) -> (StreamRow, u64) {
     let sid = StreamId::new(&cfg.id);
     let rt = runtime.get(&sid);
@@ -998,6 +1022,9 @@ fn build_row(
         online_since_ms: None,
         spark: None,
         preview: preview_info(cfg, info.as_ref(), previews),
+        quality: quality
+            .and_then(|q| q.snapshot(&sid))
+            .map(|s| crate::quality::badge(&s)),
     };
     (row, cc_total)
 }

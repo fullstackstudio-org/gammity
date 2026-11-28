@@ -172,6 +172,9 @@ pub struct StreamRow {
     /// The preview picture of the stream, when it has a preview output.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub preview: Option<PreviewInfo>,
+    /// Picture and audio quality at a glance, when the stream is monitored.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub quality: Option<QualityBadge>,
 }
 
 /// Broad role of a PID, for the PID table.
@@ -815,7 +818,9 @@ pub struct StreamEventInfo {
     /// Stream id.
     pub stream: String,
     /// `input_switch`, `input_down`, `input_up`, `all_failed`, `stopped` or `manual`; for
-    /// descrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and `cam_down`.
+    /// descrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and `cam_down`; for
+    /// quality monitoring `black_start`, `black_end`, `freeze_start`, `freeze_end`,
+    /// `silence_start`, `silence_end`, `loudness_out_of_range` and `loudness_in_range`.
     pub kind: String,
     /// The input concerned (the new input of a switch).
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -969,6 +974,9 @@ pub struct StreamStatus {
     /// Simulcrypt scrambling, when the stream has `scramble`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub scramble: Option<ScrambleInfo>,
+    /// Picture and audio quality monitoring, when the stream is monitored.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub quality: Option<QualityInfo>,
 }
 
 /// Network interface rates.
@@ -2676,6 +2684,7 @@ struct ApiTypes {
     stream_status: StreamStatus,
     psi: PsiResponse,
     pids: PidsResponse,
+    stream_quality: StreamQualityReport,
     session: SessionInfo,
     system: SystemInfo,
     update_status: UpdateStatus,
@@ -2747,4 +2756,178 @@ pub fn api_schema_pretty() -> String {
     let mut text = serde_json::to_string_pretty(&api_schema()).unwrap_or_default();
     text.push('\n');
     text
+}
+
+/// Overall picture and audio quality of a stream, most important first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QualityState {
+    /// Monitoring cannot run (no ffmpeg, no data, nothing to check, ffmpeg failing).
+    Unavailable,
+    /// The picture is black.
+    Black,
+    /// The picture is frozen.
+    Frozen,
+    /// An audio track is silent.
+    Silent,
+    /// An audio track is louder than the target range.
+    Loud,
+    /// An audio track is quieter than the target range.
+    Quiet,
+    /// Nothing wrong.
+    Ok,
+}
+
+/// The quality of a stream in the stream table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct QualityBadge {
+    /// Overall state.
+    pub state: QualityState,
+    /// Since when (Unix milliseconds) the state holds, for every state but `ok` and
+    /// `unavailable`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub since_ms: Option<u64>,
+}
+
+/// Incidents per kind since the monitor was first started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct QualityCounts {
+    /// Black picture.
+    pub black: u64,
+    /// Frozen picture.
+    pub freeze: u64,
+    /// Silence.
+    pub silence: u64,
+    /// Loudness out of range.
+    pub loudness: u64,
+}
+
+/// One checked audio track.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct QualityTrack {
+    /// PID.
+    pub pid: u16,
+    /// ISO 639 language from the PMT.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub language: Option<String>,
+    /// Codec (`aac`, `mp2`, `ac3`, ...).
+    pub codec: String,
+    /// Silent since, Unix milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub silent_since_ms: Option<u64>,
+    /// Momentary loudness (400 ms), LUFS, rounded to 0.1. Absent without a measurement.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub momentary_lufs: Option<f64>,
+    /// Short-term loudness (3 s), LUFS.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub short_term_lufs: Option<f64>,
+    /// Integrated loudness since the monitor started, LUFS.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub integrated_lufs: Option<f64>,
+    /// Highest true peak since the monitor started, dBTP.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub true_peak_dbtp: Option<f64>,
+    /// `in_range`, `loud` or `quiet`.
+    pub loudness: String,
+    /// Out of range since, Unix milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub loudness_since_ms: Option<u64>,
+}
+
+// The loudness values are finite (rounded measurements), so equality is total.
+impl Eq for QualityTrack {}
+
+/// Quality monitoring of a stream (in the stream status and `stream.detail`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct QualityInfo {
+    /// Overall state.
+    pub state: QualityState,
+    /// Why monitoring is unavailable, for people.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub reason: Option<String>,
+    /// How the picture is checked: `off`, `keyframes` or `full`.
+    pub video: String,
+    /// How the audio is checked: `off`, `silence` or `loudness`.
+    pub audio: String,
+    /// The video PID being checked.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub video_pid: Option<u16>,
+    /// Black since, Unix milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub black_since_ms: Option<u64>,
+    /// Frozen since, Unix milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub frozen_since_ms: Option<u64>,
+    /// Silent since (the earliest silent track), Unix milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub silent_since_ms: Option<u64>,
+    /// Loudness out of range since (the earliest track), Unix milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub loudness_since_ms: Option<u64>,
+    /// The checked audio tracks.
+    pub tracks: Vec<QualityTrack>,
+    /// Incidents per kind since the monitor was first started.
+    pub incidents_total: QualityCounts,
+    /// Chunks the monitor dropped because ffmpeg did not keep up (the stream itself is not
+    /// affected).
+    pub dropped_chunks: u64,
+    /// Times the monitor's ffmpeg restarted after it exited.
+    pub restarts: u64,
+}
+
+/// One incident of the quality history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct QualityIncident {
+    /// `black`, `freeze`, `silence` or `loudness`.
+    pub kind: String,
+    /// The audio PID, for audio incidents.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub pid: Option<u16>,
+    /// For `loudness`: `loud` or `quiet`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub loudness: Option<String>,
+    /// Began, Unix milliseconds.
+    pub started_ms: u64,
+    /// Ended, Unix milliseconds; absent while it lasts.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub ended_ms: Option<u64>,
+    /// What happened, for people.
+    pub detail: String,
+}
+
+/// One second of short-term loudness.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LufsPoint {
+    /// Unix milliseconds.
+    pub at_ms: u64,
+    /// Short-term loudness, LUFS; absent without a measurement (silence, start).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub lufs: Option<f64>,
+}
+
+/// The short-term loudness history of one track (the last five minutes).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LufsSeries {
+    /// PID.
+    pub pid: u16,
+    /// One point per second, oldest first.
+    pub points: Vec<LufsPoint>,
+}
+
+/// `GET /streams/{id}/quality`: the quality state with the incident history and the
+/// loudness history.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StreamQualityReport {
+    /// Stream id.
+    pub stream: String,
+    /// The current state.
+    pub quality: QualityInfo,
+    /// The last incidents, newest first (at most 50).
+    pub incidents: Vec<QualityIncident>,
+    /// Short-term loudness per track.
+    pub loudness_history: Vec<LufsSeries>,
+    /// Target loudness, LUFS.
+    pub target_lufs: f64,
+    /// Allowed distance from the target, LU.
+    pub tolerance_lu: f64,
 }

@@ -289,6 +289,26 @@
       ],
       "type": "object"
     },
+    "AudioCheck": {
+      "description": "How the audio is checked.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "No audio checks.",
+          "type": "string"
+        },
+        {
+          "const": "silence",
+          "description": "Detect silence (ffmpeg `silencedetect`).",
+          "type": "string"
+        },
+        {
+          "const": "loudness",
+          "description": "Detect silence and measure the loudness (EBU R128 momentary, short-term and integrated\nloudness and true peak, ffmpeg `ebur128`).",
+          "type": "string"
+        }
+      ]
+    },
     "Auth": {
       "additionalProperties": false,
       "description": "Authentication and default stream access.",
@@ -869,6 +889,35 @@
           "type": "string"
         }
       ]
+    },
+    "BlackCheck": {
+      "additionalProperties": false,
+      "description": "Black picture detection.",
+      "properties": {
+        "min_duration_s": {
+          "default": 2.0,
+          "description": "Seconds of black picture before it is reported. Default: 2.",
+          "format": "double",
+          "maximum": 3600.0,
+          "minimum": 0.1,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "threshold": {
+          "default": 0.1,
+          "description": "A pixel is black when its luma is below this share of the luma range (0 to 1). The\npicture is black when 98 % of its pixels are. Default: 0.1.",
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "CaMode": {
       "description": "What to do with the CA signalling (CA descriptors, ECM, EMM, CAT) of a stream.",
@@ -2498,6 +2547,24 @@
         }
       ]
     },
+    "FreezeCheck": {
+      "additionalProperties": false,
+      "description": "Frozen picture detection.",
+      "properties": {
+        "min_duration_s": {
+          "default": 5.0,
+          "description": "Seconds of an unchanged picture before it is reported. Default: 5.",
+          "format": "double",
+          "maximum": 3600.0,
+          "minimum": 0.1,
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "GuardInterval": {
       "description": "OFDM guard interval.",
       "oneOf": [
@@ -4013,6 +4080,46 @@
             }
           ],
           "description": "Optional syslog destination (RFC 5424)."
+        }
+      },
+      "type": "object"
+    },
+    "LoudnessCheck": {
+      "additionalProperties": false,
+      "description": "Loudness check (EBU R128, only with `audio: loudness`).",
+      "properties": {
+        "min_duration_s": {
+          "default": 10.0,
+          "description": "Seconds out of range before it is reported. Default: 10.",
+          "format": "double",
+          "maximum": 3600.0,
+          "minimum": 1.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "target_lufs": {
+          "default": -23.0,
+          "description": "Target loudness in LUFS. Default: -23 (EBU R128).",
+          "format": "double",
+          "maximum": 0.0,
+          "minimum": -70.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "tolerance_lu": {
+          "default": 5.0,
+          "description": "How far the short-term loudness (3 s) may be from the target, in LU. Further away for\n`min_duration_s` is reported as `loud` or `quiet`. Default: 5.",
+          "format": "double",
+          "maximum": 40.0,
+          "minimum": 0.5,
+          "type": [
+            "number",
+            "null"
+          ]
         }
       },
       "type": "object"
@@ -5807,6 +5914,54 @@
         }
       ]
     },
+    "QualityDefaults": {
+      "additionalProperties": false,
+      "description": "Defaults of the quality monitoring for every stream (`settings.quality`);\n`streams[].quality` overrides any of them per stream. Applies live.",
+      "properties": {
+        "audio": {
+          "$ref": "#/$defs/AudioCheck",
+          "default": "loudness",
+          "description": "How the audio is checked. Default: `loudness`."
+        },
+        "black": {
+          "$ref": "#/$defs/BlackCheck",
+          "description": "Black picture detection."
+        },
+        "enabled": {
+          "description": "Monitor every stream (a stream's `quality.enabled` overrides it). Default: off.",
+          "type": "boolean"
+        },
+        "freeze": {
+          "$ref": "#/$defs/FreezeCheck",
+          "description": "Frozen picture detection."
+        },
+        "keyframe_interval_s": {
+          "default": 2,
+          "description": "Seconds between two keyframe checks (`video: keyframes`). Default: 2.",
+          "format": "uint32",
+          "maximum": 60,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "loudness": {
+          "$ref": "#/$defs/LoudnessCheck",
+          "description": "Loudness check."
+        },
+        "silence": {
+          "$ref": "#/$defs/SilenceCheck",
+          "description": "Silence detection."
+        },
+        "video": {
+          "$ref": "#/$defs/VideoCheck",
+          "default": "keyframes",
+          "description": "How the picture is checked. Default: `keyframes`."
+        }
+      },
+      "type": "object"
+    },
     "Role": {
       "description": "Role of a user or API token.",
       "oneOf": [
@@ -6170,7 +6325,7 @@
           "description": "Failover defaults for every stream; `streams[].backup` overrides them per stream.\nChanges apply to running streams without a restart."
         },
         "ffmpeg_path": {
-          "description": "Path of the ffmpeg binary used for previews. Default: `ffmpeg` from `PATH`.",
+          "description": "Path of the ffmpeg binary used for previews and quality monitoring. Default: `ffmpeg` from `PATH`.",
           "type": [
             "string",
             "null"
@@ -6190,6 +6345,11 @@
           "format": "uint32",
           "minimum": 1,
           "type": "integer"
+        },
+        "quality": {
+          "$ref": "#/$defs/QualityDefaults",
+          "default": {},
+          "description": "Picture and audio quality monitoring defaults (black, frozen picture, silence,\nloudness); `streams[].quality` overrides them per stream. Needs ffmpeg. Applies live:\nonly the monitors restart, never the streams. See `docs/quality.md`."
         },
         "sessions": {
           "$ref": "#/$defs/SessionStats",
@@ -6231,6 +6391,35 @@
           "default": true,
           "description": "Check GitHub for a newer gammity release (once at start-up after a minute, then every\n12 hours) and show an \"update available\" notice in the dashboard and in\n`GET /api/v1/system/update`. Nothing is ever installed automatically: updating stays a\nmanual `gammity update`. The check only queries the GitHub releases API and sends\nnothing about this server. Set to `false` to turn it off (for example on hosts without\ninternet access). Applies live.",
           "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "SilenceCheck": {
+      "additionalProperties": false,
+      "description": "Silence detection.",
+      "properties": {
+        "min_duration_s": {
+          "default": 5.0,
+          "description": "Seconds of silence before it is reported. Default: 5.",
+          "format": "double",
+          "maximum": 3600.0,
+          "minimum": 0.1,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "threshold_db": {
+          "default": -60.0,
+          "description": "Audio below this level (dBFS) counts as silent. Default: -60.",
+          "format": "double",
+          "maximum": 0.0,
+          "minimum": -120.0,
+          "type": [
+            "number",
+            "null"
+          ]
         }
       },
       "type": "object"
@@ -6581,6 +6770,11 @@
           "default": {},
           "description": "Processing of the transport stream."
         },
+        "quality": {
+          "$ref": "#/$defs/StreamQuality",
+          "default": {},
+          "description": "Picture and audio quality monitoring (black, frozen picture, silence, loudness):\noverrides of `settings.quality`. Needs ffmpeg. A change restarts only the monitor,\nnever the stream. See `docs/quality.md`."
+        },
         "scramble": {
           "anyOf": [
             {
@@ -6688,6 +6882,95 @@
         "source",
         "channel"
       ],
+      "type": "object"
+    },
+    "StreamQuality": {
+      "additionalProperties": false,
+      "description": "Quality monitoring of one stream: overrides of `settings.quality`. Every field is optional.",
+      "properties": {
+        "audio": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AudioCheck"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the audio is checked. Default: `settings.quality.audio` (`loudness`)."
+        },
+        "audio_languages": {
+          "description": "Check only the audio tracks with these ISO 639 language codes (for example `deu`).\nIgnored when `audio_pids` is set.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "audio_pids": {
+          "description": "PIDs of the audio tracks to check. Default: every audio track (or those of\n`audio_languages`).",
+          "items": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "black": {
+          "$ref": "#/$defs/BlackCheck",
+          "description": "Black picture detection."
+        },
+        "enabled": {
+          "description": "Monitor this stream. Default: `settings.quality.enabled` (off).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "freeze": {
+          "$ref": "#/$defs/FreezeCheck",
+          "description": "Frozen picture detection."
+        },
+        "keyframe_interval_s": {
+          "description": "Seconds between two keyframe checks (`video: keyframes`).",
+          "format": "uint32",
+          "maximum": 60,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "loudness": {
+          "$ref": "#/$defs/LoudnessCheck",
+          "description": "Loudness check."
+        },
+        "silence": {
+          "$ref": "#/$defs/SilenceCheck",
+          "description": "Silence detection."
+        },
+        "video": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VideoCheck"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the picture is checked. Default: `settings.quality.video` (`keyframes`)."
+        },
+        "video_pid": {
+          "description": "PID of the video to check. Default: the first video of the program.",
+          "format": "uint16",
+          "maximum": 8190,
+          "minimum": 16,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "SubtitleConfig": {
@@ -7492,6 +7775,26 @@
       ],
       "type": "object"
     },
+    "VideoCheck": {
+      "description": "How the picture is checked.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "No picture checks.",
+          "type": "string"
+        },
+        {
+          "const": "keyframes",
+          "description": "Decode one keyframe every `keyframe_interval_s` seconds into a small grey picture and\ncheck that for black and for an unchanged picture. Cheap: one short ffmpeg run per\ncheck.",
+          "type": "string"
+        },
+        {
+          "const": "full",
+          "description": "Decode every picture and run ffmpeg's `blackdetect` and `freezedetect`. Precise, but\ncosts about as much CPU as decoding the video (see `docs/perf.md`).",
+          "type": "string"
+        }
+      ]
+    },
     "WebhookEvent": {
       "description": "An event a webhook can be told about.",
       "oneOf": [
@@ -7538,6 +7841,46 @@
         {
           "const": "session_end",
           "description": "A client session ended, with its duration and bytes. Only sent when listed in `events`.",
+          "type": "string"
+        },
+        {
+          "const": "black_start",
+          "description": "The picture of a stream turned black (quality monitoring).",
+          "type": "string"
+        },
+        {
+          "const": "black_end",
+          "description": "The picture is no longer black.",
+          "type": "string"
+        },
+        {
+          "const": "freeze_start",
+          "description": "The picture froze.",
+          "type": "string"
+        },
+        {
+          "const": "freeze_end",
+          "description": "The picture moves again.",
+          "type": "string"
+        },
+        {
+          "const": "silence_start",
+          "description": "An audio track went silent.",
+          "type": "string"
+        },
+        {
+          "const": "silence_end",
+          "description": "An audio track has sound again.",
+          "type": "string"
+        },
+        {
+          "const": "loudness_out_of_range",
+          "description": "The loudness of an audio track left the target range.",
+          "type": "string"
+        },
+        {
+          "const": "loudness_in_range",
+          "description": "The loudness of an audio track is back in the target range.",
           "type": "string"
         }
       ]

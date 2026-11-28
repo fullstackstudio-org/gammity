@@ -37,6 +37,7 @@
   import PictureControl from '../lib/components/PictureControl.svelte';
   import PreviewFrame from '../lib/components/PreviewFrame.svelte';
   import ScramblePanel from '../lib/components/ScramblePanel.svelte';
+  import QualityPanel from '../lib/components/QualityPanel.svelte';
   import SessionsTable from '../lib/components/SessionsTable.svelte';
   import SettingsPanel from '../lib/components/SettingsPanel.svelte';
   import SignalChain from '../lib/components/SignalChain.svelte';
@@ -484,7 +485,6 @@
         </div>
       </div>
 
-        <!-- Quality: mount <QualityPanel stream={row} /> here. -->
 
         {#if detail}
         {#if detail.warnings.length > 0}
@@ -495,6 +495,7 @@
             </ul>
           </div>
         {/if}
+        {#if id}<QualityPanel {id} quality={detail.quality} />{/if}
         <div class="panel chainbox">
           <div class="panel-head">Signal chain</div>
           <div class="chainpad">

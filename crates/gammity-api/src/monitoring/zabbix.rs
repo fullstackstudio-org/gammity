@@ -9,7 +9,8 @@
 //! `gammity.in_bps`, `gammity.out_bps`, `gammity.process.cpu_seconds`,
 //! `gammity.process.rss_bytes`, `gammity.process.threads`, `gammity.process.open_fds`;
 //! per stream `gammity.stream.<item>[<stream>]` with `onair`, `status`, `input_bps`,
-//! `output_bps`, `cc_errors`, `pes_errors`, `pcr_errors`, `sessions`, `failovers`;
+//! `output_bps`, `cc_errors`, `pes_errors`, `pcr_errors`, `sessions`, `failovers`, and for
+//! streams with quality monitoring `quality` (the state) and `quality_incidents`;
 //! per input `gammity.input.<item>[<stream>,<input>]` with `up`, `bitrate_bps`, `health`,
 //! `cc_errors`; per output `gammity.output.<item>[<stream>,<output>]` with `state`, `bytes`,
 //! `dropped_chunks`.
@@ -110,6 +111,12 @@ pub fn items(snap: &Snapshot) -> Vec<(String, String)> {
         add(k("output_bps"), s.output_bps.to_string());
         add(k("sessions"), s.session_count().to_string());
         add(k("failovers"), s.failovers.to_string());
+        if let Some(q) = &s.quality {
+            add(k("quality"), name(&q.state));
+            let n =
+                q.incidents.black + q.incidents.freeze + q.incidents.silence + q.incidents.loudness;
+            add(k("quality_incidents"), n.to_string());
+        }
         if let Some(e) = s.errors {
             add(k("cc_errors"), e.cc.to_string());
             add(k("pes_errors"), e.pes.to_string());

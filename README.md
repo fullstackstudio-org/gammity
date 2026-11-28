@@ -79,6 +79,8 @@ gammity ships no keys, card data or server addresses, and you are responsible fo
 - [docs/epg.md](docs/epg.md): the program guide.
 - [docs/subtitles.md](docs/subtitles.md): teletext and CEA-608 subtitles as WebVTT in HLS and DASH outputs; DVB subtitles passed through.
 - [docs/multiplex.md](docs/multiplex.md): multiplexes.
+- [docs/quality.md](docs/quality.md): picture and audio quality monitoring per stream (black and frozen picture,
+  silence, EBU R128 loudness) with events, metrics and alerts; needs ffmpeg.
 - [docs/operations.md](docs/operations.md): installing and updating, TLS, metrics, playlists, "no signal" slates, radio, the mosaic, several servers in one dashboard, logging.
 - [docs/astra-migration.md](docs/astra-migration.md): moving from Cesbo Astra: concepts, config options and API commands mapped to gammity.
 - [docs/import.md](docs/import.md): converting an Astra config (JSON or Lua) with `gammity import astra` or Settings > Tools > Import, and what is mapped or reported.

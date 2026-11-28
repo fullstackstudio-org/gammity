@@ -162,6 +162,16 @@ pub fn line_protocol(snap: &Snapshot, global: &BTreeMap<String, String>, ts_ns: 
         if let Some(v) = s.active_priority {
             fields.push(("active_input_priority", int(v)));
         }
+        if let Some(q) = &s.quality {
+            fields.push(("quality", field_str(&name(&q.state))));
+            fields.push((
+                "quality_incidents",
+                int(q.incidents.black
+                    + q.incidents.freeze
+                    + q.incidents.silence
+                    + q.incidents.loudness),
+            ));
+        }
         line(
             &mut out,
             "gammity_stream",
@@ -170,6 +180,30 @@ pub fn line_protocol(snap: &Snapshot, global: &BTreeMap<String, String>, ts_ns: 
             &fields,
             ts_ns,
         );
+        if let Some(q) = &s.quality {
+            for (pid, m, st, i) in &q.loudness {
+                let fields: Vec<(&str, String)> = [
+                    ("momentary_lufs", m),
+                    ("short_term_lufs", st),
+                    ("integrated_lufs", i),
+                ]
+                .into_iter()
+                .filter_map(|(k, v)| v.map(|v| (k, format!("{v}"))))
+                .collect();
+                if fields.is_empty() {
+                    continue;
+                }
+                let pid = pid.to_string();
+                line(
+                    &mut out,
+                    "gammity_stream_loudness",
+                    global,
+                    &[("stream", &s.id), ("pid", &pid)],
+                    &fields,
+                    ts_ns,
+                );
+            }
+        }
         for (protocol, n) in &s.sessions {
             line(
                 &mut out,

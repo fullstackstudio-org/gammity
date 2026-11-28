@@ -11,6 +11,7 @@ use super::{
     input::Input,
     output::Output,
     pid::PidSelector,
+    quality::StreamQuality,
 };
 
 /// One stream: a set of redundant inputs, processing, and outputs.
@@ -67,6 +68,12 @@ pub struct Stream {
     /// EPG for this stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epg: Option<StreamEpg>,
+    /// Picture and audio quality monitoring (black, frozen picture, silence, loudness):
+    /// overrides of `settings.quality`. Needs ffmpeg. A change restarts only the monitor,
+    /// never the stream. See `docs/quality.md`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<StreamQuality>)]
+    pub quality: StreamQuality,
     /// Outputs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<Output>,
