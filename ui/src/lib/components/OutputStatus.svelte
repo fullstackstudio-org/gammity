@@ -1,0 +1,95 @@
+<script lang="ts">
+  // The live state of one output, shown on top of its own settings: state, address, bit rate,
+  // what was sent and missed, and how many viewers it has. Works for the outputs of a stream and
+  // of a multiplex.
+  import type { OutputInfo } from '../api-types';
+  import { bitrate, bytes, int } from '../format';
+
+  let {
+    output,
+    rate,
+    sessionsHref,
+  }: {
+    /** The live output; absent while the output is not saved yet. */
+    output: OutputInfo | undefined;
+    /** Bit rate from the byte counters of two polls, in bits per second. */
+    rate?: number;
+    /** Where the viewers of this stream are listed. */
+    sessionsHref?: string;
+  } = $props();
+
+  const text = {
+    running: 'Online',
+    failed: 'Error',
+    starting: 'Waiting',
+    idle: 'Idle, no viewers',
+    stopped: 'Stopped',
+    unavailable: 'Not available',
+    unsupported_codec: 'Unsupported codec',
+    disabled: 'Off',
+  } as const;
+</script>
+
+{#if !output}
+  <p class="strip t-small">Not saved yet: its state shows here once it is saved.</p>
+{:else}
+  <div class="strip" data-output={output.id}>
+    <span class="state" class:ok={output.state === 'running'} class:bad={output.state === 'failed'} class:muted={output.state !== 'running' && output.state !== 'failed'}>
+      {text[output.state]}
+    </span>
+    {#if output.target}<span class="mono addr" title={output.target}>{output.target}</span>{/if}
+    <span class="fact num"><span class="k">Bit rate</span> {output.state === 'running' && rate !== undefined ? bitrate(rate) : '-'}</span>
+    <span class="fact num"><span class="k">Sent</span> {bytes(output.bytes)}</span>
+    <span class="fact num" class:bad={output.dropped_chunks > 0}><span class="k">Missed</span> {int(output.dropped_chunks)}</span>
+    <span class="fact num">
+      <span class="k">Viewers</span>
+      {#if sessionsHref && output.sessions > 0}<a href={sessionsHref}>{int(output.sessions)}</a>{:else}{int(output.sessions)}{/if}
+    </span>
+    {#if output.reason}<span class="bad reason" title={output.reason}>{output.reason}</span>{/if}
+  </div>
+{/if}
+
+<style>
+  .strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 16px;
+    margin: 0;
+    font-size: 13.5px;
+  }
+  .state {
+    font-weight: 600;
+  }
+  .ok {
+    color: var(--onair);
+  }
+  .bad {
+    color: var(--alarm);
+    font-weight: 600;
+  }
+  .muted {
+    color: var(--muted);
+  }
+  .fact {
+    display: inline-flex;
+    gap: 6px;
+  }
+  .k {
+    color: var(--muted);
+  }
+  .addr {
+    max-width: 22rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12.5px;
+  }
+  .reason {
+    max-width: 26rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12.5px;
+  }
+</style>

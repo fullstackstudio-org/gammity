@@ -1,4 +1,4 @@
-// What the stream editor shows first for each kind of input and output; the rest of a type's
+// What the settings of a stream show first for each kind of input and output; the rest of a type's
 // settings sit under "More options". Keys not listed here still appear there, so a setting of
 // the schema is never unreachable.
 

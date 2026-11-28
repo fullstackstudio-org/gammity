@@ -1,23 +1,22 @@
-// Helpers of the stream editor that need no component: copying, the merge after a conflict,
-// and which tab a config path belongs to.
+// Helpers of the config editors that need no component: the merge after a conflict, which tab of
+// a stream a config path belongs to, and JSON helpers.
 
-export type StreamTabKey = 'general' | 'inputs' | 'failover' | 'processing' | 'epg' | 'outputs' | 'scramble' | 'access';
+import type { StreamTab } from './router.svelte';
 
-export const STREAM_TABS: { key: StreamTabKey; label: string; prefix: string[] }[] = [
-  { key: 'general', label: 'General', prefix: [] },
-  { key: 'inputs', label: 'Inputs', prefix: ['inputs'] },
-  { key: 'failover', label: 'Failover', prefix: ['backup'] },
-  { key: 'processing', label: 'Processing', prefix: ['processing'] },
-  { key: 'epg', label: 'EPG', prefix: ['epg'] },
-  { key: 'outputs', label: 'Outputs', prefix: ['outputs'] },
-  { key: 'scramble', label: 'Scrambling', prefix: ['scramble'] },
-  { key: 'access', label: 'Access', prefix: ['play'] },
-];
+/** The top-level settings of a stream that live in a tab other than Overview. */
+const STREAM_TAB_OF: Record<string, StreamTab> = {
+  inputs: 'inputs',
+  backup: 'inputs',
+  processing: 'processing',
+  outputs: 'outputs',
+  epg: 'epg',
+  scramble: 'access',
+  play: 'access',
+};
 
 /** The tab that shows the setting at `path`. */
-export function tabOf(path: string): StreamTabKey {
-  const head = path.split(/[.[]/)[0];
-  return STREAM_TABS.find((t) => t.prefix.includes(head))?.key ?? 'general';
+export function streamTabOf(path: string): StreamTab {
+  return STREAM_TAB_OF[path.split(/[.[]/)[0]] ?? 'overview';
 }
 
 export function clone<T>(value: T): T {

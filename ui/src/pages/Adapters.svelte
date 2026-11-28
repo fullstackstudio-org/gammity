@@ -1,6 +1,6 @@
 <script lang="ts">
   // The DVB adapters of the config with their live state (topic `adapters`), and the devices
-  // found on this machine. Settings change in the editor; nothing here polls: the list arrives
+  // found on this machine. Settings change on the adapter page; nothing here polls: the list arrives
   // over the WebSocket and the devices are read once, with a button to read them again.
   import { onDestroy, onMount } from 'svelte';
   import type { AdapterDevice, AdapterRow } from '../lib/api-types';
@@ -8,7 +8,7 @@
   import { api, errorText } from '../lib/api';
   import { duration, int, bitrate } from '../lib/format';
   import { live } from '../lib/live.svelte';
-  import { adapterDevicesHref, adapterHref, adapterEditHref, newAdapterHref, streamHref } from '../lib/router.svelte';
+  import { adapterDevicesHref, adapterHref, newAdapterHref, streamHref } from '../lib/router.svelte';
   import { setPrefill } from '../lib/prefill';
   import AdapterStateMark from '../lib/components/AdapterStateMark.svelte';
   import Icon from '../lib/components/Icon.svelte';
@@ -216,7 +216,7 @@
                   {#if !d.used_by && d.accessible && live.canEditConfig}
                     <button type="button" class="btn small" onclick={() => addFor(d)}>Add adapter</button>
                   {:else if d.used_by && live.canEditConfig}
-                    <a class="btn small" href={adapterEditHref(d.used_by)}>Edit adapter</a>
+                    <a class="btn small" href={adapterHref(d.used_by, 'tuning')}>Edit adapter</a>
                   {/if}
                 </td>
               </tr>

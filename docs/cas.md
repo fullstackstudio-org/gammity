@@ -355,8 +355,8 @@ UDP). It scrambles a whole stream or single services of a multiplex.
   bytes, crypto period switches and extensions).
 - Dashboard: the CAS page (Softcams and CA systems with their EMM generators), a descrambling panel per input and a
   scrambling panel on the stream and per scrambled multiplex service, the lock badge in the stream list, a
-  Descrambling section in the input form, a Scrambling tab in the stream editor and a Simulcrypt field per service in
-  the multiplex editor (secrets are write-only fields).
+  Descrambling section in the input form, a Scrambling & access tab on the stream page and a Simulcrypt field per service on
+  the Services tab of the multiplex page (secrets are write-only fields).
 
 Keys, control words, ECM and EMM content, passwords and DES keys appear in no log, API answer, WebSocket message or
 metric; only counters, states, times, PIDs and CAIDs do.

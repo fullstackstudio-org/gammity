@@ -259,11 +259,16 @@ npm run test:e2e                  # builds the UI, then runs the tests
 `tests/fixtures`) and runs `gammity run` on `127.0.0.1:18080` (`GAMMITY_E2E_PORT` changes the port). The tests
 read `ui/e2e/.run/config.json` back to check what the dashboard saved. They cover: login, the stream table and
 the stream page, creating a stream with a UDP input and an HLS output through the form (and finding it in the
-JSON file), creating a multiplex from two streams through the form (the form refuses a clashing channel number
+JSON file; create mode shows the settings tabs only), creating a multiplex from two streams through the form (the form refuses a clashing channel number
 before sending, the multiplex comes on air with both services, a service is removed again and the stream page links
 back), server problems at their field, secrets that stay hidden and are kept, two browsers editing one stream
 (the second gets the conflict message, re-applies and both changes end up in the file), the JSON editor with its
-review step, user management and an observer without editing controls. Everything is local; no real stream
+review step, user management and an observer without editing controls. The settings of a stream, a multiplex and
+an adapter are edited in place on their pages, next to the live state: the tests change an output on the Outputs
+tab (the live state stays on screen), change two tabs and save once (one request, a dot on each changed tab, the
+count in the bar at the bottom), discard, the question before leaving a page with unsaved changes, an observer who
+sees plain values and no controls, the old `/edit` addresses redirecting to the page, renaming a stream from the
+Overview tab, and a multiplex edited the same way. Everything is local; no real stream
 addresses and no mail are involved.
 
 `ui/e2e/dvb.spec.ts` covers the DVB pages on the fake backend. `serve.mjs` also writes two synthetic transponders
@@ -273,7 +278,7 @@ DVB-S2 tuner whose lock is lost six seconds after every tune, and a DVB-C tuner 
 gammity with `GAMMITY_DVB_BACKEND=fake:<that file>`. The two adapters `t1` and `s1` are added through the API at the
 start of the DVB tests, so the config of the other tests has none. The tests check: lock and SNR in the adapter list
 and a lost lock showing within seconds, the detail page with its services, events and the devices view (with the
-reason a device is not accessible), creating an adapter and a DVB stream through the editors, the scan wizard (a
+reason a device is not accessible), creating an adapter and a DVB stream on the pages in create mode, editing an adapter in place (tuning next to the live signal, filters next to the demux, one save), the scan wizard (a
 `current` scan, two of three services chosen, two running streams in one config revision, and the clash notice
 before anything is sent when a stream id is taken), and an observer without the controls.
 

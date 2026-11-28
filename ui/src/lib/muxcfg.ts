@@ -1,7 +1,8 @@
 // What the dashboard reads from and checks of the multiplexes in the config: the per-multiplex
-// settings the live rows do not carry, the tabs of the editor, and the checks the form can make
+// settings the live rows do not carry, which tab of the page a setting belongs to, and the checks the form can make
 // before the server does (duplicate service ids and logical channel numbers).
 
+import type { MuxTab } from './router.svelte';
 import type { Issue } from './schema';
 import type { CfgOutput } from './streamcfg';
 
@@ -61,20 +62,23 @@ export function usedIn(muxes: Record<string, CfgMux>, stream: string): { id: str
   return out;
 }
 
-export type MuxTabKey = 'general' | 'services' | 'nit' | 'outputs' | 'access';
-
-export const MUX_TABS: { key: MuxTabKey; label: string; prefix: string[] }[] = [
-  { key: 'general', label: 'General', prefix: [] },
-  { key: 'services', label: 'Services', prefix: ['services'] },
-  { key: 'nit', label: 'NIT and time', prefix: ['network_id', 'network_name', 'nit', 'eit', 'time', 'si', 'charset'] },
-  { key: 'outputs', label: 'Outputs', prefix: ['outputs'] },
-  { key: 'access', label: 'Access', prefix: ['play'] },
-];
+/** The top-level settings of a multiplex that live in a tab other than Overview. */
+const MUX_TAB_OF: Record<string, MuxTab> = {
+  services: 'services',
+  network_id: 'delivery',
+  network_name: 'delivery',
+  nit: 'delivery',
+  eit: 'delivery',
+  time: 'delivery',
+  si: 'delivery',
+  charset: 'delivery',
+  outputs: 'outputs',
+  play: 'access',
+};
 
 /** The tab that shows the setting at `path`. */
-export function muxTabOf(path: string): MuxTabKey {
-  const head = path.split(/[.[]/)[0];
-  return MUX_TABS.find((t) => t.prefix.includes(head))?.key ?? 'general';
+export function muxTabOf(path: string): MuxTab {
+  return MUX_TAB_OF[path.split(/[.[]/)[0]] ?? 'overview';
 }
 
 /** Drops the `multiplexes[n].` prefix the server paths of a multiplex route carry. */

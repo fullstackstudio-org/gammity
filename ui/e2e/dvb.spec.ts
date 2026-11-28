@@ -100,7 +100,7 @@ test('an adapter and a DVB stream are made through the editors', async ({ page }
   await page.getByLabel('Name', { exact: true }).fill('Cable demo');
   // Adapter 0 is the terrestrial tuner of t1; the cable tuner of the scenario is adapter 2.
   await page.getByLabel('Adapter', { exact: true }).fill('2');
-  await page.getByRole('tab', { name: 'Tuning' }).click();
+  await page.getByRole('navigation', { name: 'Adapter sections' }).getByRole('link', { name: /^Tuning/ }).click();
   await page.getByLabel('Delivery system').selectOption({ label: 'DVB-C (cable)' });
   await page.getByLabel('Frequency (MHz)').fill('346');
   await page.getByLabel('Symbol rate').fill('6875');
@@ -120,6 +120,30 @@ test('an adapter and a DVB stream are made through the editors', async ({ page }
   // The input row of the stream shows the state of its adapter.
   await page.getByRole('link', { name: 'Inputs', exact: true }).click();
   await expect(page.getByRole('link', { name: /Locked/ })).toBeVisible();
+});
+
+test('edit an adapter in place: tuning next to the live signal, filters next to the demux, one save', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/adapters/s1/tuning');
+  // The signal of the tuner is on screen next to the tuning settings.
+  const signal = page.getByRole('region', { name: 'Signal now' });
+  await expect(signal).toContainText('SNR');
+  await page.getByLabel('Symbol rate').fill('27501');
+  await page.getByRole('navigation', { name: 'Adapter sections' }).getByRole('link', { name: /^Filters/ }).click();
+  await expect(page.getByRole('region', { name: 'Demux filters' })).toBeVisible();
+  await page.getByLabel(/^Lock timeout/).fill('45');
+  await expect(page.getByRole('region', { name: 'Unsaved changes' })).toContainText('2 unsaved changes');
+
+  await page.getByRole('button', { name: 'Review & save' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('group', { name: 'Changes' })).toContainText('27501');
+  await dialog.getByRole('button', { name: /^Save/ }).click();
+  await expect(page.getByText('Adapter s1 saved.')).toBeVisible();
+  const s1 = fileConfig().adapters?.find((a) => a.id === 's1') as unknown as { tune: { symbol_rate: number }; lock_timeout_s: number };
+  expect(s1.tune.symbol_rate).toBe(27501);
+  expect(s1.lock_timeout_s).toBe(45);
+  await expect(page.getByRole('region', { name: 'Unsaved changes' })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Demux filters' })).toBeVisible();
 });
 
 test('the scan wizard creates two streams in one config change and reports a taken id first', async ({ page }) => {

@@ -24,7 +24,7 @@
   import { bitrate, clock, dateTime, duration, hex, int } from '../lib/format';
   import { live } from '../lib/live.svelte';
   import { setPrefill } from '../lib/prefill';
-  import { adapterEditHref, adapterHref, adapterScanHref, adapterTabs, newStreamHref, streamHref, type AdapterTab } from '../lib/router.svelte';
+  import { adapterHref, adapterScanHref, adapterTabs, newAdapterHref, newStreamHref, router, streamHref, type AdapterTab } from '../lib/router.svelte';
   import { toasts } from '../lib/toast.svelte';
   import AdapterStateMark from '../lib/components/AdapterStateMark.svelte';
   import Chart, { type ChartSeries } from '../lib/components/Chart.svelte';
@@ -33,8 +33,23 @@
   import Meter from '../lib/components/Meter.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
   import Tabs from '../lib/components/Tabs.svelte';
+  import AdvancedJson from '../lib/components/AdvancedJson.svelte';
+  import EditBar from '../lib/components/EditBar.svelte';
+  import EditNotices from '../lib/components/EditNotices.svelte';
+  import SettingsPanel from '../lib/components/SettingsPanel.svelte';
+  import { EditSession } from '../lib/editsession.svelte';
+  import { adapterKind } from '../lib/editkinds';
+  import Field from '../lib/form/Field.svelte';
+  import FormScope from '../lib/form/FormScope.svelte';
+  import type { AdapterDevice } from '../lib/api-types';
+  import { isSatellite } from '../lib/adapters';
 
-  let { id, tab }: { id: string; tab: AdapterTab } = $props();
+  let { id: idProp, tab }: { id: string | null; tab: AdapterTab } = $props();
+
+  // svelte-ignore state_referenced_locally
+  const creating = idProp === null;
+  // svelte-ignore state_referenced_locally
+  const id = idProp ?? '';
 
   let missing = $state(false);
   let failure = $state<string | null>(null);
@@ -43,6 +58,7 @@
   // svelte-ignore state_referenced_locally
   const watched = id;
   onMount(() => {
+    if (creating) return;
     live.watchAdapter(watched);
     void api
       .get<AdapterDetail>(`/adapters/${encodeURIComponent(watched)}`)
@@ -52,7 +68,9 @@
         else failure = errorText(e);
       });
   });
-  onDestroy(() => live.unwatchAdapter(watched));
+  onDestroy(() => {
+    if (!creating) live.unwatchAdapter(watched);
+  });
 
   const detail = $derived(live.adapterDetails[id]);
   const samples = $derived(live.adapterSamples[id] ?? []);
@@ -183,6 +201,66 @@
     ci_limit: 'Over max_services',
   };
   const cfg = $derived((detail?.config ?? {}) as { pid_filter?: string });
+
+  // ---- settings (the edit session) --------------------------------------------------------
+
+  // svelte-ignore state_referenced_locally
+  const s = creating ? new EditSession(adapterKind, 'new') : new EditSession(adapterKind, 'edit', id);
+  s.goTab = (t) => {
+    window.location.hash = creating ? newAdapterHref(t as AdapterTab) : adapterHref(id, t as AdapterTab);
+  };
+  $effect(() => s.syncCtx());
+
+  onMount(() => {
+    void s.load();
+    // A form with unsaved changes asks before the page is left; moving between the tabs is fine.
+    const here = creating ? '#/adapters/+new' : adapterHref(id);
+    const stay = (next: string) => next === here || next.startsWith(`${here}/`) || next.startsWith(`${here}?`);
+    return router.guardLeave((next) => !s.dirty || stay(next) || window.confirm('Discard your unsaved changes?'));
+  });
+
+  const settingsTab = $derived(adapterTabs.find((t) => t.key === tab)?.settings === true);
+  const isCi = $derived(s.draft?.type === 'ci');
+  const satellite = $derived(isSatellite(s.draft?.tune?.system));
+  $effect.pre(() => {
+    if (s.draft?.type === 'ci' && !s.draft.ci) s.draft.ci = {};
+  });
+  const muxIds = $derived(live.muxes.map((m) => m.id));
+
+  /** An external CI adapter has one page of settings, and no tuner, filters or services. */
+  const tabItems = $derived(
+    adapterTabs
+      .filter((t) => (!creating || t.settings) && !(isCi && ['tuning', 'filters', 'ci', 'services'].includes(t.key)))
+      .map((t) => ({
+        key: t.key,
+        label: t.label,
+        count: t.key === 'services' ? services.length : t.key === 'events' ? events.length : undefined,
+        dirty: s.dirtyTabs.has(t.key),
+        problems: s.problemsIn(t.key),
+      })),
+  );
+
+  // ---- hardware ---------------------------------------------------------------------------
+
+  let devices = $state.raw<AdapterDevice[]>([]);
+  onMount(() => {
+    void api
+      .get<AdapterDevice[]>('/adapters/devices')
+      .then((d) => (devices = d))
+      .catch(() => undefined);
+  });
+  const deviceKey = $derived(`${s.draft?.adapter ?? 0}/${s.draft?.frontend ?? 0}`);
+  const picked = $derived(devices.find((d) => `${d.adapter}/${d.frontend}` === deviceKey));
+
+  function pickDevice(e: Event) {
+    const value = (e.currentTarget as HTMLSelectElement).value;
+    if (value === '') return;
+    const d = devices.find((x) => `${x.adapter}/${x.frontend}` === value);
+    if (!d) return;
+    s.draft.adapter = d.adapter;
+    s.draft.frontend = d.frontend === 0 ? undefined : d.frontend;
+    s.draft.device_path = d.device_path ?? undefined;
+  }
 </script>
 
 {#snippet crumb()}
@@ -191,61 +269,108 @@
 
 {#snippet lead()}
   <div class="lead">
-    <h1>{detail?.name ?? id}</h1>
-    <p class="context">
-      <span class="mono">{id}</span>
-      {#if detail}
-        <span class="tag kind">{systemLabel(detail.system)}</span>
-        <span class="num">{detail.tune}</span>
-        <span class="mono t-small">{devicePath(detail.adapter, detail.frontend)}</span>
-      {/if}
-    </p>
+    {#if creating}
+      <h1>New adapter</h1>
+      <p class="context">Add a DVB adapter to the config file.</p>
+    {:else}
+      <h1>{detail?.name ?? id}</h1>
+      <p class="context">
+        <span class="mono">{id}</span>
+        {#if detail}
+          <span class="tag kind">{systemLabel(detail.system)}</span>
+          <span class="num">{detail.tune}</span>
+          <span class="mono t-small">{devicePath(detail.adapter, detail.frontend)}</span>
+        {/if}
+      </p>
+    {/if}
   </div>
 {/snippet}
 
 <PageHeader {crumb} {lead}>
   {#snippet tabs()}
     <Tabs
-      items={adapterTabs.map((t) => ({ ...t, count: t.key === 'services' ? services.length : t.key === 'events' ? events.length : undefined }))}
+      items={tabItems}
       current={tab}
-      href={(key) => adapterHref(id, key)}
+      href={(key) => (creating ? newAdapterHref(key) : adapterHref(id, key))}
       label="Adapter sections"
     />
   {/snippet}
   {#snippet actions()}
-    <div class="acts">
-      {#if auth.canAdmin}
-        <a class="btn primary" href={adapterScanHref(id)} class:disabled={!detail}><Icon name="search" size={15} /> Scan for services</a>
-        <ConfirmButton
-          label="Restart adapter"
-          confirmText="Reception stops for a moment. Restart?"
-          busy={restarting}
-          disabled={!detail}
-          onconfirm={restart}
-        >
-          {#snippet icon()}<Icon name="restart" size={14} />{/snippet}
-        </ConfirmButton>
-        {#if live.canEditConfig}
-          <a class="btn" href={adapterEditHref(id)}><Icon name="edit" size={14} /> Edit</a>
+    {#if !creating}
+      <div class="acts">
+        {#if auth.canAdmin}
+          <a class="btn primary" href={adapterScanHref(id)} class:disabled={!detail}><Icon name="search" size={15} /> Scan for services</a>
+          <ConfirmButton
+            label="Restart adapter"
+            confirmText="Reception stops for a moment. Restart?"
+            busy={restarting}
+            disabled={!detail}
+            onconfirm={restart}
+          >
+            {#snippet icon()}<Icon name="restart" size={14} />{/snippet}
+          </ConfirmButton>
         {/if}
-      {/if}
-    </div>
+      </div>
+    {/if}
   {/snippet}
 </PageHeader>
 
 <div class="pg" class:stale={live.stale}>
-  {#if missing}
+  {#if missing || s.missing}
     <div class="panel box bad">
       <strong>This adapter is not in the config.</strong>
       It may have been removed. <a href="#/adapters">Go to the adapter list</a>.
     </div>
-  {:else if failure && !detail}
+  {:else if !creating && failure && !detail}
     <div class="panel box bad">Could not read the adapter: {failure}</div>
-  {:else if !detail || !status}
+  {:else if !creating && (!detail || !status)}
     <div class="panel box muted" aria-busy="true">Loading the adapter.</div>
+  {:else if creating && !s.editable}
+    <EditNotices {s} />
+    <div class="panel box muted">Adapters are added by an administrator.</div>
   {:else}
+    {#if settingsTab}<EditNotices {s} />{/if}
+
+    <datalist id="mux-ids">
+      {#each muxIds as m (m)}<option value={m}></option>{/each}
+    </datalist>
+
+    {#snippet settingsOnly(body: import('svelte').Snippet)}
+      {#if s.failure}
+        <div class="panel box bad">Could not open the settings: {s.failure}</div>
+      {:else if !s.ctx || !s.loaded}
+        <div class="panel box muted" aria-busy="true">Loading the settings.</div>
+      {:else}
+        <FormScope ctx={s.ctx}>{@render body()}</FormScope>
+      {/if}
+    {/snippet}
+
+    {#snippet meters()}
+      {#if status}
+        <div class="meters">
+          <div>
+            <div class="t-label">SNR</div>
+            {#if signal}<Meter fraction={snrFraction(signal)} text={snrText(signal)} label="Signal-to-noise ratio" tone={signal.lock ? 'ok' : 'bad'} width={140} />{:else}<span class="muted">-</span>{/if}
+          </div>
+          <div>
+            <div class="t-label">Signal</div>
+            {#if signal}<Meter fraction={signalFraction(signal)} text={signalText(signal)} label="Signal strength" tone={signal.lock ? 'ok' : 'bad'} width={140} />{:else}<span class="muted">-</span>{/if}
+          </div>
+          <div>
+            <div class="t-label">BER</div>
+            <div class="big num">{signal ? berText(signal.ber) : '-'}</div>
+          </div>
+          <div>
+            <div class="t-label">Lock</div>
+            <div class="big">{signal?.lock ? 'Locked' : 'No lock'}</div>
+          </div>
+        </div>
+      {/if}
+    {/snippet}
+
     {#if tab === 'overview'}
-      <section class="panel" aria-label="State and signal">
+      {#if detail && status}
+        <section class="panel" aria-label="State and signal">
         <div class="panel-head">
           <AdapterStateMark state={status.state} />
           {#if status.state !== 'disabled'}<span class="t-small num">for {duration(Math.max(0, (live.now - status.since_ms) / 1000))}</span>{/if}
@@ -296,7 +421,7 @@
         </div>
       </section>
 
-      {#if status.ci}
+        {#if status.ci}
         {@const ci = status.ci}
         <section class="panel" aria-label="CI module">
           <div class="panel-head">
@@ -331,8 +456,62 @@
           </div>
         </section>
       {/if}
+      {/if}
 
-      <div class="charts">
+      {#snippet general()}
+        <SettingsPanel title="General">
+          <div class="fgrid">
+            <Field node={s.props.id} bind:value={s.draft.id} path="id" required locked={!creating} />
+            <Field node={s.props.name} bind:value={s.draft.name} path="name" />
+            <Field node={s.props.enabled} bind:value={s.draft.enabled} path="enabled" label="Enabled (the adapter stays tuned)" />
+            <Field node={s.props.type} bind:value={s.draft.type} path="type" label="Kind of adapter" />
+          </div>
+          {#if isCi}
+            <p class="intro">An external CI card: the multiplex is written through the card and read back descrambled. It needs no tuner.</p>
+            <div class="fgrid">
+              <Field node={s.props.multiplex} bind:value={s.draft.multiplex} path="multiplex" required label="Multiplex to descramble" />
+              <Field node={s.props.bitrate_mbps} bind:value={s.draft.bitrate_mbps} path="bitrate_mbps" />
+              <Field node={s.props.adapter} bind:value={s.draft.adapter} path="adapter" label="DVB adapter number" />
+            </div>
+            <Field node={s.props.ci} bind:value={s.draft.ci} path="ci" label="CI card" required />
+          {/if}
+        </SettingsPanel>
+        {#if !isCi}
+          <SettingsPanel title="Hardware">
+            {#if !s.ctx?.plain}
+              <div class="f">
+                <label for="hw-device">Device found on this machine</label>
+                <select id="hw-device" class="field" disabled={s.saving} onchange={pickDevice}>
+                  <option value="">{devices.length === 0 ? 'No devices found' : 'Pick a device to fill in the numbers'}</option>
+                  {#each devices as d (`${d.adapter}/${d.frontend}`)}
+                    <option value={`${d.adapter}/${d.frontend}`} selected={`${d.adapter}/${d.frontend}` === deviceKey}>
+                      {d.name} ({devicePath(d.adapter, d.frontend)}){d.used_by && d.used_by !== id ? `, used by ${d.used_by}` : ''}{d.accessible ? '' : ', not accessible'}
+                    </option>
+                  {/each}
+                </select>
+                {#if picked && !picked.accessible}
+                  <p class="err">{picked.access_error ?? 'The device cannot be opened.'} Add the service user to the video group (see docs/dvb.md).</p>
+                {:else if picked && !picked.systems.some((x) => s.draft?.tune?.system === x || (x.startsWith('dvbc') && s.draft?.tune?.system === 'dvbc'))}
+                  <p class="err">This device supports {picked.systems.map(systemLabel).join(', ')}, not {systemLabel(s.draft?.tune?.system ?? '')}.</p>
+                {:else if picked && picked.used_by && picked.used_by !== id}
+                  <p class="err">Adapter {picked.used_by} already uses this device.</p>
+                {:else}
+                  <p class="hint">Or type the numbers below; they match <code class="mono">/dev/dvb/adapterN/frontendM</code>.</p>
+                {/if}
+              </div>
+            {/if}
+            <div class="fgrid">
+              <Field node={s.props.adapter} bind:value={s.draft.adapter} path="adapter" />
+              <Field node={s.props.frontend} bind:value={s.draft.frontend} path="frontend" />
+              <Field node={s.props.device_path} bind:value={s.draft.device_path} path="device_path" />
+            </div>
+          </SettingsPanel>
+        {/if}
+      {/snippet}
+      {@render settingsOnly(general)}
+
+      {#if detail && status}
+        <div class="charts">
         <section class="panel chart" aria-label="SNR, last five minutes">
           <div class="panel-head">Signal-to-noise ratio</div>
           <div class="cbody">
@@ -353,7 +532,7 @@
         </section>
       </div>
 
-      <section class="panel" aria-label="Streams on this adapter">
+        <section class="panel" aria-label="Streams on this adapter">
         <div class="panel-head">Streams</div>
         {#if uses.length === 0}
           <p class="pad t-small">No stream reads from this adapter. Make one from a service on the <a href={adapterHref(id, 'services')}>Services</a> tab.</p>
@@ -372,7 +551,36 @@
           </table>
         {/if}
       </section>
-    {:else if tab === 'services'}
+      {/if}
+    {:else if tab === 'tuning'}
+      {#if detail && status}
+        <section class="panel" aria-label="Signal now">
+          <div class="panel-head">
+            <AdapterStateMark state={status.state} />
+            {#if status.state !== 'disabled'}<span class="t-small num">for {duration(Math.max(0, (live.now - status.since_ms) / 1000))}</span>{/if}
+            {#if detail.tune}<span class="t-small num aside">{detail.tune}</span>{/if}
+          </div>
+          <div class="state-body">
+            {#if status.error}<p class="err">{status.error}</p>{/if}
+            {@render meters()}
+          </div>
+        </section>
+      {/if}
+      {#snippet tuningBody()}
+        <SettingsPanel
+          title="Tuning"
+          intro="The delivery system decides which settings apply. A new tuning retunes the adapter; streams keep running. Satellite adapters also need the LNB and, behind a switch, the DiSEqC ports."
+        >
+          <Field node={s.props.tune} bind:value={s.draft.tune} path="tune" label="Delivery system" required />
+          {#if satellite}
+            <Field node={s.props.lnb} bind:value={s.draft.lnb} path="lnb" label="LNB (default: universal)" />
+            <Field node={s.props.diseqc} bind:value={s.draft.diseqc} path="diseqc" label="DiSEqC switches" />
+          {/if}
+        </SettingsPanel>
+      {/snippet}
+      {@render settingsOnly(tuningBody)}
+        {:else if tab === 'services'}
+      {#if detail && status}
       <section class="panel" aria-label="Services of the transponder">
         <div class="panel-head">
           Services on {detail.tune}
@@ -428,8 +636,10 @@
       {#if services.length > 0}
         <p class="t-small note">Names and providers come from the broadcast. They are shown as received.</p>
       {/if}
+      {/if}
     {:else if tab === 'filters'}
-      <section class="panel" aria-label="Demux filters">
+      {#if detail && status}
+        <section class="panel" aria-label="Demux filters">
         <div class="panel-head">
           Demux filters
           <span class="t-small">Config: PID filter {cfg.pid_filter ?? 'auto'}</span>
@@ -455,7 +665,68 @@
           {/if}
         </div>
       </section>
-    {:else}
+      {/if}
+      {#snippet filtersBody()}
+        <SettingsPanel title="Reception" intro="How the adapter waits for lock and how it filters the transport stream.">
+          <div class="fgrid">
+            <Field node={s.props.pid_filter} bind:value={s.draft.pid_filter} path="pid_filter" label="PID filtering" />
+            <Field node={s.props.max_filters} bind:value={s.draft.max_filters} path="max_filters" />
+            <Field node={s.props.lock_timeout_s} bind:value={s.draft.lock_timeout_s} path="lock_timeout_s" />
+            <Field node={s.props.relock_grace_s} bind:value={s.draft.relock_grace_s} path="relock_grace_s" />
+            <Field node={s.props.no_data_restart_s} bind:value={s.draft.no_data_restart_s} path="no_data_restart_s" />
+            <Field node={s.props.dvr_buffer_kb} bind:value={s.draft.dvr_buffer_kb} path="dvr_buffer_kb" />
+          </div>
+        </SettingsPanel>
+      {/snippet}
+      {@render settingsOnly(filtersBody)}
+    {:else if tab === 'ci'}
+      {#if detail && status}
+        {#if status.ci}
+        {@const ci = status.ci}
+        <section class="panel" aria-label="CI module">
+          <div class="panel-head">
+            CI module
+            <span class="tag" class:ok={ci.state === 'ready'} class:bad={ci.state === 'error'}>{CI_STATE[ci.state]}</span>
+          </div>
+          <div class="state-body">
+            {#if ci.error}<p class="err">{ci.error}</p>{/if}
+            <dl class="facts">
+              <div><dt>Module</dt><dd>{ci.module ?? '-'}</dd></div>
+              <div><dt>CA systems</dt><dd class="mono">{ci.caids.length ? ci.caids.join(', ') : '-'}</dd></div>
+              <div><dt>ca_pmt sent</dt><dd class="num">{int(ci.ca_pmts)}</dd></div>
+              <div><dt>Slot resets</dt><dd class="num" class:warn={ci.resets > 0}>{int(ci.resets)}</dd></div>
+              <div><dt>Date-time answers</dt><dd class="num">{int(ci.date_times)}</dd></div>
+              <div><dt>Menus closed</dt><dd class="num">{int(ci.mmi_closed)}</dd></div>
+            </dl>
+            {#if ci.programs.length === 0}
+              <p class="t-small">No running stream wants a program of this adapter descrambled by the module.</p>
+            {:else}
+              <table class="tbl">
+                <thead><tr><th>Program</th><th>State</th></tr></thead>
+                <tbody>
+                  {#each ci.programs as p (p.pnr)}
+                    <tr>
+                      <td class="num">{p.pnr}</td>
+                      <td><span class="tag" class:ok={p.state === 'descrambling'} class:bad={p.state === 'ci_limit'}>{CI_PROGRAM[p.state]}</span></td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            {/if}
+          </div>
+        </section>
+      {/if}
+      {/if}
+      {#snippet ciBody()}
+        <SettingsPanel title="Descrambling" intro="Default descrambling for the inputs of this adapter that have none of their own.">
+          <Field node={s.props.descramble} bind:value={s.draft.descramble} path="descramble" label="Default descrambling" />
+        </SettingsPanel>
+        <SettingsPanel title="CI slot" intro="A CAM in the CI slot of this card, with its own settings.">
+          <Field node={s.props.ci} bind:value={s.draft.ci} path="ci" label="CAM in the CI slot" />
+        </SettingsPanel>
+      {/snippet}
+      {@render settingsOnly(ciBody)}
+    {:else if tab === 'events'}
       <section class="panel" aria-label="Events">
         <div class="panel-head">Events</div>
         {#if events.length === 0}
@@ -475,7 +746,15 @@
           </table>
         {/if}
       </section>
+    {:else if tab === 'advanced'}
+      {#snippet advancedBody()}
+        <AdvancedJson {s} />
+        <p class="t-small">Changes here join the unsaved changes of the other tabs. To change the whole config, use Settings, Raw JSON.</p>
+      {/snippet}
+      {@render settingsOnly(advancedBody)}
     {/if}
+
+    {#if settingsTab}<EditBar {s} />{/if}
   {/if}
 </div>
 
@@ -656,5 +935,34 @@
   }
   .muted {
     color: var(--muted);
+  }
+  .intro {
+    margin: 0;
+    color: var(--muted);
+    font-size: 14px;
+  }
+  .fgrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+    gap: 14px 18px;
+    align-items: start;
+  }
+  .f {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+  .f label {
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .hint {
+    margin: 0;
+    color: var(--muted);
+    font-size: 12.5px;
+  }
+  .aside {
+    margin-left: auto;
   }
 </style>
