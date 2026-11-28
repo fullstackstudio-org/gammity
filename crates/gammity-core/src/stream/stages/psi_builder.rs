@@ -95,7 +95,7 @@ pub fn build_output_with(
     hooks: &[Arc<dyn PmtHook>],
     ca: CaContext<'_>,
 ) -> (PidTable, OutputPsi, Option<u16>) {
-    build_output_with_layout(spec, input, &resolve(spec, input), hooks)
+    build_output_with_layout(spec, input, &resolve(spec, input), hooks, ca)
 }
 
 /// [`build_output`] with a layout decided by the caller instead of [`resolve`] (the
@@ -105,6 +105,7 @@ pub fn build_output_with_layout(
     input: &InputProgram,
     layout: &Layout,
     hooks: &[Arc<dyn PmtHook>],
+    ca: CaContext<'_>,
 ) -> (PidTable, OutputPsi, Option<u16>) {
     let pmt = &input.pmt;
     let mut table = PidTable::drop_all();

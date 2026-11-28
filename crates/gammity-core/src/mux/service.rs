@@ -41,7 +41,7 @@ use crate::mux::{MuxPidMode, MuxServiceSpec, ServiceState, ServiceStats, Service
 use crate::stream::stages::CcFix;
 use crate::stream::stages::filter_remap::{PidAction, PidTable, make_pcr_only};
 use crate::stream::stages::layout::resolve;
-use crate::stream::stages::psi_builder::{PmtHook, build_output_with_layout};
+use crate::stream::stages::psi_builder::{CaContext, PmtHook, build_output_with_layout};
 use crate::stream::stages::si::SdtWatcher;
 use crate::stream::stages::{
     EitPolicy, InputProgram, InputService, OutputPsi, ProcessingSpec, SiPolicy, SiTables, TdtPolicy,
@@ -325,8 +325,16 @@ impl Service {
                 layout
             }
         };
-        let (table, psi, pcr_out) =
-            build_output_with_layout(&self.proc_spec, input, &layout, sh.hooks);
+        let (table, psi, pcr_out) = build_output_with_layout(
+            &self.proc_spec,
+            input,
+            &layout,
+            sh.hooks,
+            CaContext {
+                mode: self.proc_spec.ca.effective(false),
+                cat: None,
+            },
+        );
         let mut pids = vec![psi.pmt_pid];
         let mut pairs = Vec::with_capacity(psi.pmt.streams.len() + 1);
         for s in &layout.streams {

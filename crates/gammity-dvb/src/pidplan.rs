@@ -202,6 +202,7 @@ mod tests {
         let d = Demand {
             programs: Some(BTreeSet::from([999])),
             pids: Some(BTreeSet::from([0x1F0, 0x1FFF])),
+            ..Demand::default()
         };
         let mut expected = BASE.to_vec();
         expected.extend([0x12, 0x1F0]);
@@ -210,6 +211,7 @@ mod tests {
         let d = Demand {
             programs: Some(BTreeSet::new()),
             pids: Some(BTreeSet::from([0x12])),
+            ..Demand::default()
         };
         let mut expected = BASE.to_vec();
         expected.push(0x12);
