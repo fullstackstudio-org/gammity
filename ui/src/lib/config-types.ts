@@ -107,8 +107,81 @@ export interface Backup {
 /** How the active input is chosen. */
 export type BackupMode = "active" | "passive" | "disabled";
 
+/** Cable modulation. */
+export type CableModulation = "qam16" | "qam32" | "qam64" | "qam128" | "qam256";
+
 /** An IP network in CIDR notation, for example `10.0.0.0/8`. A bare address means a single host. */
 export type Cidr = string;
+
+/** Terrestrial code rate. */
+export type CodeRate = "1/2" | "2/3" | "3/4" | "5/6" | "7/8";
+
+/** Terrestrial constellation. */
+export type Constellation = "qpsk" | "16qam" | "64qam";
+
+/** A delivery system descriptor. The `type` key selects the variant; ranges follow
+ * ETSI EN 300 468. */
+export type Delivery = {
+  /** Inner FEC. Default: `auto`. */
+  fec_inner?: FecInner;
+  /** Centre frequency in kHz (1..=9 999 999). */
+  frequency_khz: number;
+  /** Modulation. Default: `qam256`. */
+  modulation?: CableModulation;
+  /** Symbol rate in kBd (1..=999 999). */
+  symbol_rate_kbd: number;
+  type: "dvb_c";
+} | {
+  /** Inner FEC. Default: `auto`. */
+  fec_inner?: FecInner;
+  /** Downlink frequency in kHz; a multiple of 10 (1..=999 999 990). */
+  frequency_khz: number;
+  /** Modulation. Default: `qpsk`. */
+  modulation?: SatModulation;
+  /** Orbital position in degrees, in steps of 0.1 (0..=180). */
+  orbital_position: number;
+  /** Polarization. Default: `horizontal`. */
+  polarization?: Polarization;
+  /** Roll-off (only 0.35 for DVB-S). Default: `0.35`. */
+  roll_off?: RollOff;
+  /** Symbol rate in kBd (1..=999 999). */
+  symbol_rate_kbd: number;
+  type: "dvb_s";
+  /** West or east of Greenwich. Default: `east`. */
+  west_east?: WestEast;
+} | {
+  /** Inner FEC. Default: `auto`. */
+  fec_inner?: FecInner;
+  /** Downlink frequency in kHz; a multiple of 10 (1..=999 999 990). */
+  frequency_khz: number;
+  /** Modulation. Default: `qpsk`. */
+  modulation?: SatModulation;
+  /** Orbital position in degrees, in steps of 0.1 (0..=180). */
+  orbital_position: number;
+  /** Polarization. Default: `horizontal`. */
+  polarization?: Polarization;
+  /** Roll-off (only 0.35 for DVB-S). Default: `0.35`. */
+  roll_off?: RollOff;
+  /** Symbol rate in kBd (1..=999 999). */
+  symbol_rate_kbd: number;
+  type: "dvb_s2";
+  /** West or east of Greenwich. Default: `east`. */
+  west_east?: WestEast;
+} | {
+  /** Channel bandwidth in MHz: 5, 6, 7 or 8. */
+  bandwidth_mhz: number;
+  /** Code rate. Default: `2/3`. */
+  code_rate?: CodeRate;
+  /** Constellation. Default: `64qam`. */
+  constellation?: Constellation;
+  /** Centre frequency in kHz (1..=4 294 967). */
+  frequency_khz: number;
+  /** Guard interval. Default: `1/8`. */
+  guard_interval?: GuardInterval;
+  /** Transmission mode. Default: `8k`. */
+  transmission_mode?: TransmissionMode;
+  type: "dvb_t";
+};
 
 /** Which channels an export contains: `"all"` or a list of channel ids. */
 export type EpgChannels = AllKeyword | string[];
@@ -317,8 +390,14 @@ export interface Failover {
   warm_standby?: boolean;
 }
 
+/** Inner forward error correction (`FEC_inner`). */
+export type FecInner = "auto" | "1/2" | "2/3" | "3/4" | "5/6" | "7/8" | "8/9" | "3/5" | "4/5" | "9/10" | "none";
+
 /** Pacing of a file input. */
 export type FilePace = "pcr";
+
+/** Terrestrial guard interval. */
+export type GuardInterval = "1/32" | "1/16" | "1/8" | "1/4";
 
 /** Segment container of an HLS output. */
 export type HlsContainer = "ts" | "fmp4";
@@ -532,6 +611,9 @@ export interface Languages {
   subtitle?: string[];
 }
 
+/** Flavour of the logical channel numbers in the NIT. */
+export type LcnMode = "eacem" | "nordig_v1" | "nordig_v2" | "none";
+
 /** One HTTP listener. */
 export interface Listener {
   /** Address and port to bind, for example `127.0.0.1:8000`. */
@@ -582,6 +664,151 @@ export interface Monitoring {
   /** Exporters; each one runs independently and never blocks the stream datapath. */
   exporters?: Exporter[];
 }
+
+/** One multiplex: an MPTS built from the streams in `services`, with its own outputs. Its `id`
+ * shares the namespace of the stream ids (a multiplex is played at `/play/{id}`). */
+export interface Multiplex {
+  /** The constant bitrate of the multiplex in kbit/s. The services must fit; nothing is
+   * transcoded. */
+  bitrate_kbps: number;
+  /** Text encoding of the names in SDT and NIT. */
+  charset?: EpgCharset;
+  /** How long packets wait in the multiplexer to smooth input jitter, in milliseconds. */
+  delay_ms?: number;
+  /** Free-form description. */
+  description?: string | null;
+  /** The event information table. */
+  eit?: MuxEit;
+  /** Disabled multiplexes are not started. */
+  enabled?: boolean;
+  /** Unique id (`a-z`, `0-9`, `_`, `-`, at most 64 characters); appears in URLs and must
+   * differ from every stream id. */
+  id: string;
+  /** Display name. */
+  name?: string | null;
+  /** `network_id` of the NIT. Required while `nit.mode` is `generate`. Multiplexes with the
+   * same `network_id` form one network. */
+  network_id?: number | null;
+  /** Network name of the NIT. Required while `nit.mode` is `generate`; all multiplexes of a
+   * network use the same name. */
+  network_name?: string | null;
+  /** The network information table. */
+  nit?: MuxNit;
+  /** `original_network_id` of the multiplex. */
+  onid: number;
+  /** Outputs: only `udp`, `http_ts` and `srt` (the multiplexer sets the pace, so `cbr_kbps`
+   * is not allowed). */
+  outputs?: Output[];
+  /** Output PID assignment. */
+  pids?: MuxPids;
+  /** Access policy for this multiplex; replaces `auth.play`. */
+  play?: PlayPolicy | null;
+  /** Default service provider name for the SDT. */
+  provider?: string | null;
+  /** The services; at least one. */
+  services: MuxService[];
+  /** Repetition intervals of the generated tables. */
+  si?: MuxSi;
+  /** Free-form tags for grouping and filtering. */
+  tags?: string[];
+  /** Time tables. */
+  time?: MuxTime;
+  /** `transport_stream_id` of the multiplex (no default: a wrong value clashes with other
+   * networks). */
+  tsid: number;
+}
+
+/** The event information table of a multiplex. */
+export interface MuxEit {
+  /** Upper bound of the EIT bitrate in kbit/s; schedule sections are delayed above it. */
+  max_kbps?: number;
+}
+
+/** The NIT of a multiplex. */
+export interface MuxNit {
+  /** The delivery system descriptor of this multiplex in the NIT. */
+  delivery?: Delivery | null;
+  /** Extra raw descriptors for the transport stream loop of this multiplex, each one a
+   * complete descriptor (tag, length and data) as hexadecimal text. */
+  descriptors?: string[];
+  /** Logical channel number flavour. */
+  lcn?: LcnMode;
+  /** Generate or omit the NIT. */
+  mode?: NitMode;
+  /** Which multiplexes the NIT lists. */
+  scope?: NitScope;
+}
+
+/** PID assignment of a multiplex. */
+export interface MuxPids {
+  /** PIDs per service: 16, 32 or 64. */
+  block?: number;
+  /** Auto-assign blocks or keep the PIDs of the streams. */
+  mode?: PidMode;
+  /** First PID of the first block (32..=7935, default 256). */
+  start?: number;
+}
+
+/** One service of a multiplex: a program of a stream. */
+export interface MuxService {
+  /** How the EIT of this service is produced. */
+  eit?: ServiceEit;
+  /** Logical channel number; unique within the network. */
+  lcn?: number | null;
+  /** Service name. Default: the name in the stream's SDT, then the stream's `name`. */
+  name?: string | null;
+  /** First PID of this service's block, instead of an automatic one (32..=7935). */
+  pid_base?: number | null;
+  /** Program number to take from the stream when it carries several. Default: the first. */
+  pnr?: number | null;
+  /** Service provider name. Default: the multiplex `provider`, then the stream's. */
+  provider?: string | null;
+  /** `service_id` in this multiplex; unique within it. */
+  service_id: number;
+  /** Id of the stream that supplies the service. A stream may appear in several
+   * multiplexes. */
+  stream: string;
+  /** DVB service type (same values as `processing.service.type` of a stream). */
+  type?: number | null;
+  /** `visible_service_flag` of the logical channel number. Default: true. */
+  visible?: boolean;
+}
+
+/** Repetition intervals of the tables a multiplex generates, in milliseconds. */
+export interface MuxSi {
+  /** NIT interval. */
+  nit_interval_ms?: number;
+  /** PAT interval. */
+  pat_interval_ms?: number;
+  /** PMT interval. */
+  pmt_interval_ms?: number;
+  /** SDT interval. */
+  sdt_interval_ms?: number;
+}
+
+/** The time tables of a multiplex. */
+export interface MuxTime {
+  /** Generate a TDT from the system clock. Default: true. */
+  tdt?: boolean;
+  /** Generate a TOT with a local time offset descriptor. */
+  tot?: MuxTot | null;
+}
+
+/** The local time offset of a TOT. Daylight saving changes follow the time zone. */
+export interface MuxTot {
+  /** ISO 3166-1 alpha-3 country code, for example `NLD`. */
+  country: string;
+  /** `country_region_id` (0..=63). Default: 0. */
+  region_id?: number;
+  /** IANA time zone, for example `Europe/Amsterdam`. */
+  timezone: string;
+}
+
+/** Whether the NIT is generated. */
+export type NitMode = "generate" | "off";
+
+/** Which transport streams the NIT lists. */
+export type NitScope = "network" | "self";
 
 /** What to do when every input has failed. */
 export type OnAllFailed = "keep_last" | "stop";
@@ -718,6 +945,9 @@ export interface PidMapEntry {
   to: number;
 }
 
+/** How output PIDs are assigned. */
+export type PidMode = "auto" | "preserve";
+
 /** A PID number (0..=8190) or a selector: `pmt`, `pcr`, `video`, `audio`, `audio:<lang>`, `audio#<n>` (counted from 0), `subtitle`, `subtitle:<lang>`, `teletext`, `codec:<name>` (mpeg1video, mpeg2video, mpeg4video, h264, hevc, mp1, mp2, aac, aac_latm, ac3, eac3, dts, dvb_subtitle, teletext). Languages are ISO 639-2 codes in lowercase. */
 export type PidSelector = number | string;
 
@@ -757,6 +987,9 @@ export interface Playlist {
 
 /** Stream type a playlist entry points to. */
 export type PlaylistOutput = "hls" | "ts";
+
+/** Satellite polarization. */
+export type Polarization = "horizontal" | "vertical" | "left" | "right";
 
 /** When preview images are produced. */
 export type PreviewMode = "disabled" | "on_demand" | "enabled";
@@ -812,11 +1045,20 @@ export type PsiMode = "regenerate" | "passthrough";
 /** Role of a user or API token. */
 export type Role = "admin" | "operator" | "observer" | "stream";
 
+/** Satellite roll-off factor. */
+export type RollOff = "0.35" | "0.25" | "0.20";
+
 /** `"auto"` detects RTP, `true` always expects RTP, `false` never. */
 export type RtpMode = "auto" | boolean;
 
+/** Satellite modulation. */
+export type SatModulation = "auto" | "qpsk" | "8psk" | "16qam";
+
 /** A secret value. Either a literal or a reference `${env:NAME}` to an environment variable that is resolved when the value is used. */
 export type Secret = string;
+
+/** How the EIT of a service is produced. */
+export type ServiceEit = "auto" | "pass" | "off";
 
 /** Service description written to the SDT. */
 export interface ServiceInfo {
@@ -964,6 +1206,9 @@ export interface Tls {
   key: string;
 }
 
+/** Terrestrial transmission mode. */
+export type TransmissionMode = "2k" | "8k" | "4k";
+
 /** A dashboard/API user. */
 export interface User {
   /** Networks the user may log in from. Empty means anywhere. */
@@ -980,3 +1225,6 @@ export interface User {
 
 /** An event a webhook can be told about. */
 export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high";
+
+/** Orbital position side. */
+export type WestEast = "west" | "east";

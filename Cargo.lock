@@ -687,6 +687,7 @@ name = "gammity-config"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "jiff",
  "notify",
  "schemars",
  "serde",

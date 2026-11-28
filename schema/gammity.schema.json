@@ -356,6 +356,36 @@
         }
       ]
     },
+    "CableModulation": {
+      "description": "Cable modulation.",
+      "oneOf": [
+        {
+          "const": "qam16",
+          "description": "16-QAM.",
+          "type": "string"
+        },
+        {
+          "const": "qam32",
+          "description": "32-QAM.",
+          "type": "string"
+        },
+        {
+          "const": "qam64",
+          "description": "64-QAM.",
+          "type": "string"
+        },
+        {
+          "const": "qam128",
+          "description": "128-QAM.",
+          "type": "string"
+        },
+        {
+          "const": "qam256",
+          "description": "256-QAM.",
+          "type": "string"
+        }
+      ]
+    },
     "Cidr": {
       "description": "An IP network in CIDR notation, for example `10.0.0.0/8`. A bare address means a single host.",
       "examples": [
@@ -364,6 +394,277 @@
         "192.168.1.10"
       ],
       "type": "string"
+    },
+    "CodeRate": {
+      "description": "Terrestrial code rate.",
+      "oneOf": [
+        {
+          "const": "1/2",
+          "description": "1/2.",
+          "type": "string"
+        },
+        {
+          "const": "2/3",
+          "description": "2/3.",
+          "type": "string"
+        },
+        {
+          "const": "3/4",
+          "description": "3/4.",
+          "type": "string"
+        },
+        {
+          "const": "5/6",
+          "description": "5/6.",
+          "type": "string"
+        },
+        {
+          "const": "7/8",
+          "description": "7/8.",
+          "type": "string"
+        }
+      ]
+    },
+    "Constellation": {
+      "description": "Terrestrial constellation.",
+      "oneOf": [
+        {
+          "const": "qpsk",
+          "description": "QPSK.",
+          "type": "string"
+        },
+        {
+          "const": "16qam",
+          "description": "16-QAM.",
+          "type": "string"
+        },
+        {
+          "const": "64qam",
+          "description": "64-QAM.",
+          "type": "string"
+        }
+      ]
+    },
+    "Delivery": {
+      "description": "A delivery system descriptor. The `type` key selects the variant; ranges follow\nETSI EN 300 468.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "DVB-C (descriptor 0x44).",
+          "properties": {
+            "fec_inner": {
+              "$ref": "#/$defs/FecInner",
+              "default": "auto",
+              "description": "Inner FEC. Default: `auto`."
+            },
+            "frequency_khz": {
+              "description": "Centre frequency in kHz (1..=9 999 999).",
+              "format": "uint32",
+              "maximum": 9999999,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "modulation": {
+              "$ref": "#/$defs/CableModulation",
+              "default": "qam256",
+              "description": "Modulation. Default: `qam256`."
+            },
+            "symbol_rate_kbd": {
+              "description": "Symbol rate in kBd (1..=999 999).",
+              "format": "uint32",
+              "maximum": 999999,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": {
+              "const": "dvb_c",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "frequency_khz",
+            "symbol_rate_kbd"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "DVB-S (descriptor 0x43, QPSK, roll-off 0.35).",
+          "properties": {
+            "fec_inner": {
+              "$ref": "#/$defs/FecInner",
+              "default": "auto",
+              "description": "Inner FEC. Default: `auto`."
+            },
+            "frequency_khz": {
+              "description": "Downlink frequency in kHz; a multiple of 10 (1..=999 999 990).",
+              "format": "uint32",
+              "maximum": 999999990,
+              "minimum": 10,
+              "type": "integer"
+            },
+            "modulation": {
+              "$ref": "#/$defs/SatModulation",
+              "default": "qpsk",
+              "description": "Modulation. Default: `qpsk`."
+            },
+            "orbital_position": {
+              "description": "Orbital position in degrees, in steps of 0.1 (0..=180).",
+              "format": "double",
+              "maximum": 180.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            "polarization": {
+              "$ref": "#/$defs/Polarization",
+              "default": "horizontal",
+              "description": "Polarization. Default: `horizontal`."
+            },
+            "roll_off": {
+              "$ref": "#/$defs/RollOff",
+              "default": "0.35",
+              "description": "Roll-off (only 0.35 for DVB-S). Default: `0.35`."
+            },
+            "symbol_rate_kbd": {
+              "description": "Symbol rate in kBd (1..=999 999).",
+              "format": "uint32",
+              "maximum": 999999,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": {
+              "const": "dvb_s",
+              "type": "string"
+            },
+            "west_east": {
+              "$ref": "#/$defs/WestEast",
+              "default": "east",
+              "description": "West or east of Greenwich. Default: `east`."
+            }
+          },
+          "required": [
+            "type",
+            "frequency_khz",
+            "orbital_position",
+            "symbol_rate_kbd"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "DVB-S2 (descriptor 0x43).",
+          "properties": {
+            "fec_inner": {
+              "$ref": "#/$defs/FecInner",
+              "default": "auto",
+              "description": "Inner FEC. Default: `auto`."
+            },
+            "frequency_khz": {
+              "description": "Downlink frequency in kHz; a multiple of 10 (1..=999 999 990).",
+              "format": "uint32",
+              "maximum": 999999990,
+              "minimum": 10,
+              "type": "integer"
+            },
+            "modulation": {
+              "$ref": "#/$defs/SatModulation",
+              "default": "qpsk",
+              "description": "Modulation. Default: `qpsk`."
+            },
+            "orbital_position": {
+              "description": "Orbital position in degrees, in steps of 0.1 (0..=180).",
+              "format": "double",
+              "maximum": 180.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            "polarization": {
+              "$ref": "#/$defs/Polarization",
+              "default": "horizontal",
+              "description": "Polarization. Default: `horizontal`."
+            },
+            "roll_off": {
+              "$ref": "#/$defs/RollOff",
+              "default": "0.35",
+              "description": "Roll-off (only 0.35 for DVB-S). Default: `0.35`."
+            },
+            "symbol_rate_kbd": {
+              "description": "Symbol rate in kBd (1..=999 999).",
+              "format": "uint32",
+              "maximum": 999999,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": {
+              "const": "dvb_s2",
+              "type": "string"
+            },
+            "west_east": {
+              "$ref": "#/$defs/WestEast",
+              "default": "east",
+              "description": "West or east of Greenwich. Default: `east`."
+            }
+          },
+          "required": [
+            "type",
+            "frequency_khz",
+            "orbital_position",
+            "symbol_rate_kbd"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "DVB-T (descriptor 0x5A).",
+          "properties": {
+            "bandwidth_mhz": {
+              "description": "Channel bandwidth in MHz: 5, 6, 7 or 8.",
+              "format": "uint8",
+              "maximum": 8,
+              "minimum": 5,
+              "type": "integer"
+            },
+            "code_rate": {
+              "$ref": "#/$defs/CodeRate",
+              "default": "2/3",
+              "description": "Code rate. Default: `2/3`."
+            },
+            "constellation": {
+              "$ref": "#/$defs/Constellation",
+              "default": "64qam",
+              "description": "Constellation. Default: `64qam`."
+            },
+            "frequency_khz": {
+              "description": "Centre frequency in kHz (1..=4 294 967).",
+              "format": "uint32",
+              "maximum": 4294967,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "guard_interval": {
+              "$ref": "#/$defs/GuardInterval",
+              "default": "1/8",
+              "description": "Guard interval. Default: `1/8`."
+            },
+            "transmission_mode": {
+              "$ref": "#/$defs/TransmissionMode",
+              "default": "8k",
+              "description": "Transmission mode. Default: `8k`."
+            },
+            "type": {
+              "const": "dvb_t",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "frequency_khz",
+            "bandwidth_mhz"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "EpgChannels": {
       "anyOf": [
@@ -1047,12 +1348,97 @@
       },
       "type": "object"
     },
+    "FecInner": {
+      "description": "Inner forward error correction (`FEC_inner`).",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Not defined.",
+          "type": "string"
+        },
+        {
+          "const": "1/2",
+          "description": "1/2.",
+          "type": "string"
+        },
+        {
+          "const": "2/3",
+          "description": "2/3.",
+          "type": "string"
+        },
+        {
+          "const": "3/4",
+          "description": "3/4.",
+          "type": "string"
+        },
+        {
+          "const": "5/6",
+          "description": "5/6.",
+          "type": "string"
+        },
+        {
+          "const": "7/8",
+          "description": "7/8.",
+          "type": "string"
+        },
+        {
+          "const": "8/9",
+          "description": "8/9.",
+          "type": "string"
+        },
+        {
+          "const": "3/5",
+          "description": "3/5.",
+          "type": "string"
+        },
+        {
+          "const": "4/5",
+          "description": "4/5.",
+          "type": "string"
+        },
+        {
+          "const": "9/10",
+          "description": "9/10.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "No convolutional coding.",
+          "type": "string"
+        }
+      ]
+    },
     "FilePace": {
       "description": "Pacing of a file input.",
       "oneOf": [
         {
           "const": "pcr",
           "description": "Pace on the PCR timestamps in the file.",
+          "type": "string"
+        }
+      ]
+    },
+    "GuardInterval": {
+      "description": "Terrestrial guard interval.",
+      "oneOf": [
+        {
+          "const": "1/32",
+          "description": "1/32.",
+          "type": "string"
+        },
+        {
+          "const": "1/16",
+          "description": "1/16.",
+          "type": "string"
+        },
+        {
+          "const": "1/8",
+          "description": "1/8.",
+          "type": "string"
+        },
+        {
+          "const": "1/4",
+          "description": "1/4.",
           "type": "string"
         }
       ]
@@ -1821,6 +2207,31 @@
       },
       "type": "object"
     },
+    "LcnMode": {
+      "description": "Flavour of the logical channel numbers in the NIT.",
+      "oneOf": [
+        {
+          "const": "eacem",
+          "description": "EACEM: descriptor 0x83, private data specifier 0x00000028, numbers 1..=1023.",
+          "type": "string"
+        },
+        {
+          "const": "nordig_v1",
+          "description": "NorDig v1: descriptor 0x83, private data specifier 0x00000029, numbers 1..=16383.",
+          "type": "string"
+        },
+        {
+          "const": "nordig_v2",
+          "description": "NorDig v2: descriptor 0x87 (one channel list), numbers 1..=1023.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "No logical channel numbers.",
+          "type": "string"
+        }
+      ]
+    },
     "Listener": {
       "additionalProperties": false,
       "description": "One HTTP listener.",
@@ -2016,6 +2427,447 @@
         }
       },
       "type": "object"
+    },
+    "Multiplex": {
+      "additionalProperties": false,
+      "description": "One multiplex: an MPTS built from the streams in `services`, with its own outputs. Its `id`\nshares the namespace of the stream ids (a multiplex is played at `/play/{id}`).",
+      "properties": {
+        "bitrate_kbps": {
+          "description": "The constant bitrate of the multiplex in kbit/s. The services must fit; nothing is\ntranscoded.",
+          "format": "uint32",
+          "maximum": 1000000,
+          "minimum": 1000,
+          "type": "integer"
+        },
+        "charset": {
+          "$ref": "#/$defs/EpgCharset",
+          "default": "utf8",
+          "description": "Text encoding of the names in SDT and NIT."
+        },
+        "delay_ms": {
+          "default": 250,
+          "description": "How long packets wait in the multiplexer to smooth input jitter, in milliseconds.",
+          "format": "uint32",
+          "maximum": 2000,
+          "minimum": 100,
+          "type": "integer"
+        },
+        "description": {
+          "description": "Free-form description.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "eit": {
+          "$ref": "#/$defs/MuxEit",
+          "default": {},
+          "description": "The event information table."
+        },
+        "enabled": {
+          "default": true,
+          "description": "Disabled multiplexes are not started.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "Unique id (`a-z`, `0-9`, `_`, `-`, at most 64 characters); appears in URLs and must\ndiffer from every stream id.",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+          "type": "string"
+        },
+        "name": {
+          "description": "Display name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "network_id": {
+          "description": "`network_id` of the NIT. Required while `nit.mode` is `generate`. Multiplexes with the\nsame `network_id` form one network.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "network_name": {
+          "description": "Network name of the NIT. Required while `nit.mode` is `generate`; all multiplexes of a\nnetwork use the same name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nit": {
+          "$ref": "#/$defs/MuxNit",
+          "default": {},
+          "description": "The network information table."
+        },
+        "onid": {
+          "description": "`original_network_id` of the multiplex.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "outputs": {
+          "description": "Outputs: only `udp`, `http_ts` and `srt` (the multiplexer sets the pace, so `cbr_kbps`\nis not allowed).",
+          "items": {
+            "$ref": "#/$defs/Output"
+          },
+          "type": "array"
+        },
+        "pids": {
+          "$ref": "#/$defs/MuxPids",
+          "default": {},
+          "description": "Output PID assignment."
+        },
+        "play": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlayPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Access policy for this multiplex; replaces `auth.play`."
+        },
+        "provider": {
+          "description": "Default service provider name for the SDT.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "services": {
+          "description": "The services; at least one.",
+          "items": {
+            "$ref": "#/$defs/MuxService"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "si": {
+          "$ref": "#/$defs/MuxSi",
+          "default": {},
+          "description": "Repetition intervals of the generated tables."
+        },
+        "tags": {
+          "description": "Free-form tags for grouping and filtering.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "time": {
+          "$ref": "#/$defs/MuxTime",
+          "default": {},
+          "description": "Time tables."
+        },
+        "tsid": {
+          "description": "`transport_stream_id` of the multiplex (no default: a wrong value clashes with other\nnetworks).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "tsid",
+        "onid",
+        "bitrate_kbps",
+        "services"
+      ],
+      "type": "object"
+    },
+    "MuxEit": {
+      "additionalProperties": false,
+      "description": "The event information table of a multiplex.",
+      "properties": {
+        "max_kbps": {
+          "default": 500,
+          "description": "Upper bound of the EIT bitrate in kbit/s; schedule sections are delayed above it.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "MuxNit": {
+      "additionalProperties": false,
+      "description": "The NIT of a multiplex.",
+      "properties": {
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Delivery"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The delivery system descriptor of this multiplex in the NIT."
+        },
+        "descriptors": {
+          "description": "Extra raw descriptors for the transport stream loop of this multiplex, each one a\ncomplete descriptor (tag, length and data) as hexadecimal text.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "lcn": {
+          "$ref": "#/$defs/LcnMode",
+          "default": "eacem",
+          "description": "Logical channel number flavour."
+        },
+        "mode": {
+          "$ref": "#/$defs/NitMode",
+          "default": "generate",
+          "description": "Generate or omit the NIT."
+        },
+        "scope": {
+          "$ref": "#/$defs/NitScope",
+          "default": "network",
+          "description": "Which multiplexes the NIT lists."
+        }
+      },
+      "type": "object"
+    },
+    "MuxPids": {
+      "additionalProperties": false,
+      "description": "PID assignment of a multiplex.",
+      "properties": {
+        "block": {
+          "default": 16,
+          "description": "PIDs per service: 16, 32 or 64.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mode": {
+          "$ref": "#/$defs/PidMode",
+          "default": "auto",
+          "description": "Auto-assign blocks or keep the PIDs of the streams."
+        },
+        "start": {
+          "default": 256,
+          "description": "First PID of the first block (32..=7935, default 256).",
+          "format": "uint16",
+          "maximum": 7935,
+          "minimum": 32,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "MuxService": {
+      "additionalProperties": false,
+      "description": "One service of a multiplex: a program of a stream.",
+      "properties": {
+        "eit": {
+          "$ref": "#/$defs/ServiceEit",
+          "default": "auto",
+          "description": "How the EIT of this service is produced."
+        },
+        "lcn": {
+          "description": "Logical channel number; unique within the network.",
+          "format": "uint16",
+          "maximum": 16383,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Service name. Default: the name in the stream's SDT, then the stream's `name`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pid_base": {
+          "description": "First PID of this service's block, instead of an automatic one (32..=7935).",
+          "format": "uint16",
+          "maximum": 7935,
+          "minimum": 32,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pnr": {
+          "description": "Program number to take from the stream when it carries several. Default: the first.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "provider": {
+          "description": "Service provider name. Default: the multiplex `provider`, then the stream's.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service_id": {
+          "description": "`service_id` in this multiplex; unique within it.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "stream": {
+          "description": "Id of the stream that supplies the service. A stream may appear in several\nmultiplexes.",
+          "type": "string"
+        },
+        "type": {
+          "description": "DVB service type (same values as `processing.service.type` of a stream).",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "visible": {
+          "default": true,
+          "description": "`visible_service_flag` of the logical channel number. Default: true.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "stream",
+        "service_id"
+      ],
+      "type": "object"
+    },
+    "MuxSi": {
+      "additionalProperties": false,
+      "description": "Repetition intervals of the tables a multiplex generates, in milliseconds.",
+      "properties": {
+        "nit_interval_ms": {
+          "default": 2000,
+          "description": "NIT interval.",
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 10,
+          "type": "integer"
+        },
+        "pat_interval_ms": {
+          "default": 100,
+          "description": "PAT interval.",
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 10,
+          "type": "integer"
+        },
+        "pmt_interval_ms": {
+          "default": 100,
+          "description": "PMT interval.",
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 10,
+          "type": "integer"
+        },
+        "sdt_interval_ms": {
+          "default": 500,
+          "description": "SDT interval.",
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 10,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "MuxTime": {
+      "additionalProperties": false,
+      "description": "The time tables of a multiplex.",
+      "properties": {
+        "tdt": {
+          "default": true,
+          "description": "Generate a TDT from the system clock. Default: true.",
+          "type": "boolean"
+        },
+        "tot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MuxTot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Generate a TOT with a local time offset descriptor."
+        }
+      },
+      "type": "object"
+    },
+    "MuxTot": {
+      "additionalProperties": false,
+      "description": "The local time offset of a TOT. Daylight saving changes follow the time zone.",
+      "properties": {
+        "country": {
+          "description": "ISO 3166-1 alpha-3 country code, for example `NLD`.",
+          "pattern": "^[A-Z]{3}$",
+          "type": "string"
+        },
+        "region_id": {
+          "description": "`country_region_id` (0..=63). Default: 0.",
+          "format": "uint8",
+          "maximum": 63,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "timezone": {
+          "description": "IANA time zone, for example `Europe/Amsterdam`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "country",
+        "timezone"
+      ],
+      "type": "object"
+    },
+    "NitMode": {
+      "description": "Whether the NIT is generated.",
+      "oneOf": [
+        {
+          "const": "generate",
+          "description": "Generate the NIT (and refer to it from the PAT).",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "No NIT.",
+          "type": "string"
+        }
+      ]
+    },
+    "NitScope": {
+      "description": "Which transport streams the NIT lists.",
+      "oneOf": [
+        {
+          "const": "network",
+          "description": "Every enabled multiplex with the same `network_id` (a \"network search\").",
+          "type": "string"
+        },
+        {
+          "const": "self",
+          "description": "Only this multiplex.",
+          "type": "string"
+        }
+      ]
     },
     "OnAllFailed": {
       "description": "What to do when every input has failed.",
@@ -2520,6 +3372,21 @@
       ],
       "type": "object"
     },
+    "PidMode": {
+      "description": "How output PIDs are assigned.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Every service gets a fixed block of PIDs starting at `pids.start`.",
+          "type": "string"
+        },
+        {
+          "const": "preserve",
+          "description": "Keep the PIDs of the streams; a clash between services is a runtime error.",
+          "type": "string"
+        }
+      ]
+    },
     "PidSelector": {
       "anyOf": [
         {
@@ -2640,6 +3507,31 @@
         {
           "const": "ts",
           "description": "The HTTP-TS output of the stream.",
+          "type": "string"
+        }
+      ]
+    },
+    "Polarization": {
+      "description": "Satellite polarization.",
+      "oneOf": [
+        {
+          "const": "horizontal",
+          "description": "Linear horizontal.",
+          "type": "string"
+        },
+        {
+          "const": "vertical",
+          "description": "Linear vertical.",
+          "type": "string"
+        },
+        {
+          "const": "left",
+          "description": "Circular left.",
+          "type": "string"
+        },
+        {
+          "const": "right",
+          "description": "Circular right.",
           "type": "string"
         }
       ]
@@ -2844,6 +3736,26 @@
         }
       ]
     },
+    "RollOff": {
+      "description": "Satellite roll-off factor.",
+      "oneOf": [
+        {
+          "const": "0.35",
+          "description": "0.35.",
+          "type": "string"
+        },
+        {
+          "const": "0.25",
+          "description": "0.25.",
+          "type": "string"
+        },
+        {
+          "const": "0.20",
+          "description": "0.20.",
+          "type": "string"
+        }
+      ]
+    },
     "RtpMode": {
       "anyOf": [
         {
@@ -2857,9 +3769,54 @@
       "default": "auto",
       "description": "`\"auto\"` detects RTP, `true` always expects RTP, `false` never."
     },
+    "SatModulation": {
+      "description": "Satellite modulation.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Not defined.",
+          "type": "string"
+        },
+        {
+          "const": "qpsk",
+          "description": "QPSK.",
+          "type": "string"
+        },
+        {
+          "const": "8psk",
+          "description": "8PSK (DVB-S2 only).",
+          "type": "string"
+        },
+        {
+          "const": "16qam",
+          "description": "16-QAM.",
+          "type": "string"
+        }
+      ]
+    },
     "Secret": {
       "description": "A secret value. Either a literal or a reference `${env:NAME}` to an environment variable that is resolved when the value is used.",
       "type": "string"
+    },
+    "ServiceEit": {
+      "description": "How the EIT of a service is produced.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "The generator of the stream when it has an `epg`, otherwise `pass`.",
+          "type": "string"
+        },
+        {
+          "const": "pass",
+          "description": "Pass the EIT actual of the stream through (rewritten to this multiplex).",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "No EIT for this service.",
+          "type": "string"
+        }
+      ]
     },
     "ServiceInfo": {
       "additionalProperties": false,
@@ -3427,6 +4384,26 @@
       ],
       "type": "object"
     },
+    "TransmissionMode": {
+      "description": "Terrestrial transmission mode.",
+      "oneOf": [
+        {
+          "const": "2k",
+          "description": "2k.",
+          "type": "string"
+        },
+        {
+          "const": "8k",
+          "description": "8k.",
+          "type": "string"
+        },
+        {
+          "const": "4k",
+          "description": "4k.",
+          "type": "string"
+        }
+      ]
+    },
     "User": {
       "additionalProperties": false,
       "description": "A dashboard/API user.",
@@ -3502,6 +4479,21 @@
           "type": "string"
         }
       ]
+    },
+    "WestEast": {
+      "description": "Orbital position side.",
+      "oneOf": [
+        {
+          "const": "west",
+          "description": "West.",
+          "type": "string"
+        },
+        {
+          "const": "east",
+          "description": "East.",
+          "type": "string"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -3560,9 +4552,10 @@
       "description": "Export of metrics and events to monitoring systems."
     },
     "multiplexes": {
-      "description": "Multiplex definitions. Reserved: must be empty.",
-      "items": true,
-      "maxItems": 0,
+      "description": "Multiplexes: several streams combined into one constant-bitrate MPTS.",
+      "items": {
+        "$ref": "#/$defs/Multiplex"
+      },
       "type": "array"
     },
     "settings": {

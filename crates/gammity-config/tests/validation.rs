@@ -530,7 +530,7 @@ fn ssm_source_requires_a_multicast_address() {
 
 #[test]
 fn reserved_sections_must_be_empty() {
-    for section in ["adapters", "softcam", "cas", "multiplexes"] {
+    for section in ["adapters", "softcam", "cas"] {
         let mut c = base();
         c[section] = json!([{ "anything": true }]);
         assert_error(&c, section, "not supported yet");
