@@ -709,14 +709,37 @@
                 <span
                   class="subtrack"
                   title={s.convertible
-                    ? 'HLS and DASH outputs can offer this track as WebVTT'
+                    ? 'HLS and DASH outputs can offer this track as text'
                     : 'Passed through in TS outputs; not converted to text'}
                 >
                   <strong>{subtitleName(s)}</strong>
                   {#if s.language}<span class="num">{s.language}</span>{/if}
                   {#if s.hearing_impaired}<span>hard of hearing</span>{/if}
                   <span class="num muted">PID {s.pid}</span>
-                  <span class:muted={!s.convertible}>{s.convertible ? 'WebVTT' : 'passthrough'}</span>
+                  <span class:muted={!s.convertible}>{s.convertible ? (s.kind === 'dvb_subtitle' ? 'text (OCR)' : 'text') : 'passthrough'}</span>
+                  {#if s.kind === 'dvb_subtitle' && s.ocr}
+                    {@const ocr = s.ocr}
+                    <span
+                      class="ocr"
+                      class:ok={ocr.status === 'active'}
+                      class:muted={ocr.status === 'off'}
+                      class:warn={ocr.status.startsWith('unavailable')}
+                      title={`OCR ${ocr.status}`}
+                    >
+                      {ocr.status === 'active' ? 'OCR active' : ocr.status === 'off' ? 'OCR off' : 'OCR unavailable'}
+                    </span>
+                    {#if ocr.status === 'active'}
+                      {#if ocr.last_text}<span class="ocrtext" title={ocr.last_text}>{ocr.last_text}</span>{/if}
+                      <span class="num muted" title="Average and last recognition time">
+                        avg {ocr.average_us != null ? (ocr.average_us / 1000).toFixed(1) : '-'} ms, last {ocr.last_us != null
+                          ? (ocr.last_us / 1000).toFixed(1)
+                          : '-'} ms
+                      </span>
+                      <span class="num muted" title="Recognised, reused (cache or repeat), skipped (workers busy)">
+                        {int(ocr.events)} recognised, {int(ocr.reused)} reused, {int(ocr.skipped)} skipped
+                      </span>
+                    {/if}
+                  {/if}
                 </span>
               {/each}
             </div>
@@ -982,8 +1005,24 @@
   }
   .subtrack {
     display: inline-flex;
+    flex-wrap: wrap;
     gap: 6px;
     align-items: baseline;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .ocr.ok {
+    color: var(--onair);
+  }
+  .ocr.warn {
+    color: var(--caution);
+  }
+  .ocrtext {
+    max-width: 32ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-style: italic;
   }
   .split {
     display: grid;

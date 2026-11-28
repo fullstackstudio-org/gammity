@@ -1,6 +1,7 @@
 //! DASH routes of the play router: `{base}/manifest.mpd`, `{base}/{track}/init.mp4` and
 //! `{base}/{track}/{sequence}.m4s` of the running DASH outputs (base `/dash/{id}` by
-//! default).
+//! default); with the subtitle format `srt` also `{base}/sub0.srt`, an SRT download of the
+//! last minutes of a subtitle track (`text/plain`, never cached).
 //!
 //! Every request goes through the same access gate as HLS (protocol `dash`); the token of
 //! the manifest URL is appended to every segment URI of the manifest. The manifest must be
@@ -17,7 +18,7 @@ use gammity_core::access::AccessProtocol;
 use gammity_output::DashReply;
 
 use super::PlayState;
-use super::hls::{admit, mp4_response, unsupported, with_cors};
+use super::hls::{admit, mp4_response, srt_response, unsupported, with_cors};
 
 /// Path prefix of the default DASH routes; an unknown path below it is a 404, not the SPA.
 const DASH_PREFIX: &str = "/dash/";
@@ -83,7 +84,7 @@ pub(super) async fn serve(
         gammity_output::DashResource::Init(t) | gammity_output::DashResource::Segment(t, _) => {
             t.as_str()
         }
-        gammity_output::DashResource::Manifest => "",
+        gammity_output::DashResource::Manifest | gammity_output::DashResource::Srt(_) => "",
     };
     let content_type = if track.starts_with("audio") {
         "audio/mp4"
@@ -111,6 +112,7 @@ pub(super) async fn serve(
             r
         }
         DashReply::Init(data) | DashReply::Segment(data) => mp4_response(data, content_type, head),
+        DashReply::Srt(text) => srt_response(text, head),
         DashReply::NotReady { retry_after_s } => {
             let mut r = (StatusCode::SERVICE_UNAVAILABLE, "stream is starting\n").into_response();
             let h = r.headers_mut();

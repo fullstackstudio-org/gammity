@@ -1,7 +1,8 @@
 //! HLS routes of the play router: `{base}/index.m3u8` and `{base}/{sequence}.ts` of the
 //! running HLS outputs (base `/hls/{id}` by default); with `container: "fmp4"` also the
 //! media playlists `{base}/{name}.m3u8` and the CMAF files `{base}/{track}/init.mp4` and
-//! `{base}/{track}/{sequence}.m4s`.
+//! `{base}/{track}/{sequence}.m4s`. With the subtitle format `srt`, `{base}/sub0.srt` is the
+//! SRT download of a subtitle track (`text/plain`, never cached).
 //!
 //! Every request (playlist and segments) goes through the same access gate as HTTP-TS
 //! (`SessionRegistry::access`, protocol `hls`); a play token signs the stream id, so the
@@ -132,6 +133,7 @@ pub(super) async fn serve(
         }
         HlsReply::Mp4(data) => mp4_response(data, "video/mp4", head),
         HlsReply::WebVtt(text) => mp4_response(Bytes::from(text), "text/vtt; charset=utf-8", head),
+        HlsReply::Srt(text) => srt_response(text, head),
         HlsReply::Unsupported(reason) => unsupported(&reason),
         HlsReply::NotReady { retry_after_s } => {
             let mut r = (StatusCode::SERVICE_UNAVAILABLE, "stream is starting\n").into_response();
@@ -240,6 +242,29 @@ pub(super) fn mp4_response(data: Bytes, content_type: &'static str, head: bool) 
     h.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static(SEGMENT_CACHE),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    r
+}
+
+/// An SRT download: plain text that is always re-read (it is a window on the live
+/// subtitles).
+pub(super) fn srt_response(text: String, head: bool) -> Response {
+    let len = text.len();
+    let body = if head {
+        Body::empty()
+    } else {
+        Body::from(text)
+    };
+    let mut r = Response::new(body);
+    let h = r.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(PLAYLIST_CACHE),
     );
     h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
     r

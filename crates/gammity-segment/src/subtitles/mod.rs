@@ -11,11 +11,14 @@
 //!    cut to the segment ([`WindowCue`], times relative to the segment start) and kept in a
 //!    [`SubtitleStore`] as a [`SubtitleSegment`] with the same sequence number and duration
 //!    as the media segment.
-//! 3. Serializers: [`webvtt`] (WebVTT segments for HLS, with `X-TIMESTAMP-MAP`) and
-//!    [`wvtt`] (WebVTT in fragmented MP4, ISO/IEC 14496-30, for DASH). They only read
+//! 3. Serializers: [`webvtt`] (WebVTT segments for HLS, with `X-TIMESTAMP-MAP`),
+//!    [`wvtt`] (WebVTT in fragmented MP4, ISO/IEC 14496-30, for DASH), [`ttml`] and
+//!    [`stpp`] (TTML/IMSC1 documents, and TTML in fragmented MP4 for DASH) and [`srt`] (a
+//!    download of the last minutes, from the cue history the store keeps). They only read
 //!    stored segments.
 //!
-//! A segment's subtitles are cut one media segment later than the segment itself: in a
+//! A segment's subtitles are cut one media segment later than the segment itself (two when
+//! a DVB subtitle track is read with OCR, whose results arrive later): in a
 //! broadcast multiplex the subtitle packets travel up to a second behind the pictures they
 //! belong with (video is sent ahead of its presentation time, teletext close to it), so the
 //! subtitles of segment N are complete only once segment N+1 has been read. Subtitle
@@ -26,7 +29,11 @@
 //! packager's continuous timeline, and the window carries the offset between the two.
 
 pub mod extract;
+pub mod render;
+pub mod srt;
 pub mod store;
+pub mod stpp;
+pub mod ttml;
 pub mod webvtt;
 pub mod wvtt;
 
@@ -78,10 +85,29 @@ impl Source {
         }
     }
 
-    /// Whether this source can be turned into text.
+    /// Whether this source is text without OCR (DVB subtitles need OCR).
     #[must_use]
     pub fn is_text(&self) -> bool {
         !matches!(self, Self::DvbSubtitle { .. })
+    }
+
+    /// Whether `self`, used as a pattern, matches the concrete source `other`: equal, or a
+    /// DVB subtitle pattern whose `pid` or `composition_page` is 0 (any).
+    #[must_use]
+    pub fn matches(&self, other: &Source) -> bool {
+        match (self, other) {
+            (
+                Self::DvbSubtitle {
+                    pid,
+                    composition_page,
+                },
+                Self::DvbSubtitle {
+                    pid: p,
+                    composition_page: c,
+                },
+            ) => (*pid == 0 || pid == p) && (*composition_page == 0 || composition_page == c),
+            _ => self == other,
+        }
     }
 
     fn suffix(&self) -> String {
@@ -96,7 +122,9 @@ impl Source {
 /// One subtitle track asked for in the configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackSpec {
-    /// The source.
+    /// The source. For DVB subtitles a pattern: `pid` 0 is the first DVB subtitle PID,
+    /// `composition_page` 0 its first page ([`Source::matches`]); such a track is added
+    /// when the PMT shows a matching page.
     pub source: Source,
     /// Language (ISO 639-2) to announce; the one from the PMT when absent.
     pub language: Option<String>,
@@ -116,15 +144,24 @@ pub enum Selection {
 }
 
 impl Selection {
-    fn wanted(&self) -> Wanted {
+    /// What the extractor decodes; `auto_dvb`: `Auto` includes DVB subtitles (OCR).
+    fn wanted(&self, auto_dvb: bool) -> Wanted {
         match self {
             Self::Off => Wanted::default(),
             Self::Auto => Wanted {
                 all_teletext: true,
                 pages: Vec::new(),
                 cc: vec![1],
+                all_dvb: auto_dvb,
+                dvb: Vec::new(),
             },
             Self::Tracks(list) => Wanted {
+                all_dvb: false,
+                dvb: list
+                    .iter()
+                    .filter(|t| matches!(t.source, Source::DvbSubtitle { .. }))
+                    .map(|t| t.source)
+                    .collect(),
                 all_teletext: false,
                 pages: list
                     .iter()
@@ -362,9 +399,12 @@ struct Pending {
 #[derive(Debug)]
 pub struct SubtitlePipeline {
     selection: Selection,
+    /// `Auto` includes DVB subtitles read with OCR.
+    auto_dvb: bool,
     extractor: Extractor,
     buffers: Vec<(Source, CueBuffer)>,
-    pending: Option<Pending>,
+    /// Segments waiting for their subtitles, oldest first.
+    pending: std::collections::VecDeque<Pending>,
     store: Arc<SubtitleStore>,
     updates: Vec<SourceUpdate>,
 }
@@ -373,12 +413,16 @@ impl SubtitlePipeline {
     /// A pipeline for `selection` storing into `store`.
     #[must_use]
     pub fn new(selection: Selection, store: Arc<SubtitleStore>) -> Self {
-        let extractor = Extractor::new(selection.wanted());
+        // `settings.subtitles.ocr` with the models present: `auto` reads DVB subtitles too.
+        let auto_dvb =
+            gammity_ocr::service::auto_enabled() && gammity_ocr::service::models_present();
+        let extractor = Extractor::new(selection.wanted(auto_dvb));
         let mut p = Self {
+            auto_dvb,
             selection,
             extractor,
             buffers: Vec::new(),
-            pending: None,
+            pending: std::collections::VecDeque::new(),
             store,
             updates: Vec::new(),
         };
@@ -386,10 +430,23 @@ impl SubtitlePipeline {
         p
     }
 
+    /// Names the stream for the OCR counters shown in the dashboard.
+    #[must_use]
+    pub fn with_stream(mut self, stream_id: &str) -> Self {
+        self.extractor.set_ocr_key(stream_id);
+        self
+    }
+
     /// The store.
     #[must_use]
     pub fn store(&self) -> &Arc<SubtitleStore> {
         &self.store
+    }
+
+    /// Why OCR is not running for the DVB subtitle tracks (`None`: running or not needed).
+    #[must_use]
+    pub fn ocr_status(&self) -> Option<&str> {
+        self.extractor.ocr_status()
     }
 
     /// The subtitle sources the stream carries (also those the selection leaves out).
@@ -403,7 +460,9 @@ impl SubtitlePipeline {
     /// CMAF packager waits for parameter sets).
     pub fn push(&mut self, segment: &Segment, sequence: u64, window: Option<Window>) {
         if segment.discontinuity {
-            self.flush();
+            while !self.pending.is_empty() {
+                self.flush();
+            }
             self.extractor.reset();
             for (_, b) in &mut self.buffers {
                 b.clear();
@@ -414,6 +473,8 @@ impl SubtitlePipeline {
                 self.extractor.push(raw, &mut self.updates);
             }
         }
+        // OCR results that are ready (they come one segment ahead of the flush).
+        self.extractor.poll(&mut self.updates);
         for u in std::mem::take(&mut self.updates) {
             match self.buffers.iter_mut().find(|(s, _)| *s == u.source) {
                 Some((_, b)) => b.update(u.update),
@@ -425,13 +486,22 @@ impl SubtitlePipeline {
             }
         }
         self.refresh_tracks();
-        self.flush();
-        self.pending = window.map(|window| Pending { sequence, window });
+        if let Some(window) = window {
+            self.pending.push_back(Pending { sequence, window });
+        }
+        // Subtitles trail the pictures by up to a segment; OCR results come later still
+        // (a second or more on CPUs without AVX), so with OCR a segment waits one more.
+        let lag = if self.extractor.ocr_active() { 2 } else { 1 };
+        while self.pending.len() > lag {
+            self.flush();
+        }
     }
 
     /// Stores the subtitles of the pending segment.
     fn flush(&mut self) {
-        let Some(p) = self.pending.take() else { return };
+        let Some(p) = self.pending.pop_front() else {
+            return;
+        };
         let tracks = self.store.tracks();
         let cues = tracks
             .iter()
@@ -473,15 +543,25 @@ impl SubtitlePipeline {
                 .filter(|a| match a.source {
                     Source::Teletext { .. } => true,
                     Source::Cea608 { channel } => channel == 1,
-                    Source::DvbSubtitle { .. } => false,
+                    Source::DvbSubtitle { .. } => self.auto_dvb,
                 })
                 .map(|a| (a.source, a.language.clone(), a.hearing_impaired))
                 .collect(),
             Selection::Tracks(list) => list
                 .iter()
-                .map(|t| {
-                    let (lang, hi) = lang_of(&t.source).unwrap_or((None, false));
-                    (t.source, t.language.clone().or(lang), hi)
+                .filter_map(|t| {
+                    // DVB patterns become tracks once the PMT shows a matching page.
+                    let source = match t.source {
+                        Source::DvbSubtitle { .. } => {
+                            available
+                                .iter()
+                                .find(|a| t.source.matches(&a.source))?
+                                .source
+                        }
+                        s => s,
+                    };
+                    let (lang, hi) = lang_of(&source).unwrap_or((None, false));
+                    Some((source, t.language.clone().or(lang), hi))
                 })
                 .collect(),
         };
@@ -514,5 +594,7 @@ fn label(
     format!("{base} ({})", source.suffix())
 }
 
+#[cfg(test)]
+mod format_tests;
 #[cfg(test)]
 mod tests;

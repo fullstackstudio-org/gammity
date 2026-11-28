@@ -341,5 +341,244 @@ async fn scte35_cues_become_an_event_stream() {
         panic!("no manifest");
     };
     assert!(!mpd.contains("EventStream"), "{mpd}");
+}
+
+/// The output with a caption track, the fixture sent and some subtitle segments stored.
+async fn running_with_captions(formats: serde_json::Value) -> (Running, Arc<SubtitleStore>) {
+    let out = Running::start(serde_json::json!({
+        "segment_s": 1,
+        "window": 4,
+        "subtitles": {
+            "tracks": [{ "source": "cea608", "channel": 1, "language": "eng" }],
+            "formats": formats
+        }
+    }))
+    .await;
+    out.send(&read_fixture("h264_aac_spts.ts"), 4).await;
+    let subs = out.endpoint().subtitles().unwrap().clone();
+    assert!(wait_until(Duration::from_secs(5), || subs.segments().len() >= 2).await);
+    (out, subs)
+}
+
+fn manifest(ep: &DashEndpoint) -> String {
+    let DashReply::Manifest(mpd) = ep.serve(DashResource::Manifest, client("10.0.0.1", "a"), false)
+    else {
+        panic!("no manifest");
+    };
+    mpd
+}
+
+/// The representation id in `mpd` that starts with `prefix`.
+fn representation(mpd: &str, prefix: &str) -> Option<String> {
+    mpd.split("Representation id=\"")
+        .filter_map(|s| s.split('"').next())
+        .find(|k| k.starts_with(prefix))
+        .map(str::to_owned)
+}
+
+#[tokio::test]
+async fn ttml_next_to_webvtt_gives_a_text_set_per_format() {
+    let (out, subs) = running_with_captions(serde_json::json!(["webvtt", "ttml"])).await;
+    let ep = out.endpoint();
+    let mpd = manifest(&ep);
+    assert_eq!(mpd.matches("contentType=\"text\"").count(), 2, "{mpd}");
+    assert!(mpd.contains("codecs=\"wvtt\""), "{mpd}");
+    assert!(mpd.contains("codecs=\"stpp.ttml.im1t\""), "{mpd}");
+    assert_eq!(mpd.matches("<Label>English</Label>").count(), 2, "{mpd}");
+    assert_eq!(mpd.matches("lang=\"en\"").count(), 2, "{mpd}");
+    assert_eq!(
+        mpd.matches("<Role schemeIdUri=\"urn:mpeg:dash:role:2011\" value=\"caption\"/>")
+            .count(),
+        2,
+        "{mpd}"
+    );
+    // Own adaptation set ids and representation ids (URL namespaces) per format.
+    let wvtt_key = representation(&mpd, "sub0_").unwrap();
+    let stpp_key = representation(&mpd, "sub0t_").unwrap();
+    assert_eq!(
+        stpp_key.strip_prefix("sub0t_"),
+        wvtt_key.strip_prefix("sub0_")
+    );
+    assert!(
+        mpd.contains("AdaptationSet id=\"3\" contentType=\"text\""),
+        "{mpd}"
+    );
+    assert!(
+        mpd.contains("AdaptationSet id=\"4\" contentType=\"text\""),
+        "{mpd}"
+    );
+
+    // The TTML representation: init with the `stpp` entry, media segments with a TTML
+    // document that has no cues (the fixture carries no captions).
+    let (_, r) = out
+        .play
+        .dash()
+        .lookup(&format!("/dash/s1/{stpp_key}/init.mp4"))
+        .unwrap();
+    let DashReply::Init(init) = ep.serve(r, client("10.0.0.1", "a"), false) else {
+        panic!("no init");
+    };
+    let info = check_init(&init).unwrap();
+    assert_eq!(
+        (info.handler.as_str(), info.sample_entry.as_str()),
+        ("subt", "stpp")
+    );
+    let seq = subs.segments()[0].sequence;
+    let (_, r) = out
+        .play
+        .dash()
+        .lookup(&format!("/dash/s1/{stpp_key}/{seq}.m4s"))
+        .unwrap();
+    let DashReply::Segment(frag) = ep.serve(r, client("10.0.0.1", "a"), false) else {
+        panic!("no segment");
+    };
+    let fi = check_fragment(&frag).unwrap();
+    assert_eq!(fi.durations.len(), 1);
+    let text = String::from_utf8_lossy(&frag);
+    assert!(text.contains("<tt xml:lang=\"en\" "), "{text}");
+    assert!(text.contains("<div/>"), "{text}");
+    // WebVTT still works next to it.
+    let (_, r) = out
+        .play
+        .dash()
+        .lookup(&format!("/dash/s1/{wvtt_key}/init.mp4"))
+        .unwrap();
+    let DashReply::Init(init) = ep.serve(r, client("10.0.0.1", "a"), false) else {
+        panic!("no init");
+    };
+    assert!(init.windows(4).any(|w| w == b"wvtt"));
+    out.stop().await;
+}
+
+#[tokio::test]
+async fn ttml_only_offers_no_webvtt() {
+    let (out, subs) = running_with_captions(serde_json::json!(["ttml"])).await;
+    let ep = out.endpoint();
+    let mpd = manifest(&ep);
+    assert_eq!(mpd.matches("contentType=\"text\"").count(), 1, "{mpd}");
+    assert!(mpd.contains("codecs=\"stpp.ttml.im1t\""), "{mpd}");
+    assert!(!mpd.contains("wvtt"), "{mpd}");
+    let stpp_key = representation(&mpd, "sub0t_").unwrap();
+    assert!(representation(&mpd, "sub0_").is_none(), "{mpd}");
+    // The WebVTT URLs of the same track and period are not there.
+    let wvtt_key = stpp_key.replacen("sub0t_", "sub0_", 1);
+    let seq = subs.segments()[0].sequence;
+    for path in [
+        format!("/dash/s1/{wvtt_key}/init.mp4"),
+        format!("/dash/s1/{wvtt_key}/{seq}.m4s"),
+    ] {
+        let (_, r) = out.play.dash().lookup(&path).unwrap();
+        assert_eq!(
+            ep.serve(r, client("10.0.0.1", "a"), false),
+            DashReply::NotFound,
+            "{path}"
+        );
+    }
+    out.stop().await;
+}
+
+#[tokio::test]
+async fn default_formats_offer_neither_ttml_nor_srt() {
+    let out = Running::start(serde_json::json!({
+        "segment_s": 1,
+        "window": 4,
+        "subtitles": [{ "source": "cea608", "channel": 1 }]
+    }))
+    .await;
+    let ep = out.endpoint();
+    out.send(&read_fixture("h264_aac_spts.ts"), 4).await;
+    let subs = ep.subtitles().unwrap().clone();
+    assert!(wait_until(Duration::from_secs(5), || subs.segments().len() >= 2).await);
+    let mpd = manifest(&ep);
+    assert!(mpd.contains("codecs=\"wvtt\""), "{mpd}");
+    assert!(!mpd.contains("stpp"), "{mpd}");
+    let key = representation(&mpd, "sub0_")
+        .unwrap()
+        .replacen("sub0_", "sub0t_", 1);
+    let (_, r) = out
+        .play
+        .dash()
+        .lookup(&format!("/dash/s1/{key}/init.mp4"))
+        .unwrap();
+    assert_eq!(
+        ep.serve(r, client("10.0.0.1", "a"), false),
+        DashReply::NotFound
+    );
+    let (_, r) = out.play.dash().lookup("/dash/s1/sub0.srt").unwrap();
+    assert_eq!(r, DashResource::Srt("sub0".into()));
+    assert_eq!(
+        ep.serve(r, client("10.0.0.1", "a"), false),
+        DashReply::NotFound
+    );
+    out.stop().await;
+}
+
+#[test]
+fn srt_resources_parse() {
+    assert_eq!(
+        DashResource::parse("sub0.srt"),
+        Some(DashResource::Srt("sub0".into()))
+    );
+    for bad in [
+        "sub.srt",
+        "video.srt",
+        "sub123.srt",
+        "x/sub0.srt",
+        ".srt",
+        "sub0.srt/x",
+    ] {
+        assert_eq!(DashResource::parse(bad), None, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn srt_download_serves_the_cue_history() {
+    use gammity_segment::subtitles::{SubtitleSegment, WindowCue};
+    use gammity_ts::subtitle::{Colour, Line, Screen, Span};
+    let (out, subs) = running_with_captions(serde_json::json!(["srt"])).await;
+    let ep = out.endpoint();
+    // Only SRT is offered: no text adaptation sets.
+    assert!(!manifest(&ep).contains("contentType=\"text\""));
+    // Add a segment with a cue behind the ones the output made (its sequence number is far
+    // ahead, so the output's own later segments are not added after it).
+    let last = subs.segments().last().cloned().unwrap();
+    subs.push(SubtitleSegment {
+        sequence: u64::MAX / 2,
+        duration_90k: 90_000,
+        local_start: last.local_start + last.duration_90k,
+        discontinuity: false,
+        discontinuities: 0,
+        cues: vec![vec![WindowCue {
+            start: 45_000,
+            end: 90_000,
+            screen: Screen {
+                lines: vec![Line {
+                    row: 22,
+                    spans: vec![Span {
+                        text: "Hello".into(),
+                        colour: Colour::Yellow,
+                        italic: false,
+                    }],
+                }],
+                rows: 24,
+            },
+        }]],
+    });
+    let (_, r) = out.play.dash().lookup("/dash/s1/sub0.srt").unwrap();
+    let DashReply::Srt(text) = ep.serve(r, client("10.0.0.1", "a"), false) else {
+        panic!("no srt");
+    };
+    // One cue, half a second long, ending where the history ends.
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "1", "{text}");
+    assert_eq!(lines[2], "<font color=\"yellow\">Hello</font>", "{text}");
+    let (from, to) = lines[1].split_once(" --> ").unwrap();
+    let ms = |t: &str| {
+        let (hms, ms) = t.split_once(',').unwrap();
+        let p: Vec<u64> = hms.split(':').map(|x| x.parse().unwrap()).collect();
+        (p[0] * 3600 + p[1] * 60 + p[2]) * 1000 + ms.parse::<u64>().unwrap()
+    };
+    assert_eq!(ms(to) - ms(from), 500);
+    assert_eq!(text.matches(" --> ").count(), 1, "{text}");
     out.stop().await;
 }

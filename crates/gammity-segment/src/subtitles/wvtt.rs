@@ -23,9 +23,32 @@ fn language_code(lang: Option<&str>) -> u16 {
         .fold(0u16, |acc, b| (acc << 5) | u16::from(b - 0x60))
 }
 
-/// The init segment of a text track.
+/// The init segment of a WebVTT text track.
 #[must_use]
 pub fn init(track: &SubtitleTrack) -> Vec<u8> {
+    init_with(track, b"text", b"nmhd", |w| {
+        w.begin(b"wvtt");
+        w.zeros(6);
+        w.u16(1); // data_reference_index
+        w.begin(b"vttC");
+        w.bytes(b"WEBVTT");
+        w.end();
+        w.begin(b"vlab");
+        w.bytes(track.label.as_bytes());
+        w.end();
+        w.end(); // wvtt
+    })
+}
+
+/// The init segment of a subtitle track: the movie and track boxes around the sample
+/// entry that `entry` writes. `handler` is the handler type of the media (`text`, `subt`)
+/// and `media_header` the box of its media information (`nmhd`, `sthd`; empty full boxes).
+pub(super) fn init_with(
+    track: &SubtitleTrack,
+    handler: &[u8; 4],
+    media_header: &[u8; 4],
+    entry: impl FnOnce(&mut BoxWriter),
+) -> Vec<u8> {
     const MATRIX: [u32; 9] = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000];
     let mut w = BoxWriter::new();
     w.begin(b"ftyp");
@@ -79,12 +102,12 @@ pub fn init(track: &SubtitleTrack) -> Vec<u8> {
     w.end();
     w.begin_full(b"hdlr", 0, 0);
     w.u32(0);
-    w.bytes(b"text");
+    w.bytes(handler);
     w.zeros(12);
     w.bytes(b"SubtitleHandler\0");
     w.end();
     w.begin(b"minf");
-    w.begin_full(b"nmhd", 0, 0);
+    w.begin_full(media_header, 0, 0);
     w.end();
     w.begin(b"dinf");
     w.begin_full(b"dref", 0, 0);
@@ -96,16 +119,7 @@ pub fn init(track: &SubtitleTrack) -> Vec<u8> {
     w.begin(b"stbl");
     w.begin_full(b"stsd", 0, 0);
     w.u32(1);
-    w.begin(b"wvtt");
-    w.zeros(6);
-    w.u16(1); // data_reference_index
-    w.begin(b"vttC");
-    w.bytes(b"WEBVTT");
-    w.end();
-    w.begin(b"vlab");
-    w.bytes(track.label.as_bytes());
-    w.end();
-    w.end(); // wvtt
+    entry(&mut w);
     w.end(); // stsd
     for kind in [b"stts", b"stsc", b"stco"] {
         w.begin_full(kind, 0, 0);

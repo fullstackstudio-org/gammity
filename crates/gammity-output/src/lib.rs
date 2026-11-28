@@ -40,13 +40,14 @@ mod rtp;
 mod sap;
 mod segmented;
 mod srt;
+pub mod subtitle_insert;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
 mod udp;
 
 use std::sync::Arc;
 
-use gammity_config::model::{Output, Stream};
+use gammity_config::model::{HlsContainer, Output, Stream};
 use gammity_core::OutputFactory;
 
 pub use dash::{
@@ -130,6 +131,29 @@ pub fn factory_for_mux(
 }
 
 fn factory_with_name(
+    stream_id: &str,
+    stream_name: Option<&str>,
+    output: &Output,
+    play: &PlayRegistry,
+) -> Result<Arc<dyn OutputFactory>, OutputBuildError> {
+    let inner = plain_factory(stream_id, stream_name, output, play)?;
+    // `subtitles.insert`: the output reads the stream through a subtitle inserter.
+    let inserts = match output {
+        Output::Udp(o) => o.subtitles.insert.as_slice(),
+        Output::HttpTs(o) => o.subtitles.insert.as_slice(),
+        Output::Srt(o) => o.subtitles.insert.as_slice(),
+        Output::Hls(o) if o.container == HlsContainer::Ts => o.subtitles.insert(),
+        _ => &[],
+    };
+    if inserts.is_empty() {
+        return Ok(inner);
+    }
+    Ok(Arc::new(subtitle_insert::InsertingFactory::new(
+        inner, inserts, stream_id,
+    )))
+}
+
+fn plain_factory(
     stream_id: &str,
     stream_name: Option<&str>,
     output: &Output,

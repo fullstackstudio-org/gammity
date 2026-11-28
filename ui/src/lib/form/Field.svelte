@@ -11,6 +11,7 @@
   import { refOptions, refSpec } from './refs';
   import { live } from '../live.svelte';
   import SubtitlesInput from './SubtitlesInput.svelte';
+  import SubtitleInsertList from './SubtitleInsertList.svelte';
   import TagList from './TagList.svelte';
   import Icon from '../components/Icon.svelte';
   import { FORM, type FormContext } from './context.svelte';
@@ -214,6 +215,13 @@
   function rtpChange(e: Event) {
     const v = (e.currentTarget as HTMLSelectElement).value;
     value = v === 'true' ? true : v === 'false' ? false : v === 'auto' ? undefined : v;
+  }
+
+  /** `subtitles` of a TS output is `{ insert }`; other keys stay, and an empty object is dropped. */
+  function tsSubtitlesChange(insert: unknown[] | undefined) {
+    const { insert: _old, ...rest } = value && typeof value === 'object' ? value : ({} as Record<string, unknown>);
+    const next = insert ? { ...rest, insert } : rest;
+    value = Object.keys(next).length > 0 ? next : undefined;
   }
 
   const variantKind = $derived(
@@ -483,6 +491,12 @@
   <div class="f wide">
     {@render caption()}
     <SubtitlesInput bind:value id={uid} disabled={off} {describedby} />
+    {@render message()}
+  </div>
+{:else if shape.kind === 'ts_subtitles'}
+  <div class="f wide">
+    {@render caption()}
+    <SubtitleInsertList value={value?.insert} onchange={tsSubtitlesChange} disabled={off} />
     {@render message()}
   </div>
 {:else if shape.kind === 'hls_variant'}

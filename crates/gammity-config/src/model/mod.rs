@@ -61,8 +61,9 @@ pub use net::{Cidr, RtpMode};
 pub use output::{
     DashAdMarkers, DashOutput, HlsAdMarkers, HlsContainer, HlsOutput, HttpTsOutput,
     ModulatorBackendKind, ModulatorModulation, ModulatorOutput, ModulatorStandard, Output,
-    PreviewMode, PreviewOutput, SrtOutput, SubtitleConfig, SubtitleFormat, SubtitleMode,
-    SubtitleTrack, SubtitleTracks, Subtitles, UdpOutput, check_packetfilter, parse_hhmm,
+    PreviewMode, PreviewOutput, SrtOutput, SubtitleConfig, SubtitleFormat, SubtitleInsert,
+    SubtitleMode, SubtitleTrack, SubtitleTracks, Subtitles, TsSubtitles, UdpOutput,
+    check_packetfilter, parse_hhmm,
 };
 pub use pid::{CODEC_NAMES, MAX_PID, PidSelector};
 pub use quality::{
@@ -71,7 +72,8 @@ pub use quality::{
 };
 pub use settings::{
     HttpConfig, Listener, ListenerRole, LogFile, LogFormat, LogLevel, Logging, Playlist,
-    PlaylistOutput, SessionStats, Settings, Syslog, SyslogFacility, SyslogTarget, Tls,
+    PlaylistOutput, SessionStats, Settings, SubtitleSettings, Syslog, SyslogFacility, SyslogTarget,
+    Tls,
 };
 pub use stream::{
     Backup, BackupMode, EffectiveFailover, FailOn, Failover, Languages, OnAllFailed, OnDemand,

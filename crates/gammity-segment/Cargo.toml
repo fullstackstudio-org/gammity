@@ -13,7 +13,12 @@ test-util = []
 
 [dependencies]
 bytes.workspace = true
+swash.workspace = true
+gammity-ocr.workspace = true
 gammity-ts.workspace = true
+
+[dev-dependencies]
+quick-xml.workspace = true
 
 [lints]
 workspace = true

@@ -4856,6 +4856,10 @@
                 "null"
               ]
             },
+            "subtitles": {
+              "$ref": "#/$defs/TsSubtitles",
+              "description": "Subtitle PIDs to add (teletext or DVB subtitles re-encoded from a subtitle track)."
+            },
             "ts_size": {
               "default": 188,
               "description": "Bytes per TS packet on the wire: 188, or 204 (each packet followed by 16 zero bytes,\nfor ISDB-T equipment that expects 204-byte packets).",
@@ -4933,6 +4937,10 @@
                 }
               ],
               "description": "Access policy for this output; replaces the stream's `play` and `auth.play`."
+            },
+            "subtitles": {
+              "$ref": "#/$defs/TsSubtitles",
+              "description": "Subtitle PIDs to add (teletext or DVB subtitles re-encoded from a subtitle track)."
             },
             "type": {
               "const": "http_ts",
@@ -5220,6 +5228,10 @@
                 "string",
                 "null"
               ]
+            },
+            "subtitles": {
+              "$ref": "#/$defs/TsSubtitles",
+              "description": "Subtitle PIDs to add (teletext or DVB subtitles re-encoded from a subtitle track)."
             },
             "type": {
               "const": "srt",
@@ -6462,6 +6474,11 @@
           "minimum": 16,
           "type": "integer"
         },
+        "subtitles": {
+          "$ref": "#/$defs/SubtitleSettings",
+          "default": {},
+          "description": "Subtitle conversion: OCR of DVB bitmap subtitles."
+        },
         "threads": {
           "description": "Number of tokio worker threads. Default: the number of CPU cores.",
           "format": "uint32",
@@ -7073,9 +7090,16 @@
           "default": [
             "webvtt"
           ],
-          "description": "Output formats. Default: `[\"webvtt\"]`.",
+          "description": "Output formats; each at most once. Default: `[\"webvtt\"]`. An empty list turns\nsubtitles off.",
           "items": {
             "$ref": "#/$defs/SubtitleFormat"
+          },
+          "type": "array"
+        },
+        "insert": {
+          "description": "Subtitle PIDs to add to the TS segments (HLS with TS segments only).",
+          "items": {
+            "$ref": "#/$defs/SubtitleInsert"
           },
           "type": "array"
         },
@@ -7088,12 +7112,106 @@
       "type": "object"
     },
     "SubtitleFormat": {
-      "description": "A subtitle output format.",
+      "description": "A subtitle output format. Formats are chosen per output.",
       "oneOf": [
         {
           "const": "webvtt",
           "description": "WebVTT: segments with `X-TIMESTAMP-MAP` for HLS, WebVTT in fMP4 (`wvtt`) for DASH.",
           "type": "string"
+        },
+        {
+          "const": "ttml",
+          "description": "TTML (IMSC1 text profile) in fMP4 (`stpp`) for DASH, next to or instead of WebVTT.\nHLS has no TTML rendition in this version and ignores it.",
+          "type": "string"
+        },
+        {
+          "const": "srt",
+          "description": "SRT: `{base}/sub0.srt` downloads the cues of the last minutes (`?minutes=N`, 1 to\n30, default 5) as a SubRip file. Offered by HLS and DASH outputs.",
+          "type": "string"
+        }
+      ]
+    },
+    "SubtitleInsert": {
+      "description": "A subtitle PID added to a TS output, re-encoded from a subtitle track of the stream.\nThe `as` key selects the format. The PMT gets the PID with its descriptor (0x56 for\nteletext, 0x59 for DVB subtitles).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "EBU teletext subtitles (EN 300 706), for receivers that only read teletext.",
+          "properties": {
+            "as": {
+              "const": "teletext",
+              "type": "string"
+            },
+            "from": {
+              "$ref": "#/$defs/SubtitleTrack",
+              "description": "The track to read the text from (teletext, CEA-608, or DVB subtitles with OCR)."
+            },
+            "language": {
+              "description": "ISO 639-2 language for the descriptor and the character set. Default: the\nlanguage of the source track, else `und`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "page": {
+              "description": "Teletext page, 100 to 899. Default: 888.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "pid": {
+              "description": "PID to send it on. Default: the first free PID after the program's streams.",
+              "format": "uint16",
+              "maximum": 8190,
+              "minimum": 32,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "as",
+            "from"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "DVB bitmap subtitles (EN 300 743), rendered with an embedded font.",
+          "properties": {
+            "as": {
+              "const": "dvb",
+              "type": "string"
+            },
+            "from": {
+              "$ref": "#/$defs/SubtitleTrack",
+              "description": "The track to read the text from (teletext or CEA-608)."
+            },
+            "language": {
+              "description": "ISO 639-2 language for the descriptor. Default: the language of the source\ntrack, else `und`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pid": {
+              "description": "PID to send it on. Default: the first free PID after the program's streams.",
+              "format": "uint16",
+              "maximum": 8190,
+              "minimum": 32,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "as",
+            "from"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -7111,6 +7229,25 @@
           "type": "string"
         }
       ]
+    },
+    "SubtitleSettings": {
+      "additionalProperties": false,
+      "description": "`settings.subtitles`.",
+      "properties": {
+        "ocr": {
+          "description": "With `subtitles: \"auto\"`, also offer the DVB bitmap subtitles of a stream as text\ntracks, read with OCR. Off by default: OCR costs CPU. Needs the OCR models in\n`<data_dir>/models` (`gammity models fetch`). Tracks listed with `\"source\": \"dvb\"`\nuse OCR whatever this setting says.",
+          "type": "boolean"
+        },
+        "ocr_threads": {
+          "default": 1,
+          "description": "Worker threads for OCR, shared by all streams. A subtitle that finds every worker\nbusy is skipped (counted), so OCR never holds up a stream. Read at start-up.",
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
     },
     "SubtitleTrack": {
       "description": "One subtitle track. The `source` key selects the variant.",
@@ -7172,6 +7309,42 @@
             "channel"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "DVB bitmap subtitles (EN 300 743), read with OCR. Needs the OCR models\n(`gammity models fetch`); without them the track stays empty.",
+          "properties": {
+            "language": {
+              "description": "ISO 639-2 language to announce (three lowercase letters). Default: the\nlanguage of the subtitling descriptor.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "ocr": {
+              "default": true,
+              "description": "Read the bitmaps with OCR. Must be `true` (the default) for a text track.",
+              "type": "boolean"
+            },
+            "pid": {
+              "description": "The subtitle PID. Default: the first DVB subtitle PID of the PMT.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "source": {
+              "const": "dvb",
+              "type": "string"
+            }
+          },
+          "required": [
+            "source"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -7209,7 +7382,7 @@
           "description": "Tracks and formats."
         }
       ],
-      "description": "Which subtitle tracks a segmented output (HLS, DASH) offers, and in which formats.\n\nShorthands: `\"auto\"` (the default: every teletext subtitle page of the PMT plus CC1\nwhen the video carries it), `\"off\"`, or a list of tracks. The long form\n`{ \"tracks\": ..., \"formats\": [...] }` also names the output formats; `webvtt` is the only\none so far (WebVTT segments for HLS, WebVTT in fMP4 for DASH). DVB bitmap subtitles are\nnever converted (that would need OCR); in TS outputs and HLS with TS segments their PID\npasses through untouched."
+      "description": "Which subtitle tracks a segmented output (HLS, DASH) offers, and in which formats.\n\nShorthands: `\"auto\"` (the default: every teletext subtitle page of the PMT plus CC1\nwhen the video carries it), `\"off\"`, or a list of tracks. The long form\n`{ \"tracks\": ..., \"formats\": [...] }` also names the output formats (`webvtt`, `ttml`\nand `srt`, see [`SubtitleFormat`]; the shorthands mean `[\"webvtt\"]`). DVB bitmap\nsubtitles are never converted (that would need OCR); in TS outputs and HLS with TS\nsegments their PID passes through untouched."
     },
     "SuperCasId": {
       "description": "Simulcrypt super_CAS_id: exactly eight hex digits (CA_system_id and CA_subsystem_id), for example `7F010000`.",
@@ -7513,6 +7686,20 @@
           "type": "string"
         }
       ]
+    },
+    "TsSubtitles": {
+      "additionalProperties": false,
+      "description": "The `subtitles` setting of TS outputs (UDP, HTTP-TS, SRT).",
+      "properties": {
+        "insert": {
+          "description": "Subtitle PIDs to add to the stream, re-encoded from a subtitle track of it.",
+          "items": {
+            "$ref": "#/$defs/SubtitleInsert"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
     },
     "Tune": {
       "description": "What an adapter tunes to. The `system` key selects the variant.",

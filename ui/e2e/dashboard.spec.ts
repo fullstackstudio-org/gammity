@@ -239,6 +239,9 @@ test('two browsers editing one stream: the second gets the conflict message and 
 });
 
 test('the JSON editor validates and saves with a diff', async ({ page }) => {
+  // Five steps in a row (validate, invalid JSON, edit, save, a user round trip): a few seconds
+  // normally, but well past the default 30 s when the machine is busy building.
+  test.setTimeout(90_000);
   // CodeMirror only renders the lines in view: room for the whole config down to the streams.
   await page.setViewportSize({ width: 1280, height: 1600 });
   await login(page, 'admin');

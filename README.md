@@ -77,7 +77,7 @@ gammity ships no keys, card data or server addresses, and you are responsible fo
 - [docs/auth-backend.md](docs/auth-backend.md): access control: tokens, packages, promo redirects, HTTP and middleware backends.
 - [docs/modulators.md](docs/modulators.md): DVB modulator outputs (experimental).
 - [docs/epg.md](docs/epg.md): the program guide.
-- [docs/subtitles.md](docs/subtitles.md): teletext and CEA-608 subtitles as WebVTT in HLS and DASH outputs; DVB subtitles passed through.
+- [docs/subtitles.md](docs/subtitles.md): teletext, CEA-608 and (with OCR) DVB subtitles as WebVTT, TTML and SRT in HLS and DASH outputs; teletext or DVB subtitle PIDs inserted into TS outputs.
 - [docs/scte35.md](docs/scte35.md): SCTE-35 ad cues: pass-through, HLS and DASH markers, manual insertion.
 - [docs/multiplex.md](docs/multiplex.md): multiplexes.
 - [docs/quality.md](docs/quality.md): picture and audio quality monitoring per stream (black and frozen picture,

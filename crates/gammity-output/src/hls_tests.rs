@@ -686,3 +686,191 @@ async fn scte35_markers_in_ts_and_fmp4_playlists() {
     );
     out.stop().await;
 }
+
+/// A synthetic stream with a teletext subtitle on page 888: "Goedenavond", shown at frame 10
+/// and erased at frame 35 (25 fps), so on screen from 0.4 s to 1.4 s of the stream.
+fn teletext_stream() -> Synth {
+    use gammity_ts::teletext::encode::{HeaderFlags, boxed_row, header, pes};
+    let mut synth = Synth::video(25, 25);
+    synth.subtitles = true;
+    let flags = HeaderFlags {
+        erase: true,
+        subtitle: true,
+        ..HeaderFlags::default()
+    };
+    let at = |frame: u64| 900_000 + frame * 3600;
+    synth.teletext = vec![
+        (
+            12,
+            pes(
+                at(10),
+                &[header(8, 0x88, flags), boxed_row(8, 23, 7, b"Goedenavond")],
+            ),
+        ),
+        (40, pes(at(35), &[header(8, 0x88, flags)])),
+    ];
+    synth
+}
+
+#[test]
+fn srt_resources_parse() {
+    assert_eq!(
+        HlsResource::parse("sub0.srt"),
+        Some(HlsResource::Srt("sub0".into()))
+    );
+    assert_eq!(
+        HlsResource::parse("sub12.srt"),
+        Some(HlsResource::Srt("sub12".into()))
+    );
+    for bad in [
+        "sub.srt",
+        "x.srt",
+        "sub123.srt",
+        ".srt",
+        "audio0.srt",
+        "sub0.srt.srt",
+    ] {
+        assert_eq!(HlsResource::parse(bad), None, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn srt_download_serves_the_last_minutes_of_a_track() {
+    let out = Running::start(serde_json::json!({
+        "segment_s": 1,
+        "window": 5,
+        "subtitles": {
+            "tracks": [{ "source": "teletext", "page": 888, "language": "nld" }],
+            "formats": ["webvtt", "srt"]
+        }
+    }))
+    .await;
+    let ep = out.endpoint();
+    let mut synth = teletext_stream();
+    out.send(&synth.frames(25 * 8)).await;
+    out.wait_segments(6).await;
+    let subs = ep.subtitles().unwrap().clone();
+    assert!(wait_until(Duration::from_secs(5), || subs.segments().len() >= 4).await);
+
+    let (_, r) = out.play.hls().lookup("/hls/s1/sub0.srt").unwrap();
+    assert_eq!(r, HlsResource::Srt("sub0".into()));
+    let HlsReply::Srt(text) = ep.serve(r.clone(), client("10.0.0.1", "a"), false) else {
+        panic!("no srt");
+    };
+    // Times are relative to the start of the window (the first stored segment); the cue,
+    // which runs over two segments, is one SRT cue.
+    assert_eq!(text, "1\n00:00:00,400 --> 00:00:01,400\nGoedenavond\n\n");
+    // `minutes` and a token (which the router keeps in the raw query) are accepted.
+    let with_query = |q: &str| HlsClient {
+        raw_query: Some(q.into()),
+        ..client("10.0.0.1", "a")
+    };
+    for q in [
+        "token=abc&minutes=30",
+        "minutes=1",
+        "minutes=0",
+        "minutes=x",
+    ] {
+        assert_eq!(
+            ep.serve(r.clone(), with_query(q), false),
+            HlsReply::Srt(text.clone()),
+            "{q}"
+        );
+    }
+    // WebVTT is offered next to it; other tracks do not exist.
+    assert!(matches!(
+        ep.serve(
+            HlsResource::MediaPlaylist("sub0".into()),
+            client("10.0.0.1", "a"),
+            false
+        ),
+        HlsReply::Playlist(_)
+    ));
+    assert_eq!(
+        ep.serve(
+            HlsResource::Srt("sub1".into()),
+            client("10.0.0.1", "a"),
+            false
+        ),
+        HlsReply::NotFound
+    );
+    out.stop().await;
+}
+
+#[tokio::test]
+async fn srt_is_not_found_without_the_format() {
+    // The default format is WebVTT only.
+    let out = Running::start(serde_json::json!({
+        "segment_s": 1,
+        "window": 5,
+        "subtitles": [{ "source": "teletext", "page": 888 }]
+    }))
+    .await;
+    let ep = out.endpoint();
+    assert!(ep.subtitles().is_some());
+    assert_eq!(
+        ep.serve(
+            HlsResource::Srt("sub0".into()),
+            client("10.0.0.1", "a"),
+            false
+        ),
+        HlsReply::NotFound
+    );
+    out.stop().await;
+}
+
+#[tokio::test]
+async fn srt_only_lists_no_webvtt_renditions() {
+    let out = Running::start(serde_json::json!({
+        "segment_s": 1,
+        "window": 5,
+        "subtitles": { "tracks": "auto", "formats": ["srt"] }
+    }))
+    .await;
+    let ep = out.endpoint();
+    let mut synth = teletext_stream();
+    out.send(&synth.frames(25 * 8)).await;
+    out.wait_segments(6).await;
+    let subs = ep.subtitles().unwrap().clone();
+    assert!(wait_until(Duration::from_secs(5), || subs.segments().len() >= 4).await);
+    // The index stays the media playlist; the WebVTT playlist and segments are not there.
+    let HlsReply::Playlist(index) = ep.serve(HlsResource::Playlist, client("10.0.0.1", "a"), false)
+    else {
+        panic!("no playlist");
+    };
+    assert!(
+        !index.contains("SUBTITLES") && index.contains("#EXTINF"),
+        "{index}"
+    );
+    for r in [
+        HlsResource::MediaPlaylist("sub0".into()),
+        HlsResource::WebVtt("sub0".into(), subs.segments()[0].sequence),
+    ] {
+        assert_eq!(
+            ep.serve(r, client("10.0.0.1", "a"), false),
+            HlsReply::NotFound
+        );
+    }
+    let HlsReply::Srt(text) = ep.serve(
+        HlsResource::Srt("sub0".into()),
+        client("10.0.0.1", "a"),
+        false,
+    ) else {
+        panic!("no srt");
+    };
+    assert!(text.contains("Goedenavond"), "{text}");
+    out.stop().await;
+}
+
+#[tokio::test]
+async fn ttml_alone_is_ignored_by_hls() {
+    let out = Running::start(serde_json::json!({
+        "segment_s": 1,
+        "window": 3,
+        "subtitles": { "tracks": "auto", "formats": ["ttml"] }
+    }))
+    .await;
+    // Nothing HLS offers is asked for: no subtitle pipeline at all.
+    assert!(out.endpoint().subtitles().is_none());
+    out.stop().await;
+}

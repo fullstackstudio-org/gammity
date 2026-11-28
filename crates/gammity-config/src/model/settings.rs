@@ -88,6 +88,10 @@ pub struct Settings {
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<SessionStats>)]
     pub sessions: SessionStats,
+    /// Subtitle conversion: OCR of DVB bitmap subtitles.
+    #[serde(skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<SubtitleSettings>)]
+    pub subtitles: SubtitleSettings,
 }
 
 /// What gammity records about the viewing sessions of its clients (HTTP-TS, HLS, DASH, SRT).
@@ -122,6 +126,33 @@ impl Default for SessionStats {
     }
 }
 
+/// `settings.subtitles`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct SubtitleSettings {
+    /// With `subtitles: "auto"`, also offer the DVB bitmap subtitles of a stream as text
+    /// tracks, read with OCR. Off by default: OCR costs CPU. Needs the OCR models in
+    /// `<data_dir>/models` (`gammity models fetch`). Tracks listed with `"source": "dvb"`
+    /// use OCR whatever this setting says.
+    #[serde(skip_serializing_if = "is_false")]
+    pub ocr: bool,
+    /// Worker threads for OCR, shared by all streams. A subtitle that finds every worker
+    /// busy is skipped (counted), so OCR never holds up a stream. Read at start-up.
+    #[serde(skip_serializing_if = "d::ocr_threads::is")]
+    #[schemars(transform = d::ocr_threads::schema)]
+    #[schemars(range(min = 1, max = 64))]
+    pub ocr_threads: u32,
+}
+
+impl Default for SubtitleSettings {
+    fn default() -> Self {
+        Self {
+            ocr: false,
+            ocr_threads: d::ocr_threads::get(),
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -139,6 +170,7 @@ impl Default for Settings {
             update_check: d::yes::get(),
             manual_ad_breaks: false,
             sessions: SessionStats::default(),
+            subtitles: SubtitleSettings::default(),
         }
     }
 }

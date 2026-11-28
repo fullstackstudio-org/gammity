@@ -270,8 +270,31 @@ pub enum SubtitleKind {
     Cea608,
     /// CEA-708 caption data in the video (detected, not converted).
     Cea708,
-    /// DVB bitmap subtitles (passed through, not converted).
+    /// DVB bitmap subtitles (passed through; text by OCR when the models are installed).
     DvbSubtitle,
+}
+
+/// OCR of a DVB subtitle track.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OcrInfo {
+    /// `active` (an output reads it), `off` (no output asks for it), or
+    /// `unavailable: ...` with the reason (`run gammity models fetch`).
+    pub status: String,
+    /// The last line(s) recognised.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last_text: Option<String>,
+    /// Time the last recognition took, microseconds.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last_us: Option<u64>,
+    /// Average recognition time, microseconds.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub average_us: Option<u64>,
+    /// Subtitles recognised.
+    pub events: u64,
+    /// Subtitles answered from the cache or repeated.
+    pub reused: u64,
+    /// Subtitles skipped because every OCR worker was busy.
+    pub skipped: u64,
 }
 
 /// A subtitle track found in a stream: teletext subtitle pages and DVB subtitles from the
@@ -295,8 +318,15 @@ pub struct SubtitleTrackRow {
     pub language: Option<String>,
     /// Subtitles for the hard of hearing.
     pub hearing_impaired: bool,
-    /// HLS and DASH outputs can offer it as WebVTT (teletext and CEA-608).
+    /// HLS and DASH outputs can offer it as text (teletext and CEA-608; DVB subtitles when
+    /// the OCR models are installed).
     pub convertible: bool,
+    /// DVB subtitles: the composition page.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub composition_page: Option<u16>,
+    /// DVB subtitles: OCR status, last recognised text and timing.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub ocr: Option<OcrInfo>,
 }
 
 /// One elementary stream in a PMT.

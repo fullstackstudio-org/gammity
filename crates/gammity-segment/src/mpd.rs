@@ -11,9 +11,11 @@
 //! - `SegmentTemplate` with `$RepresentationID$/init.mp4` and `$RepresentationID$/$Number$.m4s`
 //!   (the representation id is the track key) and a `SegmentTimeline` per track, in the
 //!   track's timescale; `presentationTimeOffset` is the period start in that timescale.
-//! - One text `AdaptationSet` per subtitle track: WebVTT in fMP4 (`wvtt`), timescale
+//! - One text `AdaptationSet` per subtitle track and text format: WebVTT in fMP4 (`wvtt`)
+//!   and/or TTML in fMP4 (`stpp`, IMSC1 text profile; [`MpdOptions::text_ttml`]), timescale
 //!   90 kHz, with a `SegmentTimeline` of the subtitle segments of the period (they lag one
-//!   segment behind the media, see [`crate::subtitles`]).
+//!   segment behind the media, see [`crate::subtitles`]). The two formats of a track are
+//!   separate representations (`sub0_{period}` and `sub0t_{period}`), so their URLs differ.
 //! - `UTCTiming` with `urn:mpeg:dash:utc:direct:2014`: the server time is in the manifest
 //!   itself (the manifest is never cached).
 //!
@@ -25,7 +27,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::cmaf::{CmafSegment, Period, TrackInfo, TrackKind};
-use crate::subtitles::{SubtitleSegment, SubtitleTrack, wvtt};
+use crate::subtitles::{SubtitleSegment, SubtitleTrack, stpp, wvtt};
 
 /// Inputs of [`render`] besides the segments.
 #[derive(Debug, Clone, Copy)]
@@ -38,33 +40,84 @@ pub struct MpdOptions<'a> {
     pub now: SystemTime,
     /// Appended to every segment URI as is (for example `?token=abc`; empty for none).
     pub uri_suffix: &'a str,
-    /// Subtitle tracks (a text adaptation set each, WebVTT in fMP4).
+    /// Subtitle tracks (a text adaptation set each per format).
     pub subtitle_tracks: &'a [SubtitleTrack],
+    /// Offer the subtitle tracks as WebVTT in fMP4 (`wvtt`).
+    pub text_wvtt: bool,
+    /// Offer the subtitle tracks as TTML in fMP4 (`stpp`).
+    pub text_ttml: bool,
     /// Subtitle segments (oldest first); a period lists those of its own segments.
     pub subtitle_segments: &'a [Arc<SubtitleSegment>],
 }
 
-/// The representation id (and path element) of subtitle track `name` in period `period`.
-#[must_use]
-pub fn subtitle_key(name: &str, period: u64) -> String {
-    format!("{name}_{period}")
+/// The format of a text representation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextFormat {
+    /// WebVTT in fMP4 (`wvtt`).
+    Wvtt,
+    /// TTML in fMP4 (`stpp`).
+    Ttml,
 }
 
-/// Splits a subtitle representation id into the track name and the period id.
+impl TextFormat {
+    /// The codecs string.
+    #[must_use]
+    pub fn codecs(self) -> &'static str {
+        match self {
+            Self::Wvtt => wvtt::CODECS,
+            Self::Ttml => stpp::CODECS,
+        }
+    }
+}
+
+/// The representation id (and path element) of the WebVTT representation of subtitle track
+/// `name` in period `period`.
+#[must_use]
+pub fn subtitle_key(name: &str, period: u64) -> String {
+    text_key(name, TextFormat::Wvtt, period)
+}
+
+/// The representation id (and path element) of subtitle track `name` in `format`:
+/// `sub0_{period}` for WebVTT, `sub0t_{period}` for TTML.
+#[must_use]
+pub fn text_key(name: &str, format: TextFormat, period: u64) -> String {
+    match format {
+        TextFormat::Wvtt => format!("{name}_{period}"),
+        TextFormat::Ttml => format!("{name}t_{period}"),
+    }
+}
+
+/// Splits a WebVTT subtitle representation id into the track name and the period id.
 #[must_use]
 pub fn parse_subtitle_key(key: &str) -> Option<(&str, u64)> {
+    match parse_text_key(key)? {
+        (name, TextFormat::Wvtt, period) => Some((name, period)),
+        (_, TextFormat::Ttml, _) => None,
+    }
+}
+
+/// Splits a text representation id (`sub0_{period}`, `sub0t_{period}`) into the track name,
+/// the format and the period id.
+#[must_use]
+pub fn parse_text_key(key: &str) -> Option<(&str, TextFormat, u64)> {
     let (name, period) = key.rsplit_once('_')?;
+    let period = period.parse().ok()?;
+    let (name, format) = match name.strip_suffix('t') {
+        Some(n) => (n, TextFormat::Ttml),
+        None => (name, TextFormat::Wvtt),
+    };
     let n = name.strip_prefix("sub")?;
     if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    Some((name, period.parse().ok()?))
+    Some((name, format, period))
 }
 
 fn text_adaptation_set(
     out: &mut String,
     id: usize,
     track: &SubtitleTrack,
+    format: TextFormat,
     period: &Period,
     segments: &[&Arc<SubtitleSegment>],
     suffix: &str,
@@ -90,14 +143,14 @@ fn text_adaptation_set(
         "      <Role schemeIdUri=\"urn:mpeg:dash:role:2011\" value=\"{role}\"/>"
     );
     let _ = writeln!(out, "      <Label>{}</Label>", escape(&track.label));
-    let key = subtitle_key(&track.name, period.id);
+    let key = text_key(&track.name, format, period.id);
     let start_number = segments.first().map_or(0, |s| s.sequence);
     let suffix = escape(suffix);
     let _ = writeln!(
         out,
         "      <Representation id=\"{}\" codecs=\"{}\" bandwidth=\"1000\">",
         escape(&key),
-        wvtt::CODECS
+        format.codecs()
     );
     let _ = writeln!(
         out,
@@ -350,15 +403,24 @@ pub fn render_with(
             .filter(|s| (first..=last).contains(&s.sequence))
             .collect();
         if !texts.is_empty() {
-            for (n, track) in opts.subtitle_tracks.iter().enumerate() {
-                text_adaptation_set(
-                    &mut out,
-                    period.tracks.len() + 1 + n,
-                    track,
-                    period,
-                    &texts,
-                    opts.uri_suffix,
-                );
+            let formats = [
+                (opts.text_wvtt, TextFormat::Wvtt),
+                (opts.text_ttml, TextFormat::Ttml),
+            ];
+            let mut id = period.tracks.len() + 1;
+            for (_, format) in formats.into_iter().filter(|(on, _)| *on) {
+                for track in opts.subtitle_tracks {
+                    text_adaptation_set(
+                        &mut out,
+                        id,
+                        track,
+                        format,
+                        period,
+                        &texts,
+                        opts.uri_suffix,
+                    );
+                    id += 1;
+                }
             }
         }
         out.push_str("  </Period>\n");

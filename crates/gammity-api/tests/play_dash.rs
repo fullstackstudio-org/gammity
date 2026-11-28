@@ -100,15 +100,22 @@ struct Server {
 
 /// A stream `s1` with a DASH output (and an HLS-fMP4 output) behind a real server.
 async fn server() -> Server {
+    server_with(None).await
+}
+
+/// Like [`server`], with this `subtitles` setting on both outputs.
+async fn server_with(subtitles: Option<serde_json::Value>) -> Server {
     let sessions = SessionRegistry::new();
     let play = PlayRegistry::new(sessions.clone());
-    let dash: DashOutput =
-        serde_json::from_value(serde_json::json!({ "id": "dash", "segment_s": 1, "window": 4 }))
-            .unwrap();
-    let hls: HlsOutput = serde_json::from_value(
-        serde_json::json!({ "id": "hls", "segment_s": 1, "window": 4, "container": "fmp4" }),
-    )
-    .unwrap();
+    let mut dash = serde_json::json!({ "id": "dash", "segment_s": 1, "window": 4 });
+    let mut hls =
+        serde_json::json!({ "id": "hls", "segment_s": 1, "window": 4, "container": "fmp4" });
+    if let Some(subtitles) = subtitles {
+        dash["subtitles"] = subtitles.clone();
+        hls["subtitles"] = subtitles;
+    }
+    let dash: DashOutput = serde_json::from_value(dash).unwrap();
+    let hls: HlsOutput = serde_json::from_value(hls).unwrap();
     let specs = vec![
         OutputSpec {
             id: OutputId::new("dash"),
@@ -333,6 +340,122 @@ async fn dash_mpeg2_is_unsupported_without_hurting_the_stream() {
     assert_eq!(r.status, 503);
     assert!(r.text().contains("MPEG-2 video"), "{}", r.text());
     assert_eq!(r.header("cache-control"), Some("no-store"));
+    feeder.abort();
+    srv.cancel.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dash_ttml_and_srt_over_http() {
+    use gammity_segment::subtitles::{SubtitleSegment, WindowCue};
+    use gammity_ts::subtitle::{Colour, Line, Screen, Span};
+    let srv = server_with(Some(serde_json::json!({
+        "tracks": [{ "source": "cea608", "channel": 1, "language": "eng" }],
+        "formats": ["webvtt", "ttml", "srt"]
+    })))
+    .await;
+    let addr = srv.addr;
+    let feeder = spawn_feeder(srv.source.clone(), read_fixture("h264_aac_spts.ts"), 192);
+    let endpoint = srv.play.dash().endpoint("/dash/s1").unwrap();
+    let subs = endpoint.subtitles().unwrap().clone();
+    assert!(
+        wait_until(WAIT, || endpoint.store().len() >= 4
+            && subs.segments().len() >= 2)
+        .await
+    );
+
+    // TTML as `stpp` next to WebVTT.
+    let mpd = request(addr, "/dash/s1/manifest.mpd?token=t0k")
+        .await
+        .text();
+    assert!(mpd.contains("codecs=\"stpp.ttml.im1t\""), "{mpd}");
+    assert!(mpd.contains("codecs=\"wvtt\""), "{mpd}");
+    let key = mpd
+        .split("Representation id=\"")
+        .filter_map(|s| s.split('"').next())
+        .find(|k| k.starts_with("sub0t_"))
+        .unwrap()
+        .to_owned();
+    let r = request(addr, &format!("/dash/s1/{key}/init.mp4?token=t0k")).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.header("content-type"), Some("application/mp4"));
+    assert_eq!(check_init(&r.body).unwrap().sample_entry, "stpp");
+    let seq = subs.segments()[0].sequence;
+    let r = request(addr, &format!("/dash/s1/{key}/{seq}.m4s?token=t0k")).await;
+    assert_eq!(r.status, 200);
+    check_fragment(&r.body).unwrap();
+
+    // A cue in the history, downloaded as SRT.
+    let last = subs.segments().last().cloned().unwrap();
+    subs.push(SubtitleSegment {
+        sequence: u64::MAX / 2,
+        duration_90k: 90_000,
+        local_start: last.local_start + last.duration_90k,
+        discontinuity: false,
+        discontinuities: 0,
+        cues: vec![vec![WindowCue {
+            start: 0,
+            end: 90_000,
+            screen: Screen {
+                lines: vec![Line {
+                    row: 22,
+                    spans: vec![Span {
+                        text: "Hello".into(),
+                        colour: Colour::White,
+                        italic: true,
+                    }],
+                }],
+                rows: 24,
+            },
+        }]],
+    });
+    for path in [
+        "/dash/s1/sub0.srt",
+        "/dash/s1/sub0.srt?minutes=30&token=t0k",
+    ] {
+        let r = request(addr, path).await;
+        assert_eq!(r.status, 200, "{path}");
+        assert_eq!(r.header("content-type"), Some("text/plain; charset=utf-8"));
+        assert_eq!(r.header("cache-control"), Some("no-cache"));
+        assert_eq!(r.header("access-control-allow-origin"), Some("*"));
+        assert!(r.text().ends_with("\n<i>Hello</i>\n\n"), "{}", r.text());
+    }
+    assert_eq!(request(addr, "/dash/s1/sub1.srt").await.status, 404);
+
+    // HLS-fMP4 on the same stream: SRT and WebVTT (TTML has no HLS rendition).
+    let hls = srv.play.hls().endpoint("/hls/s1").unwrap();
+    assert!(
+        wait_until(WAIT, || hls
+            .subtitles()
+            .is_some_and(|s| !s.segments().is_empty()))
+        .await
+    );
+    let r = request(addr, "/hls/s1/sub0.srt?minutes=2").await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!(r.header("content-type"), Some("text/plain; charset=utf-8"));
+    assert_eq!(request(addr, "/hls/s1/sub0.m3u8").await.status, 200);
+    assert!(
+        !request(addr, "/hls/s1/index.m3u8")
+            .await
+            .text()
+            .contains("stpp")
+    );
+    feeder.abort();
+    srv.cancel.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn srt_is_not_found_unless_asked_for() {
+    // The default format is WebVTT only.
+    let srv = server_with(Some(serde_json::json!([
+        { "source": "cea608", "channel": 1 }
+    ])))
+    .await;
+    let feeder = spawn_feeder(srv.source.clone(), read_fixture("h264_aac_spts.ts"), 192);
+    let endpoint = srv.play.dash().endpoint("/dash/s1").unwrap();
+    assert!(wait_until(WAIT, || endpoint.store().len() >= 3).await);
+    for path in ["/dash/s1/sub0.srt", "/hls/s1/sub0.srt"] {
+        assert_eq!(request(srv.addr, path).await.status, 404, "{path}");
+    }
     feeder.abort();
     srv.cancel.cancel();
 }

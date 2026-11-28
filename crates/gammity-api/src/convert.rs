@@ -10,8 +10,8 @@ use serde_json::Value;
 
 use crate::dto;
 use crate::dto::{
-    AnalyzerInfo, ConfigProblem, EsRow, OutputState, PcrInfo, PidKind, PidRow, ProgramRow, PsiTree,
-    SessionInfo, SessionParam, SubtitleKind, SubtitleTrackRow,
+    AnalyzerInfo, ConfigProblem, EsRow, OcrInfo, OutputState, PcrInfo, PidKind, PidRow, ProgramRow,
+    PsiTree, SessionInfo, SessionParam, SubtitleKind, SubtitleTrackRow,
 };
 
 #[cfg(test)]
@@ -285,6 +285,42 @@ pub fn analyzer_info(snap: &AnalyzerSnapshot, include_psi: bool) -> AnalyzerInfo
     }
 }
 
+/// Adds the OCR status of the DVB subtitle tracks of stream `stream`.
+pub fn attach_ocr(rows: &mut [SubtitleTrackRow], stream: &str) {
+    for r in rows
+        .iter_mut()
+        .filter(|r| r.kind == SubtitleKind::DvbSubtitle)
+    {
+        let key = format!("{stream}/{}/{}", r.pid, r.composition_page.unwrap_or(0));
+        let (status, stats) = gammity_ocr::service::track_status(&key);
+        r.ocr = Some(match stats {
+            Some(t) => {
+                use std::sync::atomic::Ordering::Relaxed;
+                let text = t.last_text();
+                OcrInfo {
+                    status,
+                    last_text: (!text.is_empty()).then_some(text),
+                    last_us: Some(t.last_us.load(Relaxed)).filter(|&us| us > 0),
+                    average_us: (t.events.load(Relaxed) > 0)
+                        .then(|| t.total_us.load(Relaxed) / t.events.load(Relaxed)),
+                    events: t.events.load(Relaxed),
+                    reused: t.reused.load(Relaxed),
+                    skipped: t.skipped.load(Relaxed),
+                }
+            }
+            None => OcrInfo {
+                status,
+                last_text: None,
+                last_us: None,
+                average_us: None,
+                events: 0,
+                reused: 0,
+                skipped: 0,
+            },
+        });
+    }
+}
+
 /// The subtitle tracks an analyzer found: teletext subtitle pages (types 2 and 5) and DVB
 /// subtitles from the PMTs, closed captions from the video PIDs.
 #[must_use]
@@ -321,6 +357,8 @@ pub fn subtitle_tracks(snap: &AnalyzerSnapshot) -> Vec<SubtitleTrackRow> {
                                 language: lang(e.language),
                                 hearing_impaired: e.teletext_type == 5,
                                 convertible: page.is_some(),
+                                composition_page: None,
+                                ocr: None,
                             });
                         }
                     }
@@ -334,7 +372,9 @@ pub fn subtitle_tracks(snap: &AnalyzerSnapshot) -> Vec<SubtitleTrackRow> {
                                 channel: None,
                                 language: lang(e.language),
                                 hearing_impaired: (0x20..=0x2F).contains(&e.subtitling_type),
-                                convertible: false,
+                                convertible: gammity_ocr::service::models_present(),
+                                composition_page: Some(e.composition_page_id),
+                                ocr: None,
                             });
                         }
                     }
@@ -353,6 +393,8 @@ pub fn subtitle_tracks(snap: &AnalyzerSnapshot) -> Vec<SubtitleTrackRow> {
                             language: None,
                             hearing_impaired: false,
                             convertible: true,
+                            composition_page: None,
+                            ocr: None,
                         });
                     }
                 }
@@ -366,6 +408,8 @@ pub fn subtitle_tracks(snap: &AnalyzerSnapshot) -> Vec<SubtitleTrackRow> {
                         language: None,
                         hearing_impaired: false,
                         convertible: false,
+                        composition_page: None,
+                        ocr: None,
                     });
                 }
             }

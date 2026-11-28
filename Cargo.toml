@@ -18,6 +18,7 @@ gammity-core = { path = "crates/gammity-core", version = "0.1.0" }
 gammity-csa = { path = "crates/gammity-csa", version = "0.1.0" }
 gammity-dvb = { path = "crates/gammity-dvb", version = "0.1.0" }
 gammity-epg = { path = "crates/gammity-epg", version = "0.1.0" }
+gammity-ocr = { path = "crates/gammity-ocr", version = "0.1.0" }
 gammity-import = { path = "crates/gammity-import", version = "0.1.0" }
 gammity-input = { path = "crates/gammity-input", version = "0.1.0" }
 gammity-output = { path = "crates/gammity-output", version = "0.1.0" }
@@ -50,6 +51,10 @@ md-5 = "0.11.0"
 mimalloc = "0.1.52"
 minisign-verify = "0.3.0"
 notify = "9.0.0"
+ocrs = { version = "0.14.0", default-features = false, features = ["onnx"] }
+rten = { version = "0.28.0", default-features = false, features = ["onnx_format"] }
+rten-imageproc = "0.28.0"
+swash = { version = "0.2.10", default-features = false, features = ["std", "scale", "render"] }
 quick-xml = "0.42.0"
 proptest ={ version = "1.12.0", default-features = false, features = ["std"] }
 pkg-config = "0.3.34"
@@ -109,4 +114,39 @@ opt-level = 3
 # The CSA cipher runs per packet; unoptimised it is ~20x slower, which makes the real-time
 # softcam closed-loop tests CPU-bound (and late) on slower machines.
 [profile.dev.package.gammity-csa]
+opt-level = 3
+
+# OCR inference (rten) is unusable unoptimised: tests that read subtitles would take
+# seconds per line instead of milliseconds.
+[profile.dev.package.rten]
+opt-level = 3
+
+[profile.dev.package.rten-gemm]
+opt-level = 3
+
+[profile.dev.package.rten-simd]
+opt-level = 3
+
+[profile.dev.package.rten-vecmath]
+opt-level = 3
+
+[profile.dev.package.rten-tensor]
+opt-level = 3
+
+[profile.dev.package.rten-imageproc]
+opt-level = 3
+
+[profile.dev.package.rten-base]
+opt-level = 3
+
+[profile.dev.package.rten-parallel]
+opt-level = 3
+
+[profile.dev.package.rten-sequence]
+opt-level = 3
+
+[profile.dev.package.ocrs]
+opt-level = 3
+
+[profile.dev.package.gammity-ocr]
 opt-level = 3

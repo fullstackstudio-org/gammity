@@ -1261,3 +1261,164 @@ fn subtitles_forms_and_rules() {
         "twice",
     );
 }
+
+#[test]
+fn subtitle_formats_rules() {
+    use gammity_config::model::{Output, SubtitleFormat};
+    let with = |formats: Value, kind: &str| {
+        let mut c = base();
+        stream(&mut c, 0)["outputs"] = json!([{
+            "id": "o", "type": kind,
+            "subtitles": { "tracks": "auto", "formats": formats }
+        }]);
+        c
+    };
+    let path = "streams[0].outputs[0].subtitles";
+    // Every format on DASH, srt on HLS: no error and no warning about subtitles.
+    for (formats, kind) in [
+        (json!(["webvtt", "ttml", "srt"]), "dash"),
+        (json!(["ttml"]), "dash"),
+        (json!(["srt"]), "dash"),
+        (json!(["webvtt", "srt"]), "hls"),
+    ] {
+        let c = with(formats, kind);
+        assert_valid(&c);
+        assert!(
+            warnings(&c).iter().all(|i| !i.path.starts_with(path)),
+            "{c}"
+        );
+    }
+    let c = gammity_config::parse_value(&with(json!(["ttml", "srt"]), "dash")).unwrap();
+    let Output::Dash(o) = &c.streams[0].outputs[0] else {
+        panic!("not dash")
+    };
+    assert_eq!(
+        o.subtitles.formats(),
+        [SubtitleFormat::Ttml, SubtitleFormat::Srt]
+    );
+
+    // Duplicates are an error, on both kinds of output.
+    for kind in ["hls", "dash"] {
+        assert_error(
+            &with(json!(["srt", "webvtt", "srt"]), kind),
+            &format!("{path}.formats[2]"),
+            "twice",
+        );
+    }
+    // HLS has no TTML rendition: accepted, with a warning.
+    let hls = with(json!(["webvtt", "ttml"]), "hls");
+    assert_valid(&hls);
+    assert_warning(&hls, &format!("{path}.formats"), "ttml is ignored by HLS");
+    // An unknown format is refused when parsing.
+    assert!(gammity_config::parse_value(&with(json!(["ttml2"]), "dash")).is_err());
+}
+
+#[test]
+fn dvb_tracks_inserts_and_ocr_settings() {
+    use gammity_config::model::{Output, SubtitleInsert};
+    let with = |output: Value| {
+        let mut c = base();
+        stream(&mut c, 0)["outputs"] = json!([output]);
+        c
+    };
+    // A DVB track read with OCR; settings.subtitles.
+    let mut c = with(json!({ "id": "o", "type": "hls", "subtitles": [{ "source": "dvb" }] }));
+    c["settings"] = json!({ "subtitles": { "ocr": true, "ocr_threads": 2 } });
+    assert_valid(&c);
+    let parsed = gammity_config::parse_value(&c).unwrap();
+    assert!(parsed.settings.subtitles.ocr);
+    assert_eq!(parsed.settings.subtitles.ocr_threads, 2);
+    assert_eq!(
+        gammity_config::parse_value(&base())
+            .unwrap()
+            .settings
+            .subtitles
+            .ocr_threads,
+        1
+    );
+    assert_error(
+        &with(
+            json!({ "id": "o", "type": "dash", "subtitles": [{ "source": "dvb", "ocr": false }] }),
+        ),
+        "streams[0].outputs[0].subtitles[0].ocr",
+        "must be true",
+    );
+    assert_error(
+        &with(json!({ "id": "o", "type": "hls", "subtitles": [{ "source": "dvb", "pid": 8191 }] })),
+        "streams[0].outputs[0].subtitles[0].pid",
+        "32 to 8190",
+    );
+
+    // Inserts on TS outputs.
+    let udp = |insert: Value| {
+        with(
+            json!({ "id": "o", "type": "udp", "address": "127.0.0.1", "port": 1234,
+                     "subtitles": { "insert": insert } }),
+        )
+    };
+    let ok = udp(json!([
+        { "as": "teletext", "from": { "source": "dvb" } },
+        { "as": "dvb", "from": { "source": "teletext", "page": 888 }, "language": "nld", "pid": 1280 }
+    ]));
+    assert_valid(&ok);
+    let parsed = gammity_config::parse_value(&ok).unwrap();
+    let Output::Udp(o) = &parsed.streams[0].outputs[0] else {
+        panic!("not udp")
+    };
+    assert!(matches!(
+        o.subtitles.insert[0],
+        SubtitleInsert::Teletext { page: 888, .. }
+    ));
+    let path = "streams[0].outputs[0].subtitles.insert";
+    assert_error(
+        &udp(json!([{ "as": "teletext", "from": { "source": "teletext", "page": 888 } }])),
+        &format!("{path}[0].from"),
+        "teletext already",
+    );
+    assert_error(
+        &udp(json!([{ "as": "dvb", "from": { "source": "dvb" } }])),
+        &format!("{path}[0].from"),
+        "DVB subtitles already",
+    );
+    assert_error(
+        &udp(
+            json!([{ "as": "teletext", "page": 950, "from": { "source": "cea608", "channel": 1 } }]),
+        ),
+        &format!("{path}[0].page"),
+        "100 to 899",
+    );
+    assert_error(
+        &udp(json!([
+            { "as": "teletext", "from": { "source": "cea608", "channel": 1 }, "pid": 1280 },
+            { "as": "dvb", "from": { "source": "cea608", "channel": 1 }, "pid": 1280 }
+        ])),
+        &format!("{path}[1].pid"),
+        "used twice",
+    );
+    assert_valid(&with(json!({ "id": "o", "type": "http_ts",
+        "subtitles": { "insert": [{ "as": "dvb", "from": { "source": "cea608", "channel": 1 } }] } })));
+    // HLS with TS segments can carry inserts; fMP4 and DASH cannot.
+    let insert = json!([{ "as": "teletext", "from": { "source": "dvb" } }]);
+    assert_valid(&with(json!({ "id": "o", "type": "hls",
+        "subtitles": { "tracks": "auto", "insert": insert } })));
+    assert_error(
+        &with(json!({ "id": "o", "type": "hls", "container": "fmp4",
+            "subtitles": { "tracks": "auto", "insert": insert } })),
+        path,
+        "cannot carry",
+    );
+    assert_error(
+        &with(
+            json!({ "id": "o", "type": "dash", "subtitles": { "tracks": "auto", "insert": insert } }),
+        ),
+        path,
+        "cannot carry",
+    );
+    // An unknown `as` is refused when parsing.
+    assert!(
+        gammity_config::parse_value(&udp(
+            json!([{ "as": "cea608", "from": { "source": "dvb" } }])
+        ))
+        .is_err()
+    );
+}

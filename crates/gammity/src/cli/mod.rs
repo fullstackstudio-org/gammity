@@ -6,6 +6,7 @@ pub mod check;
 pub mod hash_password;
 pub mod import;
 pub mod init;
+pub mod models;
 pub mod schema;
 pub mod token;
 pub mod update;

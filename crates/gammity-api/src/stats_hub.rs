@@ -738,12 +738,13 @@ impl StatsHub {
             })
             .collect();
 
-        let output_analyzer = rt
+        let mut output_analyzer = rt
             .as_ref()
             .map(|rt| convert::analyzer_info(&rt.output_analyzer.snapshot(), include_psi))
             .unwrap_or_else(|| {
                 convert::analyzer_info(&gammity_core::AnalyzerHandle::new().snapshot(), false)
             });
+        convert::attach_ocr(&mut output_analyzer.subtitles, id);
         let counters = info.as_ref().map_or_else(
             || StreamCounters {
                 input_packets: 0,

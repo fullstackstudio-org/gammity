@@ -5397,6 +5397,65 @@
       ],
       "type": "object"
     },
+    "OcrInfo": {
+      "description": "OCR of a DVB subtitle track.",
+      "properties": {
+        "average_us": {
+          "description": "Average recognition time, microseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "events": {
+          "description": "Subtitles recognised.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_text": {
+          "description": "The last line(s) recognised.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_us": {
+          "description": "Time the last recognition took, microseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reused": {
+          "description": "Subtitles answered from the cache or repeated.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skipped": {
+          "description": "Subtitles skipped because every OCR worker was busy.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "description": "`active` (an output reads it), `off` (no output asks for it), or\n`unavailable: ...` with the reason (`run gammity models fetch`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "events",
+        "reused",
+        "skipped"
+      ],
+      "type": "object"
+    },
     "OutputInfo": {
       "description": "One output of a stream, in the stream detail.",
       "properties": {
@@ -9861,7 +9920,7 @@
         },
         {
           "const": "dvb_subtitle",
-          "description": "DVB bitmap subtitles (passed through, not converted).",
+          "description": "DVB bitmap subtitles (passed through; text by OCR when the models are installed).",
           "type": "string"
         }
       ]
@@ -9879,8 +9938,18 @@
             "null"
           ]
         },
+        "composition_page": {
+          "description": "DVB subtitles: the composition page.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "convertible": {
-          "description": "HLS and DASH outputs can offer it as WebVTT (teletext and CEA-608).",
+          "description": "HLS and DASH outputs can offer it as text (teletext and CEA-608; DVB subtitles when\nthe OCR models are installed).",
           "type": "boolean"
         },
         "hearing_impaired": {
@@ -9897,6 +9966,17 @@
             "string",
             "null"
           ]
+        },
+        "ocr": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OcrInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "DVB subtitles: OCR status, last recognised text and timing."
         },
         "page": {
           "description": "Teletext page (`888`).",

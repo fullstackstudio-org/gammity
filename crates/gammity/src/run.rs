@@ -65,6 +65,8 @@ pub fn run(config_path: &Path, read_only_config: bool) -> Result<()> {
         "starting gammity"
     );
 
+    configure_ocr(&config, config_path);
+
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(threads)
         .enable_all()
@@ -76,6 +78,24 @@ pub fn run(config_path: &Path, read_only_config: bool) -> Result<()> {
     runtime.shutdown_background();
     tracing::info!("stopped");
     result
+}
+
+/// OCR of DVB subtitles: where the models are, how many workers, and whether `auto`
+/// subtitle selections read DVB subtitles (`settings.subtitles`). The worker count is read
+/// at start-up; `ocr` applies on every config change (to outputs started afterwards).
+fn configure_ocr(config: &Config, config_path: &Path) {
+    let dir = gammity_api::data_dir(config, config_path);
+    let threads = usize::try_from(config.settings.subtitles.ocr_threads).unwrap_or(1);
+    gammity_ocr::service::configure(&dir, threads);
+    gammity_ocr::service::set_auto(config.settings.subtitles.ocr);
+    if config.settings.subtitles.ocr
+        && !gammity_ocr::models::present(&gammity_ocr::models::dir(&dir))
+    {
+        tracing::warn!(
+            dir = %gammity_ocr::models::dir(&dir).display(),
+            "settings.subtitles.ocr is on but the OCR models are missing: run gammity models fetch"
+        );
+    }
 }
 
 fn default_threads() -> usize {
@@ -244,6 +264,7 @@ async fn apply_config(
     eit: &mut epg::EitGenerators,
     config: &Arc<Config>,
 ) {
+    gammity_ocr::service::set_auto(config.settings.subtitles.ocr);
     let diff = engine.apply(Arc::clone(config)).await;
     epg::apply(epg, config);
     epg::apply_eit(eit, engine, config);

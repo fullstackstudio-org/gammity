@@ -88,6 +88,11 @@ enum Command {
     },
     /// Print the version.
     Version,
+    /// The OCR models for DVB subtitles (not part of the binary).
+    Models {
+        #[command(subcommand)]
+        command: ModelsCommand,
+    },
     /// Check for, install or roll back a gammity release from GitHub (Linux builds).
     ///
     /// Every update is verified before anything is replaced: the minisign signature of
@@ -96,6 +101,29 @@ enum Command {
     /// The previous binary stays as `<path>.old`. With `--check` the exit code is 0 when up to
     /// date and 10 when an update is available.
     Update(UpdateArgs),
+}
+
+#[derive(Debug, Subcommand)]
+enum ModelsCommand {
+    /// Download the OCR models (pinned versions, SHA-256 checked) into
+    /// `<settings.data_dir>/models` of the config file, or into `--dir`.
+    Fetch {
+        /// The configuration file whose `settings.data_dir` holds the models.
+        #[arg(short, long, value_name = "PATH", required_unless_present = "dir")]
+        config: Option<PathBuf>,
+        /// Store the models in this directory instead.
+        #[arg(long, value_name = "DIR")]
+        dir: Option<PathBuf>,
+    },
+    /// Check that the OCR models are present and intact.
+    Status {
+        /// The configuration file whose `settings.data_dir` holds the models.
+        #[arg(short, long, value_name = "PATH", required_unless_present = "dir")]
+        config: Option<PathBuf>,
+        /// Look in this directory instead.
+        #[arg(long, value_name = "DIR")]
+        dir: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, clap::Args)]
@@ -238,7 +266,18 @@ fn main() -> ExitCode {
         Command::Run {
             config,
             read_only_config,
-        } => report(gammity::run::run(&config, read_only_config)),
+        } => {
+            limit_ocr_threads(&config);
+            report(gammity::run::run(&config, read_only_config))
+        }
+        Command::Models { command } => match command {
+            ModelsCommand::Fetch { config, dir } => {
+                report(cli::models::fetch(config.as_deref(), dir.as_deref()))
+            }
+            ModelsCommand::Status { config, dir } => {
+                report(cli::models::status(config.as_deref(), dir.as_deref()))
+            }
+        },
         Command::Check { path, verbose } => cli::check::run(&path, verbose),
         Command::Schema => report(cli::schema::run().map_err(Into::into)),
         Command::HashPassword => report(cli::hash_password::run()),
@@ -288,6 +327,26 @@ fn main() -> ExitCode {
             )),
         },
     }
+}
+
+/// Sizes the thread pool of the OCR inference runtime (rten) to
+/// `settings.subtitles.ocr_threads`, so OCR never uses more cores than configured. rten reads
+/// `RTEN_NUM_THREADS` once, when it first runs a model; an explicit environment value wins.
+/// The config is only peeked at here (a broken file is reported later by `run`).
+#[allow(unsafe_code)] // `set_var` is unsafe because other threads may read the environment.
+fn limit_ocr_threads(config: &std::path::Path) {
+    if std::env::var_os("RTEN_NUM_THREADS").is_some() {
+        return;
+    }
+    let threads = std::fs::read_to_string(config)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v.pointer("/settings/subtitles/ocr_threads")?.as_u64())
+        .unwrap_or(1)
+        .clamp(1, 64);
+    // SAFETY: called first thing in `main`, before the tokio runtime, the logger or any
+    // other thread exists, so nothing can read the environment concurrently.
+    unsafe { std::env::set_var("RTEN_NUM_THREADS", threads.to_string()) };
 }
 
 /// Turn a subcommand result into an exit code, printing the error.

@@ -5,7 +5,8 @@
 //! `E2E_REQUIRE` to a comma-separated list of tool names (or `all`) to turn a missing tool
 //! into a failure instead: CI requires `ffmpeg,ffprobe`, the Linux test VM requires `all`.
 //! Tool names: `ffmpeg`, `ffprobe`, `ffmpeg-srt`, `tsp`, `srt-live-transmit`, `xmllint`,
-//! `mediamtx` (an RTSP server for the RTSP input; see [`mediamtx_path`]).
+//! `mediamtx` (an RTSP server for the RTSP input; see [`mediamtx_path`]), `ocr-models` (the OCR
+//! models in the directory `GAMMITY_OCR_MODELS`, as written by `gammity models fetch`).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -55,6 +56,8 @@ fn available(tool: &str) -> bool {
         "tsp" => runs("tsp", "--version"),
         "srt-live-transmit" => runs("srt-live-transmit", "-version"),
         "xmllint" => runs("xmllint", "--version"),
+        "ocr-models" => std::env::var_os("GAMMITY_OCR_MODELS")
+            .is_some_and(|d| gammity_ocr::models::present(Path::new(&d))),
         other => panic!("unknown tool name {other:?}"),
     }
 }
