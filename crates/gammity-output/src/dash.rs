@@ -12,6 +12,12 @@
 //! - `{base}/{track}/init.mp4`: the init segment of a track;
 //! - `{base}/{track}/{sequence}.m4s`: a media segment.
 //!
+//! Subtitles (`subtitles`, default `"auto"`) are text adaptation sets with WebVTT in fMP4
+//! (`wvtt`, ISO/IEC 14496-30): `{base}/sub0_{period}/init.mp4` and
+//! `{base}/sub0_{period}/{sequence}.m4s`, cut along the media segments (see
+//! [`gammity_segment::subtitles`]). DVB bitmap subtitles cannot be carried in fMP4 and are
+//! left out.
+//!
 //! `{track}` is the key of a track in its period (`video_1764300000`, `audio0_1764300000`),
 //! so URLs stay unique over periods and output restarts and segments can be cached for a
 //! long time.
@@ -35,12 +41,13 @@ use gammity_core::{
     SessionProtocol, StreamId,
 };
 use gammity_segment::mpd::{self, MpdOptions};
+use gammity_segment::subtitles::{Selection, SubtitleStore, wvtt};
 use gammity_segment::{CmafStore, CmafStoreConfig};
 use tokio_util::sync::CancellationToken;
 
 use crate::segmented::{
     Based, ClientSessions, CmafPipeline, PathRegistry, Registration, SegmentClient, base_path,
-    parse_sequence, ready_segments, valid_track_key,
+    parse_sequence, ready_segments, subtitle_pipeline, subtitle_selection, valid_track_key,
 };
 use crate::{OutputBuildError, PlayRegistry, PlayRegistryError};
 
@@ -117,6 +124,7 @@ pub struct DashEndpoint {
     window: usize,
     cancel: CancellationToken,
     unsupported: Arc<RwLock<Option<String>>>,
+    subtitles: Option<Arc<SubtitleStore>>,
     clients: ClientSessions,
 }
 
@@ -161,6 +169,25 @@ impl DashEndpoint {
         self.clients.len()
     }
 
+    /// The subtitle tracks and segments, unless subtitles are off.
+    pub fn subtitles(&self) -> Option<&Arc<SubtitleStore>> {
+        self.subtitles.as_ref()
+    }
+
+    /// A subtitle init or media segment (`sub0_{period}`); `None` when `key` is not one.
+    fn serve_subtitle(&self, key: &str, sequence: Option<u64>) -> Option<DashReply> {
+        let (name, _period) = mpd::parse_subtitle_key(key)?;
+        let store = self.subtitles.as_ref()?;
+        let index = store.track_index(name)?;
+        Some(match sequence {
+            None => DashReply::Init(Bytes::from(wvtt::init(&store.tracks()[index]))),
+            Some(n) => match store.get(n) {
+                Some(s) => DashReply::Segment(Bytes::from(wvtt::fragment(&s, index))),
+                None => DashReply::NotFound,
+            },
+        })
+    }
+
     /// Why the stream cannot be remuxed, if it cannot.
     pub fn unsupported(&self) -> Option<String> {
         self.unsupported
@@ -185,6 +212,11 @@ impl DashEndpoint {
                     },
                     Some(segments) => {
                         let suffix = client.uri_suffix();
+                        let (tracks, texts) = self
+                            .subtitles
+                            .as_ref()
+                            .map(|s| (s.tracks(), s.segments()))
+                            .unwrap_or_default();
                         DashReply::Manifest(mpd::render(
                             &segments,
                             &MpdOptions {
@@ -192,19 +224,31 @@ impl DashEndpoint {
                                 window: self.window,
                                 now: SystemTime::now(),
                                 uri_suffix: &suffix,
+                                subtitle_tracks: &tracks,
+                                subtitle_segments: &texts,
                             },
                         ))
                     }
                 }
             }
-            DashResource::Init(track) => match self.store.init(&track) {
-                Some(data) => DashReply::Init(data),
-                None => return DashReply::NotFound,
+            DashResource::Init(track) => match self.serve_subtitle(&track, None) {
+                Some(DashReply::NotFound) => return DashReply::NotFound,
+                Some(reply) => reply,
+                None => match self.store.init(&track) {
+                    Some(data) => DashReply::Init(data),
+                    None => return DashReply::NotFound,
+                },
             },
-            DashResource::Segment(track, sequence) => match self.store.fragment(&track, sequence) {
-                Some(data) => DashReply::Segment(data),
-                None => return DashReply::NotFound,
-            },
+            DashResource::Segment(track, sequence) => {
+                match self.serve_subtitle(&track, Some(sequence)) {
+                    Some(DashReply::NotFound) => return DashReply::NotFound,
+                    Some(reply) => reply,
+                    None => match self.store.fragment(&track, sequence) {
+                        Some(data) => DashReply::Segment(data),
+                        None => return DashReply::NotFound,
+                    },
+                }
+            }
         };
         let Some(session) = self.clients.touch(client) else {
             return DashReply::SessionClosed;
@@ -275,6 +319,7 @@ pub struct DashFactory {
     base: String,
     segment_s: u32,
     window: usize,
+    subtitles: Option<Selection>,
     registry: PlayRegistry,
 }
 
@@ -297,6 +342,7 @@ impl DashFactory {
             base,
             segment_s: cfg.segment_s,
             window: cfg.window as usize,
+            subtitles: subtitle_selection(&cfg.subtitles),
             registry,
         })
     }
@@ -333,6 +379,8 @@ impl Output for DashTask {
         } = ctx;
         let store = Arc::new(CmafStore::new(CmafStoreConfig::new(f.window)));
         let unsupported = Arc::new(RwLock::new(None));
+        let subs = subtitle_pipeline(f.subtitles.as_ref(), f.window);
+        let subtitles = subs.as_ref().map(|p| Arc::clone(p.store()));
         let endpoint = Arc::new(DashEndpoint {
             base: f.base.clone(),
             stream: f.stream.clone(),
@@ -342,6 +390,7 @@ impl Output for DashTask {
             window: f.window,
             cancel: cancel.clone(),
             unsupported: Arc::clone(&unsupported),
+            subtitles,
             clients: ClientSessions::new(
                 f.stream.clone(),
                 f.output.clone(),
@@ -359,7 +408,7 @@ impl Output for DashTask {
             .map_err(|e| OutputError::Other(e.to_string()))?;
         status.send_replace(OutputStatus::Running);
 
-        let mut pipeline = CmafPipeline::new(f.segment_s, store, unsupported);
+        let mut pipeline = CmafPipeline::new(f.segment_s, store, unsupported).with_subtitles(subs);
         let mut sweep = tokio::time::interval(SWEEP_INTERVAL);
         sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {

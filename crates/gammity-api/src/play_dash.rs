@@ -79,12 +79,19 @@ pub(super) async fn serve(
         Ok(client) => client,
         Err(response) => return Some(with_cors(state, *response)),
     };
-    let audio = matches!(
-        &resource,
-        gammity_output::DashResource::Init(t) | gammity_output::DashResource::Segment(t, _)
-            if t.starts_with("audio")
-    );
-    let content_type = if audio { "audio/mp4" } else { "video/mp4" };
+    let track = match &resource {
+        gammity_output::DashResource::Init(t) | gammity_output::DashResource::Segment(t, _) => {
+            t.as_str()
+        }
+        gammity_output::DashResource::Manifest => "",
+    };
+    let content_type = if track.starts_with("audio") {
+        "audio/mp4"
+    } else if track.starts_with("sub") {
+        "application/mp4"
+    } else {
+        "video/mp4"
+    };
     let response = match endpoint.serve(resource, client, head) {
         DashReply::Manifest(text) => {
             let len = text.len();

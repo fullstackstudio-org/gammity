@@ -24,6 +24,7 @@ use std::sync::Arc;
 use crate::cmaf::{CmafSegment, TrackKind};
 use crate::cutter::PTS_HZ;
 use crate::store::StoredSegment;
+use crate::subtitles::{SubtitleSegment, SubtitleTrack};
 
 /// Duration in whole milliseconds, rounded to nearest (what `#EXTINF` shows).
 fn millis(duration_90k: u64) -> u64 {
@@ -83,14 +84,136 @@ pub fn cmaf_playlist_name(track_name: &str) -> String {
     format!("{track_name}.m3u8")
 }
 
+/// The `GROUP-ID` of the subtitle renditions.
+pub const SUBTITLE_GROUP: &str = "subs";
+
+/// Name of the HLS playlist of a subtitle track (`sub0.m3u8`).
+#[must_use]
+pub fn subtitle_playlist_name(track_name: &str) -> String {
+    format!("{track_name}.m3u8")
+}
+
+/// URI of a WebVTT segment, relative to the playlists (`sub0/1764300000.vtt`).
+#[must_use]
+pub fn subtitle_segment_uri(track_name: &str, sequence: u64) -> String {
+    format!("{track_name}/{sequence}.vtt")
+}
+
+/// The `#EXT-X-MEDIA` lines of the subtitle renditions (group [`SUBTITLE_GROUP`]).
+#[must_use]
+pub fn subtitle_renditions(tracks: &[SubtitleTrack], uri_suffix: &str) -> String {
+    let mut out = String::new();
+    for t in tracks {
+        let _ = write!(
+            out,
+            "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"{SUBTITLE_GROUP}\""
+        );
+        if let Some(lang) = t.language_tag() {
+            let _ = write!(out, ",LANGUAGE=\"{lang}\"");
+        }
+        let _ = write!(
+            out,
+            ",NAME=\"{}\",DEFAULT=NO,AUTOSELECT=YES",
+            t.label.replace('"', "'")
+        );
+        if t.hearing_impaired {
+            out.push_str(
+                ",CHARACTERISTICS=\"public.accessibility.transcribes-spoken-dialog,\
+                 public.accessibility.describes-music-and-sound\"",
+            );
+        }
+        let _ = writeln!(
+            out,
+            ",URI=\"{}{uri_suffix}\"",
+            subtitle_playlist_name(&t.name)
+        );
+    }
+    out
+}
+
+/// The media playlist of a subtitle track: WebVTT segments with the durations and
+/// sequence numbers of the media segments.
+#[must_use]
+pub fn render_subtitle_media(
+    segments: &[Arc<SubtitleSegment>],
+    track_name: &str,
+    uri_suffix: &str,
+) -> String {
+    let mut out = String::with_capacity(160 + segments.len() * 48);
+    out.push_str("#EXTM3U\n#EXT-X-VERSION:3\n");
+    let target = segments
+        .iter()
+        .map(|s| millis(s.duration_90k).div_ceil(1000))
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let _ = writeln!(out, "#EXT-X-TARGETDURATION:{target}");
+    let (media_sequence, discontinuity_sequence) = segments.first().map_or((0, 0), |f| {
+        (f.sequence, f.discontinuities - u64::from(f.discontinuity))
+    });
+    let _ = writeln!(out, "#EXT-X-MEDIA-SEQUENCE:{media_sequence}");
+    let _ = writeln!(
+        out,
+        "#EXT-X-DISCONTINUITY-SEQUENCE:{discontinuity_sequence}"
+    );
+    for s in segments {
+        if s.discontinuity {
+            out.push_str("#EXT-X-DISCONTINUITY\n");
+        }
+        let ms = millis(s.duration_90k);
+        let _ = writeln!(out, "#EXTINF:{}.{:03},", ms / 1000, ms % 1000);
+        let _ = writeln!(
+            out,
+            "{}{uri_suffix}",
+            subtitle_segment_uri(track_name, s.sequence)
+        );
+    }
+    out
+}
+
+/// Name of the TS media playlist when `index.m3u8` is a multivariant playlist (an HLS
+/// output with TS segments and subtitles).
+pub const TS_MEDIA_PLAYLIST: &str = "media.m3u8";
+
+/// The multivariant playlist of an HLS output with TS segments and subtitle tracks: one
+/// variant ([`TS_MEDIA_PLAYLIST`]) with the subtitle renditions.
+#[must_use]
+pub fn render_ts_master(
+    segments: &[Arc<StoredSegment>],
+    subs: &[SubtitleTrack],
+    uri_suffix: &str,
+) -> String {
+    let mut out = String::from("#EXTM3U\n#EXT-X-VERSION:3\n");
+    out.push_str(&subtitle_renditions(subs, uri_suffix));
+    let bandwidth = segments
+        .iter()
+        .filter(|s| s.segment.duration_90k > 0)
+        .map(|s| s.len() as u64 * 8 * PTS_HZ / s.segment.duration_90k)
+        .max()
+        .unwrap_or(0)
+        .max(1000);
+    let _ = write!(out, "#EXT-X-STREAM-INF:BANDWIDTH={bandwidth}");
+    if !subs.is_empty() {
+        let _ = write!(out, ",SUBTITLES=\"{SUBTITLE_GROUP}\"");
+    }
+    let _ = writeln!(out, "\n{TS_MEDIA_PLAYLIST}{uri_suffix}");
+    out
+}
+
 /// Renders the multivariant playlist of an HLS-fMP4 output from the tracks of `latest`
 /// (the newest segment). One variant: the video track (or, for radio, the first audio
 /// track); every audio track is an `#EXT-X-MEDIA` rendition of the group `aud`, the first
-/// one the default. `uri_suffix` is appended to every URI.
+/// one the default; every subtitle track one of the group [`SUBTITLE_GROUP`].
+/// `uri_suffix` is appended to every URI.
 #[must_use]
-pub fn render_cmaf_master(latest: &CmafSegment, uri_suffix: &str) -> String {
+pub fn render_cmaf_master(
+    latest: &CmafSegment,
+    subs: &[SubtitleTrack],
+    uri_suffix: &str,
+) -> String {
     let period = &latest.period;
     let mut out = String::from("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n");
+    out.push_str(&subtitle_renditions(subs, uri_suffix));
     let bandwidth = |i: usize| -> u64 {
         let t = &period.tracks[i];
         latest
@@ -150,6 +273,9 @@ pub fn render_cmaf_master(latest: &CmafSegment, uri_suffix: &str) -> String {
     }
     if with_audio_group {
         out.push_str(",AUDIO=\"aud\"");
+    }
+    if !subs.is_empty() {
+        let _ = write!(out, ",SUBTITLES=\"{SUBTITLE_GROUP}\"");
     }
     let _ = writeln!(out, "\n{}{uri_suffix}", cmaf_playlist_name(&m.name));
     out

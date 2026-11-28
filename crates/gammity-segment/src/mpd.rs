@@ -11,6 +11,9 @@
 //! - `SegmentTemplate` with `$RepresentationID$/init.mp4` and `$RepresentationID$/$Number$.m4s`
 //!   (the representation id is the track key) and a `SegmentTimeline` per track, in the
 //!   track's timescale; `presentationTimeOffset` is the period start in that timescale.
+//! - One text `AdaptationSet` per subtitle track: WebVTT in fMP4 (`wvtt`), timescale
+//!   90 kHz, with a `SegmentTimeline` of the subtitle segments of the period (they lag one
+//!   segment behind the media, see [`crate::subtitles`]).
 //! - `UTCTiming` with `urn:mpeg:dash:utc:direct:2014`: the server time is in the manifest
 //!   itself (the manifest is never cached).
 //!
@@ -22,6 +25,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::cmaf::{CmafSegment, Period, TrackInfo, TrackKind};
+use crate::subtitles::{SubtitleSegment, SubtitleTrack, wvtt};
 
 /// Inputs of [`render`] besides the segments.
 #[derive(Debug, Clone, Copy)]
@@ -34,6 +38,94 @@ pub struct MpdOptions<'a> {
     pub now: SystemTime,
     /// Appended to every segment URI as is (for example `?token=abc`; empty for none).
     pub uri_suffix: &'a str,
+    /// Subtitle tracks (a text adaptation set each, WebVTT in fMP4).
+    pub subtitle_tracks: &'a [SubtitleTrack],
+    /// Subtitle segments (oldest first); a period lists those of its own segments.
+    pub subtitle_segments: &'a [Arc<SubtitleSegment>],
+}
+
+/// The representation id (and path element) of subtitle track `name` in period `period`.
+#[must_use]
+pub fn subtitle_key(name: &str, period: u64) -> String {
+    format!("{name}_{period}")
+}
+
+/// Splits a subtitle representation id into the track name and the period id.
+#[must_use]
+pub fn parse_subtitle_key(key: &str) -> Option<(&str, u64)> {
+    let (name, period) = key.rsplit_once('_')?;
+    let n = name.strip_prefix("sub")?;
+    if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((name, period.parse().ok()?))
+}
+
+fn text_adaptation_set(
+    out: &mut String,
+    id: usize,
+    track: &SubtitleTrack,
+    period: &Period,
+    segments: &[&Arc<SubtitleSegment>],
+    suffix: &str,
+) {
+    let _ = write!(
+        out,
+        "    <AdaptationSet id=\"{id}\" contentType=\"text\" mimeType=\"application/mp4\" \
+         segmentAlignment=\"true\""
+    );
+    if let Some(lang) = track.language_tag() {
+        let _ = write!(out, " lang=\"{}\"", escape(&lang));
+    }
+    out.push_str(">\n");
+    let role = if track.hearing_impaired
+        || matches!(track.source, crate::subtitles::Source::Cea608 { .. })
+    {
+        "caption"
+    } else {
+        "subtitle"
+    };
+    let _ = writeln!(
+        out,
+        "      <Role schemeIdUri=\"urn:mpeg:dash:role:2011\" value=\"{role}\"/>"
+    );
+    let _ = writeln!(out, "      <Label>{}</Label>", escape(&track.label));
+    let key = subtitle_key(&track.name, period.id);
+    let start_number = segments.first().map_or(0, |s| s.sequence);
+    let suffix = escape(suffix);
+    let _ = writeln!(
+        out,
+        "      <Representation id=\"{}\" codecs=\"{}\" bandwidth=\"1000\">",
+        escape(&key),
+        wvtt::CODECS
+    );
+    let _ = writeln!(
+        out,
+        "        <SegmentTemplate timescale=\"{}\" presentationTimeOffset=\"{}\" \
+         startNumber=\"{start_number}\" initialization=\"$RepresentationID$/init.mp4{suffix}\" \
+         media=\"$RepresentationID$/$Number$.m4s{suffix}\">",
+        wvtt::TIMESCALE,
+        period.start_in(wvtt::TIMESCALE)
+    );
+    out.push_str("          <SegmentTimeline>\n");
+    let mut runs: Vec<(u64, u64, u32)> = Vec::new();
+    let mut next = None;
+    for s in segments {
+        match runs.last_mut() {
+            Some((_, d, r)) if next == Some(s.local_start) && *d == s.duration_90k => *r += 1,
+            _ => runs.push((s.local_start, s.duration_90k, 0)),
+        }
+        next = Some(s.local_start + s.duration_90k);
+    }
+    for (t, d, r) in runs {
+        if r > 0 {
+            let _ = writeln!(out, "            <S t=\"{t}\" d=\"{d}\" r=\"{r}\"/>");
+        } else {
+            let _ = writeln!(out, "            <S t=\"{t}\" d=\"{d}\"/>");
+        }
+    }
+    out.push_str("          </SegmentTimeline>\n        </SegmentTemplate>\n");
+    out.push_str("      </Representation>\n    </AdaptationSet>\n");
 }
 
 /// Formats a time as `xs:dateTime` in UTC with milliseconds (`2026-11-28T12:00:00.000Z`).
@@ -237,6 +329,25 @@ pub fn render(segments: &[Arc<CmafSegment>], opts: &MpdOptions<'_>) -> String {
                 &group,
                 opts.uri_suffix,
             );
+        }
+        let first = group.first().map_or(0, |s| s.sequence);
+        let last = group.last().map_or(0, |s| s.sequence);
+        let texts: Vec<&Arc<SubtitleSegment>> = opts
+            .subtitle_segments
+            .iter()
+            .filter(|s| (first..=last).contains(&s.sequence))
+            .collect();
+        if !texts.is_empty() {
+            for (n, track) in opts.subtitle_tracks.iter().enumerate() {
+                text_adaptation_set(
+                    &mut out,
+                    period.tracks.len() + 1 + n,
+                    track,
+                    period,
+                    &texts,
+                    opts.uri_suffix,
+                );
+            }
         }
         out.push_str("  </Period>\n");
     }

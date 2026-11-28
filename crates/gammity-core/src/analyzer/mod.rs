@@ -17,7 +17,8 @@
 //! Measured: packets, bitrate (total and per PID, 1 s window), CC errors per PID, sync byte
 //! errors, TEI, the scrambled flag (`transport_scrambling_control`), PES errors ([`pes`]),
 //! PCR interval, discontinuities and jitter ([`pcr`]), "on air", the PAT/PMT model and the
-//! PSI/SI tree (CAT, NIT, SDT, EIT p/f, TDT/TOT).
+//! PSI/SI tree (CAT, NIT, SDT, EIT p/f, TDT/TOT), and the closed caption channels of video
+//! PIDs (the caption data in the first packet of every video PES).
 //!
 //! "On air" means: the PAT and a PMT are known *and* elementary-stream data arrived in the
 //! last window. PSI alone does not count, because the stream's PSI carousel keeps sending
@@ -295,6 +296,46 @@ pub struct Analyzer {
     window_es_packets: u64,
     /// Reference for arrival timestamps.
     epoch: Instant,
+    /// Caption detection per video PID.
+    captions: Vec<CaptionProbe>,
+    /// Scratch space for caption triplets.
+    triplets: Vec<gammity_ts::cea608::CcTriplet>,
+}
+
+/// Windows a caption channel stays listed after it was last seen.
+const CAPTION_LINGER_WINDOWS: u8 = 10;
+/// Video PIDs whose captions are looked for at most.
+const MAX_CAPTION_PIDS: usize = 8;
+
+/// Looks for CEA-608/708 data in the first packet of every PES of one video PID.
+#[derive(Debug)]
+struct CaptionProbe {
+    pid: u16,
+    codec: gammity_ts::cea608::CcCodec,
+    probe: gammity_ts::cea608::ChannelProbe,
+    /// Channels seen in the current window.
+    window: u8,
+    /// Windows since each of the five channel bits was last seen.
+    age: [u8; 5],
+}
+
+impl CaptionProbe {
+    /// The channels seen recently, rolled once per window.
+    fn roll(&mut self) -> u8 {
+        let mut mask = 0;
+        for (bit, age) in self.age.iter_mut().enumerate() {
+            if self.window & 1 << bit != 0 {
+                *age = 0;
+            } else {
+                *age = age.saturating_add(1);
+            }
+            if *age < CAPTION_LINGER_WINDOWS {
+                mask |= 1 << bit;
+            }
+        }
+        self.window = 0;
+        mask
+    }
 }
 
 /// First PID that is not reserved for PSI/SI tables (PAT, CAT, NIT, SDT, EIT, TDT, ...).
@@ -335,6 +376,8 @@ impl Analyzer {
             tree_dirty: false,
             window_es_packets: 0,
             epoch: Instant::now(),
+            captions: Vec::new(),
+            triplets: Vec::new(),
         }
     }
 
@@ -458,6 +501,21 @@ impl Analyzer {
                 }
             }
         }
+        if p.pusi()
+            && !self.captions.is_empty()
+            && let Some(c) = self.captions.iter_mut().find(|c| c.pid == pid)
+            && let Some(payload) = p.payload()
+            && let Ok(h) = gammity_ts::PesHeader::parse(payload)
+            && let Some(es) = payload.get(h.payload_offset..)
+        {
+            self.triplets.clear();
+            gammity_ts::cea608::extract(c.codec, es, &mut self.triplets);
+            for t in &self.triplets {
+                c.probe.push(t);
+            }
+            c.window |= c.probe.seen();
+            c.probe.clear();
+        }
         if self.psi.is_psi_pid(pid) {
             if self.psi.push(&p).any() {
                 t.psi_changed = true;
@@ -476,11 +534,33 @@ impl Analyzer {
         self.si
             .set_nit_pid(self.psi.pat().and_then(gammity_ts::Pat::network_pid));
         self.pes_pids.clear();
+        let mut video = Vec::new();
         for (_, _, pmt) in self.psi.programs() {
             for es in pmt.iter().flat_map(|p| p.streams.iter()) {
                 if carries_pes(es.stream_type) {
                     self.pes_pids.insert(es.pid);
                 }
+                let codec = match es.codec() {
+                    gammity_ts::Codec::H264 => gammity_ts::cea608::CcCodec::H264,
+                    gammity_ts::Codec::Hevc => gammity_ts::cea608::CcCodec::Hevc,
+                    gammity_ts::Codec::Mpeg2Video => gammity_ts::cea608::CcCodec::Mpeg2,
+                    _ => continue,
+                };
+                if video.len() < MAX_CAPTION_PIDS {
+                    video.push((es.pid, codec));
+                }
+            }
+        }
+        self.captions.retain(|c| video.contains(&(c.pid, c.codec)));
+        for (pid, codec) in video {
+            if !self.captions.iter().any(|c| c.pid == pid) {
+                self.captions.push(CaptionProbe {
+                    pid,
+                    codec,
+                    probe: gammity_ts::cea608::ChannelProbe::default(),
+                    window: 0,
+                    age: [CAPTION_LINGER_WINDOWS; 5],
+                });
             }
         }
     }
@@ -502,6 +582,11 @@ impl Analyzer {
                 s
             })
             .collect();
+        let captions: Vec<(u16, u8)> = self
+            .captions
+            .iter_mut()
+            .map(|c| (c.pid, c.roll()))
+            .collect();
         let mut any_scrambled = false;
         let mut table = Vec::with_capacity(self.pids.pids.len());
         for st in &mut self.pids.pids {
@@ -522,6 +607,10 @@ impl Analyzer {
                 pes_start_errors: u64::from(st.pes_start_errors),
                 pes_length_errors: u64::from(st.pes_length_errors),
                 pcr: pcr_stats.get(usize::from(st.pcr)).copied(),
+                captions: captions
+                    .iter()
+                    .find(|(pid, _)| *pid == st.pid)
+                    .map_or(0, |(_, m)| *m),
             });
         }
         table.sort_unstable_by_key(|p| p.pid);

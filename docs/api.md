@@ -163,7 +163,13 @@ Outside `/api/v1`:
 | `GET /playlist.m3u8`, `/playlist.m3u` | M3U playlist of the streams the requester may play, on listeners with the `play` role when `http.playlist.enabled` is true. See [operations.md](operations.md) |
 
 Stream rows also carry `category` and `image`: where the dashboard loads the stream picture from (the configured
-`http(s)://` URL, or `/api/v1/streams/{id}/image` for a local file).
+`http(s)://` URL, or `/api/v1/streams/{id}/image` for a local file), and `subtitles`: whether the outgoing stream
+carries subtitles.
+
+Every `AnalyzerInfo` (stream detail, `GET /streams/{id}/pids`) lists the subtitle tracks it found in `subtitles`:
+`kind` (`teletext`, `cea608`, `cea708`, `dvb_subtitle`), `program`, `pid`, the teletext `page` or caption `channel`,
+`language`, `hearing_impaired` and `convertible` (HLS and DASH outputs can offer it as WebVTT). The subtitle
+renditions of the HLS and DASH outputs themselves are described in [subtitles.md](subtitles.md).
 
 The `status` of a stream row is one of `onair`, `starting`, `error`, `off` and `idle`. `idle` is an on-demand stream
 (`streams[].on_demand`) that is stopped because nobody watches; it is not an error. Its bitrates are 0, its inputs

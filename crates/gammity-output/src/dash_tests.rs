@@ -247,3 +247,59 @@ async fn mpeg2_video_gives_unsupported_codec() {
     ));
     out.stop().await;
 }
+
+#[tokio::test]
+async fn explicit_caption_track_is_a_text_adaptation_set() {
+    use gammity_segment::mp4check::check_fragment;
+    let out = Running::start(serde_json::json!({
+        "segment_s": 1,
+        "window": 4,
+        "subtitles": [{ "source": "cea608", "channel": 1, "language": "eng" }]
+    }))
+    .await;
+    let ep = out.endpoint();
+    out.send(&read_fixture("h264_aac_spts.ts"), 4).await;
+    let subs = ep.subtitles().unwrap().clone();
+    assert!(wait_until(Duration::from_secs(5), || subs.segments().len() >= 2).await);
+    let DashReply::Manifest(mpd) = ep.serve(DashResource::Manifest, client("10.0.0.1", "a"), false)
+    else {
+        panic!("no manifest");
+    };
+    assert!(
+        mpd.contains("contentType=\"text\" mimeType=\"application/mp4\""),
+        "{mpd}"
+    );
+    assert!(mpd.contains("lang=\"en\""), "{mpd}");
+    assert!(mpd.contains("<Label>English</Label>"), "{mpd}");
+    assert!(mpd.contains("codecs=\"wvtt\""), "{mpd}");
+    let key = mpd
+        .split("Representation id=\"")
+        .filter_map(|s| s.split('"').next())
+        .find(|k| k.starts_with("sub0_"))
+        .unwrap()
+        .to_owned();
+    let (_, r) = out
+        .play
+        .dash()
+        .lookup(&format!("/dash/s1/{key}/init.mp4"))
+        .unwrap();
+    let DashReply::Init(init) = ep.serve(r, client("10.0.0.1", "a"), false) else {
+        panic!("no init");
+    };
+    assert!(init.windows(4).any(|w| w == b"wvtt"));
+    let seq = subs.segments()[0].sequence;
+    let (_, r) = out
+        .play
+        .dash()
+        .lookup(&format!("/dash/s1/{key}/{seq}.m4s"))
+        .unwrap();
+    let DashReply::Segment(frag) = ep.serve(r, client("10.0.0.1", "a"), false) else {
+        panic!("no segment");
+    };
+    check_fragment(&frag).unwrap();
+    assert!(
+        frag.windows(4).any(|w| w == b"vtte"),
+        "no cues: one empty sample"
+    );
+    out.stop().await;
+}

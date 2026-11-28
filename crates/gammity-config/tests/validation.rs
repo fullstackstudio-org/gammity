@@ -1066,3 +1066,68 @@ fn modulator_outputs_are_checked() {
     out(&mut bad)["symbol_rate"] = json!(6900);
     assert!(gammity_config::parse_value(&bad).is_err());
 }
+
+#[test]
+fn subtitles_forms_and_rules() {
+    use gammity_config::model::{Output, SubtitleFormat, SubtitleMode, SubtitleTracks};
+    let with = |subs: Value, kind: &str| {
+        let mut c = base();
+        stream(&mut c, 0)["outputs"] = json!([{ "id": "o", "type": kind, "subtitles": subs }]);
+        c
+    };
+    for (subs, kind) in [
+        (json!("auto"), "hls"),
+        (json!("off"), "dash"),
+        (
+            json!([{ "source": "teletext", "page": 888, "language": "nld" },
+                   { "source": "cea608", "channel": 1 }]),
+            "hls",
+        ),
+        (
+            json!({ "tracks": [{ "source": "cea608", "channel": 2, "language": "eng" }],
+                    "formats": ["webvtt"] }),
+            "dash",
+        ),
+        (json!({ "tracks": "auto" }), "hls"),
+    ] {
+        assert_valid(&with(subs, kind));
+    }
+    // The long form keeps its defaults when parsed.
+    let c = gammity_config::parse_value(&with(json!({ "tracks": "off" }), "hls")).unwrap();
+    let Output::Hls(o) = &c.streams[0].outputs[0] else {
+        panic!("not hls")
+    };
+    assert_eq!(
+        o.subtitles.tracks(),
+        SubtitleTracks::Mode(SubtitleMode::Off)
+    );
+    assert_eq!(o.subtitles.formats(), [SubtitleFormat::Webvtt]);
+    assert!(o.subtitles.is_off());
+
+    assert_error(
+        &with(json!([{ "source": "teletext", "page": 950 }]), "hls"),
+        "streams[0].outputs[0].subtitles[0].page",
+        "100 to 899",
+    );
+    assert_error(
+        &with(json!([{ "source": "cea608", "channel": 5 }]), "hls"),
+        "streams[0].outputs[0].subtitles[0].channel",
+        "1 to 4",
+    );
+    assert_error(
+        &with(
+            json!({ "tracks": [{ "source": "cea608", "channel": 1, "language": "NL" }] }),
+            "dash",
+        ),
+        "streams[0].outputs[0].subtitles.tracks[0].language",
+        "ISO 639-2",
+    );
+    assert_error(
+        &with(
+            json!([{ "source": "teletext", "page": 888 }, { "source": "teletext", "page": 888 }]),
+            "hls",
+        ),
+        "streams[0].outputs[0].subtitles[1]",
+        "twice",
+    );
+}

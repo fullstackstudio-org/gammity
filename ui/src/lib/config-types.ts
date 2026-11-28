@@ -1337,6 +1337,8 @@ export type Output = {
   path?: string | null;
   /** Target segment duration in seconds. */
   segment_s?: number;
+  /** Subtitle renditions (WebVTT). Default: `"auto"`. */
+  subtitles?: Subtitles;
   type: "hls";
   /** Number of segments in the playlist. */
   window?: number;
@@ -1349,6 +1351,8 @@ export type Output = {
   path?: string | null;
   /** Target segment duration in seconds. */
   segment_s?: number;
+  /** Subtitle adaptation sets (WebVTT in fMP4). Default: `"auto"`. */
+  subtitles?: Subtitles;
   type: "dash";
   /** Number of segments in the manifest. */
   window?: number;
@@ -1870,6 +1874,49 @@ export interface StreamEpg {
   /** Channel id of this stream in exports; overrides the export's `channel_id` template. */
   xmltv_id?: string | null;
 }
+
+/** The long form of [`Subtitles`]. */
+export interface SubtitleConfig {
+  /** Output formats. Default: `["webvtt"]`. */
+  formats?: SubtitleFormat[];
+  /** `"auto"`, `"off"` or a list of tracks. Default: `"auto"`. */
+  tracks?: SubtitleTracks;
+}
+
+/** A subtitle output format. */
+export type SubtitleFormat = "webvtt";
+
+/** `auto` or `off`. */
+export type SubtitleMode = "auto" | "off";
+
+/** One subtitle track. The `source` key selects the variant. */
+export type SubtitleTrack = {
+  /** ISO 639-2 language to announce (three lowercase letters). Default: the
+   * language of the page in the PMT. */
+  language?: string | null;
+  /** Page number, 100 to 899 (usually 888). */
+  page: number;
+  source: "teletext";
+} | {
+  /** Caption channel 1 to 4 (CC1..CC4). */
+  channel: number;
+  /** ISO 639-2 language to announce (three lowercase letters). */
+  language?: string | null;
+  source: "cea608";
+};
+
+/** The track part of [`Subtitles`]. */
+export type SubtitleTracks = SubtitleMode | SubtitleTrack[];
+
+/** Which subtitle tracks a segmented output (HLS, DASH) offers, and in which formats.
+ * 
+ * Shorthands: `"auto"` (the default: every teletext subtitle page of the PMT plus CC1
+ * when the video carries it), `"off"`, or a list of tracks. The long form
+ * `{ "tracks": ..., "formats": [...] }` also names the output formats; `webvtt` is the only
+ * one so far (WebVTT segments for HLS, WebVTT in fMP4 for DASH). DVB bitmap subtitles are
+ * never converted (that would need OCR); in TS outputs and HLS with TS segments their PID
+ * passes through untouched. */
+export type Subtitles = SubtitleMode | SubtitleTrack[] | SubtitleConfig;
 
 /** Simulcrypt super_CAS_id: exactly eight hex digits (CA_system_id and CA_subsystem_id), for example `7F010000`. */
 export type SuperCasId = string;

@@ -131,6 +131,7 @@ pub(super) async fn serve(
             r
         }
         HlsReply::Mp4(data) => mp4_response(data, "video/mp4", head),
+        HlsReply::WebVtt(text) => mp4_response(Bytes::from(text), "text/vtt; charset=utf-8", head),
         HlsReply::Unsupported(reason) => unsupported(&reason),
         HlsReply::NotReady { retry_after_s } => {
             let mut r = (StatusCode::SERVICE_UNAVAILABLE, "stream is starting\n").into_response();

@@ -6,6 +6,7 @@
   import Field from './Field.svelte';
   import SecretInput from './SecretInput.svelte';
   import SecretList from './SecretList.svelte';
+  import SubtitlesInput from './SubtitlesInput.svelte';
   import TagList from './TagList.svelte';
   import Icon from '../components/Icon.svelte';
   import { FORM, type FormContext } from './context.svelte';
@@ -353,6 +354,12 @@
       <option value="true" selected={value === true}>Always RTP</option>
       <option value="false" selected={value === false}>Never RTP</option>
     </select>
+    {@render message()}
+  </div>
+{:else if shape.kind === 'subtitles'}
+  <div class="f wide">
+    {@render caption()}
+    <SubtitlesInput bind:value id={uid} disabled={off} {describedby} />
     {@render message()}
   </div>
 {:else if shape.kind === 'hls_variant'}

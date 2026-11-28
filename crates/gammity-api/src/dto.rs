@@ -146,6 +146,10 @@ pub struct StreamRow {
     pub cc_errors_1m: u64,
     /// A scrambled packet was seen in the last second.
     pub scrambled: bool,
+    /// The outgoing stream carries subtitles (teletext subtitle pages, DVB subtitles or
+    /// closed captions).
+    #[serde(default)]
+    pub subtitles: bool,
     /// Conditional access at a glance, while the stream has an input on air.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub ca: Option<CaBadge>,
@@ -249,6 +253,45 @@ pub struct PcrInfo {
     pub repetition_errors: u64,
 }
 
+/// What a detected subtitle track is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SubtitleKind {
+    /// A teletext subtitle page.
+    Teletext,
+    /// A CEA-608 caption channel in the video.
+    Cea608,
+    /// CEA-708 caption data in the video (detected, not converted).
+    Cea708,
+    /// DVB bitmap subtitles (passed through, not converted).
+    DvbSubtitle,
+}
+
+/// A subtitle track found in a stream: teletext subtitle pages and DVB subtitles from the
+/// PMT, closed captions from the video.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SubtitleTrackRow {
+    /// What it is.
+    pub kind: SubtitleKind,
+    /// Program (service id) it belongs to.
+    pub program: u16,
+    /// The PID that carries it (the video PID for captions).
+    pub pid: u16,
+    /// Teletext page (`888`).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub page: Option<u16>,
+    /// Caption channel 1..=4 (CC1..CC4).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub channel: Option<u8>,
+    /// ISO 639 language from the PMT.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub language: Option<String>,
+    /// Subtitles for the hard of hearing.
+    pub hearing_impaired: bool,
+    /// HLS and DASH outputs can offer it as WebVTT (teletext and CEA-608).
+    pub convertible: bool,
+}
+
 /// One elementary stream in a PMT.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct EsRow {
@@ -330,6 +373,9 @@ pub struct AnalyzerInfo {
     pub scrambled: bool,
     /// Per-PID table, sorted by PID.
     pub pids: Vec<PidRow>,
+    /// Subtitle tracks found: teletext pages, DVB subtitles, closed captions.
+    #[serde(default)]
+    pub subtitles: Vec<SubtitleTrackRow>,
     /// PAT/PMT model, if received.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub psi: Option<PsiTree>,

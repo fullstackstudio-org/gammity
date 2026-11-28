@@ -59,8 +59,9 @@ pub use multiplex::{
 pub use net::{Cidr, RtpMode};
 pub use output::{
     DashOutput, HlsContainer, HlsOutput, HttpTsOutput, ModulatorBackendKind, ModulatorModulation,
-    ModulatorOutput, ModulatorStandard, Output, PreviewMode, PreviewOutput, SrtOutput, UdpOutput,
-    check_packetfilter, parse_hhmm,
+    ModulatorOutput, ModulatorStandard, Output, PreviewMode, PreviewOutput, SrtOutput,
+    SubtitleConfig, SubtitleFormat, SubtitleMode, SubtitleTrack, SubtitleTracks, Subtitles,
+    UdpOutput, check_packetfilter, parse_hhmm,
 };
 pub use pid::{CODEC_NAMES, MAX_PID, PidSelector};
 pub use settings::{

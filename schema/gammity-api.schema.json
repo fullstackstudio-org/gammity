@@ -1143,6 +1143,14 @@
             "null"
           ]
         },
+        "subtitles": {
+          "default": [],
+          "description": "Subtitle tracks found: teletext pages, DVB subtitles, closed captions.",
+          "items": {
+            "$ref": "#/$defs/SubtitleTrackRow"
+          },
+          "type": "array"
+        },
         "sync_errors": {
           "description": "Packets without the sync byte.",
           "format": "uint64",
@@ -8359,6 +8367,11 @@
           "$ref": "#/$defs/StreamState",
           "description": "Overall state."
         },
+        "subtitles": {
+          "default": false,
+          "description": "The outgoing stream carries subtitles (teletext subtitle pages, DVB subtitles or\nclosed captions).",
+          "type": "boolean"
+        },
         "tags": {
           "description": "Tags from the config.",
           "items": {
@@ -8574,6 +8587,97 @@
         "seq",
         "changed",
         "removed"
+      ],
+      "type": "object"
+    },
+    "SubtitleKind": {
+      "description": "What a detected subtitle track is.",
+      "oneOf": [
+        {
+          "const": "teletext",
+          "description": "A teletext subtitle page.",
+          "type": "string"
+        },
+        {
+          "const": "cea608",
+          "description": "A CEA-608 caption channel in the video.",
+          "type": "string"
+        },
+        {
+          "const": "cea708",
+          "description": "CEA-708 caption data in the video (detected, not converted).",
+          "type": "string"
+        },
+        {
+          "const": "dvb_subtitle",
+          "description": "DVB bitmap subtitles (passed through, not converted).",
+          "type": "string"
+        }
+      ]
+    },
+    "SubtitleTrackRow": {
+      "description": "A subtitle track found in a stream: teletext subtitle pages and DVB subtitles from the\nPMT, closed captions from the video.",
+      "properties": {
+        "channel": {
+          "description": "Caption channel 1..=4 (CC1..CC4).",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "convertible": {
+          "description": "HLS and DASH outputs can offer it as WebVTT (teletext and CEA-608).",
+          "type": "boolean"
+        },
+        "hearing_impaired": {
+          "description": "Subtitles for the hard of hearing.",
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/SubtitleKind",
+          "description": "What it is."
+        },
+        "language": {
+          "description": "ISO 639 language from the PMT.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "page": {
+          "description": "Teletext page (`888`).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pid": {
+          "description": "The PID that carries it (the video PID for captions).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "program": {
+          "description": "Program (service id) it belongs to.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "program",
+        "pid",
+        "hearing_impaired",
+        "convertible"
       ],
       "type": "object"
     },
