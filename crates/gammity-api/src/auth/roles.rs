@@ -75,6 +75,12 @@ const MATRIX: &[(On, &str, Level)] = &[
     (On::Post, "/multiplexes/*/enable", Level::Operate),
     (On::Post, "/multiplexes/*/disable", Level::Operate),
     (On::Delete, "/sessions/*", Level::Operate),
+    // Session statistics: the summary holds numbers only (every dashboard role); the raw
+    // records and their CSV export hold client IP addresses and User-Agents, so they are for
+    // operators and admins.
+    (On::Get, "/stats/sessions", Level::Operate),
+    (On::Get, "/stats/export.csv", Level::Operate),
+    (On::Get, "/stats/summary", Level::Read),
     (On::Post, "/epg/sources/*/refresh", Level::Operate),
     // DVB adapters: reading is for every dashboard role; a restart interrupts reception (the
     // streams on the adapter see no data meanwhile), so it is an admin action, like the
@@ -168,6 +174,26 @@ mod tests {
             Level::Operate
         );
         assert_eq!(required(&Method::DELETE, "/sessions/7"), Level::Operate);
+        // Session statistics: aggregates for everybody, raw records for operators.
+        assert_eq!(required(&Method::GET, "/stats/summary"), Level::Read);
+        assert_eq!(required(&Method::GET, "/stats/sessions"), Level::Operate);
+        assert_eq!(required(&Method::GET, "/stats/export.csv"), Level::Operate);
+        assert!(permits(
+            Role::Observer,
+            required(&Method::GET, "/stats/summary")
+        ));
+        assert!(!permits(
+            Role::Observer,
+            required(&Method::GET, "/stats/sessions")
+        ));
+        assert!(!permits(
+            Role::Observer,
+            required(&Method::GET, "/stats/export.csv")
+        ));
+        assert!(permits(
+            Role::Operator,
+            required(&Method::GET, "/stats/export.csv")
+        ));
         assert_eq!(required(&Method::POST, "/config/reload"), Level::Admin);
         // Config mutations (task 3.5).
         assert_eq!(required(&Method::PUT, "/config"), Level::Admin);

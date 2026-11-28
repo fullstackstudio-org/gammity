@@ -66,7 +66,7 @@ pub use output::{
 pub use pid::{CODEC_NAMES, MAX_PID, PidSelector};
 pub use settings::{
     HttpConfig, Listener, ListenerRole, LogFile, LogFormat, LogLevel, Logging, Playlist,
-    PlaylistOutput, Settings, Syslog, SyslogFacility, SyslogTarget, Tls,
+    PlaylistOutput, SessionStats, Settings, Syslog, SyslogFacility, SyslogTarget, Tls,
 };
 pub use stream::{
     Backup, BackupMode, EffectiveFailover, FailOn, Failover, Languages, OnAllFailed, OnDemand,

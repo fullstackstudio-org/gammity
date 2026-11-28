@@ -731,6 +731,7 @@ dependencies = [
  "argon2",
  "async-trait",
  "axum",
+ "flate2",
  "futures-core",
  "futures-util",
  "gammity-cas",

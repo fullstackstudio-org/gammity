@@ -148,6 +148,10 @@ pub enum WebhookEvent {
     AllFailed,
     /// A stream's continuity errors over the last minute reached `errors_threshold`.
     ErrorsHigh,
+    /// A client session started. Only sent when listed in `events`.
+    SessionStart,
+    /// A client session ended, with its duration and bytes. Only sent when listed in `events`.
+    SessionEnd,
 }
 
 impl WebhookEvent {
@@ -162,11 +166,13 @@ impl WebhookEvent {
             Self::InputUp => "input_up",
             Self::AllFailed => "all_failed",
             Self::ErrorsHigh => "errors_high",
+            Self::SessionStart => "session_start",
+            Self::SessionEnd => "session_end",
         }
     }
 
     /// Every event.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::StreamOnair,
         Self::StreamOffair,
         Self::InputSwitch,
@@ -174,6 +180,8 @@ impl WebhookEvent {
         Self::InputUp,
         Self::AllFailed,
         Self::ErrorsHigh,
+        Self::SessionStart,
+        Self::SessionEnd,
     ];
 }
 
@@ -193,7 +201,8 @@ pub struct WebhookExporter {
     /// Extra request headers (for example an `Authorization` header).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub headers: BTreeMap<String, Secret>,
-    /// Events to send. Default: all of them.
+    /// Events to send. Default: all of them, except `session_start` and `session_end`, which
+    /// are only sent when listed here (they are one event per viewer).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<WebhookEvent>,
     /// Send `errors_high` when a stream's continuity errors over the last minute reach this

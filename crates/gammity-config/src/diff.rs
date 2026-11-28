@@ -637,6 +637,7 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
         "update_check",
         &mut live,
     );
+    field(old.sessions != new.sessions, "sessions", &mut live);
     for (action, fields) in [
         (SectionAction::ProcessRestartRequired, process),
         (SectionAction::RestartStreams, streams),

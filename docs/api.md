@@ -103,6 +103,7 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `GET /config/schema` | JSON Schema of the config |
 | `POST /import/{platform}` | convert another restreamer's config (`astra`; raw body), nothing is saved: `{ "platform", "config", "report", "merged"?, "merge_problems", "merge_warnings" }`; `?merge=skip\|rename\|replace` adds `merged`, the running config combined with the import (its secrets as `***`) for `PUT /config`. See [import.md](import.md) |
 | `POST /config/reload` | re-read the file; 422 `config_invalid` with the problems if it is invalid |
+| `GET /stats/summary`, `GET /stats/sessions`, `GET /stats/export.csv` | session statistics, see [statistics.md](statistics.md) (raw records and CSV: operator and admin only) |
 | `GET /streams` | all streams from the config with status, active input, bitrate, errors, sessions |
 | `POST /streams` | add a stream (body: a stream object with `id`; appended to the list) |
 | `GET /streams/{id}` | the configuration of one stream (secrets as `***`) |

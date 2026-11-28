@@ -7791,6 +7791,165 @@
       ],
       "type": "object"
     },
+    "SessionRecord": {
+      "description": "One finished client session. Written when the session ends.",
+      "properties": {
+        "bytes": {
+          "description": "Bytes delivered to the client.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "duration_s": {
+          "description": "Seconds between start and end.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "end_reason": {
+          "description": "Why the session ended: `client_closed`, `stream_stopped`, `access_revoked`, `timeout`,\n`shutdown`, `slow_consumer`, `closed_by_admin`, `max_duration` or `other`.",
+          "type": "string"
+        },
+        "ended_at": {
+          "description": "End, RFC 3339 in UTC with milliseconds.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Unique id of the record: the start time (Unix milliseconds) and the session number of\nthat run of gammity.",
+          "type": "string"
+        },
+        "ip": {
+          "description": "Client IP address; only the network (/24 or /48) when `settings.sessions.record_ip`\nis off.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "output": {
+          "description": "Output id that served the client.",
+          "type": "string"
+        },
+        "packages": {
+          "description": "Packages the stream belonged to when the session ended.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "protocol": {
+          "description": "`http_ts`, `hls`, `dash` or `srt`.",
+          "type": "string"
+        },
+        "started_at": {
+          "description": "Start, RFC 3339 in UTC with milliseconds.",
+          "type": "string"
+        },
+        "stream": {
+          "description": "Stream id.",
+          "type": "string"
+        },
+        "stream_name": {
+          "description": "Display name of the stream when the session ended.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "user": {
+          "description": "The user or token name the access policy admitted the client as.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "user_agent": {
+          "description": "Client `User-Agent` (HTTP protocols).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "stream",
+        "output",
+        "protocol",
+        "started_at",
+        "ended_at",
+        "duration_s",
+        "bytes",
+        "end_reason"
+      ],
+      "type": "object"
+    },
+    "SessionRecords": {
+      "description": "One page of `GET /stats/sessions`.",
+      "properties": {
+        "next_cursor": {
+          "description": "Pass this as `cursor` to get the next page; absent on the last page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "records": {
+          "description": "The records of this page.",
+          "items": {
+            "$ref": "#/$defs/SessionRecord"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "records"
+      ],
+      "type": "object"
+    },
+    "SessionSummary": {
+      "description": "Answer of `GET /stats/summary`.",
+      "properties": {
+        "from": {
+          "description": "Start of the range (inclusive), RFC 3339.",
+          "type": "string"
+        },
+        "group_by": {
+          "description": "The dimensions the rows are grouped by, in order.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "rows": {
+          "description": "One row per group, ordered by the group keys.",
+          "items": {
+            "$ref": "#/$defs/SummaryRow"
+          },
+          "type": "array"
+        },
+        "to": {
+          "description": "End of the range (exclusive), RFC 3339.",
+          "type": "string"
+        },
+        "totals": {
+          "$ref": "#/$defs/SummaryTotals",
+          "description": "The numbers over everything selected (a session in two packages counts once here)."
+        },
+        "truncated": {
+          "description": "True when there were more groups than are returned.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "group_by",
+        "rows",
+        "totals",
+        "truncated"
+      ],
+      "type": "object"
+    },
     "SessionsSnapshot": {
       "description": "All client sessions (`sessions.snapshot`).",
       "properties": {
@@ -8772,6 +8931,139 @@
         "pid",
         "hearing_impaired",
         "convertible"
+      ],
+      "type": "object"
+    },
+    "SummaryRow": {
+      "description": "One row of `GET /stats/summary`: the numbers of one group.",
+      "properties": {
+        "avg_watch_seconds": {
+          "description": "Average watch time of a session, in seconds.",
+          "format": "double",
+          "type": "number"
+        },
+        "bytes": {
+          "description": "Bytes delivered.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "day": {
+          "description": "UTC day (`YYYY-MM-DD`) the sessions ended on; present when grouped by `day`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "package": {
+          "description": "Package (empty for streams without one); present when grouped by `package`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "peak_concurrent": {
+          "description": "The most sessions that were open at the same moment, from the records.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "protocol": {
+          "description": "Protocol; present when grouped by `protocol`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessions": {
+          "description": "Sessions in the group.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stream": {
+          "description": "Stream id; present when grouped by `stream`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unique_users": {
+          "description": "Distinct users (sessions without a user are not counted).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "user": {
+          "description": "User or token name (empty for sessions without one); present when grouped by `user`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "watch_seconds": {
+          "description": "Total watch time in seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "sessions",
+        "unique_users",
+        "watch_seconds",
+        "avg_watch_seconds",
+        "bytes",
+        "peak_concurrent"
+      ],
+      "type": "object"
+    },
+    "SummaryTotals": {
+      "description": "The numbers over every selected session, without grouping.",
+      "properties": {
+        "avg_watch_seconds": {
+          "description": "Average watch time of a session, in seconds.",
+          "format": "double",
+          "type": "number"
+        },
+        "bytes": {
+          "description": "Bytes delivered.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "peak_concurrent": {
+          "description": "The most sessions that were open at the same moment.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessions": {
+          "description": "Sessions.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unique_users": {
+          "description": "Distinct users.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "watch_seconds": {
+          "description": "Total watch time in seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "sessions",
+        "unique_users",
+        "watch_seconds",
+        "avg_watch_seconds",
+        "bytes",
+        "peak_concurrent"
       ],
       "type": "object"
     },
@@ -9788,6 +10080,12 @@
     "session": {
       "$ref": "#/$defs/SessionInfo"
     },
+    "session_records": {
+      "$ref": "#/$defs/SessionRecords"
+    },
+    "session_summary": {
+      "$ref": "#/$defs/SessionSummary"
+    },
     "set_password": {
       "$ref": "#/$defs/SetPasswordRequest"
     },
@@ -9882,7 +10180,9 @@
     "ui_server",
     "server_overview",
     "cas_system",
-    "scramble_info"
+    "scramble_info",
+    "session_records",
+    "session_summary"
   ],
   "title": "gammity API",
   "type": "object"

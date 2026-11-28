@@ -1,7 +1,8 @@
 //! InfluxDB exporter: line protocol over HTTP, `/api/v2/write` or the 1.x `/write`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Write;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gammity_config::model::{InfluxApi, InfluxExporter};
@@ -10,7 +11,46 @@ use tokio_util::sync::CancellationToken;
 
 use super::{FailureLog, http_client, pct};
 use crate::ApiState;
+use crate::dto::SessionRecord;
+use crate::session_stats::SessionEvent;
+use crate::session_stats::record::parse_rfc3339;
 use crate::snapshot::{self, Snapshot};
+
+/// Most ended sessions kept for the next write while InfluxDB is unreachable.
+const MAX_PENDING_SESSIONS: usize = 50_000;
+
+/// The `gammity_session` lines of ended sessions: one point per session at the moment it
+/// ended, with the stream, protocol, output, user and end reason as tags and the duration,
+/// the bytes and the record id as fields. The client address is not exported.
+#[must_use]
+pub fn session_lines<'a>(
+    records: impl IntoIterator<Item = &'a SessionRecord>,
+    global: &BTreeMap<String, String>,
+) -> String {
+    let mut out = String::new();
+    for r in records {
+        let ended_ms = parse_rfc3339(&r.ended_at).unwrap_or(0).max(0);
+        line(
+            &mut out,
+            "gammity_session",
+            global,
+            &[
+                ("stream", &r.stream),
+                ("protocol", &r.protocol),
+                ("output", &r.output),
+                ("user", r.user.as_deref().unwrap_or("")),
+                ("end_reason", &r.end_reason),
+            ],
+            &[
+                ("duration_s", int(r.duration_s)),
+                ("bytes", int(r.bytes)),
+                ("session_id", field_str(&r.id)),
+            ],
+            u128::try_from(ended_ms).unwrap_or(0) * 1_000_000,
+        );
+    }
+    out
+}
 
 /// A tag key, tag value or field key: `,`, `=` and spaces are escaped.
 fn esc_tag(v: &str) -> String {
@@ -225,15 +265,35 @@ pub(super) async fn run(cfg: InfluxExporter, api: ApiState, cancel: Cancellation
     let mut tick = tokio::time::interval(Duration::from_secs(u64::from(cfg.interval_s)));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut log = FailureLog::default();
+    // Ended sessions wait here until a write went through.
+    let mut sessions = api.session_stats().subscribe();
+    let mut pending: VecDeque<Arc<SessionRecord>> = VecDeque::new();
     loop {
         tokio::select! {
             () = cancel.cancelled() => return,
             _ = tick.tick() => {}
         }
+        loop {
+            match sessions.try_recv() {
+                Ok(SessionEvent::Ended(r)) => {
+                    if pending.len() >= MAX_PENDING_SESSIONS {
+                        pending.pop_front();
+                    }
+                    pending.push_back(r);
+                }
+                Ok(SessionEvent::Started(_)) => {}
+                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(n)) => {
+                    tracing::warn!(exporter = %id, missed = n, "InfluxDB missed ended sessions");
+                }
+                Err(_) => break,
+            }
+        }
+        let sent = pending.len();
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let body = line_protocol(&snapshot::collect(&api), &cfg.tags, ts);
+        let mut body = line_protocol(&snapshot::collect(&api), &cfg.tags, ts);
+        body.push_str(&session_lines(pending.iter().map(|r| &**r), &cfg.tags));
         let mut request = client.post(&url).body(body);
         if let Some(t) = &token {
             request = request.header(reqwest::header::AUTHORIZATION, format!("Token {t}"));
@@ -246,7 +306,10 @@ pub(super) async fn run(cfg: InfluxExporter, api: ApiState, cancel: Cancellation
             r = request.send() => r,
         };
         match result {
-            Ok(r) if r.status().is_success() => log.succeeded(&id, "InfluxDB write"),
+            Ok(r) if r.status().is_success() => {
+                pending.drain(..sent.min(pending.len()));
+                log.succeeded(&id, "InfluxDB write");
+            }
             Ok(r) => log.failed(&id, "InfluxDB write", &format!("HTTP {}", r.status())),
             Err(e) => log.failed(&id, "InfluxDB write", &e.without_url().to_string()),
         }
@@ -263,6 +326,37 @@ mod tests {
         assert_eq!(esc_tag("a b,c=d"), "a\\ b\\,c\\=d");
         assert_eq!(esc_measurement("m,n o"), "m\\,n\\ o");
         assert_eq!(field_str("say \"hi\"\\"), "\"say \\\"hi\\\"\\\\\"");
+    }
+
+    #[test]
+    fn an_ended_session_is_a_point_at_its_end() {
+        let r = SessionRecord {
+            id: "1795865000000-7".into(),
+            stream: "news".into(),
+            stream_name: None,
+            output: "ts".into(),
+            protocol: "hls".into(),
+            user: Some("ann smith".into()),
+            packages: Vec::new(),
+            ip: Some("203.0.113.9".into()),
+            user_agent: Some("VLC".into()),
+            started_at: "2026-11-28T11:23:20.000Z".into(),
+            ended_at: "2026-11-28T11:24:55.400Z".into(),
+            duration_s: 95,
+            bytes: 1234,
+            end_reason: "timeout".into(),
+        };
+        let text = session_lines([&r], &BTreeMap::new());
+        assert_eq!(
+            text,
+            "gammity_session,end_reason=timeout,output=ts,protocol=hls,stream=news,user=ann\\ smith duration_s=95i,bytes=1234i,session_id=\"1795865000000-7\" 1795865095400000000\n"
+        );
+        assert!(!text.contains("203.0.113.9"));
+        assert!(!text.contains("VLC"));
+        // Without a user the tag is left out.
+        let mut anonymous = r;
+        anonymous.user = None;
+        assert!(!session_lines([&anonymous], &BTreeMap::new()).contains("user="));
     }
 
     #[test]

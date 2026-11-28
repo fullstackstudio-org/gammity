@@ -26,6 +26,7 @@ mod preview_http;
 mod psi_detail;
 mod router;
 mod routes;
+pub mod session_stats;
 pub mod snapshot;
 pub mod stats_hub;
 mod sys;
@@ -100,6 +101,7 @@ struct ApiInner {
     cas: Option<CasHub>,
     auth: AuthState,
     metrics: metrics::Metrics,
+    session_stats: session_stats::SessionStats,
 }
 
 /// Everything the API handlers read and control. Cheap to clone; clones share state.
@@ -121,6 +123,7 @@ impl ApiState {
         let (control, rx) = mpsc::channel(CONTROL_QUEUE);
         let hub = StatsHub::new(runtime.clone(), config.clone());
         let auth = AuthState::new(config.clone());
+        let session_stats = session_stats::SessionStats::new(config.clone());
         let state = Self {
             inner: Arc::new(ApiInner {
                 runtime,
@@ -136,6 +139,7 @@ impl ApiState {
                 cas: None,
                 auth,
                 metrics: metrics::Metrics::default(),
+                session_stats,
             }),
         };
         (state, rx)
@@ -160,6 +164,7 @@ impl ApiState {
                 cas: inner.cas.clone(),
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
+                session_stats: inner.session_stats.clone(),
             }),
         }
     }
@@ -183,6 +188,7 @@ impl ApiState {
                 cas: inner.cas.clone(),
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
+                session_stats: inner.session_stats.clone(),
             }),
         }
     }
@@ -208,6 +214,7 @@ impl ApiState {
                 cas: inner.cas.clone(),
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
+                session_stats: inner.session_stats.clone(),
             }),
         }
     }
@@ -231,6 +238,7 @@ impl ApiState {
                 cas: inner.cas.clone(),
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
+                session_stats: inner.session_stats.clone(),
             }),
         }
     }
@@ -257,6 +265,7 @@ impl ApiState {
                 cas: Some(cas),
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
+                session_stats: inner.session_stats.clone(),
             }),
         }
     }
@@ -288,6 +297,9 @@ impl ApiState {
     /// Starts the stats hub task; it ends with the state's cancellation token.
     pub fn start(&self) -> tokio::task::JoinHandle<()> {
         self.inner
+            .session_stats
+            .start(self.inner.runtime.session_registry());
+        self.inner
             .metrics
             .spawn(self.inner.runtime.events(), self.inner.cancel.clone());
         if let Some(adapters) = &self.inner.adapters {
@@ -297,6 +309,12 @@ impl ApiState {
             cas.spawn(self.inner.cancel.clone());
         }
         self.inner.hub.spawn(self.inner.cancel.clone())
+    }
+
+    /// The statistics of finished client sessions (records, events, counters).
+    #[must_use]
+    pub fn session_stats(&self) -> &session_stats::SessionStats {
+        &self.inner.session_stats
     }
 
     /// Counters that need memory (for `/metrics`).

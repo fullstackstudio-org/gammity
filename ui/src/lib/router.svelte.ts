@@ -97,6 +97,18 @@ export const casTabs: { key: CasTab; label: string }[] = [
   { key: 'systems', label: 'CA systems' },
 ];
 
+/** The tabs of the sessions page: who is watching now, and the viewing statistics. */
+export type SessionsTab = 'live' | 'statistics';
+
+export const sessionsTabs: { key: SessionsTab; label: string }[] = [
+  { key: 'live', label: 'Live sessions' },
+  { key: 'statistics', label: 'Statistics' },
+];
+
+export function sessionsHref(tab: SessionsTab): string {
+  return tab === 'statistics' ? '#/sessions/statistics' : '#/sessions';
+}
+
 export type AdapterTab = 'overview' | 'tuning' | 'services' | 'filters' | 'ci' | 'events' | 'advanced';
 
 export const adapterTabs: { key: AdapterTab; label: string; settings?: boolean }[] = [
@@ -137,6 +149,7 @@ interface Location {
   adapterView: AdapterView;
   adapterTab: AdapterTab;
   casTab: CasTab;
+  sessionsTab: SessionsTab;
   settingsSection: SectionKey;
 }
 
@@ -175,12 +188,14 @@ function current(): Location {
     adapterView: 'list',
     adapterTab: 'overview',
     casTab: 'softcams',
+    sessionsTab: 'live',
     settingsSection: 'general',
   };
   if (path === '/settings' || path.startsWith('/settings/')) {
     const key = path.slice('/settings/'.length);
     return { ...base, path: '/settings', settingsSection: sectionOf(key) ? (key as SectionKey) : 'general' };
   }
+  if (path === '/sessions/statistics') return { ...base, path: '/sessions', sessionsTab: 'statistics' };
   if (path === '/softcams') return { ...base, path: '/cas' };
   if (path === '/cas/systems') return { ...base, path: '/cas', casTab: 'systems' };
   if (path.startsWith(STREAM_PREFIX) && path.length > STREAM_PREFIX.length) {
@@ -230,6 +245,7 @@ class RouterState {
   adapterView = $state<AdapterView>('list');
   adapterTab = $state<AdapterTab>('overview');
   casTab = $state<CasTab>('softcams');
+  sessionsTab = $state<SessionsTab>('live');
   settingsSection = $state<SectionKey>('general');
 
   private guard: LeaveGuard | null = null;
@@ -261,6 +277,7 @@ class RouterState {
     this.adapterView = here.adapterView;
     this.adapterTab = here.adapterTab;
     this.casTab = here.casTab;
+    this.sessionsTab = here.sessionsTab;
     this.settingsSection = here.settingsSection;
   }
 

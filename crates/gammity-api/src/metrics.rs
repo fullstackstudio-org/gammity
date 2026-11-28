@@ -332,11 +332,47 @@ fn render_simulcrypt(cas: &crate::CasHub, out: &mut String) {
 #[must_use]
 pub fn render(api: &ApiState) -> String {
     let mut out = render_snapshot(&snapshot::collect(api));
+    render_sessions(
+        &api.session_stats().counters(),
+        api.session_stats().dropped(),
+        &mut out,
+    );
     if let Some(cas) = api.cas() {
         render_cas(cas, &mut out);
         render_simulcrypt(cas, &mut out);
     }
     out
+}
+
+/// Counters of the ended client sessions. Labels: `stream` (an id from the config) and
+/// `protocol` (a fixed set); no per-user or per-client labels.
+fn render_sessions(counters: &crate::session_stats::Counters, dropped: u64, out: &mut String) {
+    let mut ended = counter(
+        "gammity_sessions_ended_total",
+        "Client sessions that ended, by stream and protocol.",
+    );
+    let mut watch = counter(
+        "gammity_watch_seconds_total",
+        "Seconds clients spent watching, summed over the sessions that ended, by stream.",
+    );
+    for ((stream, protocol), n) in &counters.ended {
+        ended.add(
+            &[("stream", stream.as_str()), ("protocol", protocol.as_str())],
+            n,
+        );
+    }
+    for (stream, ms) in &counters.watch_ms {
+        #[allow(clippy::cast_precision_loss)]
+        watch.add(&[("stream", stream.as_str())], *ms as f64 / 1000.0);
+    }
+    let mut lost = counter(
+        "gammity_session_records_dropped_total",
+        "Session records that were not written because the writer queue was full or a write failed.",
+    );
+    lost.add(&[], dropped);
+    for family in [&ended, &watch, &lost] {
+        family.render(out);
+    }
 }
 
 /// Softcam and descrambling families. Labels: `softcam`, or `stream` and `input`; all bounded

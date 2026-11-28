@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bytes::Bytes;
 use gammity_config::model::{SubtitleMode, SubtitleTrack, SubtitleTracks, Subtitles};
 use gammity_core::access::{AccessRequest, Decision, supervise};
-use gammity_core::session::REASON_STREAM_STOPPED;
+use gammity_core::session::{REASON_STREAM_STOPPED, REASON_TIMEOUT};
 use gammity_core::stats::OutputStats;
 use gammity_core::{
     NewSession, OutputId, OutputStatus, Session, SessionGuard, SessionProtocol, SessionRegistry,
@@ -218,6 +218,8 @@ impl ClientSessions {
     /// forgets refused clients after [`CLOSED_LINGER`].
     pub(crate) fn expire(&self, now: Instant) {
         let expire = self.expire_after();
+        let wall = SystemTime::now();
+        let segment = Duration::from_secs(u64::from(self.segment_s.max(1)));
         let mut clients = self.lock();
         clients.retain(|_, entry| match entry {
             Entry::Live { guard, last_seen } => {
@@ -227,7 +229,16 @@ impl ClientSessions {
                     };
                     return true;
                 }
-                now.saturating_duration_since(*last_seen) < expire
+                let idle = now.saturating_duration_since(*last_seen);
+                if idle < expire {
+                    return true;
+                }
+                // The viewer is gone. It watched until about the end of the last segment it
+                // fetched, which is the end of the session (not the later moment of this sweep).
+                let session = guard.session();
+                session.close(REASON_TIMEOUT);
+                session.set_ended_at(wall.checked_sub(idle).unwrap_or(wall) + segment);
+                false
             }
             Entry::Closed { last_seen } => {
                 now.saturating_duration_since(*last_seen) < CLOSED_LINGER
@@ -560,8 +571,104 @@ impl<E: Based> Drop for Registration<E> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// Keeps the ends the registry reports.
+    #[derive(Debug, Default)]
+    struct Ends(Mutex<Vec<gammity_core::SessionEnd>>);
+
+    impl gammity_core::SessionObserver for Ends {
+        fn opened(&self, _: &Session) {}
+        fn ended(&self, end: &gammity_core::SessionEnd) {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(end.clone());
+        }
+    }
+
+    fn client(ip: [u8; 4], user_agent: &str) -> SegmentClient {
+        SegmentClient {
+            remote: Some(SocketAddr::from((ip, 4000))),
+            user_agent: Some(user_agent.to_owned()),
+            ..SegmentClient::default()
+        }
+    }
+
+    #[test]
+    fn an_idle_client_is_one_session_that_ends_at_its_last_request_plus_a_segment() {
+        let registry = SessionRegistry::new();
+        let ends = Arc::new(Ends::default());
+        registry.set_observer(Arc::clone(&ends) as Arc<dyn gammity_core::SessionObserver>);
+        let sessions = ClientSessions::new(
+            StreamId::new("news"),
+            OutputId::new("hls"),
+            SessionProtocol::Hls,
+            4,
+            CancellationToken::new(),
+            Arc::new(OutputStats::default()),
+            registry.clone(),
+        );
+        // A playlist and two segments from one player are one session, not three.
+        let first = sessions.touch(client([192, 0, 2, 5], "player")).unwrap();
+        sessions.sent(&first, 1000);
+        let again = sessions.touch(client([192, 0, 2, 5], "player")).unwrap();
+        sessions.sent(&again, 5000);
+        sessions.sent(
+            &sessions.touch(client([192, 0, 2, 5], "player")).unwrap(),
+            5000,
+        );
+        assert_eq!(registry.len(), 1);
+        // Another player is another session.
+        sessions.touch(client([192, 0, 2, 6], "other")).unwrap();
+        assert_eq!(registry.len(), 2);
+
+        // Within three segments (12 s) nothing ends; after that both do, as timeouts.
+        sessions.expire(Instant::now() + Duration::from_secs(11));
+        assert_eq!(registry.len(), 2);
+        sessions.expire(Instant::now() + Duration::from_secs(13));
+        assert!(registry.is_empty());
+
+        let ends = ends.0.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(ends.len(), 2);
+        let end = ends
+            .iter()
+            .find(|e| e.snapshot.user_agent.as_deref() == Some("player"))
+            .unwrap();
+        assert_eq!(end.reason, "timeout");
+        assert_eq!(end.snapshot.bytes_sent, 11_000);
+        // Not 13 seconds after the start (the sweep), but at most the last request plus one
+        // segment of 4 s, and never in the future.
+        assert!(
+            end.snapshot.age <= Duration::from_secs(5),
+            "{:?}",
+            end.snapshot.age
+        );
+        assert!(end.ended_at <= SystemTime::now());
+    }
+
+    #[test]
+    fn stopping_the_output_ends_every_session_as_stream_stopped() {
+        let registry = SessionRegistry::new();
+        let ends = Arc::new(Ends::default());
+        registry.set_observer(Arc::clone(&ends) as Arc<dyn gammity_core::SessionObserver>);
+        let sessions = ClientSessions::new(
+            StreamId::new("news"),
+            OutputId::new("hls"),
+            SessionProtocol::Dash,
+            4,
+            CancellationToken::new(),
+            Arc::new(OutputStats::default()),
+            registry,
+        );
+        sessions.touch(client([192, 0, 2, 5], "player")).unwrap();
+        sessions.close_all();
+        let ends = ends.0.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(ends.len(), 1);
+        assert_eq!(ends[0].reason, "stream_stopped");
+    }
 
     #[test]
     fn names_and_paths() {

@@ -31,6 +31,8 @@ use tokio_util::sync::CancellationToken;
 use crate::dvb::Dvb;
 use crate::wiring::{self, StreamAnalyzers, WiringCtx};
 
+/// Session close reason when the server shuts down.
+const REASON_SHUTDOWN: &str = gammity_core::session::REASON_SHUTDOWN;
 /// Session close reason when a stream is removed from the config.
 const REASON_STREAM_REMOVED: &str = "stream removed from the config";
 /// Session close reason when a multiplex is removed from the config.
@@ -505,13 +507,16 @@ impl Engine {
     /// Stops every stream and output, then the sources.
     pub async fn shutdown(&mut self) {
         self.cancel.cancel();
+        // Every client ends with the same reason, whatever it is attached to; the records
+        // of the sessions that are still open are written by the caller (`finish_sessions`).
+        self.sessions.close_all(REASON_SHUTDOWN);
         for id in self.muxes.ids() {
-            self.sessions.close_stream(&id, "server shutting down");
+            self.sessions.close_stream(&id, REASON_SHUTDOWN);
         }
         self.muxes.shutdown().await;
         let ids: Vec<StreamId> = self.extras.keys().cloned().collect();
         for id in &ids {
-            self.sessions.close_stream(id, "server shutting down");
+            self.sessions.close_stream(id, REASON_SHUTDOWN);
         }
         self.supervisor.shutdown().await;
         if let Some(cam) = self.cam.take() {

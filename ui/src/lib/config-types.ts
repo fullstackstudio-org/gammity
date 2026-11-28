@@ -631,7 +631,8 @@ export type Exporter = {
   /** Send `errors_high` when a stream's continuity errors over the last minute reach this
    * number. Without it `errors_high` is never sent. */
   errors_threshold?: number | null;
-  /** Events to send. Default: all of them. */
+  /** Events to send. Default: all of them, except `session_start` and `session_end`, which
+   * are only sent when listed here (they are one event per viewer). */
   events?: WebhookEvent[];
   /** Extra request headers (for example an `Authorization` header). */
   headers?: Record<string, Secret>;
@@ -1690,6 +1691,20 @@ export interface ServiceInfo {
   type?: number | null;
 }
 
+/** What gammity records about the viewing sessions of its clients (HTTP-TS, HLS, DASH, SRT).
+ * The records feed the statistics page, `GET /api/v1/stats/*` and the CSV export, and the
+ * `session_start`/`session_end` webhook events, the InfluxDB `gammity_session` measurement
+ * and the `gammity_sessions_ended_total` Prometheus counters. */
+export interface SessionStats {
+  /** Record sessions. When off, nothing is written, pushed or counted. */
+  enabled?: boolean;
+  /** Store the full client IP address. When off, only the network is kept (the /24 of an
+   * IPv4 address, the /48 of an IPv6 address), for privacy rules such as the GDPR. */
+  record_ip?: boolean;
+  /** Delete the record files of days older than this many days. `0` keeps everything. */
+  retention_days?: number;
+}
+
 /** Process-wide tuning. Changing `threads` or the bus sizes needs a process restart. */
 export interface Settings {
   /** Whether the API may write changes back to the config file. */
@@ -1707,6 +1722,9 @@ export interface Settings {
   flush_ms?: number;
   /** Maximum number of concurrent preview decodes. */
   preview_concurrency?: number;
+  /** Per-session viewing statistics: one record per finished client session, kept as JSON
+   * Lines files under `data_dir/sessions/`. Applies live. */
+  sessions?: SessionStats;
   /** Capacity of a source bus, in chunks. */
   source_bus_chunks?: number;
   /** Capacity of a stream bus, in chunks. */
@@ -2080,7 +2098,7 @@ export interface User {
 }
 
 /** An event a webhook can be told about. */
-export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high";
+export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end";
 
 /** Orbital position side. */
 export type WestEast = "west" | "east";

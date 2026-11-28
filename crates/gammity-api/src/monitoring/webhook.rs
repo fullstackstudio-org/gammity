@@ -23,6 +23,8 @@ use tokio_util::sync::CancellationToken;
 use super::{http_client, rfc3339_utc};
 use crate::ApiState;
 use crate::dto::StreamState;
+use crate::session_stats::SessionEvent;
+use crate::session_stats::record::parse_rfc3339;
 
 /// First retry delay; doubles per retry.
 const BACKOFF_START: Duration = Duration::from_secs(1);
@@ -48,6 +50,8 @@ pub struct Event {
     pub reason: Option<String>,
     /// A number belonging to the event (errors in the last minute).
     pub value: Option<u64>,
+    /// The session of a `session_start` or `session_end` event.
+    pub session: Option<Value>,
 }
 
 impl Event {
@@ -60,6 +64,7 @@ impl Event {
             from: None,
             reason: None,
             value: None,
+            session: None,
         }
     }
 
@@ -90,6 +95,9 @@ impl Event {
             }
             if let Some(x) = self.value {
                 o.insert("value".into(), json!(x));
+            }
+            if let Some(x) = &self.session {
+                o.insert("session".into(), x.clone());
             }
         }
         v
@@ -173,9 +181,63 @@ impl Queue {
     }
 }
 
-/// The events of the exporter's selection (all when the list is empty).
+/// The events of the exporter's selection (all when the list is empty, except the session
+/// events: they are one event per viewer, so they are only sent when listed).
 fn wants(cfg: &WebhookExporter, kind: WebhookEvent) -> bool {
-    cfg.events.is_empty() || cfg.events.contains(&kind)
+    let per_viewer = matches!(kind, WebhookEvent::SessionStart | WebhookEvent::SessionEnd);
+    cfg.events.contains(&kind) || (cfg.events.is_empty() && !per_viewer)
+}
+
+/// Feeds `queue` with the starts and ends of client sessions.
+async fn session_events(
+    cfg: &WebhookExporter,
+    api: &ApiState,
+    queue: &Queue,
+    cancel: &CancellationToken,
+) {
+    let (start, end) = (
+        wants(cfg, WebhookEvent::SessionStart),
+        wants(cfg, WebhookEvent::SessionEnd),
+    );
+    if !start && !end {
+        return;
+    }
+    let mut rx = api.session_stats().subscribe();
+    loop {
+        let event = tokio::select! {
+            () = cancel.cancelled() => return,
+            e = rx.recv() => e,
+        };
+        match event {
+            Ok(SessionEvent::Started(s)) if start => {
+                let mut ev = Event::new(WebhookEvent::SessionStart, &s.stream);
+                ev.at_ms = u64::try_from(s.started_at_ms).unwrap_or(0);
+                ev.session = Some(json!({
+                    "id": s.id,
+                    "output": s.output,
+                    "protocol": s.protocol,
+                    "user": s.user,
+                    "ip": s.ip,
+                    "started_at": s.started_at,
+                }));
+                queue.push(ev);
+            }
+            Ok(SessionEvent::Ended(r)) if end => {
+                let mut ev = Event::new(WebhookEvent::SessionEnd, &r.stream);
+                ev.at_ms = parse_rfc3339(&r.ended_at)
+                    .and_then(|ms| u64::try_from(ms).ok())
+                    .unwrap_or_else(now_ms);
+                ev.reason = Some(r.end_reason.clone());
+                ev.session = serde_json::to_value(&*r).ok();
+                queue.push(ev);
+            }
+            Ok(_) => {}
+            Err(RecvError::Lagged(n)) => {
+                tracing::warn!(exporter = %cfg.id, missed = n, "webhook missed session events");
+            }
+            Err(RecvError::Closed) => return,
+        }
+    }
 }
 
 /// Feeds `queue` with the failover events of the bus.
@@ -378,7 +440,8 @@ pub(super) async fn run(cfg: WebhookExporter, api: ApiState, cancel: Cancellatio
         tokio::spawn(async move {
             tokio::join!(
                 bus_events(&cfg, &api, &queue, &cancel),
-                state_events(&cfg, &api, &queue, &cancel)
+                state_events(&cfg, &api, &queue, &cancel),
+                session_events(&cfg, &api, &queue, &cancel)
             );
         })
     };
@@ -419,5 +482,34 @@ mod tests {
         assert_eq!(v["host"], "edge1");
         assert_eq!(v["time"], "2026-11-28T11:34:56.789Z");
         assert!(v.get("value").is_none());
+        assert!(v.get("session").is_none());
+    }
+
+    #[test]
+    fn session_events_are_only_sent_when_listed() {
+        let mut cfg = WebhookExporter {
+            id: "w".into(),
+            enabled: true,
+            url: "http://127.0.0.1:9/".into(),
+            headers: std::collections::BTreeMap::new(),
+            events: Vec::new(),
+            errors_threshold: None,
+            timeout_s: 5,
+            retries: 5,
+            queue: 10,
+        };
+        assert!(wants(&cfg, WebhookEvent::InputSwitch));
+        assert!(!wants(&cfg, WebhookEvent::SessionStart));
+        assert!(!wants(&cfg, WebhookEvent::SessionEnd));
+        cfg.events = vec![WebhookEvent::SessionEnd];
+        assert!(wants(&cfg, WebhookEvent::SessionEnd));
+        assert!(!wants(&cfg, WebhookEvent::SessionStart));
+        assert!(!wants(&cfg, WebhookEvent::InputSwitch));
+
+        let mut e = Event::new(WebhookEvent::SessionEnd, "news");
+        e.session = Some(json!({ "id": "1-2", "bytes": 5 }));
+        let v = e.to_json(None);
+        assert_eq!(v["event"], "session_end");
+        assert_eq!(v["session"]["id"], "1-2");
     }
 }
