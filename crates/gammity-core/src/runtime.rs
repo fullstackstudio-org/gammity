@@ -89,6 +89,8 @@ pub struct StreamRuntime {
     pub warnings: Vec<String>,
     /// Failover controller of the stream: policy, manual selection, published state.
     pub backup: BackupHandle,
+    /// Manual SCTE-35 cue insertion, when `processing.scte35.insert` is on.
+    pub scte35: Option<crate::scte35::Scte35Injector>,
 }
 
 /// Why a manual input selection was refused.

@@ -78,6 +78,7 @@ gammity ships no keys, card data or server addresses, and you are responsible fo
 - [docs/modulators.md](docs/modulators.md): DVB modulator outputs (experimental).
 - [docs/epg.md](docs/epg.md): the program guide.
 - [docs/subtitles.md](docs/subtitles.md): teletext and CEA-608 subtitles as WebVTT in HLS and DASH outputs; DVB subtitles passed through.
+- [docs/scte35.md](docs/scte35.md): SCTE-35 ad cues: pass-through, HLS and DASH markers, manual insertion.
 - [docs/multiplex.md](docs/multiplex.md): multiplexes.
 - [docs/quality.md](docs/quality.md): picture and audio quality monitoring per stream (black and frozen picture,
   silence, EBU R128 loudness) with events, metrics and alerts; needs ffmpeg.

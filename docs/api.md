@@ -34,7 +34,7 @@ Roles (one matrix in `crates/gammity-api/src/auth/roles.rs`; unknown reads need 
 |---|:-:|:-:|:-:|:-:|
 | `GET` anything (config with secrets as `***`, streams, sessions, logs, system, EPG, EPG exports, WebSocket) except users | yes | yes | yes | no |
 | `POST /auth/password` (own password, dashboard sessions only) | yes | yes | yes | no |
-| `POST /streams/{id}/restart`, `POST /streams/{id}/input`, `POST /streams/{id}/enable`, `POST /streams/{id}/disable`, `POST`/`DELETE /streams/{id}/image`, `POST /multiplexes/{id}/restart`, `POST /multiplexes/{id}/enable`, `POST /multiplexes/{id}/disable`, `DELETE /sessions/{id}`, `POST /epg/sources/{id}/refresh` | yes | yes | no | no |
+| `POST /streams/{id}/restart`, `POST /streams/{id}/input`, `POST /streams/{id}/scte35`, `POST /streams/{id}/enable`, `POST /streams/{id}/disable`, `POST`/`DELETE /streams/{id}/image`, `POST /multiplexes/{id}/restart`, `POST /multiplexes/{id}/enable`, `POST /multiplexes/{id}/disable`, `DELETE /sessions/{id}`, `POST /epg/sources/{id}/refresh` | yes | yes | no | no |
 | `GET /users`, `POST /config/validate`, `POST /config/plan`, `POST /streams/{id}/rename`, `POST /streams/{id}/plan`, `POST /multiplexes/{id}/plan`, `POST /adapters/{id}/plan`, `POST /config/reload`, `POST /import/{platform}`, `POST /adapters/{id}/restart`, `POST`/`DELETE /adapters/{id}/scan`, `POST /adapters/{id}/scan/streams` and every other mutation (`PUT /config`, stream, multiplex and adapter create/replace/patch/delete, user changes) | yes | no | no | no |
 
 Enable/disable write `enabled` back to the file but count as stream (or multiplex) actions, like restart. Validation is
@@ -132,6 +132,8 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `GET /streams/{id}/quality` | quality monitoring: current state, the last 50 incidents and five minutes of short-term loudness per audio track; `404 not_monitored` without monitoring (see [Quality monitoring](#quality-monitoring)) |
 | `POST /streams/{id}/restart` | restart a stream (writes nothing) |
 | `POST /streams/{id}/input` | `{"input": "<id>"}` puts an input on air by hand; `{"input": null}` or `{"auto": true}` returns to automatic selection (runtime only, writes nothing) |
+| `GET /streams/{id}/scte35` | The latest SCTE-35 cues of the outgoing stream (newest first), counts per command, and whether manual insertion is on (see [scte35.md](scte35.md)) |
+| `POST /streams/{id}/scte35` | Inserts an SCTE-35 cue: `{"type": "out" \| "in", "duration_s"?, "event_id"?, "at"?: "now" \| <pts>, "command"?: "splice_insert" \| "time_signal"}` (needs `processing.scte35.insert`) |
 | `GET /adapters` | the DVB adapters of the config, each with its status (see [DVB adapters](#dvb-adapters)) |
 | `GET /adapters/{id}` | one adapter: configuration, status, demux filters, services, the streams that read from it, signal history and recent events |
 | `GET /adapters/{id}/services` | the live service list of the transponder the adapter is tuned to |

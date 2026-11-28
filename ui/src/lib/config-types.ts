@@ -328,6 +328,9 @@ export type CodeRate = "1/2" | "2/3" | "3/4" | "5/6" | "7/8";
 /** Terrestrial constellation. */
 export type Constellation = "qpsk" | "16qam" | "64qam";
 
+/** How a DASH output carries SCTE-35 ad cues. */
+export type DashAdMarkers = "none" | "event_stream";
+
 /** A delivery system descriptor. The `type` key selects the variant; ranges follow
  * ETSI EN 300 468. */
 export type Delivery = {
@@ -725,6 +728,9 @@ export type GuardInterval2 = "1/32" | "1/16" | "1/8" | "1/4";
 
 /** OFDM hierarchy. */
 export type Hierarchy = "auto" | "none" | "1" | "2" | "4";
+
+/** How an HLS output marks SCTE-35 ad breaks in its media playlists. */
+export type HlsAdMarkers = "none" | "daterange" | "cue" | "both";
 
 /** Segment container of an HLS output. */
 export type HlsContainer = "ts" | "fmp4";
@@ -1357,6 +1363,8 @@ export type Output = {
   play?: PlayPolicy | null;
   type: "http_ts";
 } | {
+  /** SCTE-35 ad markers in the media playlists. Default: `none`. */
+  ad_markers?: HlsAdMarkers;
   /** Segment container. */
   container?: HlsContainer;
   /** Disabled outputs are not started. */
@@ -1367,12 +1375,18 @@ export type Output = {
   path?: string | null;
   /** Target segment duration in seconds. */
   segment_s?: number;
+  /** Cut a segment at the splice point of an SCTE-35 cue when a keyframe is there (within
+   * a quarter second), so ad boundaries fall on segment boundaries. Never cuts without a
+   * keyframe; segments stay at least one second long. */
+  split_at_cues?: boolean;
   /** Subtitle renditions (WebVTT). Default: `"auto"`. */
   subtitles?: Subtitles;
   type: "hls";
   /** Number of segments in the playlist. */
   window?: number;
 } | {
+  /** SCTE-35 ad cues in the manifest. Default: `none`. */
+  ad_markers?: DashAdMarkers;
   /** Disabled outputs are not started. */
   enabled?: boolean;
   /** Output id, unique within the stream. */
@@ -1381,6 +1395,9 @@ export type Output = {
   path?: string | null;
   /** Target segment duration in seconds. */
   segment_s?: number;
+  /** Cut a segment at the splice point of an SCTE-35 cue when a keyframe is there (see the
+   * HLS output). */
+  split_at_cues?: boolean;
   /** Subtitle adaptation sets (WebVTT in fMP4). Default: `"auto"`. */
   subtitles?: Subtitles;
   type: "dash";
@@ -1517,7 +1534,7 @@ export interface PidMapEntry {
 /** How output PIDs are assigned. */
 export type PidMode = "auto" | "preserve";
 
-/** A PID number (0..=8190) or a selector: `pmt`, `pcr`, `video`, `audio`, `audio:<lang>`, `audio#<n>` (counted from 0), `subtitle`, `subtitle:<lang>`, `teletext`, `codec:<name>` (mpeg1video, mpeg2video, mpeg4video, h264, hevc, mp1, mp2, aac, aac_latm, ac3, eac3, dts, dvb_subtitle, teletext). Languages are ISO 639-2 codes in lowercase. */
+/** A PID number (0..=8190) or a selector: `pmt`, `pcr`, `video`, `audio`, `audio:<lang>`, `audio#<n>` (counted from 0), `subtitle`, `subtitle:<lang>`, `teletext`, `scte35`, `codec:<name>` (mpeg1video, mpeg2video, mpeg4video, h264, hevc, mp1, mp2, aac, aac_latm, ac3, eac3, dts, dvb_subtitle, teletext). Languages are ISO 639-2 codes in lowercase. */
 export type PidSelector = number | string;
 
 /** Pilot symbols. */
@@ -1603,6 +1620,9 @@ export interface Processing {
   pid_map?: PidMapEntry[];
   /** PSI handling. */
   psi?: Psi;
+  /** SCTE-35 ad cues. SCTE-35 PIDs of the input always pass through; this section enables
+   * manual cue insertion (`POST /api/v1/streams/{id}/scte35`). */
+  scte35?: Scte35 | null;
   /** Service description for the SDT. */
   service?: ServiceInfo;
   /** Output original network id. */
@@ -1724,6 +1744,16 @@ export interface ScrambleCas {
 
 /** Which PIDs of the output are scrambled. */
 export type ScramblePids = "av" | "all";
+
+/** SCTE-35 cue insertion (`processing.scte35`). */
+export interface Scte35 {
+  /** Allow operators to insert cues through the API and the dashboard. */
+  insert?: boolean;
+  /** PID of the SCTE-35 stream cues are inserted on. When the output has no SCTE-35 stream
+   * on this PID, one is added to the PMT (stream type `0x86`, `CUEI` registration
+   * descriptor). Needs `processing.psi.mode` `regenerate`. */
+  pid?: number;
+}
 
 /** A secret value. Either a literal or a reference `${env:NAME}` to an environment variable that is resolved when the value is used. */
 export type Secret = string;

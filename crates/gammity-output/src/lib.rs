@@ -26,6 +26,7 @@
 //! Linux is the only target platform. The code compiles on other Unix systems (so development
 //! on macOS works) but the socket behaviour that matters in production is only tested on Linux.
 
+pub(crate) mod ad_markers;
 pub mod dash;
 pub mod hls;
 pub mod http_ts;

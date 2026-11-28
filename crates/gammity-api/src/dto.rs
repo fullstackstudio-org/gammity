@@ -10,9 +10,11 @@ use serde::{Deserialize, Serialize};
 
 mod cas;
 mod mux;
+mod scte35;
 mod stats;
 pub use cas::*;
 pub use mux::*;
+pub use scte35::*;
 pub use stats::*;
 
 /// Overall state of a stream, as shown in the dashboard.
@@ -812,15 +814,16 @@ pub struct SelectInputRequest {
 }
 
 /// An event of one stream (`stream.event`): input switches with their reason, inputs that go
-/// down or come back, all inputs failed, manual selections.
+/// down or come back, all inputs failed, manual selections, SCTE-35 cues.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StreamEventInfo {
     /// Stream id.
     pub stream: String,
-    /// `input_switch`, `input_down`, `input_up`, `all_failed`, `stopped` or `manual`; for
-    /// descrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and `cam_down`; for
-    /// quality monitoring `black_start`, `black_end`, `freeze_start`, `freeze_end`,
-    /// `silence_start`, `silence_end`, `loudness_out_of_range` and `loudness_in_range`.
+    /// `input_switch`, `input_down`, `input_up`, `all_failed`, `stopped`, `manual` or
+    /// `scte35`; for descrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and
+    /// `cam_down`; for quality monitoring `black_start`, `black_end`, `freeze_start`,
+    /// `freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range` and
+    /// `loudness_in_range`.
     pub kind: String,
     /// The input concerned (the new input of a switch).
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -832,6 +835,9 @@ pub struct StreamEventInfo {
     pub reason: String,
     /// When, Unix milliseconds.
     pub at_ms: u64,
+    /// The cue of a `scte35` event.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub scte35: Option<Box<Scte35CueInfo>>,
 }
 
 /// State of an output.
@@ -2737,6 +2743,9 @@ struct ApiTypes {
     scramble_info: ScrambleInfo,
     session_records: SessionRecords,
     session_summary: SessionSummary,
+    scte35_insert: Scte35InsertRequest,
+    scte35_insert_result: Scte35InsertResult,
+    scte35: Scte35Response,
 }
 
 /// The JSON schema of all API types (REST data and WebSocket messages).

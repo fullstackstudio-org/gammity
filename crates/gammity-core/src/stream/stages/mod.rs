@@ -176,6 +176,9 @@ pub struct ProcessingSpec {
     /// Per input slot (index of [`StageCtx::input`]): what the input needs from the CA data
     /// because it descrambles; `None` (or a missing entry) for an input that does not.
     pub ca_select: Vec<Option<CaSelect>>,
+    /// SCTE-35 cue insertion (`processing.scte35`): with `insert` the regenerated PMT gets an
+    /// SCTE-35 stream on `pid` when the input has none there.
+    pub scte35: crate::scte35::Scte35Spec,
 }
 
 impl ProcessingSpec {
@@ -211,6 +214,7 @@ impl Default for ProcessingSpec {
             sdt_interval: DEFAULT_SDT_INTERVAL,
             ca: CaMode::Auto,
             ca_select: Vec::new(),
+            scte35: crate::scte35::Scte35Spec::default(),
         }
     }
 }
@@ -316,6 +320,7 @@ pub struct ProcessorFactory {
     eit: Option<LiveEit>,
     hooks: Arc<[Arc<dyn PmtHook>]>,
     stages: Arc<[(StageSlot, Arc<dyn StageFactory>)]>,
+    scte35: Option<crate::scte35::Scte35Injector>,
 }
 
 impl ProcessorFactory {
@@ -329,7 +334,15 @@ impl ProcessorFactory {
             eit: None,
             hooks: Arc::from(Vec::new()),
             stages: Arc::from(Vec::new()),
+            scte35: None,
         }
+    }
+
+    /// Sends the cues of `injector` (manual SCTE-35 insertion) right after `filter_remap`.
+    #[must_use]
+    pub fn with_scte35(mut self, injector: crate::scte35::Scte35Injector) -> Self {
+        self.scte35 = Some(injector);
+        self
     }
 
     /// Adds a stage in `slot`. Stages of one slot run in the order they were added.
@@ -422,6 +435,9 @@ impl PipelineFactory for ProcessorFactory {
         let mut stages: Vec<Box<dyn PacketStage>> = Vec::with_capacity(4 + self.stages.len());
         stages.extend(extra(StageSlot::AfterSelect));
         stages.push(Box::new(FilterRemap::new()));
+        if let Some(injector) = &self.scte35 {
+            stages.push(Box::new(injector.stage()));
+        }
         stages.extend(extra(StageSlot::AfterFilter));
         stages.push(Box::new(carousel));
         stages.push(Box::new(CcFix::new()));

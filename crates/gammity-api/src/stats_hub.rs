@@ -1181,6 +1181,7 @@ mod tests {
             output_problems: Vec::new(),
             warnings: Vec::new(),
             backup: gammity_core::BackupHandle::default(),
+            scte35: None,
         };
         let bus = gammity_core::StreamBusTx::new(16);
         let info = StreamInfo {

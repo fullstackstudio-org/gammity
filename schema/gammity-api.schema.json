@@ -7421,6 +7421,408 @@
         }
       ]
     },
+    "Scte35At": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Scte35Now",
+          "description": "`\"now\"`: at the latest picture of the stream."
+        },
+        {
+          "description": "A PTS.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      ],
+      "description": "When an inserted cue takes effect: `\"now\"` or a PTS (90 kHz, 33 bits)."
+    },
+    "Scte35CueInfo": {
+      "description": "One SCTE-35 cue seen in the outgoing stream.",
+      "properties": {
+        "at_ms": {
+          "description": "When it was seen, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cancel": {
+          "description": "A cancellation (`splice_event_cancel_indicator`).",
+          "type": "boolean"
+        },
+        "command": {
+          "description": "`splice_insert`, `time_signal`, `splice_schedule`, `private_command`, ...;\n`encrypted` for an encrypted section.",
+          "type": "string"
+        },
+        "duration_ms": {
+          "description": "Planned break duration in milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "encrypted": {
+          "description": "The section is encrypted (not decoded).",
+          "type": "boolean"
+        },
+        "event_id": {
+          "description": "Event id (`splice_event_id`, else the first `segmentation_event_id`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "immediate": {
+          "description": "A `splice_insert` without a splice time (immediate).",
+          "type": "boolean"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Scte35CueType"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`out` or `in` for a cue that starts or ends an ad break."
+        },
+        "pid": {
+          "description": "PID.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pts": {
+          "description": "Splice PTS with `pts_adjustment` applied.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pts_adjustment": {
+          "description": "`pts_adjustment`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "section": {
+          "description": "The section, upper-case hex with `0x`.",
+          "type": "string"
+        },
+        "segmentations": {
+          "description": "Segmentation descriptors.",
+          "items": {
+            "$ref": "#/$defs/Scte35Segmentation"
+          },
+          "type": "array"
+        },
+        "seq": {
+          "description": "Increases with every cue of the stream's analyzer.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "summary": {
+          "description": "One line for people.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "seq",
+        "at_ms",
+        "pid",
+        "command",
+        "pts_adjustment",
+        "immediate",
+        "cancel",
+        "encrypted",
+        "segmentations",
+        "summary",
+        "section"
+      ],
+      "type": "object"
+    },
+    "Scte35CueType": {
+      "description": "Out of an ad break or back in.",
+      "oneOf": [
+        {
+          "const": "out",
+          "description": "Start of a break.",
+          "type": "string"
+        },
+        {
+          "const": "in",
+          "description": "End of a break.",
+          "type": "string"
+        }
+      ]
+    },
+    "Scte35InsertCommand": {
+      "description": "Command of an inserted cue.",
+      "oneOf": [
+        {
+          "const": "splice_insert",
+          "description": "`splice_insert` (the default).",
+          "type": "string"
+        },
+        {
+          "const": "time_signal",
+          "description": "`time_signal` with a segmentation descriptor (Provider Placement Opportunity Start or\nEnd).",
+          "type": "string"
+        }
+      ]
+    },
+    "Scte35InsertRequest": {
+      "additionalProperties": false,
+      "description": "`POST /streams/{id}/scte35`: insert a cue into the stream (needs\n`processing.scte35.insert`).",
+      "properties": {
+        "at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Scte35At"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When. Default: `\"now\"`."
+        },
+        "command": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Scte35InsertCommand"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Command. Default: `splice_insert`."
+        },
+        "duration_s": {
+          "description": "Planned break duration in seconds (out cues).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "event_id": {
+          "description": "Event id. Default: a new one for `out`, the last `out` cue's for `in`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "type": {
+          "$ref": "#/$defs/Scte35CueType",
+          "description": "`out` starts an ad break, `in` ends it."
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "Scte35InsertResult": {
+      "description": "Answer of `POST /streams/{id}/scte35`.",
+      "properties": {
+        "command": {
+          "description": "`splice_insert` or `time_signal`.",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "The event id used.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pid": {
+          "description": "The PID it goes out on.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pts": {
+          "description": "The splice PTS; `null` for an immediate cue.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "section": {
+          "description": "The section, upper-case hex with `0x`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event_id",
+        "command",
+        "pid",
+        "section"
+      ],
+      "type": "object"
+    },
+    "Scte35InsertState": {
+      "description": "State of manual insertion.",
+      "properties": {
+        "pid": {
+          "description": "PID cues go out on.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ready": {
+          "description": "The output PMT has the SCTE-35 stream, so cues can go out now.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "pid",
+        "ready"
+      ],
+      "type": "object"
+    },
+    "Scte35Now": {
+      "description": "The keyword `now`.",
+      "oneOf": [
+        {
+          "const": "now",
+          "description": "Now.",
+          "type": "string"
+        }
+      ]
+    },
+    "Scte35Response": {
+      "description": "`GET /streams/{id}/scte35`: the latest cues of the outgoing stream.",
+      "properties": {
+        "counts": {
+          "additionalProperties": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "Sections seen per command (repeats not counted).",
+          "type": "object"
+        },
+        "cues": {
+          "description": "The latest cues, newest first (at most 50).",
+          "items": {
+            "$ref": "#/$defs/Scte35CueInfo"
+          },
+          "type": "array"
+        },
+        "insert": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Scte35InsertState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Manual insertion, when `processing.scte35.insert` is on."
+        },
+        "stream": {
+          "description": "Stream id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stream",
+        "cues",
+        "counts"
+      ],
+      "type": "object"
+    },
+    "Scte35Segmentation": {
+      "description": "A segmentation descriptor of a cue.",
+      "properties": {
+        "cancel": {
+          "description": "The event is cancelled.",
+          "type": "boolean"
+        },
+        "duration_ms": {
+          "description": "`segmentation_duration` in milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "event_id": {
+          "description": "`segmentation_event_id`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "segment_num": {
+          "description": "`segment_num`.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "segments_expected": {
+          "description": "`segments_expected`.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type_id": {
+          "description": "`segmentation_type_id`.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type_name": {
+          "description": "Its name (`Provider Placement Opportunity Start`, ...).",
+          "type": "string"
+        },
+        "upid": {
+          "description": "The UPID in a readable form (empty when none).",
+          "type": "string"
+        },
+        "upid_type": {
+          "description": "`segmentation_upid_type`.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "upid_type_name": {
+          "description": "Its name (`Ad-ID`, `EIDR`, ...).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event_id",
+        "cancel",
+        "type_id",
+        "type_name",
+        "upid_type",
+        "upid_type_name",
+        "upid",
+        "segment_num",
+        "segments_expected"
+      ],
+      "type": "object"
+    },
     "SdtInfo": {
       "description": "An SDT (actual or other).",
       "properties": {
@@ -8738,7 +9140,7 @@
       "type": "object"
     },
     "StreamEventInfo": {
-      "description": "An event of one stream (`stream.event`): input switches with their reason, inputs that go\ndown or come back, all inputs failed, manual selections.",
+      "description": "An event of one stream (`stream.event`): input switches with their reason, inputs that go\ndown or come back, all inputs failed, manual selections, SCTE-35 cues.",
       "properties": {
         "at_ms": {
           "description": "When, Unix milliseconds.",
@@ -8761,12 +9163,23 @@
           ]
         },
         "kind": {
-          "description": "`input_switch`, `input_down`, `input_up`, `all_failed`, `stopped` or `manual`; for\ndescrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and `cam_down`; for\nquality monitoring `black_start`, `black_end`, `freeze_start`, `freeze_end`,\n`silence_start`, `silence_end`, `loudness_out_of_range` and `loudness_in_range`.",
+          "description": "`input_switch`, `input_down`, `input_up`, `all_failed`, `stopped`, `manual` or\n`scte35`; for descrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and\n`cam_down`; for quality monitoring `black_start`, `black_end`, `freeze_start`,\n`freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range` and\n`loudness_in_range`.",
           "type": "string"
         },
         "reason": {
           "description": "Why, for people.",
           "type": "string"
+        },
+        "scte35": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Scte35CueInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The cue of a `scte35` event."
         },
         "stream": {
           "description": "Stream id.",
@@ -10518,6 +10931,15 @@
     "scramble_info": {
       "$ref": "#/$defs/ScrambleInfo"
     },
+    "scte35": {
+      "$ref": "#/$defs/Scte35Response"
+    },
+    "scte35_insert": {
+      "$ref": "#/$defs/Scte35InsertRequest"
+    },
+    "scte35_insert_result": {
+      "$ref": "#/$defs/Scte35InsertResult"
+    },
     "select_input": {
       "$ref": "#/$defs/SelectInputRequest"
     },
@@ -10636,7 +11058,10 @@
     "cas_system",
     "scramble_info",
     "session_records",
-    "session_summary"
+    "session_summary",
+    "scte35_insert",
+    "scte35_insert_result",
+    "scte35"
   ],
   "title": "gammity API",
   "type": "object"

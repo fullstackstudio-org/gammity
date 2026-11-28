@@ -537,6 +537,10 @@ pub fn render_snapshot(snap: &Snapshot) -> String {
         "gammity_stream_scrambled",
         "1 when the outgoing stream carries scrambled packets.",
     );
+    let mut scte35 = counter(
+        "gammity_scte35_cues_total",
+        "SCTE-35 sections (repeats not counted) in the outgoing stream, per command.",
+    );
     let mut stream_sessions = gauge(
         "gammity_stream_sessions",
         "Client sessions of the stream, per delivery protocol.",
@@ -603,6 +607,9 @@ pub fn render_snapshot(snap: &Snapshot) -> String {
         }
         if let Some(v) = s.scrambled {
             scrambled.add(&l, flag(v));
+        }
+        for (command, n) in &s.scte35 {
+            scte35.add(&[("stream", id), ("command", command)], n);
         }
         if let Some(v) = s.restarts {
             restarts.add(&l, v);
@@ -724,6 +731,7 @@ pub fn render_snapshot(snap: &Snapshot) -> String {
         &pes,
         &pcr,
         &scrambled,
+        &scte35,
         &stream_sessions,
         &active_priority,
         &failovers,

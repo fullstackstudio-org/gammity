@@ -22,6 +22,7 @@
 //! - [`runtime`]: per stream how the config was resolved (inputs, analyzers, problems).
 //! - [`mux`]: the MPTS multiplexer (pure core, SI, EIT) and its runtime ([`mux::MuxManager`]).
 //! - [`publisher`]: the running multiplexes as publishers next to the streams.
+//! - [`scte35`]: SCTE-35 cue log (analyzer) and manual cue insertion.
 #![forbid(unsafe_code)]
 
 pub mod access;
@@ -38,6 +39,7 @@ pub mod registry;
 pub mod repeat;
 pub mod restart;
 pub mod runtime;
+pub mod scte35;
 pub mod session;
 pub mod source;
 pub mod stats;

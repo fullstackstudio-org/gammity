@@ -69,6 +69,9 @@ default_value!(log_max_size_mb: u32 = 50);
 default_value!(log_keep: u32 = 5);
 default_value!(syslog_app_name: String = "gammity".to_owned());
 
+// scte35
+default_value!(scte35_pid: u16 = 500);
+
 // monitoring
 default_value!(monitoring_interval_s: u32 = 10);
 default_value!(zabbix_interval_s: u32 = 60);

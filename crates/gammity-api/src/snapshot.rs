@@ -93,6 +93,8 @@ pub struct StreamSample {
     pub errors: Option<Errors>,
     /// The outgoing stream carries scrambled packets.
     pub scrambled: Option<bool>,
+    /// SCTE-35 sections seen in the outgoing stream, per command name.
+    pub scte35: Vec<(&'static str, u64)>,
     /// Client sessions per delivery protocol (all of [`PROTOCOLS`]).
     pub sessions: Vec<(SessionProtocol, usize)>,
     /// Failover priority of the input on air.
@@ -343,6 +345,10 @@ pub fn collect(api: &ApiState) -> Snapshot {
                     pcr: s.pcr_discontinuities + s.pcr_repetition_errors,
                 }),
                 scrambled: out.as_ref().map(|s| s.scrambled),
+                scte35: rt
+                    .as_ref()
+                    .map(|rt| rt.output_analyzer.scte35_counts())
+                    .unwrap_or_default(),
                 sessions: PROTOCOLS
                     .iter()
                     .map(|p| {

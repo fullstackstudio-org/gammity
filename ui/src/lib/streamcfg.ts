@@ -32,6 +32,7 @@ export interface CfgStream {
     pid_map?: unknown[];
     languages?: { audio?: string[] };
     service?: { name?: string };
+    scte35?: { pid?: number; insert?: boolean };
     [key: string]: unknown;
   };
   on_demand?: { idle_timeout_s?: number };

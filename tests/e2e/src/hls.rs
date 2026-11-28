@@ -72,6 +72,16 @@ pub fn parse_playlist(text: &str) -> MediaPlaylist {
             let (_, decimals) = d.split_once('.').expect("EXTINF with decimals");
             assert_eq!(decimals.len(), 3, "EXTINF with 3 decimals: {line}");
             pending = Some((d.parse().expect(line), std::mem::take(&mut discontinuity)));
+        } else if [
+            "#EXT-X-PROGRAM-DATE-TIME:",
+            "#EXT-X-DATERANGE:",
+            "#EXT-X-CUE-OUT",
+            "#EXT-X-CUE-IN",
+        ]
+        .iter()
+        .any(|t| line.starts_with(t))
+        {
+            // SCTE-35 ad markers (`ad_markers`); checked by the tests that turn them on.
         } else if line.starts_with('#') {
             panic!("unexpected tag {line}");
         } else {

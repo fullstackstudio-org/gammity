@@ -393,12 +393,24 @@ pub fn build_stream(
         .backup
         .set_policy(backup_policy(stream, ctx.failover, ctx.adapters));
     let generate_eit = processing.tables.eit == EitPolicy::Generate;
+    let scte35 = processing
+        .scte35
+        .insert
+        .then(|| gammity_core::scte35::Scte35Injector::new(processing.scte35.pid));
+    if scte35.is_some() && processing.psi_mode == PsiMode::Passthrough {
+        warnings.push(format!(
+            "{base}.processing.scte35.insert: cues are only inserted with processing.psi.mode \"regenerate\""
+        ));
+    }
     let mut pipeline = ProcessorFactory::new(processing)
         .with_version_store(ctx.versions.clone(), id.clone())
         .with_output_analyzer(analyzers.output.clone())
         .with_service(analyzers.service.clone());
     if generate_eit {
         pipeline = pipeline.with_eit(analyzers.eit.clone());
+    }
+    if let Some(injector) = &scte35 {
+        pipeline = pipeline.with_scte35(injector.clone());
     }
     // A stream without descrambling gets no extra stage.
     if descrambles {
@@ -468,6 +480,7 @@ pub fn build_stream(
         output_problems,
         warnings,
         backup: analyzers.backup.clone(),
+        scte35,
     };
     BuiltStream {
         spec,
@@ -564,6 +577,7 @@ fn pid_ref(sel: &PidSelector) -> Option<PidRef> {
         PidSelector::Subtitle => PidRef::Subtitle,
         PidSelector::SubtitleLang(l) => PidRef::SubtitleLang(lang(l)?),
         PidSelector::Teletext => PidRef::Teletext,
+        PidSelector::Scte35 => PidRef::Scte35,
         PidSelector::Codec(name) => PidRef::Codec(codec_by_name(name)?),
     })
 }
@@ -658,6 +672,12 @@ pub fn processing_spec(
             ConfigCaMode::Strip => CaMode::Strip,
             ConfigCaMode::Pass => CaMode::Pass,
         },
+        scte35: p.scte35.as_ref().map_or_else(Default::default, |s| {
+            gammity_core::scte35::Scte35Spec {
+                pid: s.pid,
+                insert: s.insert,
+            }
+        }),
         ca_select: Vec::new(),
     }
 }

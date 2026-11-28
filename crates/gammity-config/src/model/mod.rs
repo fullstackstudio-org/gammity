@@ -59,10 +59,10 @@ pub use multiplex::{
 };
 pub use net::{Cidr, RtpMode};
 pub use output::{
-    DashOutput, HlsContainer, HlsOutput, HttpTsOutput, ModulatorBackendKind, ModulatorModulation,
-    ModulatorOutput, ModulatorStandard, Output, PreviewMode, PreviewOutput, SrtOutput,
-    SubtitleConfig, SubtitleFormat, SubtitleMode, SubtitleTrack, SubtitleTracks, Subtitles,
-    UdpOutput, check_packetfilter, parse_hhmm,
+    DashAdMarkers, DashOutput, HlsAdMarkers, HlsContainer, HlsOutput, HttpTsOutput,
+    ModulatorBackendKind, ModulatorModulation, ModulatorOutput, ModulatorStandard, Output,
+    PreviewMode, PreviewOutput, SrtOutput, SubtitleConfig, SubtitleFormat, SubtitleMode,
+    SubtitleTrack, SubtitleTracks, Subtitles, UdpOutput, check_packetfilter, parse_hhmm,
 };
 pub use pid::{CODEC_NAMES, MAX_PID, PidSelector};
 pub use quality::{
@@ -75,8 +75,8 @@ pub use settings::{
 };
 pub use stream::{
     Backup, BackupMode, EffectiveFailover, FailOn, Failover, Languages, OnAllFailed, OnDemand,
-    PassDrop, PidLayout, PidMapEntry, Processing, Psi, PsiMode, ServiceInfo, Stream, TdtMode,
-    default_initial_delay_s,
+    PassDrop, PidLayout, PidMapEntry, Processing, Psi, PsiMode, Scte35, ServiceInfo, Stream,
+    TdtMode, default_initial_delay_s,
 };
 
 pub use ui::{UiConfig, UiServer};

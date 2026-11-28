@@ -1150,6 +1150,21 @@
         }
       ]
     },
+    "DashAdMarkers": {
+      "description": "How a DASH output carries SCTE-35 ad cues.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "No events.",
+          "type": "string"
+        },
+        {
+          "const": "event_stream",
+          "description": "An `EventStream` per period with scheme `urn:scte:scte35:2014:xml+bin` (the section,\nbase64, in a `Signal`/`Binary` element).",
+          "type": "string"
+        }
+      ]
+    },
     "Delivery": {
       "description": "A delivery system descriptor. The `type` key selects the variant; ranges follow\nETSI EN 300 468.",
       "oneOf": [
@@ -2661,6 +2676,31 @@
         {
           "const": "4",
           "description": "Alpha 4.",
+          "type": "string"
+        }
+      ]
+    },
+    "HlsAdMarkers": {
+      "description": "How an HLS output marks SCTE-35 ad breaks in its media playlists.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "No markers.",
+          "type": "string"
+        },
+        {
+          "const": "daterange",
+          "description": "`#EXT-X-DATERANGE` with `SCTE35-OUT`/`SCTE35-IN`/`SCTE35-CMD` (RFC 8216bis), plus\n`#EXT-X-PROGRAM-DATE-TIME` on every segment.",
+          "type": "string"
+        },
+        {
+          "const": "cue",
+          "description": "`#EXT-X-CUE-OUT`, `#EXT-X-CUE-OUT-CONT` and `#EXT-X-CUE-IN`.",
+          "type": "string"
+        },
+        {
+          "const": "both",
+          "description": "Both.",
           "type": "string"
         }
       ]
@@ -4909,6 +4949,11 @@
           "additionalProperties": false,
           "description": "HLS.",
           "properties": {
+            "ad_markers": {
+              "$ref": "#/$defs/HlsAdMarkers",
+              "default": "none",
+              "description": "SCTE-35 ad markers in the media playlists. Default: `none`."
+            },
             "container": {
               "$ref": "#/$defs/HlsContainer",
               "default": "ts",
@@ -4937,6 +4982,10 @@
               "minimum": 1,
               "type": "integer"
             },
+            "split_at_cues": {
+              "description": "Cut a segment at the splice point of an SCTE-35 cue when a keyframe is there (within\na quarter second), so ad boundaries fall on segment boundaries. Never cuts without a\nkeyframe; segments stay at least one second long.",
+              "type": "boolean"
+            },
             "subtitles": {
               "$ref": "#/$defs/Subtitles",
               "description": "Subtitle renditions (WebVTT). Default: `\"auto\"`."
@@ -4963,6 +5012,11 @@
           "additionalProperties": false,
           "description": "DASH.",
           "properties": {
+            "ad_markers": {
+              "$ref": "#/$defs/DashAdMarkers",
+              "default": "none",
+              "description": "SCTE-35 ad cues in the manifest. Default: `none`."
+            },
             "enabled": {
               "default": true,
               "description": "Disabled outputs are not started.",
@@ -4985,6 +5039,10 @@
               "format": "uint32",
               "minimum": 1,
               "type": "integer"
+            },
+            "split_at_cues": {
+              "description": "Cut a segment at the splice point of an SCTE-35 cue when a keyframe is there (see the\nHLS output).",
+              "type": "boolean"
             },
             "subtitles": {
               "$ref": "#/$defs/Subtitles",
@@ -5474,11 +5532,11 @@
           "type": "integer"
         },
         {
-          "pattern": "^(pmt|pcr|video|audio|subtitle|teletext|audio:[a-z]{3}|subtitle:[a-z]{3}|audio#[0-9]+|codec:(mpeg1video|mpeg2video|mpeg4video|h264|hevc|mp1|mp2|aac|aac_latm|ac3|eac3|dts|dvb_subtitle|teletext))$",
+          "pattern": "^(pmt|pcr|video|audio|subtitle|teletext|scte35|audio:[a-z]{3}|subtitle:[a-z]{3}|audio#[0-9]+|codec:(mpeg1video|mpeg2video|mpeg4video|h264|hevc|mp1|mp2|aac|aac_latm|ac3|eac3|dts|dvb_subtitle|teletext))$",
           "type": "string"
         }
       ],
-      "description": "A PID number (0..=8190) or a selector: `pmt`, `pcr`, `video`, `audio`, `audio:<lang>`, `audio#<n>` (counted from 0), `subtitle`, `subtitle:<lang>`, `teletext`, `codec:<name>` (mpeg1video, mpeg2video, mpeg4video, h264, hevc, mp1, mp2, aac, aac_latm, ac3, eac3, dts, dvb_subtitle, teletext). Languages are ISO 639-2 codes in lowercase."
+      "description": "A PID number (0..=8190) or a selector: `pmt`, `pcr`, `video`, `audio`, `audio:<lang>`, `audio#<n>` (counted from 0), `subtitle`, `subtitle:<lang>`, `teletext`, `scte35`, `codec:<name>` (mpeg1video, mpeg2video, mpeg4video, h264, hevc, mp1, mp2, aac, aac_latm, ac3, eac3, dts, dvb_subtitle, teletext). Languages are ISO 639-2 codes in lowercase."
     },
     "Pilot": {
       "description": "Pilot symbols.",
@@ -5777,6 +5835,17 @@
           "$ref": "#/$defs/Psi",
           "default": {},
           "description": "PSI handling."
+        },
+        "scte35": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Scte35"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "SCTE-35 ad cues. SCTE-35 PIDs of the input always pass through; this section enables\nmanual cue insertion (`POST /api/v1/streams/{id}/scte35`)."
         },
         "service": {
           "$ref": "#/$defs/ServiceInfo",
@@ -6223,6 +6292,25 @@
           "type": "string"
         }
       ]
+    },
+    "Scte35": {
+      "additionalProperties": false,
+      "description": "SCTE-35 cue insertion (`processing.scte35`).",
+      "properties": {
+        "insert": {
+          "description": "Allow operators to insert cues through the API and the dashboard.",
+          "type": "boolean"
+        },
+        "pid": {
+          "default": 500,
+          "description": "PID of the SCTE-35 stream cues are inserted on. When the output has no SCTE-35 stream\non this PID, one is added to the PMT (stream type `0x86`, `CUEI` registration\ndescriptor). Needs `processing.psi.mode` `regenerate`.",
+          "format": "uint16",
+          "maximum": 8190,
+          "minimum": 16,
+          "type": "integer"
+        }
+      },
+      "type": "object"
     },
     "Secret": {
       "description": "A secret value. Either a literal or a reference `${env:NAME}` to an environment variable that is resolved when the value is used.",

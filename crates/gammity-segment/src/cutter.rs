@@ -48,6 +48,12 @@ const PTS_JUMP_FORWARD: u64 = 5 * PTS_HZ;
 const PTS_JUMP_BACKWARD: u64 = PTS_HZ;
 /// Slack when comparing a segment's length with the target (5 ms).
 const TOLERANCE_90K: u64 = 450;
+/// A keyframe this close to a split point (SCTE-35 splice point) is cut at (250 ms).
+const SPLIT_TOLERANCE_90K: u64 = 22_500;
+/// A split never leaves a segment shorter than this (1 s).
+const SPLIT_MIN_90K: u64 = PTS_HZ;
+/// Split points kept at most.
+const MAX_SPLIT_POINTS: usize = 16;
 
 /// Settings of a [`Cutter`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -252,6 +258,8 @@ pub struct Cutter {
     keyframe_offset: Option<usize>,
     /// A segment was started at least once (a discontinuity before that is not flagged).
     started_once: bool,
+    /// PTS values to cut at when a keyframe is there (SCTE-35 splice points).
+    split_points: Vec<u64>,
 }
 
 impl Cutter {
@@ -272,7 +280,42 @@ impl Cutter {
             candidate: None,
             keyframe_offset: None,
             started_once: false,
+            split_points: Vec::new(),
         }
+    }
+
+    /// Asks for a cut at `pts` (an SCTE-35 splice point): the first keyframe within 250 ms
+    /// of it starts a new segment, even before the target duration, as long as the segment
+    /// in progress is at least one second long. Without a keyframe there no cut is made.
+    pub fn add_split_point(&mut self, pts: u64) {
+        let pts = pts & PTS_MASK;
+        if self.split_points.contains(&pts) {
+            return;
+        }
+        if self.split_points.len() == MAX_SPLIT_POINTS {
+            self.split_points.remove(0);
+        }
+        self.split_points.push(pts);
+    }
+
+    /// Whether a keyframe at `pts` is a split point; forgets the split points it reached
+    /// or passed.
+    fn split_due(&mut self, pts: Option<u64>) -> bool {
+        let Some(pts) = pts else {
+            return false;
+        };
+        let mut due = false;
+        self.split_points.retain(|&s| {
+            let ahead = s.wrapping_sub(pts) & PTS_MASK; // split point after the keyframe
+            let behind = pts.wrapping_sub(s) & PTS_MASK; // split point before it
+            if ahead <= SPLIT_TOLERANCE_90K || behind <= SPLIT_TOLERANCE_90K {
+                due = true;
+                return false;
+            }
+            // Keep points that are still ahead (within half the clock range).
+            ahead < 1 << 32
+        });
+        due
     }
 
     /// The settings.
@@ -518,8 +561,12 @@ impl Cutter {
             self.keyframe_offset = Some(0);
             return removed;
         }
+        let split = self.split_due(c.at.pts);
         let removed = match span(&self.cur.start, &c.at) {
             Some(elapsed) if elapsed + TOLERANCE_90K >= self.cfg.target_90k() => {
+                self.cut(c.offset, Some((c.at, true, c.psi)), elapsed, finished)
+            }
+            Some(elapsed) if split && elapsed >= SPLIT_MIN_90K => {
                 self.cut(c.offset, Some((c.at, true, c.psi)), elapsed, finished)
             }
             Some(_) => {

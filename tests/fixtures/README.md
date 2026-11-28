@@ -103,3 +103,39 @@ exported guides with `xmllint --noout --dtdvalid` against the XMLTV document typ
 the XMLTV project (`https://github.com/XMLTV/xmltv`), which is GPL-2.0 licensed, so it is not stored in this
 repository. Point `XMLTV_DTD` at a local copy to enable the DTD check; without it the tests only check that the
 output is well-formed XML.
+
+## SCTE-35: `scte35_spts.ts`
+
+`scte35_spts.ts` (12 s, about 400 KB) is an ffmpeg clip (H.264 on `0x100` with PCR, keyframes every 2 s and no
+B-frames, AAC on `0x101`, PMT `0x1000`) with SCTE-35 cues on PID 500 (`0x1F4`, stream type `0x86`, `CUEI`
+registration descriptor in the program loop), injected by TSDuck. Each cue is sent twice before its splice time. The
+first video PTS is 127920; the cues splice on keyframes:
+
+| Splice PTS | Cue |
+| --- | --- |
+| 307920 | `splice_insert`, event 100, out, `break_duration` 4 s |
+| 667920 | `splice_insert`, event 100, in |
+| 847920 | `time_signal`, segmentation Provider Placement Opportunity Start (`0x34`), event 200, Ad-ID `ABCD01234567`, 2 s |
+| 1027920 | `time_signal`, segmentation Provider Placement Opportunity End (`0x35`), event 200 |
+
+`scripts/gen-scte35-fixture.sh` makes it (ffmpeg 8, TSDuck 3.45): the clip, then
+
+```sh
+tsp --add-input-stuffing 1/8 -I file source.ts \
+  -P pmt --service 1 --add-pid 500/0x86 --add-registration 0x43554549 \
+  -P spliceinject --service 1 --files 'cues/*.xml' --wait-first-batch \
+     --start-delay 1500 --inject-count 2 --inject-interval 500 \
+  -P filter --negate --pid 0x1FFF \
+  -O file scte35_spts.ts
+```
+
+`spliceinject` replaces null packets, hence the stuffing that is removed again afterwards. The XML of the cues is in the
+script. Check the result with:
+
+```sh
+tsp -I file scte35_spts.ts -P splicemonitor --display-commands -O drop
+tstables --pid 500 scte35_spts.ts
+```
+
+The tests (`crates/gammity-core/tests/scte35.rs`, `crates/gammity-segment/src/scte35_tests.rs`,
+`tests/e2e/tests/scte35.rs`) list the splice PTS values as constants; regenerating must keep them.

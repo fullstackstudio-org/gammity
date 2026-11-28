@@ -173,6 +173,7 @@ fn runtime(mock: &MockSourceFactory, registry: &SourceRegistry) -> RuntimeRegist
         output_problems: Vec::new(),
         warnings: Vec::new(),
         backup: BackupHandle::new(StreamEvents::new()),
+        scte35: None,
     });
     rt
 }

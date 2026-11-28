@@ -852,6 +852,7 @@ where
         .map(gammity_output::PreviewRegistry::subscribe);
     let mut adapter_events = api.adapters().map(crate::AdapterHub::subscribe);
     let mut cas_events = api.cas().map(crate::CasHub::subscribe);
+    let mut scte35_events = Some(api.scte35().subscribe());
     let mut scan_updates = api.adapters().map(crate::AdapterHub::subscribe_scans);
     let mut adapter_tick = tokio::time::interval(Duration::from_secs(1));
     adapter_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -948,6 +949,14 @@ where
                     && conn.adapters.wants(&event.adapter)
                 {
                     conn.send(&ServerMessage::AdapterEvent((*event).clone()));
+                }
+            }
+            event = next_cas_event(&mut scte35_events) => {
+                if let Some(event) = event
+                    && (conn.topics.streams
+                        || conn.details.iter().any(|d| d.stream == event.stream))
+                {
+                    conn.send(&ServerMessage::StreamEvent((*event).clone()));
                 }
             }
             event = next_cas_event(&mut cas_events) => {
