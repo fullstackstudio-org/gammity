@@ -552,7 +552,13 @@ impl Runtime {
             })
             .collect();
         for l in listeners {
-            l.accept_all(self);
+            // The safety net for a missed edge-triggered event: only when the listen callback
+            // let a handshake through that has not been accepted yet. Calling `srt_accept` on
+            // an idle listener makes libsrt log an error every time, ten times a second per
+            // listener.
+            if !lock(&l.pending).is_empty() {
+                l.accept_all(self);
+            }
             l.check_pending();
         }
         lock(&self.graveyard).retain(|(at, _)| at.elapsed() < GRAVE_TIME);
@@ -998,6 +1004,12 @@ pub(crate) fn parse_reject_log(msg: &str) -> Option<(ffi::SRTSOCKET, c_int)> {
     Some((id, reason))
 }
 
+/// libsrt messages that it logs as errors although nothing is wrong: an accept on a listener
+/// whose queue is empty (the epoll thread drains the queue until it is).
+fn is_benign(msg: &str) -> bool {
+    msg.contains("no pending connection available")
+}
+
 unsafe extern "C" fn log_handler(
     _opaque: *mut c_void,
     level: c_int,
@@ -1028,7 +1040,9 @@ unsafe extern "C" fn log_handler(
             }
             log.push_back(entry);
         }
-        if level <= ffi::LOG_ERR {
+        if is_benign(msg) {
+            tracing::trace!(target: "libsrt", area = %area, "{msg}");
+        } else if level <= ffi::LOG_ERR {
             tracing::warn!(target: "libsrt", area = %area, "{msg}");
         } else if level == ffi::LOG_WARNING {
             tracing::debug!(target: "libsrt", area = %area, "{msg}");
@@ -1042,6 +1056,16 @@ unsafe extern "C" fn log_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_accept_queue_is_not_an_error() {
+        assert!(is_benign(
+            ": srt_accept: no pending connection available at the moment"
+        ));
+        assert!(!is_benign(
+            "@12:newConnection: connection rejected due to: X"
+        ));
+    }
 
     #[test]
     fn reject_log_lines_are_parsed() {
