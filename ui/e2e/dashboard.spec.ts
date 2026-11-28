@@ -48,10 +48,17 @@ async function confirmSave(page: Page) {
   await dialog.getByRole('button', { name: /^Save/ }).click();
 }
 
+/** The button that opens the review: "Review & save" on an entity page, "Review changes" in Settings. */
+const reviewButton = (page: Page) => page.getByRole('button', { name: /^Review (changes|& save)$/ });
+
 async function reviewAndSave(page: Page) {
-  await page.getByRole('button', { name: 'Review changes' }).click();
+  await reviewButton(page).click();
   await confirmSave(page);
 }
+
+/** A tab of an entity page (a link in the tab bar under its title). */
+const sectionTab = (page: Page, label: string) =>
+  page.getByRole('navigation', { name: /sections$/ }).getByRole('link', { name: new RegExp(`^${label}`) });
 
 function configInFile(): Record<string, any> {
   return JSON.parse(readFileSync(CONFIG, 'utf8'));
@@ -72,7 +79,9 @@ test('login, stream table and stream detail', async ({ page }) => {
   await row.click();
   await expect(page.getByRole('heading', { name: 'Demo channel' })).toBeVisible();
   await expect(page.getByRole('navigation', { name: 'Stream sections' })).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Edit', exact: true })).toBeVisible();
+  // The settings are on the page itself: no separate editor to open first.
+  await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Demo channel');
+  await expect(page.getByRole('link', { name: 'Duplicate' })).toBeVisible();
 });
 
 test('create a stream with a UDP input and an HLS output through the form', async ({ page }) => {
@@ -81,12 +90,15 @@ test('create a stream with a UDP input and an HLS output through the form', asyn
   await page.getByRole('link', { name: 'Add stream' }).click();
   await page.getByLabel(/^ID/).first().fill('e2e-new');
   await page.getByLabel('Name', { exact: true }).fill('E2E stream');
+  // Create mode shows the settings tabs only: there is no live state yet.
+  await expect(sectionTab(page, 'Analysis')).toHaveCount(0);
+  await expect(sectionTab(page, 'Sessions')).toHaveCount(0);
 
-  await page.getByRole('tab', { name: 'Inputs' }).click();
+  await sectionTab(page, 'Inputs').click();
   await page.getByLabel(/^Address/).fill('127.0.0.1');
   await page.getByLabel(/^Port/).fill('15000');
 
-  await page.getByRole('tab', { name: 'Outputs' }).click();
+  await sectionTab(page, 'Outputs').click();
   await page.getByLabel('Type of the new output').selectOption('hls');
   await page.getByRole('button', { name: 'Add output' }).click();
   await expect(page.getByRole('region', { name: 'output 1' })).toBeVisible();
@@ -113,11 +125,11 @@ test('create a multiplex from two streams, see it run and remove a service', asy
   await page.getByLabel(/^ONID/).fill('8720');
 
   // The NIT needs a network.
-  await page.getByRole('tab', { name: 'NIT and time' }).click();
+  await sectionTab(page, 'Delivery & SI').click();
   await page.getByLabel('Network ID').fill('8720');
   await page.getByLabel('Network name').fill('E2E net');
 
-  await page.getByRole('tab', { name: 'Services' }).click();
+  await sectionTab(page, 'Services').click();
   await page.getByRole('button', { name: 'Add service' }).click();
   await page.getByRole('button', { name: 'Add service' }).click();
   await page.locator('#svc-0-stream').selectOption('demo');
@@ -138,17 +150,17 @@ test('create a multiplex from two streams, see it run and remove a service', asy
 
   // It runs: both services come on air.
   await expect(page.getByRole('heading', { name: 'E2E multiplex' })).toBeVisible();
-  await expect(page.getByRole('cell', { name: 'On air' })).toHaveCount(2, { timeout: 30_000 });
+  await page.goto('/#/multiplexes/e2e-mux/services');
+  await expect(page.locator('[data-service] .state', { hasText: 'On air' })).toHaveCount(2, { timeout: 30_000 });
   await page.goto('/#/multiplexes');
   await expect(page.getByRole('row').filter({ hasText: 'E2E multiplex' })).toContainText('2 of 2 on air');
 
   // Remove the second service: the multiplex keeps running with one.
-  await page.goto('/#/multiplexes/e2e-mux/edit');
-  await page.getByRole('tab', { name: 'Services' }).click();
+  await page.goto('/#/multiplexes/e2e-mux/services');
   await page.getByRole('button', { name: 'Remove service 2' }).click();
   await reviewAndSave(page);
   await expect(page.getByText('Multiplex e2e-mux saved.')).toBeVisible();
-  await expect(page.getByRole('cell', { name: 'On air' })).toHaveCount(1, { timeout: 30_000 });
+  await expect(page.locator('[data-service] .state', { hasText: 'On air' })).toHaveCount(1, { timeout: 30_000 });
   expect(multiplexesInFile().find((m) => m.id === 'e2e-mux')?.services).toHaveLength(1);
 
   // The stream shows where it is used.
@@ -160,20 +172,20 @@ test('secrets stay hidden and are kept when the form is saved without touching t
   await login(page, 'admin');
   await page.goto('/#/streams/+new');
   await page.getByLabel(/^ID/).first().fill('e2e-secret');
-  await page.getByRole('tab', { name: 'Inputs' }).click();
+  await sectionTab(page, 'Inputs').click();
   await page.getByLabel('Type of input 1').selectOption('srt');
-  await page.getByLabel(/^Mode/).selectOption('caller');
-  await page.getByLabel('Host', { exact: true }).fill('127.0.0.1');
-  await page.getByLabel(/^Port/).fill('19000');
-  await page.getByLabel('Passphrase').fill('secret-passphrase-123');
+  const input = page.getByRole('region', { name: 'input 1' });
+  await input.getByLabel(/^Mode/).selectOption('caller');
+  await input.getByLabel('Host', { exact: true }).fill('127.0.0.1');
+  await input.getByLabel(/^Port/).fill('19000');
+  await input.getByLabel('Passphrase').fill('secret-passphrase-123');
   await page.getByRole('button', { name: 'Create stream' }).click();
   await expect(page.getByText('Stream e2e-secret created.')).toBeVisible();
 
-  await page.goto('/#/streams/e2e-secret/edit');
-  await page.getByRole('tab', { name: 'Inputs' }).click();
+  await page.goto('/#/streams/e2e-secret/inputs');
   await expect(page.getByText('Stored. Kept unless you change it.')).toBeVisible();
   await expect(page.locator('input[type="password"]')).toHaveCount(0);
-  await page.getByRole('tab', { name: 'General' }).click();
+  await sectionTab(page, 'Overview').click();
   await page.getByLabel('Name', { exact: true }).fill('Secret keeper');
   await reviewAndSave(page);
   await expect(page.getByText('Stream e2e-secret saved.')).toBeVisible();
@@ -185,18 +197,18 @@ test('server problems show at the field', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/streams/+new');
   await page.getByLabel(/^ID/).first().fill('demo');
-  await page.getByRole('tab', { name: 'Inputs' }).click();
+  await sectionTab(page, 'Inputs').click();
   await page.getByLabel(/^Address/).fill('127.0.0.1');
   await page.getByRole('button', { name: 'Create stream' }).click();
-  await page.getByRole('tab', { name: 'General' }).click();
+  await sectionTab(page, 'Overview').click();
   await expect(page.getByText('A stream with this id already exists.').first()).toBeVisible();
 });
 
 test('two browsers editing one stream: the second gets the conflict message and can re-apply', async ({ browser }) => {
   const first = await signedIn(browser, 'admin');
   const second = await signedIn(browser, 'admin');
-  await first.goto('/#/streams/demo/edit');
-  await second.goto('/#/streams/demo/edit');
+  await first.goto('/#/streams/demo');
+  await second.goto('/#/streams/demo');
   await expect(first.getByLabel('Name', { exact: true })).toHaveValue('Demo channel');
   await expect(second.getByLabel('Name', { exact: true })).toHaveValue('Demo channel');
 
@@ -209,7 +221,7 @@ test('two browsers editing one stream: the second gets the conflict message and 
   await second.bringToFront();
   await second.getByLabel('Description', { exact: true }).fill('Written by the second');
   await reviewAndSave(second);
-  await expect(second.getByText('The configuration changed since you opened this form')).toBeVisible();
+  await expect(second.getByText('The configuration changed since you opened this page')).toBeVisible();
   expect(streamsInFile().find((s) => s.id === 'demo')?.description).toBeUndefined();
 
   await second.getByRole('button', { name: 'Reload and re-apply' }).click();
@@ -513,14 +525,16 @@ test('the review dialog names the impact the server plans, and falls back to the
       }),
     ),
   );
-  await page.goto('/#/streams/demo/edit');
+  await page.goto('/#/streams/demo');
   await page.getByLabel('Name', { exact: true }).fill('Impact test');
-  await page.getByRole('button', { name: 'Review changes' }).click();
+  await reviewButton(page).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByText('Only demo restarts briefly; all other channels keep running.')).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Save and restart 1 channel' })).toBeVisible();
   await dialog.getByRole('button', { name: 'Back to editing' }).click();
   await expect(dialog).toBeHidden();
+  // Leave the page without saving: the form asks first.
+  page.once('dialog', (d) => void d.accept());
 
   // A wide change names the channels; a restart of the process says so loudly.
   await page.route('**/api/v1/config/plan', (route) =>
@@ -559,7 +573,7 @@ test('an external CI adapter has its own fields and sends no tuning', async ({ p
   });
   await page.goto('/#/adapters/+new');
   await page.getByLabel('Kind of adapter').selectOption('ci');
-  await expect(page.getByRole('tab', { name: 'Tuning' })).toHaveCount(0);
+  await expect(sectionTab(page, 'Tuning')).toHaveCount(0);
   await page.getByLabel(/^ID/).first().fill('ci-test');
   await page.getByLabel(/^Multiplex to descramble/).fill('e2e-mux');
   await page.getByLabel(/^Device/).first().fill('1');
@@ -576,7 +590,7 @@ test('an external CI adapter has its own fields and sends no tuning', async ({ p
 
 test('tab bars do not scroll vertically', async ({ page }) => {
   await login(page, 'admin');
-  for (const route of ['/#/streams/demo', '/#/streams/demo/edit', '/#/adapters', '/#/multiplexes', '/#/epg', '/#/cas']) {
+  for (const route of ['/#/streams/demo', '/#/streams/demo/inputs', '/#/streams/demo/outputs', '/#/streams/+new', '/#/adapters', '/#/multiplexes', '/#/epg', '/#/cas']) {
     await page.goto(route);
     await page.waitForTimeout(400);
     const bad = await page.evaluate(() =>
@@ -591,16 +605,16 @@ test('tab bars do not scroll vertically', async ({ page }) => {
 test('the id of a stream can be changed: validated, reviewed with its impact, then sent as a rename', async ({ page }) => {
   const envelope = (data: unknown) => ({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, data, revision: 'x' }) });
   await login(page, 'admin');
-  await page.goto('/#/streams/second/edit');
+  await page.goto('/#/streams/second');
   const idField = page.getByLabel(/^ID/).first();
   await expect(idField).toBeEnabled();
 
   // The same rules as on create, and an id that is taken is refused before anything is sent.
   await idField.fill('Bad Id');
-  await page.getByRole('button', { name: 'Review changes' }).click();
+  await reviewButton(page).click();
   await expect(page.getByText(/Not valid/).first()).toBeVisible();
   await idField.fill('demo');
-  await page.getByRole('button', { name: 'Review changes' }).click();
+  await reviewButton(page).click();
   await expect(page.getByText('A stream or multiplex with this id already exists. Pick another id.').first()).toBeVisible();
   await expect(page.getByRole('dialog')).toBeHidden();
 
@@ -624,7 +638,7 @@ test('the id of a stream can be changed: validated, reviewed with its impact, th
     await route.fulfill(envelope({ id: 'second-renamed', revision: 'y' }));
   });
   await idField.fill('second-renamed');
-  await page.getByRole('button', { name: 'Review changes' }).click();
+  await reviewButton(page).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByText(/second becomes second-renamed/)).toBeVisible();
   await expect(dialog.getByText('Service reference is updated')).toBeVisible();
@@ -633,4 +647,170 @@ test('the id of a stream can be changed: validated, reviewed with its impact, th
   // The edited settings travel in the same request, so the rename is one config change.
   expect((sent as unknown as { stream: { id: string } }).stream.id).toBe('second-renamed');
   await expect(page).toHaveURL(/#\/streams\/second-renamed$/);
+});
+
+// ---- Editing in place on the pages of a stream and a multiplex ---------------------------------
+
+/** The bar at the bottom that counts the unsaved changes of all tabs. */
+const unsavedBar = (page: Page) => page.getByRole('region', { name: 'Unsaved changes' });
+
+test('edit an output on the Outputs tab: review the impact, save, and the live state stays on screen', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/streams/demo/outputs');
+  const card = page.getByRole('region', { name: 'output 1' });
+  // The live state of the output sits on top of its own settings.
+  await expect(card.locator('[data-output="ts"]')).toBeVisible();
+  await expect(unsavedBar(page)).toHaveCount(0);
+
+  await card.getByLabel(/^Max clients/).fill('7');
+  await expect(unsavedBar(page)).toContainText('1 unsaved change');
+  await reviewButton(page).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('group', { name: 'Changes' })).toContainText('max_clients');
+  await confirmSave(page);
+  await expect(page.getByText('Stream demo saved.')).toBeVisible();
+  await expect.poll(() => (streamsInFile().find((s) => s.id === 'demo')?.outputs ?? [])[0]).toMatchObject({ max_clients: 7 });
+
+  // Saving keeps the page and the live state; the bar goes away.
+  await expect(card.locator('[data-output="ts"]')).toBeVisible();
+  await expect(card.getByLabel(/^Max clients/)).toHaveValue('7');
+  await expect(unsavedBar(page)).toHaveCount(0);
+});
+
+test('changes on two tabs are saved together in one request', async ({ page }) => {
+  await login(page, 'admin');
+  let puts = 0;
+  page.on('request', (r) => {
+    if (r.method() === 'PUT' && /\/api\/v1\/streams\/demo$/.test(r.url())) puts += 1;
+  });
+  await page.goto('/#/streams/demo');
+  await page.getByLabel('Name', { exact: true }).fill('Two tabs');
+  await sectionTab(page, 'Outputs').click();
+  await page.getByRole('region', { name: 'output 1' }).getByLabel(/^Max clients/).fill('9');
+
+  await expect(unsavedBar(page)).toContainText('2 unsaved changes');
+  // The tabs that hold changes carry a dot.
+  await expect(sectionTab(page, 'Overview').getByRole('img', { name: 'unsaved changes' })).toBeVisible();
+  await expect(sectionTab(page, 'Outputs').getByRole('img', { name: 'unsaved changes' })).toBeVisible();
+  await expect(sectionTab(page, 'Inputs').getByRole('img', { name: 'unsaved changes' })).toHaveCount(0);
+
+  await reviewAndSave(page);
+  await expect(page.getByText('Stream demo saved.')).toBeVisible();
+  expect(puts).toBe(1);
+  const demo = streamsInFile().find((s) => s.id === 'demo') as unknown as { name: string; outputs: { max_clients: number }[] };
+  expect(demo.name).toBe('Two tabs');
+  expect(demo.outputs[0].max_clients).toBe(9);
+});
+
+test('discard throws the unsaved changes of every tab away', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/streams/demo');
+  const name = page.getByLabel('Name', { exact: true });
+  const before = await name.inputValue();
+  await name.fill('Throwaway');
+  await expect(unsavedBar(page)).toBeVisible();
+  await unsavedBar(page).getByRole('button', { name: 'Discard' }).click();
+  await unsavedBar(page).getByRole('button', { name: 'Yes' }).click();
+  await expect(name).toHaveValue(before);
+  await expect(unsavedBar(page)).toHaveCount(0);
+});
+
+test('leaving a page with unsaved changes asks first; moving between its tabs does not', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/streams/demo');
+  await page.getByLabel('Name', { exact: true }).fill('Unsaved name');
+  let asked = '';
+  page.once('dialog', (d) => {
+    asked = d.message();
+    void d.dismiss();
+  });
+  await page.getByRole('link', { name: 'Streams', exact: true }).first().click();
+  await expect.poll(() => asked).toContain('Discard your unsaved changes');
+  await expect(page).toHaveURL(/#\/streams\/demo$/);
+  await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Unsaved name');
+
+  // Another tab of the same page is not leaving.
+  asked = '';
+  page.on('dialog', (d) => {
+    asked = `unexpected: ${d.message()}`;
+    void d.dismiss();
+  });
+  await sectionTab(page, 'Inputs').click();
+  await expect(page).toHaveURL(/#\/streams\/demo\/inputs$/);
+  await sectionTab(page, 'Overview').click();
+  await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Unsaved name');
+  expect(asked).toBe('');
+  page.removeAllListeners('dialog');
+
+  // Accepting leaves the page.
+  page.once('dialog', (d) => void d.accept());
+  await page.getByRole('link', { name: 'Streams', exact: true }).first().click();
+  await expect(page).toHaveURL(/#\/streams$/);
+});
+
+test('an observer sees the settings as plain values, without form controls or a save bar', async ({ page }) => {
+  await login(page, 'observer');
+  await page.goto('/#/streams/demo/outputs');
+  const card = page.getByRole('region', { name: 'output 1' });
+  await expect(card.locator('[data-output="ts"]')).toBeVisible();
+  await expect(card).toContainText('Max clients');
+  await expect(card.locator('input, select, textarea')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Add output' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^Review/ })).toHaveCount(0);
+  await expect(unsavedBar(page)).toHaveCount(0);
+  await expect(page.getByText(/can look at the configuration but not change it/)).toBeVisible();
+
+  await page.goto('/#/streams/demo');
+  await expect(page.getByLabel('Name', { exact: true })).toHaveCount(0);
+  await expect(page.locator('main').getByText('Two tabs').first()).toBeVisible();
+  await page.goto('/#/multiplexes/e2e-mux/services');
+  await expect(page.locator('[data-service]').first().locator('input, select')).toHaveCount(0);
+});
+
+test('the old editor addresses open the page of the entity', async ({ page }) => {
+  await login(page, 'admin');
+  for (const [old, now] of [
+    ['/#/streams/demo/edit', /#\/streams\/demo$/],
+    ['/#/multiplexes/e2e-mux/edit', /#\/multiplexes\/e2e-mux$/],
+    ['/#/adapters/t1/edit', /#\/adapters\/t1$/],
+  ] as const) {
+    await page.goto(old);
+    await expect(page).toHaveURL(now);
+  }
+  await page.goto('/#/streams/demo');
+  await expect(page.getByLabel('Name', { exact: true })).toBeVisible();
+});
+
+test('edit a multiplex in place: a service next to its live state, two tabs saved in one change', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/multiplexes/e2e-mux/services');
+  const card = page.locator('[data-service]').first();
+  await expect(card.locator('.state')).toHaveText('On air', { timeout: 30_000 });
+  await card.getByLabel('Service name').fill('Renamed service');
+  await sectionTab(page, 'Overview').click();
+  await page.getByLabel('Name', { exact: true }).fill('E2E multiplex edited');
+  await expect(unsavedBar(page)).toContainText('2 unsaved changes');
+  await reviewAndSave(page);
+  await expect(page.getByText('Multiplex e2e-mux saved.')).toBeVisible();
+  const saved = multiplexesInFile().find((m) => m.id === 'e2e-mux') as unknown as { name: string; services: { name?: string }[] };
+  expect(saved.name).toBe('E2E multiplex edited');
+  expect(saved.services[0].name).toBe('Renamed service');
+
+  // The live state is still there, and so is the page.
+  await sectionTab(page, 'Services').click();
+  await expect(page.locator('[data-service]').first().locator('.state')).toHaveText('On air', { timeout: 30_000 });
+});
+
+test('rename a stream from the Overview tab', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/streams/e2e-new');
+  await expect(page.getByLabel(/^ID/).first()).toBeEnabled();
+  await page.getByLabel(/^ID/).first().fill('e2e-new-renamed');
+  await expect(page.getByText(/Saving renames this stream/)).toBeVisible();
+  await reviewButton(page).click();
+  await expect(page.getByRole('dialog').getByText(/e2e-new becomes e2e-new-renamed/)).toBeVisible();
+  await confirmSave(page);
+  await expect(page).toHaveURL(/#\/streams\/e2e-new-renamed$/);
+  await expect.poll(() => streamsInFile().map((s) => s.id)).toContain('e2e-new-renamed');
+  expect(streamsInFile().map((s) => s.id)).not.toContain('e2e-new');
 });

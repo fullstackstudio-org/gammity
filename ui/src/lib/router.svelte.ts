@@ -1,5 +1,8 @@
 // Tiny hash router: the route is the part after "#/". `#/streams/<id>` is the page of a stream,
-// `#/streams/<id>/<tab>` one of its tabs; `#/multiplexes/<id>` is the page of a multiplex.
+// `#/streams/<id>/<tab>` one of its tabs; `#/multiplexes/<id>` and `#/adapters/<id>` are the pages
+// of a multiplex and an adapter, with tabs the same way. The settings are edited on these pages;
+// `#/streams/+new` (and the same for multiplexes and adapters) is the page in "create" mode,
+// whose tab is `?tab=`. The old `/edit` addresses redirect to the page.
 
 import { sectionOf, type SectionKey } from './settings';
 
@@ -47,16 +50,43 @@ export function settingsHref(key: SectionKey): string {
 }
 
 
-export type StreamTab = 'overview' | 'inputs' | 'outputs' | 'analysis' | 'sessions' | 'logs' | 'config';
+export type StreamTab =
+  | 'overview'
+  | 'inputs'
+  | 'processing'
+  | 'outputs'
+  | 'epg'
+  | 'access'
+  | 'analysis'
+  | 'sessions'
+  | 'logs'
+  | 'advanced';
 
-export const streamTabs: { key: StreamTab; label: string }[] = [
-  { key: 'overview', label: 'Overview' },
-  { key: 'inputs', label: 'Inputs' },
-  { key: 'outputs', label: 'Outputs' },
+/** `settings`: the tab holds settings, so it also shows in create mode. */
+export const streamTabs: { key: StreamTab; label: string; settings?: boolean }[] = [
+  { key: 'overview', label: 'Overview', settings: true },
+  { key: 'inputs', label: 'Inputs', settings: true },
+  { key: 'processing', label: 'Processing', settings: true },
+  { key: 'outputs', label: 'Outputs', settings: true },
+  { key: 'epg', label: 'EPG', settings: true },
+  { key: 'access', label: 'Scrambling & access', settings: true },
   { key: 'analysis', label: 'Analysis' },
   { key: 'sessions', label: 'Sessions' },
   { key: 'logs', label: 'Logs' },
-  { key: 'config', label: 'Config' },
+  { key: 'advanced', label: 'Advanced' },
+];
+
+export type MuxTab = 'overview' | 'services' | 'delivery' | 'outputs' | 'access' | 'sessions' | 'analysis' | 'advanced';
+
+export const muxTabs: { key: MuxTab; label: string; settings?: boolean }[] = [
+  { key: 'overview', label: 'Overview', settings: true },
+  { key: 'services', label: 'Services', settings: true },
+  { key: 'delivery', label: 'Delivery & SI', settings: true },
+  { key: 'outputs', label: 'Outputs', settings: true },
+  { key: 'access', label: 'Access', settings: true },
+  { key: 'sessions', label: 'Sessions' },
+  { key: 'analysis', label: 'Analysis' },
+  { key: 'advanced', label: 'Advanced' },
 ];
 
 /** The tabs of the conditional access page. `/softcams` is the old address of the first one. */
@@ -67,35 +97,41 @@ export const casTabs: { key: CasTab; label: string }[] = [
   { key: 'systems', label: 'CA systems' },
 ];
 
-export type AdapterTab = 'overview' | 'services' | 'filters' | 'events';
+export type AdapterTab = 'overview' | 'tuning' | 'services' | 'filters' | 'ci' | 'events' | 'advanced';
 
-export const adapterTabs: { key: AdapterTab; label: string }[] = [
-  { key: 'overview', label: 'Overview' },
+export const adapterTabs: { key: AdapterTab; label: string; settings?: boolean }[] = [
+  { key: 'overview', label: 'Overview', settings: true },
+  { key: 'tuning', label: 'Tuning', settings: true },
   { key: 'services', label: 'Services' },
-  { key: 'filters', label: 'Filters' },
+  { key: 'filters', label: 'Filters', settings: true },
+  { key: 'ci', label: 'CI & descrambling', settings: true },
   { key: 'events', label: 'Events' },
+  { key: 'advanced', label: 'Advanced' },
 ];
 
-/** What the adapters section shows: the list, the devices, one adapter, its editor or its scan wizard. */
-export type AdapterView = 'list' | 'devices' | 'detail' | 'new' | 'edit' | 'scan';
+/** What the adapters section shows: the list, the devices, one adapter, a new one or its scan wizard. */
+export type AdapterView = 'list' | 'devices' | 'detail' | 'new' | 'scan';
 
 const fallback = routes[0];
 const STREAM_PREFIX = '/streams/';
 const MUX_PREFIX = '/multiplexes/';
 const ADAPTER_PREFIX = '/adapters/';
 
-/** The stream editor: a new stream (optionally a copy of `from`) or an existing one. */
-export type Editor = { mode: 'new'; from: string | null } | { mode: 'edit' } | null;
+/** A page in create mode: a new entity, optionally a copy of `from`. */
+export interface Creating {
+  from: string | null;
+}
 
 interface Location {
   path: string;
   /** Stream id on the stream page. */
   streamId: string | null;
   tab: StreamTab;
-  editor: Editor;
+  creating: Creating | null;
   /** Multiplex id on the multiplex page. */
   muxId: string | null;
-  muxEditor: Editor;
+  muxTab: MuxTab;
+  muxCreating: Creating | null;
   /** Adapter id on the adapter pages. */
   adapterId: string | null;
   adapterView: AdapterView;
@@ -104,24 +140,37 @@ interface Location {
   settingsSection: SectionKey;
 }
 
-/** Marks the "new stream" or "new multiplex" page; `+` cannot appear in an id. */
+/** Marks the "new" page of a stream, multiplex or adapter; `+` cannot appear in an id. */
 const NEW = '+new';
 const DEVICES = '+devices';
 
+function pick<K extends string>(list: { key: K }[], key: string | null | undefined): K {
+  return (list.find((t) => t.key === key)?.key ?? list[0].key) as K;
+}
+
 function current(): Location {
   const raw = window.location.hash.replace(/^#/, '');
-  let path = raw.startsWith('/') ? raw.split('?')[0] : '';
+  const [pathPart, queryPart = ''] = raw.split('?');
+  let path = raw.startsWith('/') ? pathPart : '';
+  const query = new URLSearchParams(queryPart);
   if (LEGACY[path]) {
     path = `/settings/${LEGACY[path]}`;
+    window.history.replaceState(null, '', `#${path}`);
+  }
+  // The separate editors are gone: their addresses open the page of the entity.
+  const edit = path.match(/^(\/(?:streams|multiplexes|adapters)\/[^/]+)\/edit$/);
+  if (edit) {
+    path = edit[1];
     window.history.replaceState(null, '', `#${path}`);
   }
   const base: Location = {
     path: fallback.path,
     streamId: null,
     tab: 'overview',
-    editor: null,
+    creating: null,
     muxId: null,
-    muxEditor: null,
+    muxTab: 'overview',
+    muxCreating: null,
     adapterId: null,
     adapterView: 'list',
     adapterTab: 'overview',
@@ -138,67 +187,89 @@ function current(): Location {
     const [id, tab] = path.slice(STREAM_PREFIX.length).split('/');
     if (id === NEW) {
       const from = tab ? decodeURIComponent(tab) : null;
-      return { ...base, path: '/streams', editor: { mode: 'new', from } };
+      return { ...base, path: '/streams', creating: { from }, tab: pick(streamTabs.filter((t) => t.settings), query.get('tab')) };
     }
-    if (tab === 'edit') {
-      return { ...base, path: '/streams', streamId: decodeURIComponent(id), editor: { mode: 'edit' } };
-    }
-    const known = streamTabs.find((t) => t.key === tab);
-    return { ...base, path: '/streams', streamId: decodeURIComponent(id), tab: known ? known.key : 'overview' };
+    // The old Config tab is Advanced now.
+    return { ...base, path: '/streams', streamId: decodeURIComponent(id), tab: pick(streamTabs, tab === 'config' ? 'advanced' : tab) };
   }
   if (path.startsWith(MUX_PREFIX) && path.length > MUX_PREFIX.length) {
     const [id, rest] = path.slice(MUX_PREFIX.length).split('/');
     if (id === NEW) {
       const from = rest ? decodeURIComponent(rest) : null;
-      return { ...base, path: '/multiplexes', muxEditor: { mode: 'new', from } };
+      return { ...base, path: '/multiplexes', muxCreating: { from }, muxTab: pick(muxTabs.filter((t) => t.settings), query.get('tab')) };
     }
-    if (rest === 'edit') {
-      return { ...base, path: '/multiplexes', muxId: decodeURIComponent(id), muxEditor: { mode: 'edit' } };
-    }
-    return { ...base, path: '/multiplexes', muxId: decodeURIComponent(id) };
+    return { ...base, path: '/multiplexes', muxId: decodeURIComponent(id), muxTab: pick(muxTabs, rest) };
   }
   if (path.startsWith(ADAPTER_PREFIX) && path.length > ADAPTER_PREFIX.length) {
     const [id, rest] = path.slice(ADAPTER_PREFIX.length).split('/');
     const adapters = { ...base, path: '/adapters' };
-    if (id === NEW) return { ...adapters, adapterView: 'new' };
+    if (id === NEW) return { ...adapters, adapterView: 'new', adapterTab: pick(adapterTabs.filter((t) => t.settings), query.get('tab')) };
     if (id === DEVICES) return { ...adapters, adapterView: 'devices' };
     const adapterId = decodeURIComponent(id);
-    if (rest === 'edit') return { ...adapters, adapterId, adapterView: 'edit' };
     if (rest === 'scan') return { ...adapters, adapterId, adapterView: 'scan' };
-    const known = adapterTabs.find((t) => t.key === rest);
-    return { ...adapters, adapterId, adapterView: 'detail', adapterTab: known ? known.key : 'overview' };
+    return { ...adapters, adapterId, adapterView: 'detail', adapterTab: pick(adapterTabs, rest) };
   }
   return { ...base, path: routes.some((r) => r.path === path) ? path : fallback.path };
 }
 
+/**
+ * Asked before the page changes, with the new address: false keeps the page (a form with unsaved
+ * changes asks first). The page that set it removes it when it goes away.
+ */
+type LeaveGuard = (next: string) => boolean;
+
 class RouterState {
-  path = $state(current().path);
-  streamId = $state<string | null>(current().streamId);
-  tab = $state<StreamTab>(current().tab);
-  editor = $state<Editor>(current().editor);
-  muxId = $state<string | null>(current().muxId);
-  muxEditor = $state<Editor>(current().muxEditor);
-  adapterId = $state<string | null>(current().adapterId);
-  adapterView = $state<AdapterView>(current().adapterView);
-  adapterTab = $state<AdapterTab>(current().adapterTab);
-  casTab = $state<CasTab>(current().casTab);
-  settingsSection = $state<SectionKey>(current().settingsSection);
+  path = $state(fallback.path);
+  streamId = $state<string | null>(null);
+  tab = $state<StreamTab>('overview');
+  creating = $state<Creating | null>(null);
+  muxId = $state<string | null>(null);
+  muxTab = $state<MuxTab>('overview');
+  muxCreating = $state<Creating | null>(null);
+  adapterId = $state<string | null>(null);
+  adapterView = $state<AdapterView>('list');
+  adapterTab = $state<AdapterTab>('overview');
+  casTab = $state<CasTab>('softcams');
+  settingsSection = $state<SectionKey>('general');
+
+  private guard: LeaveGuard | null = null;
+  private last = window.location.hash;
 
   constructor() {
+    this.apply(current());
     window.addEventListener('hashchange', () => {
-      const here = current();
-      this.path = here.path;
-      this.streamId = here.streamId;
-      this.tab = here.tab;
-      this.editor = here.editor;
-      this.muxId = here.muxId;
-      this.muxEditor = here.muxEditor;
-      this.adapterId = here.adapterId;
-      this.adapterView = here.adapterView;
-      this.adapterTab = here.adapterTab;
-      this.casTab = here.casTab;
-      this.settingsSection = here.settingsSection;
+      const next = window.location.hash;
+      if (this.guard && !this.guard(next)) {
+        // Stay: put the old address back without reacting to it.
+        window.history.replaceState(null, '', this.last || '#/');
+        return;
+      }
+      this.last = next;
+      this.apply(current());
     });
+  }
+
+  private apply(here: Location) {
+    this.path = here.path;
+    this.streamId = here.streamId;
+    this.tab = here.tab;
+    this.creating = here.creating;
+    this.muxId = here.muxId;
+    this.muxTab = here.muxTab;
+    this.muxCreating = here.muxCreating;
+    this.adapterId = here.adapterId;
+    this.adapterView = here.adapterView;
+    this.adapterTab = here.adapterTab;
+    this.casTab = here.casTab;
+    this.settingsSection = here.settingsSection;
+  }
+
+  /** Sets the question asked before leaving the page; returns the function that removes it. */
+  guardLeave(guard: LeaveGuard): () => void {
+    this.guard = guard;
+    return () => {
+      if (this.guard === guard) this.guard = null;
+    };
   }
 
   get route(): Route {
@@ -213,14 +284,9 @@ export function streamHref(id: string, tab?: StreamTab): string {
   return `#${STREAM_PREFIX}${encodeURIComponent(id)}${suffix}`;
 }
 
-/** The editor for an existing stream. */
-export function editHref(id: string): string {
-  return `#${STREAM_PREFIX}${encodeURIComponent(id)}/edit`;
-}
-
-/** The editor for a new stream, optionally starting from a copy of another one. */
-export function newStreamHref(from?: string): string {
-  return `#${STREAM_PREFIX}${NEW}${from ? `/${encodeURIComponent(from)}` : ''}`;
+/** The page in create mode for a new stream, optionally starting from a copy of another one. */
+export function newStreamHref(from?: string, tab?: StreamTab): string {
+  return `#${STREAM_PREFIX}${NEW}${from ? `/${encodeURIComponent(from)}` : ''}${tab && tab !== 'overview' ? `?tab=${tab}` : ''}`;
 }
 
 /** The conditional access page on one of its tabs. */
@@ -228,19 +294,15 @@ export function casHref(tab?: CasTab): string {
   return tab === 'systems' ? '#/cas/systems' : '#/cas';
 }
 
-/** The page of a multiplex. */
-export function muxHref(id: string): string {
-  return `#${MUX_PREFIX}${encodeURIComponent(id)}`;
+/** The page of a multiplex, optionally on one of its tabs. */
+export function muxHref(id: string, tab?: MuxTab): string {
+  const suffix = tab && tab !== 'overview' ? `/${tab}` : '';
+  return `#${MUX_PREFIX}${encodeURIComponent(id)}${suffix}`;
 }
 
-/** The editor for an existing multiplex. */
-export function muxEditHref(id: string): string {
-  return `#${MUX_PREFIX}${encodeURIComponent(id)}/edit`;
-}
-
-/** The editor for a new multiplex, optionally starting from a copy of another one. */
-export function newMuxHref(from?: string): string {
-  return `#${MUX_PREFIX}${NEW}${from ? `/${encodeURIComponent(from)}` : ''}`;
+/** The page in create mode for a new multiplex, optionally starting from a copy of another one. */
+export function newMuxHref(from?: string, tab?: MuxTab): string {
+  return `#${MUX_PREFIX}${NEW}${from ? `/${encodeURIComponent(from)}` : ''}${tab && tab !== 'overview' ? `?tab=${tab}` : ''}`;
 }
 
 /** The page of a DVB adapter, optionally on one of its tabs. */
@@ -249,14 +311,9 @@ export function adapterHref(id: string, tab?: AdapterTab): string {
   return `#${ADAPTER_PREFIX}${encodeURIComponent(id)}${suffix}`;
 }
 
-/** The editor for an existing adapter. */
-export function adapterEditHref(id: string): string {
-  return `#${ADAPTER_PREFIX}${encodeURIComponent(id)}/edit`;
-}
-
-/** The editor for a new adapter. */
-export function newAdapterHref(): string {
-  return `#${ADAPTER_PREFIX}${NEW}`;
+/** The page in create mode for a new adapter. */
+export function newAdapterHref(tab?: AdapterTab): string {
+  return `#${ADAPTER_PREFIX}${NEW}${tab && tab !== 'overview' ? `?tab=${tab}` : ''}`;
 }
 
 /** The scan wizard of an adapter. */

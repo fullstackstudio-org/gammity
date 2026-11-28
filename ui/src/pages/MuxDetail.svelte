@@ -1,30 +1,74 @@
 <script lang="ts">
-  // One multiplex in detail. The first load comes from `GET /multiplexes/{id}/status`; after that
-  // everything is live: the topic `multiplex:<id>` brings the numbers every second and the PSI/SI
-  // tree of the outgoing stream when it changes.
-  import type { MuxServiceState, MuxStatus } from '../lib/api-types';
+  // One multiplex: its live state and its settings on the same page. The first load of the state
+  // comes from `GET /multiplexes/{id}/status`; after that everything is live: the topic
+  // `multiplex:<id>` brings the numbers every second and the PSI/SI tree of the outgoing stream
+  // when it changes. The settings are edited in place in the tabs, next to the state they belong
+  // to (services with their live state, delivery with the tables, outputs with their bit rate);
+  // a bar at the bottom collects the unsaved changes and saves them in one change. Without an id
+  // the page is in create mode and shows the settings tabs only.
+  import { onMount } from 'svelte';
+  import type { MuxServiceInfo, MuxServiceState, MuxStatus, OutputInfo } from '../lib/api-types';
   import { api, ApiFailure, errorText } from '../lib/api';
   import { auth } from '../lib/auth.svelte';
-  import { bitrate, bytes, capital, clock, hex, int } from '../lib/format';
+  import { bitrate, capital, clock, hex, int } from '../lib/format';
+  import { EditSession } from '../lib/editsession.svelte';
+  import { muxKind } from '../lib/editkinds';
+  import Field from '../lib/form/Field.svelte';
+  import FormScope from '../lib/form/FormScope.svelte';
   import { live } from '../lib/live.svelte';
   import { deleteMux, muxSwitchReason, restartMux, setMuxEnabled } from '../lib/muxactions';
-  import { muxEditHref, newMuxHref, streamHref } from '../lib/router.svelte';
-  import { kindLabel } from '../lib/streamcfg';
+  import { networkLcns, newDelivery, nextLcn, nextServiceId, type CfgMux } from '../lib/muxcfg';
+  import { muxHref, muxTabs, newMuxHref, router, streamHref, type MuxTab } from '../lib/router.svelte';
+  import type { Node } from '../lib/schema';
+  import AdvancedJson from '../lib/components/AdvancedJson.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
+  import EditBar from '../lib/components/EditBar.svelte';
+  import EditNotices from '../lib/components/EditNotices.svelte';
   import Icon from '../lib/components/Icon.svelte';
   import MuxFill from '../lib/components/MuxFill.svelte';
+  import OutputStatus from '../lib/components/OutputStatus.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
-  import ScramblePanel from '../lib/components/ScramblePanel.svelte';
   import PsiTreeView from '../lib/components/PsiTreeView.svelte';
+  import ScramblePanel from '../lib/components/ScramblePanel.svelte';
   import SessionsTable from '../lib/components/SessionsTable.svelte';
+  import SettingsPanel from '../lib/components/SettingsPanel.svelte';
   import StatusMark from '../lib/components/StatusMark.svelte';
   import Switch from '../lib/components/Switch.svelte';
+  import Tabs from '../lib/components/Tabs.svelte';
 
-  let { id }: { id: string } = $props();
+  let { id, tab, from = null }: { id: string | null; tab: MuxTab; from?: string | null } = $props();
+
+  // svelte-ignore state_referenced_locally
+  const watched = id;
+  const creating = watched === null;
+
+  type Obj = Record<string, unknown>;
+
+  // ---- settings (the edit session) --------------------------------------------------------
+
+  // svelte-ignore state_referenced_locally
+  const s = creating ? new EditSession(muxKind, 'new', null, from) : new EditSession(muxKind, 'edit', watched);
+  s.goTab = (t) => {
+    window.location.hash = creating ? newMuxHref(from ?? undefined, t as MuxTab) : muxHref(watched ?? '', t as MuxTab);
+  };
+  $effect(() => s.syncCtx());
+
+  onMount(() => {
+    void s.load();
+    // A form with unsaved changes asks before the page is left; moving between the tabs is fine.
+    const here = creating ? '#/multiplexes/+new' : muxHref(watched ?? '');
+    const stay = (next: string) => next === here || next.startsWith(`${here}/`) || next.startsWith(`${here}?`);
+    return router.guardLeave((next) => !s.dirty || stay(next) || window.confirm('Discard your unsaved changes?'));
+  });
+
+  const settingsTab = $derived(muxTabs.find((t) => t.key === tab)?.settings === true);
+  const plain = $derived(!s.editable);
+
+  // ---- live state -------------------------------------------------------------------------
 
   /** The first load over REST; replaced by the live detail as soon as it arrives. */
   let loaded = $state<MuxStatus | null>(null);
-  const detail = $derived(live.muxDetails[id] ?? loaded);
+  const detail = $derived(watched ? (live.muxDetails[watched] ?? loaded) : null);
   let failure = $state<string | null>(null);
   let missing = $state(false);
   let restarting = $state(false);
@@ -32,11 +76,12 @@
   /** Output bit rates derived from the byte counters of two consecutive details. */
   let outputRates = $state<Record<string, number>>({});
 
-  const row = $derived(live.muxRows[id] ?? detail?.summary ?? null);
-  const tree = $derived(live.muxPsi[id]);
+  const row = $derived(watched ? (live.muxRows[watched] ?? detail?.summary ?? null) : null);
+  const tree = $derived(watched ? live.muxPsi[watched] : undefined);
 
   $effect(() => {
-    const muxId = id;
+    const muxId = watched;
+    if (muxId === null) return;
     let alive = true;
     loaded = null;
     failure = null;
@@ -63,7 +108,8 @@
   // Output bit rates from the byte counters of two consecutive details.
   let previous: { at: number; bytes: Record<string, number> } | null = null;
   $effect(() => {
-    const d = live.muxDetails[id];
+    if (!watched) return;
+    const d = live.muxDetails[watched];
     if (!d) return;
     const at = Date.now();
     const counters: Record<string, number> = {};
@@ -86,43 +132,115 @@
     overflow: 'Dropping packets',
   };
 
-  const outputText = {
-    running: 'Online',
-    failed: 'Error',
-    starting: 'Waiting',
-    idle: 'Idle, no viewers',
-    stopped: 'Stopped',
-    unavailable: 'Not available',
-    unsupported_codec: 'Unsupported codec',
-    disabled: 'Off',
-  } as const;
-
   /** `0x0100-0x010F`, or a dash while the service has no block. */
   function pidRange(base: number | null | undefined, end: number | null | undefined): string {
     if (base == null || end == null) return '-';
     return `${hex(base)}-${hex(end)}`;
   }
 
-  const payloadTotal = $derived(Math.max(detail?.services.reduce((n, s) => n + s.bitrate_bps, 0) ?? 0, 1));
-  const cfg = $derived(live.muxConfig[id]);
-  const lcnMode = $derived(cfg?.nit?.lcn ?? 'eacem');
+  const payloadTotal = $derived(Math.max(detail?.services.reduce((n, sv) => n + sv.bitrate_bps, 0) ?? 0, 1));
+  const cfg = $derived(watched ? live.muxConfig[watched] : undefined);
 
   async function restart() {
     restarting = true;
-    await restartMux(id);
+    await restartMux(watched ?? '');
     restarting = false;
   }
 
   async function remove() {
-    if (!row) return;
+    if (!row || !watched) return;
     removing = true;
-    const done = await deleteMux(id, row.name);
+    const done = await deleteMux(watched, row.name);
     removing = false;
     if (done) window.location.hash = '#/multiplexes';
   }
 
-  const configText = $derived(cfg ? JSON.stringify(cfg, null, 2) : '');
-  let showConfig = $state(false);
+  // ---- services ---------------------------------------------------------------------------
+
+  const svcNode = $derived<Node | undefined>(s.model && s.props.services ? s.model.shape(s.props.services).item : undefined);
+  const svcProps = $derived<Record<string, Node>>(s.model && svcNode ? (s.model.shape(svcNode).node.properties ?? {}) : {});
+  const others = $derived<CfgMux[]>(Object.values(live.muxConfig).filter((m) => m.id !== watched));
+  const liveService = (service: Obj): MuxServiceInfo | undefined => detail?.services.find((x) => x.service_id === service.service_id);
+
+  /** The streams of the config, for the picker of a service. */
+  const streamOptions = $derived(live.order.map((sid) => ({ id: sid, name: live.rows[sid]?.name ?? sid })));
+
+  function streamLabel(sid: string): string {
+    const name = live.rows[sid]?.name;
+    return name && name !== sid ? `${name} (${sid})` : sid;
+  }
+
+  function addService() {
+    const list = [...((s.draft.services as Obj[] | undefined) ?? [])];
+    const used = new Set(list.map((x) => String(x.stream ?? '')));
+    const stream = streamOptions.find((o) => !used.has(o.id))?.id ?? '';
+    const entry: Obj = { stream, service_id: nextServiceId(list as { service_id: number }[]) };
+    if ((s.draft.nit?.lcn ?? 'eacem') !== 'none') {
+      const lcns = [
+        ...list.map((x) => x.lcn).filter((n): n is number => typeof n === 'number'),
+        ...networkLcns(s.mine as Partial<CfgMux>, others),
+      ];
+      entry.lcn = nextLcn(lcns);
+    }
+    list.push(entry);
+    s.draft.services = list;
+  }
+
+  function removeService(i: number) {
+    s.draft.services = (s.draft.services as Obj[]).filter((_, n) => n !== i);
+  }
+
+  function moveService(i: number, by: -1 | 1) {
+    const list = s.draft.services as Obj[];
+    const j = i + by;
+    if (j < 0 || j >= list.length) return;
+    [list[i], list[j]] = [list[j], list[i]];
+  }
+
+  function nameOfService(service: Obj): string {
+    return (service.name as string | undefined) || (service.stream ? streamLabel(String(service.stream)) : 'New service');
+  }
+
+  // ---- delivery ---------------------------------------------------------------------------
+
+  const deliveryTypes: { key: string; label: string }[] = [
+    { key: '', label: 'Not sent' },
+    { key: 'dvb_c', label: 'DVB-C (cable)' },
+    { key: 'dvb_s', label: 'DVB-S (satellite)' },
+    { key: 'dvb_s2', label: 'DVB-S2 (satellite)' },
+    { key: 'dvb_t', label: 'DVB-T (terrestrial)' },
+  ];
+  const deliveryType = $derived<string>(s.draft?.nit?.delivery?.type ?? '');
+
+  function setDelivery(type: string) {
+    s.draft.nit = { ...(s.draft.nit ?? {}), delivery: newDelivery(type) };
+  }
+
+  // ---- what the tabs show -----------------------------------------------------------------
+
+  const tabItems = $derived(
+    muxTabs
+      .filter((t) => !creating || t.settings)
+      .map((t) => ({
+        key: t.key,
+        label: t.label,
+        count: t.key === 'sessions' ? (row?.sessions ?? 0) : t.key === 'services' && !creating ? (detail?.services.length ?? 0) : undefined,
+        dirty: s.dirtyTabs.has(t.key),
+        problems: s.problemsIn(t.key),
+      })),
+  );
+
+  /** Settings the pages draw in their own places; the rest of the schema follows on the Overview. */
+  const CLAIMED = [
+    'id', 'name', 'description', 'tags', 'enabled', 'tsid', 'onid', 'provider', 'bitrate_kbps', 'delay_ms', 'pids',
+    'services', 'network_id', 'network_name', 'charset', 'nit', 'eit', 'time', 'si', 'outputs', 'play',
+  ];
+  const moreKeys = $derived(Object.keys(s.props).filter((k) => !CLAIMED.includes(k)));
+  /** Some of those settings have a value, or a problem: the group opens by itself. */
+  const moreSet = $derived(moreKeys.some((k) => s.draft?.[k] !== undefined && s.draft?.[k] !== null && s.draft?.[k] !== ''));
+  const moreProblems = $derived(moreKeys.some((k) => (s.ctx?.under(k) ?? 0) > 0));
+  const lcnMode = $derived(cfg?.nit?.lcn ?? 'eacem');
+  const liveOutput = (item: Record<string, unknown>): OutputInfo | undefined => detail?.outputs.find((o) => o.id === item?.id);
 </script>
 
 {#snippet crumb()}
@@ -130,7 +248,10 @@
 {/snippet}
 
 {#snippet lead()}
-  {#if row}
+  {#if creating}
+    <h1 class="title display">{from ? `Duplicate ${from}` : 'New multiplex'}</h1>
+    <p class="context">{from ? 'A copy of this multiplex; nothing is saved until you create it.' : 'Combine streams into one transport stream and add it to the config file.'}</p>
+  {:else if row}
     <h1 class="title display">{row.name}</h1>
     <div class="idline">
       <span class="mono">{row.id}</span>
@@ -138,21 +259,20 @@
       {#if row.description}<span class="t-small">{row.description}</span>{/if}
     </div>
     {#if auth.canOperate}
-      <div class="edits" role="group" aria-label="Edit this multiplex">
+      <div class="edits" role="group" aria-label="Manage this multiplex">
         <span class="onoff">
           <Switch
             checked={row.enabled}
             label="Turn this multiplex {row.enabled ? 'off' : 'on'}"
             disabledReason={muxSwitchReason()}
-            onchange={(next) => void setMuxEnabled(id, row.name, next)}
+            onchange={(next) => void setMuxEnabled(watched ?? '', row.name, next)}
           />
           <span class="t-label">{row.enabled ? 'On' : 'Off'}</span>
         </span>
         {#if !auth.canAdmin}
           <!-- Operators can only turn multiplexes on and off, and restart them. -->
         {:else if live.canEditConfig}
-          <a class="btn" href={muxEditHref(id)}><Icon name="edit" size={15} /> Edit</a>
-          <a class="btn" href={newMuxHref(id)}><Icon name="copy" size={15} /> Duplicate</a>
+          <a class="btn" href={newMuxHref(watched ?? undefined)}><Icon name="copy" size={15} /> Duplicate</a>
           <ConfirmButton
             label="Delete"
             confirmText="Delete this multiplex from the config?"
@@ -162,8 +282,6 @@
           >
             {#snippet icon()}<Icon name="trash" size={15} />{/snippet}
           </ConfirmButton>
-        {:else}
-          <span class="t-small" role="note">The configuration is read-only on this server, so this multiplex cannot be edited here.</span>
         {/if}
       </div>
     {/if}
@@ -172,283 +290,424 @@
   {/if}
 {/snippet}
 
-<PageHeader {crumb} lead={missing ? undefined : lead} title={missing ? id : undefined} />
+{#snippet tabsRow()}
+  <Tabs
+    items={tabItems}
+    current={tab}
+    href={(k) => (creating ? newMuxHref(from ?? undefined, k) : muxHref(watched ?? '', k))}
+    label="Multiplex sections"
+  />
+{/snippet}
+
+<PageHeader {crumb} lead={missing || s.missing ? undefined : lead} title={missing || s.missing ? (id ?? 'Multiplex') : undefined} tabs={missing || s.missing ? undefined : tabsRow} />
 
 <div class="pg" class:stale={live.stale}>
-  {#if missing}
+  {#if missing || s.missing}
     <div class="panel gone">
       <strong>The multiplex <span class="mono">{id}</span> does not exist.</strong>
       <span class="muted">It may have been removed from the config. Go back to the list to pick another one.</span>
     </div>
-  {:else if !row && !detail}
+  {:else if !creating && !row && !detail}
     <div class="panel gone muted">{failure ?? 'Loading multiplex.'}</div>
-  {:else if row}
+  {:else if creating && !s.editable}
+    <EditNotices {s} />
+    <div class="panel gone muted">Multiplexes are added by an administrator.</div>
+  {:else if creating || row}
     {#if failure}
       <div class="panel warnbox">Could not load the details: {failure}. Check that gammity is still running.</div>
     {/if}
-    {#if detail && detail.warnings.length > 0}
-      <div class="panel warnbox">
-        <strong>Check the config:</strong>
-        <ul>
-          {#each detail.warnings as w (w)}<li>{w}</li>{/each}
-        </ul>
+    {#if settingsTab}<EditNotices {s} />{/if}
+
+    {#snippet settingsOnly(body: import('svelte').Snippet)}
+      {#if s.failure}
+        <div class="panel alert">Could not open the settings: {s.failure}</div>
+      {:else if !s.ctx || !s.loaded}
+        <div class="panel gone muted" aria-busy="true">Loading the settings.</div>
+      {:else}
+        <FormScope ctx={s.ctx}>{@render body()}</FormScope>
+      {/if}
+    {/snippet}
+
+    {#if tab === 'overview'}
+      {#if row}
+        {#if detail && detail.warnings.length > 0}
+          <div class="panel warnbox">
+            <strong>Check the config:</strong>
+            <ul>
+              {#each detail.warnings as w (w)}<li>{w}</li>{/each}
+            </ul>
+          </div>
+        {/if}
+
+        <div class="panel health">
+          <div class="h-top">
+            <div class="h-status">
+              <span class="st"><StatusMark status={row.status} size={13} /></span>
+              <span class="t-small num">TSID {row.tsid}, ONID {row.onid}{row.network_id != null ? `, network ${row.network_id}` : ''}{row.network_name ? ` (${row.network_name})` : ''}</span>
+            </div>
+            {#if auth.canOperate}
+              <ConfirmButton
+                label="Restart multiplexer"
+                confirmText="Restart the multiplexer?"
+                busy={restarting}
+                disabled={!row.enabled}
+                title={row.enabled ? 'Restart the mux task; outputs, viewers and continuity counters stay' : 'The multiplex is off'}
+                onconfirm={restart}
+              >
+                {#snippet icon()}<Icon name="restart" size={15} />{/snippet}
+              </ConfirmButton>
+            {/if}
+          </div>
+          {#if row.issue}<p class="issue">{capital(row.issue)}</p>{/if}
+
+          <div class="h-rate">
+            <div class="t-label">Bit rate, constant</div>
+            <div class="big num">
+              {row.status === 'off' ? '-' : bitrate(row.bitrate_bps)}
+              <span class="of">of {bitrate(row.target_bitrate_bps)}</span>
+            </div>
+            <MuxFill
+              payload={row.payload_bps}
+              si={row.si_bps}
+              eit={row.eit_bps}
+              nulls={row.null_bps}
+              target={row.target_bitrate_bps}
+              legend
+              height={14}
+            />
+          </div>
+
+          <dl class="facts">
+            <div>
+              <dt>Services</dt>
+              <dd class="num">{int(row.services_running)} of {int(row.services_total)} <span class="t-small">on air{row.services_waiting > 0 ? `, ${row.services_waiting} waiting` : ''}{row.services_problem > 0 ? `, ${row.services_problem} with a problem` : ''}</span></dd>
+            </div>
+            <div>
+              <dt>CC errors</dt>
+              <dd class="num" class:bad={row.cc_errors > 0}>{int(row.cc_errors)} <span class="t-small">in the outgoing stream</span></dd>
+            </div>
+            <div>
+              <dt>Viewers</dt>
+              <dd class="num">{int(row.sessions)} <span class="t-small">{row.outputs_running} of {row.outputs_total} outputs running</span></dd>
+            </div>
+            <div>
+              <dt>Multiplexer</dt>
+              <dd class="num" class:warn={(detail?.counters.restarts ?? 0) > 0}>
+                {detail ? int(detail.counters.restarts) : '-'} <span class="t-small">restarts, {detail ? int(detail.counters.slot_skips) : '-'} skipped slots</span>
+              </dd>
+            </div>
+          </dl>
+        </div>
+      {/if}
+
+      {#snippet general()}
+        <SettingsPanel title="General">
+          <div class="fgrid">
+            <Field node={s.props.id} bind:value={s.draft.id} path="id" required locked={!creating} />
+            <Field node={s.props.name} bind:value={s.draft.name} path="name" />
+            <Field node={s.props.description} bind:value={s.draft.description} path="description" />
+            <Field node={s.props.tags} bind:value={s.draft.tags} path="tags" />
+          </div>
+          {#if creating}
+            <Field node={s.props.enabled} bind:value={s.draft.enabled} path="enabled" label="Enabled (the multiplex runs)" />
+          {/if}
+        </SettingsPanel>
+        <SettingsPanel title="Transport stream">
+          <div class="fgrid">
+            <Field node={s.props.tsid} bind:value={s.draft.tsid} path="tsid" label="TSID (transport_stream_id)" required />
+            <Field node={s.props.onid} bind:value={s.draft.onid} path="onid" label="ONID (original_network_id)" required />
+            <Field node={s.props.provider} bind:value={s.draft.provider} path="provider" label="Service provider name" />
+          </div>
+        </SettingsPanel>
+        <SettingsPanel
+          title="Bit rate and timing"
+          intro="The multiplex always sends exactly this bit rate and fills the rest with null packets. The services must fit inside it; nothing is transcoded."
+        >
+          <div class="fgrid">
+            <Field node={s.props.bitrate_kbps} bind:value={s.draft.bitrate_kbps} path="bitrate_kbps" label="Constant bit rate (kbit/s)" required />
+            <Field node={s.props.delay_ms} bind:value={s.draft.delay_ms} path="delay_ms" label="Smoothing delay (ms)" />
+          </div>
+        </SettingsPanel>
+        <SettingsPanel title="Output PIDs">
+          <Field node={s.props.pids} bind:value={s.draft.pids} path="pids" bare />
+        </SettingsPanel>
+        {#if moreKeys.length > 0 && (moreSet || !plain)}
+          <details class="panel more" open={moreSet || moreProblems}>
+            <summary>More settings</summary>
+            <div class="fgrid">
+              {#each moreKeys as key (key)}
+                <Field node={s.props[key]} bind:value={s.draft[key]} path={key} />
+              {/each}
+            </div>
+          </details>
+        {/if}
+      {/snippet}
+      {@render settingsOnly(general)}
+    {:else if tab === 'services'}
+      {#snippet servicesBody()}
+        <SettingsPanel
+          title="Services"
+          intro="Each service is a program of a stream. The service ID identifies it in this multiplex; the channel number is what a receiver shows, and must be unique in the whole network."
+        >
+          {#snippet aside()}{#if !creating}Channel numbers follow the {lcnMode === 'none' ? 'NIT (none sent)' : lcnMode.replace('_', ' ').toUpperCase()} rules.{/if}{/snippet}
+          {#if s.ctx && s.ctx.at('services').length > 0}<p class="err">{s.ctx.at('services').join(' ')}</p>{/if}
+          {#each (s.draft.services ?? []) as service, i (i)}
+            {@const at = `services[${i}]`}
+            {@const bad = s.ctx?.under(at) ?? 0}
+            {@const lv = liveService(service)}
+            <section class="card" class:bad={bad > 0} aria-label="Service {i + 1}" data-service={service.service_id}>
+              <header>
+                <span class="idx num" aria-hidden="true">{i + 1}</span>
+                <strong class="svcname">{nameOfService(service)}</strong>
+                {#if bad > 0}<span class="badge" role="status">{bad} {bad === 1 ? 'problem' : 'problems'}</span>{/if}
+                <span class="sp"></span>
+                {#if !plain}
+                  <button type="button" class="ib" disabled={s.saving || i === 0} aria-label="Move service {i + 1} up" onclick={() => moveService(i, -1)}>
+                    <Icon name="up" size={16} />
+                  </button>
+                  <button type="button" class="ib" disabled={s.saving || i === s.draft.services.length - 1} aria-label="Move service {i + 1} down" onclick={() => moveService(i, 1)}>
+                    <Icon name="down" size={16} />
+                  </button>
+                  <button type="button" class="ib danger" disabled={s.saving} aria-label="Remove service {i + 1}" onclick={() => removeService(i)}>
+                    <Icon name="close" size={16} />
+                  </button>
+                {/if}
+              </header>
+              {#if !creating && detail}
+                <div class="strip">
+                  {#if lv}
+                    <span class:ok={lv.state === 'running'} class:bad={lv.state === 'pid_conflict' || lv.state === 'overflow'} class:muted={lv.state === 'waiting'} class="state">{stateText[lv.state]}</span>
+                    {#if lv.stream_status === undefined || lv.stream_status === null}
+                      <span class="bad">This stream is not in the config.</span>
+                    {:else if lv.stream_status !== 'onair'}
+                      <span><StatusMark status={lv.stream_status} size={8} /></span>
+                    {/if}
+                    <span class="fact mono"><span class="k">PIDs</span> {pidRange(lv.pid_base, lv.pid_end)}</span>
+                    <span class="fact num"><span class="k">Bit rate</span> {lv.state === 'running' || lv.bitrate_bps > 0 ? bitrate(lv.bitrate_bps) : '-'}{lv.bitrate_bps > 0 ? ` (${Math.round((lv.bitrate_bps / payloadTotal) * 100)}%)` : ''}</span>
+                    <span class="fact num" title="Time the last PCR packet waited in the multiplexer"><span class="k">Queue</span> {lv.queue_time_ms.toFixed(0)} ms</span>
+                    <span class="fact num" class:warn={lv.late_packets > 0} title="Packets that missed their due time"><span class="k">Late</span> {int(lv.late_packets)}</span>
+                    <span class="fact num" class:bad={lv.overflow_dropped > 0} title="Packets dropped: too late or the queue was full"><span class="k">Dropped</span> {int(lv.overflow_dropped)}</span>
+                    <span class="fact num" class:bad={lv.input_lagged > 0} title="Packets lost on the stream bus"><span class="k">Lagged</span> {int(lv.input_lagged)}</span>
+                    {#if lv.pid_block_exhausted > 0}<span class="bad num" title="Elementary streams left out because the PID block was full">{int(lv.pid_block_exhausted)} streams left out</span>{/if}
+                    {#if lv.scramble}<span class="scrambled" title="This service is scrambled with Simulcrypt"><Icon name="lock" size={12} /> Scrambled</span>{/if}
+                    <a class="srclink" href={streamHref(lv.stream)}>Open stream {lv.stream_name}</a>
+                  {:else}
+                    <span class="t-small">Not saved yet: its state shows here once it is saved.</span>
+                  {/if}
+                </div>
+              {/if}
+              <div class="svcgrid">
+                {#if plain}
+                  <div class="f plain">
+                    <span class="t-label">Stream</span>
+                    <span class="pv">{service.stream ? streamLabel(String(service.stream)) : '-'}</span>
+                  </div>
+                {:else}
+                  <div class="f">
+                    <label for="svc-{i}-stream">Stream<span class="req" aria-label="(required)">*</span></label>
+                    <select
+                      id="svc-{i}-stream"
+                      class="field"
+                      disabled={s.saving}
+                      aria-invalid={(s.ctx?.at(`${at}.stream`).length ?? 0) > 0}
+                      onchange={(e) => (s.draft.services[i].stream = e.currentTarget.value)}
+                    >
+                      <option value="" selected={!service.stream} disabled>Pick a stream</option>
+                      {#each streamOptions as o (o.id)}
+                        <option value={o.id} selected={service.stream === o.id}>{streamLabel(o.id)}</option>
+                      {/each}
+                      {#if service.stream && !streamOptions.some((o) => o.id === service.stream)}
+                        <option value={service.stream} selected>{service.stream} (not in the config)</option>
+                      {/if}
+                    </select>
+                    {#if (s.ctx?.at(`${at}.stream`).length ?? 0) > 0}<p class="err">{s.ctx?.at(`${at}.stream`).join(' ')}</p>{/if}
+                  </div>
+                {/if}
+                <Field node={svcProps.service_id} bind:value={s.draft.services[i].service_id} path="{at}.service_id" label="Service ID" required />
+                <Field node={svcProps.lcn} bind:value={s.draft.services[i].lcn} path="{at}.lcn" label="Channel number (LCN)" />
+                <Field node={svcProps.name} bind:value={s.draft.services[i].name} path="{at}.name" label="Service name" />
+              </div>
+              <details class="more" open={['pnr', 'provider', 'type', 'pid_base', 'eit', 'visible'].some((k) => (s.ctx?.under(`${at}.${k}`) ?? 0) > 0)}>
+                <summary>More options</summary>
+                <div class="svcgrid">
+                  <Field node={svcProps.pnr} bind:value={s.draft.services[i].pnr} path="{at}.pnr" label="Program number in the stream" />
+                  <Field node={svcProps.provider} bind:value={s.draft.services[i].provider} path="{at}.provider" label="Provider name" />
+                  <Field node={svcProps.type} bind:value={s.draft.services[i].type} path="{at}.type" label="Service type" />
+                  <Field node={svcProps.pid_base} bind:value={s.draft.services[i].pid_base} path="{at}.pid_base" label="First PID of the block" />
+                  <Field node={svcProps.eit} bind:value={s.draft.services[i].eit} path="{at}.eit" label="EIT" />
+                  <Field node={svcProps.visible} bind:value={s.draft.services[i].visible} path="{at}.visible" label="Visible in the channel list" />
+                </div>
+              </details>
+              <div class="scr">
+                <p class="t-small">ECM and EMM PIDs of a multiplex come from 0x1F00 to 0x1FFE.</p>
+                <Field node={svcProps.scramble} bind:value={s.draft.services[i].scramble} path="{at}.scramble" label="Simulcrypt scrambling" />
+              </div>
+            </section>
+          {:else}
+            {#if plain}<p class="t-small">This multiplex has no services.</p>{/if}
+          {/each}
+          {#if !plain}
+            <div class="addrow">
+              <button type="button" class="btn" disabled={s.saving} onclick={addService}>
+                <Icon name="plus" size={15} /> Add service
+              </button>
+              {#if streamOptions.length === 0}
+                <span class="t-small">There are no streams yet. Add a stream first.</span>
+              {/if}
+            </div>
+          {/if}
+        </SettingsPanel>
+        {#each (detail?.services ?? []).filter((x) => x.scramble) as x (x.service_id)}
+          {#if x.scramble}<ScramblePanel s={x.scramble} title="Service {x.service_id} scrambling" />{/if}
+        {/each}
+      {/snippet}
+      {@render settingsOnly(servicesBody)}
+    {:else if tab === 'delivery'}
+      {#snippet deliveryBody()}
+        {#if detail}
+          <section class="panel scroll" aria-label="Tables in the outgoing stream">
+            <div class="panel-head">Tables in the outgoing stream</div>
+            <table class="tbl">
+              <thead><tr><th>Table</th><th class="r">Version</th><th>Content</th></tr></thead>
+              <tbody>
+                <tr>
+                  <td><strong>PAT</strong></td>
+                  <td class="r num">{detail.si.pat_version ?? '-'}</td>
+                  <td class="num">{detail.si.pat_programs > 0 ? `${int(detail.si.pat_programs)} ${detail.si.pat_programs === 1 ? 'program' : 'programs'}` : 'Not seen yet'}</td>
+                </tr>
+                <tr>
+                  <td><strong>SDT</strong></td>
+                  <td class="r num">{detail.si.sdt_version ?? '-'}</td>
+                  <td class="num">{detail.si.sdt_services > 0 ? `${int(detail.si.sdt_services)} services` : 'Not seen yet'}</td>
+                </tr>
+                <tr>
+                  <td><strong>NIT</strong></td>
+                  <td class="r num">{detail.si.nit_version ?? '-'}</td>
+                  <td class="num">
+                    {#if detail.si.nit_version != null}
+                      {int(detail.si.nit_transport_streams)} {detail.si.nit_transport_streams === 1 ? 'transport stream' : 'transport streams'}
+                    {:else if cfg?.nit?.mode === 'off'}
+                      Turned off
+                    {:else}
+                      Not seen yet
+                    {/if}
+                  </td>
+                </tr>
+                <tr>
+                  <td><strong>EIT</strong></td>
+                  <td class="r num">-</td>
+                  <td class="num">{detail.si.eit_services > 0 ? `Present and following for ${int(detail.si.eit_services)} ${detail.si.eit_services === 1 ? 'service' : 'services'}` : 'No events yet'}</td>
+                </tr>
+                <tr>
+                  <td><strong>TDT, TOT</strong></td>
+                  <td class="r num">-</td>
+                  <td class="num">
+                    {#if detail.si.time_ms != null}{clock(detail.si.time_ms)}{detail.si.tot ? ', with local time offset' : ''}{:else}Not seen yet{/if}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <p class="t-small foot num">
+              Tables {int(detail.counters.si_packets)} packets, EIT {int(detail.counters.eit_packets)} packets,
+              {int(detail.counters.eit_deferred)} EIT sections delayed, {int(detail.counters.eit_dropped)} dropped.
+            </p>
+          </section>
+        {/if}
+        <SettingsPanel
+          title="Network"
+          intro="Multiplexes with the same network ID form one network: each lists the others in its NIT, so a receiver finds all of them in one search. Network ID and name are needed while the NIT is generated."
+        >
+          <div class="fgrid">
+            <Field node={s.props.network_id} bind:value={s.draft.network_id} path="network_id" label="Network ID" />
+            <Field node={s.props.network_name} bind:value={s.draft.network_name} path="network_name" label="Network name" />
+            <Field node={s.props.charset} bind:value={s.draft.charset} path="charset" label="Text encoding of names" />
+          </div>
+        </SettingsPanel>
+        <SettingsPanel title="Network information table">
+          <Field node={s.props.nit} bind:value={s.draft.nit} path="nit" bare skip={['delivery']} />
+        </SettingsPanel>
+        <SettingsPanel title="Delivery system">
+          {#if plain}
+            {#if deliveryType !== ''}
+              <div class="f plain">
+                <span class="t-label">Delivery system descriptor</span>
+                <span class="pv">{deliveryTypes.find((d) => d.key === deliveryType)?.label ?? deliveryType}</span>
+              </div>
+            {:else}
+              <p class="t-small">No delivery system descriptor is sent.</p>
+            {/if}
+          {:else}
+            <div class="fgrid">
+              <div class="f">
+                <label for="delivery-type">Delivery system descriptor</label>
+                <select id="delivery-type" class="field" disabled={s.saving} onchange={(e) => setDelivery(e.currentTarget.value)}>
+                  {#each deliveryTypes as t (t.key)}
+                    <option value={t.key} selected={deliveryType === t.key}>{t.label}</option>
+                  {/each}
+                </select>
+                <p class="hint">Tells receivers where this multiplex is broadcast. Leave it off when only the services matter.</p>
+              </div>
+            </div>
+          {/if}
+          {#if s.draft.nit?.delivery}
+            <Field node={s.props.nit && s.model ? (s.model.resolve(s.props.nit).node.properties?.delivery ?? {}) : {}} bind:value={s.draft.nit.delivery} path="nit.delivery" bare />
+          {/if}
+        </SettingsPanel>
+        <SettingsPanel title="Event information table">
+          <Field node={s.props.eit} bind:value={s.draft.eit} path="eit" bare />
+        </SettingsPanel>
+        <SettingsPanel title="Time">
+          <Field node={s.props.time} bind:value={s.draft.time} path="time" bare />
+        </SettingsPanel>
+        <SettingsPanel title="Table repetition">
+          <Field node={s.props.si} bind:value={s.draft.si} path="si" bare />
+        </SettingsPanel>
+      {/snippet}
+      {@render settingsOnly(deliveryBody)}
+    {:else if tab === 'outputs'}
+      {#snippet outputEntry(item: Record<string, unknown>)}
+        {#if detail}<OutputStatus output={liveOutput(item)} rate={outputRates[String(item?.id)]} sessionsHref={muxHref(watched ?? '', 'sessions')} />{/if}
+      {/snippet}
+      {#snippet outputsBody()}
+        <SettingsPanel title="Outputs" intro="The multiplexer sets the pace, so outputs send what it produces. UDP, HTTP-TS and SRT are available.">
+          <Field node={s.props.outputs} bind:value={s.draft.outputs} path="outputs" label="Outputs" headless offer={['udp', 'http_ts', 'srt']} entry={creating ? undefined : outputEntry} />
+        </SettingsPanel>
+      {/snippet}
+      {@render settingsOnly(outputsBody)}
+    {:else if tab === 'access'}
+      {#snippet accessBody()}
+        <SettingsPanel title="Access" intro="Who may watch this multiplex. Without an override the global access policy applies.">
+          <Field node={s.props.play} bind:value={s.draft.play} path="play" label="Override the access policy for this multiplex" />
+        </SettingsPanel>
+      {/snippet}
+      {@render settingsOnly(accessBody)}
+    {:else if tab === 'sessions'}
+      <div class="panel">
+        <div class="panel-head">Sessions</div>
+        <SessionsTable streamId={watched ?? ''} />
       </div>
+    {:else if tab === 'analysis'}
+      <div class="panel">
+        <div class="panel-head"><span>PSI/SI tree of the outgoing stream</span></div>
+        <div class="treebox">
+          {#if tree}
+            <PsiTreeView {tree} time_ms={detail?.si.time_ms} />
+          {:else if tree === null}
+            <p class="muted">The tree was cleared: the multiplex stopped.</p>
+          {:else}
+            <p class="muted">No tables received yet.</p>
+          {/if}
+        </div>
+      </div>
+    {:else if tab === 'advanced'}
+      {#snippet advancedBody()}
+        <AdvancedJson {s} />
+        <p class="t-small">Changes here join the unsaved changes of the other tabs. To change the whole config, use Settings, Raw JSON.</p>
+      {/snippet}
+      {@render settingsOnly(advancedBody)}
     {/if}
 
-    <div class="panel health">
-      <div class="h-top">
-        <div class="h-status">
-          <span class="st"><StatusMark status={row.status} size={13} /></span>
-          <span class="t-small num">TSID {row.tsid}, ONID {row.onid}{row.network_id != null ? `, network ${row.network_id}` : ''}{row.network_name ? ` (${row.network_name})` : ''}</span>
-        </div>
-        {#if auth.canOperate}
-          <ConfirmButton
-            label="Restart multiplexer"
-            confirmText="Restart the multiplexer?"
-            busy={restarting}
-            disabled={!row.enabled}
-            title={row.enabled ? 'Restart the mux task; outputs, viewers and continuity counters stay' : 'The multiplex is off'}
-            onconfirm={restart}
-          >
-            {#snippet icon()}<Icon name="restart" size={15} />{/snippet}
-          </ConfirmButton>
-        {/if}
-      </div>
-      {#if row.issue}<p class="issue">{capital(row.issue)}</p>{/if}
-
-      <div class="h-rate">
-        <div class="t-label">Bit rate, constant</div>
-        <div class="big num">
-          {row.status === 'off' ? '-' : bitrate(row.bitrate_bps)}
-          <span class="of">of {bitrate(row.target_bitrate_bps)}</span>
-        </div>
-        <MuxFill
-          payload={row.payload_bps}
-          si={row.si_bps}
-          eit={row.eit_bps}
-          nulls={row.null_bps}
-          target={row.target_bitrate_bps}
-          legend
-          height={14}
-        />
-      </div>
-
-      <dl class="facts">
-        <div>
-          <dt>Services</dt>
-          <dd class="num">{int(row.services_running)} of {int(row.services_total)} <span class="t-small">on air{row.services_waiting > 0 ? `, ${row.services_waiting} waiting` : ''}{row.services_problem > 0 ? `, ${row.services_problem} with a problem` : ''}</span></dd>
-        </div>
-        <div>
-          <dt>CC errors</dt>
-          <dd class="num" class:bad={row.cc_errors > 0}>{int(row.cc_errors)} <span class="t-small">in the outgoing stream</span></dd>
-        </div>
-        <div>
-          <dt>Viewers</dt>
-          <dd class="num">{int(row.sessions)} <span class="t-small">{row.outputs_running} of {row.outputs_total} outputs running</span></dd>
-        </div>
-        <div>
-          <dt>Multiplexer</dt>
-          <dd class="num" class:warn={(detail?.counters.restarts ?? 0) > 0}>
-            {detail ? int(detail.counters.restarts) : '-'} <span class="t-small">restarts, {detail ? int(detail.counters.slot_skips) : '-'} skipped slots</span>
-          </dd>
-        </div>
-      </dl>
-    </div>
-
-    <div class="panel scroll">
-      <div class="panel-head">
-        <span>Services</span>
-        <span class="t-small sub">Channel numbers follow the {lcnMode === 'none' ? 'NIT (none sent)' : lcnMode.replace('_', ' ').toUpperCase()} rules.</span>
-      </div>
-      <table class="tbl">
-        <thead>
-          <tr>
-            <th class="r">LCN</th>
-            <th>Service</th>
-            <th class="r">Service ID</th>
-            <th>Source stream</th>
-            <th>State</th>
-            <th>PIDs</th>
-            <th class="r">Bit rate</th>
-            <th class="r" title="Time the last PCR packet waited in the multiplexer">Queue</th>
-            <th class="r" title="Packets that missed their due time">Late</th>
-            <th class="r" title="Packets dropped: too late or the queue was full">Dropped</th>
-            <th class="r" title="Times the clock of the service was re-anchored">Resyncs</th>
-            <th class="r" title="Packets lost on the stream bus">Lagged</th>
-          </tr>
-        </thead>
-        <tbody>
-          {#each detail?.services ?? [] as s (s.service_id)}
-            <tr class:dim={row.status === 'off'}>
-              <td class="r num">{s.lcn ?? '-'}{#if s.lcn != null && !s.visible}<span class="t-small" title="Not shown in the channel list"> hidden</span>{/if}</td>
-              <td>
-                <strong>{s.name}</strong>
-                {#if s.scramble}
-                  <span class="scrambled" title="This service is scrambled with Simulcrypt"><Icon name="lock" size={12} /> Scrambled</span>
-                {/if}
-                {#if s.eit !== 'auto'}<span class="t-small"> EIT {s.eit}</span>{/if}
-              </td>
-              <td class="r num">{s.service_id}</td>
-              <td>
-                <a href={streamHref(s.stream)}>{s.stream_name}</a>
-                {#if s.stream_name !== s.stream}<span class="mono t-small"> {s.stream}</span>{/if}
-                {#if s.pnr != null}<span class="t-small num"> program {s.pnr}</span>{/if}
-                {#if s.stream_status === undefined || s.stream_status === null}
-                  <div class="bad t-small">This stream is not in the config.</div>
-                {:else if s.stream_status !== 'onair'}
-                  <div class="t-small"><StatusMark status={s.stream_status} size={8} /></div>
-                {/if}
-              </td>
-              <td>
-                <span class:ok={s.state === 'running'} class:bad={s.state === 'pid_conflict' || s.state === 'overflow'} class:muted={s.state === 'waiting'}>{stateText[s.state]}</span>
-                {#if s.pid_block_exhausted > 0}
-                  <div class="bad t-small num" title="Elementary streams left out because the PID block was full">{int(s.pid_block_exhausted)} streams left out</div>
-                {/if}
-              </td>
-              <td class="mono pids">{pidRange(s.pid_base, s.pid_end)}</td>
-              <td class="r num">
-                {s.state === 'running' || s.bitrate_bps > 0 ? bitrate(s.bitrate_bps) : '-'}
-                {#if s.bitrate_bps > 0}<div class="t-small">{Math.round((s.bitrate_bps / payloadTotal) * 100)}% of payload</div>{/if}
-              </td>
-              <td class="r num" title="Clock offset {s.clock_offset_ppm.toFixed(1)} ppm">{s.queue_time_ms.toFixed(0)} ms</td>
-              <td class="r num" class:warn={s.late_packets > 0}>{int(s.late_packets)}</td>
-              <td class="r num" class:bad={s.overflow_dropped > 0}>{int(s.overflow_dropped)}</td>
-              <td class="r num" class:warn={s.clock_resync > 0}>{int(s.clock_resync)}</td>
-              <td class="r num" class:bad={s.input_lagged > 0}>{int(s.input_lagged)}</td>
-            </tr>
-          {:else}
-            <tr><td colspan="12" class="empty">{detail ? 'This multiplex has no services. Add one in the editor.' : 'Loading services.'}</td></tr>
-          {/each}
-        </tbody>
-      </table>
-    </div>
-
-    {#each (detail?.services ?? []).filter((s) => s.scramble) as s (s.service_id)}
-      {#if s.scramble}<ScramblePanel s={s.scramble} title="Service {s.service_id} scrambling" />{/if}
-    {/each}
-
-    <div class="two">
-      <div class="panel scroll">
-        <div class="panel-head">Tables in the outgoing stream</div>
-        {#if detail}
-          <table class="tbl">
-            <thead><tr><th>Table</th><th class="r">Version</th><th>Content</th></tr></thead>
-            <tbody>
-              <tr>
-                <td><strong>PAT</strong></td>
-                <td class="r num">{detail.si.pat_version ?? '-'}</td>
-                <td class="num">{detail.si.pat_programs > 0 ? `${int(detail.si.pat_programs)} ${detail.si.pat_programs === 1 ? 'program' : 'programs'}` : 'Not seen yet'}</td>
-              </tr>
-              <tr>
-                <td><strong>SDT</strong></td>
-                <td class="r num">{detail.si.sdt_version ?? '-'}</td>
-                <td class="num">{detail.si.sdt_services > 0 ? `${int(detail.si.sdt_services)} services` : 'Not seen yet'}</td>
-              </tr>
-              <tr>
-                <td><strong>NIT</strong></td>
-                <td class="r num">{detail.si.nit_version ?? '-'}</td>
-                <td class="num">
-                  {#if detail.si.nit_version != null}
-                    {int(detail.si.nit_transport_streams)} {detail.si.nit_transport_streams === 1 ? 'transport stream' : 'transport streams'}
-                  {:else if cfg?.nit?.mode === 'off'}
-                    Turned off
-                  {:else}
-                    Not seen yet
-                  {/if}
-                </td>
-              </tr>
-              <tr>
-                <td><strong>EIT</strong></td>
-                <td class="r num">-</td>
-                <td class="num">{detail.si.eit_services > 0 ? `Present and following for ${int(detail.si.eit_services)} ${detail.si.eit_services === 1 ? 'service' : 'services'}` : 'No events yet'}</td>
-              </tr>
-              <tr>
-                <td><strong>TDT, TOT</strong></td>
-                <td class="r num">-</td>
-                <td class="num">
-                  {#if detail.si.time_ms != null}{clock(detail.si.time_ms)}{detail.si.tot ? ', with local time offset' : ''}{:else}Not seen yet{/if}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-          <p class="t-small foot num">
-            Tables {int(detail.counters.si_packets)} packets, EIT {int(detail.counters.eit_packets)} packets,
-            {int(detail.counters.eit_deferred)} EIT sections delayed, {int(detail.counters.eit_dropped)} dropped.
-          </p>
-        {:else}
-          <div class="empty">Loading the tables.</div>
-        {/if}
-      </div>
-
-      <div class="panel scroll">
-        <div class="panel-head">Outputs</div>
-        <table class="tbl">
-          <thead>
-            <tr><th>Output</th><th>Type</th><th>Address</th><th>Status</th><th class="r">Bit rate</th><th class="r">Sent</th><th class="r">Missed</th><th class="r">Viewers</th></tr>
-          </thead>
-          <tbody>
-            {#each detail?.outputs ?? [] as o (o.id)}
-              <tr class:dim={o.state === 'disabled'}>
-                <td><strong>{o.id}</strong></td>
-                <td><span class="tag kind">{kindLabel(o.kind)}</span></td>
-                <td class="addr mono">{o.target ?? '-'}</td>
-                <td>
-                  <span class:ok={o.state === 'running'} class:bad={o.state === 'failed'} class:muted={o.state !== 'running' && o.state !== 'failed'}>{outputText[o.state]}</span>
-                  {#if o.reason}<div class="bad small" title={o.reason}>{o.reason}</div>{/if}
-                </td>
-                <td class="r num">{o.state === 'running' && outputRates[o.id] !== undefined ? bitrate(outputRates[o.id]) : '-'}</td>
-                <td class="r num muted">{bytes(o.bytes)}</td>
-                <td class="r num" class:bad={o.dropped_chunks > 0}>{int(o.dropped_chunks)}</td>
-                <td class="r num">{int(o.sessions)}</td>
-              </tr>
-            {:else}
-              <tr><td colspan="8" class="empty">{detail ? 'This multiplex has no outputs. Add one in the editor.' : 'Loading outputs.'}</td></tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
-    </div>
-
-    <div class="panel">
-      <div class="panel-head">Sessions</div>
-      <SessionsTable streamId={id} />
-    </div>
-
-    <div class="panel">
-      <div class="panel-head">
-        <span>PSI/SI tree of the outgoing stream</span>
-      </div>
-      <div class="treebox">
-        {#if tree}
-          <PsiTreeView {tree} time_ms={detail?.si.time_ms} />
-        {:else if tree === null}
-          <p class="muted">The tree was cleared: the multiplex stopped.</p>
-        {:else}
-          <p class="muted">No tables received yet.</p>
-        {/if}
-      </div>
-    </div>
-
-    <div class="panel">
-      <div class="panel-head">
-        <span>Multiplex config, secrets hidden</span>
-        <button type="button" class="btn small copy" aria-expanded={showConfig} onclick={() => (showConfig = !showConfig)}>
-          {showConfig ? 'Hide' : 'Show'}
-        </button>
-        {#if showConfig && cfg}
-          <button type="button" class="btn small" onclick={() => void navigator.clipboard?.writeText(configText)}>
-            <Icon name="copy" size={14} /> Copy
-          </button>
-        {/if}
-      </div>
-      {#if showConfig}
-        {#if cfg}
-          <pre class="json">{configText}</pre>
-        {:else}
-          <div class="empty">The config of this multiplex is not loaded yet.</div>
-        {/if}
-      {/if}
-    </div>
+    {#if settingsTab}<EditBar {s} />{/if}
   {/if}
 </div>
 
@@ -457,7 +716,6 @@
     display: inline-flex;
     align-items: center;
     gap: 3px;
-    margin-left: 6px;
     font-size: 12px;
     font-weight: 600;
     color: var(--onair);
@@ -477,6 +735,10 @@
     font-size: 30px;
     font-weight: 600;
     line-height: 1.15;
+  }
+  .context {
+    margin: 4px 0 0;
+    color: var(--muted);
   }
   .idline {
     display: flex;
@@ -504,6 +766,10 @@
     flex-direction: column;
     gap: 4px;
     padding: 18px 20px;
+  }
+  .alert {
+    padding: 14px 16px;
+    color: var(--alarm);
   }
   .muted {
     color: var(--muted);
@@ -581,16 +847,9 @@
   .scroll {
     overflow-x: auto;
   }
-  .sub {
-    margin-left: auto;
-    font-weight: 400;
-  }
-  .dim {
-    opacity: 0.55;
-  }
   .ok {
     color: var(--onair);
-    font-weight: 500;
+    font-weight: 600;
   }
   .bad {
     color: var(--alarm);
@@ -600,60 +859,184 @@
     color: var(--caution);
     font-weight: 600;
   }
-  .pids {
-    white-space: nowrap;
-    font-size: 13px;
-  }
-  .addr {
-    max-width: 18rem;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .small {
-    font-size: 12.5px;
-    max-width: 24rem;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .empty {
-    padding: 28px 16px !important;
-    text-align: center;
-    color: var(--muted);
-  }
   .foot {
     margin: 0;
     padding: 10px 16px;
-  }
-  .two {
-    display: grid;
-    grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
-    gap: 16px;
-    align-items: start;
   }
   .treebox {
     padding: 12px 16px;
     overflow-x: auto;
   }
-  .json {
-    margin: 0;
-    max-height: 64vh;
-    overflow: auto;
-    padding: 14px 16px;
-    font-family: var(--font-mono);
-    font-size: 12.5px;
-    line-height: 1.55;
+  .fgrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+    gap: 14px 18px;
+    align-items: start;
   }
-  .copy {
+  .f {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+  .f label,
+  .f .t-label {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--muted);
+  }
+  .pv {
+    font-size: 14px;
+    overflow-wrap: anywhere;
+  }
+  .req {
+    margin-left: 3px;
+    color: var(--alarm);
+  }
+  .err {
+    margin: 0;
+    color: var(--alarm);
+    font-size: 13px;
+  }
+  .hint {
+    margin: 0;
+    color: var(--muted);
+    font-size: 12.5px;
+  }
+  .card {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 12px 14px 14px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface-2);
+  }
+  .card.bad {
+    border-color: color-mix(in srgb, var(--alarm) 55%, var(--line));
+  }
+  .card header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .idx {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .svcname {
+    font-size: 15px;
+  }
+  .badge {
+    padding: 0 7px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--alarm) 14%, var(--surface));
+    color: var(--alarm);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 18px;
+  }
+  .sp {
+    flex: 1;
+  }
+  .strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 16px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--surface);
+    font-size: 13.5px;
+  }
+  .strip .state {
+    font-weight: 600;
+  }
+  .fact {
+    display: inline-flex;
+    gap: 6px;
+  }
+  .k {
+    color: var(--muted);
+  }
+  .srclink {
     margin-left: auto;
+    font-size: 13px;
+  }
+  .svcgrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    gap: 12px 16px;
+    align-items: start;
+  }
+  .more summary {
+    cursor: pointer;
+    color: var(--muted);
+    font-size: 13.5px;
+    margin-bottom: 10px;
+  }
+  .scr {
+    margin-top: 2px;
+  }
+  .scr p {
+    margin: 0 0 6px;
+  }
+  .ib {
+    all: unset;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    border-radius: 6px;
+    cursor: pointer;
+    color: var(--muted);
+  }
+  .ib:hover:not(:disabled) {
+    background: var(--surface);
+    color: var(--ink);
+  }
+  .ib.danger:hover:not(:disabled) {
+    color: var(--alarm);
+  }
+  .ib:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+  .ib:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  .addrow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
   }
   @media (max-width: 1100px) {
-    .two {
-      grid-template-columns: minmax(0, 1fr);
-    }
     .facts {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
+  }
+  .more > summary {
+    cursor: pointer;
+    padding: 10px 16px;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .more[open] > summary {
+    border-bottom: 1px solid var(--line);
+  }
+  .more > .fgrid {
+    padding: 16px 18px 18px;
   }
 </style>

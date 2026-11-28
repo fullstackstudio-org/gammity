@@ -1,0 +1,391 @@
+// The editing state of one config entity (a stream, a multiplex or an adapter) on its page. The
+// settings are edited in place in the tabs of the page that shows the live state; this class
+// holds what those tabs share: the draft, what it is measured against, the problems, the save
+// with its review, the conflict flow and the rename.
+//
+// Saving sends the revision the form was loaded at (If-Match): when the config moved on meanwhile
+// the server answers 409 and the page offers to re-apply the edits on the latest version, or to
+// overwrite after a confirmation. Problems from the server (422) appear at their fields.
+
+import { api, ApiFailure, errorText } from './api';
+import type { ConfigView } from './api-types';
+import { FormContext } from './form/context.svelte';
+import { shortRevision } from './format';
+import { live } from './live.svelte';
+import { loadSchema, prune, validate, type Issue, type Node, type SchemaModel } from './schema';
+import { clearStoredSecrets, clone, mergeStream, stableJson } from './streamedit';
+import { toasts } from './toast.svelte';
+
+type Obj = Record<string, unknown>;
+
+/** What differs between the kinds of entity; everything else is shared. */
+export interface EditKind {
+  /** `stream`, `multiplex`, `adapter`: used in messages. */
+  noun: string;
+  /** The definition of the entity in the config schema. */
+  def: string;
+  /** REST collection path, `/streams`. */
+  base: string;
+  codes: { notFound: string; exists: string };
+  /** Drops the `streams[n].` prefix server paths carry. */
+  relative: (path: string) => string;
+  /** The tab that shows the setting at a config path. */
+  tabOf: (path: string, draft: Obj) => string;
+  /** The page of the entity (a hash). */
+  hrefOf: (id: string) => string;
+  /** The stored settings of an existing entity. */
+  read: (id: string) => Promise<{ data: Obj; revision: string }>;
+  /** The settings a new entity starts with, optionally a copy of `from`. */
+  starter: (from: string | null) => Promise<{ data: Obj; revision: string }>;
+  /** Last touch of what is sent (drops settings that do not apply to the chosen kind). */
+  finalize?: (out: Obj, draft: Obj) => Obj;
+  /** Problems the schema cannot express; checked before saving. */
+  extraIssues?: (mine: Obj, id: string | null) => Issue[];
+  /** Problems that show while editing, before the first save attempt. */
+  earlyIssues?: (mine: Obj, id: string | null) => Issue[];
+  /** The id can be changed on an existing entity (a rename that updates what refers to it). */
+  rename?: boolean;
+}
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/** Lists of entries that all have an id are compared entry by entry, so a removal is one change. */
+function byId(list: unknown[]): Map<string, unknown> | null {
+  const out = new Map<string, unknown>();
+  for (const item of list) {
+    if (!isObj(item) || typeof item.id !== 'string' || out.has(item.id)) return null;
+    out.set(item.id, item);
+  }
+  return out;
+}
+
+/** The settings that differ between two versions of an entity, as paths. */
+export function changedPaths(before: unknown, after: unknown, path = ''): string[] {
+  if (same(before, after)) return [];
+  if (isObj(before) && isObj(after)) {
+    const out: string[] = [];
+    for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+      out.push(...changedPaths(before[key], after[key], path === '' ? key : `${path}.${key}`));
+    }
+    return out;
+  }
+  if (Array.isArray(before) && Array.isArray(after)) {
+    const a = byId(before);
+    const b = byId(after);
+    const out: string[] = [];
+    if (a && b) {
+      for (const id of new Set([...a.keys(), ...b.keys()])) out.push(...changedPaths(a.get(id), b.get(id), `${path}[${id}]`));
+      // The order of the entries is a setting too.
+      if (out.length === 0) out.push(path);
+      return out;
+    }
+    const n = Math.max(before.length, after.length);
+    for (let i = 0; i < n; i += 1) out.push(...changedPaths(before[i], after[i], `${path}[${i}]`));
+    return out.length > 0 ? out : [path];
+  }
+  return [path];
+}
+
+export class EditSession {
+  model = $state.raw<SchemaModel | null>(null);
+  ctx = $state.raw<FormContext | null>(null);
+  node = $state.raw<Node | null>(null);
+  failure = $state<string | null>(null);
+  missing = $state(false);
+  loaded = $state(false);
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  draft = $state<any>({});
+  /** The pruned entity as it was loaded: what "changed" is measured against and merged from. */
+  baseObj = $state.raw<Obj>({});
+  /** The entity as the server sent it, for Discard. */
+  private raw: Obj = {};
+  revision = $state('');
+  seqAtLoad = $state(0);
+
+  attempted = $state(false);
+  saving = $state(false);
+  reviewing = $state(false);
+  serverIssues = $state.raw<Issue[]>([]);
+  general = $state<string | null>(null);
+  conflict = $state<{ revision: string | null } | null>(null);
+  /** A reason the draft cannot be saved right now (the raw JSON on screen does not parse). */
+  blocked = $state<string | null>(null);
+  /** The page shows this tab: set by the page so a problem opens the tab that holds it. */
+  goTab: (tab: string) => void = () => undefined;
+
+  // Parameter properties are set before the fields below are initialised.
+  constructor(
+    readonly kind: EditKind,
+    readonly mode: 'new' | 'edit',
+    readonly id: string | null = null,
+    readonly from: string | null = null,
+  ) {}
+
+  readonly editable = $derived(live.canEditConfig);
+
+  /** The properties of the entity in the schema. */
+  readonly props = $derived<Record<string, Node>>(
+    this.model && this.node ? (this.model.resolve(this.node).node.properties ?? {}) : {},
+  );
+
+  /** The draft as it would be saved. */
+  readonly mine = $derived.by((): Obj => {
+    if (!this.model || !this.node) return {};
+    const out = ((prune(this.model, this.node, this.draft) as Obj | undefined) ?? {}) as Obj;
+    return this.kind.finalize ? this.kind.finalize(out, this.draft) : out;
+  });
+
+  /** The settings that differ from what is stored. */
+  readonly changes = $derived(changedPaths(this.baseObj, this.mine));
+  readonly dirty = $derived(this.changes.length > 0);
+
+  /** The tabs that hold unsaved changes. */
+  readonly dirtyTabs = $derived(new Set(this.changes.map((p) => this.kind.tabOf(p, this.draft))));
+
+  // The three below call methods: the parameter properties of the constructor are set after the
+  // field initialisers have run, and only the methods read them (when the value is first used).
+
+  /** The id was changed on an existing entity: a rename. */
+  readonly renamed = $derived(this.isRenamed());
+  readonly clientIssues = $derived<Issue[]>(this.computeClientIssues());
+  readonly shown = $derived<Issue[]>(this.attempted ? [...this.clientIssues, ...this.serverIssues] : this.serverIssues);
+  /** Problems shown at the fields while editing. */
+  readonly liveIssues = $derived<Issue[]>(this.attempted ? this.shown : this.computeEarlyIssues());
+
+  private isRenamed(): boolean {
+    return this.mode === 'edit' && !!this.id && typeof this.mine.id === 'string' && this.mine.id !== this.id;
+  }
+
+  private computeClientIssues(): Issue[] {
+    const taken =
+      this.renamed && (live.streams.some((x) => x.id === this.mine.id) || live.muxes.some((m) => m.id === this.mine.id));
+    return [
+      ...(this.model && this.node ? validate(this.model, this.node, this.mine) : []),
+      ...(this.kind.rename && taken ? [{ path: 'id', message: 'A stream or multiplex with this id already exists. Pick another id.' }] : []),
+      ...(this.kind.extraIssues?.(this.mine, this.id) ?? []),
+    ];
+  }
+
+  private computeEarlyIssues(): Issue[] {
+    return [...(this.kind.earlyIssues?.(this.mine, this.id) ?? []), ...this.serverIssues];
+  }
+
+  /** How many problems each tab holds. */
+  problemsIn(tab: string): number {
+    return this.liveIssues.filter((i) => this.kind.tabOf(i.path, this.draft) === tab).length;
+  }
+
+  readonly changedElsewhere = $derived(
+    live.configChange.seq > this.seqAtLoad &&
+      live.configChange.revision !== this.revision &&
+      ['file', 'api'].includes(live.configChange.source),
+  );
+
+  /** Run in an effect of the page: keeps the form context in step with the session. */
+  syncCtx() {
+    if (!this.ctx) return;
+    this.ctx.issues = this.liveIssues;
+    this.ctx.readonly = !this.editable || this.saving;
+    this.ctx.plain = !this.editable;
+  }
+
+  /** The path of the plan request for the review dialog. */
+  get planPath(): string | undefined {
+    if (this.mode === 'new') return undefined;
+    const base = `${this.kind.base}/${encodeURIComponent(this.id ?? '')}/plan`;
+    return this.renamed ? `${base}?action=rename` : base;
+  }
+  planBody = (): unknown => (this.renamed ? { id: this.mine.id, stream: this.mine } : this.mine);
+  get before(): string {
+    return stableJson(this.baseObj, 2);
+  }
+  get after(): string {
+    return stableJson(this.mine, 2);
+  }
+
+  private async freshRevision(): Promise<string> {
+    return (await api.read<ConfigView>('/config')).revision;
+  }
+
+  /** Reads the schema and the entity. `silent` keeps the form on screen (a reload after saving). */
+  async load(silent = false) {
+    if (!silent) {
+      this.failure = null;
+      this.missing = false;
+    }
+    try {
+      const m = await loadSchema();
+      const node = m.def(this.kind.def);
+      if (!node) throw new Error(`The config schema has no ${this.kind.noun} definition.`);
+      this.model = m;
+      this.node = node;
+      if (!this.ctx) this.ctx = new FormContext(m);
+
+      const reply =
+        this.mode === 'edit' && this.id ? await this.kind.read(this.id) : await this.kind.starter(this.from);
+      this.raw = clone(reply.data);
+      this.draft = clone(reply.data);
+      this.revision = reply.revision;
+      this.baseObj = (prune(m, node, clone(reply.data)) as Obj | undefined) ?? {};
+      this.seqAtLoad = live.configChange.seq;
+      this.attempted = false;
+      this.serverIssues = [];
+      this.general = null;
+      this.conflict = null;
+      this.loaded = true;
+    } catch (e) {
+      if (e instanceof ApiFailure && e.code === this.kind.codes.notFound) this.missing = true;
+      else this.failure = errorText(e);
+    }
+  }
+
+  /** Throws the edits away. */
+  discard() {
+    this.draft = clone(this.raw);
+    this.attempted = false;
+    this.serverIssues = [];
+    this.general = null;
+    this.conflict = null;
+    this.blocked = null;
+  }
+
+  private openFirstProblem(issues: Issue[]) {
+    if (issues.length > 0) this.goTab(this.kind.tabOf(issues[0].path, this.draft));
+  }
+
+  /** Asks first: the diff and what saving does to the running channels. A new entity saves at once. */
+  review() {
+    if (this.mode === 'new') {
+      void this.save();
+      return;
+    }
+    this.attempted = true;
+    this.general = null;
+    if (this.blocked) {
+      toasts.show('warn', this.blocked);
+      return;
+    }
+    if (this.clientIssues.length > 0) {
+      this.openFirstProblem(this.clientIssues);
+      toasts.show('warn', `Some settings need attention before the ${this.kind.noun} can be saved.`);
+      return;
+    }
+    this.reviewing = true;
+  }
+
+  async save(overwrite = false) {
+    if (!this.model || !this.node || !this.editable) return;
+    this.attempted = true;
+    this.general = null;
+    if (this.blocked) {
+      toasts.show('warn', this.blocked);
+      this.reviewing = false;
+      return;
+    }
+    if (this.clientIssues.length > 0) {
+      this.openFirstProblem(this.clientIssues);
+      toasts.show('warn', `Some settings need attention before the ${this.kind.noun} can be saved.`);
+      this.reviewing = false;
+      return;
+    }
+    this.saving = true;
+    this.serverIssues = [];
+    const { noun, base } = this.kind;
+    const mine = this.mine;
+    try {
+      const rev = overwrite ? await this.freshRevision() : this.revision;
+      let reply: { data: { id?: string; revision: string } };
+      if (this.mode === 'new') {
+        reply = await api.change('POST', base, rev, mine);
+      } else if (this.renamed) {
+        // One change: the new id, the edited settings and every reference that follows the
+        // entity (multiplexes, other streams, EPG mappings).
+        reply = await api.change('POST', `${base}/${encodeURIComponent(this.id ?? '')}/rename`, rev, { id: mine.id, stream: mine });
+      } else {
+        reply = await api.change('PUT', `${base}/${encodeURIComponent(this.id ?? '')}`, rev, mine);
+      }
+      const newId = reply.data.id ?? (mine.id as string);
+      const cap = noun.charAt(0).toUpperCase() + noun.slice(1);
+      toasts.show('ok', this.mode === 'new' ? `${cap} ${newId} created.` : this.renamed ? `${cap} renamed to ${newId}.` : `${cap} ${newId} saved.`);
+      this.baseObj = mine;
+      this.revision = reply.data.revision;
+      if (this.mode === 'new' || this.renamed) {
+        window.location.hash = this.kind.hrefOf(newId);
+      } else {
+        // Stay on the page: read what was stored (secrets come back hidden, defaults filled in).
+        this.reviewing = false;
+        await this.load(true);
+      }
+    } catch (e) {
+      if (e instanceof ApiFailure) {
+        if (e.status === 409 && e.code === 'revision_conflict') {
+          this.conflict = { revision: e.revision };
+        } else if (this.renamed && (e.status === 404 || e.status === 405) && e.code !== this.kind.codes.notFound) {
+          this.general = `This server cannot rename a ${noun} yet. Nothing was renamed.`;
+        } else if (e.code === this.kind.codes.exists) {
+          this.serverIssues = [{ path: 'id', message: `A ${noun} with this id already exists. Pick another id.` }];
+          this.goTab(this.kind.tabOf('id', this.draft));
+        } else if (e.code === 'config_invalid' || e.status === 422) {
+          this.serverIssues = e.details.map((d) => ({ path: this.kind.relative(d.path), message: d.message }));
+          if (this.serverIssues.length === 0) this.general = e.message;
+          this.openFirstProblem(this.serverIssues);
+        } else if (e.code === 'config_read_only') {
+          this.general = 'The configuration is read-only on this server. Nothing was saved.';
+        } else if (e.code === this.kind.codes.notFound) {
+          this.missing = true;
+        } else {
+          this.general = e.message;
+        }
+      } else this.general = errorText(e);
+    } finally {
+      this.saving = false;
+      this.reviewing = false;
+    }
+  }
+
+  /** Reloads the latest stored version and puts the edits on top of it. */
+  async reapply() {
+    if (!this.model || !this.node) return;
+    try {
+      if (this.mode === 'new') {
+        this.revision = await this.freshRevision();
+        this.conflict = null;
+        toasts.show('info', `Reloaded the config. Your ${this.kind.noun} is unchanged; save again.`);
+        return;
+      }
+      const reply = await this.kind.read(this.id ?? '');
+      const theirs = (prune(this.model, this.node, clone(reply.data)) as Obj | undefined) ?? {};
+      const merged = mergeStream(this.baseObj, this.mine, theirs);
+      this.raw = clone(reply.data);
+      this.draft = clone(merged.value);
+      this.baseObj = theirs;
+      this.revision = reply.revision;
+      this.seqAtLoad = live.configChange.seq;
+      this.conflict = null;
+      const parts: string[] = [];
+      if (merged.theirs.length > 0) parts.push(`took the latest ${merged.theirs.join(', ')}`);
+      if (merged.mine.length > 0) parts.push(`kept your ${merged.mine.join(', ')}`);
+      if (merged.clashes.length > 0) parts.push(`both changed ${merged.clashes.join(', ')}: yours were kept`);
+      toasts.show(
+        merged.clashes.length > 0 ? 'warn' : 'ok',
+        `Reloaded revision ${shortRevision(reply.revision)}${parts.length > 0 ? `. ${parts.join('; ')}` : ''}. Check the settings and save again.`,
+        10000,
+      );
+    } catch (e) {
+      if (e instanceof ApiFailure && e.code === this.kind.codes.notFound) {
+        this.conflict = null;
+        this.missing = true;
+      } else toasts.show('bad', `Could not reload: ${errorText(e)}`);
+    }
+  }
+}
+
+/** Tidies a copy for a new entity: no stored secrets, a fresh id and name. */
+export function copyOf(data: Obj, from: string): Obj {
+  const copy = clearStoredSecrets(data) as Obj;
+  copy.id = `${from}-copy`;
+  if (typeof copy.name === 'string') copy.name = `${copy.name} (copy)`;
+  return copy;
+}

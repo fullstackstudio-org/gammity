@@ -2,7 +2,7 @@
   // One setting of the config, drawn from its schema node: the control, its label, a hint from the
   // schema description and the problems found at its path. Objects, lists and tagged unions
   // (inputs, outputs) draw their children with this same component.
-  import { getContext } from 'svelte';
+  import { getContext, type Snippet } from 'svelte';
   import Field from './Field.svelte';
   import SecretInput from './SecretInput.svelte';
   import SecretList from './SecretList.svelte';
@@ -23,6 +23,8 @@
     skip = [],
     locked = false,
     offer,
+    entry,
+    headless = false,
   }: {
     node: Node;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -40,6 +42,13 @@
     locked?: boolean;
     /** Lists of tagged unions: the types that may be added, instead of the default menu. */
     offer?: string[];
+    /**
+     * Lists of objects and tagged unions: drawn at the top of every entry, under its header. The
+     * pages put the live state of an input or output here, next to the settings of that entry.
+     */
+    entry?: Snippet<[Record<string, unknown>, number]>;
+    /** Lists of entries: no title and hint (the page already has a heading); problems still show. */
+    headless?: boolean;
   } = $props();
 
   const ctx = getContext<FormContext>(FORM);
@@ -54,6 +63,7 @@
   const text = $derived(label ?? labelOf(keyName));
   const describedby = $derived(invalid || hint ? `${uid}-m` : undefined);
   const off = $derived(ctx.readonly || locked);
+  const plain = $derived(ctx.plain);
 
   const join = (key: string) => (path === '' ? key : `${path}.${key}`);
 
@@ -92,6 +102,52 @@
   });
 
   const itemShape = $derived(shape.item ? ctx.model.shape(shape.item) : null);
+
+  // ---- plain (read-only) display ---------------------------------------------------------
+  const YES_NO = (v: unknown) => (v ? 'Yes' : 'No');
+  const SENTINEL = '***';
+  const isSet = (v: unknown) => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && v.length === 0);
+  /** A leaf setting (one value, a list of plain values or a map) shown as text. */
+  const plainLeaf = $derived(
+    shape.kind === 'boolean' ||
+      shape.kind === 'string' ||
+      shape.kind === 'integer' ||
+      shape.kind === 'number' ||
+      shape.kind === 'secret' ||
+      shape.kind === 'enum' ||
+      shape.kind === 'pid' ||
+      shape.kind === 'rtp' ||
+      shape.kind === 'hls_variant' ||
+      shape.kind === 'map' ||
+      (shape.kind === 'array' && !!itemShape && ['secret', 'string', 'pid', 'enum'].includes(itemShape.kind)),
+  );
+  const plainText = $derived.by((): string | null => {
+    const v = value;
+    switch (shape.kind) {
+      case 'boolean':
+        return v === undefined || v === null ? null : YES_NO(v);
+      case 'secret':
+        return isSet(v) ? 'Stored' : null;
+      case 'rtp':
+        return v === undefined || v === 'auto' ? null : v === true ? 'Always RTP' : v === false ? 'Never RTP' : String(v);
+      case 'hls_variant':
+        if (!isSet(v)) return null;
+        return typeof v === 'string' ? v : `${Object.keys(v)[0]}: ${Object.values(v)[0]}`;
+      case 'map': {
+        const entries = Object.entries((v ?? {}) as Record<string, unknown>);
+        if (entries.length === 0) return null;
+        return entries.map(([k, x]) => `${k}: ${x === SENTINEL ? 'stored' : Array.isArray(x) ? x.join(', ') : String(x)}`).join('\n');
+      }
+      case 'array': {
+        if (!isSet(v)) return null;
+        const list = v as unknown[];
+        if (itemShape?.kind === 'secret') return `${list.length} stored`;
+        return list.join(', ');
+      }
+      default:
+        return isSet(v) ? String(v) : null;
+    }
+  });
 
   // The suggestion list of a PID selector field.
   const PID_WORDS = ['pmt', 'pcr', 'video', 'audio', 'audio#0', 'subtitle', 'teletext', 'codec:h264', 'codec:hevc', 'codec:aac', 'codec:ac3'];
@@ -245,7 +301,14 @@
   </datalist>
 {/if}
 
-{#if shape.kind === 'boolean' && !shape.nullable}
+{#if plain && plainLeaf}
+  {#if plainText !== null}
+    <div class="f plain" class:wide={shape.kind === 'map' || shape.kind === 'array'}>
+      <span class="t-label">{text}</span>
+      <span class="pv" class:mono={shape.kind === 'pid' || shape.kind === 'array' || shape.kind === 'map'}>{plainText}</span>
+    </div>
+  {/if}
+{:else if shape.kind === 'boolean' && !shape.nullable}
   <div class="f check">
     <label class="inl">
       <input
@@ -424,18 +487,28 @@
     </div>
     {@render message()}
   </fieldset>
+{:else if plain && shape.kind === 'array' && (!value || value.length === 0)}
+  <!-- Nothing to show: an empty list of entries. -->
 {:else if shape.kind === 'array' && itemShape?.kind === 'union'}
   <div class="f wide" role="group" aria-label={text}>
-    <div class="listhead">
-      <span class="lt">{text}{#if required}<span class="req" aria-label="(required)">*</span>{/if}</span>
-    </div>
-    {@render message()}
+    {#if headless}
+      {#if invalid}<p class="err" id="{uid}-m">{messages.join(' ')}</p>{/if}
+    {:else}
+      <div class="listhead">
+        <span class="lt">{text}{#if required}<span class="req" aria-label="(required)">*</span>{/if}</span>
+      </div>
+      {@render message()}
+    {/if}
     {#each value ?? [] as item, i (i)}
       {@const itemPath = `${path}[${i}]`}
       {@const count = ctx.under(itemPath)}
       <section class="card" class:bad={count > 0} aria-label="{singular} {i + 1}">
         <header>
           <span class="idx num" aria-hidden="true">{i + 1}</span>
+          {#if plain}
+            <strong class="ctitle">{TYPE_LABEL[item?.type] ?? item?.type}{item?.id ? ` ${item.id}` : ''}</strong>
+            {#if item?.enabled === false}<span class="tag">Off</span>{/if}
+          {:else}
           <label class="sr-only" for="{uid}-t{i}">Type of {singular} {i + 1}</label>
           <select id="{uid}-t{i}" class="field typesel" disabled={off} onchange={(e) => retype(i, e.currentTarget.value)}>
             {#each itemShape.variants ?? [] as v (v.tag)}
@@ -444,7 +517,8 @@
               {/if}
             {/each}
           </select>
-          {#if hasEnabled(item)}
+          {/if}
+          {#if !plain && hasEnabled(item)}
             <label class="inl">
               <input
                 type="checkbox"
@@ -457,19 +531,23 @@
           {/if}
           {#if count > 0}<span class="badge" role="status">{count} {count === 1 ? 'problem' : 'problems'}</span>{/if}
           <span class="sp"></span>
-          <button type="button" class="ib" disabled={off || i === 0} aria-label="Move {singular} {i + 1} up" onclick={() => move(i, -1)}>
-            <Icon name="up" size={16} />
-          </button>
-          <button type="button" class="ib" disabled={off || i === value.length - 1} aria-label="Move {singular} {i + 1} down" onclick={() => move(i, 1)}>
-            <Icon name="down" size={16} />
-          </button>
-          <button type="button" class="ib danger" disabled={off} aria-label="Remove {singular} {i + 1}" onclick={() => removeAt(i)}>
-            <Icon name="close" size={16} />
-          </button>
+          {#if !plain}
+            <button type="button" class="ib" disabled={off || i === 0} aria-label="Move {singular} {i + 1} up" onclick={() => move(i, -1)}>
+              <Icon name="up" size={16} />
+            </button>
+            <button type="button" class="ib" disabled={off || i === value.length - 1} aria-label="Move {singular} {i + 1} down" onclick={() => move(i, 1)}>
+              <Icon name="down" size={16} />
+            </button>
+            <button type="button" class="ib danger" disabled={off} aria-label="Remove {singular} {i + 1}" onclick={() => removeAt(i)}>
+              <Icon name="close" size={16} />
+            </button>
+          {/if}
         </header>
+        {#if entry}<div class="entry">{@render entry(item, i)}</div>{/if}
         <Field node={shape.item as Node} bind:value={value[i]} path={itemPath} bare />
       </section>
     {/each}
+    {#if !plain}
     <div class="addrow">
       {#if offered.length > 1}
         <label class="sr-only" for="{uid}-add">Type of the new {singular}</label>
@@ -481,11 +559,16 @@
         <Icon name="plus" size={15} /> Add {singular}
       </button>
     </div>
+    {/if}
   </div>
 {:else if shape.kind === 'array' && itemShape?.kind === 'object'}
   <div class="f wide" role="group" aria-label={text}>
-    <div class="listhead"><span class="lt">{text}</span></div>
-    {@render message()}
+    {#if headless}
+      {#if invalid}<p class="err" id="{uid}-m">{messages.join(' ')}</p>{/if}
+    {:else}
+      <div class="listhead"><span class="lt">{text}</span></div>
+      {@render message()}
+    {/if}
     {#each value ?? [] as item, i (i)}
       {@const itemPath = `${path}[${i}]`}
       {@const count = ctx.under(itemPath)}
@@ -495,22 +578,27 @@
           <strong class="ctitle">{item?.id ?? item?.name ?? item?.bind ?? `${singular} ${i + 1}`}</strong>
           {#if count > 0}<span class="badge" role="status">{count} {count === 1 ? 'problem' : 'problems'}</span>{/if}
           <span class="sp"></span>
-          <button type="button" class="ib" disabled={off || i === 0} aria-label="Move {singular} {i + 1} up" onclick={() => move(i, -1)}>
-            <Icon name="up" size={16} />
-          </button>
-          <button type="button" class="ib" disabled={off || i === value.length - 1} aria-label="Move {singular} {i + 1} down" onclick={() => move(i, 1)}>
-            <Icon name="down" size={16} />
-          </button>
-          <button type="button" class="ib danger" disabled={off} aria-label="Remove {singular} {i + 1}" onclick={() => removeAt(i)}>
-            <Icon name="close" size={16} />
-          </button>
+          {#if !plain}
+            <button type="button" class="ib" disabled={off || i === 0} aria-label="Move {singular} {i + 1} up" onclick={() => move(i, -1)}>
+              <Icon name="up" size={16} />
+            </button>
+            <button type="button" class="ib" disabled={off || i === value.length - 1} aria-label="Move {singular} {i + 1} down" onclick={() => move(i, 1)}>
+              <Icon name="down" size={16} />
+            </button>
+            <button type="button" class="ib danger" disabled={off} aria-label="Remove {singular} {i + 1}" onclick={() => removeAt(i)}>
+              <Icon name="close" size={16} />
+            </button>
+          {/if}
         </header>
+        {#if entry}<div class="entry">{@render entry(item, i)}</div>{/if}
         <Field node={shape.item as Node} bind:value={value[i]} path={itemPath} bare />
       </section>
     {/each}
+    {#if !plain}
     <div class="addrow">
       <button type="button" class="btn" disabled={off} onclick={addItem}><Icon name="plus" size={15} /> Add {singular}</button>
     </div>
+    {/if}
   </div>
 {:else if shape.kind === 'map'}
   <div class="f wide" role="group" aria-label={text}>
@@ -543,6 +631,18 @@
   {@render fields(false)}
 {:else if shape.kind === 'union' && bare}
   {@render fields(false)}
+{:else if plain && (shape.kind === 'object' || shape.kind === 'union') && !bare && (value === undefined || value === null)}
+  <!-- Not set: nothing to show. -->
+{:else if plain && shape.kind === 'object' && !bare}
+  <fieldset class="f wide fset">
+    <legend>{text}</legend>
+    {@render fields(true)}
+  </fieldset>
+{:else if plain && shape.kind === 'union' && !bare}
+  <fieldset class="f wide fset">
+    <legend>{text}: {TYPE_LABEL[value?.[shape.tagKey ?? 'type']] ?? value?.[shape.tagKey ?? 'type'] ?? ''}</legend>
+    {#if value?.[shape.tagKey ?? 'type']}{@render fields(true)}{/if}
+  </fieldset>
 {:else if shape.kind === 'object' && shape.nullable}
   <fieldset class="f wide fset">
     <legend>
@@ -733,6 +833,20 @@
   }
   .card > :global(.fgrid + .more) {
     margin-top: 12px;
+  }
+  .entry {
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .f.plain {
+    gap: 2px;
+  }
+  .pv {
+    font-size: 14px;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+    white-space: pre-line;
   }
   .idx {
     display: inline-grid;

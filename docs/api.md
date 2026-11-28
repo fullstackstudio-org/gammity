@@ -630,8 +630,8 @@ The API types live in `crates/gammity-api/src/dto.rs` and derive `JsonSchema`. A
 scripts/gen-ui-types.sh   # writes schema/gammity-api.schema.json, ui/src/lib/api-types.ts and ui/src/lib/config-types.ts
 ```
 
-`config-types.ts` holds the types of the config file itself (from `schema/gammity.schema.json`). The stream editor
-does not hard-code the settings: it reads the same schema from `GET /config/schema` and draws a control per
+`config-types.ts` holds the types of the config file itself (from `schema/gammity.schema.json`). The settings on the
+stream page do not hard-code the settings: it reads the same schema from `GET /config/schema` and draws a control per
 setting, so a new setting of a stream, input or output shows up in the form without UI changes (the order of the
 fields per input and output type is in `ui/src/lib/form/layout.ts`; settings not listed there sit under "More
 options").

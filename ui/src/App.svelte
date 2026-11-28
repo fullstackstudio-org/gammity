@@ -64,15 +64,10 @@
           <page.default />
         {/await}
       {:else if router.path === '/streams'}
-        {#if router.editor}
-          {@const ed = router.editor}
-          {#await import('./pages/StreamEditor.svelte')}
-            <div class="loading" aria-busy="true">Loading the editor.</div>
-          {:then editor}
-            {#key `${ed.mode}:${router.streamId ?? ''}:${ed.mode === 'new' ? (ed.from ?? '') : ''}`}
-              <editor.default mode={ed.mode} id={router.streamId} from={ed.mode === 'new' ? ed.from : null} />
-            {/key}
-          {/await}
+        {#if router.creating}
+          {#key `new:${router.creating.from ?? ''}`}
+            <StreamDetail id={null} from={router.creating.from} tab={router.tab} />
+          {/key}
         {:else if router.streamId}
           {#key router.streamId}
             <StreamDetail id={router.streamId} tab={router.tab} />
@@ -81,37 +76,19 @@
           <Streams />
         {/if}
       {:else if router.path === '/multiplexes'}
-        {#if router.muxEditor}
-          {@const ed = router.muxEditor}
-          {#await import('./pages/MuxEditor.svelte')}
-            <div class="loading" aria-busy="true">Loading the editor.</div>
-          {:then editor}
-            {#key `${ed.mode}:${router.muxId ?? ''}:${ed.mode === 'new' ? (ed.from ?? '') : ''}`}
-              <editor.default mode={ed.mode} id={router.muxId} from={ed.mode === 'new' ? ed.from : null} />
-            {/key}
-          {/await}
-        {:else if router.muxId}
+        {#if router.muxCreating || router.muxId}
           {#await import('./pages/MuxDetail.svelte')}
             <div class="loading" aria-busy="true">Loading the multiplex.</div>
           {:then detail}
-            {#key router.muxId}
-              <detail.default id={router.muxId} />
+            {#key router.muxCreating ? `new:${router.muxCreating.from ?? ''}` : router.muxId}
+              <detail.default id={router.muxCreating ? null : router.muxId} from={router.muxCreating?.from ?? null} tab={router.muxTab} />
             {/key}
           {/await}
         {:else}
           <Multiplexes />
         {/if}
       {:else if router.path === '/adapters'}
-        {#if router.adapterView === 'new' || router.adapterView === 'edit'}
-          {@const view = router.adapterView}
-          {#await import('./pages/AdapterEditor.svelte')}
-            <div class="loading" aria-busy="true">Loading the editor.</div>
-          {:then editor}
-            {#key `${view}:${router.adapterId ?? ''}`}
-              <editor.default mode={view} id={router.adapterId} />
-            {/key}
-          {/await}
-        {:else if router.adapterView === 'scan' && router.adapterId}
+        {#if router.adapterView === 'scan' && router.adapterId}
           {#await import('./pages/AdapterScan.svelte')}
             <div class="loading" aria-busy="true">Loading the scan wizard.</div>
           {:then scan}
@@ -119,12 +96,12 @@
               <scan.default id={router.adapterId} />
             {/key}
           {/await}
-        {:else if router.adapterView === 'detail' && router.adapterId}
+        {:else if router.adapterView === 'new' || (router.adapterView === 'detail' && router.adapterId)}
           {#await import('./pages/AdapterDetail.svelte')}
             <div class="loading" aria-busy="true">Loading the adapter.</div>
           {:then detail}
-            {#key router.adapterId}
-              <detail.default id={router.adapterId} tab={router.adapterTab} />
+            {#key router.adapterView === 'new' ? 'new' : router.adapterId}
+              <detail.default id={router.adapterView === 'new' ? null : router.adapterId} tab={router.adapterTab} />
             {/key}
           {/await}
         {:else}

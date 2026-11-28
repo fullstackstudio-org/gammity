@@ -8,6 +8,11 @@ export class FormContext {
   issues = $state.raw<Issue[]>([]);
   /** The form cannot be changed (read-only config or no rights). */
   readonly = $state(false);
+  /**
+   * Show values as plain text instead of disabled controls (a viewer who may not edit): unset
+   * settings are left out and lists lose their add, move and remove buttons.
+   */
+  plain = $state(false);
   /** Values for suggestion lists, by name (`pids`, `epg_sources`, `epg_channels`, `backends`). */
   lists = $state.raw<Record<string, string[]>>({});
   /** Called when a field wants a list filled (for example the channels of an EPG source). */

@@ -6,7 +6,7 @@
     href,
     label = 'Tabs',
   }: {
-    items: { key: K; label: string; count?: number }[];
+    items: { key: K; label: string; count?: number; dirty?: boolean; problems?: number }[];
     current: K;
     href: (key: K) => string;
     label?: string;
@@ -18,6 +18,8 @@
     <a href={href(item.key)} class:active={current === item.key} aria-current={current === item.key ? 'page' : undefined}>
       {item.label}
       {#if item.count !== undefined && item.count > 0}<span class="n num">{item.count}</span>{/if}
+      {#if item.problems}<span class="n bad num" aria-label="{item.problems} problems">{item.problems}</span>{/if}
+      {#if item.dirty}<span class="dot" role="img" aria-label="unsaved changes" title="Unsaved changes"></span>{/if}
     </a>
   {/each}
 </nav>
@@ -54,6 +56,16 @@
     height: 3px;
     border-radius: 3px 3px 0 0;
     background: var(--accent);
+  }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--caution);
+  }
+  .n.bad {
+    background: var(--alarm);
+    color: var(--surface);
   }
   .n {
     font-size: 12px;
