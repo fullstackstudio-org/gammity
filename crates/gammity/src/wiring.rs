@@ -847,6 +847,7 @@ mod tests {
                 dvb: None,
                 cam: None,
                 simulcrypt: None,
+                ffmpeg: None,
             };
             let mut analyzers = StreamAnalyzers::default();
             let _ = build_stream(s, ctx, &mut analyzers);
