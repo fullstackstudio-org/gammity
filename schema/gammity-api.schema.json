@@ -474,6 +474,99 @@
       ],
       "type": "object"
     },
+    "AdapterScan": {
+      "description": "A scan as it runs, and its result (`GET /adapters/{id}/scan`, `adapter.scan`).",
+      "properties": {
+        "adapter": {
+          "description": "The adapter.",
+          "type": "string"
+        },
+        "current": {
+          "description": "The transponder being visited, counting from 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "error": {
+          "description": "Why the scan failed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "finished_ms": {
+          "description": "End, milliseconds since the Unix epoch.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "mode": {
+          "$ref": "#/$defs/ScanModeName",
+          "description": "The mode."
+        },
+        "scan_id": {
+          "description": "The id of the scan.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "services_found": {
+          "description": "Services found so far.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "started_ms": {
+          "description": "Start, milliseconds since the Unix epoch.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/ScanStateName",
+          "description": "Where it is."
+        },
+        "total": {
+          "description": "The transponders known so far (visited and queued).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transponder": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Tune"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The tuning being visited."
+        },
+        "transponders": {
+          "description": "The transponders visited, in order.",
+          "items": {
+            "$ref": "#/$defs/ScanTransponderInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "scan_id",
+        "adapter",
+        "mode",
+        "state",
+        "started_ms",
+        "current",
+        "total",
+        "services_found",
+        "transponders"
+      ],
+      "type": "object"
+    },
     "AdapterService": {
       "description": "One service of the transponder an adapter is tuned to. Names come from the air: show them\nas text.",
       "properties": {
@@ -957,6 +1050,26 @@
       ],
       "type": "object"
     },
+    "Annex": {
+      "description": "ITU-T J.83 annex of a cable channel.",
+      "oneOf": [
+        {
+          "const": "a",
+          "description": "Annex A (Europe).",
+          "type": "string"
+        },
+        {
+          "const": "b",
+          "description": "Annex B (North America).",
+          "type": "string"
+        },
+        {
+          "const": "c",
+          "description": "Annex C (Japan).",
+          "type": "string"
+        }
+      ]
+    },
     "ApiError": {
       "description": "Body of an error response (`{ \"ok\": false, \"error\": ... }`).",
       "properties": {
@@ -1089,6 +1202,41 @@
         {
           "const": "key_problem",
           "description": "The input on air descrambles but has no usable key.",
+          "type": "string"
+        }
+      ]
+    },
+    "CableModulation": {
+      "description": "Modulation of a cable channel.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Detect automatically.",
+          "type": "string"
+        },
+        {
+          "const": "qam16",
+          "description": "16-QAM.",
+          "type": "string"
+        },
+        {
+          "const": "qam32",
+          "description": "32-QAM.",
+          "type": "string"
+        },
+        {
+          "const": "qam64",
+          "description": "64-QAM.",
+          "type": "string"
+        },
+        {
+          "const": "qam128",
+          "description": "128-QAM.",
+          "type": "string"
+        },
+        {
+          "const": "qam256",
+          "description": "256-QAM.",
           "type": "string"
         }
       ]
@@ -2655,6 +2803,126 @@
       ],
       "type": "object"
     },
+    "Fec": {
+      "description": "Inner FEC / code rate.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Detect automatically.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "No FEC.",
+          "type": "string"
+        },
+        {
+          "const": "1/2",
+          "description": "1/2.",
+          "type": "string"
+        },
+        {
+          "const": "1/3",
+          "description": "1/3 (DVB-S2).",
+          "type": "string"
+        },
+        {
+          "const": "1/4",
+          "description": "1/4 (DVB-S2).",
+          "type": "string"
+        },
+        {
+          "const": "2/3",
+          "description": "2/3.",
+          "type": "string"
+        },
+        {
+          "const": "2/5",
+          "description": "2/5 (DVB-S2).",
+          "type": "string"
+        },
+        {
+          "const": "3/4",
+          "description": "3/4.",
+          "type": "string"
+        },
+        {
+          "const": "3/5",
+          "description": "3/5 (DVB-S2, DVB-T2).",
+          "type": "string"
+        },
+        {
+          "const": "4/5",
+          "description": "4/5 (DVB-S2, DVB-T2).",
+          "type": "string"
+        },
+        {
+          "const": "5/6",
+          "description": "5/6.",
+          "type": "string"
+        },
+        {
+          "const": "7/8",
+          "description": "7/8.",
+          "type": "string"
+        },
+        {
+          "const": "8/9",
+          "description": "8/9 (DVB-S2).",
+          "type": "string"
+        },
+        {
+          "const": "9/10",
+          "description": "9/10 (DVB-S2).",
+          "type": "string"
+        }
+      ]
+    },
+    "GuardInterval": {
+      "description": "OFDM guard interval.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Detect automatically.",
+          "type": "string"
+        },
+        {
+          "const": "1/32",
+          "description": "1/32.",
+          "type": "string"
+        },
+        {
+          "const": "1/16",
+          "description": "1/16.",
+          "type": "string"
+        },
+        {
+          "const": "1/8",
+          "description": "1/8.",
+          "type": "string"
+        },
+        {
+          "const": "1/4",
+          "description": "1/4.",
+          "type": "string"
+        },
+        {
+          "const": "1/128",
+          "description": "1/128 (DVB-T2).",
+          "type": "string"
+        },
+        {
+          "const": "19/128",
+          "description": "19/128 (DVB-T2).",
+          "type": "string"
+        },
+        {
+          "const": "19/256",
+          "description": "19/256 (DVB-T2).",
+          "type": "string"
+        }
+      ]
+    },
     "Hello": {
       "description": "First message of a connection.",
       "properties": {
@@ -2689,6 +2957,36 @@
         "config"
       ],
       "type": "object"
+    },
+    "Hierarchy": {
+      "description": "OFDM hierarchy.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Detect automatically.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "No hierarchy.",
+          "type": "string"
+        },
+        {
+          "const": "1",
+          "description": "Alpha 1.",
+          "type": "string"
+        },
+        {
+          "const": "2",
+          "description": "Alpha 2.",
+          "type": "string"
+        },
+        {
+          "const": "4",
+          "description": "Alpha 4.",
+          "type": "string"
+        }
+      ]
     },
     "HistoryBucket": {
       "description": "One minute of history (`history.tick` and the buckets of `GET /history`).",
@@ -4545,6 +4843,63 @@
       ],
       "type": "object"
     },
+    "Pilot": {
+      "description": "Pilot symbols.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Detect automatically.",
+          "type": "string"
+        },
+        {
+          "const": "on",
+          "description": "Pilots present.",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "No pilots.",
+          "type": "string"
+        }
+      ]
+    },
+    "Pls": {
+      "additionalProperties": false,
+      "description": "Physical layer scrambling of a DVB-S2 transponder.",
+      "properties": {
+        "code": {
+          "description": "The code, 0-262143.",
+          "format": "uint32",
+          "maximum": 262143,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mode": {
+          "$ref": "#/$defs/PlsMode",
+          "description": "Whether `code` is a root or a gold code."
+        }
+      },
+      "required": [
+        "mode",
+        "code"
+      ],
+      "type": "object"
+    },
+    "PlsMode": {
+      "description": "How a PLS code is expressed.",
+      "oneOf": [
+        {
+          "const": "root",
+          "description": "A root code (converted to the gold code the kernel wants).",
+          "type": "string"
+        },
+        {
+          "const": "gold",
+          "description": "A gold code.",
+          "type": "string"
+        }
+      ]
+    },
     "PmtInfo": {
       "description": "A PMT.",
       "properties": {
@@ -4649,6 +5004,31 @@
         "descriptors"
       ],
       "type": "object"
+    },
+    "Polarization": {
+      "description": "Polarization of a satellite signal.",
+      "oneOf": [
+        {
+          "const": "h",
+          "description": "Horizontal.",
+          "type": "string"
+        },
+        {
+          "const": "v",
+          "description": "Vertical.",
+          "type": "string"
+        },
+        {
+          "const": "l",
+          "description": "Circular left.",
+          "type": "string"
+        },
+        {
+          "const": "r",
+          "description": "Circular right.",
+          "type": "string"
+        }
+      ]
     },
     "PreviewInfo": {
       "description": "The preview of a stream; only present when the stream has an enabled preview output.",
@@ -5051,6 +5431,491 @@
           "type": "string"
         }
       ]
+    },
+    "Rolloff": {
+      "description": "Roll-off factor.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Detect automatically.",
+          "type": "string"
+        },
+        {
+          "const": "35",
+          "description": "0.35.",
+          "type": "string"
+        },
+        {
+          "const": "25",
+          "description": "0.25.",
+          "type": "string"
+        },
+        {
+          "const": "20",
+          "description": "0.20.",
+          "type": "string"
+        }
+      ]
+    },
+    "SatModulation": {
+      "description": "Modulation of a DVB-S2 transponder.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Detect automatically.",
+          "type": "string"
+        },
+        {
+          "const": "qpsk",
+          "description": "QPSK.",
+          "type": "string"
+        },
+        {
+          "const": "8psk",
+          "description": "8PSK.",
+          "type": "string"
+        },
+        {
+          "const": "16apsk",
+          "description": "16APSK.",
+          "type": "string"
+        },
+        {
+          "const": "32apsk",
+          "description": "32APSK.",
+          "type": "string"
+        }
+      ]
+    },
+    "ScanBand": {
+      "additionalProperties": false,
+      "description": "A frequency band stepped through (terrestrial and cable), with the adapter's tuning as the\ntemplate for everything but the frequency.",
+      "properties": {
+        "from_mhz": {
+          "description": "First frequency in MHz.",
+          "format": "double",
+          "type": "number"
+        },
+        "step_mhz": {
+          "description": "Step in MHz.",
+          "format": "double",
+          "type": "number"
+        },
+        "to_mhz": {
+          "description": "Last frequency in MHz.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "from_mhz",
+        "to_mhz",
+        "step_mhz"
+      ],
+      "type": "object"
+    },
+    "ScanModeName": {
+      "description": "What a scan does.",
+      "oneOf": [
+        {
+          "const": "current",
+          "description": "The tuned transponder only, without a retune; never interrupts streams.",
+          "type": "string"
+        },
+        {
+          "const": "nit",
+          "description": "The configured transponder and every transponder its NIT (actual and other) points\nat. Interrupts streams.",
+          "type": "string"
+        },
+        {
+          "const": "list",
+          "description": "The given tunings and/or a frequency band. Interrupts streams.",
+          "type": "string"
+        }
+      ]
+    },
+    "ScanOrigin": {
+      "description": "Why a transponder is in a scan.",
+      "oneOf": [
+        {
+          "const": "configured",
+          "description": "The adapter's configured transponder.",
+          "type": "string"
+        },
+        {
+          "const": "nit",
+          "description": "Announced in a NIT.",
+          "type": "string"
+        },
+        {
+          "const": "list",
+          "description": "From the request.",
+          "type": "string"
+        }
+      ]
+    },
+    "ScanRequestBody": {
+      "additionalProperties": false,
+      "description": "Body of `POST /adapters/{id}/scan`.",
+      "properties": {
+        "band": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScanBand"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "`list`: a band to step through (terrestrial and cable)."
+        },
+        "interrupt": {
+          "default": false,
+          "description": "Allow `nit` and `list` while streams read from the adapter (they lose their input\nfor the duration). Without it such a scan is refused with `409 adapter_in_use`.",
+          "type": "boolean"
+        },
+        "mode": {
+          "$ref": "#/$defs/ScanModeName",
+          "default": "current",
+          "description": "The mode (default `current`)."
+        },
+        "timeout_s": {
+          "default": 15,
+          "description": "Seconds to wait for the tables of one transponder (default 15, at most 300).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transponders": {
+          "default": [],
+          "description": "`list`: the tunings to visit (the shape of `adapters[].tune`).",
+          "items": {
+            "$ref": "#/$defs/Tune"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "ScanServiceInfo": {
+      "description": "One service found by a scan. Names come from the air: show them as text.",
+      "properties": {
+        "audio": {
+          "description": "Audio streams.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ca_system_ids": {
+          "description": "CA system ids of the PMT.",
+          "items": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "lcn": {
+          "description": "Logical channel number (NIT), if announced.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Service name (SDT).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pmt_pid": {
+          "description": "The PMT PID.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pnr": {
+          "description": "`program_number` / `service_id` (the `pnr` of a `dvb` input).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "provider": {
+          "description": "Provider name (SDT).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scrambled": {
+          "description": "Scrambled: `free_CA_mode` or CA descriptors in the PMT.",
+          "type": "boolean"
+        },
+        "service_type": {
+          "description": "`service_type` (SDT): 1 TV, 2 radio, 0x19 HD TV, ...",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "video": {
+          "description": "Video streams.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pnr",
+        "pmt_pid",
+        "scrambled",
+        "ca_system_ids",
+        "video",
+        "audio"
+      ],
+      "type": "object"
+    },
+    "ScanStarted": {
+      "description": "Answer to `POST /adapters/{id}/scan` (`202 Accepted`).",
+      "properties": {
+        "scan_id": {
+          "description": "The id of the scan.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "scan_id"
+      ],
+      "type": "object"
+    },
+    "ScanStateName": {
+      "description": "Where a scan is.",
+      "oneOf": [
+        {
+          "const": "running",
+          "description": "Running.",
+          "type": "string"
+        },
+        {
+          "const": "completed",
+          "description": "Every transponder was visited.",
+          "type": "string"
+        },
+        {
+          "const": "cancelled",
+          "description": "Cancelled (or the adapter stopped).",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Could not run (see `error`).",
+          "type": "string"
+        }
+      ]
+    },
+    "ScanStreamsRequest": {
+      "additionalProperties": false,
+      "description": "Body of `POST /adapters/{id}/scan/streams`: stream configs for services of the last scan.\nWithout `write` nothing is changed (a preview); with it the streams are added in one\nconfig change (revision required, like every mutation).",
+      "properties": {
+        "apply_tune": {
+          "default": false,
+          "description": "Required (true) for a transponder other than the configured one: the adapter is\nretuned to it in the same change.",
+          "type": "boolean"
+        },
+        "id_prefix": {
+          "default": "",
+          "description": "Put before every generated stream id.",
+          "type": "string"
+        },
+        "outputs": {
+          "default": [],
+          "description": "Output templates for every stream. Strings may hold `{id}`, `{pnr}`, `{name}` and\n`{index}` (0, 1, ... in the order of the streams).",
+          "items": true,
+          "type": "array"
+        },
+        "port_step": {
+          "default": 0,
+          "description": "Added to every `port` of the output templates per stream (0: the same port).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "services": {
+          "default": null,
+          "description": "Program numbers to make streams for (default: every service of the transponder).",
+          "items": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "transponder": {
+          "default": null,
+          "description": "Index of the transponder in the scan result (default: the configured one).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "write": {
+          "default": false,
+          "description": "Write the streams (default false: preview).",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "ScanStreamsResult": {
+      "description": "Answer of `POST /adapters/{id}/scan/streams`.",
+      "properties": {
+        "adapter_tune": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Tune"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The tuning the adapter gets (with `apply_tune`), else `null`."
+        },
+        "streams": {
+          "description": "The stream configs (written, or what would be written).",
+          "items": true,
+          "type": "array"
+        },
+        "written": {
+          "description": "Whether the streams were written.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "streams",
+        "written"
+      ],
+      "type": "object"
+    },
+    "ScanTransponderInfo": {
+      "description": "One transponder visited by a scan.",
+      "properties": {
+        "complete": {
+          "description": "PAT, every PMT, SDT actual and NIT actual were complete in time.",
+          "type": "boolean"
+        },
+        "configured": {
+          "description": "It is the adapter's configured transponder.",
+          "type": "boolean"
+        },
+        "error": {
+          "description": "Why nothing (or not everything) was found.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "locked": {
+          "description": "The frontend locked.",
+          "type": "boolean"
+        },
+        "network_id": {
+          "description": "`network_id` of the NIT actual.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "network_name": {
+          "description": "Network name of the NIT actual.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "origin": {
+          "$ref": "#/$defs/ScanOrigin",
+          "description": "Why it was visited."
+        },
+        "original_network_id": {
+          "description": "`original_network_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "services": {
+          "description": "The services, by program number.",
+          "items": {
+            "$ref": "#/$defs/ScanServiceInfo"
+          },
+          "type": "array"
+        },
+        "signal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdapterSignal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The signal at lock."
+        },
+        "summary": {
+          "description": "Short description, e.g. `11778 V 27500` or `474 MHz`.",
+          "type": "string"
+        },
+        "transport_stream_id": {
+          "description": "`transport_stream_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tune": {
+          "$ref": "#/$defs/Tune",
+          "description": "The tuning (the shape of `adapters[].tune`)."
+        }
+      },
+      "required": [
+        "tune",
+        "summary",
+        "origin",
+        "configured",
+        "locked",
+        "complete",
+        "services"
+      ],
+      "type": "object"
     },
     "SdtInfo": {
       "description": "An SDT (actual or other).",
@@ -5532,6 +6397,20 @@
           "properties": {
             "type": {
               "const": "cas.update",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/AdapterScan",
+          "description": "Progress of a scan of an adapter, at once (topic `adapter:<id>`).",
+          "properties": {
+            "type": {
+              "const": "adapter.scan",
               "type": "string"
             }
           },
@@ -6784,6 +7663,36 @@
       ],
       "type": "object"
     },
+    "TerrModulation": {
+      "description": "Modulation of a terrestrial channel.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Detect automatically.",
+          "type": "string"
+        },
+        {
+          "const": "qpsk",
+          "description": "QPSK.",
+          "type": "string"
+        },
+        {
+          "const": "qam16",
+          "description": "16-QAM.",
+          "type": "string"
+        },
+        {
+          "const": "qam64",
+          "description": "64-QAM.",
+          "type": "string"
+        },
+        {
+          "const": "qam256",
+          "description": "256-QAM (DVB-T2 only).",
+          "type": "string"
+        }
+      ]
+    },
     "TotInfo": {
       "description": "The TOT (its descriptors; the time itself is in `PsiDetail::time_ms`).",
       "properties": {
@@ -6799,6 +7708,319 @@
         "descriptors"
       ],
       "type": "object"
+    },
+    "TransmissionMode": {
+      "description": "OFDM transmission mode.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Detect automatically.",
+          "type": "string"
+        },
+        {
+          "const": "1k",
+          "description": "1k (DVB-T2).",
+          "type": "string"
+        },
+        {
+          "const": "2k",
+          "description": "2k.",
+          "type": "string"
+        },
+        {
+          "const": "4k",
+          "description": "4k (DVB-T).",
+          "type": "string"
+        },
+        {
+          "const": "8k",
+          "description": "8k.",
+          "type": "string"
+        },
+        {
+          "const": "16k",
+          "description": "16k (DVB-T2).",
+          "type": "string"
+        },
+        {
+          "const": "32k",
+          "description": "32k (DVB-T2).",
+          "type": "string"
+        }
+      ]
+    },
+    "Tune": {
+      "description": "What an adapter tunes to. The `system` key selects the variant.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "DVB-S.",
+          "properties": {
+            "fec": {
+              "$ref": "#/$defs/Fec",
+              "default": "auto",
+              "description": "Inner FEC. Default: `auto`."
+            },
+            "frequency_mhz": {
+              "description": "Transponder downlink frequency in MHz.",
+              "format": "double",
+              "type": "number"
+            },
+            "polarization": {
+              "$ref": "#/$defs/Polarization",
+              "description": "Polarization: `h`, `v`, `l` or `r`."
+            },
+            "symbol_rate": {
+              "description": "Symbol rate in kSym/s (1000-72000).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "system": {
+              "const": "dvbs",
+              "type": "string"
+            }
+          },
+          "required": [
+            "system",
+            "frequency_mhz",
+            "polarization",
+            "symbol_rate"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "DVB-S2 (also tunes DVB-S transponders).",
+          "properties": {
+            "fec": {
+              "$ref": "#/$defs/Fec",
+              "default": "auto",
+              "description": "Inner FEC. Default: `auto`."
+            },
+            "frequency_mhz": {
+              "description": "Transponder downlink frequency in MHz.",
+              "format": "double",
+              "type": "number"
+            },
+            "modulation": {
+              "$ref": "#/$defs/SatModulation",
+              "default": "auto",
+              "description": "Modulation. Default: `auto`."
+            },
+            "pilot": {
+              "$ref": "#/$defs/Pilot",
+              "default": "auto",
+              "description": "Pilot symbols. Default: `auto`."
+            },
+            "pls": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Pls"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Physical layer scrambling."
+            },
+            "polarization": {
+              "$ref": "#/$defs/Polarization",
+              "description": "Polarization: `h`, `v`, `l` or `r`."
+            },
+            "rolloff": {
+              "$ref": "#/$defs/Rolloff",
+              "default": "auto",
+              "description": "Roll-off. Default: `auto`."
+            },
+            "stream_id": {
+              "description": "Input stream id (multistream, 0-255).",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "symbol_rate": {
+              "description": "Symbol rate in kSym/s (1000-72000).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "system": {
+              "const": "dvbs2",
+              "type": "string"
+            }
+          },
+          "required": [
+            "system",
+            "frequency_mhz",
+            "polarization",
+            "symbol_rate"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "DVB-T.",
+          "properties": {
+            "bandwidth_mhz": {
+              "description": "Channel bandwidth in MHz: 5, 6, 7 or 8. Omit for automatic.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "fec": {
+              "$ref": "#/$defs/Fec",
+              "default": "auto",
+              "description": "Code rate (high priority stream). Default: `auto`."
+            },
+            "frequency_mhz": {
+              "description": "Channel centre frequency in MHz (42-870).",
+              "format": "double",
+              "type": "number"
+            },
+            "guard_interval": {
+              "$ref": "#/$defs/GuardInterval",
+              "default": "auto",
+              "description": "Guard interval. Default: `auto`."
+            },
+            "hierarchy": {
+              "$ref": "#/$defs/Hierarchy",
+              "default": "auto",
+              "description": "Hierarchy. Default: `auto`."
+            },
+            "modulation": {
+              "$ref": "#/$defs/TerrModulation",
+              "default": "auto",
+              "description": "Modulation. Default: `auto`."
+            },
+            "system": {
+              "const": "dvbt",
+              "type": "string"
+            },
+            "transmission_mode": {
+              "$ref": "#/$defs/TransmissionMode",
+              "default": "auto",
+              "description": "Transmission mode. Default: `auto`."
+            }
+          },
+          "required": [
+            "system",
+            "frequency_mhz"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "DVB-T2.",
+          "properties": {
+            "bandwidth_mhz": {
+              "description": "Channel bandwidth in MHz: 1.7, 5, 6, 7, 8 or 10. Omit for automatic.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "fec": {
+              "$ref": "#/$defs/Fec",
+              "default": "auto",
+              "description": "Code rate. Default: `auto`."
+            },
+            "frequency_mhz": {
+              "description": "Channel centre frequency in MHz (42-870).",
+              "format": "double",
+              "type": "number"
+            },
+            "guard_interval": {
+              "$ref": "#/$defs/GuardInterval",
+              "default": "auto",
+              "description": "Guard interval. Default: `auto`."
+            },
+            "hierarchy": {
+              "$ref": "#/$defs/Hierarchy",
+              "default": "auto",
+              "description": "Hierarchy. Default: `auto`."
+            },
+            "modulation": {
+              "$ref": "#/$defs/TerrModulation",
+              "default": "auto",
+              "description": "Modulation. Default: `auto`."
+            },
+            "plp_id": {
+              "description": "Physical layer pipe id (0-255).",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "system": {
+              "const": "dvbt2",
+              "type": "string"
+            },
+            "transmission_mode": {
+              "$ref": "#/$defs/TransmissionMode",
+              "default": "auto",
+              "description": "Transmission mode. Default: `auto`."
+            }
+          },
+          "required": [
+            "system",
+            "frequency_mhz"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "DVB-C.",
+          "properties": {
+            "annex": {
+              "$ref": "#/$defs/Annex",
+              "default": "a",
+              "description": "ITU-T J.83 annex. Default: `a`."
+            },
+            "fec": {
+              "$ref": "#/$defs/Fec",
+              "default": "auto",
+              "description": "Inner FEC: `auto` or `none`. Default: `auto`."
+            },
+            "frequency_mhz": {
+              "description": "Channel frequency in MHz (42-1002).",
+              "format": "double",
+              "type": "number"
+            },
+            "modulation": {
+              "$ref": "#/$defs/CableModulation",
+              "default": "auto",
+              "description": "Modulation. Default: `auto`."
+            },
+            "symbol_rate": {
+              "description": "Symbol rate in kSym/s (870-7200).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "system": {
+              "const": "dvbc",
+              "type": "string"
+            }
+          },
+          "required": [
+            "system",
+            "frequency_mhz",
+            "symbol_rate"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "UpdateUserRequest": {
       "additionalProperties": false,
@@ -6989,6 +8211,9 @@
     "adapter_row": {
       "$ref": "#/$defs/AdapterRow"
     },
+    "adapter_scan": {
+      "$ref": "#/$defs/AdapterScan"
+    },
     "adapter_services": {
       "$ref": "#/$defs/AdapterServicesInfo"
     },
@@ -7063,6 +8288,18 @@
     },
     "reload": {
       "$ref": "#/$defs/ReloadResponse"
+    },
+    "scan_request": {
+      "$ref": "#/$defs/ScanRequestBody"
+    },
+    "scan_started": {
+      "$ref": "#/$defs/ScanStarted"
+    },
+    "scan_streams_request": {
+      "$ref": "#/$defs/ScanStreamsRequest"
+    },
+    "scan_streams_result": {
+      "$ref": "#/$defs/ScanStreamsResult"
     },
     "select_input": {
       "$ref": "#/$defs/SelectInputRequest"
@@ -7141,6 +8378,11 @@
     "adapter_services",
     "adapter_device",
     "adapter_write",
+    "scan_request",
+    "scan_started",
+    "adapter_scan",
+    "scan_streams_request",
+    "scan_streams_result",
     "mux_row",
     "mux_status",
     "mux_psi",

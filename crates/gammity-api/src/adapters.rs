@@ -16,15 +16,17 @@ use gammity_config::ConfigStore;
 use gammity_config::model::{Adapter, Config, Input, Polarization, Tune};
 use gammity_dvb::{
     AdapterEvent, AdapterManager, AdapterServices, AdapterState, AdapterStatus, FilterMode,
-    FilterPlan, SignalStatus,
+    FilterPlan, ScanError, ScanMode, ScanProgress, ScanRequest, ScanState, SignalStatus,
+    TransponderOrigin,
 };
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 use crate::dto::{
     AdapterDetail, AdapterDevice, AdapterEs, AdapterEventInfo, AdapterFilterMode, AdapterFilters,
-    AdapterHistory, AdapterRow, AdapterRunState, AdapterSample, AdapterService,
-    AdapterServicesInfo, AdapterSignal, AdapterStatusInfo, AdapterUser,
+    AdapterHistory, AdapterRow, AdapterRunState, AdapterSample, AdapterScan, AdapterService,
+    AdapterServicesInfo, AdapterSignal, AdapterStatusInfo, AdapterUser, ScanModeName, ScanOrigin,
+    ScanRequestBody, ScanServiceInfo, ScanStateName, ScanTransponderInfo,
 };
 
 /// Samples kept per adapter: five minutes at one per second.
@@ -244,6 +246,95 @@ fn services_info(services: &AdapterServices) -> AdapterServicesInfo {
                 }),
             })
             .collect(),
+    }
+}
+
+fn u32_of(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// The API form of a scan.
+#[must_use]
+pub fn scan_info(p: &ScanProgress) -> AdapterScan {
+    AdapterScan {
+        scan_id: p.id,
+        adapter: p.adapter.clone(),
+        mode: match p.mode {
+            ScanMode::Current => ScanModeName::Current,
+            ScanMode::Nit => ScanModeName::Nit,
+            ScanMode::List => ScanModeName::List,
+        },
+        state: match p.state {
+            ScanState::Running => ScanStateName::Running,
+            ScanState::Completed => ScanStateName::Completed,
+            ScanState::Cancelled => ScanStateName::Cancelled,
+            ScanState::Failed => ScanStateName::Failed,
+        },
+        started_ms: ms(p.started),
+        finished_ms: p.finished.map(ms),
+        current: u32_of(p.current),
+        total: u32_of(p.total),
+        transponder: p.transponder.clone(),
+        services_found: u32_of(p.services_found()),
+        transponders: p
+            .transponders
+            .iter()
+            .map(|t| ScanTransponderInfo {
+                summary: tune_summary(&t.tune),
+                tune: t.tune.clone(),
+                origin: match t.origin {
+                    TransponderOrigin::Configured => ScanOrigin::Configured,
+                    TransponderOrigin::Nit => ScanOrigin::Nit,
+                    TransponderOrigin::List => ScanOrigin::List,
+                },
+                configured: t.configured,
+                locked: t.locked,
+                complete: t.complete,
+                error: t.error.clone(),
+                signal: t.signal.as_ref().map(signal_info),
+                transport_stream_id: t.transport_stream_id,
+                original_network_id: t.original_network_id,
+                network_id: t.network_id,
+                network_name: t.network_name.clone(),
+                services: t
+                    .services
+                    .iter()
+                    .map(|s| ScanServiceInfo {
+                        pnr: s.pnr,
+                        pmt_pid: s.pmt_pid,
+                        name: s.name.clone(),
+                        provider: s.provider.clone(),
+                        service_type: s.service_type,
+                        scrambled: s.scrambled,
+                        ca_system_ids: s.ca_system_ids.clone(),
+                        lcn: s.lcn,
+                        video: s.video,
+                        audio: s.audio,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        error: p.error.clone(),
+    }
+}
+
+/// The scan request of an API body.
+#[must_use]
+pub fn scan_request(body: &ScanRequestBody) -> ScanRequest {
+    ScanRequest {
+        mode: match body.mode {
+            ScanModeName::Current => ScanMode::Current,
+            ScanModeName::Nit => ScanMode::Nit,
+            ScanModeName::List => ScanMode::List,
+        },
+        transponders: body.transponders.clone(),
+        band: body.band.map(|b| gammity_dvb::Band {
+            from_mhz: b.from_mhz,
+            to_mhz: b.to_mhz,
+            step_mhz: b.step_mhz,
+        }),
+        interrupt: body.interrupt,
+        timeout_s: body.timeout_s,
     }
 }
 
@@ -509,6 +600,39 @@ impl AdapterHub {
     pub fn restart(&self, id: &str) -> bool {
         self.inner.manager.restart(id)
     }
+
+    /// Starts a scan of adapter `id`; returns its id.
+    ///
+    /// # Errors
+    ///
+    /// See [`AdapterManager::start_scan`].
+    pub fn start_scan(&self, id: &str, body: &ScanRequestBody) -> Result<u64, ScanError> {
+        self.inner.manager.start_scan(id, scan_request(body))
+    }
+
+    /// The running scan of adapter `id`, or the result of its last one.
+    #[must_use]
+    pub fn scan(&self, id: &str) -> Option<AdapterScan> {
+        self.inner.manager.scan(id).map(|p| scan_info(&p))
+    }
+
+    /// The running scan or the last result, as the manager keeps it.
+    #[must_use]
+    pub fn scan_progress(&self, id: &str) -> Option<Arc<ScanProgress>> {
+        self.inner.manager.scan(id)
+    }
+
+    /// Cancels the running scan of adapter `id`; false when none runs.
+    #[must_use]
+    pub fn cancel_scan(&self, id: &str) -> bool {
+        self.inner.manager.cancel_scan(id)
+    }
+
+    /// Every change of every scan, as it happens.
+    #[must_use]
+    pub fn subscribe_scans(&self) -> broadcast::Receiver<Arc<ScanProgress>> {
+        self.inner.manager.scan_updates()
+    }
 }
 
 // -- WebSocket -------------------------------------------------------------------------------
@@ -551,7 +675,13 @@ impl WsAdapters {
     /// Whether the connection wants the events of `adapter`.
     #[must_use]
     pub fn wants(&self, adapter: &str) -> bool {
-        self.list || self.details.iter().any(|d| d.id == adapter)
+        self.list || self.wants_detail(adapter)
+    }
+
+    /// Whether the connection holds the topic `adapter:<adapter>` (scan progress goes there).
+    #[must_use]
+    pub fn wants_detail(&self, adapter: &str) -> bool {
+        self.details.iter().any(|d| d.id == adapter)
     }
 
     /// Subscribes to `adapters` and sends the snapshot.
@@ -605,6 +735,11 @@ impl WsAdapters {
             sub.sent_to = None;
         }
         self.send_detail(hub, i, send);
+        // A running scan (or the last result) right away, so a dashboard that subscribes
+        // late shows it.
+        if let Some(scan) = hub.scan(id) {
+            send(&crate::dto::ServerMessage::AdapterScan(Box::new(scan)));
+        }
         Ok(())
     }
 

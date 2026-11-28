@@ -251,10 +251,16 @@ impl EpgManager {
     fn start_eit_source(&self, spec: SourceSpec, demand: Arc<Demand>) -> Option<TaskHandle> {
         let inner = &self.inner;
         let source = &spec.source;
-        let target = source.stream.clone().map(|stream| EitTarget {
-            stream,
-            input: source.input.clone(),
-        });
+        let target = match (&source.stream, &source.adapter) {
+            (Some(stream), _) => Some(EitTarget::Stream {
+                stream: stream.clone(),
+                input: source.input.clone(),
+            }),
+            (None, Some(adapter)) => Some(EitTarget::Adapter {
+                adapter: adapter.clone(),
+            }),
+            (None, None) => None,
+        };
         inner.store.register(SourceInfo {
             id: source.id.clone(),
             kind: source.kind,
@@ -263,7 +269,7 @@ impl EpgManager {
         });
         let problem = match (&inner.eit, &target) {
             (None, _) => Some("EIT extraction is not available in this process"),
-            (_, None) => Some("the source names no stream"),
+            (_, None) => Some("the source names no stream or adapter"),
             _ => None,
         };
         if let Some(problem) = problem {

@@ -766,6 +766,24 @@ async fn next_adapter_event(
     }
 }
 
+/// The next scan update; `None` when updates were missed (the next one carries the whole
+/// state anyway). Without a hub this never completes.
+async fn next_scan_update(
+    rx: &mut Option<broadcast::Receiver<Arc<gammity_dvb::ScanProgress>>>,
+) -> Option<Arc<gammity_dvb::ScanProgress>> {
+    let Some(receiver) = rx.as_mut() else {
+        return std::future::pending().await;
+    };
+    match receiver.recv().await {
+        Ok(update) => Some(update),
+        Err(broadcast::error::RecvError::Lagged(_)) => None,
+        Err(broadcast::error::RecvError::Closed) => {
+            *rx = None;
+            None
+        }
+    }
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -833,6 +851,7 @@ where
         .map(gammity_output::PreviewRegistry::subscribe);
     let mut adapter_events = api.adapters().map(crate::AdapterHub::subscribe);
     let mut cas_events = api.cas().map(crate::CasHub::subscribe);
+    let mut scan_updates = api.adapters().map(crate::AdapterHub::subscribe_scans);
     let mut adapter_tick = tokio::time::interval(Duration::from_secs(1));
     adapter_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut flush = tokio::time::interval(limits.log_flush);
@@ -936,6 +955,15 @@ where
                         || conn.details.iter().any(|d| d.stream == event.stream))
                 {
                     conn.send(&ServerMessage::StreamEvent((*event).clone()));
+                }
+            }
+            update = next_scan_update(&mut scan_updates) => {
+                if let Some(update) = update
+                    && conn.adapters.wants_detail(&update.adapter)
+                {
+                    conn.send(&ServerMessage::AdapterScan(Box::new(
+                        crate::adapters::scan_info(&update),
+                    )));
                 }
             }
             _ = adapter_tick.tick() => {

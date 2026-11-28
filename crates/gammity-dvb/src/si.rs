@@ -19,13 +19,15 @@ use gammity_ts::{
     Cat, KnownDescriptor, Nit, Pat, Pmt, Sdt, SectionAssembler, TsPacket,
     descriptor::Descriptor,
     psi::{
-        PsiError, TABLE_ID_CAT, TABLE_ID_NIT_ACTUAL, TABLE_ID_PAT, TABLE_ID_PMT,
-        TABLE_ID_SDT_ACTUAL, pmt::StreamKind,
+        PsiError, TABLE_ID_CAT, TABLE_ID_NIT_ACTUAL, TABLE_ID_NIT_OTHER, TABLE_ID_PAT,
+        TABLE_ID_PMT, TABLE_ID_SDT_ACTUAL, pmt::StreamKind,
     },
 };
 
 /// Most services (programs) kept per transponder.
 pub const MAX_SERVICES: usize = 1024;
+/// Most other networks whose NIT is kept (NIT other).
+pub const MAX_OTHER_NETWORKS: usize = 32;
 
 /// PID of the PAT.
 pub const PAT_PID: u16 = 0x0000;
@@ -176,6 +178,9 @@ pub struct AdapterServices {
     pub cat: Option<CatInfo>,
     /// The NIT actual, once complete.
     pub nit: Option<Arc<Nit>>,
+    /// The NIT other of every other network, by `network_id`, once complete (at most
+    /// [`MAX_OTHER_NETWORKS`]).
+    pub nit_other: BTreeMap<u16, Arc<Nit>>,
 }
 
 impl AdapterServices {
@@ -354,6 +359,7 @@ pub struct SiMonitor {
     cat: Collector<Cat>,
     sdt: Collector<Sdt>,
     nit: Collector<Nit>,
+    nit_other: HashMap<u16, Collector<Nit>>,
     /// PMT PID -> the programs whose PMT it carries.
     pmt_pids: BTreeMap<u16, BTreeSet<u16>>,
     sdt_entries: BTreeMap<u16, SdtEntry>,
@@ -385,6 +391,7 @@ impl SiMonitor {
             cat: Collector::default(),
             sdt: Collector::default(),
             nit: Collector::default(),
+            nit_other: HashMap::new(),
             pmt_pids: BTreeMap::new(),
             sdt_entries: BTreeMap::new(),
             services: AdapterServices::default(),
@@ -411,6 +418,7 @@ impl SiMonitor {
         self.cat = Collector::default();
         self.sdt = Collector::default();
         self.nit = Collector::default();
+        self.nit_other.clear();
         self.pmt_pids.clear();
         self.sdt_entries.clear();
         self.services = AdapterServices {
@@ -502,6 +510,26 @@ impl SiMonitor {
                     .and_then(|t| self.nit.push(t, section))
                 {
                     self.services.nit = Some(Arc::new(nit));
+                    self.changed = true;
+                }
+            }
+            (NIT_PID, TABLE_ID_NIT_OTHER) => {
+                let Ok(nit) = Nit::parse(section) else {
+                    return;
+                };
+                let network = nit.network_id;
+                if !self.nit_other.contains_key(&network)
+                    && self.nit_other.len() >= MAX_OTHER_NETWORKS
+                {
+                    return;
+                }
+                if let Some((nit, _)) = self
+                    .nit_other
+                    .entry(network)
+                    .or_default()
+                    .push(nit, section)
+                {
+                    self.services.nit_other.insert(network, Arc::new(nit));
                     self.changed = true;
                 }
             }

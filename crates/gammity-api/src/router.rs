@@ -197,6 +197,16 @@ pub fn router_with_api(
                 .route("/adapters/{id}/restart", post(routes::adapters::restart))
                 .route("/softcams", get(routes::cas::list))
                 .route("/softcams/{id}/reconnect", post(routes::cas::reconnect))
+                .route(
+                    "/adapters/{id}/scan",
+                    get(routes::adapters::scan_get)
+                        .post(routes::adapters::scan_start)
+                        .delete(routes::adapters::scan_cancel),
+                )
+                .route(
+                    "/adapters/{id}/scan/streams",
+                    post(routes::adapters::scan_streams),
+                )
                 .route("/sessions", get(list_sessions))
                 .route("/sessions/{id}", delete(close_session))
                 .route("/epg/sources", get(routes::epg::list_sources))

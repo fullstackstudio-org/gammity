@@ -1,10 +1,15 @@
-//! Sources of type `eit`: the EPG of a stream's signal (task 4.4).
+//! Sources of type `eit`: the EPG of a stream's signal (task 4.4) or of the transponder of a
+//! DVB adapter (task 7.11).
 //!
-//! One task per source. It finds the input to read in the [`RuntimeRegistry`] (the configured
-//! `input`, or else the input the stream has on air, followed when the stream switches), taps
-//! that input's shared source through [`SectionTaps`] (one tap per source key, shared with
-//! other `eit` sources on the same input), feeds the sections to an [`EitCollector`] and
-//! publishes what it collected to the [`EpgStore`]:
+//! One task per source. It finds the source to read: for a stream, the input in the
+//! [`RuntimeRegistry`] (the configured `input`, or else the input the stream has on air,
+//! followed when the stream switches); for an adapter, the adapter's registry source
+//! (`dvb://<id>`) from [`AdapterSources`]. It taps that shared source through [`SectionTaps`]
+//! (one tap per source key, shared with other `eit` sources and streams on the same source),
+//! feeds the sections to an [`EitCollector`] and publishes what it collected to the
+//! [`EpgStore`]. The tap asks only for the SI PIDs (no program), so an adapter filters the EIT
+//! and SDT PIDs next to what its streams need instead of taking the whole transport stream.
+//! Publishing:
 //!
 //! - the first time two seconds after the first new section, then at most every
 //!   [`PUBLISH_INTERVAL`] while new sections arrive;
@@ -39,31 +44,78 @@ pub const NO_EIT_AFTER: Duration = Duration::from_secs(30);
 /// How often the input is looked up again (to follow an input switch).
 const RESOLVE_INTERVAL: Duration = Duration::from_secs(1);
 
-/// What `eit` sources need from the engine: the running streams and the section taps.
+/// The lookup behind [`AdapterSources`].
+type AdapterLookup = dyn Fn(&str) -> Option<Arc<dyn SourceFactory>> + Send + Sync;
+
+/// Looks up the registry source of a running DVB adapter by its id (`None`: no such adapter
+/// runs). The engine passes the adapter manager's factories.
+#[derive(Clone)]
+pub struct AdapterSources(Arc<AdapterLookup>);
+
+impl AdapterSources {
+    /// Wraps a lookup.
+    pub fn new(
+        lookup: impl Fn(&str) -> Option<Arc<dyn SourceFactory>> + Send + Sync + 'static,
+    ) -> Self {
+        Self(Arc::new(lookup))
+    }
+
+    /// The source factory of adapter `id`, if it runs.
+    #[must_use]
+    pub fn get(&self, id: &str) -> Option<Arc<dyn SourceFactory>> {
+        (self.0)(id)
+    }
+}
+
+impl std::fmt::Debug for AdapterSources {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdapterSources").finish_non_exhaustive()
+    }
+}
+
+/// What `eit` sources need from the engine: the running streams, the DVB adapters and the
+/// section taps.
 #[derive(Debug, Clone)]
 pub struct EitInputs {
     /// Running streams with their inputs (and the factories of their sources).
     pub runtime: RuntimeRegistry,
     /// Shared section taps.
     pub taps: SectionTaps,
+    /// The sources of the DVB adapters (`None`: this process runs none).
+    pub adapters: Option<AdapterSources>,
 }
 
 /// Where an `eit` source reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EitTarget {
-    /// Stream id.
-    pub stream: String,
-    /// Input id; `None` for the input on air.
-    pub input: Option<String>,
+pub enum EitTarget {
+    /// The signal of a stream.
+    Stream {
+        /// Stream id.
+        stream: String,
+        /// Input id; `None` for the input on air.
+        input: Option<String>,
+    },
+    /// The transponder of a DVB adapter.
+    Adapter {
+        /// Adapter id.
+        adapter: String,
+    },
 }
 
 impl EitTarget {
     /// The location shown in the source status.
     #[must_use]
     pub fn display(&self) -> String {
-        match &self.input {
-            Some(input) => format!("stream {}, input {input}", self.stream),
-            None => format!("stream {}", self.stream),
+        match self {
+            Self::Stream {
+                stream,
+                input: Some(input),
+            } => format!("stream {stream}, input {input}"),
+            Self::Stream {
+                stream,
+                input: None,
+            } => format!("stream {stream}"),
+            Self::Adapter { adapter } => format!("adapter {adapter}"),
         }
     }
 }
@@ -103,15 +155,27 @@ async fn next_section(tapped: &mut Option<Tapped>) -> Option<gammity_core::TapSe
 }
 
 impl EitSourceTask {
-    /// The input to read and its source factory, or why there is none.
+    /// The input to read (for an adapter: its source key) and its source factory, or why
+    /// there is none.
     fn resolve(&self) -> Result<(String, Arc<dyn SourceFactory>), String> {
-        let stream = &self.target.stream;
+        let (stream, input) = match &self.target {
+            EitTarget::Stream { stream, input } => (stream, input),
+            EitTarget::Adapter { adapter } => {
+                let factory = self
+                    .inputs
+                    .adapters
+                    .as_ref()
+                    .and_then(|a| a.get(adapter))
+                    .ok_or_else(|| format!("adapter {adapter:?} is not running"))?;
+                return Ok((factory.key().to_string(), factory));
+            }
+        };
         let sid = StreamId::new(stream);
         let runtime = &self.inputs.runtime;
         let rt = runtime
             .get(&sid)
             .ok_or_else(|| format!("stream {stream:?} is not running"))?;
-        let input = match &self.target.input {
+        let input = match input {
             Some(id) => rt
                 .inputs
                 .iter()
@@ -188,7 +252,7 @@ impl EitSourceTask {
                         if let Some(t) = tapped.take() {
                             dropped_before = dropped_before.saturating_add(t.sub.dropped());
                         }
-                        tracing::info!(source = %self.id, stream = %self.target.stream, %input, "reading EIT from input");
+                        tracing::info!(source = %self.id, target = %self.target.display(), %input, "reading EIT");
                         tapped = Some(Tapped {
                             input,
                             sub: self.inputs.taps.subscribe(&factory),

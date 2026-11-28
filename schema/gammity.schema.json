@@ -1345,8 +1345,15 @@
     },
     "EpgSource": {
       "additionalProperties": false,
-      "description": "One EPG source: an XMLTV file (`url` or `path`) or the EIT of a stream (`stream`).",
+      "description": "One EPG source: an XMLTV file (`url` or `path`), or the EIT of a stream (`stream`) or of\na DVB adapter's transponder (`adapter`).",
       "properties": {
+        "adapter": {
+          "description": "`eit` only: id of a DVB adapter whose transponder is read: the EIT of every service on\nit (actual and other), without tuning to the whole transport stream. Exclusive with\n`stream`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "days": {
           "description": "`eit` only: number of days ahead to keep (default 7).",
           "format": "uint32",
@@ -1408,7 +1415,7 @@
           "description": "`eit` only: `\"all\"` (default) or a list of service ids."
         },
         "stream": {
-          "description": "`eit` only: id of the stream whose signal is read.",
+          "description": "`eit` only: id of the stream whose signal is read. Exclusive with `adapter`.",
           "type": [
             "string",
             "null"

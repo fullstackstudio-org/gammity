@@ -378,8 +378,13 @@ export interface EpgExport {
 /** Which services an `eit` source collects: `"all"` or a list of service ids. */
 export type EpgServices = AllKeyword | number[];
 
-/** One EPG source: an XMLTV file (`url` or `path`) or the EIT of a stream (`stream`). */
+/** One EPG source: an XMLTV file (`url` or `path`), or the EIT of a stream (`stream`) or of
+ * a DVB adapter's transponder (`adapter`). */
 export interface EpgSource {
+  /** `eit` only: id of a DVB adapter whose transponder is read: the EIT of every service on
+   * it (actual and other), without tuning to the whole transport stream. Exclusive with
+   * `stream`. */
+  adapter?: string | null;
   /** `eit` only: number of days ahead to keep (default 7). */
   days?: number | null;
   /** Unique id, referenced by `streams[].epg.source` and `epg.exports[].sources`. */
@@ -397,7 +402,7 @@ export interface EpgSource {
   schedule?: boolean | null;
   /** `eit` only: `"all"` (default) or a list of service ids. */
   services?: EpgServices | null;
-  /** `eit` only: id of the stream whose signal is read. */
+  /** `eit` only: id of the stream whose signal is read. Exclusive with `adapter`. */
   stream?: string | null;
   /** `eit` only: which tables to collect (default `both`). */
   tables?: EpgTables | null;

@@ -35,7 +35,7 @@ pub mod xmltv;
 pub mod xmltv_write;
 
 pub use demand::{DAY_S, Demand, demands};
-pub use eit_source::{EitInputs, EitTarget as EitSourceTarget};
+pub use eit_source::{AdapterSources, EitInputs, EitTarget as EitSourceTarget};
 pub use export::{
     ChannelFilter, ExportManager, ExportSpec, ExportState, ExportStatus, Rendered, StreamLink,
 };

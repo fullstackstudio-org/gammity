@@ -99,6 +99,12 @@ pub struct ProgramSpec {
     pub name: String,
     /// CA descriptors in the PMT as (CA system id, ECM PID).
     pub ecm: Vec<(u16, u16)>,
+    /// The provider name in the SDT (default `Test`).
+    pub provider: String,
+    /// The `service_type` in the SDT (default 0x01, digital television).
+    pub service_type: u8,
+    /// The `free_CA_mode` in the SDT (default false).
+    pub free_ca_mode: bool,
 }
 
 impl ProgramSpec {
@@ -113,6 +119,9 @@ impl ProgramSpec {
             streams: streams.to_vec(),
             name: format!("Service {pnr}"),
             ecm: Vec::new(),
+            provider: "Test".to_owned(),
+            service_type: 0x01,
+            free_ca_mode: false,
         }
     }
 }
@@ -138,6 +147,8 @@ pub struct MptsSpec {
     pub with_pmts: bool,
     /// Whether to send the SDT (default true).
     pub with_sdt: bool,
+    /// More sections sent with every PSI block, as (PID, section): a NIT, an EIT, ...
+    pub extra: Vec<(u16, Vec<u8>)>,
 }
 
 impl MptsSpec {
@@ -154,6 +165,7 @@ impl MptsSpec {
             bitrate_bps: 2_000_000,
             with_pmts: true,
             with_sdt: true,
+            extra: Vec::new(),
         }
     }
 }
@@ -241,11 +253,11 @@ pub fn psi_sections(spec: &MptsSpec) -> Vec<(u16, Vec<u8>)> {
                     eit_schedule: false,
                     eit_present_following: false,
                     running_status: 4,
-                    free_ca_mode: false,
+                    free_ca_mode: p.free_ca_mode,
                     descriptors: vec![
                         KnownDescriptor::Service(ServiceDescriptor::new(
-                            0x01,
-                            "Test",
+                            p.service_type,
+                            &p.provider,
                             &p.name,
                             Charset::Utf8,
                         ))
@@ -259,6 +271,7 @@ pub fn psi_sections(spec: &MptsSpec) -> Vec<(u16, Vec<u8>)> {
             out.push((0x0011, s));
         }
     }
+    out.extend(spec.extra.iter().cloned());
     out
 }
 

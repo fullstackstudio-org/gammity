@@ -193,6 +193,7 @@ async fn generated_eit_of_an_mpts_comes_back_as_the_same_programmes() {
         EitInputs {
             runtime: runtime(&mock, &registry),
             taps: taps.clone(),
+            adapters: None,
         },
     );
     let config = gammity_config::parse_value(&json!({
@@ -318,6 +319,7 @@ async fn eit_source_reports_a_stream_that_does_not_run() {
         EitInputs {
             runtime: RuntimeRegistry::new(supervisor.view(), SessionRegistry::new()),
             taps: SectionTaps::new(registry.clone(), tracker.clone(), cancel.clone()),
+            adapters: None,
         },
     );
     let config = gammity_config::parse_value(&json!({

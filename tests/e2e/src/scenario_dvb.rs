@@ -62,13 +62,27 @@ pub struct FakeDvb {
 impl FakeDvb {
     /// Writes the recording of `fx` and the scenario with `transponders`.
     pub fn new(fx: &str, transponders: &[Transponder]) -> Self {
-        let dir = TempDir::new("dvb");
         let mut looping = LoopingStream::fixture(fx);
         let bytes_per_s = looping.rate();
         let packets = (bytes_per_s * RECORDING_SECONDS as f64 / 188.0) as usize;
-        let recording = dir.path().join("recording.ts");
-        std::fs::write(&recording, looping.next_message(packets)).expect("write recording");
         let bitrate_bps = (bytes_per_s * 8.0) as u64;
+        Self::with_recording(
+            &looping.next_message(packets),
+            Some(bitrate_bps),
+            transponders,
+        )
+    }
+
+    /// Writes `recording` (paced at `bitrate_bps`, or by its PCRs) and the scenario with
+    /// `transponders`; the fake replays it in a loop.
+    pub fn with_recording(
+        recording_data: &[u8],
+        bitrate_bps: Option<u64>,
+        transponders: &[Transponder],
+    ) -> Self {
+        let dir = TempDir::new("dvb");
+        let recording = dir.path().join("recording.ts");
+        std::fs::write(&recording, recording_data).expect("write recording");
         let transponders: Vec<Value> = transponders
             .iter()
             .map(|t| {
@@ -343,6 +357,89 @@ pub async fn dvb_and_udp_redundancy() {
     assert_eq!(
         detail["status"]["retunes"], 0,
         "the script did that, not a retune"
+    );
+    g.assert_alive();
+}
+
+/// EPG from the transponder (task 7.11): the fake adapter replays an MPTS with EIT
+/// present/following and schedule for three services, and an `eit` source reads the adapter
+/// directly (`"adapter": "a1"`, no stream at all). The API shows the three channels with the
+/// written programmes, and the adapter filters the EIT PID instead of the whole TS.
+pub async fn eit_source_from_adapter() {
+    use crate::scenario_eit_source::{EVENTS, ONID, SERVICES, TSID, fixture_with_eit, title};
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs() as i64;
+    let fake = FakeDvb::with_recording(
+        &fixture_with_eit(MPTS, now),
+        None,
+        &[Transponder::new(474.0)],
+    );
+    let mut options = fake.options(json!([adapter("a1", 474.0)]));
+    if let Some(extra) = options.extra.as_mut() {
+        extra["epg"] = json!({ "sources": [{ "id": "dvb", "type": "eit", "adapter": "a1" }] });
+    }
+    let mut g = Gammity::start_with(json!([]), options);
+
+    let source = wait_api(
+        &mut g,
+        "/api/v1/epg/sources",
+        "three channels with complete schedules from the adapter",
+        Duration::from_secs(40),
+        |d| {
+            d.as_array()
+                .and_then(|a| a.iter().find(|s| s["id"] == "dvb"))
+                .is_some_and(|s| s["channels"] == 3 && s["eit"]["schedule_complete"] == 3)
+        },
+    )
+    .await;
+    let source = source
+        .as_array()
+        .and_then(|a| a.iter().find(|s| s["id"] == "dvb"))
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(source["kind"], "eit");
+    assert_eq!(source["state"], "ok", "{source}");
+    assert_eq!(source["location"], "adapter a1", "{source}");
+    assert_eq!(source["eit"]["input"], "dvb://a1", "{source}");
+    assert_eq!(source["eit"]["services"], 3);
+
+    let channels = api(&g, "/api/v1/epg/channels?source=dvb").await;
+    for (id, name) in SERVICES {
+        let channel_id = format!("{id}.{TSID}.{ONID}");
+        let c = channels
+            .as_array()
+            .and_then(|a| a.iter().find(|c| c["id"] == channel_id.as_str()))
+            .unwrap_or_else(|| panic!("channel {channel_id} missing: {channels}"));
+        assert_eq!(c["names"][0]["text"], name);
+        assert_eq!(c["events"], EVENTS, "{c}");
+        let nn = api(
+            &g,
+            &format!("/api/v1/epg/channels/{channel_id}/now?source=dvb"),
+        )
+        .await;
+        let now_title = nn["now"]["titles"][0]["text"].as_str().unwrap_or_default();
+        assert!(
+            (0..EVENTS).any(|i| now_title == title(id, i)),
+            "now/next of {channel_id}: {nn}"
+        );
+    }
+
+    // The adapter filters the EIT for the tap, not the whole transport stream.
+    let detail = api(&g, "/api/v1/adapters/a1").await;
+    assert_eq!(detail["filters"]["mode"], "pids", "{detail}");
+    let pids: Vec<u64> = detail["filters"]["pids"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_u64).collect())
+        .unwrap_or_default();
+    assert!(pids.contains(&0x12), "EIT filtered: {pids:?}");
+    assert!(pids.contains(&0x11), "SDT filtered: {pids:?}");
+    assert!(!pids.contains(&0x2000), "no whole TS: {pids:?}");
+    assert!(
+        detail["status"]["subscribers"].as_u64().unwrap_or(0) >= 1,
+        "{detail}"
     );
     g.assert_alive();
 }

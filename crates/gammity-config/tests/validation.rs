@@ -280,6 +280,34 @@ fn epg_sources_keep_xmltv_and_eit_fields_apart() {
 }
 
 #[test]
+fn eit_sources_can_read_an_adapter() {
+    let mut c = base();
+    c["adapters"] = json!([{
+        "id": "a1", "adapter": 0, "tune": { "system": "dvbt", "frequency_mhz": 474 }
+    }]);
+    c["epg"] = json!({ "sources": [{ "id": "dvb", "type": "eit", "adapter": "a1" }] });
+    assert_valid(&c);
+    c["epg"]["sources"][0]["adapter"] = json!("nope");
+    assert_error(&c, "epg.sources[0].adapter", "does not exist");
+    c["epg"]["sources"][0]["adapter"] = json!("a1");
+    c["adapters"][0]["enabled"] = json!(false);
+    assert_warning(&c, "epg.sources[0].adapter", "is disabled");
+    c["adapters"][0]["enabled"] = json!(true);
+    let stream_id = c["streams"][0]["id"].as_str().unwrap().to_owned();
+    c["epg"]["sources"][0]["stream"] = json!(stream_id);
+    assert_error(&c, "epg.sources[0].adapter", "not both");
+    c["epg"] =
+        json!({ "sources": [{ "id": "dvb", "type": "eit", "adapter": "a1", "input": "x" }] });
+    assert_error(&c, "epg.sources[0].input", "needs a stream");
+    c["epg"] = json!({ "sources": [{ "id": "nl", "path": "/a.xml", "adapter": "a1" }] });
+    assert_error(
+        &c,
+        "epg.sources[0].adapter",
+        "only valid for sources of type",
+    );
+}
+
+#[test]
 fn epg_id_maps_must_not_contain_empty_ids() {
     let mut c = base();
     c["epg"] = json!({

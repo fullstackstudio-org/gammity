@@ -671,3 +671,364 @@ async fn the_adapter_config_can_be_changed_and_a_used_adapter_cannot_be_deleted(
         StatusCode::NOT_FOUND
     );
 }
+
+// -- scans (task 7.7) ------------------------------------------------------------------------
+
+/// `POST /adapters/a1/scan` with `body`.
+async fn post_scan(h: &Harness, token: &str, body: Value) -> Reply {
+    h.call(
+        token,
+        Method::POST,
+        "/api/v1/adapters/a1/scan",
+        None,
+        Some(body),
+    )
+    .await
+}
+
+/// Polls `GET /adapters/a1/scan` until the scan is no longer running.
+async fn scan_result(h: &Harness) -> Value {
+    h.wait_for("/api/v1/adapters/a1/scan", "the scan result", |d| {
+        d["state"] != "running"
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scans_start_report_progress_and_follow_the_exclusivity_rule() {
+    let h = Harness::start("scan").await;
+    h.wait_for("/api/v1/adapters", "a1 locked", |d| {
+        d[0]["status"]["state"] == "locked"
+    })
+    .await;
+    // Nothing scanned yet.
+    let r = h.get("/api/v1/adapters/a1/scan").await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    assert_eq!(r.body["error"]["code"], "scan_not_found");
+
+    let mut client = h.ws(&h.observer).await;
+    next_of(&mut client, "hello").await;
+    send(
+        &mut client,
+        &json!({ "type": "subscribe", "topics": ["adapter:a1"] }),
+    )
+    .await;
+    next_of(&mut client, "adapter.detail").await;
+
+    // Observers read, admins scan.
+    let r = post_scan(&h, &h.observer, json!({ "mode": "current" })).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    // The fixture has no NIT: one second for the tables.
+    let r = post_scan(&h, &h.admin, json!({ "mode": "current", "timeout_s": 1 })).await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+    let scan_id = r.body["data"]["scan_id"].as_u64().unwrap();
+    let r = post_scan(&h, &h.admin, json!({ "mode": "current" })).await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    assert_eq!(r.body["error"]["code"], "scan_running");
+
+    let progress = next_of(&mut client, "adapter.scan").await;
+    assert_eq!(progress["scan_id"], scan_id);
+    assert_eq!(progress["adapter"], "a1");
+    assert_eq!(progress["mode"], "current");
+    let result = scan_result(&h).await;
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(result["scan_id"], scan_id);
+    let t = &result["transponders"][0];
+    assert_eq!(t["origin"], "configured");
+    assert_eq!(t["configured"], true);
+    assert_eq!(t["locked"], true);
+    assert_eq!(t["summary"], "474 MHz");
+    assert_eq!(t["tune"]["system"], "dvbt");
+    assert_eq!(t["services"].as_array().unwrap().len(), 3);
+    assert_eq!(result["services_found"], 3);
+    assert!(t["services"][0]["name"].is_string(), "{t}");
+    // The streams kept running: the adapter is locked, no retune.
+    let row = h.get("/api/v1/adapters/a1").await.body["data"].clone();
+    assert_eq!(row["status"]["state"], "locked");
+    assert_eq!(row["status"]["retunes"], 0);
+
+    // Three streams read from a1: an interrupting scan needs "interrupt".
+    let r = post_scan(&h, &h.admin, json!({ "mode": "nit" })).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert_eq!(r.body["error"]["code"], "adapter_in_use");
+    // Bad requests.
+    let r = post_scan(&h, &h.admin, json!({ "mode": "list" })).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert_eq!(r.body["error"]["code"], "invalid_scan");
+    let r = post_scan(&h, &h.admin, json!({ "mode": "sideways" })).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let r = h
+        .call(
+            &h.admin,
+            Method::POST,
+            "/api/v1/adapters/nope/scan",
+            None,
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+
+    // A list scan with interrupt: the adapter is scanning, then back on 474.
+    let r = post_scan(
+        &h,
+        &h.admin,
+        json!({ "mode": "list", "interrupt": true, "timeout_s": 3,
+                "transponders": [{ "system": "dvbt", "frequency_mhz": 482 }] }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+    h.wait_for("/api/v1/adapters/a1", "scanning", |d| {
+        d["status"]["state"] == "scanning"
+    })
+    .await;
+    // Cancel it; the adapter tunes back.
+    let r = h
+        .call(
+            &h.admin,
+            Method::DELETE,
+            "/api/v1/adapters/a1/scan",
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["cancelled"], true);
+    let result = scan_result(&h).await;
+    assert_eq!(result["state"], "cancelled");
+    let r = h
+        .call(
+            &h.admin,
+            Method::DELETE,
+            "/api/v1/adapters/a1/scan",
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    assert_eq!(r.body["error"]["code"], "scan_not_running");
+    h.wait_for("/api/v1/adapters/a1", "locked again", |d| {
+        d["status"]["state"] == "locked"
+    })
+    .await;
+    let detail = h.get("/api/v1/adapters/a1").await.body["data"].clone();
+    assert_eq!(detail["config"]["tune"]["frequency_mhz"], 474.0);
+
+    // The full list scan.
+    let r = post_scan(
+        &h,
+        &h.admin,
+        json!({ "mode": "list", "interrupt": true, "timeout_s": 1,
+                "transponders": [{ "system": "dvbt", "frequency_mhz": 482 }] }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+    let result = scan_result(&h).await;
+    assert_eq!(result["state"], "completed", "{result}");
+    let t = &result["transponders"][0];
+    assert_eq!(t["origin"], "list");
+    assert_eq!(t["configured"], false);
+    assert_eq!(t["locked"], true);
+    assert_eq!(t["services"].as_array().unwrap().len(), 3);
+    h.wait_for("/api/v1/adapters/a1", "locked again", |d| {
+        d["status"]["state"] == "locked"
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn streams_are_made_from_scan_results_preview_first() {
+    let h = Harness::start("scan-streams").await;
+    h.wait_for("/api/v1/adapters", "a1 locked", |d| {
+        d[0]["status"]["state"] == "locked"
+    })
+    .await;
+    let streams_uri = "/api/v1/adapters/a1/scan/streams";
+    // No scan yet.
+    let r = h
+        .call(&h.admin, Method::POST, streams_uri, None, Some(json!({})))
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+
+    let r = h
+        .call(
+            &h.admin,
+            Method::POST,
+            "/api/v1/adapters/a1/scan",
+            None,
+            Some(json!({ "mode": "current", "timeout_s": 1 })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+    let result = scan_result(&h).await;
+    let services = result["transponders"][0]["services"].clone();
+    let names: Vec<String> = services
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap().to_owned())
+        .collect();
+
+    // Preview: nothing is written.
+    let revision = h.revision().await;
+    let body = json!({
+        "services": [101, 103],
+        "id_prefix": "tv-",
+        "outputs": [{ "type": "udp", "id": "out-{pnr}-{index}", "address": "239.255.1.1",
+                      "port": 5000 }],
+        "port_step": 2,
+    });
+    let r = h
+        .call(
+            &h.admin,
+            Method::POST,
+            streams_uri,
+            None,
+            Some(body.clone()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let preview = &r.body["data"];
+    assert_eq!(preview["written"], false);
+    assert!(preview["adapter_tune"].is_null());
+    let made = preview["streams"].as_array().unwrap();
+    assert_eq!(made.len(), 2);
+    assert!(
+        made[0]["id"].as_str().unwrap().starts_with("tv-"),
+        "{made:?}"
+    );
+    assert_eq!(made[0]["name"], names[0].as_str());
+    assert_eq!(
+        made[0]["inputs"],
+        json!([{ "type": "dvb", "id": "dvb", "adapter": "a1", "pnr": 101 }])
+    );
+    assert_eq!(made[0]["outputs"][0]["port"], 5000);
+    assert_eq!(made[1]["outputs"][0]["port"], 5002);
+    assert_eq!(made[1]["outputs"][0]["id"], "out-103-1");
+    assert_eq!(h.revision().await, revision, "a preview writes nothing");
+    let r = h
+        .call(
+            &h.admin,
+            Method::POST,
+            streams_uri,
+            None,
+            Some(json!({ "services": [999] })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(r.body["error"]["code"], "unknown_service");
+
+    // Writing needs the revision, and an admin.
+    let mut write = body.clone();
+    write["write"] = json!(true);
+    let r = h
+        .call(
+            &h.admin,
+            Method::POST,
+            streams_uri,
+            None,
+            Some(write.clone()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::PRECONDITION_REQUIRED, "{}", r.body);
+    let r = h
+        .call(
+            &h.observer,
+            Method::POST,
+            streams_uri,
+            Some(&revision),
+            Some(write.clone()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = h
+        .call(
+            &h.admin,
+            Method::POST,
+            streams_uri,
+            Some(&revision),
+            Some(write.clone()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["written"], true);
+    let new_revision = r.body["revision"].as_str().unwrap().to_owned();
+    assert_ne!(new_revision, revision);
+    let ids: Vec<String> = r.body["data"]["streams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap().to_owned())
+        .collect();
+    // The streams run and read from the adapter.
+    for id in &ids {
+        h.wait_for(
+            &format!("/api/v1/streams/{id}/status"),
+            "the new stream",
+            |d| d["inputs"][0]["adapter"] == "a1",
+        )
+        .await;
+    }
+    // The same request again gets new ids (the old ones are taken now).
+    let r = h
+        .call(&h.admin, Method::POST, streams_uri, None, Some(body))
+        .await;
+    let again: Vec<String> = r.body["data"]["streams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        again,
+        vec![format!("{}-2", ids[0]), format!("{}-2", ids[1])]
+    );
+
+    // A transponder other than the configured one needs apply_tune.
+    let r = h
+        .call(
+            &h.admin,
+            Method::POST,
+            "/api/v1/adapters/a1/scan",
+            None,
+            Some(json!({ "mode": "list", "interrupt": true, "timeout_s": 1,
+                         "transponders": [{ "system": "dvbt", "frequency_mhz": 482 }] })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+    scan_result(&h).await;
+    let r = h
+        .call(&h.admin, Method::POST, streams_uri, None, Some(json!({})))
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.body["error"]["code"], "no_transponder");
+    let r = h
+        .call(
+            &h.admin,
+            Method::POST,
+            streams_uri,
+            None,
+            Some(json!({ "transponder": 0, "services": [102] })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert_eq!(r.body["error"]["code"], "other_transponder");
+    let r = h
+        .call(
+            &h.admin,
+            Method::POST,
+            streams_uri,
+            Some(&new_revision),
+            Some(
+                json!({ "transponder": 0, "services": [102], "apply_tune": true,
+                         "id_prefix": "t2-", "write": true }),
+            ),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["adapter_tune"]["frequency_mhz"], 482.0);
+    // The adapter is retuned to the new transponder in the same change.
+    h.wait_for("/api/v1/adapters/a1", "a1 on 482", |d| {
+        d["config"]["tune"]["frequency_mhz"] == 482.0 && d["status"]["state"] == "locked"
+    })
+    .await;
+}

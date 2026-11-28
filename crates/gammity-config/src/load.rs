@@ -302,8 +302,8 @@ fn describe(path: &str, message: &str) -> Issue {
             .or_else(|| tail.strip_prefix(", expected "))
             .map(|a| a.replace('`', ""));
         let text = match allowed {
-            Some(allowed) => format!("onbekende sleutel {key:?}, toegestaan: {allowed}"),
-            None => format!("onbekende sleutel {key:?}"),
+            Some(allowed) => format!("unknown key {key:?}, allowed: {allowed}"),
+            None => format!("unknown key {key:?}"),
         };
         let at = if path == key || path.ends_with(&format!(".{key}")) {
             path.to_owned()

@@ -20,6 +20,7 @@
 //! - [`manager`]: the [`AdapterManager`] with one adapter task per enabled adapter (control
 //!   thread, DVR pump, SI monitor, planner), and [`source`]: the registry source of an
 //!   adapter;
+//! - [`scan`]: transponder scans (current, NIT-driven, list or band) and their results;
 //! - [`time`]: the injectable [`time::Sleeper`] and [`time::Clock`].
 
 mod adapter;
@@ -29,6 +30,7 @@ pub mod diseqc;
 pub mod manager;
 pub mod params;
 pub mod pidplan;
+pub mod scan;
 pub mod si;
 pub mod source;
 pub mod status;
@@ -47,6 +49,10 @@ pub use backend::{
 pub use diseqc::{SecOutcome, sec_sequence, timeline};
 pub use manager::{AdapterManager, DeviceUse, ManagerError, ManagerOptions, ShutdownReport};
 pub use params::{DeliverySystem, DtvProp, ParamError, Prepared, SatSetup, TuneProps, prepare};
+pub use scan::{
+    Band, ScanError, ScanMode, ScanProgress, ScanRequest, ScanService, ScanState, ScanTransponder,
+    TransponderOrigin,
+};
 pub use si::{AdapterServices, CaHook, NoCaHook, ServiceInfo};
 pub use source::{DvbSource, DvbSourceFactory, source_key, source_status};
 pub use status::{

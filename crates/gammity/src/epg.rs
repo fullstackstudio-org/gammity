@@ -21,7 +21,8 @@ use gammity_config::Config;
 use gammity_config::model::{PsiMode, Stream};
 use gammity_core::{LiveEit, RuntimeRegistry, SectionTaps, SourceRegistry, StreamId};
 use gammity_epg::{
-    Clock, EitGenerator, EitInputs, EitSettings, EitTarget, EpgManager, EpgStore, SystemClock,
+    AdapterSources, Clock, EitGenerator, EitInputs, EitSettings, EitTarget, EpgManager, EpgStore,
+    SystemClock,
 };
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -38,10 +39,33 @@ pub fn start(
     sources: &SourceRegistry,
     runtime: &RuntimeRegistry,
 ) -> EpgManager {
+    start_with_adapters(tracker, cancel, sources, runtime, None)
+}
+
+/// Like [`start`]; sources of type `eit` with an `adapter` read the transponder of that DVB
+/// adapter of `adapters` (its registry source `dvb://<id>`).
+#[must_use]
+pub fn start_with_adapters(
+    tracker: &TaskTracker,
+    cancel: &CancellationToken,
+    sources: &SourceRegistry,
+    runtime: &RuntimeRegistry,
+    adapters: Option<&gammity_dvb::AdapterManager>,
+) -> EpgManager {
     let cancel = cancel.child_token();
+    let adapters = adapters.cloned().map(|manager| {
+        AdapterSources::new(move |id| {
+            manager
+                .ids()
+                .iter()
+                .any(|a| a == id)
+                .then(|| manager.source_factory_for(id))
+        })
+    });
     let inputs = EitInputs {
         runtime: runtime.clone(),
         taps: SectionTaps::new(sources.clone(), tracker.clone(), cancel.child_token()),
+        adapters,
     };
     EpgManager::with_eit(EpgStore::new(), tracker.clone(), cancel, inputs)
 }

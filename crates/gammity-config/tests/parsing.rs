@@ -21,7 +21,7 @@ fn unknown_top_level_key() {
     c["strems"] = json!([]);
     let (path, message) = parse_error(&c);
     assert_eq!(path, "strems");
-    assert!(message.contains("onbekende sleutel"), "{message}");
+    assert!(message.contains("unknown key"), "{message}");
     assert!(
         message.contains("streams"),
         "lists the allowed keys: {message}"
