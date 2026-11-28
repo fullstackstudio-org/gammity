@@ -147,10 +147,11 @@ const PID_COUNT: usize = 0x2000;
 /// Marker for "no value yet" in the per-PID tables (valid counters are 0..=15).
 const UNSET: u8 = 0xFF;
 
-/// Makes the passes after the first one continue the first: it flags the first PCR packet of
+/// Makes the passes after the first one continue the first (the HLS input uses it at every
+/// discontinuity in the same way): it flags the first PCR packet of
 /// every PCR PID with a discontinuity and shifts the continuity counters of every PID so they
 /// count on across the wrap. Fixed-size tables, so there is no per-packet allocation.
-struct LoopFixer {
+pub(crate) struct LoopFixer {
     /// True from the second pass on.
     rewrite: bool,
     /// Counter the next payload packet of each PID must carry ([`UNSET`] = PID not seen yet).
@@ -162,7 +163,7 @@ struct LoopFixer {
 }
 
 impl LoopFixer {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             rewrite: false,
             next: Box::new([UNSET; PID_COUNT]),
@@ -172,14 +173,14 @@ impl LoopFixer {
     }
 
     /// Called at the start of every pass after the first one.
-    fn next_pass(&mut self) {
+    pub(crate) fn next_pass(&mut self) {
         self.rewrite = true;
         self.offset.fill(UNSET);
         self.flagged.fill(false);
     }
 
     /// Processes one aligned packet in place (just before it is published).
-    fn process(&mut self, packet: &mut [u8]) {
+    pub(crate) fn process(&mut self, packet: &mut [u8]) {
         let Some(view) = TsPacket::from_slice(packet) else {
             return;
         };

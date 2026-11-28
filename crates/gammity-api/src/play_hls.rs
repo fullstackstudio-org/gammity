@@ -20,7 +20,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use gammity_core::access::{AccessProtocol, AccessRequest, DenyKind};
 use gammity_core::session::sanitize_query;
-use gammity_output::{HlsClient, HlsReply};
+use gammity_output::{HlsAdmission, HlsClient, HlsReply};
 
 use super::{MAX_USER_AGENT, PlayState, forwarded_client, raw_query};
 
@@ -113,8 +113,11 @@ pub(super) async fn serve(
     let client = HlsClient {
         remote,
         user_agent,
-        user: decision.user,
-        max_duration: decision.max_duration,
+        user: decision.user.clone(),
+        admission: Some(HlsAdmission {
+            request: access,
+            decision,
+        }),
         token,
         query: uri.query().map(sanitize_query).unwrap_or_default(),
         raw_query: uri.query().map(str::to_owned),

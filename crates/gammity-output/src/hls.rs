@@ -25,7 +25,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use bytes::Bytes;
 use gammity_config::model::{HlsContainer, HlsOutput};
-use gammity_core::access::enforce_max_duration;
+use gammity_core::access::{AccessRequest, Decision, supervise};
 use gammity_core::session::REASON_STREAM_STOPPED;
 use gammity_core::stats::OutputStats;
 use gammity_core::{
@@ -74,6 +74,24 @@ impl HlsResource {
     }
 }
 
+/// An admitted request: what was asked and what the access policy answered.
+#[derive(Clone)]
+pub struct HlsAdmission {
+    /// The access request of the client (re-sent, marked as a re-check, on every re-check).
+    pub request: AccessRequest,
+    /// The decision that admitted it.
+    pub decision: Decision,
+}
+
+impl std::fmt::Debug for HlsAdmission {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The request may hold credentials; show only the decision.
+        f.debug_struct("HlsAdmission")
+            .field("decision", &self.decision)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What the router knows about the client of one request.
 #[derive(Debug, Clone, Default)]
 pub struct HlsClient {
@@ -83,8 +101,11 @@ pub struct HlsClient {
     pub user_agent: Option<String>,
     /// The authenticated user, if the access policy knows one.
     pub user: Option<String>,
-    /// Longest the session may last (from the access decision); applied when it opens.
-    pub max_duration: Option<Duration>,
+    /// The admission of this request (the request and the decider's answer). When the
+    /// request opens a session, the session is supervised with it: `max_duration` closes it
+    /// and the backend's `recheck` interval re-asks the decider (a refusal closes the
+    /// session with `access_revoked`).
+    pub admission: Option<HlsAdmission>,
     /// The raw `token` query parameter, if any (session key; never displayed).
     pub token: Option<String>,
     /// Query parameters, already sanitised (see `gammity_core::session::sanitize_query`).
@@ -240,7 +261,7 @@ impl HlsEndpoint {
             _ => ClientKey::Address(client.remote.map(|a| a.ip()), client.user_agent.clone()),
         };
         let now = Instant::now();
-        let max_duration = client.max_duration;
+        let admission = client.admission.clone();
         let mut clients = self.lock();
         match clients.get_mut(&key) {
             Some(Entry::Live { guard, last_seen }) => {
@@ -275,8 +296,8 @@ impl HlsEndpoint {
             )
             .ok()?;
         let session = Arc::clone(guard.session());
-        if let Some(max) = max_duration {
-            enforce_max_duration(&session, max);
+        if let Some(HlsAdmission { request, decision }) = &admission {
+            supervise(self.sessions.access(), request, decision, &session);
         }
         clients.insert(
             key,
