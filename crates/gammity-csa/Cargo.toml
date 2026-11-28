@@ -1,0 +1,23 @@
+[package]
+name = "gammity-csa"
+description = "Pure Rust DVB Common Scrambling Algorithm (CSA1/CSA2) on whole MPEG-TS packets, with a bitsliced batch path."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+zeroize.workspace = true
+
+[dev-dependencies]
+# Independent implementation, used only to cross-check our output. Never part of the binary.
+dvb-csa = "=0.9.0"
+proptest.workspace = true
+
+[[bench]]
+name = "throughput"
+harness = false
+
+[lints]
+workspace = true
