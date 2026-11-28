@@ -1,22 +1,28 @@
-//! Processor stages of a stream (task 1.4): `select -> filter_remap -> psi_carousel -> cc_fix`.
+//! Processor stages of a stream: `select -> filter_remap -> psi_carousel -> cc_fix`.
 //!
-//! - [`ProgramSelector`] (the pipeline's [`crate::Selector`]) follows the input PAT/PMT, picks
-//!   the program and decides per PID what is copied into the batch. Whenever the selected
-//!   program changes it builds a new [`ProgramPlan`] and hands it to the later stages through
-//!   [`StageCtx::program`]. The plan is the only shared state; it is an immutable `Arc`
-//!   replaced on PSI changes, so the packet path needs no lock.
+//! - [`ProgramSelector`] (the pipeline's [`crate::Selector`]) follows the input PAT/PMT and
+//!   SDT, picks the program and decides per PID what is copied into the batch. Whenever the
+//!   selected program (or what the input SDT says about it) changes it builds a new
+//!   [`ProgramPlan`] and hands it to the later stages through [`StageCtx::program`]. The plan is
+//!   the only shared state; it is an immutable `Arc` replaced on PSI changes, so the packet
+//!   path needs no lock. The selector also forwards SI that passes (CAT, NIT, TDT/TOT) and
+//!   rewrites the EIT of the selected service to the outgoing ids.
 //! - [`FilterRemap`] applies the plan's PID table in place (drop, remap, PCR-only).
-//! - [`PsiCarousel`] inserts the regenerated PAT/PMT at their interval.
+//! - [`PsiCarousel`] inserts the regenerated PAT/PMT/SDT (and a generated TDT) at their
+//!   interval.
 //! - [`CcFix`] keeps continuity counters continuous across input switches.
 //!
-//! [`ProcessingSpec`] is the core-side description of `processing` in the config, with numeric
-//! PIDs only; task 1.8 maps the config onto it (selectors follow in task 2.2).
-//! [`ProcessorFactory`] turns a spec into a [`Pipeline`].
+//! [`ProcessingSpec`] is the core-side description of `processing` in the config; PID
+//! selectors stay symbolic ([`PidRef`]) and are resolved against every new PMT
+//! ([`layout::resolve`]). [`ProcessorFactory`] turns a spec into a [`Pipeline`].
 
 pub mod carousel;
 pub mod cc_fix;
 pub mod filter_remap;
+pub mod layout;
+pub mod psi_builder;
 pub mod select;
+pub(crate) mod si;
 
 use std::fmt;
 use std::sync::Arc;
@@ -30,47 +36,117 @@ use crate::stream::{PacketStage, Pipeline, PipelineFactory, StageCtx, StreamId};
 pub use carousel::{Carousel, CarouselError, PsiCarousel, PsiVersionStore, TableKey};
 pub use cc_fix::CcFix;
 pub use filter_remap::{FilterRemap, PidAction, PidTable};
+pub use layout::{CODEC_NAMES, Lang, Languages, PidLayout, PidRef, codec_by_name};
+pub use psi_builder::{InputService, LiveService, PmtHook, ServiceSpec};
 pub use select::ProgramSelector;
 
 /// Default PAT and PMT repetition interval.
 pub const DEFAULT_PSI_INTERVAL: Duration = Duration::from_millis(100);
 
+/// Default SDT repetition interval.
+pub const DEFAULT_SDT_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Interval of a generated TDT.
+pub const TDT_INTERVAL: Duration = Duration::from_secs(5);
+
 /// How PSI of the input is handled (`processing.psi.mode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PsiMode {
-    /// Rebuild PAT and PMT for the selected program and send them from the carousel.
+    /// Rebuild PAT, PMT and SDT for the selected program and send them from the carousel.
     #[default]
     Regenerate,
     /// Forward everything (PSI included) except `drop_pids`; no remapping, no regeneration.
     Passthrough,
 }
 
+/// Pass or drop an SI table of the input (regenerate mode).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SiPolicy {
+    /// Forward it (the EIT is rewritten to the outgoing ids).
+    #[default]
+    Pass,
+    /// Remove it.
+    Drop,
+}
+
+/// Handling of TDT/TOT (PID 0x14) in regenerate mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TdtPolicy {
+    /// Forward TDT and TOT of the input.
+    #[default]
+    Pass,
+    /// Remove them.
+    Drop,
+    /// Remove them and send a TDT from the system clock every [`TDT_INTERVAL`].
+    Generate,
+}
+
+/// SI tables of the input besides PAT/PMT/SDT (`processing.psi.{nit,eit,cat,tdt}`). SDT other,
+/// BAT and EIT other are always dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SiTables {
+    /// NIT (PID 0x10, forwarded unchanged).
+    pub nit: SiPolicy,
+    /// EIT actual of the selected service (PID 0x12, ids rewritten).
+    pub eit: SiPolicy,
+    /// CAT (PID 0x01, forwarded unchanged).
+    pub cat: SiPolicy,
+    /// TDT/TOT (PID 0x14).
+    pub tdt: TdtPolicy,
+}
+
+impl Default for SiTables {
+    /// The config defaults: NIT and CAT dropped, EIT and TDT/TOT passed.
+    fn default() -> Self {
+        Self {
+            nit: SiPolicy::Drop,
+            eit: SiPolicy::Pass,
+            cat: SiPolicy::Drop,
+            tdt: TdtPolicy::Pass,
+        }
+    }
+}
+
 /// One explicit PID rewrite.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PidMapping {
-    /// Input PID.
-    pub from: u16,
+    /// Input PID or selector (only the first matching stream is rewritten).
+    pub from: PidRef,
     /// Output PID (0x0010..=0x1FFE; other values are ignored).
     pub to: u16,
 }
 
-/// Core-side processing description of one stream (numeric PIDs only).
+/// Core-side processing description of one stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessingSpec {
     /// PSI handling.
     pub psi_mode: PsiMode,
     /// Program to select; `None` selects the first program of the PAT.
     pub pnr: Option<u16>,
-    /// Input PIDs to remove.
-    pub drop_pids: Vec<u16>,
-    /// When not empty: only these input elementary-stream PIDs pass (regenerate mode).
-    pub keep_pids: Vec<u16>,
+    /// Input PIDs or selectors to remove.
+    pub drop_pids: Vec<PidRef>,
+    /// When not empty: only these input elementary streams pass (regenerate mode).
+    pub keep_pids: Vec<PidRef>,
     /// Explicit rewrites of input PIDs (elementary streams, PMT PID; regenerate mode).
     pub pid_map: Vec<PidMapping>,
+    /// Output PID layout.
+    pub pid_layout: PidLayout,
+    /// Language filters and preferences.
+    pub languages: Languages,
+    /// Outgoing program number (PAT, PMT, SDT, EIT); `None` keeps the input's.
+    pub set_pnr: Option<u16>,
+    /// Outgoing `transport_stream_id` (PAT, SDT, EIT); `None` keeps the input's.
+    pub set_tsid: Option<u16>,
+    /// Outgoing `original_network_id` (SDT, EIT); `None` keeps the input's.
+    pub set_onid: Option<u16>,
+    /// Handling of the other SI tables.
+    pub tables: SiTables,
     /// PAT repetition interval.
     pub pat_interval: Duration,
     /// PMT repetition interval.
     pub pmt_interval: Duration,
+    /// SDT repetition interval.
+    pub sdt_interval: Duration,
 }
 
 impl Default for ProcessingSpec {
@@ -81,25 +157,16 @@ impl Default for ProcessingSpec {
             drop_pids: Vec::new(),
             keep_pids: Vec::new(),
             pid_map: Vec::new(),
+            pid_layout: PidLayout::Preserve,
+            languages: Languages::default(),
+            set_pnr: None,
+            set_tsid: None,
+            set_onid: None,
+            tables: SiTables::default(),
             pat_interval: DEFAULT_PSI_INTERVAL,
             pmt_interval: DEFAULT_PSI_INTERVAL,
+            sdt_interval: DEFAULT_SDT_INTERVAL,
         }
-    }
-}
-
-impl ProcessingSpec {
-    /// The output PID for input `pid` according to `pid_map` (identity when not mapped).
-    pub fn mapped(&self, pid: u16) -> u16 {
-        self.pid_map
-            .iter()
-            .find(|m| m.from == pid && (0x0010..0x1FFF).contains(&m.to))
-            .map_or(pid, |m| m.to)
-    }
-
-    /// Whether input `pid` passes `keep_pids`/`drop_pids`.
-    pub fn passes(&self, pid: u16) -> bool {
-        (self.keep_pids.is_empty() || self.keep_pids.contains(&pid))
-            && !self.drop_pids.contains(&pid)
     }
 }
 
@@ -140,6 +207,8 @@ pub struct ProgramPlan {
     pub output: Option<OutputPsi>,
     /// PCR PID of the output, if the program has one and it is known.
     pub pcr_pid: Option<u16>,
+    /// What the input SDT actual says about the selected service, once seen.
+    pub input_service: Option<InputService>,
 }
 
 impl fmt::Debug for ProgramPlan {
@@ -150,6 +219,7 @@ impl fmt::Debug for ProgramPlan {
             .field("input", &self.input)
             .field("output", &self.output)
             .field("pcr_pid", &self.pcr_pid)
+            .field("input_service", &self.input_service)
             .finish_non_exhaustive()
     }
 }
@@ -161,6 +231,8 @@ pub struct ProcessorFactory {
     spec: Arc<ProcessingSpec>,
     versions: Option<(PsiVersionStore, StreamId)>,
     analyzer: Option<AnalyzerHandle>,
+    service: LiveService,
+    hooks: Arc<[Arc<dyn PmtHook>]>,
 }
 
 impl ProcessorFactory {
@@ -170,6 +242,8 @@ impl ProcessorFactory {
             spec: Arc::new(spec),
             versions: None,
             analyzer: None,
+            service: LiveService::default(),
+            hooks: Arc::from(Vec::new()),
         }
     }
 
@@ -188,15 +262,38 @@ impl ProcessorFactory {
         self
     }
 
+    /// Takes the SDT service settings from `service`. Changes to it reach running pipelines
+    /// without a restart.
+    #[must_use]
+    pub fn with_service(mut self, service: LiveService) -> Self {
+        self.service = service;
+        self
+    }
+
+    /// Adds a hook that may adjust the descriptors of the regenerated PMT.
+    #[must_use]
+    pub fn with_pmt_hook(mut self, hook: Arc<dyn PmtHook>) -> Self {
+        let mut hooks: Vec<Arc<dyn PmtHook>> = self.hooks.iter().cloned().collect();
+        hooks.push(hook);
+        self.hooks = Arc::from(hooks);
+        self
+    }
+
     /// The spec.
     pub fn spec(&self) -> &ProcessingSpec {
         &self.spec
+    }
+
+    /// The live service settings.
+    pub fn service(&self) -> &LiveService {
+        &self.service
     }
 }
 
 impl PipelineFactory for ProcessorFactory {
     fn build(&self) -> Pipeline {
-        let mut carousel = PsiCarousel::new(Arc::clone(&self.spec));
+        let mut carousel =
+            PsiCarousel::new(Arc::clone(&self.spec)).with_service(self.service.clone());
         if let Some((store, stream)) = &self.versions {
             carousel = carousel.with_version_store(store.clone(), stream.clone());
         }
@@ -209,7 +306,10 @@ impl PipelineFactory for ProcessorFactory {
             stages.push(Box::new(AnalyzerStage::new(h.clone())));
         }
         Pipeline {
-            selector: Box::new(ProgramSelector::new(Arc::clone(&self.spec))),
+            selector: Box::new(
+                ProgramSelector::new(Arc::clone(&self.spec))
+                    .with_pmt_hooks(Arc::clone(&self.hooks)),
+            ),
             stages,
         }
     }

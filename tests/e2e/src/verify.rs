@@ -219,7 +219,11 @@ fn check_packets(
     let source_data = fixture(fixture_name);
     let source = es_payloads(&source_data, &src.pmt_pids());
     let to_source: HashMap<u16, u16> = t.remap.iter().map(|(from, to)| (*to, *from)).collect();
-    let foreign = foreign_payloads(&capture.data, &source, &out.pmt_pids(), &to_source);
+    // PSI/SI is regenerated (the SDT carries only the selected service), so only elementary
+    // stream payloads are compared.
+    let mut regenerated = out.pmt_pids();
+    regenerated.extend(ALLOWED_SI);
+    let foreign = foreign_payloads(&capture.data, &source, &regenerated, &to_source);
     assert_eq!(
         foreign, 0,
         "{what}: {foreign} packets carry payload that is not in the source"

@@ -780,6 +780,9 @@ impl Validator {
         for (k, lang) in p.languages.audio.iter().enumerate() {
             self.lang(&format!("{base}.languages.audio[{k}]"), lang);
         }
+        for (k, lang) in p.languages.subtitle.iter().enumerate() {
+            self.lang(&format!("{base}.languages.subtitle[{k}]"), lang);
+        }
 
         if p.psi.mode == PsiMode::Passthrough {
             let msg = "werkt niet met psi.mode = \"passthrough\" (alleen drop_pids werkt dan)";
@@ -805,7 +808,7 @@ impl Validator {
             if p.pid_layout == PidLayout::Normalize {
                 conflicts.push("pid_layout");
             }
-            if !p.languages.audio.is_empty() {
+            if p.languages != crate::model::Languages::default() {
                 conflicts.push("languages");
             }
             for name in conflicts {

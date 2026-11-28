@@ -966,10 +966,17 @@
     },
     "Languages": {
       "additionalProperties": false,
-      "description": "Which languages to keep.",
+      "description": "Which languages to keep, most preferred first.",
       "properties": {
         "audio": {
-          "description": "Audio languages to keep (ISO 639-2, lowercase). Empty keeps all audio.",
+          "description": "Audio languages to keep (ISO 639-2, lowercase), most preferred first; the audio streams\nare ordered by this list. Empty keeps all audio. When no audio stream matches, all audio\nis kept.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "subtitle": {
+          "description": "DVB subtitle languages to keep (ISO 639-2, lowercase), most preferred first. Empty\nkeeps all subtitles.",
           "items": {
             "type": "string"
           },
@@ -1638,11 +1645,11 @@
           "type": "integer"
         },
         {
-          "pattern": "^(pmt|pcr|video|audio|teletext|audio:[a-z]{3}|subtitle:[a-z]{3}|audio#[0-9]+)$",
+          "pattern": "^(pmt|pcr|video|audio|subtitle|teletext|audio:[a-z]{3}|subtitle:[a-z]{3}|audio#[0-9]+|codec:(mpeg1video|mpeg2video|mpeg4video|h264|hevc|mp1|mp2|aac|aac_latm|ac3|eac3|dts|dvb_subtitle|teletext))$",
           "type": "string"
         }
       ],
-      "description": "A PID number (0..=8190) or a selector: `pmt`, `pcr`, `video`, `audio`, `audio:<lang>`, `audio#<n>`, `subtitle:<lang>`, `teletext`. Languages are ISO 639-2 codes in lowercase."
+      "description": "A PID number (0..=8190) or a selector: `pmt`, `pcr`, `video`, `audio`, `audio:<lang>`, `audio#<n>` (counted from 0), `subtitle`, `subtitle:<lang>`, `teletext`, `codec:<name>` (mpeg1video, mpeg2video, mpeg4video, h264, hevc, mp1, mp2, aac, aac_latm, ac3, eac3, dts, dvb_subtitle, teletext). Languages are ISO 639-2 codes in lowercase."
     },
     "PlayPolicy": {
       "additionalProperties": false,

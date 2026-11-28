@@ -7,7 +7,8 @@
 //! Stream rules (matched on `id`; a disabled stream counts as absent):
 //!
 //! - identical: [`StreamChange::Unchanged`];
-//! - only `name`, `description`, `tags`, `play` or `epg` differ: [`StreamChange::UpdateMeta`]
+//! - only `name`, `description`, `tags`, `play`, `epg` or `processing.service` differ:
+//!   [`StreamChange::UpdateMeta`] (a new service name only moves the SDT version)
 //!   (the datapath keeps running; `epg` will switch a carousel entry once EPG exists);
 //! - only `outputs` differ (possibly together with the fields above):
 //!   [`StreamChange::ReconcileOutputs`];
@@ -222,7 +223,14 @@ pub fn stream_change(old: &Stream, new: &Stream) -> StreamChange {
 }
 
 /// The stream without the fields that can change while the stream task keeps running.
+///
+/// `processing.service` (and `name`, its fallback) reach a running stream live: the SDT is
+/// rebuilt with the next version and nothing else changes. The EIT default depends on whether
+/// the stream has an `epg` section, so the effective EIT setting counts instead of `epg`.
 fn datapath(s: &Stream) -> Stream {
+    let mut processing = s.processing.clone();
+    processing.service = crate::model::ServiceInfo::default();
+    processing.psi.eit = Some(s.processing.psi.eit_or_default(s.epg.is_some()));
     Stream {
         name: None,
         description: None,
@@ -230,6 +238,7 @@ fn datapath(s: &Stream) -> Stream {
         epg: None,
         play: None,
         outputs: Vec::new(),
+        processing,
         ..s.clone()
     }
 }
@@ -410,6 +419,24 @@ mod tests {
             "",
         );
         assert_eq!(diff(&a, &c).stream("a"), Some(StreamChange::Restart));
+    }
+
+    #[test]
+    fn service_changes_are_live_but_other_processing_restarts() {
+        let with = |processing: &str| {
+            config(
+                &stream("a", &format!(r#"{OUT_UDP}, "processing": {processing}"#)),
+                "",
+            )
+        };
+        let a = with(r#"{ "set_pnr": 5, "service": { "name": "A" } }"#);
+        let b = with(r#"{ "set_pnr": 5, "service": { "name": "B", "provider": "P" } }"#);
+        assert_eq!(diff(&a, &b).stream("a"), Some(StreamChange::UpdateMeta));
+        let c = with(r#"{ "set_pnr": 6, "service": { "name": "A" } }"#);
+        assert_eq!(diff(&a, &c).stream("a"), Some(StreamChange::Restart));
+        // Spelling out the default EIT handling is no change.
+        let d = with(r#"{ "set_pnr": 5, "service": { "name": "A" }, "psi": { "eit": "pass" } }"#);
+        assert_eq!(diff(&a, &d).stream("a"), Some(StreamChange::UpdateMeta));
     }
 
     #[test]

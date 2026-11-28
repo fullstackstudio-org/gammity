@@ -17,6 +17,7 @@ pub mod config;
 pub mod process;
 pub mod scenario;
 pub mod scenario_external;
+pub mod scenario_processing;
 pub mod sender;
 pub mod tools;
 pub mod verify;

@@ -122,6 +122,56 @@ pub fn ffprobe(path: &Path) -> Probe {
     probe
 }
 
+/// The service name ffprobe reports per program (from the SDT).
+pub fn ffprobe_service_names(path: &Path) -> BTreeMap<u16, String> {
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-show_programs", "-of", "json"])
+        .arg(path)
+        .output()
+        .expect("run ffprobe");
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("ffprobe json");
+    json["programs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let id = u16::try_from(p["program_id"].as_u64()?).ok()?;
+            let name = p["tags"]["service_name"].as_str()?;
+            Some((id, name.to_owned()))
+        })
+        .collect()
+}
+
+/// Runs `tsp -P analyze` over a capture and returns its report (stdout and stderr).
+pub fn tsp_analyze(path: &Path) -> String {
+    let out = Command::new("tsp")
+        .args(["-I", "file"])
+        .arg(path)
+        .args(["-P", "analyze", "-O", "drop"])
+        .output()
+        .expect("run tsp");
+    format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// A counter of a `tsp -P analyze` report, e.g. `"With transport error"` in
+/// `|     With transport error: ....... 0  |`. `None` when the label is missing.
+pub fn tsp_counter(report: &str, label: &str) -> Option<u64> {
+    report.lines().find_map(|line| {
+        let (_, rest) = line.split_once(&format!("{label}:"))?;
+        let digits: String = rest
+            .trim_start_matches([' ', '.'])
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == ',')
+            .filter(char::is_ascii_digit)
+            .collect();
+        digits.parse().ok()
+    })
+}
+
 /// Runs TSDuck's continuity checker over a capture and returns what it complained about.
 ///
 /// `tsp` exits 0 whatever it finds, so the report lines are the verdict. `pcrverify` is left

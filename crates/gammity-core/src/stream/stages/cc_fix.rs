@@ -165,6 +165,7 @@ mod tests {
             input: None,
             output: None,
             pcr_pid: Some(0x100),
+            input_service: None,
         }));
         c
     }

@@ -203,6 +203,19 @@ impl Gammity {
         panic!("gammity did not start listening:\n{}", self.log());
     }
 
+    /// Replaces the `streams` of the running config file; the config watcher picks the change
+    /// up and applies it as a hot reload.
+    pub fn rewrite_streams(&self, streams: serde_json::Value) {
+        let path = self.dir.path().join("gammity.json");
+        let text = std::fs::read(&path).expect("read config");
+        let mut config: serde_json::Value = serde_json::from_slice(&text).expect("config json");
+        config["streams"] = streams;
+        // Write next to it and rename, so the watcher never sees a half-written file.
+        let tmp = self.dir.path().join("gammity.json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(&config).expect("json")).expect("write");
+        std::fs::rename(&tmp, &path).expect("replace config");
+    }
+
     /// Everything gammity logged so far.
     pub fn log(&self) -> String {
         std::fs::read_to_string(self.dir.path().join("gammity.log")).unwrap_or_default()
