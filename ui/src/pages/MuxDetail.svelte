@@ -14,6 +14,7 @@
   import Icon from '../lib/components/Icon.svelte';
   import MuxFill from '../lib/components/MuxFill.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
+  import ScramblePanel from '../lib/components/ScramblePanel.svelte';
   import PsiTreeView from '../lib/components/PsiTreeView.svelte';
   import SessionsTable from '../lib/components/SessionsTable.svelte';
   import StatusMark from '../lib/components/StatusMark.svelte';
@@ -282,6 +283,9 @@
               <td class="r num">{s.lcn ?? '-'}{#if s.lcn != null && !s.visible}<span class="t-small" title="Not shown in the channel list"> hidden</span>{/if}</td>
               <td>
                 <strong>{s.name}</strong>
+                {#if s.scramble}
+                  <span class="scrambled" title="This service is scrambled with Simulcrypt"><Icon name="lock" size={12} /> Scrambled</span>
+                {/if}
                 {#if s.eit !== 'auto'}<span class="t-small"> EIT {s.eit}</span>{/if}
               </td>
               <td class="r num">{s.service_id}</td>
@@ -318,6 +322,10 @@
         </tbody>
       </table>
     </div>
+
+    {#each (detail?.services ?? []).filter((s) => s.scramble) as s (s.service_id)}
+      {#if s.scramble}<ScramblePanel s={s.scramble} title="Service {s.service_id} scrambling" />{/if}
+    {/each}
 
     <div class="two">
       <div class="panel scroll">
@@ -445,6 +453,16 @@
 </div>
 
 <style>
+  .scrambled {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    margin-left: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--onair);
+    white-space: nowrap;
+  }
   .back {
     display: inline-flex;
     align-items: center;

@@ -148,6 +148,9 @@ pub struct MuxServiceInfo {
     pub input_lagged: u64,
     /// Elementary streams left out because their group in the PID block was full.
     pub pid_block_exhausted: u64,
+    /// Simulcrypt scrambling, when the service has `scramble`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub scramble: Option<super::ScrambleInfo>,
 }
 
 /// PID assignment of a multiplex.

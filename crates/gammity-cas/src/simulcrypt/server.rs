@@ -70,10 +70,37 @@ pub struct EmmgStats {
     pub dropped: Counter,
 }
 
+/// One connected EMM generator (for status; no EMM content).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmmgClientInfo {
+    /// `client_id`.
+    pub client_id: u32,
+    /// Where it connects from.
+    pub peer: SocketAddr,
+    /// When its channel opened, Unix milliseconds.
+    pub since_ms: u64,
+    /// Open streams.
+    pub streams: u32,
+    /// Bandwidth granted to its streams, kbit/s.
+    pub granted_kbps: u32,
+    /// Datagrams received.
+    pub datagrams: u64,
+    /// Bytes of datagrams received.
+    pub bytes: u64,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
 #[derive(Debug)]
 struct Shared {
     config: EmmgConfig,
     stats: EmmgStats,
+    /// The clients with an open channel.
+    info: Mutex<std::collections::BTreeMap<u32, EmmgClientInfo>>,
     clients: Mutex<BTreeSet<u32>>,
     /// Channels open per client id, with their `section_TSpkt_flag` (for UDP data).
     channels: Mutex<std::collections::BTreeMap<u32, bool>>,
@@ -110,6 +137,7 @@ impl EmmgServer {
         let shared = Arc::new(Shared {
             config,
             stats: EmmgStats::default(),
+            info: Mutex::new(std::collections::BTreeMap::new()),
             clients: Mutex::new(BTreeSet::new()),
             channels: Mutex::new(std::collections::BTreeMap::new()),
             tx,
@@ -142,6 +170,18 @@ impl EmmgServer {
     #[must_use]
     pub fn stats(&self) -> &EmmgStats {
         &self.shared.stats
+    }
+
+    /// The EMM generators with an open channel, by `client_id`.
+    #[must_use]
+    pub fn clients(&self) -> Vec<EmmgClientInfo> {
+        self.shared
+            .info
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect()
     }
 
     /// The settings it runs with.
@@ -190,14 +230,20 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>, cancel: Cancellation
         let active = Arc::clone(&active);
         active.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         tokio::spawn(async move {
-            let why = connection(sock, &shared, &cancel).await;
+            let why = connection(sock, peer, &shared, &cancel).await;
             active.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
             tracing::info!(peer = %peer, reason = %why, "EMMG connection ended");
         });
     }
 }
 
-fn deliver(shared: &Shared, data_type: DataType, ts_packets: bool, datagrams: Vec<Opaque>) {
+fn deliver(
+    shared: &Shared,
+    client: Option<u32>,
+    data_type: DataType,
+    ts_packets: bool,
+    datagrams: Vec<Opaque>,
+) {
     for d in datagrams {
         if d.0.len() > MAX_DATAGRAM || d.0.is_empty() {
             shared.stats.dropped.inc();
@@ -205,6 +251,16 @@ fn deliver(shared: &Shared, data_type: DataType, ts_packets: bool, datagrams: Ve
         }
         shared.stats.datagrams.inc();
         shared.stats.bytes.add(d.0.len() as u64);
+        if let Some(c) = client
+            && let Some(i) = shared
+                .info
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_mut(&c)
+        {
+            i.datagrams += 1;
+            i.bytes += d.0.len() as u64;
+        }
         let _ = shared.tx.send(Arc::new(EmmBlock {
             ts_packets,
             data_type,
@@ -213,7 +269,12 @@ fn deliver(shared: &Shared, data_type: DataType, ts_packets: bool, datagrams: Ve
     }
 }
 
-async fn connection(mut sock: TcpStream, shared: &Shared, cancel: &CancellationToken) -> String {
+async fn connection(
+    mut sock: TcpStream,
+    peer: SocketAddr,
+    shared: &Shared,
+    cancel: &CancellationToken,
+) -> String {
     let mut session = EmmgSession::new(shared.config.max_kbps);
     let mut buf: Vec<u8> = Vec::with_capacity(4096);
     let mut chunk = vec![0u8; 16 * 1024];
@@ -259,13 +320,29 @@ async fn connection(mut sock: TcpStream, shared: &Shared, cancel: &CancellationT
                                     .unwrap_or_else(PoisonError::into_inner)
                                     .insert(client_id, ts_packets);
                                 shared.stats.channels.inc();
+                                shared
+                                    .info
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .insert(
+                                        client_id,
+                                        EmmgClientInfo {
+                                            client_id,
+                                            peer,
+                                            since_ms: now_ms(),
+                                            streams: 0,
+                                            granted_kbps: 0,
+                                            datagrams: 0,
+                                            bytes: 0,
+                                        },
+                                    );
                                 client = Some(client_id);
                             }
                             EmmgEvent::Data {
                                 data_type,
                                 ts_packets,
                                 datagrams,
-                            } => deliver(shared, data_type, ts_packets, datagrams),
+                            } => deliver(shared, client, data_type, ts_packets, datagrams),
                             EmmgEvent::Closed => failed = Some("channel closed".to_owned()),
                         }
                     }
@@ -278,6 +355,16 @@ async fn connection(mut sock: TcpStream, shared: &Shared, cancel: &CancellationT
         }
         if buf.len() > MAX_MESSAGE {
             failed = Some("message too long".to_owned());
+        }
+        if let Some(c) = client
+            && let Some(i) = shared
+                .info
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_mut(&c)
+        {
+            i.streams = u32::try_from(session.stream_count()).unwrap_or(u32::MAX);
+            i.granted_kbps = session.granted_kbps();
         }
         let mut out = Vec::new();
         for m in session.take_outgoing() {
@@ -300,6 +387,11 @@ async fn connection(mut sock: TcpStream, shared: &Shared, cancel: &CancellationT
             .remove(&c);
         shared
             .channels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&c);
+        shared
+            .info
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&c);
@@ -343,7 +435,13 @@ async fn udp_loop(sock: UdpSocket, shared: Arc<Shared>, cancel: CancellationToke
             .get(&client_id)
             .copied();
         match flag {
-            Some(ts_packets) => deliver(&shared, DataType::Emm, ts_packets, datagrams),
+            Some(ts_packets) => deliver(
+                &shared,
+                Some(client_id),
+                DataType::Emm,
+                ts_packets,
+                datagrams,
+            ),
             None => shared.stats.dropped.inc(),
         }
     }

@@ -10,7 +10,6 @@
   import { streamHref } from '../lib/router.svelte';
   import { toasts } from '../lib/toast.svelte';
   import Icon from '../lib/components/Icon.svelte';
-  import PageHeader from '../lib/components/PageHeader.svelte';
   import Sparkline from '../lib/components/Sparkline.svelte';
 
   onMount(() => live.watchCas());
@@ -48,7 +47,7 @@
   const softcams = $derived(live.softcams);
 </script>
 
-<PageHeader title="Softcams" context="Card servers that deliver control words to inputs with softcam descrambling." />
+<p class="intro t-small">Card servers that deliver control words to inputs with softcam descrambling.</p>
 
 <div class="pg" class:stale={live.stale}>
   {#if !live.softcamsLoaded}
@@ -153,6 +152,9 @@
 </div>
 
 <style>
+  .intro {
+    margin: 0 0 12px;
+  }
   .gone {
     padding: 24px 16px;
   }

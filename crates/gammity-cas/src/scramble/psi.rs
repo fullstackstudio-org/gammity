@@ -168,7 +168,7 @@ impl PesTracker {
 }
 
 /// One CA system of a scrambled service: what goes into its CA descriptors.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CaSignal {
     /// `CA_system_ID` (the upper 16 bits of the `super_CAS_id`).
     pub caid: u16,

@@ -503,6 +503,10 @@
                     <Field node={svcProps.visible} bind:value={draft.services[i].visible} path="{at}.visible" label="Visible in the channel list" />
                   </div>
                 </details>
+                <div class="scr">
+                  <p class="t-small">ECM and EMM PIDs of a multiplex come from 0x1F00 to 0x1FFE.</p>
+                  <Field node={svcProps.scramble} bind:value={draft.services[i].scramble} path="{at}.scramble" label="Simulcrypt scrambling" />
+                </div>
               </section>
             {/each}
             <div class="addrow">
@@ -577,6 +581,12 @@
 </div>
 
 <style>
+  .scr {
+    margin-top: 10px;
+  }
+  .scr p {
+    margin: 0 0 6px;
+  }
   .back {
     display: inline-flex;
     align-items: center;

@@ -220,6 +220,7 @@ fn spec(max_bps: u64) -> MuxSpec {
     // 104 passes explicitly; 105 is `auto` without a generator, so it passes too.
     services[3].eit = MuxServiceEit::Pass;
     MuxSpec {
+        ca: None,
         id: "mux-1".into(),
         tsid: TSID,
         onid: ONID,

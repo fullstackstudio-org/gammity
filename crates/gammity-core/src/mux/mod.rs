@@ -26,6 +26,7 @@
 //! ([`MuxSi`] for PAT/PMT/SDT/NIT/TDT/TOT, [`MuxEit`] for the EIT) and tells
 //! it about every change of the services through [`MuxView`].
 
+pub mod ca;
 pub mod clock;
 pub mod core;
 pub mod eit;
@@ -46,6 +47,9 @@ use gammity_ts::packet::TS_PACKET_SIZE;
 
 use crate::stream::stages::InputService;
 
+pub use self::ca::{
+    CaHandle, MuxCa, MuxCaFactory, MuxCaHandle, ServiceCa, ServiceCaFactory, ServiceCaHandle,
+};
 pub use self::clock::{
     Anchor, ClockModel, PcrUpdate, TICKS_PER_SECOND, Ticks, duration_from_ticks,
     ticks_from_duration,
@@ -130,6 +134,8 @@ pub struct MuxServiceSpec {
     pub service_type: Option<u8>,
     /// EIT mode.
     pub eit: MuxServiceEit,
+    /// Simulcrypt scrambling of the service (`services[].scramble`), see [`ca`].
+    pub scramble: Option<ServiceCaHandle>,
 }
 
 impl MuxServiceSpec {
@@ -147,17 +153,19 @@ impl MuxServiceSpec {
             provider: None,
             service_type: None,
             eit: MuxServiceEit::Auto,
+            scramble: None,
         }
     }
 
     /// Whether a change from `self` to `other` needs the service taken off and put back on
-    /// (MUX-AD-11: `service_id`, `stream`, `pnr`, `pid_base`).
+    /// (MUX-AD-11: `service_id`, `stream`, `pnr`, `pid_base`, and `scramble`).
     #[must_use]
     pub fn replaces(&self, other: &Self) -> bool {
         self.service_id != other.service_id
             || self.stream != other.stream
             || self.pnr != other.pnr
             || self.pid_base != other.pid_base
+            || self.scramble != other.scramble
     }
 }
 
@@ -181,6 +189,8 @@ pub struct MuxSpec {
     pub services: Vec<MuxServiceSpec>,
     /// Network, NIT, time and interval settings for [`MuxSi`]. All of it changes live.
     pub si: MuxSiSpec,
+    /// CAT and EMMs when services are scrambled (see [`ca`]). Changes live.
+    pub ca: Option<MuxCaHandle>,
 }
 
 impl MuxSpec {
@@ -327,6 +337,8 @@ pub struct MuxStats {
     pub eit_packets: AtomicU64,
     /// Slots that carried a null packet.
     pub null_packets: AtomicU64,
+    /// Slots that carried a CA packet (ECM, CAT, EMM).
+    pub ca_packets: AtomicU64,
     /// Times the mux fell more than a second behind and skipped slots.
     pub slot_skips: AtomicU64,
     /// EIT sections that had to wait for the `eit.max_kbps` budget.
@@ -344,6 +356,7 @@ impl Default for MuxStats {
             si_packets: AtomicU64::new(0),
             eit_packets: AtomicU64::new(0),
             null_packets: AtomicU64::new(0),
+            ca_packets: AtomicU64::new(0),
             slot_skips: AtomicU64::new(0),
             eit_deferred: AtomicU64::new(0),
             eit_dropped: AtomicU64::new(0),

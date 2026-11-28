@@ -52,6 +52,44 @@
           "scramble": { "type": "biss", "key": "${env:OUT_BISS}" }
         }
       ]
+    },
+    {
+      "id": "channel-3",
+      "name": "Multiplex service, scrambled",
+      "inputs": [
+        { "id": "primary", "type": "udp", "address": "232.10.3.3", "port": 5000 }
+      ]
+    },
+    {
+      "id": "channel-4",
+      "name": "Multiplex service, clear",
+      "inputs": [
+        { "id": "primary", "type": "udp", "address": "232.10.3.4", "port": 5000 }
+      ]
+    }
+  ],
+  "multiplexes": [
+    {
+      "id": "mux-1",
+      "name": "Multiplex with one scrambled service",
+      "tsid": 1001,
+      "onid": 8720,
+      "network_id": 8720,
+      "network_name": "Example Net",
+      "bitrate_kbps": 20000,
+      "services": [
+        {
+          "stream": "channel-3", "service_id": 101, "lcn": 1,
+          "scramble": {
+            "emm": true,
+            "cas": [{ "id": "cas1", "access_criteria": "0102" }, { "id": "cas2", "ecm_pid": 7960 }]
+          }
+        },
+        { "stream": "channel-4", "service_id": 102, "lcn": 2 }
+      ],
+      "outputs": [
+        { "id": "out", "type": "udp", "address": "239.255.1.1", "port": 1234 }
+      ]
     }
   ]
 }

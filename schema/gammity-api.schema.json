@@ -1242,12 +1242,19 @@
       ]
     },
     "CasSnapshot": {
-      "description": "All softcams (`cas.snapshot` after subscribing to `cas`, and `cas.update` once per second\nwhile something changed).",
+      "description": "All softcams and CA systems (`cas.snapshot` after subscribing to `cas`, and `cas.update`\nonce per second while something changed).",
       "properties": {
         "softcams": {
           "description": "Softcams in id order.",
           "items": {
             "$ref": "#/$defs/SoftcamInfo"
+          },
+          "type": "array"
+        },
+        "systems": {
+          "description": "Simulcrypt CA systems in id order.",
+          "items": {
+            "$ref": "#/$defs/CasSystemInfo"
           },
           "type": "array"
         },
@@ -1260,7 +1267,125 @@
       },
       "required": [
         "time_ms",
-        "softcams"
+        "softcams",
+        "systems"
+      ],
+      "type": "object"
+    },
+    "CasSystemInfo": {
+      "description": "One CA system (`GET /cas`, `cas.snapshot`, `cas.update`). No key material.",
+      "properties": {
+        "caid": {
+          "description": "`CA_system_ID` (upper 16 bits of the `super_cas_id`).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cp_extended": {
+          "description": "Crypto periods extended on all its streams and services together.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ecmg": {
+          "$ref": "#/$defs/EcmgInfo",
+          "description": "The ECMG channel."
+        },
+        "emmg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EmmgInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The EMMG listener, when configured."
+        },
+        "enabled": {
+          "description": "Enabled in the config.",
+          "type": "boolean"
+        },
+        "fail": {
+          "description": "`closed` or `open`.",
+          "type": "string"
+        },
+        "id": {
+          "description": "`cas[].id`.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Display name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "super_cas_id": {
+          "description": "`super_cas_id`, eight hex digits.",
+          "type": "string"
+        },
+        "users": {
+          "description": "The streams and multiplex services that use it.",
+          "items": {
+            "$ref": "#/$defs/CasUser"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "enabled",
+        "super_cas_id",
+        "caid",
+        "fail",
+        "ecmg",
+        "cp_extended",
+        "users"
+      ],
+      "type": "object"
+    },
+    "CasUser": {
+      "description": "Where a CA system is used.",
+      "properties": {
+        "cp_number": {
+          "description": "Current crypto period number there.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ecm_pid": {
+          "description": "ECM PID it uses there.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "publisher": {
+          "description": "Stream id, or multiplex id for a multiplex service.",
+          "type": "string"
+        },
+        "service_id": {
+          "description": "`service_id` of a multiplex service.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/ScrambleStateInfo",
+          "description": "State of the scrambling there."
+        }
+      },
+      "required": [
+        "publisher",
+        "ecm_pid",
+        "state",
+        "cp_number"
       ],
       "type": "object"
     },
@@ -1969,6 +2094,226 @@
       ],
       "type": "object"
     },
+    "EcmgChannelInfo": {
+      "description": "Channel parameters the ECMG gave in `channel_status`.",
+      "properties": {
+        "cw_per_msg": {
+          "description": "`CW_per_msg`.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "delay_start_ms": {
+          "description": "`delay_start`, ms (negative: ECM before the start of its period).",
+          "format": "int32",
+          "type": "integer"
+        },
+        "delay_stop_ms": {
+          "description": "`delay_stop`, ms.",
+          "format": "int32",
+          "type": "integer"
+        },
+        "ecm_rep_period_ms": {
+          "description": "`ECM_rep_period`, ms.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lead_cw": {
+          "description": "`lead_CW`.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_comp_time_ms": {
+          "description": "`max_comp_time`, ms.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_streams": {
+          "description": "`max_streams` (0: no limit).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "min_cp_ms": {
+          "description": "`min_CP_duration`, ms.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ts_packets": {
+          "description": "ECMs come as TS packets (`true`) or as sections.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "delay_start_ms",
+        "delay_stop_ms",
+        "ecm_rep_period_ms",
+        "min_cp_ms",
+        "max_streams",
+        "lead_cw",
+        "cw_per_msg",
+        "max_comp_time_ms",
+        "ts_packets"
+      ],
+      "type": "object"
+    },
+    "EcmgInfo": {
+      "description": "The ECMG side of a CA system.",
+      "properties": {
+        "channel": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EcmgChannelInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Channel parameters, while open."
+        },
+        "channel_id": {
+          "description": "`ECM_channel_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "connects": {
+          "description": "Connections that reached an open channel.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cp_s": {
+          "description": "Nominal crypto period, seconds.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ecm_latency_avg_ms": {
+          "description": "Mean ECM latency, ms.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "ecm_latency_ms": {
+          "description": "Latency of the last ECM (`CW_provision` to `ECM_response`), ms.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "ecm_streams": {
+          "description": "ECM streams on the channel now (one per scrambled stream or service).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ecms": {
+          "description": "ECMs received.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failures": {
+          "description": "Failed or lost connections.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "host": {
+          "description": "ECMG host.",
+          "type": "string"
+        },
+        "last_error": {
+          "description": "Why the last connection attempt failed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "ECMG port.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "protocol_version": {
+          "description": "Protocol version.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "provisions": {
+          "description": "`CW_provision`s sent.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/EcmgStateInfo",
+          "description": "Channel state."
+        },
+        "stream_errors": {
+          "description": "`stream_error` messages from the ECMG.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "host",
+        "port",
+        "channel_id",
+        "protocol_version",
+        "cp_s",
+        "state",
+        "ecm_streams",
+        "connects",
+        "failures",
+        "stream_errors",
+        "provisions",
+        "ecms"
+      ],
+      "type": "object"
+    },
+    "EcmgStateInfo": {
+      "description": "Connection state of an ECMG channel.",
+      "oneOf": [
+        {
+          "const": "connecting",
+          "description": "Connecting or setting up the channel.",
+          "type": "string"
+        },
+        {
+          "const": "open",
+          "description": "The channel is open.",
+          "type": "string"
+        },
+        {
+          "const": "down",
+          "description": "The last attempt failed; a new one follows.",
+          "type": "string"
+        },
+        {
+          "const": "stopped",
+          "description": "Stopped (disabled, or no Simulcrypt service).",
+          "type": "string"
+        }
+      ]
+    },
     "EitEventInfo": {
       "description": "One EIT event.",
       "properties": {
@@ -2100,6 +2445,170 @@
         "transport_stream_id",
         "original_network_id",
         "version"
+      ],
+      "type": "object"
+    },
+    "EmmgClientDto": {
+      "description": "An EMM generator connected to a CA system.",
+      "properties": {
+        "bytes": {
+          "description": "Bytes received.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "client_id": {
+          "description": "`client_id`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "datagrams": {
+          "description": "Datagrams received.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "granted_kbps": {
+          "description": "Bandwidth granted to its streams, kbit/s.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kbps": {
+          "description": "Bitrate it sent over the last second, kbit/s.",
+          "format": "double",
+          "type": "number"
+        },
+        "peer": {
+          "description": "Address it connects from.",
+          "type": "string"
+        },
+        "since_ms": {
+          "description": "When its channel opened, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "streams": {
+          "description": "Open streams.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "client_id",
+        "peer",
+        "since_ms",
+        "streams",
+        "granted_kbps",
+        "kbps",
+        "datagrams",
+        "bytes"
+      ],
+      "type": "object"
+    },
+    "EmmgInfo": {
+      "description": "The EMMG listener of a CA system.",
+      "properties": {
+        "bytes": {
+          "description": "Bytes received.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "channels": {
+          "description": "Open channels.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "clients": {
+          "description": "The connected EMM generators.",
+          "items": {
+            "$ref": "#/$defs/EmmgClientDto"
+          },
+          "type": "array"
+        },
+        "connections": {
+          "description": "Accepted connections.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "datagrams": {
+          "description": "Datagrams received.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dropped": {
+          "description": "Datagrams dropped (too large, unknown client).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "error": {
+          "description": "Why it could not listen.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kbps": {
+          "description": "EMM bitrate received over the last second, kbit/s.",
+          "format": "double",
+          "type": "number"
+        },
+        "listen": {
+          "description": "Configured listen address.",
+          "type": "string"
+        },
+        "listening": {
+          "description": "The listener is bound.",
+          "type": "boolean"
+        },
+        "max_kbps": {
+          "description": "Bitrate cap of the EMMs in the output, kbit/s.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pid": {
+          "description": "Configured EMM PID (absent: automatic).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "protocol": {
+          "description": "`tcp` or `udp` (for `data_provision`).",
+          "type": "string"
+        },
+        "refused": {
+          "description": "Refused connections (allow list, too many).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "listen",
+        "protocol",
+        "listening",
+        "max_kbps",
+        "channels",
+        "connections",
+        "refused",
+        "datagrams",
+        "dropped",
+        "bytes",
+        "kbps",
+        "clients"
       ],
       "type": "object"
     },
@@ -3955,6 +4464,17 @@
           "description": "Time the last PCR packet waited in the multiplexer, milliseconds.",
           "format": "double",
           "type": "number"
+        },
+        "scramble": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScrambleInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Simulcrypt scrambling, when the service has `scramble`."
         },
         "service_id": {
           "description": "`service_id` in the multiplex.",
@@ -5917,6 +6437,165 @@
       ],
       "type": "object"
     },
+    "ScrambleCasInfo": {
+      "description": "One CA system of a scrambled stream or service.",
+      "properties": {
+        "ecm_pid": {
+          "description": "ECM PID in the output.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ecmg": {
+          "$ref": "#/$defs/EcmgStateInfo",
+          "description": "State of the ECMG channel of the CA system."
+        },
+        "emm_pid": {
+          "description": "EMM PID in the output, when EMMs are sent.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "fail": {
+          "description": "`fail` of the CA system: `closed` or `open`.",
+          "type": "string"
+        },
+        "id": {
+          "description": "`cas[].id`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "ecm_pid",
+        "ecmg",
+        "fail"
+      ],
+      "type": "object"
+    },
+    "ScrambleInfo": {
+      "description": "The Simulcrypt scrambling of a stream (`scramble` in the stream status) or a multiplex\nservice (`scramble` in the service rows). Counters, states and PIDs only (CAS-AD-10).",
+      "properties": {
+        "cas": {
+          "description": "The CA systems.",
+          "items": {
+            "$ref": "#/$defs/ScrambleCasInfo"
+          },
+          "type": "array"
+        },
+        "cp_extended": {
+          "description": "Crypto periods extended because an ECM was missing or late.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cp_number": {
+          "description": "Number of the current crypto period (counts the key changes).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cp_s": {
+          "description": "Nominal crypto period, seconds.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ecm_on_air": {
+          "description": "Whether an ECM of at least one CA system is on air.",
+          "type": "boolean"
+        },
+        "ecm_packets": {
+          "description": "ECM packets sent.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ecms": {
+          "description": "ECMs received from the ECMGs.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "emm_dropped": {
+          "description": "EMM packets dropped (over the bitrate cap or the backlog).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "emm_packets": {
+          "description": "EMM packets sent (in a stream with `emm`; a multiplex counts them per multiplex).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_cp_change_ms": {
+          "description": "When the key last changed, Unix milliseconds (the age of the control word in use).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "provisions": {
+          "description": "`CW_provision`s sent.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "scrambled_packets": {
+          "description": "Packets scrambled.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/ScrambleStateInfo",
+          "description": "State."
+        }
+      },
+      "required": [
+        "state",
+        "ecm_on_air",
+        "cp_number",
+        "cp_s",
+        "cp_extended",
+        "ecms",
+        "provisions",
+        "scrambled_packets",
+        "ecm_packets",
+        "emm_packets",
+        "emm_dropped",
+        "cas"
+      ],
+      "type": "object"
+    },
+    "ScrambleStateInfo": {
+      "description": "State of the Simulcrypt scrambling of a stream or multiplex service.",
+      "oneOf": [
+        {
+          "const": "scrambling",
+          "description": "Scrambled, and at least one CA system has an ECM on air.",
+          "type": "string"
+        },
+        {
+          "const": "fail_closed",
+          "description": "Scrambled with a control word no ECM carries (`fail: \"closed\"` without ECMs): viewers\nsee nothing.",
+          "type": "string"
+        },
+        {
+          "const": "clear",
+          "description": "Sent in clear because no ECM is on air yet (`fail: \"open\"`).",
+          "type": "string"
+        }
+      ]
+    },
     "SdtInfo": {
       "description": "An SDT (actual or other).",
       "properties": {
@@ -7433,6 +8112,17 @@
           },
           "type": "array"
         },
+        "scramble": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScrambleInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Simulcrypt scrambling, when the stream has `scramble`."
+        },
         "sessions": {
           "description": "Client sessions of this stream.",
           "items": {
@@ -8370,6 +9060,9 @@
     "cas_snapshot": {
       "$ref": "#/$defs/CasSnapshot"
     },
+    "cas_system": {
+      "$ref": "#/$defs/CasSystemInfo"
+    },
     "change_password": {
       "$ref": "#/$defs/ChangePasswordRequest"
     },
@@ -8447,6 +9140,9 @@
     },
     "scan_streams_result": {
       "$ref": "#/$defs/ScanStreamsResult"
+    },
+    "scramble_info": {
+      "$ref": "#/$defs/ScrambleInfo"
     },
     "select_input": {
       "$ref": "#/$defs/SelectInputRequest"
@@ -8546,7 +9242,9 @@
     "softcam",
     "cas_snapshot",
     "ui_server",
-    "server_overview"
+    "server_overview",
+    "cas_system",
+    "scramble_info"
   ],
   "title": "gammity API",
   "type": "object"

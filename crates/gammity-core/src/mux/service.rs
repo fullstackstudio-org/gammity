@@ -35,6 +35,7 @@ use gammity_ts::psi::PID_SDT;
 use gammity_ts::{Pcr, TsPacket};
 
 use crate::analyzer::psi::{ProgramFilter, PsiTracker};
+use crate::mux::ca::ServiceCa;
 use crate::mux::clock::{Anchor, ClockModel, TICKS_PER_SECOND, Ticks};
 use crate::mux::pids::{PidBlock, PidOwners, StickyMap, usable_service_pid};
 use crate::mux::{MuxPidMode, MuxServiceSpec, ServiceState, ServiceStats, ServiceView};
@@ -44,7 +45,8 @@ use crate::stream::stages::layout::resolve;
 use crate::stream::stages::psi_builder::{CaContext, PmtHook, build_output_with_layout};
 use crate::stream::stages::si::SdtWatcher;
 use crate::stream::stages::{
-    EitPolicy, InputProgram, InputService, OutputPsi, ProcessingSpec, SiPolicy, SiTables, TdtPolicy,
+    CaMode, EitPolicy, InputProgram, InputService, OutputPsi, ProcessingSpec, SiPolicy, SiTables,
+    TdtPolicy,
 };
 
 /// Longest wait for the next PCR before queued packets fall back to their arrival time.
@@ -123,6 +125,9 @@ pub(crate) struct Service {
     pub(crate) disc_pending: bool,
     pub(crate) stats: Arc<ServiceStats>,
     pub(crate) state: ServiceState,
+    /// Simulcrypt scrambling (`spec.scramble`) and its PMT hook.
+    pub(crate) ca: Option<Box<dyn ServiceCa>>,
+    ca_hook: Option<Arc<dyn PmtHook>>,
     // Counters published once per poll.
     out: u64,
     late: u64,
@@ -136,6 +141,7 @@ impl std::fmt::Debug for Service {
             .field("block", &self.block)
             .field("state", &self.state)
             .field("queue", &self.queue.len())
+            .field("scrambled", &self.ca.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -151,6 +157,13 @@ fn processing_spec(spec: &MuxServiceSpec, tsid: u16) -> ProcessingSpec {
             cat: SiPolicy::Drop,
             tdt: TdtPolicy::Drop,
         },
+        // A scrambled service never forwards the CA data of its input: its own CA
+        // descriptors (PMT hook) and ECMs replace them.
+        ca: if spec.scramble.is_some() {
+            CaMode::Strip
+        } else {
+            CaMode::Auto
+        },
         ..ProcessingSpec::default()
     }
 }
@@ -159,7 +172,11 @@ impl Service {
     pub(crate) fn new(spec: MuxServiceSpec, tsid: u16, cap: usize) -> Self {
         let filter = spec.pnr.map_or(ProgramFilter::First, ProgramFilter::Number);
         let stats = Arc::new(ServiceStats::new(spec.service_id));
+        let ca = spec.scramble.as_ref().map(|h| h.factory.build());
+        let ca_hook = spec.scramble.as_ref().map(|h| h.factory.pmt_hook());
         Self {
+            ca,
+            ca_hook,
             proc_spec: processing_spec(&spec, tsid),
             spec,
             psi: PsiTracker::new(filter),
@@ -220,6 +237,9 @@ impl Service {
             for pid in plan.pids {
                 owners.release(pid, self.id());
             }
+        }
+        if let Some(ca) = &mut self.ca {
+            ca.set_pmt(None);
         }
         // What was queued carries the released PIDs; it may not go out any more.
         self.queue.clear();
@@ -325,11 +345,19 @@ impl Service {
                 layout
             }
         };
+        let own_hooks: Vec<Arc<dyn PmtHook>>;
+        let hooks = match &self.ca_hook {
+            None => sh.hooks,
+            Some(h) => {
+                own_hooks = sh.hooks.iter().cloned().chain([Arc::clone(h)]).collect();
+                &own_hooks
+            }
+        };
         let (table, psi, pcr_out) = build_output_with_layout(
             &self.proc_spec,
             input,
             &layout,
-            sh.hooks,
+            hooks,
             CaContext {
                 mode: self.proc_spec.ca.effective(false),
                 cat: None,
@@ -393,6 +421,9 @@ impl Service {
             }
         }
         self.conflict = false;
+        if let Some(ca) = &mut self.ca {
+            ca.set_pmt(Some(&psi.pmt));
+        }
         self.plan = Some(Plan {
             table,
             psi,

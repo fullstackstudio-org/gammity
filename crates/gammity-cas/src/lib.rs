@@ -8,7 +8,8 @@
 //!
 //! On the head-end side it scrambles: BISS on single `udp`/`srt` outputs
 //! ([`scramble::ScrambledOutputFactory`]) and DVB Simulcrypt on a stream
-//! ([`scramble::ScrambleStage`], timeline in [`scramble::ScramblerCore`]), with the ECMG client
+//! ([`scramble::ScrambleStage`], timeline in [`scramble::ScramblerCore`]) or on a multiplex
+//! service ([`scramble::mux`]), with the ECMG client
 //! and EMMG server of [`simulcrypt`] owned by the [`scramble::SimulcryptService`]. DVB-CI
 //! builds on the same pieces later.
 //!
@@ -38,5 +39,5 @@ pub use cam::{CamInputSpec, CamOptions, CamProvider, CamService};
 
 pub use descramble::{BuiltDescramble, DescrambleFactory, DescrambleStage, InputDescramble};
 pub use key::{FixedKey, KeyProvider, KeyRouting, KeySlot, KeyState};
-pub use registry::{CasRegistry, InputCas, StreamScramble};
+pub use registry::{CasRegistry, InputCas, MuxEmm, MuxScramble, StreamScramble};
 pub use status::{DescrambleMode, DescrambleSnapshot, DescrambleState, DescrambleStats, KeyStatus};

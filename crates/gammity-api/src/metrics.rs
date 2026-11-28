@@ -76,6 +76,7 @@ impl Metrics {
 enum Kind {
     Gauge,
     Counter,
+    Histogram,
 }
 
 /// One metric family: its samples are printed together under one `HELP`/`TYPE`.
@@ -97,7 +98,13 @@ impl Family {
     }
 
     fn add(&mut self, labels: &[(&str, &str)], value: impl Display) {
+        self.add_suffixed("", labels, value);
+    }
+
+    /// A sample of `<name><suffix>` (`_bucket`, `_sum`, `_count` of a histogram).
+    fn add_suffixed(&mut self, suffix: &str, labels: &[(&str, &str)], value: impl Display) {
         let mut line = String::from(self.name);
+        line.push_str(suffix);
         if !labels.is_empty() {
             line.push('{');
             for (i, (k, v)) in labels.iter().enumerate() {
@@ -119,6 +126,7 @@ impl Family {
         let kind = match self.kind {
             Kind::Gauge => "gauge",
             Kind::Counter => "counter",
+            Kind::Histogram => "histogram",
         };
         let _ = writeln!(out, "# HELP {} {}", self.name, self.help);
         let _ = writeln!(out, "# TYPE {} {kind}", self.name);
@@ -179,12 +187,154 @@ fn counter(name: &'static str, help: &'static str) -> Family {
     Family::new(name, help, Kind::Counter)
 }
 
+fn histogram(name: &'static str, help: &'static str) -> Family {
+    Family::new(name, help, Kind::Histogram)
+}
+
+/// Simulcrypt families. Labels: `cas`, or `publisher` (stream or multiplex id) and `service`
+/// (the `service_id` in a multiplex, empty for a stream); all bounded by the config. No key
+/// material is ever a value or a label.
+#[allow(clippy::too_many_lines, clippy::cast_precision_loss)]
+fn render_simulcrypt(cas: &crate::CasHub, out: &mut String) {
+    let status = cas
+        .registry()
+        .simulcrypt()
+        .map(|s| s.status())
+        .unwrap_or_default();
+    let mut up = gauge(
+        "gammity_ecmg_up",
+        "1 when the ECMG channel of the CA system is open.",
+    );
+    let mut errors = counter(
+        "gammity_ecmg_errors_total",
+        "ECMG errors of the CA system, by kind (connection failures, stream_error messages).",
+    );
+    let mut ecms = counter("gammity_ecmg_ecms_total", "ECMs received from the ECMG.");
+    let mut latency = histogram(
+        "gammity_ecmg_ecm_latency_seconds",
+        "Time from CW_provision to ECM_response.",
+    );
+    let mut emm_bytes = counter(
+        "gammity_emmg_bytes_total",
+        "EMM bytes received from the EMM generators of the CA system.",
+    );
+    let mut emm_channels = gauge(
+        "gammity_emmg_channels",
+        "Open EMMG channels of the CA system.",
+    );
+    for c in &status {
+        let l = [("cas", c.id.as_str())];
+        up.add(
+            &l,
+            flag(matches!(c.ecmg, gammity_cas::simulcrypt::EcmgLink::Open(_))),
+        );
+        errors.add(
+            &[("cas", c.id.as_str()), ("kind", "connection")],
+            c.failures,
+        );
+        errors.add(
+            &[("cas", c.id.as_str()), ("kind", "stream")],
+            c.stream_errors,
+        );
+        ecms.add(&l, c.ecms);
+        let mut cumulative = 0u64;
+        for (i, b) in gammity_cas::simulcrypt::ECM_LATENCY_BUCKETS_MS
+            .iter()
+            .enumerate()
+        {
+            cumulative += c.latency_buckets.get(i).copied().unwrap_or(0);
+            let le = format!("{}", *b as f64 / 1000.0);
+            latency.add_suffixed(
+                "_bucket",
+                &[("cas", c.id.as_str()), ("le", le.as_str())],
+                cumulative,
+            );
+        }
+        latency.add_suffixed(
+            "_bucket",
+            &[("cas", c.id.as_str()), ("le", "+Inf")],
+            c.latency_count,
+        );
+        latency.add_suffixed("_sum", &l, c.latency_sum_us as f64 / 1_000_000.0);
+        latency.add_suffixed("_count", &l, c.latency_count);
+        emm_bytes.add(&l, c.emm_bytes);
+        emm_channels.add(&l, c.emmg_channels);
+    }
+    let mut cp = counter(
+        "gammity_scramble_cp_switches_total",
+        "Crypto period (control word) changes of the scrambled stream or service.",
+    );
+    let mut extended = counter(
+        "gammity_scramble_cp_extended_total",
+        "Crypto periods extended because an ECM was missing or late.",
+    );
+    let mut on_air = gauge(
+        "gammity_scramble_ecm_on_air",
+        "1 when an ECM of at least one CA system is on air.",
+    );
+    let mut scrambled = counter("gammity_scramble_packets_total", "Packets scrambled.");
+    let mut emm_packets = counter(
+        "gammity_scramble_emm_packets_total",
+        "EMM packets sent (per stream, or per multiplex with service \"\").",
+    );
+    let reg = cas.registry();
+    let mut rows: Vec<(
+        String,
+        String,
+        std::sync::Arc<gammity_cas::scramble::ScrambleStats>,
+    )> = reg
+        .scrambled_streams()
+        .into_iter()
+        .filter_map(|id| Some((id.clone(), String::new(), reg.scramble(&id)?.stats)))
+        .collect();
+    for (mux, m) in reg.mux_scrambles() {
+        for (service_id, s) in m.services {
+            rows.push((mux.clone(), service_id.to_string(), s.stats));
+        }
+        if let Some(emm) = m.emm {
+            emm_packets.add(
+                &[("publisher", mux.as_str()), ("service", "")],
+                emm.stats.emm_packets.get(),
+            );
+        }
+    }
+    for (publisher, service, st) in &rows {
+        let l = [
+            ("publisher", publisher.as_str()),
+            ("service", service.as_str()),
+        ];
+        cp.add(&l, st.cp.get());
+        extended.add(&l, st.extended.get());
+        on_air.add(&l, flag(st.no_ecm.get() == 0));
+        scrambled.add(&l, st.scrambled.get());
+        if service.is_empty() {
+            emm_packets.add(&l, st.emm_packets.get());
+        }
+    }
+    for family in [
+        &up,
+        &errors,
+        &ecms,
+        &latency,
+        &emm_bytes,
+        &emm_channels,
+        &cp,
+        &extended,
+        &on_air,
+        &scrambled,
+        &emm_packets,
+    ] {
+        family.render(out);
+    }
+}
+
 /// The exposition of the whole server.
 #[must_use]
 pub fn render(api: &ApiState) -> String {
     let mut out = render_snapshot(&snapshot::collect(api));
     if let Some(cas) = api.cas() {
         render_cas(cas, &mut out);
+        render_simulcrypt(cas, &mut out);
     }
     out
 }

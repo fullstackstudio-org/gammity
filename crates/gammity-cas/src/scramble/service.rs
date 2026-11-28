@@ -6,17 +6,20 @@
 //! keep running and extend their crypto period meanwhile.
 
 use std::collections::BTreeMap;
+use std::hash::{Hash, Hasher};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use gammity_config::model::{Cas, CasFail, EmmgProtocol, Scramble, hex_bytes};
 use tokio::sync::broadcast;
 
+use super::mux::{MuxCaScramble, MuxEmmCas, MuxServiceScramble};
 use super::psi::CaSignal;
 use super::stage::{ScrambleCasSpec, ScrambleFactory, ScrambleSpec, ScrambleStats};
 use crate::simulcrypt::{
-    EcmgClient, EcmgConfig, EcmgLink, EmmBlock, EmmgConfig, EmmgServer, EmmgStats,
+    EcmgClient, EcmgConfig, EcmgLink, EmmBlock, EmmgClientInfo, EmmgConfig, EmmgServer, EmmgStats,
 };
 
 /// First PID of the range automatic ECM and EMM PIDs come from (MUX-AD-6).
@@ -24,8 +27,12 @@ pub const AUTO_PID_START: u16 = 0x1F00;
 /// Last PID of that range.
 pub const AUTO_PID_END: u16 = 0x1FFE;
 
+static NEXT_SERIAL: AtomicU64 = AtomicU64::new(1);
+
 #[derive(Debug)]
 struct Entry {
+    /// Unique per started entry: a CA system that is removed and added again is a new one.
+    serial: u64,
     config: Cas,
     ecmg: EcmgClient,
     emm_tx: broadcast::Sender<Arc<EmmBlock>>,
@@ -50,6 +57,33 @@ pub struct CasStatus {
     pub emmg_channels: u64,
     /// EMM bytes received.
     pub emm_bytes: u64,
+    /// ECM streams on the channel now (one per scrambled service).
+    pub ecm_streams: u64,
+    /// Connections that reached an open channel.
+    pub connects: u64,
+    /// Failed or lost connections.
+    pub failures: u64,
+    /// `stream_error` messages from the ECMG.
+    pub stream_errors: u64,
+    /// The last ECM latency (`CW_provision` to `ECM_response`), microseconds.
+    pub latency_last_us: Option<u64>,
+    /// Sum and count of all ECM latencies, microseconds.
+    pub latency_sum_us: u64,
+    /// Number of ECM latencies measured.
+    pub latency_count: u64,
+    /// ECM latencies per bucket of [`ECM_LATENCY_BUCKETS_MS`](crate::simulcrypt::ECM_LATENCY_BUCKETS_MS) plus one for the rest (not
+    /// cumulative).
+    pub latency_buckets: [u64; 11],
+    /// The EMM generators with an open channel.
+    pub emmg_clients: Vec<EmmgClientInfo>,
+    /// EMMG connections accepted and refused.
+    pub emmg_connections: u64,
+    /// EMMG connections refused (allow list, too many).
+    pub emmg_refused: u64,
+    /// EMM datagrams received and dropped.
+    pub emm_datagrams: u64,
+    /// EMM datagrams dropped (too large, unknown client).
+    pub emm_dropped: u64,
 }
 
 /// What [`SimulcryptService::scrambling`] builds for one service.
@@ -61,6 +95,86 @@ pub struct Scrambling {
     pub pids: Vec<(String, u16, Option<u16>)>,
     /// Problems worth a warning (never key material).
     pub warnings: Vec<String>,
+}
+
+/// One scrambled service of a multiplex, from [`SimulcryptService::mux_scrambling`].
+#[derive(Debug)]
+pub struct MuxServiceScrambling {
+    /// `service_id`.
+    pub service_id: u16,
+    /// The hook factory of the multiplexer core.
+    pub factory: Arc<MuxServiceScramble>,
+    /// Hash of the settings: an unchanged one leaves the running service alone.
+    pub fingerprint: u64,
+    /// The ECM and EMM PIDs in use, per CA system id.
+    pub pids: Vec<(String, u16, Option<u16>)>,
+}
+
+/// What [`SimulcryptService::mux_scrambling`] builds for one multiplex.
+#[derive(Debug)]
+pub struct MuxScrambling {
+    /// The scrambled services, in config order.
+    pub services: Vec<MuxServiceScrambling>,
+    /// CAT and EMMs of the multiplex with the hash of their settings, when a service with
+    /// `emm` names a CA system with an EMM generator.
+    pub ca: Option<(Arc<MuxCaScramble>, u64)>,
+    /// The EMM PIDs of the multiplex, per CA system id.
+    pub emm_pids: Vec<(String, u16)>,
+    /// Problems worth a warning (never key material).
+    pub warnings: Vec<String>,
+}
+
+/// Automatic ECM and EMM PIDs from [`AUTO_PID_START`] up, skipping the ones in use.
+struct AutoPids {
+    used: Vec<u16>,
+    next: u16,
+}
+
+impl AutoPids {
+    fn new(used: Vec<u16>) -> Self {
+        Self {
+            used,
+            next: AUTO_PID_START,
+        }
+    }
+
+    fn take(&mut self) -> u16 {
+        while self.next < AUTO_PID_END && self.used.contains(&self.next) {
+            self.next += 1;
+        }
+        let pid = self.next.min(AUTO_PID_END);
+        self.used.push(pid);
+        pid
+    }
+}
+
+/// A stable hash of settings (within one process).
+struct Fingerprint(std::hash::DefaultHasher);
+
+impl Fingerprint {
+    fn new() -> Self {
+        Self(std::hash::DefaultHasher::new())
+    }
+
+    fn add<T: Hash + ?Sized>(&mut self, v: &T) {
+        v.hash(&mut self.0);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0.finish()
+    }
+}
+
+/// Several CA systems share one timeline: the longest `cp_s` of the running ones (10 s when
+/// none runs).
+fn crypto_period(entries: &BTreeMap<String, Entry>, scramble: &Scramble) -> Duration {
+    scramble
+        .cas
+        .iter()
+        .filter_map(|sc| entries.get(&sc.id))
+        .map(|e| Duration::from_secs(u64::from(e.config.ecmg.cp_s.max(1))))
+        .max()
+        .unwrap_or(Duration::from_secs(10))
 }
 
 /// See the [module docs](self). Cheap to clone; clones share state.
@@ -155,6 +269,7 @@ impl SimulcryptService {
                         entries.insert(
                             c.id.clone(),
                             Entry {
+                                serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
                                 config: (*c).clone(),
                                 ecmg: EcmgClient::start(ecmg_config(c)),
                                 emm_tx: EmmgServer::channel(),
@@ -220,7 +335,6 @@ impl SimulcryptService {
         };
         let mut cas = Vec::new();
         let mut pids = Vec::new();
-        let mut cp = Duration::from_secs(10);
         for sc in &scramble.cas {
             let Some(e) = entries.get(&sc.id) else {
                 warnings.push(format!(
@@ -259,12 +373,7 @@ impl SimulcryptService {
                 emm: emm.map(|(_, _, kbps)| (e.emm_tx.clone(), kbps)),
             });
         }
-        // Several CA systems share one timeline; take the longest crypto period asked for.
-        for sc in &scramble.cas {
-            if let Some(e) = entries.get(&sc.id) {
-                cp = cp.max(Duration::from_secs(u64::from(e.config.ecmg.cp_s.max(1))));
-            }
-        }
+        let cp = crypto_period(&entries, scramble);
         let factory = Arc::new(ScrambleFactory::new(
             ScrambleSpec {
                 cp,
@@ -280,6 +389,149 @@ impl SimulcryptService {
         }
     }
 
+    /// The scrambling of the services of one multiplex. `services` are the scrambled ones in
+    /// config order (`service_id`, its `scramble`, its counters); `taken` are output PIDs the
+    /// multiplex uses otherwise. ECM PIDs come from the config or, one per service and CA
+    /// system, from 0x1F00 up without clashing with each other, with `taken` or with explicit
+    /// PIDs. EMMs go once per multiplex: every CA system with an EMM generator that a service
+    /// with `emm` names gets one EMM PID and one CA descriptor in the CAT, counted in
+    /// `emm_stats`.
+    pub fn mux_scrambling(
+        &self,
+        services: &[(u16, &Scramble, Arc<ScrambleStats>)],
+        taken: &[u16],
+        emm_stats: Arc<ScrambleStats>,
+    ) -> MuxScrambling {
+        let entries = self.lock();
+        let mut used: Vec<u16> = taken.to_vec();
+        let mut emm_ids: Vec<&str> = Vec::new();
+        for (_, scramble, _) in services {
+            for sc in &scramble.cas {
+                used.extend(sc.ecm_pid);
+                if scramble.emm
+                    && let Some(m) = entries.get(&sc.id).and_then(|e| e.config.emmg.as_ref())
+                {
+                    used.extend(m.pid);
+                    if !emm_ids.contains(&sc.id.as_str()) {
+                        emm_ids.push(&sc.id);
+                    }
+                }
+            }
+        }
+        let mut alloc = AutoPids::new(used);
+        let mut warnings = Vec::new();
+        let mut emm = Vec::new();
+        for id in &emm_ids {
+            let Some(e) = entries.get(*id) else { continue };
+            let Some(m) = e.config.emmg.as_ref() else {
+                continue;
+            };
+            let pid = m.pid.unwrap_or_else(|| alloc.take());
+            emm.push(MuxEmmCas {
+                id: (*id).to_owned(),
+                signal: CaSignal {
+                    caid: e.config.super_cas_id.ca_system_id(),
+                    ecm_pid: 0,
+                    ecm_private: Vec::new(),
+                    emm: Some((pid, hex_bytes(&m.private_data).unwrap_or_default())),
+                },
+                tx: e.emm_tx.clone(),
+                max_kbps: m.max_kbps,
+            });
+        }
+        let emm_pid = |id: &str| {
+            emm.iter()
+                .find(|c| c.id == id)
+                .and_then(|c| c.signal.emm.as_ref())
+                .map(|e| e.0)
+        };
+        let mut out = Vec::new();
+        for (service_id, scramble, stats) in services {
+            let mut cas = Vec::new();
+            let mut pids = Vec::new();
+            let mut fp = Fingerprint::new();
+            fp.add(service_id);
+            fp.add(&format!("{scramble:?}"));
+            for sc in &scramble.cas {
+                let Some(e) = entries.get(&sc.id) else {
+                    warnings.push(format!(
+                        "service {service_id}: CA system {:?} is not running (disabled or \
+                         unknown): no ECMs from it",
+                        sc.id
+                    ));
+                    continue;
+                };
+                let ecm_pid = sc.ecm_pid.unwrap_or_else(|| alloc.take());
+                pids.push((
+                    sc.id.clone(),
+                    ecm_pid,
+                    if scramble.emm { emm_pid(&sc.id) } else { None },
+                ));
+                fp.add(&(
+                    &sc.id,
+                    e.serial,
+                    ecm_pid,
+                    e.config.super_cas_id.value(),
+                    e.config.fail == CasFail::Open,
+                    e.config.ecmg.cp_s,
+                ));
+                cas.push(ScrambleCasSpec {
+                    id: sc.id.clone(),
+                    ecmg: e.ecmg.clone(),
+                    signal: CaSignal {
+                        caid: e.config.super_cas_id.ca_system_id(),
+                        ecm_pid,
+                        ecm_private: hex_bytes(&sc.ecm_private_data).unwrap_or_default(),
+                        emm: None,
+                    },
+                    access_criteria: hex_bytes(&sc.access_criteria).filter(|a| !a.is_empty()),
+                    fail_open: e.config.fail == CasFail::Open,
+                    emm: None,
+                });
+            }
+            let cp = crypto_period(&entries, scramble);
+            out.push(MuxServiceScrambling {
+                service_id: *service_id,
+                factory: Arc::new(MuxServiceScramble::new(
+                    ScrambleSpec {
+                        cp,
+                        pids: scramble.pids,
+                        cas,
+                    },
+                    Arc::clone(stats),
+                )),
+                fingerprint: fp.finish(),
+                pids,
+            });
+        }
+        let ca = (!emm.is_empty()).then(|| {
+            let mut fp = Fingerprint::new();
+            for c in &emm {
+                let serial = entries.get(&c.id).map_or(0, |e| e.serial);
+                fp.add(&(&c.id, serial, &c.signal, c.max_kbps));
+            }
+            let pids = emm
+                .iter()
+                .filter_map(|c| Some((c.id.clone(), c.signal.emm.as_ref()?.0)))
+                .collect();
+            (
+                Arc::new(MuxCaScramble::new(emm, emm_stats)),
+                fp.finish(),
+                pids,
+            )
+        });
+        let (ca, emm_pids) = match ca {
+            Some((f, fp, pids)) => (Some((f, fp)), pids),
+            None => (None, Vec::new()),
+        };
+        MuxScrambling {
+            services: out,
+            ca,
+            emm_pids,
+            warnings,
+        }
+    }
+
     /// The state of every running CA system, in id order.
     #[must_use]
     pub fn status(&self) -> Vec<CasStatus> {
@@ -287,7 +539,26 @@ impl SimulcryptService {
             .iter()
             .map(|(id, e)| {
                 let stats: Option<&EmmgStats> = e.emmg.as_ref().map(EmmgServer::stats);
+                let es = e.ecmg.stats();
+                let lat = &es.latency;
                 CasStatus {
+                    ecm_streams: e.ecmg.stream_count() as u64,
+                    connects: es.connects.get(),
+                    failures: es.failures.get(),
+                    stream_errors: es.stream_errors.get(),
+                    latency_last_us: (lat.count.get() > 0).then(|| lat.last_us.get()),
+                    latency_sum_us: lat.sum_us.get(),
+                    latency_count: lat.count.get(),
+                    latency_buckets: std::array::from_fn(|i| {
+                        lat.buckets
+                            .get(i)
+                            .map_or(0, gammity_core::stats::Counter::get)
+                    }),
+                    emmg_clients: e.emmg.as_ref().map(EmmgServer::clients).unwrap_or_default(),
+                    emmg_connections: stats.map_or(0, |s| s.connections.get()),
+                    emmg_refused: stats.map_or(0, |s| s.refused.get()),
+                    emm_datagrams: stats.map_or(0, |s| s.datagrams.get()),
+                    emm_dropped: stats.map_or(0, |s| s.dropped.get()),
                     id: id.clone(),
                     ecmg: e.ecmg.link(),
                     ecms: e.ecmg.stats().ecms.get(),

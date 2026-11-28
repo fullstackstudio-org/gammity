@@ -583,6 +583,8 @@ pub enum EmmgEvent {
 struct Stream {
     data_type: DataType,
     data_id: Option<u16>,
+    /// Bandwidth granted by `stream_BW_allocation`, kbit/s.
+    granted: Option<u16>,
 }
 
 /// The MUX side of one EMMG connection, without I/O.
@@ -614,6 +616,23 @@ impl EmmgSession {
     #[must_use]
     pub fn channel(&self) -> Option<(u32, u16, bool)> {
         self.channel
+    }
+
+    /// Open streams.
+    #[must_use]
+    pub fn stream_count(&self) -> usize {
+        self.streams.len()
+    }
+
+    /// Bandwidth granted to the open streams, kbit/s (streams that never asked count with
+    /// nothing).
+    #[must_use]
+    pub fn granted_kbps(&self) -> u32 {
+        self.streams
+            .values()
+            .filter_map(|s| s.granted)
+            .map(u32::from)
+            .sum()
     }
 
     /// The `data_type` of open stream `id`.
@@ -743,7 +762,11 @@ impl EmmgSession {
                 } else if let std::collections::btree_map::Entry::Vacant(e) =
                     self.streams.entry(stream_id)
                 {
-                    e.insert(Stream { data_type, data_id });
+                    e.insert(Stream {
+                        data_type,
+                        data_id,
+                        granted: None,
+                    });
                     self.send(&EmmgMsg::StreamStatus {
                         client_id: client,
                         channel_id,
@@ -797,8 +820,9 @@ impl EmmgSession {
                 bandwidth,
                 ..
             } => {
-                if self.streams.contains_key(&stream_id) {
+                if let Some(s) = self.streams.get_mut(&stream_id) {
                     let granted = bandwidth.map_or(self.max_kbps, |b| b.min(self.max_kbps));
+                    s.granted = Some(granted);
                     self.send(&EmmgMsg::StreamBwAllocation {
                         client_id: client,
                         channel_id,

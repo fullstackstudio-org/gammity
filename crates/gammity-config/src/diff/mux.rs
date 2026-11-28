@@ -8,7 +8,7 @@
 //! | `name`, `description`, `tags`, `play` | [`MuxChange::UpdateMeta`] |
 //! | `outputs` | [`MuxChange::ReconcileOutputs`] |
 //! | a service added or removed; a service's `name`, `provider`, `type`, `lcn`, `visible` or `eit`; `tsid`, `onid`, `network_id`, `network_name`, `nit`, `time`, `si`, `eit`, `charset`, `provider` | [`MuxChange::UpdateLive`] |
-//! | a service's `service_id`, `stream`, `pnr` or `pid_base` | [`MuxChange::UpdateLive`] with that service [`ServiceChange::Replaced`] |
+//! | a service's `service_id`, `stream`, `pnr`, `pid_base` or `scramble` | [`MuxChange::UpdateLive`] with that service [`ServiceChange::Replaced`] |
 //! | `bitrate_kbps`, `delay_ms`, `pids` | [`MuxChange::Restart`] |
 //! | new or newly enabled / gone or disabled | [`MuxChange::Added`] / [`MuxChange::Removed`] |
 //!
@@ -90,7 +90,8 @@ pub enum ServiceChange {
     Added,
     /// The service is gone: its block is released and the stream is dropped.
     Removed,
-    /// `stream`, `pnr` or `pid_base` changed: only this service is taken down and put up again.
+    /// `stream`, `pnr`, `pid_base` or `scramble` changed: only this service is taken down and
+    /// put up again.
     Replaced,
     /// Only SI fields changed (`name`, `provider`, `type`, `lcn`, `visible`, `eit`): the
     /// affected tables get a new version.
@@ -347,7 +348,9 @@ fn service_diffs(old: &[MuxService], new: &[MuxService]) -> Vec<ServiceDiff> {
             None => Some(ServiceChange::Added),
             Some(o) if o == n => None,
             Some(o) => Some(
-                if (&o.stream, o.pnr, o.pid_base) != (&n.stream, n.pnr, n.pid_base) {
+                if (&o.stream, o.pnr, o.pid_base, &o.scramble)
+                    != (&n.stream, n.pnr, n.pid_base, &n.scramble)
+                {
                     ServiceChange::Replaced
                 } else {
                     ServiceChange::UpdatedSi

@@ -5,12 +5,14 @@
 //! [`MuxCore::poll`] fills every slot of the [`SlotGrid`] that has started by `now` with
 //! exactly one packet, in this order (MUX-AD-5):
 //!
-//! 1. an SI packet the [`SiSource`] says is due, except right after another SI packet when a
+//! 1. an SI packet the [`SiSource`] says is due, then an ECM packet of a scrambled service or
+//!    a CAT packet ([`ca`](crate::mux::ca)), except right after another such packet when a
 //!    service packet is waiting: SI moves a service packet by at most one slot;
 //! 2. the service packet with the earliest due time that is not later than the slot (ties go
-//!    round-robin);
+//!    round-robin), scrambled on its way out when the service is scrambled;
 //! 3. an EIT packet from the EIT source;
-//! 4. a null packet.
+//! 4. an EMM packet within its bitrate cap;
+//! 5. a null packet.
 //!
 //! The grid never moves with the load: under overload, service packets wait (and go once
 //! they are more than `delay` late, counted as `overflow_dropped`) but every slot still
@@ -40,6 +42,7 @@ use std::sync::atomic::Ordering;
 use gammity_ts::packet::{TS_PACKET_SIZE, write_null_packet};
 use gammity_ts::psi::PID_EIT;
 
+use crate::mux::ca::MuxCa;
 use crate::mux::clock::{TICKS_PER_SECOND, Ticks, ticks_from_duration};
 use crate::mux::pids::{PidBlock, PidOwners, StickyMap, allocate};
 use crate::mux::sched::SlotGrid;
@@ -87,6 +90,7 @@ enum SlotKind {
     Si,
     Payload,
     Eit,
+    Ca,
     Null,
 }
 
@@ -102,6 +106,9 @@ pub struct MuxCore {
     hooks: Vec<Arc<dyn PmtHook>>,
     si: Option<Box<dyn SiSource>>,
     eit: Option<Box<dyn SiSource>>,
+    ca: Option<Box<dyn MuxCa>>,
+    /// Next service asked first for an ECM packet.
+    ca_rr: usize,
     carried_si: Option<SiCarry>,
     carried_eit: Option<SiCarry>,
     si_dirty: bool,
@@ -170,7 +177,10 @@ impl MuxCore {
             .collect();
         let mut null = [0u8; TS_PACKET_SIZE];
         let _ = write_null_packet(&mut null);
+        let ca = spec.ca.as_ref().map(|h| h.factory.build());
         let core = Self {
+            ca,
+            ca_rr: 0,
             grid: SlotGrid::new(now, spec.bitrate_bps),
             delay: ticks_from_duration(spec.delay),
             cap,
@@ -376,6 +386,9 @@ impl MuxCore {
         if self.spec.needs_restart(&spec) {
             return Err(MuxApplyError::RestartRequired);
         }
+        if spec.ca != self.spec.ca {
+            self.ca = spec.ca.as_ref().map(|h| h.factory.build());
+        }
         let mut old = std::mem::take(&mut self.services);
         let mut next = Vec::with_capacity(spec.services.len());
         for sspec in &spec.services {
@@ -485,6 +498,12 @@ impl MuxCore {
             if s.tick(now, delay) {
                 self.si_dirty = true;
             }
+            if let Some(ca) = &mut s.ca {
+                ca.tick(now);
+            }
+        }
+        if let Some(ca) = &mut self.ca {
+            ca.tick(now);
         }
         if self.si_dirty {
             self.si_dirty = false;
@@ -511,7 +530,7 @@ impl MuxCore {
             }
             self.stats.slot_skips.fetch_add(1, Ordering::Relaxed);
         }
-        let mut counts = [0u64; 4];
+        let mut counts = [0u64; 5];
         let mut packet = [0u8; TS_PACKET_SIZE];
         let mut n = 0usize;
         while self.grid.next_time() <= now {
@@ -525,6 +544,7 @@ impl MuxCore {
                 SlotKind::Payload => 1,
                 SlotKind::Eit => 2,
                 SlotKind::Null => 3,
+                SlotKind::Ca => 4,
             };
             if let Some(c) = counts.get_mut(idx) {
                 *c += 1;
@@ -536,6 +556,7 @@ impl MuxCore {
         st.payload_packets.fetch_add(counts[1], Ordering::Relaxed);
         st.eit_packets.fetch_add(counts[2], Ordering::Relaxed);
         st.null_packets.fetch_add(counts[3], Ordering::Relaxed);
+        st.ca_packets.fetch_add(counts[4], Ordering::Relaxed);
         for s in &mut self.services {
             s.publish();
         }
@@ -560,20 +581,43 @@ impl MuxCore {
         best.map(|(_, i)| i)
     }
 
+    /// An ECM packet of a scrambled service (round-robin) or a CAT packet.
+    fn ca_packet(&mut self, packet: &mut [u8; TS_PACKET_SIZE]) -> bool {
+        let n = self.services.len();
+        for k in 0..n {
+            let i = (self.ca_rr + k) % n;
+            if let Some(ca) = self.services.get_mut(i).and_then(|s| s.ca.as_mut())
+                && ca.next_packet(packet)
+            {
+                self.ca_rr = (i + 1) % n;
+                return true;
+            }
+        }
+        self.ca.as_mut().is_some_and(|ca| ca.next_packet(packet))
+    }
+
     fn fill(&mut self, t: Ticks, packet: &mut [u8; TS_PACKET_SIZE]) -> SlotKind {
         let pick = self.pick(t);
-        if !(self.last_was_si && pick.is_some())
-            && let Some(si) = &mut self.si
-            && si.next_packet(t, packet)
-        {
-            self.last_was_si = true;
-            return SlotKind::Si;
+        if !(self.last_was_si && pick.is_some()) {
+            if let Some(si) = &mut self.si
+                && si.next_packet(t, packet)
+            {
+                self.last_was_si = true;
+                return SlotKind::Si;
+            }
+            if self.ca_packet(packet) {
+                self.last_was_si = true;
+                return SlotKind::Ca;
+            }
         }
         self.last_was_si = false;
         if let Some(i) = pick
             && let Some(s) = self.services.get_mut(i)
             && s.emit(t, packet, &mut self.cc)
         {
+            if let Some(ca) = &mut s.ca {
+                ca.scramble(packet);
+            }
             self.rr = (i + 1) % self.services.len().max(1);
             return SlotKind::Payload;
         }
@@ -581,6 +625,11 @@ impl MuxCore {
             && eit.next_packet(t, packet)
         {
             return SlotKind::Eit;
+        }
+        if let Some(ca) = &mut self.ca
+            && ca.next_free_packet(packet)
+        {
+            return SlotKind::Ca;
         }
         *packet = self.null;
         SlotKind::Null

@@ -457,6 +457,9 @@
             <Field node={sprops.epg} bind:value={draft.epg} path="epg" label="Use EPG for this stream" />
           {:else if tab === 'outputs'}
             <Field node={sprops.outputs} bind:value={draft.outputs} path="outputs" label="Outputs" />
+          {:else if tab === 'scramble'}
+            <p class="intro">Scramble this stream with one or more CA systems from <code>cas[]</code>. Every output of the stream is scrambled, so HLS, DASH and preview outputs are not possible while this is set.</p>
+            <Field node={sprops.scramble} bind:value={draft.scramble} path="scramble" label="Simulcrypt scrambling" />
           {:else if tab === 'access'}
             <p class="intro">Who may watch this stream. Without an override the global access policy applies.</p>
             <Field node={sprops.play} bind:value={draft.play} path="play" label="Override the access policy for this stream" />

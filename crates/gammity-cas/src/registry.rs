@@ -1,6 +1,6 @@
 //! [`CasRegistry`]: where the engine publishes the descrambling handles of every running
-//! stream, the Simulcrypt scrambling of streams, the softcam service and the Simulcrypt
-//! service, and the API reads them (task 8.7). Only handles to counters and states: never keys
+//! stream, the Simulcrypt scrambling of streams and multiplex services, the softcam service and
+//! the Simulcrypt service, and the API reads them (tasks 8.7 and 8.13). Only handles to counters and states: never keys
 //! (CAS-AD-10).
 
 use std::collections::HashMap;
@@ -19,6 +19,24 @@ pub struct StreamScramble {
     pub stats: Arc<ScrambleStats>,
     /// Per CA system: id, ECM PID and EMM PID.
     pub cas: Vec<(String, u16, Option<u16>)>,
+}
+
+/// The Simulcrypt scrambling of the services of one multiplex.
+#[derive(Debug, Clone, Default)]
+pub struct MuxScramble {
+    /// Per scrambled service (`service_id`), in config order.
+    pub services: Vec<(u16, StreamScramble)>,
+    /// The EMMs of the multiplex, when it carries any.
+    pub emm: Option<MuxEmm>,
+}
+
+/// The EMMs of a multiplex (sent once for all its services).
+#[derive(Debug, Clone)]
+pub struct MuxEmm {
+    /// EMM counters (`emm_packets`, `emm_dropped`).
+    pub stats: Arc<ScrambleStats>,
+    /// EMM PID per CA system id.
+    pub pids: Vec<(String, u16)>,
 }
 
 /// The descrambling of one input of a stream.
@@ -41,6 +59,7 @@ struct Inner {
     streams: Mutex<HashMap<String, Arc<[InputCas]>>>,
     service: ArcSwapOption<CamService>,
     scrambles: Mutex<HashMap<String, StreamScramble>>,
+    mux_scrambles: Mutex<HashMap<String, MuxScramble>>,
     simulcrypt: ArcSwapOption<SimulcryptService>,
 }
 
@@ -134,6 +153,48 @@ impl CasRegistry {
             .collect();
         ids.sort();
         ids
+    }
+
+    /// Sets (or clears, `None` or no scrambled service) the Simulcrypt scrambling of the
+    /// services of multiplex `mux`.
+    pub fn set_mux_scramble(&self, mux: &str, scramble: Option<MuxScramble>) {
+        let mut all = self
+            .inner
+            .mux_scrambles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match scramble.filter(|s| !s.services.is_empty()) {
+            Some(s) => {
+                all.insert(mux.to_owned(), s);
+            }
+            None => {
+                all.remove(mux);
+            }
+        }
+    }
+
+    /// The Simulcrypt scrambling of the services of multiplex `mux`.
+    pub fn mux_scramble(&self, mux: &str) -> Option<MuxScramble> {
+        self.inner
+            .mux_scrambles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(mux)
+            .cloned()
+    }
+
+    /// Every multiplex with scrambled services, in id order.
+    pub fn mux_scrambles(&self) -> Vec<(String, MuxScramble)> {
+        let mut all: Vec<_> = self
+            .inner
+            .mux_scrambles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        all
     }
 
     /// Sets (or clears) the Simulcrypt service.

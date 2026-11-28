@@ -1,7 +1,7 @@
 // Helpers of the stream editor that need no component: copying, the merge after a conflict,
 // and which tab a config path belongs to.
 
-export type StreamTabKey = 'general' | 'inputs' | 'failover' | 'processing' | 'epg' | 'outputs' | 'access';
+export type StreamTabKey = 'general' | 'inputs' | 'failover' | 'processing' | 'epg' | 'outputs' | 'scramble' | 'access';
 
 export const STREAM_TABS: { key: StreamTabKey; label: string; prefix: string[] }[] = [
   { key: 'general', label: 'General', prefix: [] },
@@ -10,6 +10,7 @@ export const STREAM_TABS: { key: StreamTabKey; label: string; prefix: string[] }
   { key: 'processing', label: 'Processing', prefix: ['processing'] },
   { key: 'epg', label: 'EPG', prefix: ['epg'] },
   { key: 'outputs', label: 'Outputs', prefix: ['outputs'] },
+  { key: 'scramble', label: 'Scrambling', prefix: ['scramble'] },
   { key: 'access', label: 'Access', prefix: ['play'] },
 ];
 

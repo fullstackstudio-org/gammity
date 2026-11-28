@@ -90,6 +90,10 @@ const MATRIX: &[(On, &str, Level)] = &[
     // `PUT /config` (admin).
     (On::Get, "/softcams", Level::Read),
     (On::Post, "/softcams/*/reconnect", Level::Operate),
+    // Simulcrypt CA systems: reading is for every dashboard role; `cas[]` changes through
+    // `PUT /config` (admin).
+    (On::Get, "/cas", Level::Read),
+    (On::Get, "/cas/*", Level::Read),
     // Config and users. Validation is admin-only as well: only admins edit the config.
     // `PUT /config`, stream create/replace/patch/delete and user changes are admin through
     // the default for mutating methods.
@@ -199,6 +203,9 @@ mod tests {
             Level::Operate
         );
         assert!(!permits(Role::Stream, required(&Method::GET, "/softcams")));
+        assert_eq!(required(&Method::GET, "/cas"), Level::Read);
+        assert_eq!(required(&Method::GET, "/cas/cas1"), Level::Read);
+        assert!(!permits(Role::Stream, required(&Method::GET, "/cas")));
         // Multiplexes (task 6.2g).
         assert_eq!(required(&Method::GET, "/multiplexes"), Level::Read);
         assert_eq!(required(&Method::GET, "/multiplexes/m/status"), Level::Read);

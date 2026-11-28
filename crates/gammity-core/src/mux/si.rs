@@ -18,7 +18,7 @@
 //! Service names follow the precedence service config, then the input SDT, then the id of the
 //! stream. The provider follows service config, then the multiplex provider, then the input
 //! SDT. The service type follows service config, then the input SDT, then the components of
-//! the PMT. `free_CA_mode` is 0 (CAS rewrites it).
+//! the PMT. `free_CA_mode` is 1 for a service with `scramble`, else 0.
 //!
 //! # Network view
 //!
@@ -405,6 +405,8 @@ struct OwnService {
     pmt_pid: Option<u16>,
     pmt: Option<Pmt>,
     eit: MuxServiceEit,
+    /// The service is scrambled (`free_CA_mode`).
+    scrambled: bool,
     /// What the input SDT said: `(schedule, present/following)`.
     input_eit: (bool, bool),
 }
@@ -658,7 +660,7 @@ impl MuxSi {
                     eit_schedule,
                     eit_present_following,
                     running_status: if s.pmt.is_some() { 4 } else { 1 },
-                    free_ca_mode: false,
+                    free_ca_mode: s.scrambled,
                     descriptors: KnownDescriptor::Service(ServiceDescriptor {
                         service_type: s.service_type,
                         provider_name: s.provider.clone(),
@@ -912,6 +914,7 @@ fn resolve_service(view: &MuxView<'_>, s: &ServiceView<'_>) -> OwnService {
         pmt_pid: s.pmt_pid,
         pmt: s.pmt.cloned(),
         eit: s.spec.eit,
+        scrambled: s.spec.scramble.is_some(),
         input_eit: s.input_service.map_or((false, false), |i| {
             (i.eit_schedule, i.eit_present_following)
         }),

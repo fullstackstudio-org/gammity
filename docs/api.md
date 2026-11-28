@@ -133,6 +133,7 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `POST /adapters`, `PUT /adapters/{id}`, `DELETE /adapters/{id}` | add, replace or remove an adapter in the config (revision required, like streams); a tuning change retunes the adapter in place and no stream restarts; `DELETE` while a stream reads from the adapter: 409 `adapter_in_use`, with the streams in `details` |
 | `GET /softcams` | every softcam of `softcam[]`: connection state, card CAID and providers, ECM numbers and response times, the inputs that use it (see [Conditional access](#conditional-access)) |
 | `POST /softcams/{id}/reconnect` | drop the connection(s) of a softcam and connect again (writes nothing; operator) |
+| `GET /cas`, `GET /cas/{id}` | the Simulcrypt CA systems of `cas[]`: ECMG channel, EMMG listener with its EMM generators, the streams and multiplex services that use it (see [Conditional access](#conditional-access)) |
 | `POST /adapters/{id}/scan` | start a transponder scan (`202 { scan_id }`, admin only, writes nothing; see [Scans](#scans)) |
 | `GET /adapters/{id}/scan` | the running scan, or the result of the last one (kept for an hour) |
 | `DELETE /adapters/{id}/scan` | cancel the running scan; the adapter tunes back to its transponder |
@@ -356,23 +357,52 @@ and `stream.detail`:
 `connects`, `ecm` (`requests`, `ok`, `empty`, `timeouts`, `last_ms`, `avg_ms`, `p95_ms`), `emm_sent`,
 `ecm_ms_history` (the response time of the last answer in each of the last 60 seconds, 0 for none), `users`
 (`stream`, `input`, `rank` in the input's `cams`, `active`, `failed_over`) and `last_error`. The topic `cas` sends
-`cas.snapshot` (`time_ms`, `softcams`) after subscribing and `cas.update` with the same shape once per second while
+`cas.snapshot` (`time_ms`, `softcams`, `systems`) after subscribing and `cas.update` with the same shape once per second while
 something changed. Descrambling events arrive as `stream.event` (topic `streams` or `stream:<id>`) with `kind`
 `bad_key`, `cam_switch`, `cw_timeout` or `cam_down` and the `input`.
 
-Scrambling (BISS outputs and Simulcrypt, see [cas.md](cas.md)) has no API routes yet; `cas[]` and `scramble` are
-configured through `PUT /config` like everything else; a changed `cas[]` entry reconnects that CA system only.
+A stream with Simulcrypt `scramble` has a `scramble` block in `GET /streams/{id}/status` and `stream.detail`, and every
+scrambled multiplex service has the same block in the `services` of `GET /multiplexes/{id}/status`:
 
-Reading is open to every dashboard role; `reconnect` needs an operator. Softcams are configured through
-`PUT /config`. Error codes: `softcam_not_found`, `softcam_not_running`, `cas_unavailable`. Passwords, DES keys,
-BISS keys, control words and ECM/EMM content appear in no answer, message or metric.
+```json
+{ "state": "scrambling", "ecm_on_air": true, "cp_number": 412, "cp_s": 10, "cp_extended": 0,
+  "last_cp_change_ms": 1767225600000, "ecms": 830, "provisions": 830, "scrambled_packets": 9120345,
+  "ecm_packets": 41250, "emm_packets": 0, "emm_dropped": 0,
+  "cas": [{ "id": "cas1", "ecm_pid": 7936, "emm_pid": 7950, "ecmg": "open", "fail": "closed" }] }
+```
+
+`state` is `scrambling` (an ECM is on air), `fail_closed` (scrambled with a control word no ECM carries) or `clear`
+(`fail: "open"` before the first ECM); `ecmg` is `connecting`, `open`, `down` or `stopped`. `last_cp_change_ms` gives
+the age of the control word in use.
+
+`GET /cas` returns one entry per CA system of `cas[]`: `id`, `name`, `enabled`, `super_cas_id`, `caid`, `fail`,
+`ecmg` (`host`, `port`, `channel_id`, `protocol_version`, `cp_s`, `state`, `channel` with the parameters of
+`channel_status` while open, `ecm_streams`, `connects`, `failures`, `stream_errors`, `provisions`, `ecms`,
+`ecm_latency_ms`, `ecm_latency_avg_ms`, `last_error`), `emmg` when configured (`listen`, `protocol`, `listening`,
+`error`, `max_kbps`, `pid`, `channels`, `connections`, `refused`, `datagrams`, `dropped`, `bytes`, `kbps`, and
+`clients`: `client_id`, `peer`, `since_ms`, `streams`, `granted_kbps`, `kbps`, `datagrams`, `bytes`), `cp_extended`
+and `users` (`publisher`: a stream or multiplex id, `service_id` for a multiplex service, `ecm_pid`, `state`,
+`cp_number`). `GET /cas/{id}` returns one. The `cas` topic carries them as `systems` next to `softcams`. Simulcrypt
+events arrive as `stream.event` (for a multiplex service with the multiplex id as `stream`) with `kind` `ecmg_down` or
+`cp_extended`. `cas[]` and `scramble` are configured through `PUT /config`; a changed `cas[]` entry reconnects that CA
+system only.
+
+Reading is open to every dashboard role; `reconnect` needs an operator. Softcams and CA systems are configured
+through `PUT /config`. Error codes: `softcam_not_found`, `softcam_not_running`, `cas_not_found`, `cas_unavailable`.
+Passwords, DES keys, BISS keys, control words and ECM/EMM content appear in no answer, message or metric.
 
 Prometheus families: `gammity_softcam_up`, `gammity_softcam_connects_total`, `gammity_softcam_ecm_requests_total`,
 `gammity_softcam_ecm_ok_total`, `gammity_softcam_ecm_failures_total{reason="empty"|"timeout"}`,
 `gammity_softcam_ecm_response_seconds{stat="last"|"mean"|"p95"}` (label `softcam`; gauges, the client keeps the last
 128 answers rather than a histogram), and per `stream` and `input`: `gammity_descramble_descrambling`,
 `gammity_descramble_cw_changes_total`, `gammity_descramble_missing_key_packets_total`,
-`gammity_descramble_bad_key_total`, `gammity_descramble_ecm_failures_total`.
+`gammity_descramble_bad_key_total`, `gammity_descramble_ecm_failures_total`. Simulcrypt, per `cas`:
+`gammity_ecmg_up`, `gammity_ecmg_errors_total{kind="connection"|"stream"}`, `gammity_ecmg_ecms_total`,
+`gammity_ecmg_ecm_latency_seconds` (histogram of `CW_provision` to `ECM_response`), `gammity_emmg_bytes_total`,
+`gammity_emmg_channels`; per `publisher` (stream or multiplex id) and `service` (`service_id` in a multiplex, empty
+for a stream): `gammity_scramble_cp_switches_total`, `gammity_scramble_cp_extended_total`,
+`gammity_scramble_ecm_on_air`, `gammity_scramble_packets_total`, `gammity_scramble_emm_packets_total` (a multiplex
+counts its EMMs with `service=""`).
 
 ## Multiplexes
 

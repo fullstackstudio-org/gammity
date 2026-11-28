@@ -57,7 +57,7 @@ publisher like a stream: `/play/mux-1` plays it over HTTP-TS, and its id shares 
 | `nit` | `mode`, `scope` (`network` or `self`), `lcn`, `delivery`, `descriptors[]` (raw hex descriptors for the transport stream loop) |
 | `eit` | `max_kbps`: budget of the merged EIT, 500 by default |
 | `time` | `tdt` (true by default) and `tot` (`country`, `timezone`, `region_id`), see "Time" |
-| `services[]` | `stream` (required), `pnr`, `service_id` (required, unique in the multiplex), `lcn`, `visible`, `name`, `provider`, `type`, `pid_base`, `eit` (`auto`, `pass`, `off`) |
+| `services[]` | `stream` (required), `pnr`, `service_id` (required, unique in the multiplex), `lcn`, `visible`, `name`, `provider`, `type`, `pid_base`, `eit` (`auto`, `pass`, `off`), `scramble` (DVB Simulcrypt, see [Scrambled services](#scrambled-services)) |
 | `outputs[]` | `udp` (also RTP), `http_ts` and `srt`; `cbr_kbps` is not allowed, the multiplex sets the pace |
 
 `gammity check` validates everything below and reports errors with their config path, for example duplicate
@@ -91,7 +91,19 @@ with null packets.
   delivery descriptor and the LCN descriptor. With `nit.scope = "network"` (the default) the NIT lists every
   enabled multiplex with the same `network_id`, so a receiver finds all of them with one network search; with
   `"self"` only this multiplex. `nit.mode = "off"` removes the NIT and its PAT entry.
+- **CAT**: only when a scrambled service sends EMMs: one CA descriptor per CA system with an EMM generator.
+- `free_CA_mode` is set in the SDT for scrambled services only.
 - Versions only move when the content changes, and survive restarts and reloads.
+
+## Scrambled services
+
+A service with `scramble` is scrambled with DVB Simulcrypt inside the multiplex, with its own crypto periods,
+control words and ECM stream per CA system; the other services stay clear. Its PMT gets the CA descriptors, ECM
+packets take SI priority in the slots, the scrambling happens as a packet leaves its slot (the slot grid and PCRs
+do not change), and it is fail-closed on its own. ECM and EMM PIDs come from the CA range 0x1F00..0x1FFE; EMMs go
+once per multiplex, in slots that would otherwise carry a null packet. A stream that scrambles itself cannot be a
+service (scramble the service instead), and BISS on an output of a multiplex with scrambled services is a
+validation error. Configuration, status and troubleshooting: [cas.md](cas.md#scrambling-multiplex-services).
 
 ### LCN modes (`nit.lcn`)
 
@@ -209,7 +221,7 @@ of the multiplexer task.
 | `outputs[]` | per output; the multiplex keeps running |
 | a service added or removed | live: the other services keep their PIDs, counters and clocks; PAT, SDT and NIT get a new version |
 | service `name`, `provider`, `type`, `lcn`, `visible`, `eit` | live, only the tables involved |
-| service `service_id`, `stream`, `pnr`, `pid_base` | only that service is taken off and put back |
+| service `service_id`, `stream`, `pnr`, `pid_base`, `scramble` | only that service is taken off and put back |
 | `tsid`, `onid`, `network_*`, `nit.*`, `time.*`, `si.*`, `eit.*`, `charset`, `provider` | live, new table versions |
 | `bitrate_kbps`, `delay_ms`, `pids.*` | the multiplexer task restarts; the bus, HTTP clients and outputs stay connected |
 | `enabled` | start or stop |
@@ -228,7 +240,7 @@ Streams never restart because of a multiplex change, and a stream that restarts 
 The multiplex status (`GET /api/v1/multiplexes/{id}/status` and the dashboard page Multiplexes, phases 6.2g and
 6.2h) shows per multiplex the target, payload, SI and null bitrate, and per service its state (`running`, `waiting`, `pid_conflict`, `overflow`),
 PID block, bitrate, `eps` in ppm, queueing time, `late_packets`, `overflow_dropped`, `clock_resync` and
-`input_lagged`. A steady `clock_resync` count on one service points at a source with an unstable clock or
+`input_lagged`, and for a scrambled service a `scramble` block (see [cas.md](cas.md#status-api-and-dashboard)). A steady `clock_resync` count on one service points at a source with an unstable clock or
 too little `delay_ms`; growing `overflow_dropped` means the services do not fit in the bitrate.
 
 ## Checking a multiplex with TSDuck

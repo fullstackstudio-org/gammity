@@ -17,7 +17,7 @@
   import Overview from './pages/Overview.svelte';
   import Sessions from './pages/Sessions.svelte';
   import StreamDetail from './pages/StreamDetail.svelte';
-  import Softcams from './pages/Softcams.svelte';
+  import Cas from './pages/Cas.svelte';
   import Streams from './pages/Streams.svelte';
   import System from './pages/System.svelte';
 
@@ -136,8 +136,8 @@
         <Sessions />
       {:else if router.path === '/epg'}
         <Epg />
-      {:else if router.path === '/softcams'}
-        <Softcams />
+      {:else if router.path === '/cas'}
+        <Cas />
       {:else if router.path === '/system'}
         <System />
       {:else if router.path === '/logs'}

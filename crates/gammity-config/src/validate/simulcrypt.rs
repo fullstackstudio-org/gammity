@@ -3,12 +3,14 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 
-use super::{ID_RULE, NOT_SUPPORTED, Validator, valid_id};
-use crate::model::{Cas, Config, Output, PsiMode, Scramble, Stream, hex_bytes};
+use super::{ID_RULE, Validator, valid_id};
+use crate::model::{Cas, Config, Multiplex, Output, PsiMode, Scramble, Stream, hex_bytes};
 
 /// Valid ECM and EMM PIDs.
 const PID_MIN: u64 = 0x20;
 const PID_MAX: u64 = 0x1FFE;
+/// First PID of the CA range of a multiplex (MUX-AD-6).
+const CA_RANGE_START: u64 = 0x1F00;
 
 impl Validator {
     pub(super) fn cas_systems(&mut self, c: &Config) {
@@ -107,29 +109,81 @@ impl Validator {
             }
         }
         for (i, m) in c.multiplexes.iter().enumerate() {
-            for (j, svc) in m.services.iter().enumerate() {
-                let base = format!("multiplexes[{i}].services[{j}]");
-                if let Some(scramble) = &svc.scramble {
-                    self.scramble(c, &format!("{base}.scramble"), scramble, &[]);
-                    self.error(
-                        &format!("{base}.scramble"),
-                        format!(
-                            "scrambling a multiplex service is {NOT_SUPPORTED}: scramble the \
-                             stream instead and send it on its own"
-                        ),
-                    );
+            self.mux_scrambles(c, i, m);
+        }
+    }
+
+    /// `scramble` on the services of multiplex `i`: every scrambled service gets its own ECM
+    /// PID per CA system, and ECM and EMM PIDs of a multiplex live in the CA range (the PID
+    /// blocks of the services take the rest).
+    fn mux_scrambles(&mut self, c: &Config, i: usize, m: &Multiplex) {
+        let mut ecm: HashMap<u16, String> = HashMap::new();
+        let mut scrambled = false;
+        for (j, svc) in m.services.iter().enumerate() {
+            let base = format!("multiplexes[{i}].services[{j}]");
+            if let Some(scramble) = &svc.scramble {
+                scrambled = true;
+                let path = format!("{base}.scramble");
+                self.scramble(c, &path, scramble, &[]);
+                for (k, sc) in scramble.cas.iter().enumerate() {
+                    let at = format!("{path}.cas[{k}]");
+                    if let Some(pid) = sc.ecm_pid {
+                        if !(CA_RANGE_START..=PID_MAX).contains(&u64::from(pid)) {
+                            self.error(
+                                &format!("{at}.ecm_pid"),
+                                "in a multiplex the ECM PID must be in the CA range \
+                                 0x1F00..0x1FFE (8192 - 256 .. 8190): the PID blocks of the \
+                                 services take the PIDs below",
+                            );
+                        } else if let Some(other) = ecm.insert(pid, at.clone()) {
+                            self.error(
+                                &format!("{at}.ecm_pid"),
+                                format!("PID {pid} is also the ECM PID of {other}"),
+                            );
+                        }
+                    }
+                    if scramble.emm
+                        && let Some(pid) = c
+                            .cas_system(&sc.id)
+                            .and_then(|s| s.emmg.as_ref())
+                            .and_then(|e| e.pid)
+                        && !(CA_RANGE_START..=PID_MAX).contains(&u64::from(pid))
+                    {
+                        self.error(
+                            &format!("{at}.id"),
+                            format!(
+                                "the EMM PID {pid} of {:?} is outside the CA range \
+                                 0x1F00..0x1FFE: a multiplex cannot carry it",
+                                sc.id
+                            ),
+                        );
+                    }
                 }
-                if let Some(st) = c.stream(&svc.stream)
-                    && st.scramble.is_some()
-                {
+            }
+            if let Some(st) = c.stream(&svc.stream)
+                && st.scramble.is_some()
+            {
+                self.error(
+                    &format!("{base}.stream"),
+                    format!(
+                        "stream {:?} is scrambled with Simulcrypt: its ECMs and CA \
+                         descriptors do not pass a multiplex; scramble the service instead",
+                        svc.stream
+                    ),
+                );
+            }
+        }
+        if scrambled {
+            for (k, o) in m.outputs.iter().enumerate() {
+                let biss = match o {
+                    Output::Udp(u) => u.scramble.is_some(),
+                    Output::Srt(o) => o.scramble.is_some(),
+                    _ => false,
+                };
+                if biss {
                     self.error(
-                        &format!("{base}.stream"),
-                        format!(
-                            "stream {:?} is scrambled with Simulcrypt: its ECMs and CA \
-                             descriptors do not pass a multiplex, and a scrambled service must \
-                             not be scrambled twice",
-                            svc.stream
-                        ),
+                        &format!("multiplexes[{i}].outputs[{k}].scramble"),
+                        "the multiplex has services scrambled with Simulcrypt: no BISS on top",
                     );
                 }
             }
