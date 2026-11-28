@@ -1962,6 +1962,86 @@ pub struct StreamWrite {
     pub revision: String,
 }
 
+/// Body of `POST /bulk/{entity}` and `POST /bulk/{entity}/plan`: one action on many entities.
+///
+/// The revision the change is based on goes in `If-Match` (or a `"revision"` field), as for
+/// every config change; the actions on sessions need none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BulkRequest {
+    /// What to do. Streams: `enable`, `disable`, `delete`, `set_tags`, `add_tags`,
+    /// `remove_tags`, `set_category`. Multiplexes and adapters: `enable`, `disable`, `delete`.
+    /// Users: `enable`, `disable`, `delete`. Sessions: `disconnect`.
+    pub action: String,
+    /// The ids (user names for users; session ids may also be sent as numbers). Must not be
+    /// empty; an id that does not exist refuses the whole change, except for sessions, where
+    /// every id gets its own result.
+    #[serde(deserialize_with = "ids_from_strings_or_numbers")]
+    pub ids: Vec<String>,
+    /// The tags of `set_tags`, `add_tags` and `remove_tags`.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// The category of `set_category`; absent, `null` or empty clears it.
+    #[serde(default)]
+    pub category: Option<String>,
+}
+
+fn ids_from_strings_or_numbers<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error;
+    Vec::<serde_json::Value>::deserialize(deserializer)?
+        .into_iter()
+        .map(|v| match v {
+            serde_json::Value::String(s) => Ok(s),
+            serde_json::Value::Number(n) if n.is_u64() => Ok(n.to_string()),
+            other => Err(D::Error::custom(format!(
+                "ids must be strings or whole numbers, got {other}"
+            ))),
+        })
+        .collect()
+}
+
+/// Data of a successful bulk change of the config (streams, multiplexes, adapters, users).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct BulkWrite {
+    /// The action that was applied.
+    pub action: String,
+    /// The ids it was applied to, each once, in the order given.
+    pub ids: Vec<String>,
+    /// How many entities that is.
+    pub count: usize,
+    /// The new short revision.
+    pub revision: String,
+}
+
+/// The outcome for one entity of a bulk action that is not a config change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct BulkItemResult {
+    /// The id the action was asked for.
+    pub id: String,
+    /// Whether it worked.
+    pub ok: bool,
+    /// What went wrong, when it did not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<ApiError>,
+}
+
+/// Data of `POST /bulk/sessions`: one result per session id; the request itself succeeds even
+/// when some of them do not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct BulkSessionsResult {
+    /// The action (`disconnect`).
+    pub action: String,
+    /// The outcome per id, in the order given.
+    pub results: Vec<BulkItemResult>,
+    /// How many worked.
+    pub done: usize,
+    /// How many did not.
+    pub failed: usize,
+}
+
 /// Data of a successful `PUT /config`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct WriteResult {
@@ -2716,6 +2796,9 @@ struct ApiTypes {
     change_password: ChangePasswordRequest,
     user_write: UserWrite,
     stream_write: StreamWrite,
+    bulk_request: BulkRequest,
+    bulk_write: BulkWrite,
+    bulk_sessions: BulkSessionsResult,
     adapter_row: AdapterRow,
     adapter_detail: AdapterDetail,
     adapter_services: AdapterServicesInfo,

@@ -139,6 +139,8 @@ pub fn router_with_api(
                 )
                 .route("/streams/{id}/plan", post(routes::streams::plan))
                 .route("/streams/{id}/rename", post(routes::streams::rename))
+                .route("/bulk/{entity}", post(routes::bulk::run))
+                .route("/bulk/{entity}/plan", post(routes::bulk::plan))
                 .route("/streams/{id}/enable", post(routes::streams::enable))
                 .route("/streams/{id}/disable", post(routes::streams::disable))
                 .route(

@@ -5,7 +5,11 @@
   // and does not appear in the tally ribbon.
   import type { MuxRow, MuxState } from '../lib/api-types';
   import { auth } from '../lib/auth.svelte';
+  import { api } from '../lib/api';
   import { bitrate, capital, int } from '../lib/format';
+  import { Selection } from '../lib/selection.svelte';
+  import EntityBulkBar from '../lib/components/EntityBulkBar.svelte';
+  import SelectCheck from '../lib/components/SelectCheck.svelte';
   import { live } from '../lib/live.svelte';
   import { muxSwitchReason, setMuxEnabled } from '../lib/muxactions';
   import { muxHref, newMuxHref } from '../lib/router.svelte';
@@ -61,6 +65,15 @@
     return { shown: kinds.slice(0, 3), more: Math.max(0, kinds.length - 3) };
   }
 
+  const sel = new Selection();
+  const order = $derived(visible.map((m) => m.id));
+  $effect(() => sel.prune(live.muxOrder));
+
+  async function restartOne(id: string): Promise<string | void> {
+    if (!live.muxRows[id]?.enabled) return 'it is off';
+    await api.post(`/multiplexes/${encodeURIComponent(id)}/restart`);
+  }
+
   function open(id: string) {
     window.location.hash = muxHref(id);
   }
@@ -106,10 +119,13 @@
     </label>
   </div>
 
+  <EntityBulkBar selection={sel} entity="multiplexes" noun="multiplex" {order} onToggle="operate" restart={restartOne} restartAs="operate" />
+
   <div class="panel list">
     <table class="tbl">
       <thead>
         <tr>
+          {#if auth.canOperate}<th class="chk"><SelectCheck selection={sel} {order} label="Select all listed multiplexes" /></th>{/if}
           <th>Multiplex</th>
           <th class="wide">Network</th>
           <th>Bit rate</th>
@@ -122,6 +138,9 @@
         {#each visible as m (m.id)}
           {@const outs = outputKinds(m.id)}
           <tr class="row st-{m.status}" class:off={m.status === 'off'} onclick={() => open(m.id)}>
+            {#if auth.canOperate}
+              <td class="chk" onclick={(e) => e.stopPropagation()}><SelectCheck selection={sel} {order} id={m.id} label="Select {m.name}" /></td>
+            {/if}
             <td class="c-mux">
               <a href={muxHref(m.id)} class="name display" onclick={(e) => e.stopPropagation()}>{m.name}</a>
               <div class="meta">
@@ -180,7 +199,7 @@
             </td>
           </tr>
         {:else}
-          <tr><td colspan="6" class="emptycell">{emptyText}</td></tr>
+          <tr><td colspan="7" class="emptycell">{emptyText}</td></tr>
         {/each}
       </tbody>
     </table>
@@ -188,6 +207,11 @@
 </div>
 
 <style>
+  .list .tbl th.chk,
+  .list .tbl td.chk {
+    width: 40px;
+    padding-right: 0;
+  }
   .bar {
     display: flex;
     flex-wrap: wrap;

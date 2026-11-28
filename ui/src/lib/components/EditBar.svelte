@@ -61,6 +61,11 @@
 {/if}
 
 {#snippet renameNote()}
+  {#each s.newSources as src (src.id)}
+    <p class="renamed">
+      <strong>New EPG source {src.id}</strong> ({String(src.url ?? src.path ?? '')}) is added in the same change.
+    </p>
+  {/each}
   {#if s.renamed}
     <p class="renamed">
       <strong>{s.id} becomes {s.mine.id}.</strong> Viewers on the old address are disconnected and its play URLs stop working.
@@ -78,6 +83,7 @@
   saving={s.saving}
   onconfirm={() => s.save()}
   note={renameNote}
+  describe={s.describe}
 />
 
 <style>

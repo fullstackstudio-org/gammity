@@ -11,7 +11,16 @@
   import { kindLabel, processingLines, targetOf } from '../lib/streamcfg';
   import { toasts } from '../lib/toast.svelte';
   import { setStreamEnabled, switchReason } from '../lib/streamactions';
+  import { countOf, downloadJson, Runner, type BulkBody } from '../lib/bulk.svelte';
+  import { refOptions } from '../lib/form/refs';
+  import SearchableSelect from '../lib/form/SearchableSelect.svelte';
+  import TagList from '../lib/form/TagList.svelte';
+  import { Selection } from '../lib/selection.svelte';
+  import BulkBar from '../lib/components/BulkBar.svelte';
+  import BulkChange from '../lib/components/BulkChange.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
+  import Modal from '../lib/components/Modal.svelte';
+  import SelectCheck from '../lib/components/SelectCheck.svelte';
   import Icon from '../lib/components/Icon.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
   import PreviewFrame from '../lib/components/PreviewFrame.svelte';
@@ -29,15 +38,6 @@
   let sortKey = $state<SortKey>('config');
   let sortDir = $state<1 | -1>(1);
   let errorsFirst = $state(true);
-  let selected = $state<Record<string, boolean>>({});
-  let restarting = $state(false);
-  /** Selection mode: the checkbox column and the bulk bar only show while it is on. */
-  let selecting = $state(false);
-
-  function toggleSelecting() {
-    selecting = !selecting;
-    if (!selecting) selected = {};
-  }
 
   const rank: Record<StreamState, number> = { error: 0, starting: 1, onair: 2, idle: 3, off: 4 };
   const filter = $derived(prefs.streamFilter);
@@ -109,46 +109,124 @@
     return sortDir === 1 ? 'ascending' : 'descending';
   }
 
-  const selectedIds = $derived(live.order.filter((id) => selected[id] && live.rows[id]));
-  const allVisibleSelected = $derived(visible.length > 0 && visible.every((s) => selected[s.id]));
+  // ---- bulk actions -------------------------------------------------------------------------
 
-  function toggleAll() {
-    const next = !allVisibleSelected;
-    const copy = { ...selected };
-    for (const s of visible) copy[s.id] = next;
-    selected = copy;
+  const sel = new Selection();
+  const runner = new Runner();
+  /** The listed streams: what "select all" ticks (the filters decide). */
+  const order = $derived(visible.map((s) => s.id));
+  /** Everything ticked, in config order (also what a filter hides). */
+  const ids = $derived(live.order.filter((id) => sel.has(id)));
+  $effect(() => sel.prune(live.order));
+
+  const canConfig = $derived(live.canEditConfig);
+  const canSwitch = $derived(switchReason() === undefined);
+
+  /** The config change being reviewed. */
+  let change = $state<{ body: BulkBody; title: string; done: string } | null>(null);
+  let reviewing = $state(false);
+
+  function review(body: BulkBody, title: string, done: string) {
+    change = { body, title, done };
+    reviewing = true;
+  }
+
+  const name = (id: string) => live.rows[id]?.name ?? id;
+
+  function bulkEnable(on: boolean) {
+    const n = countOf(ids.length, 'stream');
+    review(
+      { action: on ? 'enable' : 'disable', ids },
+      `Turn ${on ? 'on' : 'off'} ${n}`,
+      `${n} turned ${on ? 'on' : 'off'}.`,
+    );
+  }
+
+  function deleteStreams() {
+    const n = countOf(ids.length, 'stream');
+    review({ action: 'delete', ids }, `Delete ${n}`, `${n} deleted.`);
   }
 
   async function restartSelected() {
-    const ids = selectedIds.filter((id) => live.rows[id]?.enabled);
-    if (ids.length === 0) {
-      toasts.show('warn', 'The selected streams are off and cannot be restarted. Turn them on first.');
-      return;
+    const results = await runner.run('Restarting', ids, async (id) => {
+      if (!live.rows[id]?.enabled) return 'it is off';
+      await api.post(`/streams/${encodeURIComponent(id)}/restart`);
+    });
+    sel.ids = new Set(results.filter((r) => !r.ok).map((r) => r.id));
+    const done = results.filter((r) => r.ok).length;
+    if (done > 0) toasts.show(done === results.length ? 'ok' : 'warn', `${countOf(done, 'stream')} restarted.`);
+  }
+
+  // Tags and category: a small dialog for the value, then the same review as the other changes.
+  let tagsOpen = $state(false);
+  let tagMode = $state<'add_tags' | 'remove_tags' | 'set_tags'>('add_tags');
+  let tagValues = $state<(string | number)[]>([]);
+  let categoryOpen = $state(false);
+  let categoryValue = $state<string | undefined>(undefined);
+
+  const categories = $derived(
+    [...new Set((((live.configRaw as { streams?: { category?: string }[] } | null)?.streams ?? []).map((s) => s.category).filter(Boolean)) as string[])]
+      .sort()
+      .map((value) => ({ value })),
+  );
+
+  function reviewTags() {
+    const tags = tagValues.map(String);
+    const n = countOf(ids.length, 'stream');
+    const verb = tagMode === 'add_tags' ? 'Add tags to' : tagMode === 'remove_tags' ? 'Remove tags from' : 'Set the tags of';
+    tagsOpen = false;
+    review({ action: tagMode, ids, tags }, `${verb} ${n}`, `Tags of ${n} changed.`);
+  }
+
+  function reviewCategory() {
+    const n = countOf(ids.length, 'stream');
+    categoryOpen = false;
+    review(
+      { action: 'set_category', ids, category: categoryValue ?? null },
+      categoryValue ? `Set the category of ${n}` : `Clear the category of ${n}`,
+      `Category of ${n} changed.`,
+    );
+  }
+
+  // Switch the input of many streams: by input id, or by place in the priority list.
+  let inputOpen = $state(false);
+  let inputPick = $state<string | undefined>(undefined);
+
+  const inputChoices = $derived.by(() => {
+    const byId = new Map<string, number>();
+    let longest = 0;
+    for (const id of ids) {
+      const inputs = live.streamConfig[id]?.inputs ?? [];
+      longest = Math.max(longest, inputs.length);
+      for (const i of inputs) byId.set(i.id, (byId.get(i.id) ?? 0) + 1);
     }
-    restarting = true;
-    let done = 0;
-    let failed = 0;
-    let lastError = '';
-    const queue = ids.slice();
-    async function worker() {
-      for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
-        try {
-          await api.post(`/streams/${encodeURIComponent(id)}/restart`);
-          done += 1;
-        } catch (e) {
-          failed += 1;
-          lastError = errorText(e);
-        }
+    const out = [...byId].map(([value, n]) => ({ value: `id:${value}`, detail: `input ${value}, on ${n} of ${ids.length}` }));
+    for (let p = 1; p <= longest; p += 1) out.push({ value: `prio:${p}`, detail: p === 1 ? 'priority 1 (primary input)' : `priority ${p}` });
+    return out;
+  });
+
+  async function switchInputs(automatic: boolean) {
+    const pick = inputPick;
+    inputOpen = false;
+    const results = await runner.run(automatic ? 'Back to automatic' : 'Switching input', ids, async (id) => {
+      if (!live.rows[id]?.enabled) return 'it is off';
+      let target: string | null = null;
+      if (!automatic && pick) {
+        const inputs = live.streamConfig[id]?.inputs ?? [];
+        const [kind, value] = [pick.slice(0, pick.indexOf(':')), pick.slice(pick.indexOf(':') + 1)];
+        target = kind === 'prio' ? (inputs[Number(value) - 1]?.id ?? null) : inputs.some((i) => i.id === value) ? value : null;
+        if (target === null) return kind === 'prio' ? `it has no priority ${value} input` : `it has no input ${value}`;
       }
-    }
-    await Promise.all([worker(), worker(), worker(), worker()]);
-    restarting = false;
-    if (failed === 0) {
-      toasts.show('ok', done === 1 ? 'Stream restarted.' : `${done} streams restarted.`);
-      selected = {};
-    } else {
-      toasts.show('bad', `${failed} of ${ids.length} streams not restarted: ${lastError}`, 9000);
-    }
+      await api.post(`/streams/${encodeURIComponent(id)}/input`, automatic ? { auto: true } : { input: target });
+    });
+    sel.ids = new Set(results.filter((r) => !r.ok).map((r) => r.id));
+    const done = results.filter((r) => r.ok).length;
+    if (done > 0) toasts.show(done === results.length ? 'ok' : 'warn', `${countOf(done, 'stream')} switched.`);
+  }
+
+  function exportSelected() {
+    const all = ((live.configRaw as { streams?: { id: string }[] } | null)?.streams ?? []).filter((s) => sel.has(s.id));
+    downloadJson('gammity-streams.json', { streams: all });
   }
 
   // The grid is a multiviewer when previews exist: bigger tiles, a size choice and a wall mode.
@@ -243,11 +321,6 @@
       <input type="checkbox" bind:checked={errorsFirst} />
       Errors first
     </label>
-    {#if auth.canOperate}
-      <button type="button" class="btn" aria-pressed={selecting} class:on={selecting} onclick={toggleSelecting}>
-        {selecting ? 'Done selecting' : 'Select'}
-      </button>
-    {/if}
     {#if prefs.streamView === 'raster'}
       <div class="seg" role="group" aria-label="Tile size">
         {#each tileSizes as t (t.key)}
@@ -270,19 +343,23 @@
     </div>
   </div>
 
-  {#if selecting && auth.canOperate}
-    <div class="bulk" role="region" aria-label="Actions for the selection">
-      <strong class="num">{selectedIds.length} {selectedIds.length === 1 ? 'stream' : 'streams'} selected</strong>
-      <button type="button" class="btn small" onclick={toggleAll}>{allVisibleSelected ? 'Clear listed' : 'Select all listed'}</button>
+  {#if auth.canOperate && prefs.streamView !== 'raster'}
+    <BulkBar selection={sel} noun="stream" {order} {runner}>
+      <button type="button" class="btn small" disabled={!canSwitch} title={canSwitch ? undefined : switchReason()} onclick={() => bulkEnable(true)}>Enable</button>
+      <button type="button" class="btn small" disabled={!canSwitch} title={canSwitch ? undefined : switchReason()} onclick={() => bulkEnable(false)}>Disable</button>
       <ConfirmButton
-        label="Restart selected"
-        disabled={selectedIds.length === 0}
-        confirmText="Restart {selectedIds.length} {selectedIds.length === 1 ? 'stream' : 'streams'}?"
-        busy={restarting}
+        label="Restart"
+        confirmText="Restart {countOf(ids.length, 'channel')}?"
+        busy={runner.running}
         small
         onconfirm={restartSelected}
       />
-    </div>
+      <button type="button" class="btn small" onclick={() => (inputOpen = true)}>Input…</button>
+      <button type="button" class="btn small" disabled={!canConfig} title={canConfig ? undefined : 'Only administrators change the config'} onclick={() => (tagsOpen = true)}>Tags…</button>
+      <button type="button" class="btn small" disabled={!canConfig} title={canConfig ? undefined : 'Only administrators change the config'} onclick={() => (categoryOpen = true)}>Category…</button>
+      <button type="button" class="btn small" onclick={exportSelected}>Export JSON</button>
+      <button type="button" class="btn small danger" disabled={!canConfig} title={canConfig ? undefined : 'Only administrators change the config'} onclick={deleteStreams}>Delete…</button>
+    </BulkBar>
   {/if}
 
   {#if prefs.streamView === 'raster'}
@@ -300,7 +377,7 @@
       <table class="tbl">
         <thead>
           <tr>
-            {#if selecting}<th class="chk"><span class="sr-only">Select</span></th>{/if}
+            {#if auth.canOperate}<th class="chk"><SelectCheck selection={sel} {order} label="Select all listed streams" /></th>{/if}
             {#if hasPreviews}<th class="thumb wide"><span class="sr-only">Preview</span></th>{/if}
             <th aria-sort={ariaSort('name')}>
               <button type="button" onclick={() => sortBy('name')}>
@@ -326,10 +403,10 @@
             {@const prio = priorityOf(s)}
             {@const cfg = live.streamConfig[s.id]}
             {@const outs = outputTags(s.id)}
-            <tr class="row st-{s.status}" class:off={s.status === 'off'} onclick={() => (selecting ? (selected[s.id] = !selected[s.id]) : open(s.id))}>
-              {#if selecting}
+            <tr class="row st-{s.status}" class:off={s.status === 'off'} onclick={() => open(s.id)}>
+              {#if auth.canOperate}
                 <td class="chk" onclick={(e) => e.stopPropagation()}>
-                  <input type="checkbox" aria-label="Select {s.name}" bind:checked={selected[s.id]} />
+                  <SelectCheck selection={sel} {order} id={s.id} label="Select {s.name}" />
                 </td>
               {/if}
               {#if hasPreviews}
@@ -437,7 +514,58 @@
   {/if}
 </div>
 
+{#if change}
+  <BulkChange bind:open={reviewing} entity="streams" noun="stream" body={change.body} title={change.title} done={change.done} onsaved={() => sel.clear()} />
+{/if}
+
+<Modal title="Tags of {countOf(ids.length, 'stream')}" bind:open={tagsOpen}>
+  <div class="dlg">
+    <label class="t-label" for="bulk-tag-mode">What to do</label>
+    <select id="bulk-tag-mode" class="field" bind:value={tagMode}>
+      <option value="add_tags">Add these tags</option>
+      <option value="remove_tags">Remove these tags</option>
+      <option value="set_tags">Replace all tags with these</option>
+    </select>
+    <label class="t-label" for="bulk-tags">Tags</label>
+    <TagList bind:items={tagValues} id="bulk-tags" label="Tags" options={refOptions('tag-ids', live.configRaw)} placeholder="Type a tag or pick one" />
+  </div>
+  {#snippet footer()}
+    <button type="button" class="btn" onclick={() => (tagsOpen = false)}>Cancel</button>
+    <button type="button" class="btn primary" disabled={tagValues.length === 0 && tagMode !== 'set_tags'} onclick={reviewTags}>Review</button>
+  {/snippet}
+</Modal>
+
+<Modal title="Category of {countOf(ids.length, 'stream')}" bind:open={categoryOpen}>
+  <div class="dlg">
+    <label class="t-label" for="bulk-category">Category (the group in M3U playlists)</label>
+    <SearchableSelect id="bulk-category" label="Category" options={categories} bind:value={categoryValue} free clearable noneLabel="No category" placeholder="Type or pick a category" />
+    <p class="t-small">Leave it empty to clear the category.</p>
+  </div>
+  {#snippet footer()}
+    <button type="button" class="btn" onclick={() => (categoryOpen = false)}>Cancel</button>
+    <button type="button" class="btn primary" onclick={reviewCategory}>Review</button>
+  {/snippet}
+</Modal>
+
+<Modal title="Input of {countOf(ids.length, 'stream')}" bind:open={inputOpen}>
+  <div class="dlg">
+    <p class="t-small">Selects the input by hand, until you go back to automatic selection. Streams without that input are skipped and listed afterwards; nothing is written to the config.</p>
+    <label class="t-label" for="bulk-input">Input</label>
+    <SearchableSelect id="bulk-input" label="Input" options={inputChoices} bind:value={inputPick} placeholder="Pick an input or a priority" mono />
+  </div>
+  {#snippet footer()}
+    <button type="button" class="btn" onclick={() => (inputOpen = false)}>Cancel</button>
+    <button type="button" class="btn" onclick={() => switchInputs(true)}>Back to automatic</button>
+    <button type="button" class="btn primary" disabled={!inputPick} onclick={() => switchInputs(false)}>Switch {countOf(ids.length, 'stream')}</button>
+  {/snippet}
+</Modal>
+
 <style>
+  .dlg {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
   .bar {
     display: flex;
     flex-wrap: wrap;
@@ -471,21 +599,6 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-  }
-  .btn.on {
-    border-color: var(--accent);
-    color: var(--accent);
-  }
-  .bulk {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 12px;
-    padding: 8px 14px;
-    border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--accent) 7%, var(--surface));
-    font-size: 14px;
   }
   .raster {
     display: grid;

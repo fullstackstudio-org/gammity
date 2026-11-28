@@ -684,12 +684,12 @@ fn a_dvb_input_must_refer_to_an_existing_adapter() {
     assert_error(
         &c,
         "streams[0].inputs[0].adapter",
-        "\"nope\" does not exist",
+        "\"nope\" is not a DVB adapter",
     );
 
     // With no adapters at all.
     let c = with_dvb_input(base(), "a1");
-    assert_error(&c, "streams[0].inputs[0].adapter", "does not exist");
+    assert_error(&c, "streams[0].inputs[0].adapter", "none is defined yet");
 }
 
 #[test]
@@ -974,7 +974,7 @@ fn ci_adapter_errors() {
             "unknown multiplex",
             |c| c["adapters"][0]["multiplex"] = serde_json::json!("nope"),
             "adapters[0].multiplex",
-            "does not exist",
+            "is not a multiplex",
         ),
         (
             "tune on a ci adapter",

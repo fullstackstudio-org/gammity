@@ -214,7 +214,7 @@ fn validation_errors() {
             "unknown cas",
             |c| c["streams"][0]["scramble"]["cas"][0]["id"] = json!("nope"),
             "streams[0].scramble.cas[0].id",
-            "does not exist in cas",
+            "is not a CA system",
         ),
         (
             "cas listed twice",

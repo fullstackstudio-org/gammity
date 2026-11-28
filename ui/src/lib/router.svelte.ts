@@ -26,6 +26,7 @@ export const routes: Route[] = [
   { path: '/adapters', label: 'Adapters', icon: 'adapter' },
   { path: '/sessions', label: 'Sessions', icon: 'sessions' },
   { path: '/epg', label: 'EPG', icon: 'epg' },
+  { path: '/logs', label: 'Logs', icon: 'logs' },
   { path: '/settings', label: 'Settings', icon: 'gear', hidden: true },
   // The live state of softcams and CA systems; it sits in Settings > Conditional access.
   { path: '/cas', label: 'Conditional access', icon: 'key', hidden: true },
@@ -37,7 +38,6 @@ const LEGACY: Record<string, SectionKey> = {
   '/users': 'users',
   '/config': 'json',
   '/system': 'system',
-  '/logs': 'logs',
 };
 
 /** Whether a route belongs to the Settings area (the gear in the header is lit). */
@@ -166,6 +166,11 @@ function current(): Location {
   const [pathPart, queryPart = ''] = raw.split('?');
   let path = raw.startsWith('/') ? pathPart : '';
   const query = new URLSearchParams(queryPart);
+  // Logs sat in Settings for a while; it is a page of its own again.
+  if (path === '/settings/logs') {
+    path = '/logs';
+    window.history.replaceState(null, '', `#${path}`);
+  }
   if (LEGACY[path]) {
     path = `/settings/${LEGACY[path]}`;
     window.history.replaceState(null, '', `#${path}`);

@@ -6,7 +6,11 @@
   import type { AdapterDevice, AdapterRow } from '../lib/api-types';
   import { devicePath, snrFraction, snrText, signalFraction, signalText, berText, stateAdvice, STATE_META, systemLabel, usesOf } from '../lib/adapters';
   import { api, errorText } from '../lib/api';
+  import { auth } from '../lib/auth.svelte';
   import { duration, int, bitrate } from '../lib/format';
+  import { Selection } from '../lib/selection.svelte';
+  import EntityBulkBar from '../lib/components/EntityBulkBar.svelte';
+  import SelectCheck from '../lib/components/SelectCheck.svelte';
   import { live } from '../lib/live.svelte';
   import { adapterDevicesHref, adapterHref, newAdapterHref, streamHref } from '../lib/router.svelte';
   import { setPrefill } from '../lib/prefill';
@@ -25,6 +29,15 @@
   const rows = $derived(live.adapters.slice().sort((a, b) => rank(a) - rank(b)));
 
   const filterText: Record<string, string> = { none: 'Nothing', pids: 'PIDs', whole_ts: 'Whole stream' };
+
+  const sel = new Selection();
+  const order = $derived(rows.map((r) => r.id));
+  $effect(() => sel.prune(live.adapters.map((a) => a.id)));
+
+  async function restartOne(id: string): Promise<string | void> {
+    if (live.adapters.find((a) => a.id === id)?.enabled === false) return 'it is disabled';
+    await api.post(`/adapters/${encodeURIComponent(id)}/restart`);
+  }
 
   function open(id: string) {
     window.location.hash = adapterHref(id);
@@ -91,10 +104,12 @@
 
 <div class="pg" class:stale={live.stale}>
   {#if view === 'list'}
+    <EntityBulkBar selection={sel} entity="adapters" noun="adapter" {order} restart={restartOne} />
     <div class="panel list">
       <table class="tbl">
         <thead>
           <tr>
+            {#if auth.canAdmin}<th class="chk"><SelectCheck selection={sel} {order} label="Select all listed adapters" /></th>{/if}
             <th>Adapter</th>
             <th>Tuning</th>
             <th>State</th>
@@ -114,6 +129,9 @@
             {@const uses = usesOf(r.id)}
             {@const meta = STATE_META[st.state]}
             <tr class="row" class:bad={meta.bad} class:off={st.state === 'disabled'} data-adapter={r.id} onclick={() => open(r.id)}>
+              {#if auth.canAdmin}
+                <td class="chk" onclick={(e) => e.stopPropagation()}><SelectCheck selection={sel} {order} id={r.id} label="Select {r.name ?? r.id}" /></td>
+              {/if}
               <td class="c-name">
                 <a href={adapterHref(r.id)} class="name display" onclick={(e) => e.stopPropagation()}>{r.name ?? r.id}</a>
                 <div class="meta">
@@ -160,11 +178,11 @@
             </tr>
             {#if stateAdvice(st) && !st.error?.includes('EACCES')}
               <tr class="advice-row" class:bad={meta.bad}>
-                <td colspan="10" class="advice t-small">{stateAdvice(st)}</td>
+                <td colspan="11" class="advice t-small">{stateAdvice(st)}</td>
               </tr>
             {/if}
           {:else}
-            <tr><td colspan="10" class="emptycell">{emptyText}</td></tr>
+            <tr><td colspan="11" class="emptycell">{emptyText}</td></tr>
           {/each}
         </tbody>
       </table>
@@ -235,6 +253,11 @@
 </div>
 
 <style>
+  .list .tbl th.chk,
+  .list .tbl td.chk {
+    width: 40px;
+    padding-right: 0;
+  }
   .list {
     overflow-x: auto;
   }

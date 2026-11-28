@@ -13,10 +13,12 @@ impl Validator {
     /// A `dvb` input must refer to an existing adapter.
     pub(super) fn dvb_input(&mut self, base: &str, i: &DvbInput) {
         match self.adapter_ids.iter().find(|(id, _)| *id == i.adapter) {
-            None => self.error(
-                &format!("{base}.adapter"),
-                format!("adapter {:?} does not exist in adapters", i.adapter),
-            ),
+            None => {
+                let ids: Vec<&str> = self.adapter_ids.iter().map(|(id, _)| id.as_str()).collect();
+                let message =
+                    super::unknown_reference(&i.adapter, "a DVB adapter", "Adapters", &ids);
+                self.error(&format!("{base}.adapter"), message);
+            }
             Some((_, false)) => self.warn(
                 &format!("{base}.adapter"),
                 format!(
@@ -239,9 +241,10 @@ impl Validator {
             return;
         };
         let Some(mux) = c.multiplexes.iter().find(|m| &m.id == id) else {
+            let ids: Vec<&str> = c.multiplexes.iter().map(|m| m.id.as_str()).collect();
             self.error(
                 &format!("{base}.multiplex"),
-                format!("multiplex {id:?} does not exist in multiplexes"),
+                super::unknown_reference(id, "a multiplex", "Multiplexes", &ids),
             );
             return;
         };

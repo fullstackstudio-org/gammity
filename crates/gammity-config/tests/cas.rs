@@ -176,7 +176,7 @@ fn validation_errors() {
             "cam unknown",
             |c| c["streams"][0]["inputs"][0]["descramble"]["cams"] = json!(["nope"]),
             "streams[0].inputs[0].descramble.cams[0]",
-            "does not exist",
+            "is not a softcam",
         ),
         (
             "cam duplicate",

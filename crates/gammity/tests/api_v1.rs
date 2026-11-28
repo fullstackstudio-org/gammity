@@ -1397,3 +1397,61 @@ async fn stream_psi_pids_and_the_stream_detail_topic() {
     );
     assert!(details >= 3, "one detail per second");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bulk_disconnect_closes_the_sessions_asked_for_and_reports_the_rest() {
+    let text = config_text(&[stream_json("a", "A", "h264_aac_spts.ts", "")]);
+    let h = Harness::start("bulk-disconnect", &text).await;
+    h.wait_until("on air", async |h| {
+        row(&h.rows().await, "a")["status"] == "onair"
+    })
+    .await;
+
+    // Three viewers.
+    let mut clients = Vec::new();
+    for _ in 0..3 {
+        let mut client = tokio::net::TcpStream::connect(h.addr).await.unwrap();
+        tokio::io::AsyncWriteExt::write_all(
+            &mut client,
+            format!("GET /play/a HTTP/1.1\r\nHost: {}\r\n\r\n", h.addr).as_bytes(),
+        )
+        .await
+        .unwrap();
+        clients.push(client);
+    }
+    h.wait_until("three sessions listed", async |h| {
+        let (_, body) = h.get("/api/v1/sessions").await;
+        body["data"].as_array().unwrap().len() == 3
+    })
+    .await;
+    let (_, body) = h.get("/api/v1/sessions").await;
+    let ids: Vec<u64> = body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_u64().unwrap())
+        .collect();
+
+    // Two of them, plus one that does not exist: the request works, the third id fails alone.
+    let (status, body) = h
+        .post_json(
+            "/api/v1/bulk/sessions",
+            &json!({ "action": "disconnect", "ids": [ids[0], ids[1].to_string(), 99999] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["done"], 2, "{body}");
+    assert_eq!(body["data"]["failed"], 1, "{body}");
+    let results = body["data"]["results"].as_array().unwrap();
+    assert_eq!(results[0]["ok"], true);
+    assert_eq!(results[1]["ok"], true);
+    assert_eq!(results[2]["id"], "99999");
+    assert_eq!(results[2]["error"]["code"], "session_not_found");
+    h.wait_until("one session left", async |h| {
+        let (_, body) = h.get("/api/v1/sessions").await;
+        let left = body["data"].as_array().unwrap();
+        left.len() == 1 && left[0]["id"].as_u64() == Some(ids[2])
+    })
+    .await;
+    drop(clients);
+}

@@ -120,7 +120,7 @@ fn services_are_required_and_must_reference_streams() {
 
     let mut c = mux_base();
     m(&mut c, 0)["services"][0]["stream"] = json!("nope");
-    assert_error(&c, "multiplexes[0].services[0].stream", "does not exist");
+    assert_error(&c, "multiplexes[0].services[0].stream", "is not a stream");
 
     let mut c = mux_base();
     c["streams"][0]["enabled"] = json!(false);

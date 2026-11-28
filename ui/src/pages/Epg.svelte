@@ -9,6 +9,7 @@
   import { live } from '../lib/live.svelte';
   import { toasts } from '../lib/toast.svelte';
   import EpgStateMark from '../lib/components/EpgStateMark.svelte';
+  import SearchableSelect from '../lib/form/SearchableSelect.svelte';
   import Icon from '../lib/components/Icon.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
 
@@ -333,10 +334,18 @@
       </label>
       <label class="pick">
         <span class="t-label">Source</span>
-        <select class="field" bind:value={sourceFilter}>
-          <option value="">All sources</option>
-          {#each sourceNames as id (id)}<option value={id}>{id}</option>{/each}
-        </select>
+        <span class="pickbox">
+          <SearchableSelect
+            id="epg-source-filter"
+            label="Source"
+            options={sourceNames.map((id) => ({ value: id }))}
+            bind:value={() => sourceFilter || undefined, (v) => (sourceFilter = v ?? '')}
+            clearable
+            noneLabel="All sources"
+            placeholder="All sources"
+            mono
+          />
+        </span>
       </label>
       {#if channels}
         <span class="t-label">
@@ -481,6 +490,10 @@
   }
   .search .field {
     width: 100%;
+  }
+  .pickbox {
+    display: inline-block;
+    min-width: 200px;
   }
   .pick {
     display: inline-flex;

@@ -18,7 +18,6 @@ export type SectionKey =
   | 'cas'
   | 'servers'
   | 'system'
-  | 'logs'
   | 'import'
   | 'json';
 
@@ -162,7 +161,6 @@ export const MENU: { title: string; sections: Section[] }[] = [
     title: 'Tools',
     sections: [
       { key: 'system', label: 'System', title: 'System', context: 'The host, the process and the listeners.', kind: 'page' },
-      { key: 'logs', label: 'Logs', title: 'Logs', context: 'Live server log.', kind: 'page' },
       {
         key: 'import',
         label: 'Import',

@@ -1,8 +1,8 @@
 <script lang="ts">
   // The suggestion lists the stream settings offer: EPG sources and channels, the DVB adapters
   // and the services each one sees, the access backends and the PIDs of the outgoing stream. They
-  // are filled when the tab that uses them is open, and drawn as datalists the fields point to.
-  import type { AdapterDetail, EpgChannelInfo, EpgSourceStatus } from '../api-types';
+  // are filled when the tab that uses them is open and handed to the form's searchable selects.
+  import type { AdapterDetail, EpgChannelInfo } from '../api-types';
   import { serviceTypeLabel } from '../adapters';
   import { api } from '../api';
   import type { EditSession } from '../editsession.svelte';
@@ -11,24 +11,7 @@
 
   let { s, tab, pids = [] }: { s: EditSession; tab: StreamTab; /** PIDs of the outgoing stream, for the PID selectors. */ pids?: string[] } = $props();
 
-  let sources = $state.raw<EpgSourceStatus[]>([]);
   let channels = $state.raw<EpgChannelInfo[]>([]);
-  let sourcesLoaded = false;
-
-  async function wantList(name: string) {
-    if (name === 'epg-sources' && !sourcesLoaded) {
-      sourcesLoaded = true;
-      try {
-        sources = await api.get<EpgSourceStatus[]>('/epg/sources');
-      } catch {
-        sourcesLoaded = false;
-      }
-    }
-  }
-
-  $effect(() => {
-    if (s.ctx) s.ctx.onWant = wantList;
-  });
 
   const epgSource = $derived<string>(s.draft?.epg?.source ?? '');
   $effect(() => {
@@ -45,10 +28,6 @@
       }
     }, 250);
     return () => window.clearTimeout(handle);
-  });
-
-  $effect(() => {
-    if (tab === 'epg') void wantList('epg-sources');
   });
 
   const pidKey = $derived(pids.join(','));
@@ -88,23 +67,18 @@
     };
   });
 
-  const backends = $derived<string[]>(
-    (((live.configRaw as { auth?: { backends?: { id: string }[] } } | null)?.auth?.backends ?? []) as { id: string }[]).map((b) => b.id),
-  );
+  const channelChoices = $derived(channels.map((c) => ({ value: c.id, detail: c.names[0]?.text ?? '' })));
+  const pnrChoices = $derived(services.map((sv) => ({ value: String(sv.pnr), detail: sv.label })));
+
+  // Only what the config does not already say: the channels of a source and the services an
+  // adapter sees. The other lists come from the config itself (form/refs.ts).
+  $effect(() => {
+    if (!s.ctx) return;
+    s.ctx.options = {
+      'epg-channels': channelChoices,
+      'dvb-pnrs': pnrChoices,
+    };
+  });
 </script>
 
-<datalist id="epg-sources">
-  {#each sources as src (src.id)}<option value={src.id}>{src.kind}, {src.channels} channels</option>{/each}
-</datalist>
-<datalist id="epg-channels">
-  {#each channels as c (c.id)}<option value={c.id}>{c.names[0]?.text ?? ''}</option>{/each}
-</datalist>
-<datalist id="dvb-adapters">
-  {#each adapterIds as a (a)}<option value={a}></option>{/each}
-</datalist>
-<datalist id="dvb-pnrs">
-  {#each services as sv, i (i)}<option value={sv.pnr}>{sv.label}</option>{/each}
-</datalist>
-<datalist id="auth-backends">
-  {#each backends as b (b)}<option value={b}></option>{/each}
-</datalist>
+<!-- The options are handed to the searchable selects of the form through its context. -->

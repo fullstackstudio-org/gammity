@@ -264,10 +264,18 @@ impl Validator {
             }
             let system = c.cas_system(&sc.id);
             match system {
-                None => self.error(
-                    &format!("{cb}.id"),
-                    format!("CA system {:?} does not exist in cas", sc.id),
-                ),
+                None => {
+                    let ids: Vec<&str> = c.cas.iter().map(|s| s.id.as_str()).collect();
+                    self.error(
+                        &format!("{cb}.id"),
+                        super::unknown_reference(
+                            &sc.id,
+                            "a CA system",
+                            "Settings \u{2192} Conditional access",
+                            &ids,
+                        ),
+                    );
+                }
                 Some(s) if !s.enabled => self.warn(
                     &format!("{cb}.id"),
                     format!(

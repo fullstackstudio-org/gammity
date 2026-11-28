@@ -225,7 +225,6 @@
   $effect.pre(() => {
     if (s.draft?.type === 'ci' && !s.draft.ci) s.draft.ci = {};
   });
-  const muxIds = $derived(live.muxes.map((m) => m.id));
 
   /** An external CI adapter has one page of settings, and no tuner, filters or services. */
   const tabItems = $derived(
@@ -330,10 +329,6 @@
     <div class="panel box muted">Adapters are added by an administrator.</div>
   {:else}
     {#if settingsTab}<EditNotices {s} />{/if}
-
-    <datalist id="mux-ids">
-      {#each muxIds as m (m)}<option value={m}></option>{/each}
-    </datalist>
 
     {#snippet settingsOnly(body: import('svelte').Snippet)}
       {#if s.failure}

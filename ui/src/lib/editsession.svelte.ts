@@ -12,9 +12,11 @@ import type { ConfigView } from './api-types';
 import { FormContext } from './form/context.svelte';
 import { shortRevision } from './format';
 import { live } from './live.svelte';
+import { describePath } from './pathlabel';
 import { loadSchema, prune, validate, type Issue, type Node, type SchemaModel } from './schema';
 import { clearStoredSecrets, clone, mergeStream, stableJson } from './streamedit';
 import { toasts } from './toast.svelte';
+import { tick } from 'svelte';
 
 type Obj = Record<string, unknown>;
 
@@ -197,7 +199,31 @@ export class EditSession {
     const base = `${this.kind.base}/${encodeURIComponent(this.id ?? '')}/plan`;
     return this.renamed ? `${base}?action=rename` : base;
   }
-  planBody = (): unknown => (this.renamed ? { id: this.mine.id, stream: this.mine } : this.mine);
+  /** EPG sources added in this edit that the stream points at: saved in the same change. */
+  readonly newSources = $derived<Obj[]>(
+    (this.ctx?.pendingSources ?? []).filter((src) => (this.mine.epg as Obj | undefined)?.source === src.id) as Obj[],
+  );
+  /** The body of the write: the stream, or the rename with it, plus the sources it brings. */
+  private body(): Obj {
+    const base = this.renamed ? { id: this.mine.id, stream: this.mine } : this.mine;
+    return this.newSources.length > 0 ? { ...base, new_epg_sources: this.newSources } : base;
+  }
+  planBody = (): unknown => this.body();
+
+  /** Names a setting of a server problem and takes the person to it: its tab opens and it gets the focus. */
+  describe = (path: string): { label: string; go?: () => void } => {
+    const label = describePath(path, live.configRaw);
+    const relative = this.kind.relative(path);
+    // A setting outside this entity (an EPG source, another stream) is named but not reachable here.
+    if (relative === path) return { label };
+    return {
+      label,
+      go: () => {
+        this.goTab(this.kind.tabOf(relative, this.draft));
+        void tick().then(() => window.setTimeout(() => this.ctx?.focus(relative), 60));
+      },
+    };
+  };
   get before(): string {
     return stableJson(this.baseObj, 2);
   }
@@ -221,7 +247,10 @@ export class EditSession {
       if (!node) throw new Error(`The config schema has no ${this.kind.noun} definition.`);
       this.model = m;
       this.node = node;
-      if (!this.ctx) this.ctx = new FormContext(m);
+      if (!this.ctx) {
+        this.ctx = new FormContext(m);
+        this.ctx.canAddSource = this.kind.noun === 'stream';
+      }
 
       const reply =
         this.mode === 'edit' && this.id ? await this.kind.read(this.id) : await this.kind.starter(this.from);
@@ -243,6 +272,7 @@ export class EditSession {
 
   /** Throws the edits away. */
   discard() {
+    if (this.ctx) this.ctx.pendingSources = [];
     this.draft = clone(this.raw);
     this.attempted = false;
     this.serverIssues = [];
@@ -294,22 +324,24 @@ export class EditSession {
     this.serverIssues = [];
     const { noun, base } = this.kind;
     const mine = this.mine;
+    const body = this.body();
     try {
       const rev = overwrite ? await this.freshRevision() : this.revision;
       let reply: { data: { id?: string; revision: string } };
       if (this.mode === 'new') {
-        reply = await api.change('POST', base, rev, mine);
+        reply = await api.change('POST', base, rev, body);
       } else if (this.renamed) {
         // One change: the new id, the edited settings and every reference that follows the
         // entity (multiplexes, other streams, EPG mappings).
-        reply = await api.change('POST', `${base}/${encodeURIComponent(this.id ?? '')}/rename`, rev, { id: mine.id, stream: mine });
+        reply = await api.change('POST', `${base}/${encodeURIComponent(this.id ?? '')}/rename`, rev, body);
       } else {
-        reply = await api.change('PUT', `${base}/${encodeURIComponent(this.id ?? '')}`, rev, mine);
+        reply = await api.change('PUT', `${base}/${encodeURIComponent(this.id ?? '')}`, rev, body);
       }
       const newId = reply.data.id ?? (mine.id as string);
       const cap = noun.charAt(0).toUpperCase() + noun.slice(1);
       toasts.show('ok', this.mode === 'new' ? `${cap} ${newId} created.` : this.renamed ? `${cap} renamed to ${newId}.` : `${cap} ${newId} saved.`);
       this.baseObj = mine;
+      if (this.ctx) this.ctx.pendingSources = [];
       this.revision = reply.data.revision;
       if (this.mode === 'new' || this.renamed) {
         window.location.hash = this.kind.hrefOf(newId);

@@ -1,6 +1,7 @@
 // Shared state of a form: the schema, the problems to show at their fields and lists for pickers.
 
 import type { SchemaModel, Issue } from '../schema';
+import type { Choice } from './SearchableSelect.svelte';
 
 export class FormContext {
   readonly model: SchemaModel;
@@ -15,8 +16,39 @@ export class FormContext {
   plain = $state(false);
   /** Values for suggestion lists, by name (`pids`, `epg_sources`, `epg_channels`, `backends`). */
   lists = $state.raw<Record<string, string[]>>({});
+  /** Options of the searchable selects by list name (`epg-channels`, `dvb-pnrs`, ...); the others come from the config. */
+  options = $state.raw<Record<string, Choice[]>>({});
+  /** The page can save new EPG sources together with the settings (a stream page), so a source field may add one. */
+  canAddSource = $state(false);
+  /** EPG sources added in this edit, saved in the same change as the settings. */
+  pendingSources = $state.raw<Record<string, unknown>[]>([]);
   /** Called when a field wants a list filled (for example the channels of an EPG source). */
   onWant: ((name: string, hint: string) => void) | undefined;
+
+  /** The element id of the control of each path, filled by the fields that are on screen. */
+  readonly ids = new Map<string, string>();
+
+  /** Scrolls to and focuses the control at `path` (or the nearest one above it); false when none is drawn. */
+  focus(path: string): boolean {
+    let at = path;
+    for (;;) {
+      const id = this.ids.get(at);
+      const el = id ? document.getElementById(id) : null;
+      if (el) {
+        el.scrollIntoView({ block: 'center' });
+        el.focus();
+        return true;
+      }
+      const cut = Math.max(at.lastIndexOf('.'), at.lastIndexOf('['));
+      if (cut < 0) return false;
+      at = at.slice(0, cut);
+    }
+  }
+
+  /** Adds an EPG source to save with the settings. */
+  addSource(source: Record<string, unknown>) {
+    this.pendingSources = [...this.pendingSources.filter((s) => s.id !== source.id), source];
+  }
 
   constructor(model: SchemaModel) {
     this.model = model;

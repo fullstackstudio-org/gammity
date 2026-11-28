@@ -4,6 +4,8 @@
   // button names the impact ("Save and restart 3 channels"). An older server without the plan
   // endpoint gets the diff alone.
   import type { Snippet } from 'svelte';
+  import { live } from '../live.svelte';
+  import { describePath } from '../pathlabel';
   import { confirmLabel, fetchPlan, type Plan } from '../plan';
   import DiffView from './DiffView.svelte';
   import ImpactBlock from './ImpactBlock.svelte';
@@ -20,6 +22,7 @@
     saving = false,
     onconfirm,
     note,
+    describe,
   }: {
     open: boolean;
     title?: string;
@@ -34,6 +37,11 @@
     onconfirm: () => void;
     /** Extra text above the diff (the rename note). */
     note?: Snippet;
+    /**
+     * Names the setting a problem is about and, when the page can, takes the person there: the
+     * dialog closes, the right tab opens and the field gets the focus.
+     */
+    describe?: (path: string) => { label: string; go?: () => void };
   } = $props();
 
   let plan = $state.raw<Plan | null>(null);
@@ -57,6 +65,8 @@
     };
   });
 
+  const named = (path: string) => describe?.(path) ?? { label: describePath(path, live.configRaw) };
+
   const invalid = $derived(plan?.validation?.valid === false);
   const label = $derived(confirmLabel(plan, verb));
   const strong = $derived(plan?.severity === 'global' || plan?.severity === 'process_restart');
@@ -69,7 +79,24 @@
     <ImpactBlock {plan} />
     {#if invalid}
       <ul class="bad" role="alert">
-        {#each plan.validation?.problems ?? [] as p, i (i)}<li><code class="mono">{p.path}</code> {p.message}</li>{/each}
+        {#each plan.validation?.problems ?? [] as p, i (i)}
+          {@const where = named(p.path)}
+          <li>
+            <strong class="where">{where.label}</strong>
+            <span class="msg">{p.message}</span>
+            {#if where.go}
+              <button
+                type="button"
+                class="link"
+                onclick={() => {
+                  open = false;
+                  where.go?.();
+                }}>Go to field</button
+              >
+            {/if}
+            {#if p.path}<span class="raw mono">{p.path}</span>{/if}
+          </li>
+        {/each}
       </ul>
     {/if}
   {/if}
@@ -90,10 +117,36 @@
     font-size: 14px;
   }
   .bad {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
     margin: 0;
     padding-left: 18px;
     color: var(--alarm);
     font-size: 13.5px;
+  }
+  .bad li {
+    display: block;
+  }
+  .where {
+    display: block;
+    font-weight: 600;
+  }
+  .raw {
+    display: block;
+    margin-top: 2px;
+    color: var(--muted);
+    font-size: 11.5px;
+  }
+  .link {
+    all: unset;
+    cursor: pointer;
+    margin-left: 6px;
+    color: var(--accent);
+    text-decoration: underline;
+  }
+  .link:focus-visible {
+    outline: 2px solid var(--accent);
   }
   button.primary.danger {
     background: var(--alarm);

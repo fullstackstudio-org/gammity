@@ -1,3 +1,4 @@
+import { pick } from './pick';
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -99,7 +100,7 @@ test('create a stream with a UDP input and an HLS output through the form', asyn
   await page.getByLabel(/^Port/).fill('15000');
 
   await sectionTab(page, 'Outputs').click();
-  await page.getByLabel('Type of the new output').selectOption('hls');
+  await pick(page, page.getByLabel('Type of the new output'), /^hls\b/);
   await page.getByRole('button', { name: 'Add output' }).click();
   await expect(page.getByRole('region', { name: 'output 1' })).toBeVisible();
 
@@ -132,8 +133,8 @@ test('create a multiplex from two streams, see it run and remove a service', asy
   await sectionTab(page, 'Services').click();
   await page.getByRole('button', { name: 'Add service' }).click();
   await page.getByRole('button', { name: 'Add service' }).click();
-  await page.locator('#svc-0-stream').selectOption('demo');
-  await page.locator('#svc-1-stream').selectOption('second');
+  await pick(page, page.locator('#svc-0-stream'), /^demo\b/);
+  await pick(page, page.locator('#svc-1-stream'), /^second\b/);
   // Two services cannot share a channel number: the form says so before anything is sent.
   await page.getByLabel('Channel number (LCN)').nth(1).fill('1');
   await expect(page.getByText('Channel number 1 is already used by service 1.')).toBeVisible();
@@ -173,7 +174,7 @@ test('secrets stay hidden and are kept when the form is saved without touching t
   await page.goto('/#/streams/+new');
   await page.getByLabel(/^ID/).first().fill('e2e-secret');
   await sectionTab(page, 'Inputs').click();
-  await page.getByLabel('Type of input 1').selectOption('srt');
+  await pick(page, page.getByLabel('Type of input 1'), /^srt\b/);
   const input = page.getByRole('region', { name: 'input 1' });
   await input.getByLabel(/^Mode/).selectOption('caller');
   await input.getByLabel('Host', { exact: true }).fill('127.0.0.1');
@@ -364,10 +365,10 @@ const settingsMenu = (page: Page) => page.getByRole('navigation', { name: 'Setti
 test('navigation: the header keeps the daily pages, the rest lives in Settings, old addresses redirect', async ({ page }) => {
   await login(page, 'admin');
   const header = page.getByRole('navigation', { name: 'Main menu' });
-  for (const name of ['Overview', 'Streams', 'Mosaic', 'Multiplexes', 'Adapters', 'Sessions', 'EPG']) {
+  for (const name of ['Overview', 'Streams', 'Mosaic', 'Multiplexes', 'Adapters', 'Sessions', 'EPG', 'Logs']) {
     await expect(header.getByRole('link', { name, exact: true })).toBeVisible();
   }
-  for (const name of ['Users', 'System', 'Logs', 'Config', 'CAS']) {
+  for (const name of ['Users', 'System', 'Config', 'CAS']) {
     await expect(header.getByRole('link', { name, exact: true })).toHaveCount(0);
   }
   await expect(page.getByRole('link', { name: 'Settings', exact: true })).toBeVisible();
@@ -376,11 +377,14 @@ test('navigation: the header keeps the daily pages, the rest lives in Settings, 
     ['users', 'users'],
     ['config', 'json'],
     ['system', 'system'],
-    ['logs', 'logs'],
   ]) {
     await page.goto(`/#/${old}`);
     await expect(page).toHaveURL(new RegExp(`#/settings/${now}$`));
   }
+  // Logs is a page of its own again: its address works as it is.
+  await page.goto('/#/logs');
+  await expect(page).toHaveURL(/#\/logs$/);
+  await expect(page.getByRole('heading', { name: 'Logs', exact: true })).toBeVisible();
   await page.goto('/#/softcams');
   await expect(page.getByRole('heading', { name: 'Conditional access' })).toBeVisible();
   await expect(settingsMenu(page).getByRole('link', { name: 'Conditional access' })).toHaveAttribute('aria-current', 'page');
@@ -575,7 +579,7 @@ test('an external CI adapter has its own fields and sends no tuning', async ({ p
   await page.getByLabel('Kind of adapter').selectOption('ci');
   await expect(sectionTab(page, 'Tuning')).toHaveCount(0);
   await page.getByLabel(/^ID/).first().fill('ci-test');
-  await page.getByLabel(/^Multiplex to descramble/).fill('e2e-mux');
+  await pick(page, page.getByLabel(/^Multiplex to descramble/), /^e2e-mux\b/);
   await page.getByLabel(/^Device/).first().fill('1');
   await page.getByLabel(/^CA delay/).fill('3');
   await page.getByRole('button', { name: 'Create adapter' }).click();

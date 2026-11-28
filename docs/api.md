@@ -34,8 +34,11 @@ Roles (one matrix in `crates/gammity-api/src/auth/roles.rs`; unknown reads need 
 |---|:-:|:-:|:-:|:-:|
 | `GET` anything (config with secrets as `***`, streams, sessions, logs, system, EPG, EPG exports, WebSocket) except users | yes | yes | yes | no |
 | `POST /auth/password` (own password, dashboard sessions only) | yes | yes | yes | no |
-| `POST /streams/{id}/restart`, `POST /streams/{id}/input`, `POST /streams/{id}/scte35`, `POST /streams/{id}/enable`, `POST /streams/{id}/disable`, `POST`/`DELETE /streams/{id}/image`, `POST /multiplexes/{id}/restart`, `POST /multiplexes/{id}/enable`, `POST /multiplexes/{id}/disable`, `DELETE /sessions/{id}`, `POST /epg/sources/{id}/refresh` | yes | yes | no | no |
+| `POST /streams/{id}/restart`, `POST /streams/{id}/input`, `POST /streams/{id}/scte35`, `POST /streams/{id}/enable`, `POST /streams/{id}/disable`, `POST`/`DELETE /streams/{id}/image`, `POST /multiplexes/{id}/restart`, `POST /multiplexes/{id}/enable`, `POST /multiplexes/{id}/disable`, `DELETE /sessions/{id}`, `POST /bulk/sessions`, `POST /epg/sources/{id}/refresh` | yes | yes | no | no |
 | `GET /users`, `POST /config/validate`, `POST /config/plan`, `POST /streams/{id}/rename`, `POST /streams/{id}/plan`, `POST /multiplexes/{id}/plan`, `POST /adapters/{id}/plan`, `POST /config/reload`, `POST /import/{platform}`, `POST /adapters/{id}/restart`, `POST`/`DELETE /adapters/{id}/scan`, `POST /adapters/{id}/scan/streams` and every other mutation (`PUT /config`, stream, multiplex and adapter create/replace/patch/delete, user changes) | yes | no | no | no |
+
+`POST /bulk/{entity}` and its `/plan` follow the single actions: an operator may turn streams and multiplexes on and
+off and close sessions in bulk, everything else is an administrator's (see [Bulk actions](#bulk-actions)).
 
 Enable/disable write `enabled` back to the file but count as stream (or multiplex) actions, like restart. Validation is
 admin-only: only admins can change the config, so only they need to check a draft.
@@ -292,6 +295,46 @@ The answer (`data` of a plan route, `plan` of a write; type `ChangePlan` in the 
 - Streams that restart without a change of their own (because of `settings.flush_ms` or a new adapter
   `descramble`) are not separate items: the cause lists them in `affected_streams`.
 - `validation`: as `POST /config/validate` (`valid`, `problems`, `warnings`).
+
+### New EPG sources with a stream
+
+A body of `POST /streams`, `PUT`, `PATCH` and `POST /streams/{id}/rename` (and of their `/plan`) may carry
+`"new_epg_sources": [ { "id": "...", "url": "..." } ]` next to the stream: elements of `epg.sources[]` that are added in
+the same change, so a stream can point at a source that did not exist yet. An id that is taken is 409
+`epg_source_exists`. The dashboard uses it when an EPG URL is typed into the source of a stream.
+
+### Bulk actions
+
+`POST /bulk/{entity}` applies one action to many entities in one request; `entity` is `streams`, `multiplexes`,
+`adapters`, `users` or `sessions`. The body is `{ "action", "ids": [...] }` plus `tags` (a list) or `category`
+(a string; absent, `null` or empty clears it) where the action takes them. Ids are listed once each; none is 400
+`bad_request`, and so is an unknown action or a field the request does not know.
+
+| Entity | Actions | Role |
+|---|---|---|
+| `streams` | `enable`, `disable` | operator |
+| `streams` | `delete`, `set_tags`, `add_tags`, `remove_tags`, `set_category` | admin |
+| `multiplexes` | `enable`, `disable` | operator |
+| `multiplexes` | `delete` | admin |
+| `adapters`, `users` | `enable`, `disable`, `delete` | admin |
+| `sessions` | `disconnect` | operator |
+
+- **Config actions are one change.** The revision is required (`If-Match`), the whole change is validated and either
+  applied or refused with nothing changed: an unknown id is 404 (`stream_not_found`, `multiplex_not_found`,
+  `adapter_not_found`, `user_not_found`; the message names every id that is missing), a deleted stream that a
+  multiplex or an access package still names is 422 `config_invalid` with the usual paths, and the last enabled
+  admin cannot be disabled or deleted (409 `last_admin`). The answer is `{ ok, data: { action, ids, count,
+  revision }, revision, plan }`, the plan being that of the whole change. A read-only config answers 403
+  `config_read_only`.
+- **Dry run.** `POST /bulk/{entity}/plan` takes the same body (the revision is optional) and answers with the
+  [change plan](#change-plans) of the change; nothing is written. The dashboard shows it in the review before it saves.
+- **Sessions** (`POST /bulk/sessions`, `{ "action": "disconnect", "ids": [12, "13"] }`; ids are the numbers of
+  `GET /sessions`) change no config, so there is no revision and no plan (`/plan` is 400). Every id gets its own
+  result: `data: { action, results: [{ id, ok, error? }], done, failed }`. A session that ended meanwhile is one
+  failed item (`session_not_found`), not a failed request.
+
+Restarting streams, multiplexes and adapters and switching inputs have no bulk endpoint: the dashboard calls the single
+routes a few at a time and shows the result per item.
 
 ### Renaming a stream
 

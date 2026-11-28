@@ -4,7 +4,10 @@
 //! touched).
 //!
 //! The body of `POST /streams` and `PUT /streams/{id}` is a stream object (the shape of an
-//! element of `streams[]`); `PATCH` takes an RFC 7396 merge patch of it. Secret placeholders
+//! element of `streams[]`); `PATCH` takes an RFC 7396 merge patch of it. A body may carry
+//! `"new_epg_sources": [ ... ]` next to the stream (removed before the stream is read): EPG
+//! sources (elements of `epg.sources[]`) that are added in the same config change, so a stream
+//! can point at a source that did not exist yet. An id that is taken is `409 epg_source_exists`. Secret placeholders
 //! (`"***"`) keep the stored value. Validation errors carry the full config path
 //! (`streams[2].outputs[0].port`); a stream keeps its position in the list, so the index is
 //! that of the stream in the running config (new streams are appended).
@@ -66,12 +69,77 @@ fn require_object(body: &Value) -> Result<(), Response> {
     }
 }
 
-/// Parses the body and takes the revision out of it (optional for a plan).
-fn prepare(headers: &HeaderMap, body: &Bytes, plan: bool) -> Result<(Value, Mode), Response> {
+/// The EPG sources a write adds in the same change (`new_epg_sources`).
+type NewSources = Vec<Value>;
+
+/// Parses the body and takes the revision and the new EPG sources out of it (the revision is
+/// optional for a plan).
+fn prepare(
+    headers: &HeaderMap,
+    body: &Bytes,
+    plan: bool,
+) -> Result<(Value, Mode, NewSources), Response> {
     let mut body = mutate::json_body(body)?;
     let mode = Mode::of(plan, headers, Some(&mut body))?;
     require_object(&body)?;
-    Ok((body, mode))
+    let sources = match body
+        .as_object_mut()
+        .and_then(|m| m.remove("new_epg_sources"))
+    {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(list)) if list.iter().all(Value::is_object) => list,
+        Some(_) => {
+            return Err(fail(
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                "\"new_epg_sources\" must be a list of EPG sources",
+                &[],
+            ));
+        }
+    };
+    Ok((body, mode, sources))
+}
+
+/// Adds `sources` to `epg.sources` of the config JSON.
+fn add_epg_sources(config: &mut Value, sources: &[Value]) -> Result<(), MutationError> {
+    if sources.is_empty() {
+        return Ok(());
+    }
+    let broken = || MutationError::Io("epg.sources is not a list".to_owned());
+    let Value::Object(map) = config else {
+        return Err(MutationError::Io("the config is not an object".to_owned()));
+    };
+    let epg = map
+        .entry("epg")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(broken)?;
+    let list = epg
+        .entry("sources")
+        .or_insert_with(|| Value::Array(Vec::new()))
+        .as_array_mut()
+        .ok_or_else(broken)?;
+    for source in sources {
+        let Some(id) = source.get("id").and_then(Value::as_str) else {
+            return Err(MutationError::rejected(
+                400,
+                "bad_request",
+                "a new EPG source needs an \"id\"",
+            ));
+        };
+        if list
+            .iter()
+            .any(|s| s.get("id").and_then(Value::as_str) == Some(id))
+        {
+            return Err(MutationError::rejected(
+                409,
+                "epg_source_exists",
+                format!("an EPG source with id '{id}' already exists"),
+            ));
+        }
+        list.push(source.clone());
+    }
+    Ok(())
 }
 
 /// Checks that a stream body names `id` (or no id, which is filled in).
@@ -101,13 +169,19 @@ async fn write(
     api: &ApiState,
     mode: Mode,
     id: String,
+    sources: NewSources,
     edit: impl FnOnce(&mut Vec<Value>) -> Result<(), MutationError> + Send + 'static,
 ) -> Response {
     let reply_id = id.clone();
     mutate::execute(
         api,
         mode,
-        move |config| edit_json(config, move |next, _| edit(streams_mut(next)?)),
+        move |config| {
+            edit_json(config, move |next, _| {
+                add_epg_sources(next, &sources)?;
+                edit(streams_mut(next)?)
+            })
+        },
         move |revision| StreamWrite {
             id: reply_id,
             revision: revision.short().to_owned(),
@@ -133,14 +207,14 @@ pub(crate) async fn create(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (stream, mode) = match prepare(&headers, &body, false) {
+    let (stream, mode, sources) = match prepare(&headers, &body, false) {
         Ok(v) => v,
         Err(r) => return r,
     };
-    create_with(&api, mode, stream).await
+    create_with(&api, mode, sources, stream).await
 }
 
-async fn create_with(api: &ApiState, mode: Mode, stream: Value) -> Response {
+async fn create_with(api: &ApiState, mode: Mode, sources: NewSources, stream: Value) -> Response {
     let Some(id) = stream.get("id").and_then(Value::as_str).map(str::to_owned) else {
         return fail(
             StatusCode::BAD_REQUEST,
@@ -150,7 +224,7 @@ async fn create_with(api: &ApiState, mode: Mode, stream: Value) -> Response {
         );
     };
     let new_id = id.clone();
-    write(api, mode, id, move |streams| {
+    write(api, mode, id, sources, move |streams| {
         if position(streams, &new_id).is_some() {
             return Err(MutationError::rejected(
                 409,
@@ -171,16 +245,22 @@ pub(crate) async fn replace(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (stream, mode) = match prepare(&headers, &body, false) {
+    let (stream, mode, sources) = match prepare(&headers, &body, false) {
         Ok(v) => v,
         Err(r) => return r,
     };
-    replace_with(&api, mode, id, stream).await
+    replace_with(&api, mode, sources, id, stream).await
 }
 
-async fn replace_with(api: &ApiState, mode: Mode, id: String, stream: Value) -> Response {
+async fn replace_with(
+    api: &ApiState,
+    mode: Mode,
+    sources: NewSources,
+    id: String,
+    stream: Value,
+) -> Response {
     let target = id.clone();
-    write(api, mode, id, move |streams| {
+    write(api, mode, id, sources, move |streams| {
         let i = position(streams, &target).ok_or_else(|| not_found(&target))?;
         streams[i] = with_id(stream, &target)?;
         Ok(())
@@ -195,16 +275,22 @@ pub(crate) async fn patch(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (patch, mode) = match prepare(&headers, &body, false) {
+    let (patch, mode, sources) = match prepare(&headers, &body, false) {
         Ok(v) => v,
         Err(r) => return r,
     };
-    patch_with(&api, mode, id, patch).await
+    patch_with(&api, mode, sources, id, patch).await
 }
 
-async fn patch_with(api: &ApiState, mode: Mode, id: String, patch: Value) -> Response {
+async fn patch_with(
+    api: &ApiState,
+    mode: Mode,
+    sources: NewSources,
+    id: String,
+    patch: Value,
+) -> Response {
     let target = id.clone();
-    write(api, mode, id, move |streams| {
+    write(api, mode, id, sources, move |streams| {
         let i = position(streams, &target).ok_or_else(|| not_found(&target))?;
         let mut stream = std::mem::replace(&mut streams[i], Value::Object(Map::new()));
         merge_patch(&mut stream, &patch);
@@ -234,7 +320,7 @@ pub(crate) async fn delete(
 
 async fn delete_with(api: &ApiState, mode: Mode, id: String) -> Response {
     let target = id.clone();
-    write(api, mode, id, move |streams| {
+    write(api, mode, id, Vec::new(), move |streams| {
         let i = position(streams, &target).ok_or_else(|| not_found(&target))?;
         streams.remove(i);
         Ok(())
@@ -254,14 +340,20 @@ pub(crate) async fn rename(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (body, mode) = match prepare(&headers, &body, false) {
+    let (body, mode, sources) = match prepare(&headers, &body, false) {
         Ok(v) => v,
         Err(r) => return r,
     };
-    rename_with(&api, mode, id, body).await
+    rename_with(&api, mode, sources, id, body).await
 }
 
-async fn rename_with(api: &ApiState, mode: Mode, old: String, body: Value) -> Response {
+async fn rename_with(
+    api: &ApiState,
+    mode: Mode,
+    sources: NewSources,
+    old: String,
+    body: Value,
+) -> Response {
     let Some(new) = body.get("id").and_then(Value::as_str).map(str::to_owned) else {
         return fail(
             StatusCode::BAD_REQUEST,
@@ -289,6 +381,7 @@ async fn rename_with(api: &ApiState, mode: Mode, old: String, body: Value) -> Re
         mode,
         move |config| {
             edit_json(config, move |next, _| {
+                add_epg_sources(next, &sources)?;
                 let taken = |list: Option<&Value>| {
                     list.and_then(Value::as_array).is_some_and(|l| {
                         l.iter()
@@ -351,11 +444,11 @@ pub(crate) async fn plan(
     body: Bytes,
 ) -> Response {
     if query.is_rename() {
-        let (value, mode) = match prepare(&headers, &body, true) {
+        let (value, mode, sources) = match prepare(&headers, &body, true) {
             Ok(v) => v,
             Err(r) => return r,
         };
-        return rename_with(&api, mode, id, value).await;
+        return rename_with(&api, mode, sources, id, value).await;
     }
     let action = match query.action(true) {
         Ok(a) => a,
@@ -372,17 +465,19 @@ pub(crate) async fn plan(
         };
         return delete_with(&api, mode, id).await;
     }
-    let (value, mode) = match prepare(&headers, &body, true) {
+    let (value, mode, sources) = match prepare(&headers, &body, true) {
         Ok(v) => v,
         Err(r) => return r,
     };
     match action {
         PlanAction::Create => match mutate::create_body_with_id(value, &id) {
-            Ok(stream) => create_with(&api, mode, stream).await,
+            Ok(stream) => create_with(&api, mode, sources, stream).await,
             Err(r) => r,
         },
-        PlanAction::Patch => patch_with(&api, mode, id, value).await,
-        PlanAction::Replace | PlanAction::Delete => replace_with(&api, mode, id, value).await,
+        PlanAction::Patch => patch_with(&api, mode, sources, id, value).await,
+        PlanAction::Replace | PlanAction::Delete => {
+            replace_with(&api, mode, sources, id, value).await
+        }
     }
 }
 

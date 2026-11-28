@@ -185,11 +185,133 @@ fn missing_api_listener_is_only_a_warning() {
 fn stream_epg_source_must_exist() {
     let mut c = base();
     c["streams"][0]["epg"] = json!({ "source": "nope", "channel": "x" });
-    assert_error(&c, "streams[0].epg.source", "does not exist");
+    assert_error(&c, "streams[0].epg.source", "is not an EPG source");
 
     c["epg"] = json!({ "sources": [{ "id": "nl", "url": "https://epg.example.net/nl.xml" }] });
     c["streams"][0]["epg"] = json!({ "source": "nl", "channel": "x" });
     assert_valid(&c);
+}
+
+/// The message of the error at `path`.
+#[track_caller]
+fn error_message(config: &Value, path: &str) -> String {
+    errors(config)
+        .into_iter()
+        .find(|i| i.path == path)
+        .unwrap_or_else(|| panic!("no error at {path}"))
+        .message
+}
+
+#[test]
+fn a_url_in_the_epg_source_field_says_to_add_a_source() {
+    let mut c = base();
+    c["streams"][0]["epg"] = json!({
+        "source": "http://epg.example.net/npo1.xml",
+        "channel": "x"
+    });
+    // The path stays the field the value was typed into.
+    let message = error_message(&c, "streams[0].epg.source");
+    assert_eq!(
+        message,
+        "epg.source takes the id of an EPG source, not a URL. Add \"http://epg.example.net/npo1.xml\" \
+         under Settings \u{2192} EPG sources and use its id here."
+    );
+
+    // A file path gets the same advice.
+    c["streams"][0]["epg"]["source"] = json!("/var/lib/epg/nl.xml");
+    let message = error_message(&c, "streams[0].epg.source");
+    assert!(message.contains("not a file path"), "{message}");
+    assert!(message.contains("\"/var/lib/epg/nl.xml\""), "{message}");
+
+    // The same in an export.
+    c["epg"]["exports"] =
+        json!([{ "id": "e", "sources": ["https://epg.example.net/a.xml"], "http": true }]);
+    let message = error_message(&c, "epg.exports[0].sources[0]");
+    assert!(message.starts_with("epg.exports[].sources takes the id of an EPG source, not a URL"));
+}
+
+#[test]
+fn an_unknown_epg_source_lists_the_available_ones() {
+    let mut c = base();
+    c["epg"] = json!({ "sources": [
+        { "id": "nl", "url": "https://epg.example.net/nl.xml" },
+        { "id": "be", "path": "/a.xml" }
+    ] });
+    c["streams"][0]["epg"] = json!({ "source": "de", "channel": "x" });
+    assert_eq!(
+        error_message(&c, "streams[0].epg.source"),
+        "\"de\" is not an EPG source. Pick one of those under Settings \u{2192} EPG (nl, be), or add it there first."
+    );
+
+    // Without any source the message says to add the first one.
+    c["epg"] = json!({});
+    assert_eq!(
+        error_message(&c, "streams[0].epg.source"),
+        "\"de\" is not an EPG source: none is defined yet. Add one under Settings \u{2192} EPG first."
+    );
+
+    // With many sources the ids are not listed.
+    let many: Vec<Value> = (0..11)
+        .map(|i| json!({ "id": format!("s{i}"), "path": "/a.xml" }))
+        .collect();
+    c["epg"] = json!({ "sources": many });
+    let message = error_message(&c, "streams[0].epg.source");
+    assert!(!message.contains("s0"), "{message}");
+    assert!(
+        message.contains("Pick the id of one defined under Settings"),
+        "{message}"
+    );
+}
+
+#[test]
+fn other_missing_references_name_what_is_expected_and_where_it_is_defined() {
+    // A multiplex service names a stream: the available stream ids are listed.
+    let mut c = base();
+    c["streams"].as_array_mut().unwrap().push(json!({
+        "id": "b",
+        "inputs": [{ "id": "i", "type": "udp", "address": "239.1.1.2", "port": 5000 }],
+        "outputs": [{ "id": "o", "type": "http_ts" }]
+    }));
+    c["multiplexes"] = json!([{
+        "id": "m", "tsid": 1, "onid": 1, "bitrate_kbps": 20000,
+        "services": [{ "stream": "zz", "service_id": 1 }],
+        "outputs": [{ "id": "o", "type": "http_ts" }]
+    }]);
+    assert_eq!(
+        error_message(&c, "multiplexes[0].services[0].stream"),
+        "\"zz\" is not a stream. Pick one of those under Streams (a, b), or add it there first."
+    );
+
+    // A promo stream.
+    let mut c = base();
+    c["auth"] = json!({ "play": { "promo": { "stream": "missing" } } });
+    let message = error_message(&c, "auth.play.promo.stream");
+    assert!(
+        message.starts_with("\"missing\" is not a stream."),
+        "{message}"
+    );
+    assert!(message.contains("Streams"), "{message}");
+
+    // An access backend.
+    let mut c = base();
+    c["auth"] = json!({ "play": { "backend": "missing" } });
+    let message = error_message(&c, "auth.play.backend");
+    assert!(
+        message.contains("is not an access backend: none is defined yet"),
+        "{message}"
+    );
+    assert!(message.contains("Settings \u{2192} Access"), "{message}");
+
+    // A package of a user that no backend or stream defines.
+    let mut c = base();
+    c["auth"] = json!({ "backends": [{
+        "id": "s", "type": "static",
+        "packages": { "basic": ["a"] },
+        "users": [{ "name": "u", "password": "x", "packages": ["gold"] }]
+    }] });
+    let message = error_message(&c, "auth.backends[0].users[0].packages");
+    assert!(message.contains("\"gold\" is not a package"), "{message}");
+    assert!(message.contains("(basic)"), "{message}");
 }
 
 #[test]
@@ -256,7 +378,7 @@ fn epg_sources_keep_xmltv_and_eit_fields_apart() {
     c["epg"] = json!({ "sources": [{ "id": "sig", "type": "eit" }] });
     assert_error(&c, "epg.sources[0].stream", "specify the stream");
     c["epg"] = json!({ "sources": [{ "id": "sig", "type": "eit", "stream": "nope" }] });
-    assert_error(&c, "epg.sources[0].stream", "does not exist");
+    assert_error(&c, "epg.sources[0].stream", "is not a stream");
     c["epg"] = json!({ "sources": [
         { "id": "sig", "type": "eit", "stream": stream_id, "input": "nope" }
     ] });
@@ -288,7 +410,7 @@ fn eit_sources_can_read_an_adapter() {
     c["epg"] = json!({ "sources": [{ "id": "dvb", "type": "eit", "adapter": "a1" }] });
     assert_valid(&c);
     c["epg"]["sources"][0]["adapter"] = json!("nope");
-    assert_error(&c, "epg.sources[0].adapter", "does not exist");
+    assert_error(&c, "epg.sources[0].adapter", "is not a DVB adapter");
     c["epg"]["sources"][0]["adapter"] = json!("a1");
     c["adapters"][0]["enabled"] = json!(false);
     assert_warning(&c, "epg.sources[0].adapter", "is disabled");
@@ -345,7 +467,7 @@ fn epg_exports_are_validated() {
     c["epg"]["exports"] = json!([{ "id": "Bad Id", "http": true }]);
     assert_error(&c, "epg.exports[0].id", "invalid id");
     c["epg"]["exports"] = json!([{ "id": "e", "sources": ["nope"], "http": true }]);
-    assert_error(&c, "epg.exports[0].sources[0]", "does not exist");
+    assert_error(&c, "epg.exports[0].sources[0]", "is not an EPG source");
     c["epg"]["exports"] = json!([{ "id": "e", "channels": [], "http": true }]);
     assert_error(&c, "epg.exports[0].channels", "non-empty list");
     c["epg"]["exports"] = json!([{ "id": "e", "days": 15, "http": true }]);
@@ -605,14 +727,22 @@ fn auth_backends_are_checked() {
     assert_warning(&bad, "auth.backends[1].users[0].streams", "\"nope\"");
     let mut bad = c.clone();
     bad["auth"]["play"]["backend"] = json!("missing");
-    assert_error(&bad, "auth.play.backend", "not defined");
+    assert_error(&bad, "auth.play.backend", "is not an access backend");
     let mut bad = c.clone();
     stream(&mut bad, 0)["outputs"][0]["play"] = json!({ "backend": "missing" });
-    assert_error(&bad, "streams[0].outputs[0].play.backend", "not defined");
+    assert_error(
+        &bad,
+        "streams[0].outputs[0].play.backend",
+        "is not an access backend",
+    );
     let mut bad = c.clone();
     stream(&mut bad, 0)["inputs"] = json!([{ "id": "s", "type": "srt", "mode": "listener",
         "port": 9000, "publish": { "backend": "missing", "require": "token", "token_secret": "x" } }]);
-    assert_error(&bad, "streams[0].inputs[0].publish.backend", "not defined");
+    assert_error(
+        &bad,
+        "streams[0].inputs[0].publish.backend",
+        "is not an access backend",
+    );
     assert_warning(&bad, "streams[0].inputs[0].publish.require", "not enforced");
 
     // The old reserved key is gone.
@@ -916,7 +1046,7 @@ fn promo_token_format_and_token_deny_are_checked() {
     assert_error(&bad, "auth.play.promo", "exactly one");
     let mut bad = c.clone();
     bad["auth"]["play"]["promo"] = json!({ "stream": "missing" });
-    assert_error(&bad, "auth.play.promo.stream", "does not exist");
+    assert_error(&bad, "auth.play.promo.stream", "is not a stream");
     let mut bad = c.clone();
     stream(&mut bad, 1)["outputs"] = json!([]);
     assert_error(&bad, "auth.play.promo.stream", "no enabled http_ts output");
