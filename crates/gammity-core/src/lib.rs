@@ -35,6 +35,7 @@ pub(crate) mod outputs;
 pub mod psi_snapshot;
 pub mod publisher;
 pub mod registry;
+pub mod repeat;
 pub mod restart;
 pub mod runtime;
 pub mod session;

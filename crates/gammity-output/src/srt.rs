@@ -240,6 +240,7 @@ impl SrtOutputTask {
         let stats = &self.factory.stats;
         let remote = self.factory.endpoint.remote().unwrap_or_default();
         let mut delay = MIN_BACKOFF;
+        let mut repeated = gammity_core::repeat::RepeatedFailure::new();
         loop {
             ctx.set_status(OutputStatus::Starting);
             stats.attempts.inc();
@@ -263,6 +264,7 @@ impl SrtOutputTask {
                             stats.disconnects.inc();
                             if carried {
                                 delay = MIN_BACKOFF;
+                                repeated.clear();
                             }
                             reason
                         }
@@ -275,7 +277,11 @@ impl SrtOutputTask {
                     e.to_string()
                 }
             };
-            tracing::warn!(stream = %ctx.stream_id, output = %ctx.output_id, "SRT output to {remote} lost ({reason}), retrying in {delay:?}");
+            if repeated.is_new(&reason) {
+                tracing::warn!(stream = %ctx.stream_id, output = %ctx.output_id, "SRT output to {remote} lost ({reason}), retrying in {delay:?}");
+            } else {
+                tracing::debug!(stream = %ctx.stream_id, output = %ctx.output_id, "SRT output to {remote} still unavailable ({reason}), retrying in {delay:?}");
+            }
             ctx.set_status(OutputStatus::Failed { reason });
             // Chunks that arrive while we wait are of no use: skip them, but notice a stop.
             let wait = tokio::time::sleep(delay);

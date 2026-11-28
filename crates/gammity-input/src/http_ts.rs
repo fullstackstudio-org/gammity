@@ -176,6 +176,7 @@ enum Ended {
 impl Source for HttpSource {
     async fn run(mut self: Box<Self>, ctx: SourceCtx) -> Result<(), SourceError> {
         let mut delay = self.base_delay;
+        let mut repeated = gammity_core::repeat::RepeatedFailure::new();
         loop {
             ctx.set_status(SourceStatus::Connecting);
             self.stats.attempts.inc();
@@ -186,7 +187,14 @@ impl Source for HttpSource {
                     if got_data {
                         delay = self.base_delay;
                     }
-                    tracing::warn!(source = %ctx.key, "HTTP input lost ({reason}), retrying in {delay:?}");
+                    if got_data {
+                        repeated.clear();
+                    }
+                    if repeated.is_new(&reason) {
+                        tracing::warn!(source = %ctx.key, "HTTP input lost ({reason}), retrying in {delay:?}");
+                    } else {
+                        tracing::debug!(source = %ctx.key, "HTTP input still unavailable ({reason}), retrying in {delay:?}");
+                    }
                     ctx.set_status(SourceStatus::Failed { reason });
                     tokio::select! {
                         biased;

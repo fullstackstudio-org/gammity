@@ -302,6 +302,7 @@ impl SrtSource {
     async fn run_caller(&mut self, ctx: &SourceCtx) -> Result<(), SourceError> {
         let remote = self.endpoint.remote().unwrap_or_default();
         let mut delay = MIN_BACKOFF;
+        let mut repeated = gammity_core::repeat::RepeatedFailure::new();
         loop {
             ctx.set_status(SourceStatus::Connecting);
             self.stats.attempts.inc();
@@ -320,6 +321,7 @@ impl SrtSource {
                         Ended::Lost { reason, got_data } => {
                             if got_data {
                                 delay = MIN_BACKOFF;
+                                repeated.clear();
                             }
                             reason
                         }
@@ -332,7 +334,11 @@ impl SrtSource {
                     e.to_string()
                 }
             };
-            tracing::warn!(source = %ctx.key, "SRT input to {remote} lost ({reason}), retrying in {delay:?}");
+            if repeated.is_new(&reason) {
+                tracing::warn!(source = %ctx.key, "SRT input to {remote} lost ({reason}), retrying in {delay:?}");
+            } else {
+                tracing::debug!(source = %ctx.key, "SRT input to {remote} still unavailable ({reason}), retrying in {delay:?}");
+            }
             ctx.set_status(SourceStatus::Failed { reason });
             tokio::select! {
                 biased;

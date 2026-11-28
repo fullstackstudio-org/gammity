@@ -336,6 +336,7 @@ struct Fetcher {
 impl Fetcher {
     async fn run(&mut self, ctx: &SourceCtx) {
         let mut delay = MIN_BACKOFF;
+        let mut repeated = gammity_core::repeat::RepeatedFailure::new();
         loop {
             ctx.set_status(SourceStatus::Connecting);
             let wait = match self.session(ctx).await {
@@ -360,8 +361,13 @@ impl Fetcher {
                     self.stats.reconnects.inc();
                     if healthy {
                         delay = MIN_BACKOFF;
+                        repeated.clear();
                     }
-                    tracing::warn!(source = %ctx.key, "HLS input lost ({reason}), retrying in {delay:?}");
+                    if repeated.is_new(&reason) {
+                        tracing::warn!(source = %ctx.key, "HLS input lost ({reason}), retrying in {delay:?}");
+                    } else {
+                        tracing::debug!(source = %ctx.key, "HLS input still unavailable ({reason}), retrying in {delay:?}");
+                    }
                     ctx.set_status(SourceStatus::Failed { reason });
                     let wait = delay;
                     delay = (delay * 2).min(MAX_BACKOFF);
