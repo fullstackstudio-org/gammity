@@ -1,32 +1,13 @@
 // The dry-run "plan" of a config change: what saving would restart. The server answers
 // `POST /config/plan` (a whole config) and `POST /{streams|multiplexes|adapters}/{id}/plan` (the
-// body of the matching PUT). These types follow the contract of the plan endpoints by hand; they
-// are replaced by the generated ones in api-types.ts once the backend is merged.
+// body of the matching PUT, with `?action=create|patch|delete|rename` for the other writes).
 
 import { api, ApiFailure } from './api';
 
-export type PlanSeverity = 'none' | 'meta' | 'local' | 'wide' | 'global' | 'process_restart';
+import type { ChangePlan, PlanItem, PlanSeverity } from './api-types';
 
-export interface PlanItem {
-  kind: 'stream' | 'multiplex' | 'service' | 'adapter' | 'section';
-  id: string;
-  action: string;
-  severity: PlanSeverity;
-  description: string;
-  /** The change interrupts the output of what it names. */
-  interrupts: boolean;
-  affected_streams: string[];
-  /** Config paths that change. */
-  fields: string[];
-}
-
-export interface Plan {
-  base_revision: string;
-  severity: PlanSeverity;
-  summary: string;
-  items: PlanItem[];
-  validation?: { valid: boolean; problems: { path: string; message: string }[]; warnings: { path: string; message: string }[] };
-}
+export type { PlanItem, PlanSeverity };
+export type Plan = ChangePlan;
 
 const ORDER: PlanSeverity[] = ['none', 'meta', 'local', 'wide', 'global', 'process_restart'];
 

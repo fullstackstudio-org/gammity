@@ -269,18 +269,13 @@
       if (mode === 'new') {
         reply = await api.change<StreamWrite>('POST', '/streams', rev, mine);
       } else if (renamed) {
-        // Other edits are saved under the old id first; then the rename moves the stream and
-        // updates what refers to it (multiplexes, other streams, EPG mappings) in one change.
+        // One change: the new id, the edited settings and every reference that follows the
+        // stream (multiplexes, other streams, EPG mappings).
         const oldId = id ?? '';
-        const rest = { ...mine, id: oldId };
-        let at = rev;
-        if (stableJson(rest) !== stableJson({ ...baseObj, id: oldId })) {
-          const put = await api.change<StreamWrite>('PUT', `/streams/${encodeURIComponent(oldId)}`, at, rest);
-          at = put.data.revision;
-          baseObj = { ...baseObj, ...rest, id: baseObj.id };
-          revision = at;
-        }
-        reply = await api.change<StreamWrite>('POST', `/streams/${encodeURIComponent(oldId)}/rename`, at, { id: mine.id });
+        reply = await api.change<StreamWrite>('POST', `/streams/${encodeURIComponent(oldId)}/rename`, rev, {
+          id: mine.id,
+          stream: mine,
+        });
       } else {
         reply = await api.change<StreamWrite>('PUT', `/streams/${encodeURIComponent(id ?? '')}`, rev, mine);
       }
@@ -529,8 +524,8 @@
       bind:open={reviewing}
       before={stableJson(baseObj, 2)}
       after={stableJson(mine, 2)}
-      planPath={renamed ? `/streams/${encodeURIComponent(id ?? '')}/rename/plan` : `/streams/${encodeURIComponent(id ?? '')}/plan`}
-      planBody={() => (renamed ? { id: mine.id } : mine)}
+      planPath={renamed ? `/streams/${encodeURIComponent(id ?? '')}/plan?action=rename` : `/streams/${encodeURIComponent(id ?? '')}/plan`}
+      planBody={() => (renamed ? { id: mine.id, stream: mine } : mine)}
       {saving}
       onconfirm={() => save()}
     >

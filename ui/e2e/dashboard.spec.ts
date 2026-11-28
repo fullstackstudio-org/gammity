@@ -604,15 +604,16 @@ test('the id of a stream can be changed: validated, reviewed with its impact, th
   await expect(page.getByText('A stream or multiplex with this id already exists. Pick another id.').first()).toBeVisible();
   await expect(page.getByRole('dialog')).toBeHidden();
 
-  await page.route('**/api/v1/streams/second/rename/plan', (route) =>
+  await page.route(/\/api\/v1\/streams\/second\/plan\?action=rename$/, (route) =>
     route.fulfill(
       envelope({
         base_revision: 'x',
         severity: 'wide',
         summary: 'Renaming second restarts it and updates 1 multiplex.',
+        validation: { valid: true, problems: [], warnings: [] },
         items: [
-          { kind: 'stream', id: 'second', action: 'rename', severity: 'local', description: 'Viewers on /play/second are disconnected', interrupts: true, affected_streams: ['second'], fields: ['id'] },
-          { kind: 'multiplex', id: 'e2e-mux', action: 'update', severity: 'meta', description: 'Service reference is updated', interrupts: false, affected_streams: [], fields: ['services[0].stream'] },
+          { kind: 'stream', id: 'second', action: 'rename', severity: 'local', description: 'Viewers on /play/second are disconnected', interrupts: true, affected_streams: [], affected_multiplexes: ['e2e-mux'], fields: ['id'] },
+          { kind: 'multiplex', id: 'e2e-mux', action: 'update_meta', severity: 'meta', description: 'Service reference is updated', interrupts: false, affected_streams: [], affected_multiplexes: [], fields: ['services[0].stream'] },
         ],
       }),
     ),
@@ -628,6 +629,8 @@ test('the id of a stream can be changed: validated, reviewed with its impact, th
   await expect(dialog.getByText(/second becomes second-renamed/)).toBeVisible();
   await expect(dialog.getByText('Service reference is updated')).toBeVisible();
   await dialog.getByRole('button', { name: /^Save and restart/ }).click();
-  await expect.poll(() => sent).toEqual({ id: 'second-renamed' });
+  await expect.poll(() => (sent as { id?: string } | null)?.id).toBe('second-renamed');
+  // The edited settings travel in the same request, so the rename is one config change.
+  expect((sent as unknown as { stream: { id: string } }).stream.id).toBe('second-renamed');
   await expect(page).toHaveURL(/#\/streams\/second-renamed$/);
 });
