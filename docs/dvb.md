@@ -1,0 +1,298 @@
+# DVB adapters: receiving satellite, terrestrial and cable
+
+gammity can receive broadcasts from a DVB tuner card or USB stick and use the services as stream inputs. It talks
+to the Linux DVB API (`/dev/dvb/adapterN/frontendM`, demux and DVR devices), so this page applies to Linux only.
+Everything is configured in the config file or in the dashboard (Adapters); the REST and WebSocket interface is in
+[api.md](api.md#dvb-adapters).
+
+## How it works
+
+- An **adapter** (`adapters[]` in the config) owns one frontend. It stays tuned to one transponder, with or without
+  streams, so its signal, its service list and its events are always there.
+- A stream reads from an adapter with a `dvb` input: `{ "type": "dvb", "adapter": "a1", "pnr": 101 }`. Without
+  `pnr` the input is the whole transponder (an MPTS). All streams on one adapter share one source, so the card
+  delivers each packet once, however many streams use it.
+- The adapter opens **hardware PID filters** for what its streams need (PAT, CAT, NIT, SDT, TDT and the PMTs, plus the
+  elementary streams of the selected programs, plus anything an EIT source wants). When the card has too few
+  filters or a stream needs everything, the adapter falls back to the whole transport stream.
+- A change of the tuning in the config retunes the adapter in place. No stream restarts.
+- A signal problem looks like any other input problem to a stream: it stops getting data and fails over to its next
+  input, if it has one.
+
+## Supported systems
+
+| `tune.system` | Standard | Notes |
+| --- | --- | --- |
+| `dvbs` | DVB-S | Satellite. Needs `polarization` and `symbol_rate`. |
+| `dvbs2` | DVB-S2 (also tunes DVB-S) | Modulation, pilots, roll-off, multistream `stream_id` and `pls` (scrambling code). |
+| `dvbt` | DVB-T | Terrestrial, `bandwidth_mhz`, guard interval, transmission mode and so on, all `auto` by default. |
+| `dvbt2` | DVB-T2 | As DVB-T, plus `plp_id` to pick a physical layer pipe. |
+| `dvbc` | DVB-C | Cable. `symbol_rate`, `modulation`, and `annex` (`a`, the default, `b` or `c`). |
+
+LNB and DiSEqC settings only apply to the satellite systems; the other systems reject them. Unicable (EN 50494)
+and T2-MI are not supported.
+
+## Configuration
+
+### DVB-S2 with an LNB and a DiSEqC switch
+
+```json
+{
+  "adapters": [
+    {
+      "id": "sat1",
+      "name": "Satellite 1, horizontal high band",
+      "adapter": 0,
+      "tune": { "system": "dvbs2", "frequency_mhz": 11778, "polarization": "h", "symbol_rate": 27500 },
+      "lnb": { "type": "universal" },
+      "diseqc": { "committed": 2, "uncommitted": 3, "repeats": 1 }
+    }
+  ]
+}
+```
+
+`lnb.type` is `universal` (9750 and 10600 MHz, switching at 11700 MHz; the default), `c_band` or `single` (set
+`lof1`). `lof1`, `lof2` and `slof` override the values of the type. The supply voltage follows the polarization
+(`auto`: 13 V for V and R, 18 V for H and L); `lnb.voltage` forces `13`, `18` or `off` (for a multiswitch that
+supplies the LNB itself), `lnb.high_voltage` adds 1 V for long cables, and `lnb.tone` is `auto` (on in the high
+band), `on` or `off`.
+
+`diseqc` sends the switch commands on every tune: `committed` is the port (1 to 4) of a DiSEqC 1.0 switch,
+`uncommitted` the port (1 to 16) of a 1.1 switch, `order` says which is addressed first in a cascade
+(`uncommitted_first` by default), `tone_burst` (`a` or `b`) is the older mini-DiSEqC, `repeats` (0 to 3) repeats
+each command, and `raw` lists hex strings of 3 to 6 bytes (such as `"E0 10 38 F0"`) that are sent as given instead of
+the computed commands. Raw commands reach your switches exactly as written, so check them before you use them.
+
+### DVB-T2 with a PLP
+
+```json
+{
+  "id": "t2",
+  "name": "Terrestrial mux",
+  "adapter": 1,
+  "tune": { "system": "dvbt2", "frequency_mhz": 498, "bandwidth_mhz": 8, "plp_id": 0 }
+}
+```
+
+`frequency_mhz` is the centre frequency of the channel. Leave `bandwidth_mhz`, modulation, guard interval and
+the rest out to let the frontend detect them. Use `plp_id` for a multiplex with more than one physical layer pipe.
+
+### DVB-C
+
+```json
+{
+  "id": "cable",
+  "name": "Cable 346 MHz",
+  "adapter": 2,
+  "tune": { "system": "dvbc", "frequency_mhz": 346, "symbol_rate": 6875, "modulation": "qam64" }
+}
+```
+
+### Streams that read from an adapter
+
+```json
+{
+  "streams": [
+    {
+      "id": "channel-101",
+      "name": "Channel 101",
+      "inputs": [{ "id": "sat", "type": "dvb", "adapter": "sat1", "pnr": 101 }],
+      "outputs": [{ "id": "ts", "type": "http_ts" }]
+    },
+    {
+      "id": "whole-transponder",
+      "inputs": [{ "id": "t2", "type": "dvb", "adapter": "t2" }],
+      "outputs": [{ "id": "udp", "type": "udp", "address": "239.255.0.10", "port": 1234 }]
+    }
+  ]
+}
+```
+
+`examples/dvb.json` has all three adapters and two streams. An input can also carry `descramble` (see
+[cas.md](cas.md)), and an adapter can have a default `descramble` for its inputs.
+
+### Adapter settings
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `id` | required | Unique id; streams refer to it from their `dvb` inputs. |
+| `name` | none | Display name. |
+| `enabled` | `true` | A disabled adapter is closed; streams that refer to it get a warning. |
+| `adapter` | `0` | Number N of `/dev/dvb/adapterN`. |
+| `frontend` | `0` | Number M of `/dev/dvb/adapterN/frontendM`. |
+| `device_path` | none | Stable sysfs path of the card (see "Hardware notes"). When set, it decides `adapter` at start-up. |
+| `tune` | required | What to tune to, keyed by `system`. |
+| `lnb`, `diseqc` | universal LNB, none | Satellite systems only. |
+| `pid_filter` | `auto` | See below. |
+| `max_filters` | `64` | Most PID filters to open before falling back to the whole stream. |
+| `lock_timeout_s` | `10` | Seconds to wait for lock after a tune before the adapter counts as not locked. |
+| `relock_grace_s` | `5` | Seconds after lost lock before a full retune (the frontend searches by itself meanwhile). |
+| `no_data_restart_s` | `10` | Seconds without data from a locked, filtered adapter before it is restarted. |
+| `dvr_buffer_kb` | `4096` | Size of the kernel buffer of the DVR device. |
+
+Two adapters cannot use the same frontend or the same `device_path`; the config is refused and the message names the other entry.
+
+## PID filter modes
+
+| `pid_filter` | Behaviour |
+| --- | --- |
+| `auto` | Filter per PID. When more PIDs are needed than the card or `max_filters` allows, or a stream wants the whole transponder, take the whole transport stream. |
+| `on` | Like `auto`, but the fallback to the whole stream is logged as a warning and shows as a `filter_fallback` event. Use it to find out that a card cannot do what you need. |
+| `off` | Always the whole transport stream. This is the mode for budget cards without usable hardware filters. |
+
+The dashboard shows the current mode and the PIDs on the adapter's Filters tab. `pids` means the hardware passes only
+those PIDs; `whole_ts` means the whole transponder passes the card and gammity selects the programs itself. The
+bit rate read from a filtered adapter is the filtered rate, not the rate of the transponder.
+
+## Scanning for services
+
+The scan wizard (Adapters, open an adapter, Scan for services) finds the services of a transponder and creates
+streams for the ones you pick. It uses `POST /adapters/{id}/scan` and `POST /adapters/{id}/scan/streams`
+([api.md](api.md#scans)).
+
+1. **Set up.** Choose what the scan does:
+   - *This transponder* (`current`) reads PAT, PMTs, SDT and NIT of the transponder the adapter is tuned to. It does
+     not interrupt anything.
+   - *Follow the network* (`nit`) visits the configured transponder and every transponder its NIT announces for the
+     same family (same orbital position for satellite, T and T2 for terrestrial, cable for cable).
+   - *A list of transponders* (satellite) or *a frequency range* (terrestrial and cable) (`list`) tunes to each given
+     tuning or each step of the range.
+
+   The last two modes take the adapter for themselves. While streams read from it they are refused unless you agree
+   to interrupt them: the streams get no data during the scan and fall back to their other inputs. Afterwards, also
+   after a cancel, the adapter tunes back to its own transponder with the full DiSEqC sequence.
+2. **Scan.** Progress arrives live: transponders visited, locked, services found. A scan visits at most 512
+   transponders and waits up to `timeout_s` (default 15, at most 300) for the tables of each one.
+3. **Services.** Filter by TV or radio, free or scrambled, or search by name, provider or program number, and tick
+   the services you want. Names and providers are shown exactly as received.
+4. **Outputs.** Pick the outputs every stream gets: HTTP-TS, HLS, UDP. The stream id is the service name in
+   lowercase with dashes (behind an optional prefix; a taken id gets `-2`, `-3`, and so on). A UDP output has an
+   address and a first port; every next stream uses the port plus the *port step*. The address stays the same.
+5. **Create.** The wizard shows the streams exactly as the server will write them and warns about taken ids and
+   about UDP destinations or HTTP paths that another stream already uses. Nothing is written before you press
+   *Create*. The streams are added in one config change. When the config changed since the review, the wizard
+   reloads the list and asks you to create again. For a transponder other than the adapter's own you also tick
+   *Apply this transponder to the adapter*, which retunes the adapter in the same change.
+
+## EPG from the transponder
+
+An `eit` source can read the guide data straight from an adapter, without a stream:
+
+```json
+"epg": {
+  "sources": [
+    { "id": "sat-eit", "type": "eit", "adapter": "sat1", "tables": "both", "services": "all", "days": 7 }
+  ]
+}
+```
+
+The source subscribes to the adapter for the PIDs 0x11 and 0x12 (SDT and EIT) and the adapter adds them to its hardware
+PID filters, so the card does not have to deliver the whole transponder for it. See [epg.md](epg.md) for what to do with the data.
+
+## Running without root
+
+gammity does not need root and does not use any capability to open DVB devices. The device nodes belong to the
+`video` group (`root:video 0660`) on most distributions, so the service user only has to be a member of that group.
+
+```sh
+sudo useradd --system --home /var/lib/gammity --shell /usr/sbin/nologin gammity
+sudo usermod -aG video gammity
+ls -l /dev/dvb/adapter0/       # crw-rw---- root video ... frontend0, demux0, dvr0
+```
+
+If your distribution gives the devices other permissions, set them with a udev rule. For example
+`/etc/udev/rules.d/60-dvb.rules`:
+
+```
+SUBSYSTEM=="dvb", GROUP="video", MODE="0660"
+```
+
+Then `sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=dvb`. A USB tuner that is plugged in
+later gets the same permissions from the rule.
+
+### systemd unit
+
+```ini
+[Unit]
+Description=gammity MPEG-TS restreamer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=gammity
+Group=gammity
+SupplementaryGroups=video
+ExecStart=/usr/local/bin/gammity run -c /etc/gammity/config.json
+Restart=on-failure
+RestartSec=2
+
+# DVB devices: closed policy with only the DVB device nodes allowed.
+DevicePolicy=closed
+DeviceAllow=char-DVB rw
+
+# Hardening that keeps working with DVB.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/etc/gammity /var/lib/gammity
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target
+```
+
+`DeviceAllow=char-DVB rw` allows the character devices of the DVB major number. `ReadWritePaths` must include the
+directory of the config file when the dashboard may change it, because gammity writes the config there (and a `.bak` next to it).
+In a container, pass the devices in with `--device /dev/dvb` and add the group with `--group-add video`.
+
+## Troubleshooting
+
+**The adapter says "No lock".** The frontend tuned but cannot lock. Check the cable, the antenna or dish and the
+connection to the card. Then check the tuning: frequency, polarization and symbol rate for satellite, bandwidth and
+`plp_id` for DVB-T2, symbol rate and modulation for cable. For satellite also check the LNB type, the DiSEqC ports
+and the supply voltage. SNR and signal on the adapter page show whether anything arrives at all: a signal without
+lock usually means a wrong symbol rate, wrong polarization or a weak dish alignment. `lock_timeout_s` is how long
+gammity waits after a tune before it calls it "no lock"; slow frontends may need more than 10 s.
+
+**"Permission denied" or EACCES on the device.** gammity cannot open `/dev/dvb/adapterN/frontendM`. The adapter state
+is `error` or `no_device` and the Devices tab shows the reason. Add the service user to the `video` group (and
+restart gammity, because groups are read at login), or fix the permissions with a udev rule. Under systemd check
+`SupplementaryGroups=video` and the `DeviceAllow` line. `ls -l /dev/dvb/adapter0/` shows who may open the nodes.
+
+**No device found.** `ls /dev/dvb` lists what the kernel offers. When it is empty the driver is not loaded or the
+firmware is missing (`dmesg | grep -i dvb`). USB tuners often need a firmware file from `linux-firmware`.
+
+**Lock, but a stream has no data.** The program number (`pnr`) must exist on the transponder; the Services tab lists
+the ones gammity sees. A scrambled service needs descrambling, see [cas.md](cas.md).
+
+**Uncorrected blocks keep rising.** The signal is marginal: low SNR or interference. A rising UNC counter in the
+adapter list with lock still held means picture errors downstream.
+
+**"Receiver buffer overflows" on the adapter page.** The kernel buffer of the DVR device overflowed because gammity
+did not read fast enough. Raise `dvr_buffer_kb`, use PID filtering instead of the whole stream, or reduce the load
+on the machine.
+
+**Filters fall back to the whole stream.** The card has fewer filters than needed. With `pid_filter: "on"` this is
+logged as a warning. Reduce the number of different programs on the adapter, raise `max_filters` (up to what the
+hardware supports), or accept the whole-stream mode.
+
+**A scan refuses with `adapter_in_use`.** Streams read from the adapter and the scan mode interrupts them. Agree to
+interrupt them in the wizard, or use *This transponder*.
+
+## Hardware notes
+
+- The USB card numbering changes between boots. Set `device_path` to the stable sysfs path shown on the Devices
+  tab, and gammity finds the card again whatever number it got. The path is only compared with sysfs, never opened.
+- Cards with several frontends (for example a dual tuner) show as `frontend0`, `frontend1` on one adapter number. Each
+  adapter entry takes one frontend.
+- Budget DVB-S2 and DVB-T2 cards without hardware PID filtering work in `pid_filter: "off"` mode but then deliver the
+  whole transponder over the bus. A transponder can carry 40 Mbit/s or more; make sure the bus of the card can take that.
+- A value the driver does not report (signal in dBm or percent, SNR, BER) shows as a dash. Drivers differ: some report
+  SNR in dB, others in percent, a few not at all.
+- DiSEqC sequences are sent on every tune. Long cascades and slow switches may need `repeats`.
+- The dashboard and the automated tests run against a scripted fake backend (`GAMMITY_DVB_BACKEND=fake:<scenario.json>`,
+  see [testing.md](testing.md)). Real hardware needs a run of its own: the checklist in [testing.md](testing.md) lists
+  what to try. The kernel's `vidtv` virtual driver would allow tests with real ioctls without a card, but it is not
+  available on every kernel (the test VM's kernel does not have it), so those tests are optional.

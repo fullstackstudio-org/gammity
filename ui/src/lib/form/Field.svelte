@@ -8,7 +8,7 @@
   import TagList from './TagList.svelte';
   import Icon from '../components/Icon.svelte';
   import { FORM, type FormContext } from './context.svelte';
-  import { OFFERED, PRIMARY, SINGULAR, TYPE_LABEL, newItem } from './layout';
+  import { OFFERED, PRIMARY, SINGULAR, TYPE_LABEL, newItem, retag } from './layout';
   import { hintOf, labelOf, type Node } from '../schema';
 
   let {
@@ -65,13 +65,14 @@
       props = shape.node.properties;
       req = shape.node.required ?? [];
     } else if (shape.kind === 'union') {
-      const v = shape.variants?.find((x) => x.tag === value?.type)?.node;
+      const tag = value?.[shape.tagKey ?? 'type'];
+      const v = shape.variants?.find((x) => x.tag === tag)?.node;
       props = v?.properties;
       req = v?.required ?? [];
-      layout = `${shape.ref}:${value?.type}`;
+      layout = `${shape.ref}:${tag}`;
     } else return null;
     if (!props) return null;
-    const hidden = new Set([...(shape.kind === 'union' ? ['type', 'enabled'] : []), ...skip]);
+    const hidden = new Set([...(shape.kind === 'union' ? [shape.tagKey ?? 'type', 'enabled'] : []), ...skip]);
     const all = Object.keys(props).filter((k) => !hidden.has(k));
     const first = (PRIMARY[layout] ?? []).filter((k) => all.includes(k));
     const main = PRIMARY[layout] ? first : all;
@@ -258,7 +259,7 @@
     {@render message()}
   </div>
 {:else if shape.kind === 'string' || shape.kind === 'integer' || shape.kind === 'number'}
-  {@const dataList = keyName === 'source' && path.startsWith('epg') ? 'epg-sources' : keyName === 'channel' && path.startsWith('epg') ? 'epg-channels' : keyName === 'backend' ? 'auth-backends' : undefined}
+  {@const dataList = keyName === 'source' && path.startsWith('epg') ? 'epg-sources' : keyName === 'channel' && path.startsWith('epg') ? 'epg-channels' : keyName === 'backend' ? 'auth-backends' : keyName === 'adapter' && path.startsWith('inputs') ? 'dvb-adapters' : keyName === 'pnr' && path.startsWith('inputs') ? 'dvb-pnrs' : undefined}
   <div class="f">
     {@render caption()}
     {#if shape.kind === 'string'}
@@ -287,6 +288,7 @@
         max={shape.node.maximum}
         value={value ?? ''}
         disabled={off}
+        list={dataList}
         placeholder={def !== undefined ? String(def) : undefined}
         aria-invalid={invalid}
         aria-describedby={describedby}
@@ -532,10 +534,10 @@
       class="field typesel"
       disabled={off}
       aria-describedby={describedby}
-      value={value?.type ?? ''}
+      value={value?.[shape.tagKey ?? 'type'] ?? ''}
       onchange={(e) => {
         const tag = e.currentTarget.value;
-        value = tag === '' ? undefined : { type: tag };
+        value = tag === '' ? undefined : retag(ctx.model, shape.node, shape.tagKey ?? 'type', tag, value);
       }}
     >
       {#if shape.nullable || !value}<option value="">{shape.nullable ? 'None' : 'Choose a type'}</option>{/if}
@@ -544,7 +546,7 @@
       {/each}
     </select>
     {#if invalid}<p class="err" id="{uid}-m">{messages.join(' ')}</p>{:else if hint}<p class="hint" id="{uid}-m">{hint}</p>{/if}
-    {#if value?.type}{@render fields(true)}{/if}
+    {#if value?.[shape.tagKey ?? 'type']}{@render fields(true)}{/if}
   </fieldset>
 {:else}
   <div class="f wide">

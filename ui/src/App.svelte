@@ -78,6 +78,39 @@
         {:else}
           <Multiplexes />
         {/if}
+      {:else if router.path === '/adapters'}
+        {#if router.adapterView === 'new' || router.adapterView === 'edit'}
+          {@const view = router.adapterView}
+          {#await import('./pages/AdapterEditor.svelte')}
+            <div class="loading" aria-busy="true">Loading the editor.</div>
+          {:then editor}
+            {#key `${view}:${router.adapterId ?? ''}`}
+              <editor.default mode={view} id={router.adapterId} />
+            {/key}
+          {/await}
+        {:else if router.adapterView === 'scan' && router.adapterId}
+          {#await import('./pages/AdapterScan.svelte')}
+            <div class="loading" aria-busy="true">Loading the scan wizard.</div>
+          {:then scan}
+            {#key router.adapterId}
+              <scan.default id={router.adapterId} />
+            {/key}
+          {/await}
+        {:else if router.adapterView === 'detail' && router.adapterId}
+          {#await import('./pages/AdapterDetail.svelte')}
+            <div class="loading" aria-busy="true">Loading the adapter.</div>
+          {:then detail}
+            {#key router.adapterId}
+              <detail.default id={router.adapterId} tab={router.adapterTab} />
+            {/key}
+          {/await}
+        {:else}
+          {#await import('./pages/Adapters.svelte')}
+            <div class="loading" aria-busy="true">Loading the adapters.</div>
+          {:then list}
+            <list.default view={router.adapterView === 'devices' ? 'devices' : 'list'} />
+          {/await}
+        {/if}
       {:else if router.path === '/sessions'}
         <Sessions />
       {:else if router.path === '/epg'}

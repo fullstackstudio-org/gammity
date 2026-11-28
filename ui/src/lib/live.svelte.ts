@@ -2,6 +2,11 @@
 // reconnects (exponential backoff). Pages read from `live`; nothing else talks to the socket.
 
 import type {
+  AdapterDetail,
+  AdapterEventInfo,
+  AdapterRow,
+  AdapterSample,
+  AdapterScan,
   ConfigStatus,
   ConfigView,
   HistoryBucket,
@@ -41,6 +46,10 @@ const BACKOFF_MAX_MS = 10_000;
 export const DETAIL_KEEP = 600;
 /** Stream events kept per stream. */
 const EVENTS_KEEP = 100;
+/** Seconds of adapter signal history kept (the server keeps five minutes). */
+const ADAPTER_KEEP_S = 300;
+/** Adapter events kept per adapter. */
+const ADAPTER_EVENTS_KEEP = 100;
 
 /** Per-second samples of one stream, oldest first, at most `DETAIL_KEEP` long. */
 export interface DetailHistory {
@@ -150,6 +159,20 @@ class LiveState {
   /** True once the first `cas.snapshot` arrived (or the server has no softcam support). */
   softcamsLoaded = $state(false);
 
+  /** The DVB adapters in config order (topic `adapters`, while a page watches it). */
+  adapterOrder = $state<string[]>([]);
+  adapterRows = $state<Record<string, AdapterRow>>({});
+  /** True once the first `adapters.snapshot` arrived (or the server has no DVB support). */
+  adaptersLoaded = $state(false);
+  /** Latest `adapter.detail` per watched adapter. */
+  adapterDetails = $state.raw<Record<string, AdapterDetail>>({});
+  /** The signal history of a watched adapter, oldest first (one sample per second). */
+  adapterSamples = $state.raw<Record<string, AdapterSample[]>>({});
+  /** Events per adapter, newest first. */
+  adapterEvents = $state.raw<Record<string, AdapterEventInfo[]>>({});
+  /** The latest scan message per adapter. */
+  adapterScans = $state.raw<Record<string, AdapterScan>>({});
+
   private ws: WebSocket | null = null;
   private attempt = 0;
   private retryAt = 0;
@@ -162,6 +185,10 @@ class LiveState {
   private watchedMux = new Map<string, number>();
   /** Pages that watch the softcams. */
   private casWatchers = 0;
+  /** Pages that watch the adapter list. */
+  private adapterListWatchers = 0;
+  /** Adapters with an open detail page, with how many pages watch them. */
+  private watchedAdapters = new Map<string, number>();
 
   /** Config changes are possible: an admin, and the server may write the file. */
   get canEditConfig(): boolean {
@@ -254,6 +281,78 @@ class LiveState {
   unwatchCas() {
     this.casWatchers = Math.max(0, this.casWatchers - 1);
     if (this.casWatchers === 0) this.sendTopics('unsubscribe', ['cas']);
+  }
+
+  /** The adapters in config order. */
+  get adapters(): AdapterRow[] {
+    return this.adapterOrder.map((id) => this.adapterRows[id]).filter((r): r is AdapterRow => r !== undefined);
+  }
+
+  /** Starts the adapter list updates (`adapters`); pair with `unwatchAdapters`. */
+  watchAdapters() {
+    this.adapterListWatchers += 1;
+    if (this.adapterListWatchers === 1) this.sendTopics('subscribe', ['adapters']);
+  }
+
+  /** Stops the adapter list updates when no page watches them any more. */
+  unwatchAdapters() {
+    this.adapterListWatchers = Math.max(0, this.adapterListWatchers - 1);
+    if (this.adapterListWatchers === 0) this.sendTopics('unsubscribe', ['adapters']);
+  }
+
+  /** Starts the per-second detail of an adapter (`adapter:<id>`); pair with `unwatchAdapter`. */
+  watchAdapter(id: string) {
+    const n = this.watchedAdapters.get(id) ?? 0;
+    this.watchedAdapters.set(id, n + 1);
+    if (n === 0) this.sendTopics('subscribe', [`adapter:${id}`]);
+  }
+
+  /** Stops the detail of an adapter when no page watches it any more. */
+  unwatchAdapter(id: string) {
+    const n = this.watchedAdapters.get(id) ?? 0;
+    if (n <= 1) {
+      this.watchedAdapters.delete(id);
+      this.sendTopics('unsubscribe', [`adapter:${id}`]);
+    } else {
+      this.watchedAdapters.set(id, n - 1);
+    }
+  }
+
+  /** Seeds the detail of an adapter from the first REST load, until the socket delivers. */
+  seedAdapterDetail(detail: AdapterDetail) {
+    this.applyAdapterDetail(detail);
+  }
+
+  /** Seeds the last scan of an adapter from a REST load. */
+  seedAdapterScan(scan: AdapterScan) {
+    const known = this.adapterScans[scan.adapter];
+    if (known && known.scan_id > scan.scan_id) return;
+    this.adapterScans = { ...this.adapterScans, [scan.adapter]: scan };
+  }
+
+  private applyAdapterDetail(m: AdapterDetail) {
+    const { history, events, ...rest } = m;
+    this.adapterDetails = { ...this.adapterDetails, [m.id]: { ...rest, history: { ...history, samples: [] }, events: [] } };
+    const keep = Math.ceil(ADAPTER_KEEP_S / Math.max(1, history.interval_s));
+    const before = this.adapterSamples[m.id] ?? [];
+    let samples: AdapterSample[];
+    if (history.full) samples = history.samples.slice(-keep);
+    else {
+      const last = before.length > 0 ? before[before.length - 1].time_ms : 0;
+      samples = [...before, ...history.samples.filter((x) => x.time_ms > last)].slice(-keep);
+    }
+    this.adapterSamples = { ...this.adapterSamples, [m.id]: samples };
+    if (events.length > 0) this.mergeAdapterEvents(m.id, events);
+  }
+
+  /** Adds events (any order) to the list of an adapter without repeating one already there. */
+  private mergeAdapterEvents(id: string, incoming: AdapterEventInfo[]) {
+    const known = this.adapterEvents[id] ?? [];
+    const seen = new Set(known.map((e) => e.seq));
+    const fresh = incoming.filter((e) => !seen.has(e.seq));
+    if (fresh.length === 0) return;
+    const merged = [...known, ...fresh].sort((a, b) => b.seq - a.seq).slice(0, ADAPTER_EVENTS_KEEP);
+    this.adapterEvents = { ...this.adapterEvents, [id]: merged };
   }
 
   /** Seeds the detail of a multiplex from the first REST load, until the socket delivers. */
@@ -361,6 +460,8 @@ class LiveState {
         ...[...this.watchedMux.keys()].map((id) => `multiplex:${id}`),
       ];
       if (this.casWatchers > 0) details.push('cas');
+      if (this.adapterListWatchers > 0) details.push('adapters');
+      for (const id of this.watchedAdapters.keys()) details.push(`adapter:${id}`);
       if (details.length > 0) ws.send(JSON.stringify({ type: 'subscribe', topics: details }));
       void this.loadHistory();
       void this.loadConfig();
@@ -533,8 +634,38 @@ class LiveState {
         this.softcams = m.softcams;
         this.softcamsLoaded = true;
         break;
+      case 'adapters.snapshot': {
+        const rows: Record<string, AdapterRow> = {};
+        for (const r of m.adapters) rows[r.id] = r;
+        this.adapterRows = rows;
+        this.adapterOrder = m.adapters.map((r) => r.id);
+        this.adaptersLoaded = true;
+        break;
+      }
+      case 'adapters.update': {
+        const rows = { ...this.adapterRows };
+        for (const id of m.removed) delete rows[id];
+        const order = this.adapterOrder.filter((id) => !m.removed.includes(id));
+        for (const r of m.changed) {
+          if (!(r.id in rows)) order.push(r.id);
+          rows[r.id] = r;
+        }
+        this.adapterRows = rows;
+        this.adapterOrder = order;
+        break;
+      }
+      case 'adapter.detail':
+        if (this.watchedAdapters.has(m.id)) this.applyAdapterDetail(m);
+        break;
+      case 'adapter.event':
+        this.mergeAdapterEvents(m.adapter, [m]);
+        break;
+      case 'adapter.scan':
+        this.adapterScans = { ...this.adapterScans, [m.adapter]: m };
+        break;
       case 'error':
         if (m.code === 'cas_unavailable') this.softcamsLoaded = true;
+        if (m.code === 'adapters_unavailable') this.adaptersLoaded = true;
         console.warn('server error', m.code, m.message);
         break;
       case 'pong':

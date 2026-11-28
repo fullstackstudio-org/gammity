@@ -10,6 +10,13 @@ export const PRIMARY: Record<string, string[]> = {
   'Input:hls': ['id', 'url', 'variant', 'priority', 'pnr', 'descramble'],
   'Input:srt': ['id', 'mode', 'host', 'port', 'passphrase', 'streamid', 'latency_ms', 'priority', 'pnr', 'descramble'],
   'Input:file': ['id', 'path', 'loop', 'pace', 'priority', 'pnr', 'descramble'],
+  'Input:dvb': ['id', 'adapter', 'pnr', 'priority', 'timeout_s', 'descramble'],
+  // What an adapter tunes to: the settings an operator knows from the transponder list first.
+  'Tune:dvbs': ['frequency_mhz', 'polarization', 'symbol_rate', 'fec'],
+  'Tune:dvbs2': ['frequency_mhz', 'polarization', 'symbol_rate', 'modulation', 'fec', 'stream_id'],
+  'Tune:dvbt': ['frequency_mhz', 'bandwidth_mhz', 'modulation', 'fec'],
+  'Tune:dvbt2': ['frequency_mhz', 'bandwidth_mhz', 'plp_id', 'modulation', 'fec'],
+  'Tune:dvbc': ['frequency_mhz', 'symbol_rate', 'modulation', 'annex', 'fec'],
   'Output:udp': ['id', 'address', 'port', 'interface', 'ttl', 'rtp', 'cbr_kbps'],
   'Output:http_ts': ['id', 'path', 'max_clients'],
   'Output:hls': ['id', 'path', 'segment_s', 'window', 'container'],
@@ -31,7 +38,7 @@ export const PRIMARY: Record<string, string[]> = {
 
 /** Types offered when adding an input or output (the reserved ones stay out of the menu). */
 export const OFFERED: Record<string, string[]> = {
-  Input: ['udp', 'http', 'hls', 'srt', 'file'],
+  Input: ['udp', 'http', 'hls', 'srt', 'file', 'dvb'],
   Output: ['udp', 'http_ts', 'hls', 'dash', 'srt', 'preview'],
 };
 
@@ -41,7 +48,12 @@ export const TYPE_LABEL: Record<string, string> = {
   hls: 'HLS',
   srt: 'SRT',
   file: 'File',
-  dvb: 'DVB (reserved)',
+  dvb: 'DVB adapter',
+  dvbs: 'DVB-S (satellite)',
+  dvbs2: 'DVB-S2 (satellite)',
+  dvbt: 'DVB-T (terrestrial)',
+  dvbt2: 'DVB-T2 (terrestrial)',
+  dvbc: 'DVB-C (cable)',
   stream: 'Another stream (reserved)',
   http_ts: 'HTTP-TS',
   dash: 'DASH',
@@ -99,4 +111,27 @@ export function newItem(
     item.id = id;
   }
   return item;
+}
+
+/** Settings that carry over when the delivery system of a tuning changes. */
+const TUNE_CARRY = ['frequency_mhz', 'symbol_rate', 'polarization', 'fec', 'bandwidth_mhz'];
+
+/**
+ * A union value of another variant. Types start empty (`{ type }`); a tuning keeps the
+ * frequency, symbol rate and the like that the new delivery system also has.
+ */
+export function retag(
+  model: SchemaModel,
+  unionNode: Node,
+  tagKey: string,
+  tag: string,
+  previous?: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { [tagKey]: tag };
+  if (tagKey !== 'system' || !previous) return out;
+  const props = model.variant(unionNode, tag)?.properties ?? {};
+  for (const key of TUNE_CARRY) {
+    if (key in props && previous[key] !== undefined && previous[key] !== null) out[key] = previous[key];
+  }
+  return out;
 }

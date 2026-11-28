@@ -13,6 +13,7 @@ export const routes: Route[] = [
   { path: '/overview', label: 'Overview', icon: 'overview' },
   { path: '/streams', label: 'Streams', icon: 'streams' },
   { path: '/multiplexes', label: 'Multiplexes', icon: 'multiplex' },
+  { path: '/adapters', label: 'Adapters', icon: 'adapter' },
   { path: '/sessions', label: 'Sessions', icon: 'sessions' },
   { path: '/epg', label: 'EPG', icon: 'epg' },
   { path: '/softcams', label: 'Softcams', icon: 'key' },
@@ -34,9 +35,22 @@ export const streamTabs: { key: StreamTab; label: string }[] = [
   { key: 'config', label: 'Config' },
 ];
 
+export type AdapterTab = 'overview' | 'services' | 'filters' | 'events';
+
+export const adapterTabs: { key: AdapterTab; label: string }[] = [
+  { key: 'overview', label: 'Overview' },
+  { key: 'services', label: 'Services' },
+  { key: 'filters', label: 'Filters' },
+  { key: 'events', label: 'Events' },
+];
+
+/** What the adapters section shows: the list, the devices, one adapter, its editor or its scan wizard. */
+export type AdapterView = 'list' | 'devices' | 'detail' | 'new' | 'edit' | 'scan';
+
 const fallback = routes[0];
 const STREAM_PREFIX = '/streams/';
 const MUX_PREFIX = '/multiplexes/';
+const ADAPTER_PREFIX = '/adapters/';
 
 /** The stream editor: a new stream (optionally a copy of `from`) or an existing one. */
 export type Editor = { mode: 'new'; from: string | null } | { mode: 'edit' } | null;
@@ -50,15 +64,30 @@ interface Location {
   /** Multiplex id on the multiplex page. */
   muxId: string | null;
   muxEditor: Editor;
+  /** Adapter id on the adapter pages. */
+  adapterId: string | null;
+  adapterView: AdapterView;
+  adapterTab: AdapterTab;
 }
 
 /** Marks the "new stream" or "new multiplex" page; `+` cannot appear in an id. */
 const NEW = '+new';
+const DEVICES = '+devices';
 
 function current(): Location {
   const raw = window.location.hash.replace(/^#/, '');
   const path = raw.startsWith('/') ? raw.split('?')[0] : '';
-  const base: Location = { path: fallback.path, streamId: null, tab: 'overview', editor: null, muxId: null, muxEditor: null };
+  const base: Location = {
+    path: fallback.path,
+    streamId: null,
+    tab: 'overview',
+    editor: null,
+    muxId: null,
+    muxEditor: null,
+    adapterId: null,
+    adapterView: 'list',
+    adapterTab: 'overview',
+  };
   if (path.startsWith(STREAM_PREFIX) && path.length > STREAM_PREFIX.length) {
     const [id, tab] = path.slice(STREAM_PREFIX.length).split('/');
     if (id === NEW) {
@@ -82,6 +111,17 @@ function current(): Location {
     }
     return { ...base, path: '/multiplexes', muxId: decodeURIComponent(id) };
   }
+  if (path.startsWith(ADAPTER_PREFIX) && path.length > ADAPTER_PREFIX.length) {
+    const [id, rest] = path.slice(ADAPTER_PREFIX.length).split('/');
+    const adapters = { ...base, path: '/adapters' };
+    if (id === NEW) return { ...adapters, adapterView: 'new' };
+    if (id === DEVICES) return { ...adapters, adapterView: 'devices' };
+    const adapterId = decodeURIComponent(id);
+    if (rest === 'edit') return { ...adapters, adapterId, adapterView: 'edit' };
+    if (rest === 'scan') return { ...adapters, adapterId, adapterView: 'scan' };
+    const known = adapterTabs.find((t) => t.key === rest);
+    return { ...adapters, adapterId, adapterView: 'detail', adapterTab: known ? known.key : 'overview' };
+  }
   return { ...base, path: routes.some((r) => r.path === path) ? path : fallback.path };
 }
 
@@ -92,6 +132,9 @@ class RouterState {
   editor = $state<Editor>(current().editor);
   muxId = $state<string | null>(current().muxId);
   muxEditor = $state<Editor>(current().muxEditor);
+  adapterId = $state<string | null>(current().adapterId);
+  adapterView = $state<AdapterView>(current().adapterView);
+  adapterTab = $state<AdapterTab>(current().adapterTab);
 
   constructor() {
     window.addEventListener('hashchange', () => {
@@ -102,6 +145,9 @@ class RouterState {
       this.editor = here.editor;
       this.muxId = here.muxId;
       this.muxEditor = here.muxEditor;
+      this.adapterId = here.adapterId;
+      this.adapterView = here.adapterView;
+      this.adapterTab = here.adapterTab;
     });
   }
 
@@ -140,4 +186,30 @@ export function muxEditHref(id: string): string {
 /** The editor for a new multiplex, optionally starting from a copy of another one. */
 export function newMuxHref(from?: string): string {
   return `#${MUX_PREFIX}${NEW}${from ? `/${encodeURIComponent(from)}` : ''}`;
+}
+
+/** The page of a DVB adapter, optionally on one of its tabs. */
+export function adapterHref(id: string, tab?: AdapterTab): string {
+  const suffix = tab && tab !== 'overview' ? `/${tab}` : '';
+  return `#${ADAPTER_PREFIX}${encodeURIComponent(id)}${suffix}`;
+}
+
+/** The editor for an existing adapter. */
+export function adapterEditHref(id: string): string {
+  return `#${ADAPTER_PREFIX}${encodeURIComponent(id)}/edit`;
+}
+
+/** The editor for a new adapter. */
+export function newAdapterHref(): string {
+  return `#${ADAPTER_PREFIX}${NEW}`;
+}
+
+/** The scan wizard of an adapter. */
+export function adapterScanHref(id: string): string {
+  return `#${ADAPTER_PREFIX}${encodeURIComponent(id)}/scan`;
+}
+
+/** The list of the DVB devices of this machine. */
+export function adapterDevicesHref(): string {
+  return `#${ADAPTER_PREFIX}${DEVICES}`;
 }

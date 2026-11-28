@@ -193,6 +193,8 @@ from one adapter share one source (`dvb://<adapter id>`); a change of the tuning
 in place and restarts no stream. Signal values do not go through the stream status (they change every second and
 would wake every watcher); they are read from the adapter.
 
+Setup, scanning from the dashboard, running without root and troubleshooting are in [dvb.md](dvb.md).
+
 `AdapterStatus` (`status` of a row):
 
 ```json

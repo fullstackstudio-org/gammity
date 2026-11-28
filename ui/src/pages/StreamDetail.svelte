@@ -5,10 +5,12 @@
   // Sessions tab reads the live session list.
   import type { AnalyzerInfo, StreamStatus } from '../lib/api-types';
   import { api, ApiFailure, errorText } from '../lib/api';
+  import { berText, snrText, STATE_META } from '../lib/adapters';
+  import AdapterStateMark from '../lib/components/AdapterStateMark.svelte';
   import { auth } from '../lib/auth.svelte';
   import { bitrate, bytes, capital, dateTime, duration, hex, int } from '../lib/format';
   import { DETAIL_KEEP, live, OUT_SIDE } from '../lib/live.svelte';
-  import { editHref, muxHref, newStreamHref, streamHref, streamTabs, type StreamTab } from '../lib/router.svelte';
+  import { adapterHref, editHref, muxHref, newStreamHref, streamHref, streamTabs, type StreamTab } from '../lib/router.svelte';
   import { usedIn } from '../lib/muxcfg';
   import { deleteStream, setStreamEnabled, switchReason } from '../lib/streamactions';
   import { kindLabel } from '../lib/streamcfg';
@@ -44,6 +46,14 @@
   let outputRates = $state<Record<string, number>>({});
 
   const row = $derived(live.rows[id] ?? detail?.summary ?? null);
+
+  // DVB inputs show the state of their adapter; the adapter list topic is only open while there is one.
+  const hasDvb = $derived(detail?.inputs.some((i) => i.adapter) ?? false);
+  $effect(() => {
+    if (!hasDvb) return;
+    live.watchAdapters();
+    return () => live.unwatchAdapters();
+  });
   /** The multiplexes that carry a service of this stream. */
   const used = $derived(usedIn(live.muxConfig, id));
   const cfg = $derived(live.streamConfig[id]);
@@ -55,8 +65,15 @@
       : null;
   });
 
+  /** Bumped to read the stream again, for a stream that was created a moment before this page opened. */
+  let reload = $state(0);
+  $effect(() => {
+    if (missing && live.rows[id] && reload < 3) reload += 1;
+  });
+
   $effect(() => {
     const streamId = id;
+    void reload;
     let alive = true;
     loaded = null;
     failure = null;
@@ -481,6 +498,19 @@
                 <td>
                   {#if !input.enabled}
                     <span class="muted">Off</span>
+                  {:else if input.adapter}
+                    {@const ar = live.adapterRows[input.adapter]}
+                    {#if ar}
+                      <a class="adapter-state" href={adapterHref(input.adapter)} title="Open adapter {input.adapter}">
+                        <AdapterStateMark state={ar.status.state} />
+                        {#if ar.status.signal && STATE_META[ar.status.state] && ar.status.state !== 'disabled'}
+                          <span class="t-small num">SNR {snrText(ar.status.signal)}, BER {berText(ar.status.signal.ber)}</span>
+                        {/if}
+                      </a>
+                    {:else}
+                      <a href={adapterHref(input.adapter)}>Adapter {input.adapter}</a>
+                    {/if}
+                    {#if input.error}<div class="bad t-small" title={input.error}>{input.error}</div>{/if}
                   {:else if input.error}
                     <span class="bad" title={input.error}>Error: {input.error}</span>
                   {:else if input.signal}
@@ -654,6 +684,15 @@
 </div>
 
 <style>
+  .adapter-state {
+    display: flex;
+    flex-direction: column;
+    text-decoration: none;
+    color: inherit;
+  }
+  .adapter-state:hover {
+    text-decoration: underline;
+  }
   .back {
     display: inline-flex;
     align-items: center;

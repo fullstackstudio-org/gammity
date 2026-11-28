@@ -257,6 +257,17 @@ back), server problems at their field, secrets that stay hidden and are kept, tw
 review step, user management and an observer without editing controls. Everything is local; no real stream
 addresses and no mail are involved.
 
+`ui/e2e/dvb.spec.ts` covers the DVB pages on the fake backend. `serve.mjs` also writes two synthetic transponders
+(`e2e/dvb/make-ts.mjs` takes `mpts_3programs.ts` and adds a generated SDT with service names, one scrambled
+service, and a NIT that announces a second transponder) and a scenario file with three devices (a DVB-T2 tuner, a
+DVB-S2 tuner whose lock is lost six seconds after every tune, and a DVB-C tuner that is not accessible), and starts
+gammity with `GAMMITY_DVB_BACKEND=fake:<that file>`. The two adapters `t1` and `s1` are added through the API at the
+start of the DVB tests, so the config of the other tests has none. The tests check: lock and SNR in the adapter list
+and a lost lock showing within seconds, the detail page with its services, events and the devices view (with the
+reason a device is not accessible), creating an adapter and a DVB stream through the editors, the scan wizard (a
+`current` scan, two of three services chosen, two running streams in one config revision, and the clash notice
+before anything is sent when a stream id is taken), and an observer without the controls.
+
 ## Fixtures
 
 The fixtures in `tests/fixtures` are small and synthetic (see `tests/fixtures/README.md`). Regenerate
@@ -336,6 +347,28 @@ Deviations found on a specific box go in this section, with the box model and fi
    in Chrome and Firefox but not in Safari, and some smart-TV players refuse it; AC-3/E-AC-3 (`ac-3`,
    `ec-3`) only play where the platform has a decoder (Safari, Edge, most TVs; not Chrome or Firefox on
    desktop). HEVC needs hardware or platform support.
+
+### DVB adapters on real hardware
+
+Not part of CI. On the Linux VM or a machine with a tuner, running gammity as a non-root user in the `video` group
+(see [dvb.md](dvb.md#running-without-root)):
+
+1. The Devices tab lists the card with the right systems and `Accessible`. Start without the group and check that the
+   reason says to join the `video` group, then fix it.
+2. Add an adapter for a transponder you can receive. It locks within `lock_timeout_s`; SNR, signal and BER look
+   plausible for your signal, and the status bits show `signal carrier viterbi sync lock`.
+3. A `current` scan lists the services with names, providers and types. Create a stream from one; it plays in VLC
+   without continuity errors, and the adapter shows `pids` with a few PIDs, not the whole stream.
+4. A second stream on another service of the same transponder does not retune or restart the first.
+5. Disconnect the antenna cable: the adapter reports `lost lock`, the stream fails over (or goes off), and both come
+   back after reconnecting.
+6. Change the tuning in the dashboard: the adapter retunes (`Retunes` goes up) and no stream restarts.
+7. Satellite: with a DiSEqC switch, scan two transponders on different ports; each locks after the retune.
+8. A `nit` scan with streams running refuses until you agree to interrupt them; afterwards the adapter is back on its
+   own transponder and the streams recover.
+
+The kernel's `vidtv` driver (a virtual DVB device) could replace the card for items 2 to 4 with real ioctls. It is not
+in the kernel of the test VM, so this is not set up.
 
 ### Softcam against a real newcamd server
 

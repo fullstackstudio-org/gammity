@@ -49,6 +49,16 @@ cargo deny check          # licences and advisories
 For UI development run `npm run dev` in `ui/`; the dev server proxies `/api` to
 `127.0.0.1:8000`.
 
+## Documentation
+
+- [docs/api.md](docs/api.md): the REST and WebSocket API.
+- [docs/dvb.md](docs/dvb.md): receiving from DVB tuners (satellite, terrestrial, cable): configuration, scanning, running without root, troubleshooting.
+- [docs/cas.md](docs/cas.md): descrambling.
+- [docs/epg.md](docs/epg.md): the program guide.
+- [docs/multiplex.md](docs/multiplex.md): multiplexes.
+- [docs/operations.md](docs/operations.md): TLS, metrics, playlists, logging.
+- [docs/testing.md](docs/testing.md): tests and the manual checks per release.
+
 ## License
 
 Licensed under either of

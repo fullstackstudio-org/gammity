@@ -9,6 +9,9 @@
   import { live } from '../lib/live.svelte';
   import { toasts } from '../lib/toast.svelte';
   import { streamHref } from '../lib/router.svelte';
+  import { takePrefill } from '../lib/prefill';
+  import { serviceTypeLabel } from '../lib/adapters';
+  import type { AdapterDetail } from '../lib/api-types';
   import { loadSchema, prune, streamRelative, validate, type Issue, type Node, type SchemaModel } from '../lib/schema';
   import { STREAM_TABS, clearStoredSecrets, clone, mergeStream, tabOf, type StreamTabKey } from '../lib/streamedit';
   import { FormContext } from '../lib/form/context.svelte';
@@ -98,7 +101,9 @@
         if (typeof data.name === 'string') data.name = `${data.name} (copy)`;
         revision = reply.revision;
       } else {
-        data = { id: '', inputs: [{ type: 'udp', id: 'udp', address: '', port: 1234 }], outputs: [] };
+        // A button on the adapter page can hand over a stream to start from (a DVB service).
+        const start = takePrefill<Obj>('stream');
+        data = start ?? { id: '', inputs: [{ type: 'udp', id: 'udp', address: '', port: 1234 }], outputs: [] };
         revision = (await api.read<ConfigView>('/config')).revision;
       }
       draft = clone(data);
@@ -177,6 +182,37 @@
         if (ctx) ctx.lists = { ...ctx.lists, pids };
       })
       .catch(() => undefined);
+  });
+
+  // DVB inputs: the adapters of the config and the services each one currently sees.
+  const adapterIds = $derived<string[]>(
+    (((live.configRaw as { adapters?: { id: string }[] } | null)?.adapters ?? []) as { id: string }[]).map((a) => a.id),
+  );
+  let services = $state.raw<{ pnr: number; label: string }[]>([]);
+  // A string, so typing in other fields does not make the effect below run again.
+  const dvbKey = $derived(
+    [...new Set(((draft?.inputs ?? []) as { type?: string; adapter?: string }[]).filter((i) => i?.type === 'dvb' && i.adapter).map((i) => i.adapter as string))].join(','),
+  );
+  $effect(() => {
+    const wanted = dvbKey.split(',').filter((a) => a !== '' && adapterIds.includes(a));
+    if (tab !== 'inputs' || wanted.length === 0) {
+      services = [];
+      return;
+    }
+    let live_ = true;
+    Promise.all(
+      wanted.map((a) =>
+        api
+          .get<AdapterDetail>(`/adapters/${encodeURIComponent(a)}`)
+          .then((d) => d.services.services.map((s) => ({ pnr: s.pnr, label: `${a}: ${s.name ?? 'Service'} (${serviceTypeLabel(s.service_type)})` })))
+          .catch(() => []),
+      ),
+    ).then((lists) => {
+      if (live_) services = lists.flat();
+    });
+    return () => {
+      live_ = false;
+    };
   });
 
   const backends = $derived<string[]>(
@@ -376,6 +412,12 @@
     </datalist>
     <datalist id="epg-channels">
       {#each channels as c (c.id)}<option value={c.id}>{c.names[0]?.text ?? ''}</option>{/each}
+    </datalist>
+    <datalist id="dvb-adapters">
+      {#each adapterIds as a (a)}<option value={a}></option>{/each}
+    </datalist>
+    <datalist id="dvb-pnrs">
+      {#each services as sv, i (i)}<option value={sv.pnr}>{sv.label}</option>{/each}
     </datalist>
     <datalist id="auth-backends">
       {#each backends as b (b)}<option value={b}></option>{/each}

@@ -195,6 +195,40 @@
   .menu {
     display: none;
   }
+  /* Eleven menu items plus the tools need the room on a laptop screen. */
+  @media (max-width: 1560px) {
+    .top {
+      gap: 18px;
+    }
+    .pages a {
+      padding: 0 8px;
+    }
+    .pages a.active::after {
+      left: 8px;
+      right: 8px;
+    }
+  }
+  @media (max-width: 1380px) {
+    .ver,
+    .role {
+      display: none;
+    }
+    .top {
+      gap: 14px;
+      padding: 0 20px;
+    }
+    .tools {
+      gap: 10px;
+    }
+    .pages a {
+      padding: 0 6px;
+      font-size: 14px;
+    }
+    .pages a.active::after {
+      left: 6px;
+      right: 6px;
+    }
+  }
   @media (max-width: 1000px) {
     .ver,
     .role {

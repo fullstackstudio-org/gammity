@@ -9,6 +9,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildDemo } from './dvb/make-ts.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..', '..');
@@ -29,6 +30,40 @@ if (!hash?.startsWith('$argon2')) {
 
 rmSync(run, { recursive: true, force: true });
 mkdirSync(run, { recursive: true });
+// DVB: the fake backend plays two synthetic transponders (see e2e/dvb/make-ts.mjs).
+buildDemo(root, run);
+const signal = { snr_db: 14.2, ber: 0.0000012, signal_pct: 72, unc_total: 0 };
+const scenario = {
+  devices: [
+    {
+      adapter: 0,
+      name: 'Demo DVB-T2 tuner',
+      systems: ['dvbt', 'dvbt2'],
+      transponders: [
+        { frequency_mhz: 498, file: 'demo-498.ts', lock_after_ms: 800, signal },
+        { frequency_mhz: 506, file: 'demo-506.ts', lock_after_ms: 800, signal: { ...signal, snr_db: 11.6 } },
+      ],
+    },
+    {
+      adapter: 1,
+      name: 'Demo DVB-S2 tuner',
+      systems: ['dvbs', 'dvbs2'],
+      transponders: [
+        {
+          frequency_mhz: 11778,
+          polarization: 'v',
+          file: 'demo-498.ts',
+          lock_after_ms: 500,
+          lock_lost: [{ at_ms: 6000, duration_ms: 600000 }],
+          signal: { snr_db: 9.1, ber: 0.00002, signal_pct: 55, unc_total: 3 },
+        },
+      ],
+    },
+    { adapter: 2, name: 'Demo DVB-C tuner', systems: ['dvbc_annex_a'], accessible: false, access_error: 'permission denied on /dev/dvb/adapter2/frontend0 (add the service user to the video group)' },
+  ],
+};
+writeFileSync(join(run, 'dvb-scenario.json'), `${JSON.stringify(scenario, null, 2)}\n`);
+
 const config = {
   version: 1,
   http: { listeners: [{ bind: `127.0.0.1:${port}` }] },
@@ -56,7 +91,8 @@ const config = {
 const file = join(run, 'config.json');
 writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`);
 
-const child = spawn(bin, ['run', '-c', file], { cwd: root, stdio: 'inherit' });
+const env = { ...process.env, GAMMITY_DVB_BACKEND: `fake:${join(run, 'dvb-scenario.json')}` };
+const child = spawn(bin, ['run', '-c', file], { cwd: root, stdio: 'inherit', env });
 const stop = () => {
   child.kill('SIGTERM');
 };

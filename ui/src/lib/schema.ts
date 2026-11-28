@@ -62,9 +62,14 @@ export interface Shape {
   options?: EnumOption[];
   /** For unions: the variants by tag. */
   variants?: { tag: string; node: Node; description?: string }[];
+  /** For unions: the key that holds the tag (`type`, or `system` for a tuning). */
+  tagKey?: string;
   /** For arrays: the item node. */
   item?: Node;
 }
+
+/** Keys a tagged union can use to name its variant. */
+const TAG_KEYS = ['type', 'system'];
 
 export class SchemaModel {
   readonly root: Node;
@@ -131,14 +136,16 @@ export class SchemaModel {
         };
       }
       const tagged = node.oneOf.map((n) => this.resolve(n).node);
-      if (tagged.every((n) => n.properties?.type?.const !== undefined)) {
+      const tagKey = TAG_KEYS.find((k) => tagged.every((n) => n.properties?.[k]?.const !== undefined));
+      if (tagKey) {
         return {
           kind: 'union',
           node,
           ref,
           nullable,
+          tagKey,
           variants: tagged.map((n) => ({
-            tag: String(n.properties?.type?.const),
+            tag: String(n.properties?.[tagKey]?.const),
             node: n,
             description: n.description,
           })),
@@ -223,6 +230,11 @@ export function formatPath(segments: (string | number)[]): string {
 /** Drops the `streams[n].` prefix server paths of a stream route carry. */
 export function streamRelative(path: string): string {
   return path.replace(/^streams\[\d+\]\.?/, '');
+}
+
+/** Drops the `adapters[n].` prefix server paths of an adapter route carry. */
+export function adapterRelative(path: string): string {
+  return path.replace(/^adapters\[\d+\]\.?/, '');
 }
 
 // ---------------------------------------------------------------------------------------
@@ -330,11 +342,12 @@ function walk(model: SchemaModel, input: Node, value: unknown, at: (string | num
     }
     case 'union': {
       if (typeof value !== 'object' || value === null || Array.isArray(value)) return add('Expected an object.');
-      const tag = (value as Record<string, unknown>).type;
+      const key = shape.tagKey ?? 'type';
+      const tag = (value as Record<string, unknown>)[key];
       const variant = shape.variants?.find((v) => v.tag === tag);
       if (!variant) {
         const tags = shape.variants?.map((v) => v.tag).join(', ');
-        out.push({ path: formatPath([...at, 'type']), message: `Pick a type: ${tags}.` });
+        out.push({ path: formatPath([...at, key]), message: `Pick a type: ${tags}.` });
         return;
       }
       walk(model, variant.node, value, at, out);
@@ -382,7 +395,7 @@ export function prune(model: SchemaModel, node: Node, value: unknown): unknown {
     }
     case 'union': {
       if (typeof value !== 'object' || value === null) return value;
-      const tag = (value as Record<string, unknown>).type;
+      const tag = (value as Record<string, unknown>)[shape.tagKey ?? 'type'];
       const variant = shape.variants?.find((v) => v.tag === tag)?.node;
       return variant ? prune(model, variant, value) : value;
     }
@@ -397,6 +410,7 @@ export function labelOf(key: string): string {
     [/_kbps$/, ' (kbit/s)'],
     [/_kb$/, ' (KiB)'],
     [/_ms$/, ' (ms)'],
+    [/_mhz$/, ' (MHz)'],
     [/_s$/, ' (s)'],
   ];
   let unit = '';
