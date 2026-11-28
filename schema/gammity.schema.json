@@ -4830,6 +4830,10 @@
               "minimum": 1,
               "type": "integer"
             },
+            "subtitles": {
+              "$ref": "#/$defs/Subtitles",
+              "description": "Subtitle renditions (WebVTT). Default: `\"auto\"`."
+            },
             "type": {
               "const": "hls",
               "type": "string"
@@ -4874,6 +4878,10 @@
               "format": "uint32",
               "minimum": 1,
               "type": "integer"
+            },
+            "subtitles": {
+              "$ref": "#/$defs/Subtitles",
+              "description": "Subtitle adaptation sets (WebVTT in fMP4). Default: `\"auto\"`."
             },
             "type": {
               "const": "dash",
@@ -6652,6 +6660,152 @@
         "channel"
       ],
       "type": "object"
+    },
+    "SubtitleConfig": {
+      "additionalProperties": false,
+      "description": "The long form of [`Subtitles`].",
+      "properties": {
+        "formats": {
+          "default": [
+            "webvtt"
+          ],
+          "description": "Output formats. Default: `[\"webvtt\"]`.",
+          "items": {
+            "$ref": "#/$defs/SubtitleFormat"
+          },
+          "type": "array"
+        },
+        "tracks": {
+          "$ref": "#/$defs/SubtitleTracks",
+          "default": "auto",
+          "description": "`\"auto\"`, `\"off\"` or a list of tracks. Default: `\"auto\"`."
+        }
+      },
+      "type": "object"
+    },
+    "SubtitleFormat": {
+      "description": "A subtitle output format.",
+      "oneOf": [
+        {
+          "const": "webvtt",
+          "description": "WebVTT: segments with `X-TIMESTAMP-MAP` for HLS, WebVTT in fMP4 (`wvtt`) for DASH.",
+          "type": "string"
+        }
+      ]
+    },
+    "SubtitleMode": {
+      "description": "`auto` or `off`.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Every teletext subtitle page of the PMT, plus CC1 when present.",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "No subtitles.",
+          "type": "string"
+        }
+      ]
+    },
+    "SubtitleTrack": {
+      "description": "One subtitle track. The `source` key selects the variant.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A teletext subtitle page.",
+          "properties": {
+            "language": {
+              "description": "ISO 639-2 language to announce (three lowercase letters). Default: the\nlanguage of the page in the PMT.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "page": {
+              "description": "Page number, 100 to 899 (usually 888).",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "source": {
+              "const": "teletext",
+              "type": "string"
+            }
+          },
+          "required": [
+            "source",
+            "page"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "CEA-608 closed captions from the video (ATSC A/53 user data).",
+          "properties": {
+            "channel": {
+              "description": "Caption channel 1 to 4 (CC1..CC4).",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "language": {
+              "description": "ISO 639-2 language to announce (three lowercase letters).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "const": "cea608",
+              "type": "string"
+            }
+          },
+          "required": [
+            "source",
+            "channel"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SubtitleTracks": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SubtitleMode",
+          "description": "`\"auto\"` or `\"off\"`."
+        },
+        {
+          "description": "These tracks, in this order.",
+          "items": {
+            "$ref": "#/$defs/SubtitleTrack"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "The track part of [`Subtitles`]."
+    },
+    "Subtitles": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SubtitleMode",
+          "description": "`\"auto\"` or `\"off\"`."
+        },
+        {
+          "description": "These tracks, in this order.",
+          "items": {
+            "$ref": "#/$defs/SubtitleTrack"
+          },
+          "type": "array"
+        },
+        {
+          "$ref": "#/$defs/SubtitleConfig",
+          "description": "Tracks and formats."
+        }
+      ],
+      "description": "Which subtitle tracks a segmented output (HLS, DASH) offers, and in which formats.\n\nShorthands: `\"auto\"` (the default: every teletext subtitle page of the PMT plus CC1\nwhen the video carries it), `\"off\"`, or a list of tracks. The long form\n`{ \"tracks\": ..., \"formats\": [...] }` also names the output formats; `webvtt` is the only\none so far (WebVTT segments for HLS, WebVTT in fMP4 for DASH). DVB bitmap subtitles are\nnever converted (that would need OCR); in TS outputs and HLS with TS segments their PID\npasses through untouched."
     },
     "SuperCasId": {
       "description": "Simulcrypt super_CAS_id: exactly eight hex digits (CA_system_id and CA_subsystem_id), for example `7F010000`.",

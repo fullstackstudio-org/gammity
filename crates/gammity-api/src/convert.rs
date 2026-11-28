@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::dto;
 use crate::dto::{
     AnalyzerInfo, ConfigProblem, EsRow, OutputState, PcrInfo, PidKind, PidRow, ProgramRow, PsiTree,
-    SessionInfo, SessionParam,
+    SessionInfo, SessionParam, SubtitleKind, SubtitleTrackRow,
 };
 
 #[cfg(test)]
@@ -276,12 +276,102 @@ pub fn analyzer_info(snap: &AnalyzerSnapshot, include_psi: bool) -> AnalyzerInfo
         onair: snap.onair,
         scrambled: snap.scrambled,
         pids,
+        subtitles: subtitle_tracks(snap),
         psi: if include_psi {
             snap.psi.as_deref().and_then(psi_tree)
         } else {
             None
         },
     }
+}
+
+/// The subtitle tracks an analyzer found: teletext subtitle pages (types 2 and 5) and DVB
+/// subtitles from the PMTs, closed captions from the video PIDs.
+#[must_use]
+pub fn subtitle_tracks(snap: &AnalyzerSnapshot) -> Vec<SubtitleTrackRow> {
+    use gammity_ts::KnownDescriptor;
+    use gammity_ts::teletext::PageId;
+    let mut out = Vec::new();
+    let Some(psi) = snap.psi.as_deref() else {
+        return out;
+    };
+    let lang = |l: gammity_ts::descriptor::Language| {
+        let s = l.to_string();
+        (!s.trim().is_empty()).then_some(s)
+    };
+    for entry in &psi.pmts {
+        let program = entry.pmt.program_number;
+        for s in &entry.pmt.streams {
+            for d in &s.descriptors {
+                match d.known() {
+                    Ok(Some(KnownDescriptor::Teletext(entries))) => {
+                        for e in entries.iter().filter(|e| matches!(e.teletext_type, 2 | 5)) {
+                            let page = PageId::from_descriptor(e.magazine, e.page).number();
+                            if out.iter().any(|r: &SubtitleTrackRow| {
+                                r.pid == s.pid && r.page == page && page.is_some()
+                            }) {
+                                continue;
+                            }
+                            out.push(SubtitleTrackRow {
+                                kind: SubtitleKind::Teletext,
+                                program,
+                                pid: s.pid,
+                                page,
+                                channel: None,
+                                language: lang(e.language),
+                                hearing_impaired: e.teletext_type == 5,
+                                convertible: page.is_some(),
+                            });
+                        }
+                    }
+                    Ok(Some(KnownDescriptor::Subtitling(entries))) => {
+                        for e in entries {
+                            out.push(SubtitleTrackRow {
+                                kind: SubtitleKind::DvbSubtitle,
+                                program,
+                                pid: s.pid,
+                                page: None,
+                                channel: None,
+                                language: lang(e.language),
+                                hearing_impaired: (0x20..=0x2F).contains(&e.subtitling_type),
+                                convertible: false,
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(p) = snap.pids.iter().find(|p| p.pid == s.pid && p.captions != 0) {
+                for ch in 1..=4u8 {
+                    if p.captions & 1 << (ch - 1) != 0 {
+                        out.push(SubtitleTrackRow {
+                            kind: SubtitleKind::Cea608,
+                            program,
+                            pid: s.pid,
+                            page: None,
+                            channel: Some(ch),
+                            language: None,
+                            hearing_impaired: false,
+                            convertible: true,
+                        });
+                    }
+                }
+                if p.captions & gammity_ts::cea608::PROBE_DTVCC != 0 {
+                    out.push(SubtitleTrackRow {
+                        kind: SubtitleKind::Cea708,
+                        program,
+                        pid: s.pid,
+                        page: None,
+                        channel: None,
+                        language: None,
+                        hearing_impaired: false,
+                        convertible: false,
+                    });
+                }
+            }
+        }
+    }
+    out
 }
 
 /// State of an output from the supervisor's status.
@@ -475,6 +565,63 @@ pub(crate) fn stream_event(e: &gammity_core::StreamEvent) -> dto::StreamEventInf
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn subtitle_tracks_of_the_fixture() {
+        use gammity_core::analyzer::{Analyzer, AnalyzerHandle};
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/subtitles_spts.ts");
+        let data = std::fs::read(path).unwrap();
+        let h = AnalyzerHandle::new();
+        let mut a = Analyzer::new(h.clone());
+        let start = tokio::time::Instant::now();
+        a.feed(&data, start);
+        a.tick(start + std::time::Duration::from_secs(2));
+        let rows = subtitle_tracks(&h.snapshot());
+        #[allow(clippy::type_complexity)]
+        let kinds: Vec<(
+            SubtitleKind,
+            u16,
+            Option<u16>,
+            Option<u8>,
+            Option<&str>,
+            bool,
+        )> = rows
+            .iter()
+            .map(|r| {
+                (
+                    r.kind,
+                    r.pid,
+                    r.page,
+                    r.channel,
+                    r.language.as_deref(),
+                    r.convertible,
+                )
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (SubtitleKind::Cea608, 0x100, None, Some(1), None, true),
+                (
+                    SubtitleKind::Teletext,
+                    0x102,
+                    Some(888),
+                    None,
+                    Some("nld"),
+                    true
+                ),
+                (
+                    SubtitleKind::DvbSubtitle,
+                    0x103,
+                    None,
+                    None,
+                    Some("nld"),
+                    false
+                ),
+            ]
+        );
+    }
 
     #[test]
     fn urls_lose_credentials_and_query() {

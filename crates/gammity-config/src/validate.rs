@@ -16,7 +16,7 @@ use crate::{
         InfluxExporter, Input, ListenerRole, MiddlewareAuthBackend, Output, PidLayout, PlayPolicy,
         PlayRequire, PreviewMode, Processing, Promo, PsiMode, RtspInput, RtspTransport,
         SCHEMA_VERSION, ServiceInfo, SrtInput, SrtMode, SrtOutput, StaticAuthBackend, Stream,
-        StreamEpg, UdpInput, UdpOutput, WebhookExporter,
+        StreamEpg, SubtitleTrack, SubtitleTracks, Subtitles, UdpInput, UdpOutput, WebhookExporter,
     },
     secret::{Secret, SecretKind},
 };
@@ -1352,6 +1352,57 @@ impl Validator {
         self.min(&format!("{base}.connect_timeout_s"), c.connect_timeout_s, 1);
     }
 
+    fn subtitles(&mut self, base: &str, subs: &Subtitles) {
+        let SubtitleTracks::List(tracks) = subs.tracks() else {
+            if let Subtitles::Full(c) = subs
+                && c.formats.is_empty()
+            {
+                self.warn(
+                    &format!("{base}.formats"),
+                    "is empty: no subtitles are offered",
+                );
+            }
+            return;
+        };
+        let path = |i: usize| match subs {
+            Subtitles::Full(_) => format!("{base}.tracks[{i}]"),
+            _ => format!("{base}[{i}]"),
+        };
+        let mut seen: Vec<(u8, u16)> = Vec::new();
+        for (i, t) in tracks.iter().enumerate() {
+            let p = path(i);
+            let (key, language) = match t {
+                SubtitleTrack::Teletext { page, language } => {
+                    if !(100..=899).contains(page) {
+                        self.error(
+                            &format!("{p}.page"),
+                            "must be a teletext page from 100 to 899",
+                        );
+                    }
+                    ((0, *page), language)
+                }
+                SubtitleTrack::Cea608 { channel, language } => {
+                    if !(1..=4).contains(channel) {
+                        self.error(&format!("{p}.channel"), "must be 1 to 4 (CC1..CC4)");
+                    }
+                    ((1, u16::from(*channel)), language)
+                }
+            };
+            if let Some(l) = language
+                && !(l.len() == 3 && l.bytes().all(|b| b.is_ascii_lowercase()))
+            {
+                self.error(
+                    &format!("{p}.language"),
+                    "must be an ISO 639-2 code of three lowercase letters (\"nld\")",
+                );
+            }
+            if seen.contains(&key) {
+                self.error(&p, "is listed twice");
+            }
+            seen.push(key);
+        }
+    }
+
     fn output(&mut self, base: &str, stream_id: &str, output: &Output) {
         match output {
             Output::Udp(o) => self.udp_output(base, o),
@@ -1370,10 +1421,12 @@ impl Validator {
             Output::Hls(o) => {
                 self.min(&format!("{base}.segment_s"), o.segment_s, 1);
                 self.min(&format!("{base}.window"), o.window, 1);
+                self.subtitles(&format!("{base}.subtitles"), &o.subtitles);
             }
             Output::Dash(o) => {
                 self.min(&format!("{base}.segment_s"), o.segment_s, 1);
                 self.min(&format!("{base}.window"), o.window, 1);
+                self.subtitles(&format!("{base}.subtitles"), &o.subtitles);
             }
             Output::Srt(o) => {
                 self.srt_output(base, o);

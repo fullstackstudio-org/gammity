@@ -7,4 +7,4 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
-- Nothing yet.
+- HLS and DASH outputs offer teletext subtitle pages and CEA-608 closed captions as WebVTT subtitle tracks (setting `subtitles`, on by default); DVB bitmap subtitles still pass through untouched, and the dashboard shows the subtitle tracks of a stream.

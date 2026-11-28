@@ -397,6 +397,7 @@
                   {#each outs.shown as k (k)}<span class="tag kind">{k}</span>{/each}
                   {#if outs.more > 0}<span class="t-small">+{outs.more}</span>{/if}
                   {#if outs.shown.length === 0}<span class="t-small">No outputs</span>{/if}
+                  {#if s.subtitles}<span class="tag subs" title="The stream carries subtitles (teletext, DVB subtitles or closed captions)">subtitles</span>{/if}
                 </div>
                 {#if s.outputs_total > 0}
                   <div class="out-state">
@@ -643,6 +644,9 @@
   }
   .c-out {
     min-width: 150px;
+  }
+  .tag.subs {
+    color: var(--muted, inherit);
   }
   .tags {
     display: flex;

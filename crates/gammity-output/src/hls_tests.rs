@@ -482,3 +482,119 @@ async fn fmp4_container_serves_multivariant_and_media_playlists() {
     );
     out.stop().await;
 }
+
+#[test]
+fn subtitle_resources_parse() {
+    assert_eq!(HlsResource::parse("media.m3u8"), Some(HlsResource::TsMedia));
+    assert_eq!(
+        HlsResource::parse("sub0.m3u8"),
+        Some(HlsResource::MediaPlaylist("sub0".into()))
+    );
+    assert_eq!(
+        HlsResource::parse_nested("sub1", "17.vtt"),
+        Some(HlsResource::WebVtt("sub1".into(), 17))
+    );
+    assert_eq!(HlsResource::parse("subx.m3u8"), None);
+}
+
+#[tokio::test]
+async fn ts_with_teletext_serves_subtitle_renditions_and_keeps_dvb_subtitles() {
+    use gammity_ts::teletext::encode::{HeaderFlags, boxed_row, header, pes};
+    let out = Running::start(serde_json::json!({ "segment_s": 1, "window": 5 })).await;
+    let ep = out.endpoint();
+    let mut synth = Synth::video(25, 25);
+    synth.subtitles = true;
+    let flags = HeaderFlags {
+        erase: true,
+        subtitle: true,
+        ..HeaderFlags::default()
+    };
+    let at = |frame: u64| 900_000 + frame * 3600;
+    synth.teletext = vec![
+        (
+            12,
+            pes(
+                at(10),
+                &[header(8, 0x88, flags), boxed_row(8, 23, 7, b"Goedenavond")],
+            ),
+        ),
+        (40, pes(at(35), &[header(8, 0x88, flags)])),
+    ];
+    out.send(&synth.frames(25 * 8)).await;
+    out.wait_segments(6).await;
+    let subs = ep.subtitles().unwrap().clone();
+    assert!(wait_until(Duration::from_secs(5), || subs.segments().len() >= 4).await);
+
+    let HlsReply::Playlist(master) =
+        ep.serve(HlsResource::Playlist, client("10.0.0.1", "a"), false)
+    else {
+        panic!("no playlist");
+    };
+    assert!(
+        master.contains(
+            "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",LANGUAGE=\"nl\",NAME=\"Nederlands\",\
+             DEFAULT=NO,AUTOSELECT=YES,URI=\"sub0.m3u8\""
+        ),
+        "{master}"
+    );
+    assert!(
+        master.contains(",SUBTITLES=\"subs\"\nmedia.m3u8\n"),
+        "{master}"
+    );
+    let HlsReply::Playlist(media) = ep.serve(HlsResource::TsMedia, client("10.0.0.1", "a"), false)
+    else {
+        panic!("no media playlist");
+    };
+    assert!(media.contains(".ts\n"), "{media}");
+
+    let (_, r) = out.play.hls().lookup("/hls/s1/sub0.m3u8").unwrap();
+    let HlsReply::Playlist(sub) = ep.serve(r, client("10.0.0.1", "a"), false) else {
+        panic!("no subtitle playlist");
+    };
+    let first = ep.store().segments()[0].sequence;
+    let uri = format!("sub0/{first}.vtt");
+    assert!(sub.contains(&format!("{uri}\n")), "{sub}");
+    let (_, r) = out.play.hls().lookup(&format!("/hls/s1/{uri}")).unwrap();
+    let HlsReply::WebVtt(vtt) = ep.serve(r, client("10.0.0.1", "a"), false) else {
+        panic!("no vtt");
+    };
+    let start = ep.store().segments()[0].segment.start_pts.unwrap();
+    assert_eq!(
+        vtt,
+        format!(
+            "WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:{start},LOCAL:00:00:00.000\n\n\
+             00:00:00.400 --> 00:00:01.000\nGoedenavond\n"
+        )
+    );
+
+    // The DVB subtitle PID is in the TS segments, and the PMT still lists it with its
+    // subtitling descriptor.
+    let seg = ep.store().segments()[1].segment.to_vec();
+    let pids: Vec<u16> = seg
+        .chunks(188)
+        .map(|p| u16::from(p[1] & 0x1F) << 8 | u16::from(p[2]))
+        .collect();
+    assert!(pids.contains(&gammity_segment::testing::DVBSUB_PID));
+    assert!(pids.contains(&gammity_segment::testing::TELETEXT_PID));
+    out.stop().await;
+}
+
+#[tokio::test]
+async fn subtitles_off_keeps_the_media_playlist() {
+    let out =
+        Running::start(serde_json::json!({ "segment_s": 1, "window": 3, "subtitles": "off" }))
+            .await;
+    let ep = out.endpoint();
+    assert!(ep.subtitles().is_none());
+    let mut synth = Synth::video(25, 25);
+    synth.subtitles = true;
+    out.send(&synth.frames(25 * 5)).await;
+    out.wait_segments(3).await;
+    let HlsReply::Playlist(text) = ep.serve(HlsResource::Playlist, client("10.0.0.1", "a"), false)
+    else {
+        panic!("no playlist");
+    };
+    assert!(!text.contains("SUBTITLES"), "{text}");
+    assert!(text.contains("#EXTINF"), "{text}");
+    out.stop().await;
+}

@@ -11,6 +11,9 @@
 //!   per file) for DASH and HLS-fMP4 (AD-6), kept in a [`CmafStore`]; [`mpd`] renders the
 //!   dynamic DASH manifest.
 //!
+//! - [`subtitles`]: teletext and CEA-608 subtitles as WebVTT segments (HLS) and WebVTT in
+//!   fMP4 (DASH), cut along the media segments.
+//!
 //! No I/O and no disk: segments are zero-copy slices (`Bytes`) of the stream bus chunks.
 //! The CMAF packager remuxes the same [`Segment`]s (same cut points, same discontinuity
 //! flags), so DASH and HLS segments line up.
@@ -26,6 +29,7 @@ pub mod mp4check;
 pub mod mpd;
 pub mod psi;
 pub mod store;
+pub mod subtitles;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
 

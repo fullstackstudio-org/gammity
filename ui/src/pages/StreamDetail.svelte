@@ -7,7 +7,7 @@
   // unsaved changes of all tabs and saves them in one change. Without an id the page is in
   // create mode and shows the settings tabs only.
   import { onMount } from 'svelte';
-  import type { AnalyzerInfo, InputInfo, OutputInfo, StreamStatus } from '../lib/api-types';
+  import type { AnalyzerInfo, InputInfo, OutputInfo, StreamStatus, SubtitleTrackRow } from '../lib/api-types';
   import { api, ApiFailure, errorText } from '../lib/api';
   import { auth } from '../lib/auth.svelte';
   import { bitrate, capital, dateTime, duration, int } from '../lib/format';
@@ -205,6 +205,19 @@
     if (source === 'out') return detail.output_analyzer;
     return detail.inputs.find((i) => i.id === source)?.analyzer ?? detail.output_analyzer;
   });
+  /** A short name of a detected subtitle track. */
+  function subtitleName(s: SubtitleTrackRow): string {
+    switch (s.kind) {
+      case 'teletext':
+        return `Teletext ${s.page ?? ''}`.trim();
+      case 'cea608':
+        return `CC${s.channel ?? ''}`;
+      case 'cea708':
+        return 'CEA-708';
+      default:
+        return 'DVB subtitles';
+    }
+  }
   const pidTotal = $derived(analyzer ? Math.max(analyzer.bitrate_bps, 1) : 1);
   /** The PSI/SI tree of the side shown; `undefined` until the socket sent it. */
   const tree = $derived(watched ? live.psi[watched]?.[source === 'out' ? OUT_SIDE : source] : undefined);
@@ -681,6 +694,25 @@
               {#if analyzer.scrambled}<strong class="warn">Scrambled</strong>{/if}
             </span>
           </div>
+          {#if (analyzer.subtitles ?? []).length > 0}
+            <div class="subs" aria-label="Subtitle tracks">
+              <span class="t-label">Subtitles</span>
+              {#each analyzer.subtitles ?? [] as s (`${s.kind}-${s.pid}-${s.page ?? ''}-${s.channel ?? ''}`)}
+                <span
+                  class="subtrack"
+                  title={s.convertible
+                    ? 'HLS and DASH outputs can offer this track as WebVTT'
+                    : 'Passed through in TS outputs; not converted to text'}
+                >
+                  <strong>{subtitleName(s)}</strong>
+                  {#if s.language}<span class="num">{s.language}</span>{/if}
+                  {#if s.hearing_impaired}<span>hard of hearing</span>{/if}
+                  <span class="num muted">PID {s.pid}</span>
+                  <span class:muted={!s.convertible}>{s.convertible ? 'WebVTT' : 'passthrough'}</span>
+                </span>
+              {/each}
+            </div>
+          {/if}
           <div class="split">
             <div class="scroll tracks">
               <PidTable pids={analyzer.pids} total={pidTotal} />
@@ -928,6 +960,19 @@
   }
   .nums strong.warn {
     color: var(--caution);
+  }
+  .subs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    align-items: baseline;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--line);
+  }
+  .subtrack {
+    display: inline-flex;
+    gap: 6px;
+    align-items: baseline;
   }
   .split {
     display: grid;

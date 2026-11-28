@@ -27,6 +27,9 @@ pub struct PidSnapshot {
     pub pes_length_errors: u64,
     /// PCR statistics when this PID carries PCRs.
     pub pcr: Option<PcrSnapshot>,
+    /// Closed captions carried in this (video) PID, seen in the last ten windows: bit 0..=3
+    /// CC1..CC4, bit 4 CEA-708 ([`gammity_ts::cea608::PROBE_DTVCC`]).
+    pub captions: u8,
 }
 
 /// No PCR tracker for this PID.

@@ -23,6 +23,33 @@ longer stream, so there is no separate long variant.
 | `mpts_3programs.ts` | MPTS with three programs, PMT PIDs from `0x0300`: program 101 (H.264 + AAC), 102 (MPEG-2 + MP2) and 103 (AAC only), ES PIDs from `0x0400`. |
 | `si_tables.ts` | DVB SI only (no PAT/PMT, no audio/video), made with TSDuck from the XML in `si_tables/`: CAT (PID `0x01`), NIT actual + other (`0x10`, with network name, service list and LCN in EACEM and NorDig v1 form), SDT actual + other (`0x11`), EIT p/f actual, p/f other and schedule `0x50` (`0x12`, with short/extended event, content and parental rating) and TDT + TOT with local time offset (`0x14`). |
 
+## Subtitles: `subtitles_spts.ts`
+
+`subtitles_spts.ts` (10 s, about 350 KB) is an ffmpeg clip remuxed by a gammity test helper that adds the subtitles:
+CEA-608 CC1 in the H.264 SEI (two caption pairs per frame, in presentation order; the video has B-frames), a teletext
+PID `0x102` (page 888, `nld`, with X/26 accents) and a DVB subtitle PID `0x103` (`nld`, a minimal PES every 2 s). PIDs:
+PMT `0x1000`, H.264 `0x100` (PCR), AAC `0x101`. The schedule of the cues is in
+`crates/gammity-segment/tests/subtitle_fixture.rs`; the unit test `fixture_cues_match_the_schedule` and the e2e test
+`tests/e2e/tests/subtitles.rs` check against it.
+
+```sh
+ffmpeg -f lavfi -i testsrc=size=320x180:rate=25 -f lavfi -i sine=frequency=440:sample_rate=48000 -t 10 \
+  -c:v libx264 -preset veryfast -profile:v main -g 50 -keyint_min 50 -sc_threshold 0 -bf 2 \
+  -b:v 250k -maxrate 300k -bufsize 600k -pix_fmt yuv420p -c:a aac -b:a 48k -ac 1 \
+  -f mpegts -mpegts_flags +system_b /tmp/source.ts
+GAMMITY_SUBS_SOURCE=/tmp/source.ts GAMMITY_SUBS_OUT=$PWD/tests/fixtures/subtitles_spts.ts \
+  cargo test -p gammity-segment --test subtitle_fixture -- --ignored
+```
+
+After regenerating, check that the first presented PTS the helper prints is still `133200` (the e2e test uses it).
+The fixture was cross-checked with other decoders (ffmpeg 9 with libzvbi, TSDuck 3.45); all show the same text:
+
+```sh
+ffmpeg -txt_format text -txt_page 888 -i subtitles_spts.ts -map 0:s:0 -f srt -   # teletext (libzvbi)
+ffmpeg -f lavfi -i "movie=subtitles_spts.ts[out0+subcc]" -map 0:1 -f srt -        # CC1 (cc_dec)
+tsp -I file subtitles_spts.ts -P teletext --page 888 -o ttx.srt -O drop          # teletext (TSDuck)
+```
+
 ## Regenerating `si_tables.ts`
 
 `si_tables.ts` does not come from `scripts/gen-fixtures.sh` but from TSDuck (tested with 3.45). Each XML file

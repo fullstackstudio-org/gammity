@@ -258,6 +258,133 @@ pub enum HlsContainer {
     Fmp4,
 }
 
+/// Which subtitle tracks a segmented output (HLS, DASH) offers, and in which formats.
+///
+/// Shorthands: `"auto"` (the default: every teletext subtitle page of the PMT plus CC1
+/// when the video carries it), `"off"`, or a list of tracks. The long form
+/// `{ "tracks": ..., "formats": [...] }` also names the output formats; `webvtt` is the only
+/// one so far (WebVTT segments for HLS, WebVTT in fMP4 for DASH). DVB bitmap subtitles are
+/// never converted (that would need OCR); in TS outputs and HLS with TS segments their PID
+/// passes through untouched.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Subtitles {
+    /// `"auto"` or `"off"`.
+    Mode(SubtitleMode),
+    /// These tracks, in this order.
+    Tracks(Vec<SubtitleTrack>),
+    /// Tracks and formats.
+    Full(SubtitleConfig),
+}
+
+impl Default for Subtitles {
+    fn default() -> Self {
+        Self::Mode(SubtitleMode::Auto)
+    }
+}
+
+impl Subtitles {
+    /// The track selection, whatever the form.
+    #[must_use]
+    pub fn tracks(&self) -> SubtitleTracks {
+        match self {
+            Self::Mode(m) => SubtitleTracks::Mode(*m),
+            Self::Tracks(t) => SubtitleTracks::List(t.clone()),
+            Self::Full(c) => c.tracks.clone(),
+        }
+    }
+
+    /// The output formats, whatever the form.
+    #[must_use]
+    pub fn formats(&self) -> Vec<SubtitleFormat> {
+        match self {
+            Self::Full(c) => c.formats.clone(),
+            _ => vec![SubtitleFormat::Webvtt],
+        }
+    }
+
+    /// Whether subtitles are switched off.
+    #[must_use]
+    pub fn is_off(&self) -> bool {
+        matches!(self.tracks(), SubtitleTracks::Mode(SubtitleMode::Off))
+            || self.formats().is_empty()
+    }
+}
+
+/// `auto` or `off`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SubtitleMode {
+    /// Every teletext subtitle page of the PMT, plus CC1 when present.
+    #[default]
+    Auto,
+    /// No subtitles.
+    Off,
+}
+
+/// The track part of [`Subtitles`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum SubtitleTracks {
+    /// `"auto"` or `"off"`.
+    Mode(SubtitleMode),
+    /// These tracks, in this order.
+    List(Vec<SubtitleTrack>),
+}
+
+impl Default for SubtitleTracks {
+    fn default() -> Self {
+        Self::Mode(SubtitleMode::Auto)
+    }
+}
+
+/// The long form of [`Subtitles`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SubtitleConfig {
+    /// `"auto"`, `"off"` or a list of tracks. Default: `"auto"`.
+    #[serde(default)]
+    pub tracks: SubtitleTracks,
+    /// Output formats. Default: `["webvtt"]`.
+    #[serde(default = "default_subtitle_formats")]
+    pub formats: Vec<SubtitleFormat>,
+}
+
+fn default_subtitle_formats() -> Vec<SubtitleFormat> {
+    vec![SubtitleFormat::Webvtt]
+}
+
+/// A subtitle output format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SubtitleFormat {
+    /// WebVTT: segments with `X-TIMESTAMP-MAP` for HLS, WebVTT in fMP4 (`wvtt`) for DASH.
+    Webvtt,
+}
+
+/// One subtitle track. The `source` key selects the variant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SubtitleTrack {
+    /// A teletext subtitle page.
+    Teletext {
+        /// Page number, 100 to 899 (usually 888).
+        page: u16,
+        /// ISO 639-2 language to announce (three lowercase letters). Default: the
+        /// language of the page in the PMT.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        language: Option<String>,
+    },
+    /// CEA-608 closed captions from the video (ATSC A/53 user data).
+    Cea608 {
+        /// Caption channel 1 to 4 (CC1..CC4).
+        channel: u8,
+        /// ISO 639-2 language to announce (three lowercase letters).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        language: Option<String>,
+    },
+}
+
 /// HLS output.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -291,6 +418,9 @@ pub struct HlsOutput {
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<HlsContainer>)]
     pub container: HlsContainer,
+    /// Subtitle renditions (WebVTT). Default: `"auto"`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub subtitles: Subtitles,
 }
 
 /// DASH output.
@@ -322,6 +452,9 @@ pub struct DashOutput {
     #[schemars(transform = d::hls_window::schema)]
     #[schemars(range(min = 1))]
     pub window: u32,
+    /// Subtitle adaptation sets (WebVTT in fMP4). Default: `"auto"`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub subtitles: Subtitles,
 }
 
 /// SRT output.

@@ -460,3 +460,17 @@ fn bench_analyzer_ns_per_packet() {
     println!("analyzer: {total} packets in {elapsed:?}: {ns:.1} ns/packet");
     assert!(h.snapshot().packets > 0);
 }
+
+#[test]
+fn closed_captions_are_detected_on_the_video_pid() {
+    let pkts = fixture("subtitles_spts.ts");
+    let times = packet_times(&pkts);
+    let s = analyze(&pkts, &times);
+    assert_eq!(pid(&s, 0x100).captions, 0b0001, "CC1 on the video PID");
+    assert_eq!(pid(&s, 0x101).captions, 0, "nothing on audio");
+    let clean = analyze(
+        &fixture("h264_aac_spts.ts"),
+        &packet_times(&fixture("h264_aac_spts.ts")),
+    );
+    assert!(clean.pids.iter().all(|p| p.captions == 0));
+}

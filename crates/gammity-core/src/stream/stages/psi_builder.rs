@@ -600,6 +600,62 @@ mod tests {
         assert_eq!(pids, vec![0x101, 0x110, 0x111]);
     }
 
+    #[test]
+    fn dvb_subtitles_and_teletext_keep_their_descriptors_through_remap_and_normalize() {
+        let subtitling = Descriptor::new(0x59, vec![b'n', b'l', b'd', 0x10, 0, 1, 0, 1]).unwrap();
+        let teletext = Descriptor::new(0x56, vec![b'n', b'l', b'd', 0x10, 0x88]).unwrap();
+        let mut program = input();
+        program.pmt.streams.push(PmtStream {
+            stream_type: 0x06,
+            pid: 0x103,
+            descriptors: vec![subtitling.clone()],
+        });
+        program.pmt.streams.push(PmtStream {
+            stream_type: 0x06,
+            pid: 0x104,
+            descriptors: vec![teletext.clone()],
+        });
+        for spec in [
+            ProcessingSpec::default(),
+            ProcessingSpec {
+                pid_map: vec![map(0x103, 0x300)],
+                ..ProcessingSpec::default()
+            },
+            ProcessingSpec {
+                pid_layout: PidLayout::Normalize,
+                ..ProcessingSpec::default()
+            },
+        ] {
+            let (t, psi, _) = build_output(&spec, &program, &[]);
+            let sub = psi
+                .pmt
+                .streams
+                .iter()
+                .find(|s| s.descriptors.contains(&subtitling))
+                .expect("DVB subtitles listed with their descriptor");
+            assert_eq!(sub.stream_type, 0x06);
+            let ttx = psi
+                .pmt
+                .streams
+                .iter()
+                .find(|s| s.descriptors.contains(&teletext))
+                .expect("teletext listed with its descriptor");
+            assert_eq!(t.get(0x103), PidAction::Forward(sub.pid));
+            assert_eq!(t.get(0x104), PidAction::Forward(ttx.pid));
+            if spec.pid_layout == PidLayout::Normalize {
+                assert_eq!((sub.pid, ttx.pid), (0x120, 0x130));
+            }
+        }
+        // `drop_pids` by role removes them, `keep_pids` by role keeps only them.
+        let spec = ProcessingSpec {
+            drop_pids: vec![PidRef::Subtitle],
+            ..ProcessingSpec::default()
+        };
+        let (t, _, _) = build_output(&spec, &program, &[]);
+        assert_eq!(t.get(0x103), PidAction::Drop);
+        assert_eq!(t.get(0x104), PidAction::Forward(0x104));
+    }
+
     #[derive(Debug)]
     struct AddCa;
 

@@ -7,12 +7,16 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
+use gammity_config::model::{SubtitleMode, SubtitleTrack, SubtitleTracks, Subtitles};
 use gammity_core::access::{AccessRequest, Decision, supervise};
 use gammity_core::session::REASON_STREAM_STOPPED;
 use gammity_core::stats::OutputStats;
 use gammity_core::{
     NewSession, OutputId, OutputStatus, Session, SessionGuard, SessionProtocol, SessionRegistry,
     StreamId,
+};
+use gammity_segment::subtitles::{
+    Selection, Source, SubtitlePipeline, SubtitleStore, SubtitleStoreConfig, TrackSpec, Window,
 };
 use gammity_segment::{
     CmafSegment, CmafStore, Cutter, CutterConfig, Packaged, Packager, PackagerConfig, Segment,
@@ -294,6 +298,81 @@ pub(crate) fn parse_sequence(name: &str, suffix: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
+/// The subtitle selection of an output's `subtitles` setting (`None`: off).
+pub(crate) fn subtitle_selection(cfg: &Subtitles) -> Option<Selection> {
+    if cfg.is_off() {
+        return None;
+    }
+    Some(match cfg.tracks() {
+        SubtitleTracks::Mode(SubtitleMode::Auto) => Selection::Auto,
+        SubtitleTracks::Mode(SubtitleMode::Off) => return None,
+        SubtitleTracks::List(list) => Selection::Tracks(
+            list.into_iter()
+                .map(|t| match t {
+                    SubtitleTrack::Teletext { page, language } => TrackSpec {
+                        source: Source::Teletext { page },
+                        language,
+                    },
+                    SubtitleTrack::Cea608 { channel, language } => TrackSpec {
+                        source: Source::Cea608 { channel },
+                        language,
+                    },
+                })
+                .collect(),
+        ),
+    })
+}
+
+/// A subtitle store and pipeline for `selection`, keeping `window` segments listed.
+pub(crate) fn subtitle_pipeline(
+    selection: Option<&Selection>,
+    window: usize,
+) -> Option<SubtitlePipeline> {
+    selection.map(|s| {
+        let store = Arc::new(SubtitleStore::new(SubtitleStoreConfig::new(window)));
+        SubtitlePipeline::new(s.clone(), store)
+    })
+}
+
+/// Signed distance from `from` to `to` on the 33-bit PTS clock.
+fn pts_delta(to: u64, from: u64) -> i64 {
+    let d = to.wrapping_sub(from) & ((1 << 33) - 1);
+    if d >= 1 << 32 {
+        d as i64 - (1 << 33)
+    } else {
+        d as i64
+    }
+}
+
+/// Where a remuxed segment sits on the CMAF timeline, for its subtitles: the anchor track
+/// (video, else the first track) maps its first sample's source timestamp to its decode
+/// time, and the same offset applies to the TS segment's start PTS.
+fn cmaf_window(ts: &Segment, cmaf: &CmafSegment) -> Option<Window> {
+    let anchor = cmaf.period.track_named("video").map_or(0, |(i, _)| i);
+    let track = cmaf.period.tracks.get(anchor)?;
+    let fragment = cmaf.fragments.get(anchor)?;
+    let base_90k = fragment.base_time * 90_000 / u64::from(track.timescale.max(1));
+    let raw_start = ts.start_pts.unwrap_or(fragment.source_dts);
+    let local = i64::try_from(base_90k).ok()? + pts_delta(raw_start, fragment.source_dts);
+    Some(Window {
+        raw_start,
+        duration_90k: cmaf.duration_90k,
+        local_start: u64::try_from(local).ok()?,
+        discontinuity: cmaf.period.id == cmaf.sequence && cmaf.period.ordinal > 0,
+    })
+}
+
+/// The subtitle window of a TS segment (the stream PTS is the timeline).
+pub(crate) fn ts_window(ts: &Segment) -> Option<Window> {
+    let start = ts.start_pts?;
+    Some(Window {
+        raw_start: start,
+        duration_90k: ts.duration_90k,
+        local_start: start,
+        discontinuity: ts.discontinuity,
+    })
+}
+
 /// Feeds the stream to a cutter and a CMAF packager and keeps the results in a store.
 #[derive(Debug)]
 pub(crate) struct CmafPipeline {
@@ -304,6 +383,7 @@ pub(crate) struct CmafPipeline {
     finished: Vec<Segment>,
     /// Why the program cannot be remuxed (shared with the endpoint).
     unsupported: Arc<RwLock<Option<String>>>,
+    subtitles: Option<SubtitlePipeline>,
 }
 
 impl CmafPipeline {
@@ -320,7 +400,14 @@ impl CmafPipeline {
             next_sequence: first_sequence(),
             finished: Vec::new(),
             unsupported,
+            subtitles: None,
         }
+    }
+
+    /// Adds subtitles: every remuxed segment's subtitles go into the pipeline's store.
+    pub(crate) fn with_subtitles(mut self, subtitles: Option<SubtitlePipeline>) -> Self {
+        self.subtitles = subtitles;
+        self
     }
 
     /// Feeds a chunk of the stream.
@@ -338,13 +425,18 @@ impl CmafPipeline {
         for segment in std::mem::take(&mut self.finished) {
             let sequence = self.next_sequence;
             self.next_sequence += 1;
+            let mut window = None;
             match self.packager.push(&segment, sequence, SystemTime::now()) {
                 Packaged::Segment(s) => {
                     self.set_unsupported(None, status);
+                    window = cmaf_window(&segment, &s);
                     self.store.push(s);
                 }
                 Packaged::Unsupported(reason) => self.set_unsupported(Some(reason), status),
                 Packaged::Pending => {}
+            }
+            if let Some(subs) = &mut self.subtitles {
+                subs.push(&segment, sequence, window);
             }
         }
     }

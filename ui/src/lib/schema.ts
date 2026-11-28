@@ -40,6 +40,7 @@ export type Kind =
   | 'pid'
   | 'rtp'
   | 'hls_variant'
+  | 'subtitles'
   | 'object'
   | 'map'
   | 'array'
@@ -120,6 +121,7 @@ export class SchemaModel {
     if (ref === 'PidSelector') return { kind: 'pid', node, ref, nullable };
     if (ref === 'RtpMode') return { kind: 'rtp', node, ref, nullable };
     if (ref === 'HlsVariant') return { kind: 'hls_variant', node, ref, nullable };
+    if (ref === 'Subtitles') return { kind: 'subtitles', node, ref, nullable };
 
     if (node.enum) {
       return { kind: 'enum', node, ref, nullable, options: node.enum.map((v) => ({ value: String(v) })) };

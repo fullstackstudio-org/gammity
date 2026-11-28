@@ -354,6 +354,8 @@ export interface AnalyzerInfo {
   scrambled: boolean;
   /** Time from the TDT/TOT of this stream, Unix milliseconds. */
   stream_time_ms?: number | null;
+  /** Subtitle tracks found: teletext pages, DVB subtitles, closed captions. */
+  subtitles?: SubtitleTrackRow[];
   /** Packets without the sync byte. */
   sync_errors: number;
   /** Packets with the transport error indicator. */
@@ -2440,6 +2442,9 @@ export interface StreamRow {
   spark?: number[] | null;
   /** Overall state. */
   status: StreamState;
+  /** The outgoing stream carries subtitles (teletext subtitle pages, DVB subtitles or
+   * closed captions). */
+  subtitles?: boolean;
   /** Tags from the config. */
   tags: string[];
   /** Codec of the first video stream in the outgoing PMT (`H.264`, ...), when known. */
@@ -2497,6 +2502,30 @@ export interface StreamsUpdate {
   removed: string[];
   /** Sequence number. */
   seq: number;
+}
+
+/** What a detected subtitle track is. */
+export type SubtitleKind = "teletext" | "cea608" | "cea708" | "dvb_subtitle";
+
+/** A subtitle track found in a stream: teletext subtitle pages and DVB subtitles from the
+ * PMT, closed captions from the video. */
+export interface SubtitleTrackRow {
+  /** Caption channel 1..=4 (CC1..CC4). */
+  channel?: number | null;
+  /** HLS and DASH outputs can offer it as WebVTT (teletext and CEA-608). */
+  convertible: boolean;
+  /** Subtitles for the hard of hearing. */
+  hearing_impaired: boolean;
+  /** What it is. */
+  kind: SubtitleKind;
+  /** ISO 639 language from the PMT. */
+  language?: string | null;
+  /** Teletext page (`888`). */
+  page?: number | null;
+  /** The PID that carries it (the video PID for captions). */
+  pid: number;
+  /** Program (service id) it belongs to. */
+  program: number;
 }
 
 /** The last switch of the input on air. */

@@ -67,6 +67,46 @@ pub fn pmt_packet(
     single(pmt_pid, &pmt.to_section().unwrap(), cc)
 }
 
+/// One PMT packet like [`pmt_packet`] with `extra` streams after video and audio.
+#[must_use]
+pub fn pmt_packet_with(
+    program: u16,
+    pmt_pid: u16,
+    pcr_pid: u16,
+    video_type: Option<u8>,
+    audio_pid: Option<u16>,
+    extra: Vec<PmtStream>,
+    cc: u8,
+) -> [u8; TS_PACKET_SIZE] {
+    let mut streams = Vec::new();
+    if let Some(t) = video_type {
+        streams.push(PmtStream {
+            stream_type: t,
+            pid: pcr_pid,
+            descriptors: Vec::new(),
+        });
+    }
+    if let Some(a) = audio_pid {
+        streams.push(PmtStream {
+            stream_type: stream_type::AAC_ADTS,
+            pid: a,
+            descriptors: Vec::new(),
+        });
+    }
+    streams.extend(extra);
+    let pmt = Pmt {
+        program_number: program,
+        version: 0,
+        current_next: true,
+        section_number: 0,
+        last_section_number: 0,
+        pcr_pid,
+        program_descriptors: Vec::new(),
+        streams,
+    };
+    single(pmt_pid, &pmt.to_section().unwrap(), cc)
+}
+
 fn single(pid: u16, section: &[u8], cc: u8) -> [u8; TS_PACKET_SIZE] {
     let mut out = Vec::new();
     SectionPacketizer::new(pid)
@@ -82,6 +122,34 @@ pub const PMT_PID: u16 = 0x1000;
 pub const VIDEO_PID: u16 = 0x100;
 /// Audio PID (the PCR PID of a radio stream).
 pub const AUDIO_PID: u16 = 0x101;
+
+/// Teletext PID of [`Synth`] with `subtitles` (page 888, Dutch).
+pub const TELETEXT_PID: u16 = 0x102;
+/// DVB subtitle PID of [`Synth`] with `subtitles` (passed through, never decoded).
+pub const DVBSUB_PID: u16 = 0x103;
+
+/// The PMT streams [`Synth`] adds with `subtitles`: teletext page 888 (`nld`, subtitle
+/// page) and DVB subtitles (`nld`, composition page 1).
+#[must_use]
+pub fn subtitle_streams() -> Vec<PmtStream> {
+    use gammity_ts::descriptor::{Descriptor, tag};
+    vec![
+        PmtStream {
+            stream_type: stream_type::PRIVATE_PES,
+            pid: TELETEXT_PID,
+            descriptors: vec![
+                Descriptor::new(tag::TELETEXT, vec![b'n', b'l', b'd', 0x02 << 3, 0x88]).unwrap(),
+            ],
+        },
+        PmtStream {
+            stream_type: stream_type::PRIVATE_PES,
+            pid: DVBSUB_PID,
+            descriptors: vec![
+                Descriptor::new(tag::SUBTITLING, vec![b'n', b'l', b'd', 0x10, 0, 1, 0, 1]).unwrap(),
+            ],
+        },
+    ]
+}
 
 /// A synthetic stream generator, one frame (and one audio PES) at a time.
 #[derive(Debug, Clone)]
@@ -102,6 +170,13 @@ pub struct Synth {
     pub frame: u64,
     /// The next PCR packet gets `discontinuity_indicator`.
     pub flag_discontinuity: bool,
+    /// Adds teletext and DVB subtitle PIDs to the PMT ([`subtitle_streams`]); a DVB
+    /// subtitle PES goes out with every keyframe.
+    pub subtitles: bool,
+    /// Teletext PES packets to send: (frame number, complete PES).
+    pub teletext: Vec<(u64, Vec<u8>)>,
+    /// CEA-608 field 1 byte pairs; up to two go into the SEI of every video frame.
+    pub captions: std::collections::VecDeque<[u8; 2]>,
     cc: HashMap<u16, u8>,
 }
 
@@ -118,6 +193,9 @@ impl Synth {
             pts: 900_000,
             frame: 0,
             flag_discontinuity: false,
+            subtitles: false,
+            teletext: Vec::new(),
+            captions: std::collections::VecDeque::new(),
             cc: HashMap::new(),
         }
     }
@@ -162,20 +240,38 @@ impl Synth {
             out.extend_from_slice(&pat_packet(1, PMT_PID, cc));
             let cc = self.next_cc(PMT_PID);
             let video = self.video.then_some(stream_type::H264);
-            out.extend_from_slice(&pmt_packet(
-                1,
-                PMT_PID,
-                self.pcr_pid(),
-                video,
-                Some(AUDIO_PID),
-                cc,
-            ));
+            if self.subtitles {
+                out.extend_from_slice(&pmt_packet_with(
+                    1,
+                    PMT_PID,
+                    self.pcr_pid(),
+                    video,
+                    Some(AUDIO_PID),
+                    subtitle_streams(),
+                    cc,
+                ));
+            } else {
+                out.extend_from_slice(&pmt_packet(
+                    1,
+                    PMT_PID,
+                    self.pcr_pid(),
+                    video,
+                    Some(AUDIO_PID),
+                    cc,
+                ));
+            }
         }
         let pts = self.pts;
         let keyframe = self.frame.is_multiple_of(u64::from(self.gop));
         if self.video {
             let nal = if keyframe { 0x65 } else { 0x41 };
-            self.pes(&mut out, VIDEO_PID, 0xE0, pts, &[0, 0, 0, 1, nal, 0x88]);
+            let mut es = Vec::new();
+            let pairs: Vec<[u8; 2]> = (0..2).filter_map(|_| self.captions.pop_front()).collect();
+            if !pairs.is_empty() {
+                es.extend(gammity_ts::cea608::encode::h264_sei(&pairs));
+            }
+            es.extend_from_slice(&[0, 0, 0, 1, nal, 0x88]);
+            self.pes(&mut out, VIDEO_PID, 0xE0, pts, &es);
             for _ in 1..self.video_packets {
                 let cc = self.next_cc(VIDEO_PID);
                 let mut p = [0xAAu8; TS_PACKET_SIZE];
@@ -184,6 +280,25 @@ impl Synth {
             }
         }
         self.pes(&mut out, AUDIO_PID, 0xC0, pts, &[0xFF, 0xF1, 0x50, 0x80]);
+        let frame = self.frame;
+        let due: Vec<Vec<u8>> = self
+            .teletext
+            .iter()
+            .filter(|(f, _)| *f == frame)
+            .map(|(_, p)| p.clone())
+            .collect();
+        for pes in due {
+            self.pes_packets(&mut out, TELETEXT_PID, &pes);
+        }
+        if self.subtitles && keyframe {
+            // A minimal DVB subtitle PES (data_identifier 0x20, end of display set).
+            let mut pes = vec![0, 0, 1, 0xBD, 0, 0, 0x80, 0x80, 5];
+            pes.extend_from_slice(&encode_timestamp(0x2, pts));
+            pes.extend_from_slice(&[0x20, 0x00, 0x0F, 0x80, 0x00, 0x01, 0x00, 0x00, 0xFF]);
+            let len = (pes.len() - 6) as u16;
+            pes[4..6].copy_from_slice(&len.to_be_bytes());
+            self.pes_packets(&mut out, DVBSUB_PID, &pes);
+        }
         self.pts = (self.pts + self.frame_ticks()) & ((1 << 33) - 1);
         self.frame += 1;
         out
@@ -192,6 +307,30 @@ impl Synth {
     /// `n` frames as one buffer.
     pub fn frames(&mut self, n: usize) -> Vec<u8> {
         (0..n).flat_map(|_| self.next_frame()).collect()
+    }
+
+    /// A complete PES packet on `pid`, split over packets (the last one padded with an
+    /// adaptation field).
+    pub fn pes_packets(&mut self, out: &mut Vec<u8>, pid: u16, pes: &[u8]) {
+        for (i, chunk) in pes.chunks(TS_PACKET_SIZE - 4).enumerate() {
+            let cc = self.next_cc(pid);
+            let pusi = if i == 0 { 0x40 } else { 0 };
+            let mut p = vec![0x47, pusi | (pid >> 8) as u8, pid as u8];
+            if chunk.len() == TS_PACKET_SIZE - 4 {
+                p.push(0x10 | cc);
+            } else {
+                p.push(0x30 | cc);
+                let af_len = TS_PACKET_SIZE - 5 - chunk.len();
+                p.push(af_len as u8);
+                if af_len > 0 {
+                    p.push(0);
+                    p.extend(std::iter::repeat_n(0xFF, af_len - 1));
+                }
+            }
+            p.extend_from_slice(chunk);
+            assert_eq!(p.len(), TS_PACKET_SIZE);
+            out.extend_from_slice(&p);
+        }
     }
 
     /// One PES packet with a PTS; the PCR PID also carries a PCR (PTS - 0.5 s).

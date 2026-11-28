@@ -977,6 +977,10 @@ fn build_row(
             .as_ref()
             .or(out_snap.as_ref())
             .is_some_and(|s| s.scrambled),
+        subtitles: out_snap
+            .as_ref()
+            .filter(|_| !idle)
+            .is_some_and(|s| !convert::subtitle_tracks(s).is_empty()),
         ca,
         sessions,
         restarts: info.as_ref().map_or(0, |i| i.stats.restarts.get()),
