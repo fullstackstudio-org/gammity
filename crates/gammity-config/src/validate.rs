@@ -20,6 +20,8 @@ use crate::{
     secret::{Secret, SecretKind},
 };
 
+mod adapters;
+
 /// How serious an [`Issue`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
@@ -99,6 +101,8 @@ struct Validator {
     backend_ids: Vec<String>,
     /// Stream ids, for the stream lists of static backends.
     stream_ids: Vec<String>,
+    /// `(id, enabled)` of `adapters`, for the `adapter` references of `dvb` inputs.
+    adapter_ids: Vec<(String, bool)>,
 }
 
 impl Validator {
@@ -157,6 +161,7 @@ impl Validator {
         self.logging(c);
         self.monitoring(c);
         self.epg(c);
+        self.adapters(c);
         self.streams(c);
         self.outputs_across_streams(c);
         self.reserved(c);
@@ -979,10 +984,7 @@ impl Validator {
             Input::Hls(i) => self.hls_input(base, i),
             Input::Srt(i) => self.srt_input(base, i),
             Input::File(i) => self.file_input(base, i),
-            Input::Dvb(_) => self.error(
-                &format!("{base}.type"),
-                format!("input type \"dvb\" is {NOT_SUPPORTED} (phase 7)"),
-            ),
+            Input::Dvb(i) => self.dvb_input(base, i),
             Input::Stream(_) => self.error(
                 &format!("{base}.type"),
                 format!("input type \"stream\" is {NOT_SUPPORTED}"),
@@ -1371,7 +1373,6 @@ impl Validator {
 
     fn reserved(&mut self, c: &Config) {
         for (name, len) in [
-            ("adapters", c.adapters.len()),
             ("softcam", c.softcam.len()),
             ("cas", c.cas.len()),
             ("multiplexes", c.multiplexes.len()),
@@ -1394,6 +1395,15 @@ struct SrtCommon<'a> {
     passphrase: Option<&'a Secret>,
     pbkeylen: Option<u8>,
     connect_timeout_s: u32,
+}
+
+/// A frequency for messages: `11778`, `10744.5`.
+fn mhz(v: f64) -> String {
+    if (v - v.round()).abs() < 1e-9 {
+        format!("{v:.0}")
+    } else {
+        format!("{v:.3}").trim_end_matches('0').to_owned()
+    }
 }
 
 const ID_RULE: &str =

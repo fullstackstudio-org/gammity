@@ -8,8 +8,9 @@ use serde::de::DeserializeOwned;
 
 use crate::{
     model::{
-        Config, DashOutput, DvbInput, FileInput, HlsInput, HlsOutput, HttpInput, HttpTsOutput,
-        PreviewOutput, SrtInput, SrtOutput, StreamInput, UdpInput, UdpOutput,
+        Config, DashOutput, DvbInput, DvbcTune, Dvbs2Tune, DvbsTune, Dvbt2Tune, DvbtTune,
+        FileInput, HlsInput, HlsOutput, HttpInput, HttpTsOutput, PreviewOutput, SrtInput,
+        SrtOutput, StreamInput, UdpInput, UdpOutput,
     },
     validate::{Issue, has_errors, validate},
 };
@@ -175,6 +176,20 @@ fn refine(root: &Value, path: String, message: String) -> (String, String) {
     let Some(Value::Object(element)) = lookup(root, &path) else {
         return (path, message);
     };
+    // `adapters[].tune` is tagged by `system`: same loss of the path.
+    if path
+        .strip_suffix(".tune")
+        .is_some_and(|head| is_element_of(head, "adapters"))
+    {
+        return refine_tag(element, "system", path, message, |tag, value| match tag {
+            "dvbs" => variant_error::<DvbsTune>(value),
+            "dvbs2" => variant_error::<Dvbs2Tune>(value),
+            "dvbt" => variant_error::<DvbtTune>(value),
+            "dvbt2" => variant_error::<Dvbt2Tune>(value),
+            "dvbc" => variant_error::<DvbcTune>(value),
+            _ => None,
+        });
+    }
     let kind = if is_element_of(&path, "inputs") {
         Kind::Input
     } else if is_element_of(&path, "outputs") {
@@ -204,6 +219,26 @@ fn refine(root: &Value, path: String, message: String) -> (String, String) {
         _ => None,
     };
     match found {
+        Some((sub, inner)) if sub != "." => (format!("{path}.{sub}"), inner),
+        Some((_, inner)) => (path, inner),
+        None => (path, message),
+    }
+}
+
+/// Deserialize `element` without its `tag` key into the variant `find` picks, to get the deeper
+/// error path.
+fn refine_tag(
+    element: &serde_json::Map<String, Value>,
+    tag_key: &str,
+    path: String,
+    message: String,
+    find: impl Fn(&str, &Value) -> Option<(String, String)>,
+) -> (String, String) {
+    let mut fields = element.clone();
+    let Some(Value::String(tag)) = fields.remove(tag_key) else {
+        return (path, message);
+    };
+    match find(&tag, &Value::Object(fields)) {
         Some((sub, inner)) if sub != "." => (format!("{path}.{sub}"), inner),
         Some((_, inner)) => (path, inner),
         None => (path, message),

@@ -530,7 +530,7 @@ fn ssm_source_requires_a_multicast_address() {
 
 #[test]
 fn reserved_sections_must_be_empty() {
-    for section in ["adapters", "softcam", "cas", "multiplexes"] {
+    for section in ["softcam", "cas", "multiplexes"] {
         let mut c = base();
         c[section] = json!([{ "anything": true }]);
         assert_error(&c, section, "not supported yet");
@@ -596,10 +596,8 @@ fn auth_backends_are_checked() {
 }
 
 #[test]
-fn reserved_input_types_are_rejected() {
+fn the_stream_input_type_is_still_reserved() {
     let mut c = base();
-    c["streams"][0]["inputs"] = json!([{ "id": "d", "type": "dvb", "adapter": 0 }]);
-    assert_error(&c, "streams[0].inputs[0].type", "not supported yet");
     c["streams"][0]["inputs"] = json!([{ "id": "d", "type": "stream", "stream": "other" }]);
     assert_error(&c, "streams[0].inputs[0].type", "not supported yet");
 }
@@ -738,7 +736,7 @@ fn numeric_limits_are_enforced() {
 fn all_errors_are_reported_at_once() {
     let mut c = base();
     c["version"] = json!(9);
-    c["adapters"] = json!([1]);
+    c["softcam"] = json!([1]);
     c["streams"][0]["id"] = json!("BAD");
     let found = errors(&c);
     assert!(found.len() >= 3, "{found:?}");
