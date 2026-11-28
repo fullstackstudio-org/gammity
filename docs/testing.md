@@ -105,6 +105,27 @@ last frame) must match the `#EXTINF` within one frame. The file wrap gives a seg
 following segment with `#EXT-X-DISCONTINUITY`. Finally ffprobe opens the playlist URL itself and the
 downloads must show up in `/api/v1/sessions` with protocol `hls` and their user agent.
 
+### JPEG previews (`tests/preview.rs`)
+
+Previews need `ffmpeg`. The tests start the real binary and make `ffmpeg` run through a wrapper script
+(`settings.ffmpeg_path`) that logs the start and end of every process, so they can count how many `ffmpeg`
+processes gammity really started and how many ran at once:
+
+- the H.264, HEVC and MPEG-2 fixtures each give a valid JPEG (start and end marker, width read from the frame
+  header) of the configured width;
+- `enabled`: 300 requests (100 per second for three seconds) after the first picture start no `ffmpeg` at all, and
+  requests before the first picture are answered `503 preview_pending` without starting one;
+- `on_demand`: 20 concurrent requests for one stream start exactly one `ffmpeg`, and 20 more within `cache_s` none;
+- 50 streams with `interval_s: 10` and `preview_concurrency: 2` never have more than 2 `ffmpeg` processes at once;
+- with a `PATH` that holds no executables gammity starts normally, the preview answers `503 preview_unavailable`,
+  `GET /system` says `ffmpeg: false` and the stream itself is served; `disabled` answers `404 preview_disabled`.
+
+The unit tests in `crates/gammity-output/src/preview_tests.rs` cover the same rules with a counting fake decoder
+(`PreviewDecoder`), plus single flight with failures, stale pictures, live `ffmpeg_path` changes and the real
+`ffmpeg` on the fixtures; `crates/gammity/tests/preview.rs` covers the routes, ETags, the WebSocket event and the
+stream rows with the real engine. Without `ffmpeg` the tests that need it skip (or fail with
+`E2E_REQUIRE=all` or `E2E_REQUIRE=ffmpeg`).
+
 `tests/harness.rs` tests the harness itself: the analysis must really see lost packets, broken sync bytes and
 unexplained PIDs, otherwise a passing scenario says nothing.
 

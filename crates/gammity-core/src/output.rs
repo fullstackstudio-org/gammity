@@ -52,6 +52,12 @@ pub enum OutputStatus {
     },
     /// Stopped for good.
     Stopped,
+    /// The output cannot work in this environment (for example a preview output without
+    /// `ffmpeg`), but nothing is wrong with the stream. It is not retried by the supervisor.
+    Unavailable {
+        /// Human-readable reason.
+        reason: String,
+    },
 }
 
 /// Error from an output attempt. Any error makes the supervisor restart it with backoff.

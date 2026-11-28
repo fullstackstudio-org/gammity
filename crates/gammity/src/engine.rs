@@ -116,6 +116,12 @@ impl Engine {
     /// Brings the running streams in line with `config` and returns what changed.
     pub async fn apply(&mut self, config: Arc<Config>) -> ConfigDiff {
         let diff = gammity_config::diff(&self.applied, &config);
+        // `settings.ffmpeg_path` and `settings.preview_concurrency` apply live; the preview
+        // outputs follow the runtime (available or unavailable) without a restart.
+        self.play.previews().runtime().configure(
+            config.settings.ffmpeg_path.as_deref(),
+            config.settings.preview_concurrency,
+        );
         let settings = wiring::stream_settings(&self.boot, &config.settings);
         let mut plans = Vec::new();
         let mut removed = Vec::new();

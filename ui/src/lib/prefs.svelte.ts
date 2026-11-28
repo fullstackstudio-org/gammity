@@ -21,11 +21,25 @@ function write(key: string, value: string) {
 
 export type StreamView = 'lijst' | 'raster';
 export type StreamFilter = 'all' | StreamState;
+/** Size of the tiles in the grid: more small ones or fewer big ones. */
+export type TileSize = 's' | 'm' | 'l';
+
+function readTileSize(): TileSize {
+  const v = read('gammity-tilesize');
+  return v === 's' || v === 'l' ? v : 'm';
+}
 
 class Prefs {
   streamView = $state<StreamView>(read('gammity-streamview') === 'raster' ? 'raster' : 'lijst');
   /** Not persisted: the Overview panel set it to jump to the faulty streams. */
   streamFilter = $state<StreamFilter>('all');
+
+  tileSize = $state<TileSize>(readTileSize());
+
+  setTileSize(size: TileSize) {
+    this.tileSize = size;
+    write('gammity-tilesize', size);
+  }
 
   setView(view: StreamView) {
     this.streamView = view;
