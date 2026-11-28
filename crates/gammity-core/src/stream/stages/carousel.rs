@@ -413,7 +413,7 @@ impl Carousel {
 
 /// How long the SDT waits for the input SDT before it is sent with the fallback name, when
 /// the config does not name the service. Avoids a version change right after the start.
-pub const SDT_INPUT_GRACE: Duration = Duration::from_secs(1);
+pub const SDT_INPUT_GRACE: Duration = Duration::from_secs(2);
 
 /// The regenerated tables of [`PsiCarousel`].
 #[derive(Debug, Clone, Copy)]

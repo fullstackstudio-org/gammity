@@ -377,16 +377,13 @@ pub fn build_sdt(
     }
 }
 
-/// Whether the SDT can be built without waiting for the input SDT: the input SDT described
-/// the service, or the config gives both the service name and the provider name. With only
-/// one of them configured the other still comes from the input SDT, and publishing before it
-/// arrived would put a placeholder on the air and move the SDT version once the input SDT
-/// shows up (which is what happened on a loaded machine when the input SDT arrived after
-/// the grace period).
-#[must_use]
-pub fn sdt_ready(live: &ServiceSpec, input: Option<&InputService>) -> bool {
-    (live.name.is_some() && live.provider.is_some())
-        || input.is_some_and(|i| i.descriptor.is_some())
+/// Whether the first SDT can be published. The input SDT supplies more than the service
+/// descriptor (original network id, EIT flags, free CA mode), so the builder waits for it
+/// whenever the input carries one; only when none arrives within the carousel's grace period
+/// is the SDT built from configuration and fallbacks alone. Publishing before the input SDT
+/// would bump the version a moment later when it arrives.
+pub fn sdt_ready(_live: &ServiceSpec, input: Option<&InputService>) -> bool {
+    input.is_some()
 }
 
 #[cfg(test)]
