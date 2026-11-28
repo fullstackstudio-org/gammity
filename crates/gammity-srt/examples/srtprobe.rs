@@ -1,22 +1,19 @@
-//! Interop probe: raw srt-tokio (without the gammity layer) against libsrt, used by
+//! Interop probe: the gammity SRT layer (libsrt) against external libsrt peers, used by
 //! `scripts/srt-interop-proof.sh`. See `docs/decisions/srt.md`.
 //!
 //! ```text
 //! srtprobe <recv-listen|recv-call|send-listen|send-call> <addr> <seconds> [passphrase|-] [pbkeylen] [latency_ms]
 //! ```
 //!
-//! Receivers write the payload to stdout; senders read stdin in 1316-byte messages.
-//! Set `PROBE_MSS_FIX=1` to advertise MSS 1500 in the handshake (the workaround that
-//! `gammity-srt` always applies). Statistics go to stderr as one `PROBE ...` line.
+//! Receivers write the payload to stdout; senders read stdin in 1316-byte messages. A
+//! listener sets no key length (it takes the caller's). Statistics go to stderr as one
+//! `PROBE ...` line.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::sync::{Arc, Mutex};
+use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use bytes::Bytes;
-use futures_util::{SinkExt, StreamExt};
-use srt_tokio::SrtSocket;
-use srt_tokio::options::PacketSize;
+use gammity_srt::{Sent, SrtConnection, SrtOptions, SrtPassphrase, SrtServer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::main]
@@ -30,66 +27,69 @@ async fn main() {
     let addr = args[2].as_str();
     let secs: u64 = args[3].parse().expect("seconds");
     let pass = args.get(4).filter(|s| !s.is_empty() && *s != "-").cloned();
-    let keylen: u16 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(16);
+    let keylen: u8 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(16);
     let latency: u64 = args.get(6).and_then(|s| s.parse().ok()).unwrap_or(120);
-    let mss_fix = std::env::var_os("PROBE_MSS_FIX").is_some();
 
-    let mut builder = SrtSocket::builder()
-        .latency(Duration::from_millis(latency))
-        .set(|o| {
-            o.connect.timeout = Duration::from_secs(10);
-            if mss_fix {
-                o.sender.max_payload_size = PacketSize(1500);
-            }
-        });
-    if let Some(p) = &pass {
-        builder = builder.encryption(keylen, p.clone());
-    }
-    let t0 = Instant::now();
-    let sock = if mode.ends_with("listen") {
-        builder.listen_on(addr).await
-    } else {
-        builder.call(addr, None).await
+    let opts = SrtOptions {
+        latency: Duration::from_millis(latency),
+        passphrase: pass.map(|p| SrtPassphrase::new(p).expect("passphrase")),
+        pbkeylen: keylen,
+        connect_timeout: Duration::from_secs(10),
+        ..SrtOptions::default()
     };
-    let mut sock = match sock {
-        Ok(s) => s,
+    let t0 = Instant::now();
+    let conn = if mode.ends_with("listen") {
+        let local: SocketAddr = addr.parse().expect("listen address");
+        let opts = SrtOptions {
+            local_ip: Some(local.ip()),
+            ..opts
+        };
+        let mut server = SrtServer::bind(local.port(), &opts, Some(1))
+            .await
+            .expect("bind");
+        let deadline = tokio::time::sleep(Duration::from_secs(secs));
+        tokio::pin!(deadline);
+        loop {
+            let request = tokio::select! {
+                () = &mut deadline => {
+                    eprintln!("PROBE connect error after {:?}: no caller", t0.elapsed());
+                    std::process::exit(2);
+                }
+                r = server.next_request() => r.expect("listener stopped"),
+            };
+            match request.accept().await {
+                Ok(c) => break Ok(c),
+                Err(e) => eprintln!("PROBE refused caller after {:?}: {e}", t0.elapsed()),
+            }
+        }
+    } else {
+        gammity_srt::connect(addr, &opts).await
+    };
+    let mut conn: SrtConnection = match conn {
+        Ok(c) => c,
         Err(e) => {
-            eprintln!(
-                "PROBE connect error after {:?}: {e} (kind {:?})",
-                t0.elapsed(),
-                e.kind()
-            );
+            eprintln!("PROBE connect error after {:?}: {e}", t0.elapsed());
             std::process::exit(2);
         }
     };
-    eprintln!(
-        "PROBE connected in {:?}: {}",
-        t0.elapsed(),
-        sock.settings().remote
-    );
-
-    let latest = Arc::new(Mutex::new(None));
-    let mut stats_rx = sock.statistics().clone();
-    let sink = Arc::clone(&latest);
-    tokio::spawn(async move {
-        while let Some(s) = stats_rx.next().await {
-            *sink.lock().unwrap() = Some(s);
-        }
-    });
+    eprintln!("PROBE connected in {:?}: {}", t0.elapsed(), conn.peer());
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
     let mut bytes = 0u64;
+    let mut dropped = 0u64;
     if mode.starts_with("recv") {
         let mut out = tokio::io::stdout();
+        // Sample the statistics now and then: the last sample survives the peer's close.
+        let mut tick = tokio::time::interval(Duration::from_millis(500));
         loop {
             tokio::select! {
                 () = tokio::time::sleep_until(deadline) => break,
-                item = sock.next() => match item {
-                    Some(Ok((_, data))) => {
+                _ = tick.tick() => { let _ = conn.stats(); }
+                item = conn.recv() => match item {
+                    Some(data) => {
                         bytes += data.len() as u64;
                         out.write_all(&data).await.unwrap();
                     }
-                    Some(Err(e)) => { eprintln!("PROBE recv error: {e}"); break; }
                     None => { eprintln!("PROBE peer closed"); break; }
                 }
             }
@@ -111,33 +111,40 @@ async fn main() {
                 break;
             }
             bytes += filled as u64;
-            let message = Bytes::copy_from_slice(&buf[..filled]);
-            if sock.send((Instant::now(), message)).await.is_err() {
-                eprintln!("PROBE send error");
-                break;
+            if bytes % (1316 * 512) < 1316 {
+                let _ = conn.stats();
+            }
+            match conn.send(&buf[..filled]) {
+                Ok(Sent::Queued) => {}
+                Ok(Sent::Dropped) => dropped += 1,
+                Err(e) => {
+                    eprintln!("PROBE send error: {e}");
+                    break;
+                }
             }
         }
-        let _ = sock.close().await;
+        // Give retransmissions of the last packets time before closing.
+        tokio::time::sleep(Duration::from_millis(latency * 4 + 500)).await;
     }
-    // Let the last statistics report arrive.
-    tokio::time::sleep(Duration::from_millis(1200)).await;
-    let snapshot = latest.lock().unwrap().clone();
-    match snapshot {
+    match conn.stats() {
         Some(s) => eprintln!(
-            "PROBE bytes={bytes} rx_data={} rx_unique={} rx_retrans={} rx_dropped={} \
-             rx_decrypt_err={} tx_data={} tx_retrans={} tx_loss={} tx_dropped={} nak_tx={} nak_rx={}",
-            s.rx_data,
-            s.rx_unique_data,
-            s.rx_retransmit_data,
-            s.rx_dropped_data,
+            "PROBE bytes={bytes} send_dropped={dropped} rtt={:?} rx_packets={} rx_lost={} \
+             rx_retrans={} rx_dropped={} rx_decrypt_err={} tx_packets={} tx_retrans={} \
+             tx_lost={} tx_dropped={} nak_tx={} nak_rx={}",
+            s.rtt,
+            s.rx_packets,
+            s.rx_lost,
+            s.rx_retransmitted,
+            s.rx_dropped,
             s.rx_decrypt_errors,
-            s.tx_data,
-            s.tx_retransmit_data,
-            s.tx_loss_data,
-            s.tx_dropped_data,
-            s.tx_nak,
-            s.rx_nak
+            s.tx_packets,
+            s.tx_retransmitted,
+            s.tx_lost,
+            s.tx_dropped,
+            s.rx_loss_reports,
+            s.tx_loss_reports
         ),
         None => eprintln!("PROBE bytes={bytes} (no stats)"),
     }
+    conn.close().await;
 }

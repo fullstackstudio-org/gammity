@@ -3,12 +3,13 @@
 //! - Caller: connects to `host:port`, reconnects with exponential backoff (reset after a
 //!   connection that delivered data) and reports the reason of the last failure in the status.
 //! - Listener: binds `port` once and serves one sender at a time; a second caller is rejected
-//!   (SRT reject "overload") while a sender is connected. A caller with a wrong passphrase or
-//!   mismatching encryption is rejected with a clear status; the listener keeps running.
+//!   during the handshake (SRT reject "overload") while a sender is connected. A caller with
+//!   a wrong passphrase or mismatching encryption is rejected by libsrt and reported with a
+//!   clear status; the listener keeps running.
 //! - Both: a connection without data for `timeout_s` (default 5 s) is dropped.
 //!
-//! srt-tokio hands out one `Bytes` per SRT message, so unlike the UDP source there is no
-//! receive slab here; the aligner publishes zero-copy slices of those messages.
+//! The transport hands out SRT messages as zero-copy slices of a 64 KiB receive slab; the
+//! aligner publishes zero-copy slices of those messages.
 
 use std::hash::{Hash, Hasher};
 use std::net::IpAddr;
@@ -59,8 +60,7 @@ pub struct SrtStats {
     pub bytes: Counter,
     /// SRT data packets received, retransmissions included.
     pub packets: Counter,
-    /// Data packets counted as lost by the protocol stack (srt-tokio 0.4 does not count
-    /// them; see `loss_reports`).
+    /// Data packets detected as lost (each later recovered by a retransmission or dropped).
     pub lost: Counter,
     /// Loss reports (NAK packets) sent to the sender.
     pub loss_reports: Counter,
@@ -70,9 +70,12 @@ pub struct SrtStats {
     pub dropped: Counter,
     /// Packets that could not be decrypted.
     pub decrypt_errors: Counter,
-    /// Round-trip time of the current connection in microseconds (gauge; 0 = unknown or no
-    /// connection; srt-tokio 0.4 does not measure it).
+    /// Round-trip time of the current connection in microseconds (gauge; 0 = no connection).
     pub rtt_us: Counter,
+    /// Estimated link bandwidth of the current connection in kbit/s (gauge).
+    pub bandwidth_kbps: Counter,
+    /// Receive rate of the current connection in kbit/s (gauge).
+    pub rate_kbps: Counter,
     /// 1 while a sender is connected, else 0 (gauge).
     pub connected: Counter,
     /// TS alignment counters.
@@ -283,12 +286,7 @@ impl SrtSource {
                     }
                 }
                 Err(e) => {
-                    if matches!(
-                        e,
-                        SrtError::Rejected(RejectKind::BadPassphrase)
-                            | SrtError::Rejected(RejectKind::EncryptionMismatch)
-                            | SrtError::Rejected(RejectKind::NoKeyLength)
-                    ) {
+                    if matches!(&e, SrtError::Rejected(kind) if kind.is_auth()) {
                         self.stats.auth_failures.inc();
                     }
                     e.to_string()
@@ -307,7 +305,8 @@ impl SrtSource {
 
     async fn run_listener(&mut self, port: u16, ctx: &SourceCtx) -> Result<(), SourceError> {
         ctx.set_status(SourceStatus::Connecting);
-        let mut server = SrtServer::bind(port, &self.opts)
+        // One sender at a time: libsrt refuses further callers during the handshake.
+        let mut server = SrtServer::bind(port, &self.opts, Some(1))
             .await
             .map_err(|e| SourceError::Other(format!("cannot listen on SRT port {port}: {e}")))?;
         tracing::info!(source = %ctx.key, "SRT listening on {}", server.local_addr());
@@ -340,12 +339,7 @@ impl SrtSource {
                 }
                 Err(SrtError::Rejected(kind)) => {
                     self.stats.rejected.inc();
-                    if matches!(
-                        kind,
-                        RejectKind::BadPassphrase
-                            | RejectKind::EncryptionMismatch
-                            | RejectKind::NoKeyLength
-                    ) {
+                    if kind.is_auth() {
                         self.stats.auth_failures.inc();
                     }
                     format!("rejected caller {peer}: {kind}")
@@ -403,6 +397,8 @@ impl SrtSource {
         link.sync(conn.stats(), &self.stats);
         self.stats.connected.set(0);
         self.stats.rtt_us.set(0);
+        self.stats.bandwidth_kbps.set(0);
+        self.stats.rate_kbps.set(0);
         if !matches!(ended, Ended::Cancelled) {
             self.stats.disconnects.inc();
         }
@@ -410,10 +406,16 @@ impl SrtSource {
         ended
     }
 
+    /// Handles a further caller while a sender is connected. libsrt normally refuses it in
+    /// the handshake already (listener limit 1); this counts and logs it either way.
     async fn reject_busy(&self, request: SrtRequest, ctx: &SourceCtx) {
-        tracing::warn!(source = %ctx.key, "SRT caller {} rejected: a sender is already connected", request.peer());
+        let kind = request.check().err().unwrap_or(RejectKind::Busy);
+        if kind.is_auth() {
+            self.stats.auth_failures.inc();
+        }
+        tracing::warn!(source = %ctx.key, "SRT caller {} rejected: {kind} (a sender is already connected)", request.peer());
         self.stats.rejected.inc();
-        request.reject(RejectKind::Busy).await;
+        request.reject(kind).await;
     }
 
     fn handle(&mut self, payload: &Bytes, ctx: &SourceCtx) {
@@ -469,6 +471,8 @@ impl LinkSync {
             now.rtt
                 .map_or(0, |rtt| u64::try_from(rtt.as_micros()).unwrap_or(u64::MAX)),
         );
+        stats.bandwidth_kbps.set(now.bandwidth_kbps);
+        stats.rate_kbps.set(now.rx_rate_kbps);
         self.last = now;
     }
 }

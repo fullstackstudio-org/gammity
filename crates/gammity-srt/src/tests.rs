@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
+use std::time::Instant;
+
 use super::*;
 
 fn free_port() -> u16 {
@@ -20,10 +22,9 @@ fn opts(pass: Option<&str>, keylen: u8) -> SrtOptions {
     }
 }
 
-/// Runs a listener that accepts one request; returns the server (accepted connections live
-/// only as long as their listener) and what `accept` gave.
+/// Runs a listener that takes one request; returns the server and what `accept` gave.
 async fn serve_one(port: u16, o: SrtOptions) -> (SrtServer, Result<SrtConnection, SrtError>) {
-    let mut server = SrtServer::bind(port, &o).await.unwrap();
+    let mut server = SrtServer::bind(port, &o, None).await.unwrap();
     let request = server.next_request().await.unwrap();
     let accepted = request.accept().await;
     (server, accepted)
@@ -72,22 +73,23 @@ fn endpoint_from_config() {
 }
 
 #[test]
-fn reject_messages_are_classified() {
+fn reject_codes_are_classified() {
     assert_eq!(
-        RejectKind::from_message("Rejected: wrong password"),
+        RejectKind::from_code(ffi::SRT_REJ_BADSECRET),
         RejectKind::BadPassphrase
     );
     assert_eq!(
-        RejectKind::from_message("Password required or unexpected"),
-        RejectKind::BadPassphrase
+        RejectKind::from_code(ffi::SRT_REJ_UNSECURE),
+        RejectKind::EncryptionMismatch
     );
     assert_eq!(
-        RejectKind::from_message(
-            "Remote rejected connection: The server is too heavily loaded, or you have \
-             exceeded credits for accessing the service and the resource"
-        ),
+        RejectKind::from_code(ffi::SRT_REJX_OVERLOAD),
         RejectKind::Busy
     );
+    assert!(matches!(
+        RejectKind::from_code(ffi::SRT_REJ_VERSION),
+        RejectKind::Other(_)
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -95,7 +97,7 @@ async fn caller_and_listener_exchange_data_encrypted() {
     let port = free_port();
     let server = tokio::spawn(serve_one(port, opts(Some("0123456789ab"), 16)));
     tokio::time::sleep(Duration::from_millis(100)).await;
-    // The caller uses AES-256; the listener adopts it (a mismatch used to panic srt-tokio).
+    // The caller uses AES-256; the listener (which sets no key length) adopts it.
     let mut caller = connect(
         &format!("127.0.0.1:{port}"),
         &opts(Some("0123456789ab"), 32),
@@ -103,12 +105,9 @@ async fn caller_and_listener_exchange_data_encrypted() {
     .await
     .unwrap();
     let (_server, accepted) = server.await.unwrap();
-    let mut listener_side = accepted.unwrap();
+    let listener_side = accepted.unwrap();
     for i in 0..20u8 {
-        listener_side
-            .send(Bytes::from(vec![i; 1316]))
-            .await
-            .unwrap();
+        assert_eq!(listener_side.send(&[i; 1316]).unwrap(), Sent::Queued);
     }
     for i in 0..20u8 {
         let got = tokio::time::timeout(Duration::from_secs(3), caller.recv())
@@ -140,7 +139,7 @@ async fn wrong_passphrase_is_reported_on_both_sides() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn encryption_mismatch_is_rejected_without_panic() {
-    // Caller encrypted, listener not: srt-tokio's handshake would hit `unimplemented!`.
+    // Caller encrypted, listener not.
     let port = free_port();
     let server = tokio::spawn(serve_one(port, opts(None, 16)));
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -167,7 +166,7 @@ async fn encryption_mismatch_is_rejected_without_panic() {
     assert!(caller.is_err());
     assert!(matches!(
         server.await.unwrap().1,
-        Err(SrtError::Rejected(RejectKind::NoKeyLength))
+        Err(SrtError::Rejected(RejectKind::EncryptionMismatch))
     ));
 }
 
@@ -182,4 +181,70 @@ async fn caller_times_out_without_listener() {
     let r = connect(&format!("127.0.0.1:{port}"), &o).await;
     assert!(matches!(r, Err(SrtError::Timeout)), "{r:?}");
     assert!(started.elapsed() < Duration::from_secs(3));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn listener_refuses_callers_beyond_max_peers() {
+    let mut server = SrtServer::bind(0, &opts(None, 16), Some(1)).await.unwrap();
+    let remote = format!("127.0.0.1:{}", server.local_addr().port());
+    let first = connect(&remote, &opts(None, 16)).await.unwrap();
+    let accepted = server.next_request().await.unwrap().accept().await.unwrap();
+    let second = connect(&remote, &opts(None, 16)).await;
+    assert!(
+        matches!(second, Err(SrtError::Rejected(RejectKind::Busy))),
+        "{second:?}"
+    );
+    let refused = server.next_request().await.unwrap();
+    assert_eq!(refused.check(), Err(RejectKind::Busy));
+    // Once the first connection is gone a new caller gets in.
+    drop(accepted);
+    drop(first);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let third = connect(&remote, &opts(None, 16)).await;
+    assert!(third.is_ok(), "{third:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn peer_close_ends_recv_and_closed() {
+    let mut server = SrtServer::bind(0, &opts(None, 16), None).await.unwrap();
+    let remote = format!("127.0.0.1:{}", server.local_addr().port());
+    let caller = connect(&remote, &opts(None, 16)).await.unwrap();
+    let mut accepted = server.next_request().await.unwrap().accept().await.unwrap();
+    assert_eq!(accepted.stream_id(), None);
+    drop(caller);
+    let got = tokio::time::timeout(Duration::from_secs(3), accepted.recv())
+        .await
+        .unwrap();
+    assert!(got.is_none());
+    tokio::time::timeout(Duration::from_secs(1), accepted.closed())
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stream_id_and_stats_are_reported() {
+    let mut server = SrtServer::bind(0, &opts(None, 16), None).await.unwrap();
+    let remote = format!("127.0.0.1:{}", server.local_addr().port());
+    let o = SrtOptions {
+        streamid: Some("#!::r=live/test".into()),
+        ..opts(None, 16)
+    };
+    let caller = connect(&remote, &o).await.unwrap();
+    let mut accepted = server.next_request().await.unwrap().accept().await.unwrap();
+    assert_eq!(accepted.stream_id().as_deref(), Some("#!::r=live/test"));
+    for i in 0..50u8 {
+        caller.send(&[i; 1316]).unwrap();
+    }
+    for _ in 0..50 {
+        tokio::time::timeout(Duration::from_secs(3), accepted.recv())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let rx = accepted.stats().unwrap();
+    assert!(rx.rx_packets >= 50, "{rx:?}");
+    assert!(rx.rx_bytes >= 50 * 1316, "{rx:?}");
+    let tx = caller.stats().unwrap();
+    assert!(tx.tx_packets >= 50, "{tx:?}");
+    assert!(tx.rtt.is_some(), "{tx:?}");
 }

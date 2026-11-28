@@ -1,0 +1,28 @@
+[package]
+name = "gammity-srt-sys"
+description = "Minimal FFI bindings to libsrt, built statically from vendored libsrt and mbedTLS sources."
+version.workspace = true
+edition.workspace = true
+# Our own code is Apache-2.0 OR MIT; the vendored libsrt is MPL-2.0 and mbedTLS Apache-2.0
+# (their LICENSE files are in vendor/).
+license = "(Apache-2.0 OR MIT) AND MPL-2.0 AND Apache-2.0"
+repository.workspace = true
+authors.workspace = true
+links = "srt"
+build = "build.rs"
+
+[features]
+# Link the system libsrt through pkg-config instead of building the vendored sources
+# (faster local builds; the release binary always uses the vendored build).
+srt-system = []
+
+[dependencies]
+libc.workspace = true
+
+[build-dependencies]
+cc.workspace = true
+cmake.workspace = true
+pkg-config.workspace = true
+
+[lints]
+workspace = true

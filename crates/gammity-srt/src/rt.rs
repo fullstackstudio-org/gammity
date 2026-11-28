@@ -1,0 +1,1063 @@
+//! The thin unsafe layer over libsrt: owned sockets, the epoll thread, the listen callback
+//! and the log handler. Everything above this module is safe Rust.
+//!
+//! # Threading
+//!
+//! One dedicated OS thread (`gammity-srt`) waits in `srt_epoll_uwait` on all sockets. It does
+//! not move data: it only
+//!
+//! - wakes the tokio task waiting to read from a connection (edge-triggered `IN`), and marks
+//!   connections broken on `ERR`;
+//! - completes asynchronous connects (caller mode);
+//! - accepts callers on listeners and hands them to the listener's bounded channel, and
+//!   reports handshakes that failed after the listen callback let them through (for
+//!   example a wrong passphrase).
+//!
+//! Data goes straight between the tokio tasks and libsrt through non-blocking calls
+//! (`srt_recvmsg`, `srt_sendmsg2`), so libsrt's own bounded buffers are the queues: a read
+//! never waits inside libsrt and a send into a full buffer fails at once (the caller drops
+//! and counts the chunk). That keeps one copy per message and no extra hop through a
+//! channel per packet.
+//!
+//! Every `unsafe` block states why it is sound. libsrt is thread-safe; socket ids are plain
+//! integers, so a stale id at worst yields an error from libsrt, never memory unsafety.
+
+use std::collections::{HashMap, VecDeque};
+use std::ffi::{CStr, c_char, c_int, c_void};
+use std::mem::size_of;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock};
+use std::time::{Duration, Instant};
+
+use bytes::BytesMut;
+use futures_util::task::AtomicWaker;
+use gammity_srt_sys as ffi;
+use tokio::sync::{Notify, mpsc, oneshot};
+
+/// How long the epoll thread waits at most; also the period of the listener housekeeping.
+const TICK: Duration = Duration::from_millis(100);
+/// Events taken from libsrt per wait.
+const EVENTS: usize = 64;
+/// Handshakes passed by the listen callback that neither connected nor failed within this
+/// time are forgotten.
+const PENDING_LIMIT: Duration = Duration::from_secs(30);
+/// How long a closed listener's callback state is kept alive, in case libsrt is still
+/// running the callback on another thread while the listener closes.
+const GRAVE_TIME: Duration = Duration::from_secs(5);
+/// Reject reasons parsed from the libsrt log, kept for the epoll thread to pick up.
+const REJECT_LOG_LEN: usize = 64;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The error of the last failed libsrt call on this thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LastError {
+    pub code: c_int,
+    pub message: String,
+}
+
+impl std::fmt::Display for LastError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} (libsrt error {})", self.message, self.code)
+    }
+}
+
+/// Reads and clears the thread-local libsrt error. Must run on the thread of the failed call.
+fn last_error() -> LastError {
+    // SAFETY: srt_getlasterror accepts a null errno pointer; srt_getlasterror_str returns a
+    // pointer to a thread-local string that stays valid until the next libsrt call on this
+    // thread, and it is copied before `srt_clearlasterror`.
+    unsafe {
+        let code = ffi::srt_getlasterror(std::ptr::null_mut());
+        let msg = ffi::srt_getlasterror_str();
+        let message = if msg.is_null() {
+            String::new()
+        } else {
+            CStr::from_ptr(msg).to_string_lossy().into_owned()
+        };
+        ffi::srt_clearlasterror();
+        LastError { code, message }
+    }
+}
+
+/// Text of a reject reason code.
+pub(crate) fn reject_reason_text(code: c_int) -> String {
+    // SAFETY: srt_rejectreason_str returns a pointer to a static string (or a fallback for
+    // unknown codes); it never returns a dangling pointer.
+    unsafe {
+        let s = ffi::srt_rejectreason_str(code);
+        if s.is_null() {
+            format!("reject code {code}")
+        } else {
+            CStr::from_ptr(s).to_string_lossy().into_owned()
+        }
+    }
+}
+
+fn check(ret: c_int) -> Result<(), LastError> {
+    if ret == ffi::SRT_ERROR {
+        Err(last_error())
+    } else {
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Socket addresses
+
+/// Converts a socket address into a `sockaddr_storage` and its length.
+fn to_sockaddr(addr: SocketAddr) -> (libc::sockaddr_storage, c_int) {
+    // SAFETY: sockaddr_storage is plain old data; all-zero is a valid value.
+    let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+    let len = match addr {
+        SocketAddr::V4(a) => {
+            // SAFETY: sockaddr_storage is larger than and aligned for sockaddr_in.
+            let sin = unsafe { &mut *std::ptr::from_mut(&mut storage).cast::<libc::sockaddr_in>() };
+            sin.sin_family = libc::AF_INET as libc::sa_family_t;
+            sin.sin_port = a.port().to_be();
+            sin.sin_addr = libc::in_addr {
+                s_addr: u32::from_ne_bytes(a.ip().octets()),
+            };
+            size_of::<libc::sockaddr_in>()
+        }
+        SocketAddr::V6(a) => {
+            // SAFETY: sockaddr_storage is larger than and aligned for sockaddr_in6.
+            let sin6 =
+                unsafe { &mut *std::ptr::from_mut(&mut storage).cast::<libc::sockaddr_in6>() };
+            sin6.sin6_family = libc::AF_INET6 as libc::sa_family_t;
+            sin6.sin6_port = a.port().to_be();
+            sin6.sin6_addr = libc::in6_addr {
+                s6_addr: a.ip().octets(),
+            };
+            sin6.sin6_flowinfo = a.flowinfo();
+            sin6.sin6_scope_id = a.scope_id();
+            size_of::<libc::sockaddr_in6>()
+        }
+    };
+    (storage, c_int::try_from(len).unwrap_or(0))
+}
+
+/// Reads a socket address written by libsrt (or the kernel).
+///
+/// # Safety
+///
+/// `addr` must be null or point to a valid `sockaddr` whose family field tells its real
+/// size (`sockaddr_in` or `sockaddr_in6`).
+unsafe fn from_sockaddr(addr: *const libc::sockaddr) -> Option<SocketAddr> {
+    if addr.is_null() {
+        return None;
+    }
+    // SAFETY: the caller guarantees a valid sockaddr; the family decides the cast.
+    unsafe {
+        match c_int::from((*addr).sa_family) {
+            libc::AF_INET => {
+                let sin = &*addr.cast::<libc::sockaddr_in>();
+                let ip = Ipv4Addr::from(sin.sin_addr.s_addr.to_ne_bytes());
+                Some(SocketAddr::V4(SocketAddrV4::new(
+                    ip,
+                    u16::from_be(sin.sin_port),
+                )))
+            }
+            libc::AF_INET6 => {
+                let sin6 = &*addr.cast::<libc::sockaddr_in6>();
+                Some(SocketAddr::V6(SocketAddrV6::new(
+                    Ipv6Addr::from(sin6.sin6_addr.s6_addr),
+                    u16::from_be(sin6.sin6_port),
+                    sin6.sin6_flowinfo,
+                    sin6.sin6_scope_id,
+                )))
+            }
+            _ => None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Owned socket
+
+/// An SRT socket that is closed when dropped.
+#[derive(Debug)]
+pub(crate) struct Sock(ffi::SRTSOCKET);
+
+impl Sock {
+    pub fn create() -> Result<Self, LastError> {
+        // SAFETY: no arguments; returns a new socket id or SRT_INVALID_SOCK.
+        let s = unsafe { ffi::srt_create_socket() };
+        if s == ffi::SRT_INVALID_SOCK {
+            Err(last_error())
+        } else {
+            Ok(Self(s))
+        }
+    }
+
+    pub fn id(&self) -> ffi::SRTSOCKET {
+        self.0
+    }
+
+    pub fn set_int(&self, opt: c_int, value: c_int) -> Result<(), LastError> {
+        // SAFETY: the option value is a valid int that outlives the call; libsrt copies it.
+        check(unsafe {
+            ffi::srt_setsockflag(
+                self.0,
+                opt,
+                std::ptr::from_ref(&value).cast::<c_void>(),
+                size_of::<c_int>() as c_int,
+            )
+        })
+    }
+
+    pub fn set_bytes(&self, opt: c_int, value: &[u8]) -> Result<(), LastError> {
+        let len = c_int::try_from(value.len()).map_err(|_| LastError {
+            code: 0,
+            message: "option value too long".into(),
+        })?;
+        // SAFETY: pointer and length describe a live byte slice; libsrt copies it.
+        check(unsafe { ffi::srt_setsockflag(self.0, opt, value.as_ptr().cast::<c_void>(), len) })
+    }
+
+    /// An integer option, `None` when unavailable.
+    pub fn get_int(&self, opt: c_int) -> Option<c_int> {
+        let mut value: c_int = 0;
+        let mut len = size_of::<c_int>() as c_int;
+        // SAFETY: value is a writable int and len its size; libsrt writes at most that.
+        let ret = unsafe {
+            ffi::srt_getsockflag(self.0, opt, (&raw mut value).cast::<c_void>(), &raw mut len)
+        };
+        if ret == ffi::SRT_ERROR {
+            let _ = last_error();
+            None
+        } else {
+            Some(value)
+        }
+    }
+
+    /// A string option (stream id), `None` when empty or unavailable.
+    pub fn get_string(&self, opt: c_int) -> Option<String> {
+        let mut buf = [0u8; 600];
+        let mut len = buf.len() as c_int;
+        // SAFETY: buf is writable for `len` bytes; libsrt writes at most that and updates len.
+        let ret = unsafe {
+            ffi::srt_getsockflag(self.0, opt, buf.as_mut_ptr().cast::<c_void>(), &raw mut len)
+        };
+        if ret == ffi::SRT_ERROR {
+            let _ = last_error();
+            return None;
+        }
+        let len = usize::try_from(len).unwrap_or(0).min(buf.len());
+        let bytes = buf.get(..len)?;
+        let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
+        let s = String::from_utf8_lossy(bytes.get(..end)?).into_owned();
+        (!s.is_empty()).then_some(s)
+    }
+
+    pub fn bind(&self, addr: SocketAddr) -> Result<(), LastError> {
+        let (storage, len) = to_sockaddr(addr);
+        // SAFETY: storage holds a valid sockaddr of `len` bytes for the duration of the call.
+        check(unsafe {
+            ffi::srt_bind(
+                self.0,
+                std::ptr::from_ref(&storage).cast::<libc::sockaddr>(),
+                len,
+            )
+        })
+    }
+
+    pub fn local_addr(&self) -> Option<SocketAddr> {
+        // SAFETY: zeroed sockaddr_storage is valid; libsrt writes at most `len` bytes.
+        unsafe {
+            let mut storage: libc::sockaddr_storage = std::mem::zeroed();
+            let mut len = size_of::<libc::sockaddr_storage>() as c_int;
+            let ret = ffi::srt_getsockname(
+                self.0,
+                std::ptr::from_mut(&mut storage).cast::<libc::sockaddr>(),
+                &raw mut len,
+            );
+            if ret == ffi::SRT_ERROR {
+                let _ = last_error();
+                return None;
+            }
+            from_sockaddr(std::ptr::from_ref(&storage).cast::<libc::sockaddr>())
+        }
+    }
+
+    pub fn state(&self) -> c_int {
+        socket_state(self.0)
+    }
+
+    pub fn reject_reason(&self) -> c_int {
+        // SAFETY: plain call on a socket id.
+        unsafe { ffi::srt_getrejectreason(self.0) }
+    }
+
+    /// Receives one message into the spare capacity of `buf` (which must have room for a
+    /// whole SRT payload) and extends its length.
+    pub fn recv_into(&self, buf: &mut BytesMut) -> Result<usize, LastError> {
+        let spare = buf.spare_capacity_mut();
+        let cap = c_int::try_from(spare.len()).unwrap_or(c_int::MAX);
+        // SAFETY: the pointer is valid for `cap` writable bytes (uninitialised is fine for
+        // a write-only destination); libsrt writes at most `cap` bytes.
+        let n = unsafe { ffi::srt_recvmsg(self.0, spare.as_mut_ptr().cast::<c_char>(), cap) };
+        if n == ffi::SRT_ERROR {
+            return Err(last_error());
+        }
+        let n = usize::try_from(n).unwrap_or(0).min(spare.len());
+        // SAFETY: libsrt initialised the first `n` bytes of the spare capacity.
+        unsafe { buf.set_len(buf.len() + n) };
+        Ok(n)
+    }
+
+    /// Sends one message without waiting.
+    pub fn send(&self, data: &[u8]) -> Result<(), LastError> {
+        let len = c_int::try_from(data.len()).unwrap_or(c_int::MAX);
+        // SAFETY: pointer and length describe a live slice; libsrt copies it into its send
+        // buffer before returning; a null message control means defaults.
+        check(unsafe {
+            ffi::srt_sendmsg2(
+                self.0,
+                data.as_ptr().cast::<c_char>(),
+                len,
+                std::ptr::null_mut(),
+            )
+        })
+    }
+
+    pub fn stats(&self) -> Option<ffi::SRT_TRACEBSTATS> {
+        let mut perf = ffi::SRT_TRACEBSTATS::default();
+        // SAFETY: perf is a valid, writable SRT_TRACEBSTATS (layout checked by a test of
+        // gammity-srt-sys against the C header).
+        let ret = unsafe { ffi::srt_bstats(self.0, &raw mut perf, 0) };
+        if ret == ffi::SRT_ERROR {
+            let _ = last_error();
+            None
+        } else {
+            Some(perf)
+        }
+    }
+}
+
+impl Drop for Sock {
+    fn drop(&mut self) {
+        // SAFETY: closing an id we own; a second close of a stale id only returns an error.
+        unsafe { ffi::srt_close(self.0) };
+    }
+}
+
+fn socket_state(s: ffi::SRTSOCKET) -> c_int {
+    // SAFETY: plain call on a socket id.
+    unsafe { ffi::srt_getsockstate(s) }
+}
+
+fn is_dead(state: c_int) -> bool {
+    matches!(
+        state,
+        ffi::SRTS_BROKEN | ffi::SRTS_CLOSING | ffi::SRTS_CLOSED | ffi::SRTS_NONEXIST
+    )
+}
+
+// ---------------------------------------------------------------------------------------
+// Runtime (epoll thread)
+
+/// State of a connection shared with the epoll thread.
+#[derive(Debug, Default)]
+pub(crate) struct ConnShared {
+    read: AtomicWaker,
+    broken: AtomicBool,
+    closed: Notify,
+}
+
+#[derive(Debug)]
+struct ConnectShared {
+    conn: Arc<ConnShared>,
+    done: Mutex<Option<oneshot::Sender<Result<(), c_int>>>>,
+}
+
+#[derive(Debug, Clone)]
+enum Entry {
+    Conn(Arc<ConnShared>),
+    Connecting(Arc<ConnectShared>),
+    Listener(Arc<ListenerShared>),
+}
+
+#[derive(Debug)]
+pub(crate) struct Runtime {
+    eid: c_int,
+    entries: Mutex<HashMap<ffi::SRTSOCKET, Entry>>,
+    graveyard: Mutex<Vec<(Instant, Arc<ListenerShared>)>>,
+}
+
+static RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
+static THREAD: OnceLock<Result<(), String>> = OnceLock::new();
+static THREAD_START: Once = Once::new();
+
+/// The process-wide SRT runtime, started on first use.
+pub(crate) fn runtime() -> Result<&'static Runtime, String> {
+    let rt = RUNTIME
+        .get_or_init(Runtime::init)
+        .as_ref()
+        .map_err(Clone::clone)?;
+    THREAD_START.call_once(|| {
+        let started = std::thread::Builder::new()
+            .name("gammity-srt".into())
+            .spawn(move || rt.run())
+            .map(|_| ())
+            .map_err(|e| format!("cannot start the SRT thread: {e}"));
+        let _ = THREAD.set(started);
+    });
+    match THREAD.get() {
+        Some(Ok(())) => Ok(rt),
+        Some(Err(e)) => Err(e.clone()),
+        None => Err("SRT thread not started".into()),
+    }
+}
+
+impl Runtime {
+    fn init() -> Result<Self, String> {
+        // SAFETY: library setup calls without pointers, except the log handler, which is a
+        // valid `extern "C"` function for the whole process lifetime (opaque unused).
+        unsafe {
+            if ffi::srt_startup() < 0 {
+                return Err(format!("srt_startup failed: {}", last_error()));
+            }
+            ffi::srt_setlogflags(
+                ffi::SRT_LOGF_DISABLE_TIME
+                    | ffi::SRT_LOGF_DISABLE_THREADNAME
+                    | ffi::SRT_LOGF_DISABLE_SEVERITY
+                    | ffi::SRT_LOGF_DISABLE_EOL,
+            );
+            ffi::srt_setloghandler(std::ptr::null_mut(), log_handler);
+            ffi::srt_setloglevel(ffi::LOG_WARNING);
+            let eid = ffi::srt_epoll_create();
+            if eid < 0 {
+                return Err(format!("srt_epoll_create failed: {}", last_error()));
+            }
+            ffi::srt_epoll_set(eid, ffi::SRT_EPOLL_ENABLE_EMPTY);
+            Ok(Self {
+                eid,
+                entries: Mutex::new(HashMap::new()),
+                graveyard: Mutex::new(Vec::new()),
+            })
+        }
+    }
+
+    fn register(&self, s: ffi::SRTSOCKET, entry: Entry, events: c_int) -> Result<(), LastError> {
+        lock(&self.entries).insert(s, entry);
+        // SAFETY: events points to a live int for the duration of the call.
+        let r = check(unsafe { ffi::srt_epoll_add_usock(self.eid, s, &raw const events) });
+        if r.is_err() {
+            lock(&self.entries).remove(&s);
+        }
+        r
+    }
+
+    fn update(&self, s: ffi::SRTSOCKET, events: c_int) {
+        // SAFETY: as in `register`.
+        if unsafe { ffi::srt_epoll_update_usock(self.eid, s, &raw const events) } == ffi::SRT_ERROR
+        {
+            let _ = last_error();
+        }
+    }
+
+    fn deregister(&self, s: ffi::SRTSOCKET) {
+        // SAFETY: removing an id from our epoll container; an unknown id only errors.
+        if unsafe { ffi::srt_epoll_remove_usock(self.eid, s) } == ffi::SRT_ERROR {
+            let _ = last_error();
+        }
+        lock(&self.entries).remove(&s);
+    }
+
+    fn run(&'static self) {
+        let mut events = [ffi::SRT_EPOLL_EVENT::default(); EVENTS];
+        let mut last_tick = Instant::now();
+        loop {
+            // SAFETY: events is a writable array of EVENTS entries.
+            let n = unsafe {
+                ffi::srt_epoll_uwait(
+                    self.eid,
+                    events.as_mut_ptr(),
+                    EVENTS as c_int,
+                    TICK.as_millis() as i64,
+                )
+            };
+            if n < 0 {
+                let _ = last_error();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let n = usize::try_from(n).unwrap_or(0).min(EVENTS);
+            for ev in events.iter().take(n) {
+                let entry = lock(&self.entries).get(&ev.fd).cloned();
+                match entry {
+                    Some(Entry::Conn(c)) => on_conn_event(&c, ev.events),
+                    Some(Entry::Connecting(c)) => self.on_connect_event(ev.fd, &c),
+                    Some(Entry::Listener(l)) => {
+                        l.accept_all(self);
+                        l.check_pending();
+                    }
+                    None => {}
+                }
+            }
+            if last_tick.elapsed() >= TICK {
+                last_tick = Instant::now();
+                self.tick();
+            }
+        }
+    }
+
+    fn on_connect_event(&self, s: ffi::SRTSOCKET, c: &Arc<ConnectShared>) {
+        let state = socket_state(s);
+        let result = if state == ffi::SRTS_CONNECTED {
+            // Only while the connect is still wanted (its future may just have been dropped).
+            match lock(&self.entries).get_mut(&s) {
+                Some(entry) => *entry = Entry::Conn(Arc::clone(&c.conn)),
+                None => return,
+            }
+            self.update(
+                s,
+                ffi::SRT_EPOLL_IN | ffi::SRT_EPOLL_ERR | ffi::SRT_EPOLL_ET,
+            );
+            Ok(())
+        } else if is_dead(state) {
+            // SAFETY: plain call on a socket id.
+            let reason = unsafe { ffi::srt_getrejectreason(s) };
+            self.deregister(s);
+            Err(reason)
+        } else {
+            return;
+        };
+        if let Some(tx) = lock(&c.done).take() {
+            let _ = tx.send(result);
+        }
+    }
+
+    fn tick(&'static self) {
+        let listeners: Vec<Arc<ListenerShared>> = lock(&self.entries)
+            .values()
+            .filter_map(|e| match e {
+                Entry::Listener(l) => Some(Arc::clone(l)),
+                _ => None,
+            })
+            .collect();
+        for l in listeners {
+            l.accept_all(self);
+            l.check_pending();
+        }
+        lock(&self.graveyard).retain(|(at, _)| at.elapsed() < GRAVE_TIME);
+    }
+}
+
+fn on_conn_event(c: &ConnShared, events: c_int) {
+    if events & ffi::SRT_EPOLL_ERR != 0 {
+        c.broken.store(true, Ordering::Release);
+        c.closed.notify_waiters();
+    }
+    c.read.wake();
+}
+
+// ---------------------------------------------------------------------------------------
+// Connections
+
+/// An established connection, registered with the epoll thread.
+#[derive(Debug)]
+pub(crate) struct Conn {
+    sock: Sock,
+    shared: Arc<ConnShared>,
+    /// Active-connection counter of the listener that accepted it.
+    slot: Option<Arc<AtomicUsize>>,
+}
+
+impl Conn {
+    pub fn sock(&self) -> &Sock {
+        &self.sock
+    }
+
+    pub fn register_reader(&self, waker: &std::task::Waker) {
+        self.shared.read.register(waker);
+    }
+
+    pub fn is_broken(&self) -> bool {
+        self.shared.broken.load(Ordering::Acquire) || is_dead(self.sock.state())
+    }
+
+    /// Resolves when the connection breaks.
+    pub async fn closed(&self) {
+        loop {
+            let notified = self.shared.closed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.is_broken() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        if let Ok(rt) = runtime() {
+            rt.deregister(self.sock.id());
+        }
+        if let Some(slot) = &self.slot {
+            slot.fetch_sub(1, Ordering::AcqRel);
+        }
+        // `sock` closes itself afterwards.
+    }
+}
+
+/// Why an asynchronous connect failed.
+#[derive(Debug)]
+pub(crate) enum ConnectError {
+    /// Setting up the socket failed.
+    Setup(LastError),
+    /// The handshake ended with this reject reason (`SRT_REJ_TIMEOUT` when nobody answered).
+    Rejected(c_int),
+    /// No result within the time limit.
+    Timeout,
+    /// The runtime is not available.
+    Runtime(String),
+}
+
+/// Connects `sock` (already configured) to `remote` without blocking a tokio thread.
+/// Dropping the future closes the socket.
+pub(crate) async fn connect(
+    sock: Sock,
+    remote: SocketAddr,
+    limit: Duration,
+) -> Result<Conn, ConnectError> {
+    let rt = runtime().map_err(ConnectError::Runtime)?;
+    sock.set_int(ffi::SRTO_RCVSYN, 0)
+        .and_then(|()| sock.set_int(ffi::SRTO_SNDSYN, 0))
+        .map_err(ConnectError::Setup)?;
+    let shared = Arc::new(ConnShared::default());
+    let (tx, rx) = oneshot::channel();
+    let pending = Arc::new(ConnectShared {
+        conn: Arc::clone(&shared),
+        done: Mutex::new(Some(tx)),
+    });
+    let id = sock.id();
+    rt.register(
+        id,
+        Entry::Connecting(pending),
+        ffi::SRT_EPOLL_OUT | ffi::SRT_EPOLL_ERR,
+    )
+    .map_err(ConnectError::Setup)?;
+    // From here on dropping `conn` deregisters and closes the socket.
+    let conn = Conn {
+        sock,
+        shared,
+        slot: None,
+    };
+    let (storage, len) = to_sockaddr(remote);
+    // SAFETY: storage holds a valid sockaddr of `len` bytes for the duration of the call; in
+    // non-blocking mode srt_connect returns at once.
+    let ret = unsafe {
+        ffi::srt_connect(
+            id,
+            std::ptr::from_ref(&storage).cast::<libc::sockaddr>(),
+            len,
+        )
+    };
+    if ret == ffi::SRT_ERROR {
+        let err = last_error();
+        let reason = conn.sock.reject_reason();
+        return Err(if reason == ffi::SRT_REJ_UNKNOWN {
+            ConnectError::Setup(err)
+        } else {
+            ConnectError::Rejected(reason)
+        });
+    }
+    match tokio::time::timeout(limit, rx).await {
+        Ok(Ok(Ok(()))) => Ok(conn),
+        Ok(Ok(Err(reason))) => Err(ConnectError::Rejected(reason)),
+        Ok(Err(_)) => Err(ConnectError::Rejected(ffi::SRT_REJ_UNKNOWN)),
+        Err(_) => Err(ConnectError::Timeout),
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Listeners
+
+/// What a listener reports to its owner.
+#[derive(Debug)]
+pub(crate) enum Incoming {
+    /// A caller completed the handshake.
+    Connected {
+        conn: Conn,
+        peer: Option<SocketAddr>,
+        stream_id: Option<String>,
+    },
+    /// A handshake was refused (by the listen callback or by libsrt, e.g. bad passphrase).
+    Failed {
+        peer: Option<SocketAddr>,
+        stream_id: Option<String>,
+        reason: c_int,
+    },
+}
+
+#[derive(Debug)]
+struct Pending {
+    peer: Option<SocketAddr>,
+    stream_id: Option<String>,
+    since: Instant,
+}
+
+#[derive(Debug)]
+pub(crate) struct ListenerShared {
+    sock: ffi::SRTSOCKET,
+    max_peers: Option<usize>,
+    active: Arc<AtomicUsize>,
+    pending: Mutex<HashMap<ffi::SRTSOCKET, Pending>>,
+    tx: mpsc::Sender<Incoming>,
+    closed: AtomicBool,
+}
+
+impl ListenerShared {
+    /// Admission decision of the listen callback (runs on a libsrt thread).
+    fn admit(
+        &self,
+        ns: ffi::SRTSOCKET,
+        peer: Option<SocketAddr>,
+        stream_id: Option<String>,
+    ) -> bool {
+        if self.closed.load(Ordering::Acquire) {
+            return false;
+        }
+        let refused = {
+            let mut pending = lock(&self.pending);
+            pending.retain(|_, p| p.since.elapsed() < PENDING_LIMIT);
+            let busy = self
+                .max_peers
+                .is_some_and(|max| self.active.load(Ordering::Acquire) + pending.len() >= max);
+            if busy {
+                true
+            } else {
+                pending.insert(
+                    ns,
+                    Pending {
+                        peer,
+                        stream_id: stream_id.clone(),
+                        since: Instant::now(),
+                    },
+                );
+                false
+            }
+        };
+        if refused {
+            // SAFETY: setting the reject reason on the handshake socket libsrt passed us.
+            unsafe { ffi::srt_setrejectreason(ns, ffi::SRT_REJX_OVERLOAD) };
+            let _ = self.tx.try_send(Incoming::Failed {
+                peer,
+                stream_id,
+                reason: ffi::SRT_REJX_OVERLOAD,
+            });
+        }
+        !refused
+    }
+
+    /// Accepts every caller waiting in the listen queue (epoll thread).
+    fn accept_all(&self, rt: &'static Runtime) {
+        loop {
+            // SAFETY: zeroed sockaddr_storage is valid; libsrt writes at most `len` bytes.
+            let (s, addr) = unsafe {
+                let mut storage: libc::sockaddr_storage = std::mem::zeroed();
+                let mut len = size_of::<libc::sockaddr_storage>() as c_int;
+                let s = ffi::srt_accept(
+                    self.sock,
+                    std::ptr::from_mut(&mut storage).cast::<libc::sockaddr>(),
+                    &raw mut len,
+                );
+                if s == ffi::SRT_INVALID_SOCK {
+                    let _ = last_error();
+                    return;
+                }
+                (
+                    s,
+                    from_sockaddr(std::ptr::from_ref(&storage).cast::<libc::sockaddr>()),
+                )
+            };
+            let sock = Sock(s);
+            let info = lock(&self.pending).remove(&s);
+            let peer = addr.or_else(|| info.as_ref().and_then(|p| p.peer));
+            let stream_id = info
+                .and_then(|p| p.stream_id)
+                .or_else(|| sock.get_string(ffi::SRTO_STREAMID));
+            if sock.set_int(ffi::SRTO_RCVSYN, 0).is_err()
+                || sock.set_int(ffi::SRTO_SNDSYN, 0).is_err()
+            {
+                continue;
+            }
+            let shared = Arc::new(ConnShared::default());
+            if rt
+                .register(
+                    s,
+                    Entry::Conn(Arc::clone(&shared)),
+                    ffi::SRT_EPOLL_IN | ffi::SRT_EPOLL_ERR | ffi::SRT_EPOLL_ET,
+                )
+                .is_err()
+            {
+                continue;
+            }
+            self.active.fetch_add(1, Ordering::AcqRel);
+            let conn = Conn {
+                sock,
+                shared,
+                slot: Some(Arc::clone(&self.active)),
+            };
+            // A full channel drops (and thereby closes) the connection.
+            let _ = self.tx.try_send(Incoming::Connected {
+                conn,
+                peer,
+                stream_id,
+            });
+        }
+    }
+
+    /// Reports handshakes that the callback let through but that failed afterwards.
+    fn check_pending(&self) {
+        let ids: Vec<ffi::SRTSOCKET> = lock(&self.pending).keys().copied().collect();
+        for id in ids {
+            if !is_dead(socket_state(id)) {
+                continue;
+            }
+            let Some(p) = lock(&self.pending).remove(&id) else {
+                continue;
+            };
+            let reason = take_logged_reject(id).unwrap_or(ffi::SRT_REJ_UNKNOWN);
+            let _ = self.tx.try_send(Incoming::Failed {
+                peer: p.peer,
+                stream_id: p.stream_id,
+                reason,
+            });
+        }
+    }
+}
+
+/// A listening socket. Dropping it stops listening; accepted connections live on.
+#[derive(Debug)]
+pub(crate) struct Listener {
+    sock: Sock,
+    shared: Arc<ListenerShared>,
+}
+
+impl Listener {
+    /// Binds `sock` (already configured) to `addr` and starts listening. At most
+    /// `max_peers` accepted connections may be alive at the same time; further callers are
+    /// rejected during the handshake with "overload" (SRT_REJX_OVERLOAD).
+    pub fn bind(
+        sock: Sock,
+        addr: SocketAddr,
+        max_peers: Option<usize>,
+    ) -> Result<(Self, mpsc::Receiver<Incoming>), String> {
+        let rt = runtime()?;
+        let err = |e: LastError| e.to_string();
+        sock.set_int(ffi::SRTO_RCVSYN, 0).map_err(err)?;
+        sock.set_int(ffi::SRTO_SNDSYN, 0).map_err(err)?;
+        if addr.is_ipv6() {
+            sock.set_int(ffi::SRTO_IPV6ONLY, 1).map_err(err)?;
+        }
+        sock.bind(addr).map_err(err)?;
+        let (tx, rx) = mpsc::channel(64);
+        let shared = Arc::new(ListenerShared {
+            sock: sock.id(),
+            max_peers,
+            active: Arc::new(AtomicUsize::new(0)),
+            pending: Mutex::new(HashMap::new()),
+            tx,
+            closed: AtomicBool::new(false),
+        });
+        // SAFETY: the opaque pointer refers to `shared`, which this listener keeps alive and
+        // which is parked in the runtime's graveyard for GRAVE_TIME after the listener
+        // closes, so the callback never sees a dangling pointer.
+        check(unsafe {
+            ffi::srt_listen_callback(
+                sock.id(),
+                listen_callback,
+                Arc::as_ptr(&shared).cast_mut().cast::<c_void>(),
+            )
+        })
+        .map_err(err)?;
+        // SAFETY: plain call; the backlog is a small constant.
+        check(unsafe { ffi::srt_listen(sock.id(), 16) }).map_err(err)?;
+        rt.register(
+            sock.id(),
+            Entry::Listener(Arc::clone(&shared)),
+            ffi::SRT_EPOLL_IN | ffi::SRT_EPOLL_ET,
+        )
+        .map_err(err)?;
+        Ok((Self { sock, shared }, rx))
+    }
+
+    pub fn local_addr(&self) -> Option<SocketAddr> {
+        self.sock.local_addr()
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.shared.closed.store(true, Ordering::Release);
+        if let Ok(rt) = runtime() {
+            rt.deregister(self.sock.id());
+            lock(&rt.graveyard).push((Instant::now(), Arc::clone(&self.shared)));
+        }
+        // `sock` closes itself afterwards.
+    }
+}
+
+unsafe extern "C" fn listen_callback(
+    opaque: *mut c_void,
+    ns: ffi::SRTSOCKET,
+    _hsversion: c_int,
+    peer: *const libc::sockaddr,
+    stream_id: *const c_char,
+) -> c_int {
+    let run = || {
+        if opaque.is_null() {
+            return -1;
+        }
+        // SAFETY: `opaque` is the `ListenerShared` registered in `Listener::bind`, kept alive
+        // as documented there. `peer` and `stream_id` are valid for the duration of the
+        // call (libsrt contract); the stream id is NUL-terminated.
+        let (shared, peer, stream_id) = unsafe {
+            let shared = &*opaque.cast_const().cast::<ListenerShared>();
+            let peer = from_sockaddr(peer);
+            let sid = if stream_id.is_null() {
+                None
+            } else {
+                Some(CStr::from_ptr(stream_id).to_string_lossy().into_owned())
+            };
+            (shared, peer, sid.filter(|s| !s.is_empty()))
+        };
+        if shared.admit(ns, peer, stream_id) {
+            0
+        } else {
+            -1
+        }
+    };
+    std::panic::catch_unwind(run).unwrap_or(-1)
+}
+
+// ---------------------------------------------------------------------------------------
+// Logging
+
+static REJECT_LOG: Mutex<VecDeque<(ffi::SRTSOCKET, c_int)>> = Mutex::new(VecDeque::new());
+
+fn take_logged_reject(s: ffi::SRTSOCKET) -> Option<c_int> {
+    let mut log = lock(&REJECT_LOG);
+    let pos = log.iter().position(|(id, _)| *id == s)?;
+    log.remove(pos).map(|(_, r)| r)
+}
+
+/// Reject reasons by their names in libsrt's log (`srt_rejectreason_name`).
+const REJECT_NAMES: &[(&str, c_int)] = &[
+    ("BADSECRET", ffi::SRT_REJ_BADSECRET),
+    ("UNSECURE", ffi::SRT_REJ_UNSECURE),
+    ("CRYPTO", ffi::SRT_REJ_CRYPTO),
+    ("VERSION", ffi::SRT_REJ_VERSION),
+    ("ROGUE", ffi::SRT_REJ_ROGUE),
+    ("BACKLOG", ffi::SRT_REJ_BACKLOG),
+    ("RESOURCE", ffi::SRT_REJ_RESOURCE),
+    ("MESSAGEAPI", ffi::SRT_REJ_MESSAGEAPI),
+    ("CONGESTION", ffi::SRT_REJ_CONGESTION),
+    ("FILTER", ffi::SRT_REJ_FILTER),
+    ("TIMEOUT", ffi::SRT_REJ_TIMEOUT),
+];
+
+/// Parses libsrt's "@<id>: newConnection: connection rejected due to: ... - ERROR:<NAME>"
+/// warning: the only place where the listener side learns why a handshake that passed the
+/// listen callback failed (the socket is gone by then).
+pub(crate) fn parse_reject_log(msg: &str) -> Option<(ffi::SRTSOCKET, c_int)> {
+    if !msg.contains("connection rejected") {
+        return None;
+    }
+    let at = msg.find('@')?;
+    let digits: String = msg
+        .get(at + 1..)?
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    let id = digits.parse().ok()?;
+    let name = msg.get(msg.rfind("ERROR:")? + 6..)?;
+    let reason = REJECT_NAMES
+        .iter()
+        .find(|(n, _)| name.starts_with(n))
+        .map_or(ffi::SRT_REJ_UNKNOWN, |(_, r)| *r);
+    Some((id, reason))
+}
+
+unsafe extern "C" fn log_handler(
+    _opaque: *mut c_void,
+    level: c_int,
+    _file: *const c_char,
+    _line: c_int,
+    area: *const c_char,
+    message: *const c_char,
+) {
+    let run = || {
+        if message.is_null() {
+            return;
+        }
+        // SAFETY: libsrt passes NUL-terminated strings valid for the duration of the call.
+        let (msg, area) = unsafe {
+            let msg = CStr::from_ptr(message).to_string_lossy();
+            let area = if area.is_null() {
+                std::borrow::Cow::Borrowed("")
+            } else {
+                CStr::from_ptr(area).to_string_lossy()
+            };
+            (msg, area)
+        };
+        let msg = msg.trim_end();
+        if let Some(entry) = parse_reject_log(msg) {
+            let mut log = lock(&REJECT_LOG);
+            if log.len() >= REJECT_LOG_LEN {
+                log.pop_front();
+            }
+            log.push_back(entry);
+        }
+        if level <= ffi::LOG_ERR {
+            tracing::warn!(target: "libsrt", area = %area, "{msg}");
+        } else if level == ffi::LOG_WARNING {
+            tracing::debug!(target: "libsrt", area = %area, "{msg}");
+        } else {
+            tracing::trace!(target: "libsrt", area = %area, "{msg}");
+        }
+    };
+    let _ = std::panic::catch_unwind(run);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reject_log_lines_are_parsed() {
+        assert_eq!(
+            parse_reject_log(
+                "@785310622: newConnection: connection rejected due to: UNKNOWN ERROR - ERROR:BADSECRET"
+            ),
+            Some((785_310_622, ffi::SRT_REJ_BADSECRET))
+        );
+        assert_eq!(
+            parse_reject_log("@12:newConnection: connection rejected due to: X - ERROR:UNSECURE"),
+            Some((12, ffi::SRT_REJ_UNSECURE))
+        );
+        assert_eq!(parse_reject_log("@12: something else"), None);
+    }
+
+    #[test]
+    fn socket_addresses_round_trip() {
+        for addr in [
+            "127.0.0.1:9000"
+                .parse::<SocketAddr>()
+                .unwrap_or_else(|_| unreachable!()),
+            "[::1]:9001".parse().unwrap_or_else(|_| unreachable!()),
+        ] {
+            let (storage, _) = to_sockaddr(addr);
+            // SAFETY: storage was filled by `to_sockaddr`.
+            let back = unsafe { from_sockaddr(std::ptr::from_ref(&storage).cast()) };
+            assert_eq!(back, Some(addr));
+        }
+    }
+}

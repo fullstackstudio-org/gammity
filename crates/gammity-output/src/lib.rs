@@ -5,6 +5,8 @@
 //! [`Output`] of the config.
 //!
 //! - [`UdpOutputFactory`]: UDP or RTP over UDP, unicast or multicast, one chunk per datagram.
+//! - [`SrtOutputFactory`]: SRT caller or listener (libsrt), one chunk per SRT message;
+//!   listener callers are sessions in the session registry of the [`PlayRegistry`].
 //! - [`HttpTsFactory`]: MPEG-TS over HTTP. The output does not listen itself; it registers its
 //!   URL path in a [`PlayRegistry`] that the play router of `gammity-api` serves from.
 //!
@@ -15,6 +17,7 @@ pub mod http_ts;
 #[allow(unsafe_code)] // Interface lookups (`getifaddrs`, `if_nametoindex`) need libc; see `net`.
 mod net;
 mod rtp;
+mod srt;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
 mod udp;
@@ -29,6 +32,7 @@ pub use http_ts::{
 };
 #[cfg(any(test, feature = "test-util"))]
 pub use rtp::{RtpHeader, parse_rtp};
+pub use srt::{SrtOutputFactory, SrtOutputStats};
 pub use udp::{UdpOutputFactory, UdpOutputStats};
 
 /// Errors when building an output factory from configuration.
@@ -44,8 +48,9 @@ pub enum OutputBuildError {
 
 /// Builds the output factory for one configured output of stream `stream_id`.
 ///
-/// Supports `udp` (including RTP) and `http_ts`; other output types return
-/// [`OutputBuildError::Unsupported`]. HTTP-TS outputs register their path in `play`.
+/// Supports `udp` (including RTP), `http_ts` and `srt`; other output types return
+/// [`OutputBuildError::Unsupported`]. HTTP-TS outputs register their path in `play`; SRT
+/// listener callers are recorded in the session registry of `play`.
 pub fn factory_for(
     stream_id: &str,
     output: &Output,
@@ -54,6 +59,11 @@ pub fn factory_for(
     match output {
         Output::Udp(o) => Ok(Arc::new(UdpOutputFactory::new(o)?)),
         Output::HttpTs(o) => Ok(Arc::new(HttpTsFactory::new(stream_id, o, play.clone())?)),
+        Output::Srt(o) => Ok(Arc::new(SrtOutputFactory::new(
+            stream_id,
+            o,
+            play.sessions().clone(),
+        )?)),
         other => Err(OutputBuildError::Unsupported(other.kind())),
     }
 }
