@@ -10,6 +10,7 @@ pub(crate) mod import;
 pub(crate) mod multiplexes;
 pub(crate) mod mutate;
 pub(crate) mod preview;
+pub(crate) mod rtmp;
 pub(crate) mod servers;
 pub(crate) mod stats;
 pub(crate) mod streams;

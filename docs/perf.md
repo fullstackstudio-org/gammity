@@ -139,6 +139,35 @@ Commands: `scripts/loadtest.sh -n 100 -w 20 -d 40`, `-n 500`, `-n 20 -b 8 -w 15 
   then fails with `ECONNREFUSED` (ICMP port unreachable), which also splits `sendmmsg` batches.
 - The real feeds come from outside the VM; their bitrate varies a little between runs.
 
+## Idle SRT listeners
+
+Every SRT listener output binds its own UDP port, so libsrt runs one multiplexer per output with
+two threads: `SRT:RcvQ:w` (receive worker, also drives the timers of the connections on that port)
+and `SRT:SndQ:w`. With 92 listener outputs that is 184 libsrt threads.
+
+Upstream libsrt reads in the receive worker with a blocking `recvmsg()` and a 100 µs
+`SO_RCVTIMEO` (the `select()` variant in `CChannel` is behind a `UNIX` macro the build never
+defines). The kernel rounds that up to one tick, so an idle worker woke up 400 to 580 times per
+second. The vendored libsrt is patched (see `crates/gammity-srt-sys/vendor/README.md`, "Local
+patches"): a multiplexer with no connected and no connecting sockets waits in `poll()` for a
+packet or a wake-up (at most 1 s). Once a socket is connected or connecting the upstream loop runs
+unchanged, so the timers of live sessions keep their timing.
+
+Measured on the test VM (4 vCPU, kernel HZ 1000), 92 streams with an SRT listener output on its
+own port and no receivers, summed per thread name from `/proc/<pid>/task/*/{status,stat}` over 10 s:
+
+| Build | `SRT:RcvQ:w` wake-ups/s | `SRT:RcvQ:w` CPU (% of one core) | `SRT:SndQ:w` |
+|---|---|---|---|
+| 0.1.1 (live service, 92 listeners) | 40,917 | 56.4 | 0 / 0 % |
+| before, test instance | 37,774 | 53.6 | 0 / 0 % |
+| after, test instance | 92 | 0.0 | 0 / 0 % |
+
+With one receiver connected (4 Mbit/s) the connected worker runs the upstream loop (about 470
+wake-ups/s) and the other 91 stay asleep; after the receiver leaves the count drops back to 92/s.
+The remaining once-per-second wake-up is the safety timeout. The shared `gammity-srt` epoll
+thread wakes about 100 times per second (libsrt's `srt_epoll_uwait` polls its event in 10 ms
+steps); that is one thread for all sockets and was left as it is.
+
 ## Quality monitoring
 
 Measured 2026-11-28 on the test VM (4 vCPUs of an Intel Xeon E7-4870, 2.4 GHz, 2011; Ubuntu 26.04, ffmpeg

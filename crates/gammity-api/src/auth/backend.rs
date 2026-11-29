@@ -450,7 +450,7 @@ impl HttpBackend {
                 .map(|(_, v)| v.clone())
                 .unwrap_or_default()
         };
-        if !request.protocol.is_http()
+        if !request.protocol.has_query()
             && !field("token").is_empty()
             && !configured.contains("token")
         {
@@ -668,7 +668,7 @@ pub fn request_fields_with(r: &AccessRequest, packages: &[String]) -> Vec<(Strin
             r.token
                 .as_deref()
                 .map(|t| {
-                    if r.protocol.is_http() {
+                    if r.protocol.has_query() {
                         percent_decode(t)
                     } else {
                         t.to_owned()
@@ -881,9 +881,9 @@ impl StaticBackend {
     }
 
     fn decide(&self, r: &AccessRequest, now: u64, packages: &[String]) -> Decision {
-        // A token: `?token=` (HTTP) or `s=` in the SRT stream id (both in `r.token`).
+        // A token: `?token=` (HTTP and RTMP) or `s=` in the SRT stream id (all in `r.token`).
         let token = r.token.as_deref().filter(|t| !t.is_empty()).map(|t| {
-            if r.protocol.is_http() {
+            if r.protocol.has_query() {
                 percent_decode(t)
             } else {
                 t.to_owned()
@@ -906,8 +906,9 @@ impl StaticBackend {
             return self.grant(entry, r, now, "user", packages);
         }
 
-        // Name and password: `?user=&password=` (HTTP) or `u=` and `s=` (SRT).
-        let (name, password) = if r.protocol.is_http() {
+        // Name and password: `?user=&password=` (HTTP, and the stream key of an RTMP
+        // publisher) or `u=` and `s=` (SRT).
+        let (name, password) = if r.protocol.has_query() {
             (
                 r.query_param("user").map(percent_decode),
                 r.query_param("password").map(percent_decode),
@@ -1446,6 +1447,26 @@ mod tests {
         assert!(
             !b.decide(&srt("tok-all"), &[]).await.allow,
             "plain stream ids carry no token"
+        );
+        // RTMP publishers: `token`, `user` and `password` of the stream key's query.
+        let rtmp = |query: &[(&str, &str)]| {
+            let mut r = request(AccessProtocol::RtmpPublish);
+            r.query = query
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            r.token = r.query_param("token").map(str::to_owned);
+            r
+        };
+        assert!(b.decide(&rtmp(&[("token", "tok-basic")]), &[]).await.allow);
+        let d = b
+            .decide(&rtmp(&[("user", "ann"), ("password", "pw-ann")]), &[])
+            .await;
+        assert_eq!(d.user.as_deref(), Some("ann"));
+        assert!(
+            !b.decide(&rtmp(&[("user", "ann"), ("password", "bad")]), &[])
+                .await
+                .allow
         );
     }
 

@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -22,7 +23,8 @@ use gammity_segment::subtitles::{
     Window,
 };
 use gammity_segment::{
-    CmafSegment, CmafStore, Cutter, CutterConfig, Packaged, Packager, PackagerConfig, Segment,
+    CmafSegment, CmafStore, Cutter, CutterConfig, Packaged, Packager, PackagerConfig,
+    PackagerResume, Segment,
 };
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -409,16 +411,27 @@ pub(crate) fn srt_download(
     ))
 }
 
-/// A subtitle store and pipeline for `selection`, keeping `window` segments listed.
-pub(crate) fn subtitle_pipeline(
+/// A subtitle store for `selection`, keeping `window` segments listed (`None`: no
+/// subtitles).
+pub(crate) fn subtitle_store(
     selection: Option<&Selection>,
     window: usize,
+) -> Option<Arc<SubtitleStore>> {
+    selection.map(|_| Arc::new(SubtitleStore::new(SubtitleStoreConfig::new(window))))
+}
+
+/// A subtitle pipeline for `selection` that fills `store`.
+pub(crate) fn subtitle_pipeline(
+    selection: Option<&Selection>,
+    store: Option<&Arc<SubtitleStore>>,
     stream: &StreamId,
 ) -> Option<SubtitlePipeline> {
-    selection.map(|s| {
-        let store = Arc::new(SubtitleStore::new(SubtitleStoreConfig::new(window)));
-        SubtitlePipeline::new(s.clone(), store).with_stream(stream.as_str())
-    })
+    match (selection, store) {
+        (Some(s), Some(store)) => {
+            Some(SubtitlePipeline::new(s.clone(), Arc::clone(store)).with_stream(stream.as_str()))
+        }
+        _ => None,
+    }
 }
 
 /// Signed distance from `from` to `to` on the 33-bit PTS clock.
@@ -460,6 +473,13 @@ pub(crate) fn ts_window(ts: &Segment) -> Option<Window> {
     })
 }
 
+/// The state of a [`CmafPipeline`] that survives an on-demand stop.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct CmafResume {
+    next_sequence: u64,
+    packager: PackagerResume,
+}
+
 /// Feeds the stream to a cutter and a CMAF packager and keeps the results in a store.
 #[derive(Debug)]
 pub(crate) struct CmafPipeline {
@@ -475,21 +495,33 @@ pub(crate) struct CmafPipeline {
 }
 
 impl CmafPipeline {
-    pub(crate) fn new(
+    /// A pipeline for an output that starts (`CmafResume::default()`) or carries on after an
+    /// on-demand stop: sequence numbers keep increasing, the manifest keeps its availability
+    /// start time and the first segment starts a new period.
+    pub(crate) fn resume(
         segment_s: u32,
         store: Arc<CmafStore>,
         unsupported: Arc<RwLock<Option<String>>>,
+        resume: CmafResume,
     ) -> Self {
         let target = Duration::from_secs(u64::from(segment_s.max(1)));
         Self {
             cutter: Cutter::new(CutterConfig::new(target)),
-            packager: Packager::new(PackagerConfig { target }),
+            packager: Packager::new(PackagerConfig { target }).with_resume(resume.packager),
             store,
-            next_sequence: first_sequence(),
+            next_sequence: first_sequence().max(resume.next_sequence),
             finished: Vec::new(),
             unsupported,
             subtitles: None,
             ads: None,
+        }
+    }
+
+    /// What a later pipeline needs to carry on after this one.
+    pub(crate) fn resume_state(&self) -> CmafResume {
+        CmafResume {
+            next_sequence: self.next_sequence,
+            packager: self.packager.resume_state(),
         }
     }
 
@@ -561,6 +593,124 @@ impl CmafPipeline {
             }
         }
         *current = reason;
+    }
+}
+
+/// The request side of an on-demand output (`on_demand: true`): requests mark the output as
+/// wanted, wake the segmenter and wait until it has something to serve; the segmenter task
+/// reads when the last request was to decide it can stop.
+#[derive(Debug)]
+pub(crate) struct DemandGate {
+    start: tokio::time::Instant,
+    /// Milliseconds after `start` of the latest request, plus one (0: never requested).
+    last_request: AtomicU64,
+    idle: Duration,
+    wait: Duration,
+    /// Counts requests; the idle segmenter waits for it to change.
+    demand: watch::Sender<u64>,
+    /// The segmenter holds enough segments to answer a playlist or manifest request.
+    ready: watch::Sender<bool>,
+    cancel: CancellationToken,
+}
+
+impl DemandGate {
+    /// A gate for an output that stops after `idle_s` seconds without a request; a request
+    /// waits at most `2 * segment_s + 5` seconds for the first segments.
+    pub(crate) fn new(idle_s: u32, segment_s: u32, cancel: CancellationToken) -> Arc<Self> {
+        Arc::new(Self {
+            start: tokio::time::Instant::now(),
+            last_request: AtomicU64::new(0),
+            idle: Duration::from_secs(u64::from(idle_s.max(1))),
+            wait: Duration::from_secs(u64::from(segment_s.max(1)) * 2 + 5),
+            demand: watch::channel(0).0,
+            ready: watch::channel(false).0,
+            cancel,
+        })
+    }
+
+    /// The segmenter side of the gate.
+    pub(crate) fn watcher(self: &Arc<Self>) -> DemandWatcher {
+        DemandWatcher {
+            gate: Arc::clone(self),
+            rx: self.demand.subscribe(),
+        }
+    }
+
+    /// Records a request and wakes the segmenter if it is idle.
+    pub(crate) fn touch(&self) {
+        let ms = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX - 1);
+        self.last_request.store(ms + 1, Ordering::SeqCst);
+        self.demand.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    fn idle_for(&self) -> Duration {
+        match self.last_request.load(Ordering::SeqCst) {
+            0 => self.idle,
+            ms => self
+                .start
+                .elapsed()
+                .saturating_sub(Duration::from_millis(ms - 1)),
+        }
+    }
+
+    /// Whether the segmenter holds enough segments to answer a playlist or manifest.
+    pub(crate) fn is_ready(&self) -> bool {
+        *self.ready.borrow()
+    }
+
+    /// Published by the segmenter after every step.
+    pub(crate) fn set_ready(&self, ready: bool) {
+        self.ready.send_if_modified(|r| {
+            let changed = *r != ready;
+            *r = ready;
+            changed
+        });
+    }
+
+    /// Waits until the segmenter can answer, at most the wait bound (or until the output
+    /// stops). Concurrent callers share the one wait. `false` on timeout.
+    pub(crate) async fn wait_ready(&self) -> bool {
+        let mut rx = self.ready.subscribe();
+        if *rx.borrow_and_update() {
+            return true;
+        }
+        tokio::select! {
+            () = self.cancel.cancelled() => false,
+            r = tokio::time::timeout(self.wait, rx.wait_for(|ready| *ready)) => {
+                r.is_ok_and(|r| r.is_ok())
+            }
+        }
+    }
+}
+
+/// The segmenter side of a [`DemandGate`].
+#[derive(Debug)]
+pub(crate) struct DemandWatcher {
+    gate: Arc<DemandGate>,
+    rx: watch::Receiver<u64>,
+}
+
+impl DemandWatcher {
+    /// Resolves at the next request (for an idle segmenter).
+    pub(crate) async fn requested(&mut self) {
+        // The gate holds the sender, so this only resolves for a request.
+        if self.rx.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    /// Whether a running segmenter has seen no request for the idle time and may stop. A
+    /// request that comes in while it stops is not lost: the request count is marked as
+    /// seen before the last request time is read, so either the time is recent (keep
+    /// running) or the count changes again (the idle segmenter wakes up).
+    pub(crate) fn idle_expired(&mut self) -> bool {
+        self.rx.borrow_and_update();
+        self.gate.idle_for() >= self.gate.idle
+    }
+
+    /// The gate.
+    pub(crate) fn gate(&self) -> &Arc<DemandGate> {
+        &self.gate
     }
 }
 

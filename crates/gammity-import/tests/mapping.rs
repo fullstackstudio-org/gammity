@@ -341,6 +341,10 @@ fn http_play_settings_and_access() {
     assert_eq!(outputs[1]["type"], "hls");
     assert_eq!(outputs[1]["segment_s"], 3);
     assert_eq!(outputs[1]["window"], 6);
+    assert_eq!(
+        outputs[1]["on_demand"], true,
+        "http_play_hls outputs run on demand"
+    );
     assert_eq!(c["http"]["playlist"]["enabled"], true);
     assert_eq!(c["http"]["trusted_proxies"], json!(["10.0.0.0/8"]));
     assert_eq!(c["auth"]["play"]["allow"], json!(["192.0.2.0/24"]));

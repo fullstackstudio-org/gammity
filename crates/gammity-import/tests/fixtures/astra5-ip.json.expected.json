@@ -240,6 +240,7 @@
           },
           {
             "id": "hls",
+            "on_demand": true,
             "type": "hls"
           }
         ],
@@ -269,6 +270,7 @@
         "outputs": [
           {
             "id": "hls",
+            "on_demand": true,
             "type": "hls"
           }
         ],
@@ -295,6 +297,7 @@
         "outputs": [
           {
             "id": "hls",
+            "on_demand": true,
             "type": "hls"
           }
         ]
@@ -339,7 +342,7 @@
       "suggestion": "use `auth.play.require: \"token\"` with a `token_secret`; clients need new token URLs (`gammity token sign`)"
     },
     {
-      "message": "every stream gets an `hls` output (served at /hls/<id>/index.m3u8)",
+      "message": "every stream gets an `hls` output (served at /hls/<id>/index.m3u8) with `on_demand: true`: the segmenter runs only while someone watches",
       "path_in_source": "settings.http_play_hls",
       "severity": "info"
     },

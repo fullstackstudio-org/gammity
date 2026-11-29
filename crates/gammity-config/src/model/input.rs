@@ -27,6 +27,9 @@ pub enum Input {
     Srt(SrtInput),
     /// RTSP (IP cameras): MPEG-TS or H.264/H.265 and AAC over RTP, muxed into TS.
     Rtsp(RtspInput),
+    /// RTMP: a publisher (OBS, an encoder) sends H.264/H.265 and AAC to the RTMP server,
+    /// muxed into TS.
+    Rtmp(RtmpInput),
     /// A local TS file.
     File(FileInput),
     /// A DVB adapter.
@@ -47,6 +50,7 @@ impl Input {
             Self::Hls(i) => &i.id,
             Self::Srt(i) => &i.id,
             Self::Rtsp(i) => &i.id,
+            Self::Rtmp(i) => &i.id,
             Self::File(i) => &i.id,
             Self::Dvb(i) => &i.id,
             Self::Image(i) => &i.id,
@@ -63,6 +67,7 @@ impl Input {
             Self::Hls(_) => "hls",
             Self::Srt(_) => "srt",
             Self::Rtsp(_) => "rtsp",
+            Self::Rtmp(_) => "rtmp",
             Self::File(_) => "file",
             Self::Dvb(_) => "dvb",
             Self::Image(_) => "image",
@@ -79,6 +84,7 @@ impl Input {
             Self::Hls(i) => i.enabled,
             Self::Srt(i) => i.enabled,
             Self::Rtsp(i) => i.enabled,
+            Self::Rtmp(i) => i.enabled,
             Self::File(i) => i.enabled,
             Self::Dvb(i) => i.enabled,
             Self::Image(i) => i.enabled,
@@ -95,6 +101,7 @@ impl Input {
             Self::Hls(i) => i.pnr,
             Self::Srt(i) => i.pnr,
             Self::Rtsp(i) => i.pnr,
+            Self::Rtmp(_) => None,
             Self::File(i) => i.pnr,
             Self::Dvb(i) => i.pnr,
             Self::Image(_) => None,
@@ -112,6 +119,7 @@ impl Input {
             Self::Hls(i) => i.descramble.as_ref(),
             Self::Srt(i) => i.descramble.as_ref(),
             Self::Rtsp(i) => i.descramble.as_ref(),
+            Self::Rtmp(_) => None,
             Self::File(i) => i.descramble.as_ref(),
             Self::Dvb(i) => i.descramble.as_ref(),
             Self::Image(_) => None,
@@ -128,6 +136,7 @@ impl Input {
             Self::Hls(i) => i.priority,
             Self::Srt(i) => i.priority,
             Self::Rtsp(i) => i.priority,
+            Self::Rtmp(i) => i.priority,
             Self::File(i) => i.priority,
             Self::Dvb(i) => i.priority,
             Self::Image(i) => i.priority,
@@ -144,6 +153,7 @@ impl Input {
             Self::Hls(i) => i.timeout_s,
             Self::Srt(i) => i.timeout_s,
             Self::Rtsp(i) => i.timeout_s,
+            Self::Rtmp(i) => i.timeout_s,
             Self::File(i) => i.timeout_s,
             Self::Dvb(i) => i.timeout_s,
             Self::Image(i) => i.timeout_s,
@@ -447,6 +457,60 @@ pub struct SrtInput {
     /// or have the provider's permission for; see docs/cas.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub descramble: Option<Descramble>,
+}
+
+/// How an RTMP input gets its stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RtmpMode {
+    /// A publisher connects to the RTMP server (`rtmp.listeners`) and publishes `name`.
+    Listener,
+}
+
+/// RTMP input. In `listener` mode the input registers its publish `name` on the shared RTMP
+/// server; a publisher sends to `rtmp://host/<rtmp.app>/<name>?key=<key>` (OBS: server
+/// `rtmp://host/<rtmp.app>`, stream key `<name>?key=<key>`). H.264 or H.265 (enhanced RTMP)
+/// and AAC are muxed into an SPTS.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RtmpInput {
+    /// Input id, unique within the stream.
+    pub id: String,
+    /// Disabled inputs are ignored.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// Failover priority, 1 = highest. Default: the position in the stream's input list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub priority: Option<u32>,
+    /// Seconds without data before the input counts as failed. Default: 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub timeout_s: Option<u32>,
+    /// `listener`: wait for a publisher on the RTMP server.
+    pub mode: RtmpMode,
+    /// Publish name (the last part of the RTMP URL). Default: the stream id. Letters, digits,
+    /// `.`, `_` and `-`; unique over all RTMP listener inputs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 128))]
+    pub name: Option<String>,
+    /// Stream key the publisher must send as `?key=` (compared in constant time).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<Secret>,
+    /// Access policy for publishers of this input; replaces `auth.publish`. Only `allow`,
+    /// `deny` and `backend` apply; `token`, `user` and `password` of the stream key's query
+    /// reach the backend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publish: Option<PlayPolicy>,
+}
+
+impl RtmpInput {
+    /// The publish name: `name`, else the stream id.
+    #[must_use]
+    pub fn publish_name<'a>(&'a self, stream_id: &'a str) -> &'a str {
+        self.name.as_deref().unwrap_or(stream_id)
+    }
 }
 
 /// How RTP is carried from an RTSP server.

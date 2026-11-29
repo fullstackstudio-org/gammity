@@ -5,8 +5,9 @@
 //! secret as the placeholder [`REDACTED`] (`"***"`):
 //!
 //! - the values of the keys in [`SECRET_KEYS`] (`passphrase`, `token_secret`, `password`,
-//!   `password_hash`, `token`, `token_hash`, `des_key`), and every element of a list under
-//!   such a key (`token_deny`),
+//!   `password_hash`, `token`, `token_hash`, `des_key`, `key`), and every element of a list
+//!   under such a key (`token_deny`); a `tls` object holds no secrets (its `key` is a file
+//!   path),
 //! - the key material of `descramble` and `scramble` objects (`key`, `esw`, `id`; these names
 //!   are only secret inside such an object: `id` is the name of every list entry and `key` is
 //!   a file path in `settings...tls`),
@@ -47,7 +48,16 @@ pub const SECRET_KEYS: &[&str] = &[
     "token_hash",
     "des_key",
     "token_deny",
+    "key",
 ];
+
+/// Keys whose object value holds no secret even where its fields share a name with
+/// [`SECRET_KEYS`]: the `key` of a `tls` object is a file path.
+const PLAIN_OBJECT_KEYS: &[&str] = &["tls"];
+
+fn is_plain_object_key(key: &str) -> bool {
+    PLAIN_OBJECT_KEYS.contains(&key)
+}
 
 /// Keys whose object value maps names to secrets: every value of the object is a secret.
 const SECRET_MAP_KEYS: &[&str] = &["headers", "query"];
@@ -96,6 +106,9 @@ pub fn redact(value: &mut Value) {
     match value {
         Value::Object(map) => {
             for (key, v) in map.iter_mut() {
+                if is_plain_object_key(key) && v.is_object() {
+                    continue;
+                }
                 if is_secret_key(key) {
                     redact_secret(v);
                 } else if is_cas_object_key(key) && v.is_object() {
@@ -340,6 +353,9 @@ fn restore_at(incoming: &mut Value, current: Option<&Value>, path: &str, out: &m
             for (key, v) in map.iter_mut() {
                 let here = join(path, key);
                 let stored = current.and_then(|c| c.get(key));
+                if is_plain_object_key(key) && v.is_object() {
+                    continue;
+                }
                 if is_secret_key(key) {
                     restore_secret_value(v, stored, &here, out);
                 } else if is_cas_object_key(key) && v.is_object() {
@@ -455,6 +471,9 @@ fn collect(value: &Value, path: &str, found: &mut Vec<String>) {
 fn collect_object(map: &Map<String, Value>, path: &str, found: &mut Vec<String>) {
     for (key, v) in map {
         let here = join(path, key);
+        if is_plain_object_key(key) && v.is_object() {
+            continue;
+        }
         if is_secret_key(key) {
             match v {
                 Value::Array(items) => {
@@ -513,9 +532,12 @@ mod tests {
                 { "id": "a", "inputs": [
                     { "type": "http", "id": "h", "url": "http://user:pw@example.invalid/x?y=1",
                       "headers": { "Authorization": "Bearer abc", "X-Env": "${env:TOKEN}" } },
-                    { "type": "srt", "id": "s", "passphrase": "passphrase-1" }
+                    { "type": "srt", "id": "s", "passphrase": "passphrase-1" },
+                    { "type": "rtmp", "id": "r", "mode": "listener", "key": "stream-key-1" }
                 ] }
-            ]
+            ],
+            "rtmp": { "listeners": [{ "bind": "0.0.0.0:1935",
+                                      "tls": { "cert": "/etc/c.pem", "key": "/etc/k.pem" } }] }
         })
     }
 
@@ -530,7 +552,10 @@ mod tests {
         assert_eq!(input["headers"]["Authorization"], REDACTED);
         assert_eq!(input["headers"]["X-Env"], "${env:TOKEN}");
         assert_eq!(v["streams"][0]["inputs"][1]["passphrase"], REDACTED);
-        assert_eq!(placeholders(&v).len(), 6, "{:?}", placeholders(&v));
+        assert_eq!(v["streams"][0]["inputs"][2]["key"], REDACTED);
+        // The key of a TLS object is a file path, not a secret.
+        assert_eq!(v["rtmp"]["listeners"][0]["tls"]["key"], "/etc/k.pem");
+        assert_eq!(placeholders(&v).len(), 7, "{:?}", placeholders(&v));
     }
 
     #[test]

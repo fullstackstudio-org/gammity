@@ -7,6 +7,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 use gammity_config::model::HttpInput;
+use gammity_core::repeat::{RetryLog, RetryNote};
 use gammity_core::stats::Counter;
 use gammity_core::{
     Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus, TsChunk,
@@ -176,7 +177,7 @@ enum Ended {
 impl Source for HttpSource {
     async fn run(mut self: Box<Self>, ctx: SourceCtx) -> Result<(), SourceError> {
         let mut delay = self.base_delay;
-        let mut repeated = gammity_core::repeat::RepeatedFailure::new();
+        let mut retry_log = RetryLog::new();
         loop {
             ctx.set_status(SourceStatus::Connecting);
             self.stats.attempts.inc();
@@ -186,14 +187,18 @@ impl Source for HttpSource {
                     self.stats.disconnects.inc();
                     if got_data {
                         delay = self.base_delay;
+                        retry_log.recovered();
                     }
-                    if got_data {
-                        repeated.clear();
-                    }
-                    if repeated.is_new(&reason) {
-                        tracing::warn!(source = %ctx.key, "HTTP input lost ({reason}), retrying in {delay:?}");
-                    } else {
-                        tracing::debug!(source = %ctx.key, "HTTP input still unavailable ({reason}), retrying in {delay:?}");
+                    match retry_log.failed(ctx.on_air(), std::time::Instant::now()) {
+                        RetryNote::Lost => {
+                            tracing::warn!(source = %ctx.key, "HTTP input lost ({reason}), retrying in {delay:?}");
+                        }
+                        RetryNote::Summary { attempts } => {
+                            tracing::warn!(source = %ctx.key, "HTTP input still retrying ({reason}): {attempts} more failed attempts, retrying in {delay:?}");
+                        }
+                        RetryNote::Quiet => {
+                            tracing::debug!(source = %ctx.key, "HTTP input unavailable ({reason}), retrying in {delay:?}");
+                        }
                     }
                     ctx.set_status(SourceStatus::Failed { reason });
                     tokio::select! {

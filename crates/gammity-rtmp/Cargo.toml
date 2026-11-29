@@ -1,0 +1,18 @@
+[package]
+name = "gammity-rtmp"
+description = "Sans-I/O RTMP protocol core: handshake, chunk stream, AMF0, commands and FLV tag bodies."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+bytes.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

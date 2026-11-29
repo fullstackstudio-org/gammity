@@ -32,6 +32,15 @@ fn full_example_loads() {
 }
 
 #[test]
+fn rtmp_example_loads() {
+    let loaded = load_file(example("rtmp.json")).unwrap();
+    assert_eq!(loaded.config.rtmp.listeners.len(), 1);
+    assert!(matches!(loaded.config.streams[0].inputs[0], Input::Rtmp(_)));
+    // Only the unset key variable produces a warning.
+    assert!(loaded.warnings.iter().all(|w| !w.is_error()));
+}
+
+#[test]
 fn minimal_example_loads() {
     load_file(example("minimal.json")).unwrap();
 }

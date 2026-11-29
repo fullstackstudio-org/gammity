@@ -113,6 +113,9 @@ struct Track {
     stream_id: u8,
     video: bool,
     cc: u8,
+    /// The next packet of this PID sets `discontinuity_indicator` (see
+    /// [`EsMuxer::continuing`]).
+    discontinuity: bool,
 }
 
 /// Muxes access units of up to [`MAX_TRACKS`] elementary streams into one SPTS.
@@ -133,12 +136,39 @@ pub struct EsMuxer {
     last_pcr_base: u64,
     /// The last DTS per track, to keep each track monotonic.
     last_dts: Vec<Option<u64>>,
+    /// PMT `version_number`.
+    pmt_version: u8,
 }
 
 impl EsMuxer {
     /// A muxer for `codecs`; track `i` goes on PID `FIRST_ES_PID + i`. The PCR is carried by
     /// the first video track, or by track 0 when there is no video.
     pub fn new(codecs: &[EsCodec]) -> Result<Self, EsMuxError> {
+        Self::with_pmt_version(codecs, 0)
+    }
+
+    /// A muxer for `codecs` that takes over from `previous` (the codecs of a source changed
+    /// mid-stream): the continuity counters of PAT, PMT and every PID that stays go on, the
+    /// PMT gets the next version, the PCR never goes back and the first packet of every
+    /// elementary stream PID carries `discontinuity_indicator`. The caller keeps its
+    /// timestamps on the same extended timeline.
+    pub fn continuing(codecs: &[EsCodec], previous: &EsMuxer) -> Result<Self, EsMuxError> {
+        let mut next = Self::with_pmt_version(codecs, (previous.pmt_version + 1) & 0x1F)?;
+        next.pat_cc = previous.pat_cc;
+        next.pmt_cc = previous.pmt_cc;
+        for track in &mut next.tracks {
+            if let Some(old) = previous.tracks.iter().find(|t| t.pid == track.pid) {
+                track.cc = old.cc;
+            }
+            track.discontinuity = true;
+        }
+        next.newest = previous.newest;
+        next.last_pcr = previous.last_pcr;
+        next.last_pcr_base = previous.last_pcr_base;
+        Ok(next)
+    }
+
+    fn with_pmt_version(codecs: &[EsCodec], pmt_version: u8) -> Result<Self, EsMuxError> {
         if codecs.is_empty() || codecs.len() > MAX_TRACKS {
             return Err(EsMuxError::TrackCount(codecs.len()));
         }
@@ -158,6 +188,7 @@ impl EsMuxer {
                 stream_id,
                 video: codec.is_video(),
                 cc: 0,
+                discontinuity: false,
             });
         }
         let pcr_index = codecs.iter().position(EsCodec::is_video).unwrap_or(0);
@@ -179,7 +210,7 @@ impl EsMuxer {
         .unwrap_or_default();
         let pmt = Pmt {
             program_number: PROGRAM_NUMBER,
-            version: 0,
+            version: pmt_version,
             current_next: true,
             section_number: 0,
             last_section_number: 0,
@@ -207,6 +238,7 @@ impl EsMuxer {
             newest: None,
             last_pcr: None,
             last_pcr_base: 0,
+            pmt_version,
         })
     }
 
@@ -282,15 +314,12 @@ impl EsMuxer {
         let mut rest = pes.as_slice();
         let mut first = true;
         while !rest.is_empty() {
-            let used = write_packet(
-                out,
-                pid,
-                first,
-                track.cc,
-                if first { pcr } else { None },
-                first && keyframe,
-                rest,
-            );
+            let flags = PacketFlags {
+                pcr: if first { pcr } else { None },
+                rai: first && keyframe,
+                discontinuity: first && std::mem::take(&mut track.discontinuity),
+            };
+            let used = write_packet(out, pid, first, track.cc, flags, rest);
             track.cc = (track.cc + 1) & 0x0F;
             rest = &rest[used..];
             first = false;
@@ -346,7 +375,12 @@ impl EsMuxer {
     fn write_pcr_packet(&mut self, pcr: u64, out: &mut Vec<u8>) {
         let pid = self.pcr_pid();
         let cc = self.tracks[0].cc.wrapping_sub(1) & 0x0F;
-        write_packet(out, pid, false, cc, Some(pcr), false, &[]);
+        let flags = PacketFlags {
+            pcr: Some(pcr),
+            rai: false,
+            discontinuity: false,
+        };
+        write_packet(out, pid, false, cc, flags, &[]);
     }
 }
 
@@ -374,20 +408,34 @@ fn write_pes_header(stream_id: u8, pts: u64, dts: u64, video: bool, len: usize, 
     }
 }
 
+/// The adaptation field flags of one packet.
+#[derive(Debug, Clone, Copy)]
+struct PacketFlags {
+    /// PCR (27 MHz, extended: written modulo the PCR wrap).
+    pcr: Option<u64>,
+    /// `random_access_indicator`.
+    rai: bool,
+    /// `discontinuity_indicator`.
+    discontinuity: bool,
+}
+
 /// Appends one TS packet carrying as much of `payload` as fits; returns the bytes taken. The
-/// adaptation field carries `pcr` (27 MHz, extended: written modulo the PCR wrap), the random
-/// access indicator and the stuffing of a short last packet. An empty payload makes an
-/// adaptation-only packet.
+/// adaptation field carries the [`PacketFlags`] and the stuffing of a short last packet. An
+/// empty payload makes an adaptation-only packet.
 fn write_packet(
     out: &mut Vec<u8>,
     pid: u16,
     pusi: bool,
     cc: u8,
-    pcr: Option<u64>,
-    rai: bool,
+    flags: PacketFlags,
     payload: &[u8],
 ) -> usize {
-    let flags_needed = pcr.is_some() || rai;
+    let PacketFlags {
+        pcr,
+        rai,
+        discontinuity,
+    } = flags;
+    let flags_needed = pcr.is_some() || rai || discontinuity;
     let af_min = if flags_needed {
         2 + if pcr.is_some() { 6 } else { 0 }
     } else {
@@ -412,6 +460,9 @@ fn write_packet(
         out.push((af_len - 1) as u8);
         if af_len > 1 {
             let mut flags = 0u8;
+            if discontinuity {
+                flags |= 0x80;
+            }
             if rai {
                 flags |= 0x40;
             }
@@ -965,6 +1016,62 @@ mod tests {
         // After the start-up, no gap exceeds 40 ms.
         let max = gaps[3..].iter().max().copied().unwrap_or(0);
         assert!(max <= 40 * 27_000, "max gap {max}");
+    }
+
+    #[test]
+    fn a_continuing_muxer_keeps_counters_and_bumps_the_pmt_version() {
+        let mut first = EsMuxer::new(&[EsCodec::H264, EsCodec::Aac(aac())]).unwrap();
+        let mut out = Vec::new();
+        let frame = |track, ts: u64, keyframe| EsFrame {
+            track,
+            pts: ts,
+            dts: ts,
+            keyframe,
+            data: &[0x55; 300],
+        };
+        for i in 0..5u64 {
+            first.write(&frame(0, 90_000 + i * 3600, i == 0), i * 3600, &mut out);
+            first.write(&frame(1, 90_000 + i * 3600, true), i * 3600, &mut out);
+        }
+        // The video codec changes (H.264 to H.265); audio stays on its PID.
+        let mut next = EsMuxer::continuing(&[EsCodec::H265, EsCodec::Aac(aac())], &first).unwrap();
+        for i in 5..10u64 {
+            next.write(&frame(0, 90_000 + i * 3600, i == 5), i * 3600, &mut out);
+            next.write(&frame(1, 90_000 + i * 3600, true), i * 3600, &mut out);
+        }
+        let mut last_cc: std::collections::HashMap<u16, u8> = Default::default();
+        let mut last_pcr = 0;
+        let mut versions = Vec::new();
+        let mut asm = SectionAssembler::new();
+        let mut discontinuities = Vec::new();
+        for p in packets(&out) {
+            if p.has_payload()
+                && let Some(prev) = last_cc.insert(p.pid(), p.cc())
+            {
+                assert_eq!(p.cc(), (prev + 1) & 0x0F, "CC on PID {:#x}", p.pid());
+            }
+            if let Some(pcr) = p.pcr() {
+                assert!(pcr.to_27mhz() > last_pcr, "PCR monotonic");
+                last_pcr = pcr.to_27mhz();
+            }
+            if p.discontinuity() {
+                discontinuities.push(p.pid());
+            }
+            if p.pid() == PMT_PID {
+                asm.push(&p, |s| {
+                    let pmt = Pmt::parse(s).unwrap();
+                    if versions.last() != Some(&pmt.version) {
+                        versions.push(pmt.version);
+                    }
+                    assert_eq!(
+                        pmt.streams[0].stream_type,
+                        if pmt.version == 0 { 0x1B } else { 0x24 }
+                    );
+                });
+            }
+        }
+        assert_eq!(versions, [0, 1]);
+        assert_eq!(discontinuities, [0x100, 0x101]);
     }
 
     #[test]

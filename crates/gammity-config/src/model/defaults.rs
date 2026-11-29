@@ -107,6 +107,11 @@ default_value!(hls_live_edge_segments: u32 = 3);
 default_value!(srt_latency_ms: u32 = 120);
 default_value!(srt_connect_timeout_s: u32 = 5);
 default_value!(rtsp_connect_timeout_s: u32 = 5);
+
+// rtmp
+default_value!(rtmp_app: String = "live".to_owned());
+default_value!(rtmp_max_connections: u32 = 256);
+default_value!(rtmp_max_connections_per_ip: u32 = 16);
 default_value!(image_width: u32 = 1280);
 default_value!(image_height: u32 = 720);
 default_value!(image_fps: u32 = 25);
@@ -128,6 +133,7 @@ default_value!(udp_ttl: u8 = 32);
 default_value!(udp_packets_per_datagram: u8 = 7);
 default_value!(udp_ts_size: u16 = 188);
 default_value!(segment_s: u32 = 4);
+default_value!(segmented_idle_s: u32 = 120);
 default_value!(hls_window: u32 = 5);
 default_value!(preview_interval_s: u32 = 30);
 default_value!(preview_cache_s: u32 = 10);

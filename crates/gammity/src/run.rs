@@ -139,7 +139,8 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         .with_previews(engine.play().previews().clone())
         .with_quality(engine.quality().clone())
         .with_adapters(engine.adapters().clone())
-        .with_cas(engine.cas().clone());
+        .with_cas(engine.cas().clone())
+        .with_rtmp(engine.rtmp().clone());
     let mut eit = epg::EitGenerators::new(epg.store().clone(), &tracker, &cancel);
     api.start();
     crate::update_check::spawn(

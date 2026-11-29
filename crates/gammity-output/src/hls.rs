@@ -45,6 +45,15 @@
 //! Sequence numbers start at the current Unix time in seconds, so they keep increasing over
 //! output restarts (a segment name never refers to other content, which is what makes the
 //! long, immutable cache lifetime of segments safe).
+//!
+//! With `on_demand: true` the segmenter only runs while somebody watches. The output starts
+//! idle (status `idle`, no segments held); the first admitted request wakes it, and a
+//! request for a playlist waits (bounded by `2 * segment_s + 5` seconds, concurrent
+//! requests share the wait) until the playlist can be served. After `idle_s` seconds
+//! without a request the segmenter stops and every segment is freed. The next request
+//! starts it again; the media sequence keeps increasing and the first new segment carries
+//! an `#EXT-X-DISCONTINUITY` (fMP4: a new period with its own `#EXT-X-MAP`), so a player
+//! that kept polling resynchronises.
 
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -57,17 +66,19 @@ use gammity_core::{
     Output, OutputCtx, OutputError, OutputFactory, OutputId, OutputStatus, RecvError,
     SessionProtocol, StreamId,
 };
-use gammity_segment::subtitles::{Selection, SubtitleStore, webvtt};
+use gammity_segment::subtitles::{Selection, SubtitlePipeline, SubtitleStore, webvtt};
 use gammity_segment::{
-    CmafStore, CmafStoreConfig, Cutter, CutterConfig, SegmentStore, StoreConfig, hls_playlist,
+    CmafStore, CmafStoreConfig, Cutter, CutterConfig, Segment, SegmentStore, StoreConfig,
+    hls_playlist,
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::ad_markers::{AdMarkers, SharedTimeline, hls_style};
 use crate::segmented::{
-    ClientSessions, CmafPipeline, SegmentAdmission, SegmentClient, SubtitleOffer, base_path,
-    first_sequence, parse_sequence, ready_segments, srt_download, subtitle_pipeline,
-    subtitle_selection, ts_window, valid_subtitle_name, valid_track_key,
+    ClientSessions, CmafPipeline, CmafResume, DemandGate, SegmentAdmission, SegmentClient,
+    SubtitleOffer, base_path, first_sequence, parse_sequence, ready_segments, srt_download,
+    subtitle_pipeline, subtitle_selection, subtitle_store, ts_window, valid_subtitle_name,
+    valid_track_key,
 };
 use crate::{OutputBuildError, PlayRegistry};
 use gammity_segment::scte35::HlsMarkers;
@@ -105,6 +116,16 @@ pub enum HlsResource {
 }
 
 impl HlsResource {
+    /// Whether this is a playlist (a request that may wait for the first segments of an
+    /// on-demand output).
+    #[must_use]
+    pub fn is_playlist(&self) -> bool {
+        matches!(
+            self,
+            Self::Playlist | Self::TsMedia | Self::MediaPlaylist(_)
+        )
+    }
+
     /// Parses the last path element.
     #[must_use]
     pub fn parse(name: &str) -> Option<Self> {
@@ -206,6 +227,8 @@ pub struct HlsEndpoint {
     clients: ClientSessions,
     /// SCTE-35 ad markers in the media playlists.
     ads: Option<(HlsMarkers, SharedTimeline)>,
+    /// Present for an on-demand output.
+    gate: Option<Arc<DemandGate>>,
 }
 
 impl HlsEndpoint {
@@ -249,6 +272,43 @@ impl HlsEndpoint {
         self.clients.len()
     }
 
+    /// Whether the output runs on demand (see the module documentation).
+    pub fn on_demand(&self) -> bool {
+        self.gate.is_some()
+    }
+
+    /// Whether the segmenter of an on-demand output is running and holds enough segments to
+    /// serve a playlist (`true` for an output that is not on demand and has them).
+    pub fn is_ready(&self) -> bool {
+        self.can_answer()
+    }
+
+    fn can_answer(&self) -> bool {
+        match &self.fmp4 {
+            None => self.store.playlist_segments().len() >= MIN_SEGMENTS,
+            Some(fmp4) => {
+                fmp4.unsupported
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .is_some()
+                    || ready_segments(&fmp4.store, MIN_SEGMENTS).is_some()
+            }
+        }
+    }
+
+    /// Registers a request for an on-demand output (it wakes an idle segmenter) and, for a
+    /// playlist, waits until the segmenter can answer (at most `2 * segment_s + 5` seconds).
+    /// Does nothing for an output that is not on demand. Call it once the request is
+    /// admitted and before [`Self::serve`].
+    pub async fn demand(&self, resource: &HlsResource) {
+        if let Some(gate) = &self.gate {
+            gate.touch();
+            if resource.is_playlist() {
+                gate.wait_ready().await;
+            }
+        }
+    }
+
     fn not_ready(&self) -> HlsReply {
         HlsReply::NotReady {
             retry_after_s: self.segment_s.max(1),
@@ -259,6 +319,9 @@ impl HlsEndpoint {
     pub fn serve(&self, resource: HlsResource, client: HlsClient, head: bool) -> HlsReply {
         if self.cancel.is_cancelled() {
             return HlsReply::NotFound;
+        }
+        if let Some(gate) = &self.gate {
+            gate.touch();
         }
         let reply = match &self.fmp4 {
             None => self.serve_ts(&resource, &client),
@@ -550,6 +613,8 @@ pub struct HlsFactory {
     registry: PlayRegistry,
     ad_markers: HlsMarkers,
     split_at_cues: bool,
+    on_demand: bool,
+    idle_s: u32,
 }
 
 impl HlsFactory {
@@ -577,6 +642,8 @@ impl HlsFactory {
             registry,
             ad_markers: hls_style(cfg.ad_markers),
             split_at_cues: cfg.split_at_cues,
+            on_demand: cfg.on_demand,
+            idle_s: cfg.idle_s,
         })
     }
 
@@ -599,6 +666,82 @@ struct HlsTask {
     factory: HlsFactory,
 }
 
+/// What runs while the segmenter is active: the cutter (or the CMAF pipeline) and what feeds
+/// on its segments. An on-demand output makes a new one at every start.
+struct HlsRun {
+    cutter: Cutter,
+    finished: Vec<Segment>,
+    pipeline: Option<CmafPipeline>,
+    subs: Option<SubtitlePipeline>,
+    ads: Option<AdMarkers>,
+}
+
+impl HlsRun {
+    fn start(
+        f: &HlsFactory,
+        fmp4: Option<&Fmp4>,
+        sub_store: Option<&Arc<SubtitleStore>>,
+        ad_timeline: Option<&SharedTimeline>,
+        resume: CmafResume,
+    ) -> Self {
+        let mut subs = subtitle_pipeline(f.subtitles.as_ref(), sub_store, &f.stream);
+        let mut ads = ad_timeline.map(|t| AdMarkers::resume(t.clone(), f.split_at_cues));
+        let pipeline = fmp4.map(|m| {
+            CmafPipeline::resume(
+                f.segment_s,
+                Arc::clone(&m.store),
+                Arc::clone(&m.unsupported),
+                resume,
+            )
+            .with_subtitles(subs.take())
+            .with_ad_markers(ads.take())
+        });
+        Self {
+            cutter: Cutter::new(CutterConfig::new(Duration::from_secs(u64::from(
+                f.segment_s,
+            )))),
+            finished: Vec::new(),
+            pipeline,
+            subs,
+            ads,
+        }
+    }
+
+    /// Moves finished segments into the stores.
+    fn drain(&mut self, store: &SegmentStore, status: &tokio::sync::watch::Sender<OutputStatus>) {
+        match self.pipeline.as_mut() {
+            Some(p) => p.drain(status),
+            None => {
+                for segment in self.finished.drain(..) {
+                    match (self.subs.as_mut(), self.ads.as_ref()) {
+                        (None, None) => {
+                            store.push(segment);
+                        }
+                        (subs, ads) => {
+                            let window = ts_window(&segment);
+                            let sequence = store.push(segment.clone());
+                            if let Some(a) = ads {
+                                a.on_segment(sequence, &segment);
+                            }
+                            if let Some(p) = subs {
+                                p.push(&segment, sequence, window);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Waits for a request while the on-demand segmenter is idle; never resolves otherwise.
+async fn requested(watcher: &mut Option<crate::segmented::DemandWatcher>, idle: bool) {
+    match watcher {
+        Some(w) if idle => w.requested().await,
+        _ => std::future::pending().await,
+    }
+}
+
 #[async_trait]
 impl Output for HlsTask {
     async fn run(self: Box<Self>, ctx: OutputCtx) -> Result<(), OutputError> {
@@ -618,34 +761,29 @@ impl Output for HlsTask {
             store: Arc::new(CmafStore::new(CmafStoreConfig::new(f.window))),
             unsupported: Arc::new(RwLock::new(None)),
         });
-        let mut subs = subtitle_pipeline(f.subtitles.as_ref(), f.window, &f.stream);
-        let subtitles = subs.as_ref().map(|p| Arc::clone(p.store()));
-        let mut ads = (f.ad_markers != HlsMarkers::None || f.split_at_cues)
-            .then(|| AdMarkers::new(f.window, f.split_at_cues));
-        let shared = ads
-            .as_ref()
+        let sub_store = subtitle_store(f.subtitles.as_ref(), f.window);
+        let ad_timeline = (f.ad_markers != HlsMarkers::None || f.split_at_cues)
+            .then(|| AdMarkers::new(f.window, f.split_at_cues).timeline());
+        let shared = ad_timeline
+            .clone()
             .filter(|_| f.ad_markers != HlsMarkers::None)
-            .map(|a| (f.ad_markers, a.timeline()));
-        let mut pipeline = fmp4.as_ref().map(|m| {
-            CmafPipeline::new(
-                f.segment_s,
-                Arc::clone(&m.store),
-                Arc::clone(&m.unsupported),
-            )
-            .with_subtitles(subs.take())
-            .with_ad_markers(ads.take())
-        });
+            .map(|t| (f.ad_markers, t));
+        let gate = f
+            .on_demand
+            .then(|| DemandGate::new(f.idle_s, f.segment_s, cancel.clone()));
+        let mut watcher = gate.as_ref().map(DemandGate::watcher);
         let endpoint = Arc::new(HlsEndpoint {
             base: f.base.clone(),
             stream: f.stream.clone(),
             output: f.output.clone(),
             store: Arc::clone(&store),
             fmp4,
-            subtitles,
+            subtitles: sub_store.clone(),
             offer: f.offer,
             segment_s: f.segment_s,
             cancel: cancel.clone(),
             ads: shared,
+            gate: gate.clone(),
             clients: ClientSessions::new(
                 f.stream.clone(),
                 f.output.clone(),
@@ -661,58 +799,89 @@ impl Output for HlsTask {
             .hls()
             .register(Arc::clone(&endpoint))
             .map_err(|e| OutputError::Other(e.to_string()))?;
-        status.send_replace(OutputStatus::Running);
 
-        let mut cutter = Cutter::new(CutterConfig::new(Duration::from_secs(u64::from(
-            f.segment_s,
-        ))));
-        let mut finished = Vec::new();
+        let start = |resume: CmafResume| {
+            HlsRun::start(
+                f,
+                endpoint.fmp4.as_ref(),
+                sub_store.as_ref(),
+                ad_timeline.as_ref(),
+                resume,
+            )
+        };
+        let mut resume = CmafResume::default();
+        // `None` while an on-demand output is idle.
+        let mut run = if f.on_demand {
+            status.send_replace(OutputStatus::Idle);
+            None
+        } else {
+            status.send_replace(OutputStatus::Running);
+            Some(start(resume))
+        };
         let mut sweep = tokio::time::interval(SWEEP_INTERVAL);
         sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => break,
-                _ = sweep.tick() => endpoint.expire_sessions(Instant::now()),
-                received = bus.recv() => match (received, pipeline.as_mut()) {
-                    (Ok(chunk), Some(p)) => p.push(chunk.data(), chunk.recv()),
-                    (Ok(chunk), None) => {
-                        if let Some(a) = ads.as_mut() {
-                            a.push(chunk.data(), &mut cutter);
+                _ = sweep.tick() => {
+                    endpoint.expire_sessions(Instant::now());
+                    if run.is_some()
+                        && let Some(w) = watcher.as_mut()
+                        && w.idle_expired()
+                    {
+                        // Nobody asked for `idle_s`: stop, and free everything held.
+                        if let Some(p) = run.take().and_then(|r| r.pipeline) {
+                            resume = p.resume_state();
                         }
-                        cutter.push(chunk.data(), chunk.recv(), &mut finished);
+                        store.clear();
+                        if let Some(m) = &endpoint.fmp4 {
+                            m.store.clear();
+                            *m.unsupported.write().unwrap_or_else(PoisonError::into_inner) = None;
+                        }
+                        if let Some(s) = &sub_store {
+                            s.clear();
+                        }
+                        w.gate().set_ready(false);
+                        status.send_replace(OutputStatus::Idle);
+                        tracing::debug!(stream = %f.stream, output = %f.output, "on-demand HLS output idle: segments freed");
                     }
-                    (Err(RecvError::Lagged(n)), p) => {
+                }
+                () = requested(&mut watcher, run.is_none()) => {
+                    run = Some(start(resume));
+                    status.send_replace(OutputStatus::Running);
+                    tracing::debug!(stream = %f.stream, output = %f.output, "on-demand HLS output started");
+                }
+                received = bus.recv() => match (received, run.as_mut()) {
+                    (Err(RecvError::Closed), _) => break,
+                    // Idle: nothing is kept; the chunks are only taken off the bus.
+                    (_, None) => {}
+                    (Ok(chunk), Some(r)) => match r.pipeline.as_mut() {
+                        Some(p) => p.push(chunk.data(), chunk.recv()),
+                        None => {
+                            if let Some(a) = r.ads.as_mut() {
+                                a.push(chunk.data(), &mut r.cutter);
+                            }
+                            r.cutter.push(chunk.data(), chunk.recv(), &mut r.finished);
+                        }
+                    },
+                    (Err(RecvError::Lagged(n)), Some(r)) => {
                         stats.lag_events.inc();
                         stats.dropped_chunks.add(n);
-                        match p {
+                        match r.pipeline.as_mut() {
                             Some(p) => p.lagged(),
-                            None => cutter.discontinuity(&mut finished),
+                            None => r.cutter.discontinuity(&mut r.finished),
                         }
                     }
-                    (Err(RecvError::Closed), _) => break,
                 },
             }
-            match pipeline.as_mut() {
-                Some(p) => p.drain(&status),
-                None => {
-                    for segment in finished.drain(..) {
-                        match (subs.as_mut(), ads.as_ref()) {
-                            (None, None) => {
-                                store.push(segment);
-                            }
-                            (subs, ads) => {
-                                let window = ts_window(&segment);
-                                let sequence = store.push(segment.clone());
-                                if let Some(a) = ads {
-                                    a.on_segment(sequence, &segment);
-                                }
-                                if let Some(p) = subs {
-                                    p.push(&segment, sequence, window);
-                                }
-                            }
-                        }
-                    }
+            if let Some(r) = run.as_mut() {
+                r.drain(&store, &status);
+                if let Some(w) = &watcher
+                    && !w.gate().is_ready()
+                    && endpoint.can_answer()
+                {
+                    w.gate().set_ready(true);
                 }
             }
         }

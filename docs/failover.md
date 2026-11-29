@@ -11,7 +11,7 @@ counts as unavailable while one of the `fail_on` conditions holds:
 
 | Condition | Holds when |
 | --- | --- |
-| `no_data` | no packets, or no elementary-stream packets, for a second |
+| `no_data` | no packets, or no elementary-stream packets, for `no_data_after_ms` (default 2 s for network inputs, 1 s for the others) |
 | `no_psi` | the PAT or the PMT of the selected program is not known |
 | `scrambled` | the program is scrambled (after descrambling, for inputs that descramble) |
 | `cc_errors` | at least 10 continuity errors per second |
@@ -36,10 +36,15 @@ needed for the return). The other inputs are started only when needed:
 
 - when the input on air has been unavailable for `start_delay_s` (`preparing`);
 - when the input on air is **degraded** (`cc_errors` or `low_bitrate`, whether or not those are in
-  `fail_on`) and `warm_on_degraded` is on (the default). The stream does not switch for that; it
-  only starts the backup, so that a failure that follows is switched seamlessly. When the input on
-  air recovers, the backup stops again `warm_grace_s` (default 10) after the last degraded moment;
+  `fail_on`) and you turned `warm_on_degraded` on (it is off by default). The stream does not
+  switch for that; it only starts the backup, so that a failure that follows is switched
+  seamlessly. When the input on air recovers, the backup stops again `warm_grace_s` (default 10)
+  after the last degraded moment;
 - always, with `warm_standby: true`.
+
+By default backups are therefore cold: a short `no_data` blip or a burst of continuity errors on
+the input on air does not start them, and they only open their source once the input on air is
+really failing.
 
 While standby inputs are being prepared, the input a switch would most likely go to is also warmed
 up (buffered, see below), so its newest keyframe is ready when the switch is decided.
@@ -48,8 +53,18 @@ up (buffered, see below), so its newest keyframe is ready when the switch is dec
 the source (an HTTP or SRT connection, a multicast join) and a little CPU (the analyzer and, while
 warming up, the keyframe scanner and about one GOP of buffer, a few MB at most). With
 `warm_standby` that is paid for every backup of every stream all the time. `warm_on_degraded` pays
-it only while the input on air shows trouble, which is usually a short time; turn it off when the
-backup source is expensive to open (for example a paid or rate-limited origin).
+it only while the input on air shows trouble, which is usually a short time. It is off by default,
+so that backup sources (which may be paid or rate-limited, and are often unreachable when nobody
+needs them) are opened only when the input on air is failing.
+
+**Logging.** An input that is not on air stays out of the log about its own health: no "input
+unavailable/available" and no "lost, retrying" lines for a backup or for a higher priority input
+that is down; those go to debug level. The API, the dashboard (health, error counters, events) and
+the metrics keep showing them. At info, warn and error level the log has the input on air going
+unavailable or available, one line when a standby is being prepared, every input switch (with
+`from`, `to` and the reason), "all inputs failed", and an input that fails while a switch to it has
+been decided. A source on air that keeps failing to reconnect logs the first loss as a warning and
+then one "still retrying" line per minute, with the number of failed attempts, until it recovers.
 
 ## How a switch is made
 
@@ -141,12 +156,13 @@ running streams without a restart.
 | --- | --- | --- |
 | `down_after_s` | 5 | seconds the input on air must be unavailable before the stream fails over |
 | `return_after_s` | 10 | seconds a higher priority input must be healthy before the stream returns |
+| `no_data_after_ms` | per type | `no_data`: milliseconds without data (or without elementary-stream data) before an input counts as `no_data`, 200 to 30000. Default 2000 for `http`, `hls`, `srt` and `rtsp` inputs (short TCP stalls of a source are common and recover by themselves) and 1000 for `udp`, `dvb`, `file`, `image` and `stream`; an explicit value applies to every input of the stream |
 | `initial_delay_s` | per type | grace after an input starts before it can count as unavailable |
-| `start_delay_s` | 5 | seconds of unavailability before standby inputs are started |
+| `start_delay_s` | 5 | seconds of unavailability before standby inputs are started; with `no_data` it counts from the last packet, so a `start_delay_s` shorter than the `no_data` window still warms the backup before the failover |
 | `on_all_failed` | `keep_last` | `keep_last` or `stop` when every input failed |
 | `warm_standby` | false | keep every input running |
 | `fail_on` | `no_data`, `no_psi` | conditions that make an input unavailable |
-| `warm_on_degraded` | true | start the backup while the input on air is degraded |
+| `warm_on_degraded` | false | start the backup while the input on air is degraded |
 | `warm_grace_s` | 10 | how long such a backup keeps running after the input recovered |
 | `low_bitrate_percent` | 50 | `low_bitrate`: share of the recent average bitrate |
 | `low_bitrate_s` | 3 | `low_bitrate`: how long the bitrate must stay below it |

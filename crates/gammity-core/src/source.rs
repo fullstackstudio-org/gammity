@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use tokio::sync::watch;
@@ -207,6 +208,32 @@ pub enum SourceError {
     Other(String),
 }
 
+/// Whether anybody is actually using a shared source right now: a stream that has it on air, or
+/// is switching to it. Sources read it to decide how loudly to log their own trouble: a backup
+/// that nobody uses logs its reconnects at debug level only.
+///
+/// The registry keeps one per source; every [`crate::SourceSubscription`] can raise it
+/// ([`crate::SourceSubscription::set_on_air`]), so a source shared by two streams is on air as
+/// long as either of them uses it.
+#[derive(Debug, Clone, Default)]
+pub struct AirState(Arc<AtomicUsize>);
+
+impl AirState {
+    /// True while at least one subscriber uses the source.
+    #[must_use]
+    pub fn is_on_air(&self) -> bool {
+        self.0.load(Ordering::Relaxed) > 0
+    }
+
+    pub(crate) fn raise(&self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn lower(&self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// Everything a running source gets from the registry.
 #[derive(Debug)]
 pub struct SourceCtx {
@@ -222,9 +249,18 @@ pub struct SourceCtx {
     pub cancel: CancellationToken,
     /// Counters of this source (shared over restarts).
     pub stats: Arc<SourceStats>,
+    /// Whether the source is in use (on air); see [`AirState`]. Prefer [`SourceCtx::on_air`].
+    pub air: AirState,
 }
 
 impl SourceCtx {
+    /// True while a stream has this source on air or is switching to it. A source that is not
+    /// on air (a standby) must not log its own connection trouble above debug level.
+    #[must_use]
+    pub fn on_air(&self) -> bool {
+        self.air.is_on_air()
+    }
+
     /// Publishes a chunk on the source bus and counts it.
     #[inline]
     pub fn publish(&self, chunk: TsChunk) {

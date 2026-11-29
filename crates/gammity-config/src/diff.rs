@@ -23,6 +23,9 @@
 //! running streams get the new values); `settings.threads` and the bus sizes need a process
 //! restart.
 //!
+//! `rtmp` restarts only the RTMP server ([`SectionAction::RestartRtmpServer`]): connected
+//! publishers reconnect, streams keep running.
+//!
 //! `cas` entries work the same way with [`SectionAction::ReconnectCas`] (`cas[cas1]`); a
 //! changed `scramble` of a stream restarts that stream.
 //!
@@ -167,6 +170,8 @@ pub enum Section {
     Softcam,
     /// `cas`; the changed entries are named in [`SectionDiff::fields`].
     Cas,
+    /// `rtmp`.
+    Rtmp,
 }
 
 impl Section {
@@ -185,6 +190,7 @@ impl Section {
             Self::Adapters => "adapters",
             Self::Softcam => "softcam",
             Self::Cas => "cas",
+            Self::Rtmp => "rtmp",
         }
     }
 }
@@ -210,6 +216,9 @@ pub enum SectionAction {
     /// scrambled services extend their crypto period until the channel is back and do not
     /// restart.
     ReconnectCas,
+    /// The RTMP server restarts with the new settings: connected publishers are
+    /// disconnected and reconnect; streams do not restart.
+    RestartRtmpServer,
 }
 
 impl SectionAction {
@@ -224,6 +233,7 @@ impl SectionAction {
             Self::ReconcileAdapters => "reconcile_adapters",
             Self::ReconnectCam => "reconnect_cam",
             Self::ReconnectCas => "reconnect_cas",
+            Self::RestartRtmpServer => "restart_rtmp_server",
         }
     }
 }
@@ -509,6 +519,11 @@ fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
         Section::Monitoring,
         old.monitoring != new.monitoring,
         SectionAction::Live,
+    );
+    whole(
+        Section::Rtmp,
+        old.rtmp != new.rtmp,
+        SectionAction::RestartRtmpServer,
     );
     let cams = softcam_fields(old, new);
     if !cams.is_empty() {
@@ -935,5 +950,21 @@ mod tests {
             changes(&d),
             vec![("a", StreamChange::Restart), ("b", StreamChange::Restart)]
         );
+    }
+
+    #[test]
+    fn rtmp_changes_restart_only_the_rtmp_server() {
+        let a = config(&stream("a", OUT_UDP), "");
+        let b = config(
+            &stream("a", OUT_UDP),
+            r#""rtmp": { "listeners": [{ "bind": "127.0.0.1:19350" }], "app": "in" },"#,
+        );
+        let d = diff(&a, &b);
+        assert_eq!(d.stream("a"), Some(StreamChange::Unchanged));
+        assert!(d.needs(SectionAction::RestartRtmpServer));
+        assert!(!d.needs(SectionAction::RestartStreams));
+        assert_eq!(d.sections.len(), 1);
+        assert_eq!(d.sections[0].section, Section::Rtmp);
+        assert_eq!(d.sections[0].fields, vec!["rtmp"]);
     }
 }

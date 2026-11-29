@@ -88,7 +88,7 @@ canonical form and win over URL options.
 | `#sap`, `#join`, `#reload=HHMM`, `#ts_size=204` | `sap`, `join`, `reload: "HHMM"`, `ts_size: 204` |
 | `#cbr=` | `cbr_kbps` |
 | HTTP Play (HTTP-TS) | `{ "type": "http_ts" }`, served at `/play/<id>` on listeners with the `play` role |
-| HTTP Play HLS | `{ "type": "hls" }` at `/hls/<id>/index.m3u8`; DASH (`{ "type": "dash" }`) has no Astra counterpart |
+| HTTP Play HLS | `{ "type": "hls" }` at `/hls/<id>/index.m3u8` (the import adds `on_demand: true`: the segmenter runs only while somebody watches, see [operations.md](operations.md#on-demand-hls-and-dash-outputs)); DASH (`{ "type": "dash" }`) has no Astra counterpart |
 | HTTP Play playlist with categories and logos | `http.playlist.enabled`, `streams[].category`, `logo`, `tvg_id` → `/playlist.m3u8` |
 | SRT output | `{ "type": "srt", "mode": "caller" or "listener", ... }` |
 | screenshots / mosaic | `{ "type": "preview" }` (JPEG via ffmpeg) and the dashboard mosaic `#/mosaic` |

@@ -74,6 +74,7 @@ struct Running {
     cancel: CancellationToken,
     task: JoinHandle<Result<(), OutputError>>,
     stats: Arc<OutputStats>,
+    status: watch::Receiver<OutputStatus>,
 }
 
 impl Running {
@@ -83,11 +84,12 @@ impl Running {
         let bus = StreamBusTx::new(1 << 16);
         let cancel = CancellationToken::new();
         let stats = Arc::new(OutputStats::default());
+        let (status_tx, status) = watch::channel(OutputStatus::Idle);
         let ctx = OutputCtx {
             stream_id: StreamId::new("s1"),
             output_id: OutputId::new("hls"),
             bus: bus.subscribe(),
-            status: watch::channel(OutputStatus::Idle).0,
+            status: status_tx,
             cancel: cancel.clone(),
             stats: Arc::clone(&stats),
         };
@@ -105,6 +107,7 @@ impl Running {
             cancel,
             task,
             stats,
+            status,
         }
     }
 
@@ -872,5 +875,213 @@ async fn ttml_alone_is_ignored_by_hls() {
     .await;
     // Nothing HLS offers is asked for: no subtitle pipeline at all.
     assert!(out.endpoint().subtitles().is_none());
+    out.stop().await;
+}
+
+/// Feeds `seconds` of 25 fps video in bursts of one second, with a pause between them.
+async fn feed_video(out: &Running, synth: &mut Synth, seconds: usize) {
+    for _ in 0..seconds {
+        out.send(&synth.frames(25)).await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+}
+
+fn media_sequence(playlist: &str) -> u64 {
+    playlist
+        .lines()
+        .find_map(|l| l.strip_prefix("#EXT-X-MEDIA-SEQUENCE:"))
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+fn discontinuity_sequence(playlist: &str) -> u64 {
+    playlist
+        .lines()
+        .find_map(|l| l.strip_prefix("#EXT-X-DISCONTINUITY-SEQUENCE:"))
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn on_demand_holds_nothing_until_the_first_request() {
+    let out = Running::start(
+        serde_json::json!({ "segment_s": 1, "window": 3, "on_demand": true, "idle_s": 60 }),
+    )
+    .await;
+    let ep = out.endpoint();
+    assert!(ep.on_demand());
+    assert_eq!(*out.status.borrow(), OutputStatus::Idle);
+    // The stream runs but nobody watches: no segments are cut or kept.
+    let mut synth = Synth::video(25, 25);
+    feed_video(&out, &mut synth, 8).await;
+    assert!(ep.store().is_empty());
+    assert_eq!(ep.store().memory(), 0);
+    assert!(!ep.is_ready());
+    assert_eq!(*out.status.borrow(), OutputStatus::Idle);
+
+    // The first request starts the segmenter and waits for the first segments; concurrent
+    // first requests share that wait.
+    let feed = feed_video(&out, &mut synth, 12);
+    let ((), (), (), ()) = tokio::join!(
+        ep.demand(&HlsResource::Playlist),
+        ep.demand(&HlsResource::Playlist),
+        ep.demand(&HlsResource::TsMedia),
+        feed,
+    );
+    assert_eq!(*out.status.borrow(), OutputStatus::Running);
+    let HlsReply::Playlist(text) = ep.serve(HlsResource::Playlist, client("10.0.0.1", "a"), false)
+    else {
+        panic!("no playlist after waiting");
+    };
+    assert!(
+        text.lines().filter(|l| l.ends_with(".ts")).count() >= 2,
+        "{text}"
+    );
+    out.stop().await;
+}
+
+#[tokio::test]
+async fn on_demand_stops_after_idle_s_and_frees_the_segments() {
+    let out = Running::start(
+        serde_json::json!({ "segment_s": 1, "window": 3, "on_demand": true, "idle_s": 1 }),
+    )
+    .await;
+    let ep = out.endpoint();
+    let mut synth = Synth::video(25, 25);
+    let feed = feed_video(&out, &mut synth, 8);
+    let ((), ()) = tokio::join!(ep.demand(&HlsResource::Playlist), feed);
+    assert!(ep.store().len() >= 2);
+    assert!(ep.store().memory() > 0);
+
+    // No more requests: the segmenter stops within a couple of seconds and holds nothing.
+    assert!(
+        wait_until(Duration::from_secs(6), || ep.store().is_empty()).await,
+        "{} segments left",
+        ep.store().len()
+    );
+    assert_eq!(ep.store().memory(), 0);
+    assert!(!ep.is_ready());
+    assert!(
+        wait_until(Duration::from_secs(2), || *out.status.borrow()
+            == OutputStatus::Idle)
+        .await
+    );
+    // Requests keep it running: a request every half second holds it open past idle_s.
+    let feed = feed_video(&out, &mut synth, 6);
+    let ((), ()) = tokio::join!(ep.demand(&HlsResource::Playlist), feed);
+    for _ in 0..5 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        ep.serve(HlsResource::Playlist, client("10.0.0.1", "a"), false);
+    }
+    assert!(
+        !ep.store().is_empty(),
+        "requests keep the segmenter running"
+    );
+    assert_eq!(*out.status.borrow(), OutputStatus::Running);
+    out.stop().await;
+}
+
+#[tokio::test]
+async fn on_demand_restart_keeps_the_media_sequence_increasing_with_a_discontinuity() {
+    let out = Running::start(
+        serde_json::json!({ "segment_s": 1, "window": 3, "on_demand": true, "idle_s": 1 }),
+    )
+    .await;
+    let ep = out.endpoint();
+    let mut synth = Synth::video(25, 25);
+    let feed = feed_video(&out, &mut synth, 8);
+    let ((), ()) = tokio::join!(ep.demand(&HlsResource::Playlist), feed);
+    let HlsReply::Playlist(first) = ep.serve(HlsResource::Playlist, client("10.0.0.1", "a"), false)
+    else {
+        panic!("no playlist");
+    };
+    let last_before = ep.store().latest().unwrap().sequence;
+    assert_eq!(discontinuity_sequence(&first), 0);
+    assert!(!first.contains("#EXT-X-DISCONTINUITY\n"), "{first}");
+
+    assert!(wait_until(Duration::from_secs(6), || ep.store().is_empty()).await);
+
+    let feed = feed_video(&out, &mut synth, 8);
+    let ((), ()) = tokio::join!(ep.demand(&HlsResource::Playlist), feed);
+    let HlsReply::Playlist(second) =
+        ep.serve(HlsResource::Playlist, client("10.0.0.1", "a"), false)
+    else {
+        panic!("no playlist after the restart");
+    };
+    assert!(
+        media_sequence(&second) > last_before,
+        "media sequence {} must pass {last_before}\n{second}",
+        media_sequence(&second)
+    );
+    assert!(
+        second.contains("#EXT-X-DISCONTINUITY\n") || discontinuity_sequence(&second) >= 1,
+        "{second}"
+    );
+    out.stop().await;
+}
+
+#[tokio::test]
+async fn on_demand_fmp4_restart_starts_a_new_period() {
+    let out = Running::start(serde_json::json!({
+        "segment_s": 1, "window": 3, "container": "fmp4", "on_demand": true, "idle_s": 1
+    }))
+    .await;
+    let ep = out.endpoint();
+    let data = crate::testing::read_fixture("hevc_ac3_spts.ts");
+    let feed = async {
+        for _ in 0..6 {
+            out.send(&data).await;
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    };
+    let video = HlsResource::MediaPlaylist("video".into());
+    let ((), ()) = tokio::join!(ep.demand(&video), feed);
+    let store = ep.cmaf_store().unwrap().clone();
+    let last_before = store.latest().unwrap().sequence;
+    let first_ordinal = store.latest().unwrap().period.ordinal;
+    assert!(wait_until(Duration::from_secs(6), || store.is_empty()).await);
+    assert_eq!(store.memory(), 0);
+
+    let feed = async {
+        for _ in 0..6 {
+            out.send(&data).await;
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    };
+    let video = HlsResource::MediaPlaylist("video".into());
+    let ((), ()) = tokio::join!(ep.demand(&video), feed);
+    let HlsReply::Playlist(media) = ep.serve(
+        HlsResource::MediaPlaylist("video".into()),
+        client("10.0.0.1", "a"),
+        false,
+    ) else {
+        panic!("no media playlist after the restart");
+    };
+    assert!(media_sequence(&media) > last_before, "{media}");
+    assert!(
+        discontinuity_sequence(&media) > first_ordinal || media.contains("#EXT-X-DISCONTINUITY\n"),
+        "period numbering continues: {media}"
+    );
+    out.stop().await;
+}
+
+#[tokio::test]
+async fn on_demand_request_that_times_out_waiting_gets_not_ready() {
+    // No data at all: the wait ends at 2 * segment_s + 5 seconds and the reply is a 503.
+    let out = Running::start(serde_json::json!({ "segment_s": 1, "on_demand": true })).await;
+    let ep = out.endpoint();
+    let waited = Instant::now();
+    ep.demand(&HlsResource::Playlist).await;
+    let waited = waited.elapsed();
+    assert!(
+        (Duration::from_millis(6900)..Duration::from_secs(9)).contains(&waited),
+        "{waited:?}"
+    );
+    assert_eq!(
+        ep.serve(HlsResource::Playlist, client("10.0.0.1", "a"), false),
+        HlsReply::NotReady { retry_after_s: 1 }
+    );
     out.stop().await;
 }

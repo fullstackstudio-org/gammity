@@ -274,7 +274,10 @@ async fn bus_events(
             StreamEventKind::SilenceEnd => WebhookEvent::SilenceEnd,
             StreamEventKind::LoudnessOutOfRange => WebhookEvent::LoudnessOutOfRange,
             StreamEventKind::LoudnessInRange => WebhookEvent::LoudnessInRange,
-            StreamEventKind::Stopped | StreamEventKind::Manual => continue,
+            StreamEventKind::Stopped
+            | StreamEventKind::Manual
+            | StreamEventKind::RtmpPublishStart
+            | StreamEventKind::RtmpPublishEnd => continue,
         };
         if !wants(cfg, kind) {
             continue;

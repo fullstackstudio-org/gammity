@@ -55,6 +55,10 @@ modified by
 #include <iomanip> // Logging
 #include <srt_compat.h>
 #include <csignal>
+#ifndef _WIN32
+#include <poll.h>   // gammity patch (idle multiplexer wait)
+#include <unistd.h> // gammity patch (idle multiplexer wait)
+#endif
 
 #include "channel.h"
 #include "core.h" // srt_logging:kmlog
@@ -896,6 +900,35 @@ int srt::CChannel::sendto(const sockaddr_any& addr, CPacket& packet, const socka
     packet.toHostByteOrder();
 
     return res;
+}
+
+// gammity patch (idle multiplexer wait): see CRcvQueue::worker_RetrieveUnit.
+bool srt::CChannel::waitReadable(int timeout_ms, int wake_fd) const
+{
+#ifndef _WIN32
+    pollfd fds[2];
+    fds[0].fd      = m_iSocket;
+    fds[0].events  = POLLIN;
+    fds[0].revents = 0;
+    fds[1].fd      = wake_fd;
+    fds[1].events  = POLLIN;
+    fds[1].revents = 0;
+    const int ret  = ::poll(fds, wake_fd >= 0 ? 2 : 1, timeout_ms);
+    if (ret < 0)
+        return true; // EINTR or an error: let recvfrom() decide, as before
+    if (fds[1].revents != 0)
+    {
+        char drain[64];
+        while (::read(wake_fd, drain, sizeof drain) > 0)
+        {
+        }
+    }
+    return fds[0].revents != 0;
+#else
+    (void)timeout_ms;
+    (void)wake_fd;
+    return true;
+#endif
 }
 
 srt::EReadStatus srt::CChannel::recvfrom(sockaddr_any& w_addr, CPacket& w_packet) const

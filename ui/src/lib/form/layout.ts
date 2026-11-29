@@ -10,6 +10,7 @@ export const PRIMARY: Record<string, string[]> = {
   'Input:hls': ['id', 'url', 'variant', 'priority', 'pnr', 'descramble'],
   'Input:srt': ['id', 'mode', 'host', 'port', 'passphrase', 'streamid', 'latency_ms', 'priority', 'pnr', 'descramble'],
   'Input:rtsp': ['id', 'url', 'transport', 'tracks', 'username', 'password', 'priority', 'timeout_s', 'descramble'],
+  'Input:rtmp': ['id', 'mode', 'name', 'key', 'publish', 'priority', 'timeout_s'],
   'Input:file': ['id', 'path', 'loop', 'pace', 'priority', 'pnr', 'descramble'],
   'Input:dvb': ['id', 'adapter', 'pnr', 'priority', 'timeout_s', 'descramble'],
   // What an adapter tunes to: the settings an operator knows from the transponder list first.
@@ -40,6 +41,7 @@ export const PRIMARY: Record<string, string[]> = {
   QualityDefaults: ['enabled', 'video', 'audio', 'keyframe_interval_s', 'black', 'freeze', 'silence', 'loudness'],
   // Settings pages: what each entry of a list shows first.
   Listener: ['bind', 'roles', 'tls'],
+  RtmpListener: ['bind', 'tls'],
   EpgSource: ['id', 'type', 'url', 'path', 'refresh_s', 'timeout_s', 'stream', 'adapter', 'input', 'days', 'timezone'],
   EpgExport: ['id', 'sources', 'file', 'http', 'gzip', 'days'],
   'AuthBackend:http': ['id', 'url', 'method', 'format', 'headers', 'timeout_ms', 'on_error'],
@@ -61,7 +63,7 @@ export const PRIMARY: Record<string, string[]> = {
 
 /** Types offered when adding an input or output (the reserved ones stay out of the menu). */
 export const OFFERED: Record<string, string[]> = {
-  Input: ['udp', 'http', 'hls', 'srt', 'rtsp', 'file', 'dvb'],
+  Input: ['udp', 'http', 'hls', 'srt', 'rtsp', 'rtmp', 'file', 'dvb'],
   Output: ['udp', 'http_ts', 'hls', 'dash', 'srt', 'preview', 'modulator'],
 };
 
@@ -71,6 +73,7 @@ export const TYPE_LABEL: Record<string, string> = {
   hls: 'HLS',
   srt: 'SRT',
   rtsp: 'RTSP',
+  rtmp: 'RTMP (publisher)',
   file: 'File',
   dvb: 'DVB adapter',
   dvbs: 'DVB-S (satellite)',

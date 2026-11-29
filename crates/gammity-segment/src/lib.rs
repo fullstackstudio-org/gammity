@@ -36,7 +36,9 @@ pub mod subtitles;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
 
-pub use cmaf::{CmafSegment, CmafStore, CmafStoreConfig, Packaged, Packager, PackagerConfig};
+pub use cmaf::{
+    CmafSegment, CmafStore, CmafStoreConfig, Packaged, Packager, PackagerConfig, PackagerResume,
+};
 pub use cutter::{Cutter, CutterConfig, PTS_HZ, Segment};
 pub use grab::KeyframeGrabber;
 pub use psi::{ProgramInfo, PsiTracker};

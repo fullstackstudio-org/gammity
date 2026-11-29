@@ -86,10 +86,13 @@ async fn input_url_credentials_never_reach_the_log_ring() {
     failing.set_fail_on_start(true);
 
     let registry = SourceRegistry::new(TaskTracker::new());
-    let _http = registry.subscribe(&http, Demand::all()).unwrap();
-    let _failing = registry
+    // Only sources that are on air log their trouble above debug level.
+    let mut http_sub = registry.subscribe(&http, Demand::all()).unwrap();
+    http_sub.set_on_air(true);
+    let mut failing_sub = registry
         .subscribe(&failing.as_factory(), Demand::all())
         .unwrap();
+    failing_sub.set_on_air(true);
 
     let lost = wait_for(&logs, "HTTP input lost").await;
     assert!(

@@ -10,10 +10,12 @@ use serde::{Deserialize, Serialize};
 
 mod cas;
 mod mux;
+mod rtmp;
 mod scte35;
 mod stats;
 pub use cas::*;
 pub use mux::*;
+pub use rtmp::*;
 pub use scte35::*;
 pub use stats::*;
 
@@ -872,7 +874,8 @@ pub struct StreamEventInfo {
     /// `scte35`; for descrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and
     /// `cam_down`; for quality monitoring `black_start`, `black_end`, `freeze_start`,
     /// `freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range` and
-    /// `loudness_in_range`.
+    /// `loudness_in_range`; for RTMP listener inputs `rtmp_publish_start` and
+    /// `rtmp_publish_end`.
     pub kind: String,
     /// The input concerned (the new input of a switch).
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -2185,7 +2188,8 @@ pub struct PlanItem {
     /// `update_live`, `restart`, `added` or `removed`; for services `added`, `removed`,
     /// `replaced` or `updated_si`; for adapters `added`, `removed`, `live`, `retune` or
     /// `restart`; for sections `live`, `rebind_listeners`, `restart_streams`,
-    /// `process_restart_required`, `reconnect_cam` or `reconnect_cas`.
+    /// `process_restart_required`, `reconnect_cam`, `reconnect_cas` or
+    /// `restart_rtmp_server`.
     pub action: String,
     /// How far this item reaches.
     pub severity: PlanSeverity,
@@ -2881,6 +2885,7 @@ struct ApiTypes {
     scte35_insert: Scte35InsertRequest,
     scte35_insert_result: Scte35InsertResult,
     scte35: Scte35Response,
+    rtmp: RtmpOverview,
 }
 
 /// The JSON schema of all API types (REST data and WebSocket messages).

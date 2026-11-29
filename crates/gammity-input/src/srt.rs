@@ -32,6 +32,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use gammity_config::model::SrtInput;
 use gammity_core::access::{AccessGate, AccessProtocol, AccessRequest, supervise_with};
+use gammity_core::repeat::{RetryLog, RetryNote};
 use gammity_core::stats::Counter;
 use gammity_core::{
     OutputId, Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus, StreamId,
@@ -302,7 +303,7 @@ impl SrtSource {
     async fn run_caller(&mut self, ctx: &SourceCtx) -> Result<(), SourceError> {
         let remote = self.endpoint.remote().unwrap_or_default();
         let mut delay = MIN_BACKOFF;
-        let mut repeated = gammity_core::repeat::RepeatedFailure::new();
+        let mut retry_log = RetryLog::new();
         loop {
             ctx.set_status(SourceStatus::Connecting);
             self.stats.attempts.inc();
@@ -313,7 +314,7 @@ impl SrtSource {
             };
             let reason = match attempt {
                 Ok(conn) => {
-                    tracing::info!(source = %ctx.key, "SRT connected to {}", conn.peer());
+                    info_on_air!(ctx, source = %ctx.key, "SRT connected to {}", conn.peer());
                     match self.receive(conn, None, None, ctx).await {
                         Ended::Cancelled => return Ok(()),
                         // Only reported when `receive` was given a listener.
@@ -321,7 +322,7 @@ impl SrtSource {
                         Ended::Lost { reason, got_data } => {
                             if got_data {
                                 delay = MIN_BACKOFF;
-                                repeated.clear();
+                                retry_log.recovered();
                             }
                             reason
                         }
@@ -334,10 +335,16 @@ impl SrtSource {
                     e.to_string()
                 }
             };
-            if repeated.is_new(&reason) {
-                tracing::warn!(source = %ctx.key, "SRT input to {remote} lost ({reason}), retrying in {delay:?}");
-            } else {
-                tracing::debug!(source = %ctx.key, "SRT input to {remote} still unavailable ({reason}), retrying in {delay:?}");
+            match retry_log.failed(ctx.on_air(), std::time::Instant::now()) {
+                RetryNote::Lost => {
+                    tracing::warn!(source = %ctx.key, "SRT input to {remote} lost ({reason}), retrying in {delay:?}");
+                }
+                RetryNote::Summary { attempts } => {
+                    tracing::warn!(source = %ctx.key, "SRT input to {remote} still retrying ({reason}): {attempts} more failed attempts, retrying in {delay:?}");
+                }
+                RetryNote::Quiet => {
+                    tracing::debug!(source = %ctx.key, "SRT input to {remote} unavailable ({reason}), retrying in {delay:?}");
+                }
             }
             ctx.set_status(SourceStatus::Failed { reason });
             tokio::select! {
@@ -384,7 +391,7 @@ impl SrtSource {
                             format!("sender {peer} refused by the access policy: {reason}")
                         }
                         Ok(revoked) => {
-                            tracing::info!(source = %ctx.key, "SRT sender {peer} connected");
+                            info_on_air!(ctx, source = %ctx.key, "SRT sender {peer} connected");
                             let ended = self
                                 .receive(conn, Some(&mut server), revoked.as_ref(), ctx)
                                 .await;
@@ -411,7 +418,7 @@ impl SrtSource {
                 }
                 Err(e) => format!("handshake with {peer} failed: {e}"),
             };
-            tracing::warn!(source = %ctx.key, "SRT input on port {port}: {reason}");
+            warn_on_air!(ctx, source = %ctx.key, "SRT input on port {port}: {reason}");
             // The listener keeps waiting; the status tells why there is no sender.
             ctx.set_status(SourceStatus::Failed { reason });
         }
@@ -525,7 +532,7 @@ impl SrtSource {
         if kind.is_auth() {
             self.stats.auth_failures.inc();
         }
-        tracing::warn!(source = %ctx.key, "SRT caller {} rejected: {kind} (a sender is already connected)", request.peer());
+        warn_on_air!(ctx, source = %ctx.key, "SRT caller {} rejected: {kind} (a sender is already connected)", request.peer());
         self.stats.rejected.inc();
         request.reject(kind).await;
     }

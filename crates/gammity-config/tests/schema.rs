@@ -54,6 +54,7 @@ fn schema_is_strict_and_complete() {
         "cas",
         "multiplexes",
         "ui",
+        "rtmp",
     ] {
         assert!(
             schema["properties"].get(key).is_some(),
@@ -72,7 +73,7 @@ fn schema_is_strict_and_complete() {
     assert_eq!(
         input_types,
         [
-            "udp", "http", "hls", "srt", "rtsp", "file", "dvb", "image", "stream"
+            "udp", "http", "hls", "srt", "rtsp", "rtmp", "file", "dvb", "image", "stream"
         ]
     );
     let output_types = type_consts(&schema["$defs"]["Output"]["oneOf"]);

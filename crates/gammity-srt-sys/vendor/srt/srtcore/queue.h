@@ -337,6 +337,9 @@ public:
     /// @return a pointer to CUDT instance retrieved, or NULL if nothing was found.
     CUDT* retrieve(const sockaddr_any& addr, SRTSOCKET& id) const;
 
+    // gammity patch (idle multiplexer wait): whether no socket is pending for connection.
+    bool empty() const;
+
     /// @brief Update status of connections in the pending queue.
     /// Stop connecting if TTL expires. Resend handshake request every 250 ms if no response from the peer.
     /// @param rst result of reading from a UDP socket: received packet / nothing read / read error.
@@ -513,7 +516,15 @@ public:
 
     void stopWorker();
 
-    void setClosing() { m_bClosing = true; }
+    // gammity patch (idle multiplexer wait): ends the worker's idle wait so that it
+    // re-evaluates its state (see m_iWakePipe). Any thread may call it.
+    void wakeWorker();
+
+    void setClosing()
+    {
+        m_bClosing = true;
+        wakeWorker(); // gammity patch (idle multiplexer wait)
+    }
 
     int getIPversion() { return m_iIPversion; }
 
@@ -540,6 +551,14 @@ private:
     size_t m_szPayloadSize;     // packet payload size
 
     sync::atomic<bool> m_bClosing; // closing the worker
+
+    // gammity patch (idle multiplexer wait): while the multiplexer has no connected and no
+    // connecting sockets, the worker blocks in poll() on the UDP socket and this pipe
+    // instead of waking up every scheduler tick. Anything that gives the worker timer work
+    // writes a byte here. Both ends are -1 if the pipe could not be created (then the
+    // worker keeps the upstream behaviour).
+    int m_iWakePipe[2];
+    bool isIdle() const;
 #if ENABLE_LOGGING
     static srt::sync::atomic<int> m_counter; // A static counter to log RcvQueue worker thread number.
 #endif

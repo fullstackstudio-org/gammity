@@ -390,7 +390,36 @@ pub fn render(api: &ApiState) -> String {
         render_cas(cas, &mut out);
         render_simulcrypt(cas, &mut out);
     }
+    if let Some(rtmp) = api.rtmp() {
+        render_rtmp(&rtmp.snapshot(), &mut out);
+    }
     out
+}
+
+/// RTMP ingest families. Labels: `stream` and `input` (ids from the config); no client
+/// addresses, names or keys.
+fn render_rtmp(snapshot: &gammity_input::rtmp::RtmpSnapshot, out: &mut String) {
+    let mut publishers = gauge(
+        "gammity_rtmp_publishers",
+        "RTMP publishers connected right now.",
+    );
+    publishers.add(&[], snapshot.publishers.len());
+    let mut bytes = counter(
+        "gammity_rtmp_publisher_bytes",
+        "Media bytes received from the connected RTMP publisher of an input.",
+    );
+    let mut dropped = counter(
+        "gammity_rtmp_publisher_dropped_frames",
+        "Frames of the connected RTMP publisher dropped because it sent faster than real time.",
+    );
+    for p in &snapshot.publishers {
+        let labels = [("stream", p.stream.as_str()), ("input", p.input.as_str())];
+        bytes.add(&labels, p.stats.bytes.get());
+        dropped.add(&labels, p.stats.dropped_frames.get());
+    }
+    for family in [&publishers, &bytes, &dropped] {
+        family.render(out);
+    }
 }
 
 /// Counters of the ended client sessions. Labels: `stream` (an id from the config) and

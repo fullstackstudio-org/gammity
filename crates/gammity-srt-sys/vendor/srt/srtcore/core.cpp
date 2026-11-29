@@ -3720,6 +3720,28 @@ void srt::CUDT::startConnect(const sockaddr_any& serv_addr, int32_t forced_isn)
     const steady_clock::time_point ttl_time = steady_clock::now() + ttl;
     m_pRcvQueue->registerConnector(m_SocketID, this, serv_addr, ttl_time);
 
+    // gammity patch (idle multiplexer wait): an idle receive worker waits in poll() and
+    // only drives this connector (handshake repeat, TTL) once woken. Wake it after the
+    // first request is sent and m_tsLastReqTime is set, not in registerConnector(): until
+    // then m_tsLastReqTime is zero, and CRendezvousQueue::qualifyToHandle() would repeat
+    // the request at once (duplicate induction, then duplicate conclusion, so the
+    // listener runs its accept hook twice for one caller). The guard also wakes it if
+    // this function throws before that point.
+    struct ConnectorWake
+    {
+        CRcvQueue* queue;
+        bool       armed;
+        void fire()
+        {
+            if (armed)
+            {
+                armed = false;
+                queue->wakeWorker();
+            }
+        }
+        ~ConnectorWake() { fire(); }
+    } connector_wake = {m_pRcvQueue, true};
+
     // The m_iType is used in the INDUCTION for nothing. This value is only regarded
     // in CONCLUSION handshake, however this must be created after the handshake version
     // is already known. UDT_DGRAM is the value that was the only valid in the old SRT
@@ -3840,6 +3862,7 @@ void srt::CUDT::startConnect(const sockaddr_any& serv_addr, int32_t forced_isn)
     // now requires that the address be specified here because there will be
     // no possibility to do it at any next stage of sending.
     m_pSndQueue->sendto(serv_addr, reqpkt, m_SourceAddr);
+    connector_wake.fire(); // gammity patch (idle multiplexer wait)
 
     //
     ///

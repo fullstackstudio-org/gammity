@@ -110,6 +110,27 @@ file read time and reports jitter for every VBR stream. PCR order is checked in 
 A jitter measurement against the real arrival time (`tsp -I udp -P pcrverify`) belongs with the
 CBR pacing of phase 6.
 
+### RTMP ingest (`crates/gammity-input/tests/rtmp.rs`, `crates/gammity/tests/rtmp_ingest.rs`)
+
+Both run without external tools. A test publisher built on `gammity-rtmp` publishes generated H.264 and AAC to a
+real RTMP server on loopback: the listener input must deliver TS that the analyzer accepts without continuity
+errors, with H.264 and AAC in the PMT, paced at real time; a second publisher, a wrong or missing key, an unknown
+name and another application are refused with the matching `onStatus` codes; a silent connection is dropped after
+the 10 s admission timeout. The binary test runs a whole gammity: the stream plays over HTTP-TS, `GET /rtmp` lists
+the publisher (without the key), `DELETE /rtmp/publishers/{id}` disconnects it and a changed `rtmp.app` restarts
+only the RTMP server. Admission (key, policy refusals with 401/403, one publisher per name, re-checks) is unit
+tested in `gammity-input` (`rtmp::server`).
+
+With ffmpeg on the Linux VM (use a port such as 19350 next to a running gammity):
+
+```sh
+ffmpeg -re -f lavfi -i testsrc2=size=1280x720:rate=25 -f lavfi -i sine=frequency=1000 \
+  -c:v libx264 -g 50 -c:a aac -f flv 'rtmp://127.0.0.1:19350/live/test?key=KEY'
+ffprobe http://127.0.0.1:<play port>/play/<stream>          # h264 + aac
+# HEVC needs enhanced RTMP (ffmpeg 6.1 or newer):
+ffmpeg -re -f lavfi -i testsrc2 -f lavfi -i sine -c:v libx265 -c:a aac -f flv 'rtmp://127.0.0.1:19350/live/test?key=KEY'
+```
+
 ### Multiplex (`tests/multiplex.rs`)
 
 Five file streams (H.264/AAC, MPEG-2/MP2, HEVC/AC-3, one program of the MPTS fixture and its audio-only program
@@ -316,6 +337,21 @@ Shaka. Check picture, sound and that switching between streams gives no error me
    the box picks up the new name and channel after its next scan or SI update.
 
 Deviations found on a specific box go in this section, with the box model and firmware.
+
+### RTMP from OBS Studio
+
+1. Configure a stream with an RTMP listener input (see [rtmp.md](rtmp.md)) with a `key`, and an HLS or HTTP-TS
+   output. Open the stream's Inputs tab in the dashboard: the RTMP panel shows the server URL and, while the key is
+   in the form, the stream key to copy.
+2. In OBS: Settings, Stream, Service "Custom", Server `rtmp://<host>/live` (or `rtmps://<host>:<port>/live` for an
+   RTMPS listener), Stream Key `<name>?key=<key>`. Start streaming.
+3. The panel shows the publisher with H.264 and AAC; the stream goes on air and plays in VLC or hls.js with picture
+   and sound in sync. In OBS settings, Output, set the encoder to HEVC (OBS 30 or newer sends enhanced RTMP): the
+   panel shows H.265 after OBS reconnects.
+4. Stop streaming in OBS: the input shows `waiting for publisher` and the stream fails over to its backup, if any.
+   Start again with a wrong key: OBS reports that the connection failed and the gammity log has one line without
+   the key.
+5. Disconnect the publisher from the panel: OBS reconnects by itself after its retry delay.
 
 ### HLS in hls.js
 

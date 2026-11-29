@@ -76,7 +76,9 @@ pub use session::{
     NewSession, Session, SessionEnd, SessionError, SessionGuard, SessionId, SessionObserver,
     SessionProtocol, SessionRegistry, SessionSnapshot,
 };
-pub use source::{Demand, Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus};
+pub use source::{
+    AirState, Demand, Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus,
+};
 pub use stream::backup::{BackupMode, BackupPolicy, Health};
 pub use stream::control::{
     BackupHandle, BackupStatus, InputBackupStatus, StreamEvent, StreamEventKind, StreamEvents,

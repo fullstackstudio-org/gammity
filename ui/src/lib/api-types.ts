@@ -1758,7 +1758,8 @@ export interface PlanItem {
    * `update_live`, `restart`, `added` or `removed`; for services `added`, `removed`,
    * `replaced` or `updated_si`; for adapters `added`, `removed`, `live`, `retune` or
    * `restart`; for sections `live`, `rebind_listeners`, `restart_streams`,
-   * `process_restart_required`, `reconnect_cam` or `reconnect_cas`. */
+   * `process_restart_required`, `reconnect_cam`, `reconnect_cas` or
+   * `restart_rtmp_server`. */
   action: string;
   /** Multiplexes (not the item itself) that this item touches. */
   affected_multiplexes: string[];
@@ -2049,6 +2050,82 @@ export type Role = "admin" | "operator" | "observer" | "stream";
 
 /** Roll-off factor. */
 export type Rolloff = "auto" | "35" | "25" | "20";
+
+/** One listener of the RTMP server. */
+export interface RtmpListenerInfo {
+  /** Configured address. */
+  bind: string;
+  /** Whether it is bound. */
+  bound: boolean;
+  /** Why it is not bound. */
+  error?: string | null;
+  /** Whether it speaks RTMPS. */
+  tls: boolean;
+}
+
+/** A registered publish name. */
+export interface RtmpNameEntry {
+  /** Input id. */
+  input: string;
+  /** Whether the input requires a stream key. */
+  key_required: boolean;
+  /** Publish name. */
+  name: string;
+  /** Id of its publisher, when one is connected. */
+  publisher?: number | null;
+  /** Stream of the input. */
+  stream: string;
+}
+
+/** Answer of `GET /rtmp`. */
+export interface RtmpOverview {
+  /** The application publishers connect to (`rtmp://host/<app>/<name>`). */
+  app?: string | null;
+  /** The listeners of the server. */
+  listeners: RtmpListenerInfo[];
+  /** Publish names of the running listener inputs. */
+  names: RtmpNameEntry[];
+  /** Connected publishers. */
+  publishers: RtmpPublisherEntry[];
+  /** Whether the RTMP server runs (`rtmp.listeners` has entries). */
+  running: boolean;
+}
+
+/** A connected publisher. */
+export interface RtmpPublisherEntry {
+  /** `aac`, once the audio header arrived. */
+  audio_codec?: string | null;
+  /** Audio frames passed on. */
+  audio_frames: number;
+  /** Media bytes received. */
+  bytes: number;
+  /** Timestamp jumps and codec changes. */
+  discontinuities: number;
+  /** Frames dropped because the publisher sent faster than real time for too long. */
+  dropped_frames: number;
+  /** Publisher id, for `DELETE /rtmp/publishers/{id}`. */
+  id: number;
+  /** Input id. */
+  input: string;
+  /** Video keyframes passed on. */
+  keyframes: number;
+  /** Publish name. */
+  name: string;
+  /** Client address and port. */
+  remote: string;
+  /** When it started publishing, Unix milliseconds. */
+  started_ms: number;
+  /** Stream of the input. */
+  stream: string;
+  /** Whether it came in over RTMPS. */
+  tls: boolean;
+  /** The user the publish policy knows it as. */
+  user?: string | null;
+  /** `h264` or `h265`, once the video header arrived. */
+  video_codec?: string | null;
+  /** Video frames passed on. */
+  video_frames: number;
+}
 
 /** Modulation of a DVB-S2 transponder. */
 export type SatModulation = "auto" | "qpsk" | "8psk" | "16apsk" | "32apsk";
@@ -2726,7 +2803,8 @@ export interface StreamEventInfo {
    * `scte35`; for descrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and
    * `cam_down`; for quality monitoring `black_start`, `black_end`, `freeze_start`,
    * `freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range` and
-   * `loudness_in_range`. */
+   * `loudness_in_range`; for RTMP listener inputs `rtmp_publish_start` and
+   * `rtmp_publish_end`. */
   kind: string;
   /** Why, for people. */
   reason: string;

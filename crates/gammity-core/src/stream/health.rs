@@ -22,8 +22,19 @@ use crate::source::{Demand, SourceFactory};
 use crate::stream::backup::{Conditions, LowBitrate};
 
 /// An input counts as `no_data` when no packet, or no elementary-stream packet, arrived for
-/// this long.
+/// this long. This is the default for local inputs (udp, dvb, file, stream); network inputs
+/// default to [`NO_DATA_AFTER_NETWORK`] and the failover policy can override both.
 pub const NO_DATA_AFTER: Duration = Duration::from_secs(1);
+
+/// Default `no_data` window of network inputs (http, hls, srt, rtsp, rtmp): short TCP stalls
+/// of a source are common there and recover by themselves.
+pub const NO_DATA_AFTER_NETWORK: Duration = Duration::from_secs(2);
+
+/// The data of an input counts as stalled once nothing (or no elementary-stream data) arrived
+/// for this long, before the `no_data` window declares it failed. A stall of the input on air
+/// can start the standby inputs (`start_delay`), so a network input with a long `no_data`
+/// window still has a warm backup when it fails over.
+pub const STALL_AFTER: Duration = Duration::from_millis(500);
 
 /// An input counts as `cc_errors` with at least this many continuity errors per second.
 pub const CC_ERRORS_PER_S: u64 = 10;
@@ -138,6 +149,8 @@ pub fn program_known(psi: &PsiSnapshot, pnr: Option<u16>) -> bool {
 #[derive(Debug, Clone)]
 pub struct HealthProbe {
     started: Instant,
+    /// How long without data counts as `no_data`.
+    no_data_after: Duration,
     last: HealthSample,
     data_at: Option<Instant>,
     es_at: Option<Instant>,
@@ -159,6 +172,7 @@ impl HealthProbe {
     pub fn new(baseline: HealthSample, now: Instant) -> Self {
         Self {
             started: now,
+            no_data_after: NO_DATA_AFTER,
             last: baseline,
             data_at: None,
             es_at: None,
@@ -170,6 +184,11 @@ impl HealthProbe {
             windows: 0,
             low_since: None,
         }
+    }
+
+    /// Sets how long without data counts as `no_data` (the failover policy can change live).
+    pub fn set_no_data_after(&mut self, after: Duration) {
+        self.no_data_after = after;
     }
 
     /// Sets when the input counts as `low_bitrate` (the failover policy can change live).
@@ -213,11 +232,11 @@ impl HealthProbe {
 
     /// When the data stopped, while the input is `no_data`: the last packet (or the last
     /// elementary-stream packet, whichever is older), or the start of probing if none came. A
-    /// failover timer counts from there, so detecting the gap ([`NO_DATA_AFTER`]) does not delay
+    /// failover timer counts from there, so detecting the gap (the `no_data` window) does not delay
     /// the switch.
     pub fn no_data_since(&self, now: Instant) -> Option<Instant> {
         let stale = |at: Option<Instant>| match at {
-            Some(t) if now.saturating_duration_since(t) < NO_DATA_AFTER => None,
+            Some(t) if now.saturating_duration_since(t) < self.no_data_after => None,
             Some(t) => Some(t),
             None => Some(self.started),
         };
@@ -225,6 +244,17 @@ impl HealthProbe {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         }
+    }
+
+    /// When the data stopped, while it has been missing for at least [`STALL_AFTER`] (whether
+    /// or not the `no_data` window has passed yet): like [`Self::no_data_since`], but without
+    /// waiting for the window. `None` while data flows.
+    pub fn stalled_since(&self, now: Instant) -> Option<Instant> {
+        let last = match (self.data_at, self.es_at) {
+            (Some(a), Some(b)) => a.min(b),
+            _ => self.started,
+        };
+        (now.saturating_duration_since(last) >= STALL_AFTER).then_some(last)
     }
 
     /// Takes a new sample and returns the conditions at `now`.
@@ -249,9 +279,9 @@ impl HealthProbe {
         }
         let low_bitrate = self.low_bitrate(&sample, now);
         self.last = sample;
-        let fresh = |at: Option<Instant>| {
-            at.is_some_and(|t| now.saturating_duration_since(t) < NO_DATA_AFTER)
-        };
+        let window = self.no_data_after;
+        let fresh =
+            |at: Option<Instant>| at.is_some_and(|t| now.saturating_duration_since(t) < window);
         Conditions {
             no_data: !fresh(self.data_at) || !fresh(self.es_at),
             no_psi: !sample.psi,
@@ -377,6 +407,42 @@ mod tests {
         p.update(sample(300, 150, 0, true), at(t0, 1300));
         assert!(p.update(sample(400, 150, 0, true), at(t0, 2300)).no_data);
         assert!(!p.update(sample(500, 160, 0, true), at(t0, 2400)).no_data);
+    }
+
+    #[test]
+    fn a_stall_is_known_before_the_no_data_window() {
+        let t0 = Instant::now();
+        let mut p = HealthProbe::new(sample(0, 0, 0, true), t0);
+        p.set_no_data_after(NO_DATA_AFTER_NETWORK);
+        assert!(!p.update(sample(10, 10, 0, true), at(t0, 100)).no_data);
+        assert_eq!(p.stalled_since(at(t0, 400)), None, "data is fresh");
+        // 1.1 s without data: stalled, not yet no_data under the 2 s window.
+        assert!(!p.update(sample(10, 10, 0, true), at(t0, 1200)).no_data);
+        assert_eq!(p.stalled_since(at(t0, 1200)), Some(at(t0, 100)));
+        assert_eq!(p.no_data_since(at(t0, 1200)), None);
+        // Data again: no stall.
+        assert!(!p.update(sample(20, 20, 0, true), at(t0, 1300)).no_data);
+        assert_eq!(p.stalled_since(at(t0, 1300)), None);
+        // Nothing ever arrived: stalled since probing began.
+        let q = HealthProbe::new(sample(0, 0, 0, true), t0);
+        assert_eq!(q.stalled_since(at(t0, 600)), Some(t0));
+    }
+
+    #[test]
+    fn no_data_window_is_configurable_and_live() {
+        let t0 = Instant::now();
+        let mut p = HealthProbe::new(sample(0, 0, 0, true), t0);
+        p.set_no_data_after(NO_DATA_AFTER_NETWORK);
+        assert!(!p.update(sample(10, 10, 0, true), at(t0, 100)).no_data);
+        // A 1.5 s stall is within the 2 s window of a network input ...
+        assert!(!p.update(sample(10, 10, 0, true), at(t0, 1600)).no_data);
+        // ... but beyond the 1 s window of a local input (changed live).
+        p.set_no_data_after(NO_DATA_AFTER);
+        assert!(p.update(sample(10, 10, 0, true), at(t0, 1600)).no_data);
+        p.set_no_data_after(Duration::from_millis(3000));
+        assert!(!p.update(sample(10, 10, 0, true), at(t0, 2900)).no_data);
+        assert!(p.update(sample(10, 10, 0, true), at(t0, 3200)).no_data);
+        assert_eq!(p.no_data_since(at(t0, 3200)), Some(at(t0, 100)));
     }
 
     #[test]

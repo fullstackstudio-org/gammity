@@ -98,6 +98,9 @@ pub struct InputSlotSpec {
     pub priority: u32,
     /// Default grace after the input starts before it may count as unavailable (per type).
     pub initial_delay: Duration,
+    /// Default window without data after which the input counts as `no_data` (per type); the
+    /// failover policy can override it.
+    pub no_data_after: Duration,
     /// Analyzer of the raw TS of this input, fed while the input runs.
     pub analyzer: AnalyzerHandle,
     /// When set, the `scrambled` failover criterion comes from this signal (written by a
@@ -116,6 +119,7 @@ impl InputSlotSpec {
             pnr: None,
             priority: 1,
             initial_delay: Duration::from_secs(5),
+            no_data_after: health::NO_DATA_AFTER,
             analyzer: AnalyzerHandle::new(),
             health: None,
         }

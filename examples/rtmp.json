@@ -1,0 +1,30 @@
+{
+  "$schema": "../schema/gammity.schema.json",
+  "version": 1,
+  "http": {
+    "listeners": [
+      { "bind": "127.0.0.1:8000" },
+      { "bind": "0.0.0.0:8080", "roles": ["play"] }
+    ]
+  },
+  "rtmp": {
+    "listeners": [
+      { "bind": "0.0.0.0:1935" }
+    ],
+    "app": "live"
+  },
+  "streams": [
+    {
+      "id": "studio",
+      "name": "Studio (OBS)",
+      "inputs": [
+        { "type": "rtmp", "id": "obs", "mode": "listener", "key": "${env:STUDIO_RTMP_KEY}" },
+        { "type": "image", "id": "slate", "path": "/var/lib/gammity/slate.png" }
+      ],
+      "outputs": [
+        { "type": "http_ts", "id": "http" },
+        { "type": "hls", "id": "hls" }
+      ]
+    }
+  ]
+}

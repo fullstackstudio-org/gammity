@@ -106,6 +106,7 @@ struct ApiInner {
     auth: AuthState,
     metrics: metrics::Metrics,
     session_stats: session_stats::SessionStats,
+    rtmp: Option<gammity_input::rtmp::RtmpRegistry>,
 }
 
 /// Everything the API handlers read and control. Cheap to clone; clones share state.
@@ -146,6 +147,7 @@ impl ApiState {
                 auth,
                 metrics: metrics::Metrics::default(),
                 session_stats,
+                rtmp: None,
             }),
         };
         (state, rx)
@@ -172,6 +174,7 @@ impl ApiState {
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
+                rtmp: inner.rtmp.clone(),
             }),
         }
     }
@@ -197,6 +200,7 @@ impl ApiState {
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
+                rtmp: inner.rtmp.clone(),
             }),
         }
     }
@@ -224,6 +228,7 @@ impl ApiState {
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
+                rtmp: inner.rtmp.clone(),
             }),
         }
     }
@@ -249,8 +254,42 @@ impl ApiState {
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
+                rtmp: inner.rtmp.clone(),
             }),
         }
+    }
+
+    /// The same state with `GET /rtmp`, `DELETE /rtmp/publishers/{id}` and the RTMP metrics
+    /// served from `registry` (the engine's).
+    #[must_use]
+    pub fn with_rtmp(&self, registry: gammity_input::rtmp::RtmpRegistry) -> Self {
+        let inner = &*self.inner;
+        Self {
+            inner: Arc::new(ApiInner {
+                runtime: inner.runtime.clone(),
+                config: inner.config.clone(),
+                hub: inner.hub.clone(),
+                logs: inner.logs.clone(),
+                control: inner.control.clone(),
+                cancel: inner.cancel.clone(),
+                ws_limits: inner.ws_limits,
+                epg: inner.epg.clone(),
+                previews: inner.previews.clone(),
+                adapters: inner.adapters.clone(),
+                cas: inner.cas.clone(),
+                scte35: inner.scte35.clone(),
+                auth: inner.auth.clone(),
+                metrics: inner.metrics.clone(),
+                session_stats: inner.session_stats.clone(),
+                rtmp: Some(registry),
+            }),
+        }
+    }
+
+    /// The RTMP registry, when the API serves the RTMP routes.
+    #[must_use]
+    pub fn rtmp(&self) -> Option<&gammity_input::rtmp::RtmpRegistry> {
+        self.inner.rtmp.as_ref()
     }
 
     /// The same state with the quality monitoring of `registry` (the engine's) in the stream
@@ -285,6 +324,7 @@ impl ApiState {
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
+                rtmp: inner.rtmp.clone(),
             }),
         }
     }

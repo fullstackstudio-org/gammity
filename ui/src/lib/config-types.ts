@@ -259,6 +259,11 @@ export interface Backup {
   low_bitrate_s?: number | null;
   /** How the active input is chosen. Default: `active`. */
   mode?: BackupMode | null;
+  /** Milliseconds without data (or without elementary-stream data) after which an input
+   * counts as `no_data`, 200 to 30000. Default per input type: 2000 for network inputs
+   * (http, hls, srt, rtsp, rtmp) and 1000 for udp, dvb, file and stream inputs. An explicit
+   * value applies to every input. */
+  no_data_after_ms?: number | null;
   /** Behaviour when every input has failed. */
   on_all_failed?: OnAllFailed | null;
   /** Seconds a higher priority input must be healthy without a break before the stream
@@ -714,6 +719,11 @@ export interface Failover {
   low_bitrate_percent?: number;
   /** `low_bitrate`: seconds the bitrate must stay below that share. */
   low_bitrate_s?: number;
+  /** Milliseconds without data (or without elementary-stream data) after which an input
+   * counts as `no_data`, 200 to 30000. Default per input type: 2000 for network inputs
+   * (http, hls, srt, rtsp, rtmp) and 1000 for udp, dvb, file and stream inputs. An explicit
+   * value applies to every input. */
+  no_data_after_ms?: number | null;
   /** Behaviour when every input has failed. */
   on_all_failed?: OnAllFailed;
   /** Seconds a higher priority input must be healthy without a break before the stream
@@ -730,7 +740,8 @@ export interface Failover {
   warm_grace_s?: number;
   /** Start the standby input already while the active input is degraded (continuity
    * errors or a low bitrate), without switching, so a failure that follows is switched
-   * seamlessly. Costs the bandwidth and CPU of one more input while it runs. */
+   * seamlessly. Costs the bandwidth and CPU of one more input while it runs. Off by
+   * default: backups then start only once the input on air is actually failing. */
   warm_on_degraded?: boolean;
   /** Keep every input running and analyzed, so a switch is instant. */
   warm_standby?: boolean;
@@ -974,6 +985,27 @@ export type Input = {
   user_agent?: string | null;
   /** User name for Basic or Digest authentication; overrides the user info of the URL. */
   username?: string | null;
+} | {
+  /** Disabled inputs are ignored. */
+  enabled?: boolean;
+  /** Input id, unique within the stream. */
+  id: string;
+  /** Stream key the publisher must send as `?key=` (compared in constant time). */
+  key?: Secret | null;
+  /** `listener`: wait for a publisher on the RTMP server. */
+  mode: RtmpMode;
+  /** Publish name (the last part of the RTMP URL). Default: the stream id. Letters, digits,
+   * `.`, `_` and `-`; unique over all RTMP listener inputs. */
+  name?: string | null;
+  /** Failover priority, 1 = highest. Default: the position in the stream's input list. */
+  priority?: number | null;
+  /** Access policy for publishers of this input; replaces `auth.publish`. Only `allow`,
+   * `deny` and `backend` apply; `token`, `user` and `password` of the stream key's query
+   * reach the backend. */
+  publish?: PlayPolicy | null;
+  /** Seconds without data before the input counts as failed. Default: 5. */
+  timeout_s?: number | null;
+  type: "rtmp";
 } | {
   /** Descramble this input. Descrambling is only lawful for content you hold the rights to
    * or have the provider's permission for; see docs/cas.md. */
@@ -1406,6 +1438,14 @@ export type Output = {
   enabled?: boolean;
   /** Output id, unique within the stream. */
   id: string;
+  /** With `on_demand`: seconds without a request after which the segmenter stops.
+   * Default: 120. */
+  idle_s?: number;
+  /** Run the segmenter only while someone watches: it starts at the first request for the
+   * playlist or a segment (which waits for the first segments) and stops, freeing every
+   * segment, after `idle_s` seconds without a request. For outputs that are played only
+   * now and then. Default: off (the segmenter always runs). */
+  on_demand?: boolean;
   /** URL path. Default: `/hls/{id}` with the stream id. */
   path?: string | null;
   /** Target segment duration in seconds. */
@@ -1426,6 +1466,14 @@ export type Output = {
   enabled?: boolean;
   /** Output id, unique within the stream. */
   id: string;
+  /** With `on_demand`: seconds without a request after which the segmenter stops.
+   * Default: 120. */
+  idle_s?: number;
+  /** Run the segmenter only while someone watches: it starts at the first request for the
+   * manifest or a segment (which waits for the first segments) and stops, freeing every
+   * segment, after `idle_s` seconds without a request. For outputs that are played only
+   * now and then. Default: off (the segmenter always runs). */
+  on_demand?: boolean;
   /** URL path. Default: `/dash/{id}` with the stream id. */
   path?: string | null;
   /** Target segment duration in seconds. */
@@ -1738,6 +1786,30 @@ export type RollOff = "0.35" | "0.25" | "0.20";
 
 /** Roll-off factor. */
 export type Rolloff = "auto" | "35" | "25" | "20";
+
+/** The RTMP server. Off until `listeners` has an entry. */
+export interface RtmpConfig {
+  /** Application name publishers connect to: `rtmp://host/<app>/<name>`. */
+  app?: string;
+  /** Addresses the server accepts publishers on, for example `0.0.0.0:1935`. */
+  listeners?: RtmpListener[];
+  /** Most connections at the same time over all listeners (publishing or not yet). */
+  max_connections?: number;
+  /** Most connections at the same time from one client address. */
+  max_connections_per_ip?: number;
+}
+
+/** One RTMP listener. */
+export interface RtmpListener {
+  /** Address and port to bind, for example `0.0.0.0:1935`. */
+  bind: string;
+  /** TLS certificate and key: the listener speaks RTMPS. Without it, plain RTMP (the
+   * stream key travels in clear text). */
+  tls?: Tls | null;
+}
+
+/** How an RTMP input gets its stream. */
+export type RtmpMode = "listener";
 
 /** `"auto"` detects RTP, `true` always expects RTP, `false` never. */
 export type RtpMode = "auto" | boolean;

@@ -220,6 +220,8 @@ pub fn router_with_api(
                 .route("/softcams/{id}/reconnect", post(routes::cas::reconnect))
                 .route("/cas", get(routes::cas::systems))
                 .route("/cas/{id}", get(routes::cas::system))
+                .route("/rtmp", get(routes::rtmp::get))
+                .route("/rtmp/publishers/{id}", delete(routes::rtmp::disconnect))
                 .route(
                     "/adapters/{id}/scan",
                     get(routes::adapters::scan_get)

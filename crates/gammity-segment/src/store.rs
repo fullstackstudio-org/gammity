@@ -96,6 +96,8 @@ struct Inner {
     next_sequence: u64,
     discontinuities: u64,
     memory: usize,
+    /// The next pushed segment starts a new timeline (the store was cleared).
+    pending_discontinuity: bool,
 }
 
 /// The sliding window of segments; see the module documentation. Shared via `Arc`.
@@ -115,6 +117,7 @@ impl SegmentStore {
                 next_sequence: cfg.first_sequence,
                 discontinuities: 0,
                 memory: 0,
+                pending_discontinuity: false,
             }),
             cfg,
         }
@@ -136,8 +139,11 @@ impl SegmentStore {
 
     /// Adds a finished segment and drops the oldest beyond the capacity. Returns its sequence
     /// number.
-    pub fn push(&self, segment: Segment) -> u64 {
+    pub fn push(&self, mut segment: Segment) -> u64 {
         let mut inner = self.write();
+        if std::mem::take(&mut inner.pending_discontinuity) {
+            segment.discontinuity = true;
+        }
         let sequence = inner.next_sequence;
         inner.next_sequence += 1;
         if segment.discontinuity {
@@ -157,6 +163,19 @@ impl SegmentStore {
             }
         }
         sequence
+    }
+
+    /// Drops every segment and frees their memory. Sequence numbers keep increasing and the
+    /// next segment pushed is flagged as a discontinuity, so a player that kept polling sees
+    /// a media sequence that moved on and a break in the timeline.
+    pub fn clear(&self) {
+        let mut inner = self.write();
+        if !inner.segments.is_empty() {
+            inner.pending_discontinuity = true;
+        }
+        inner.segments.clear();
+        inner.segments.shrink_to(self.cfg.capacity() + 1);
+        inner.memory = 0;
     }
 
     /// The segment with this sequence number, while it is kept.
@@ -251,6 +270,26 @@ mod tests {
         let all = store.segments();
         let d: Vec<u64> = all.iter().map(|s| s.discontinuities).collect();
         assert_eq!(d, vec![0, 1, 1, 2]);
+    }
+
+    #[test]
+    fn clear_frees_memory_and_continues_the_numbering_with_a_discontinuity() {
+        let store = SegmentStore::new(StoreConfig::new(2, 100));
+        store.push(seg(1000, false));
+        store.push(seg(1000, false));
+        store.clear();
+        assert!(store.is_empty());
+        assert_eq!(store.memory(), 0);
+        assert!(store.get(100).is_none());
+        // Clearing an empty store flags nothing.
+        store.clear();
+        let first = store.push(seg(1000, false));
+        assert_eq!(first, 102, "numbering continues");
+        store.push(seg(1000, false));
+        let all = store.segments();
+        assert!(all[0].segment.discontinuity);
+        assert!(!all[1].segment.discontinuity);
+        assert_eq!(all[0].discontinuities, 1);
     }
 
     #[test]

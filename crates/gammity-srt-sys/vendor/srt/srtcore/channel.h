@@ -126,6 +126,11 @@ public:
 
     EReadStatus recvfrom(sockaddr_any& addr, srt::CPacket& packet) const;
 
+    // gammity patch (idle multiplexer wait): block until the UDP socket is readable,
+    // wake_fd is readable, or timeout_ms passes. Returns true when the UDP socket may be
+    // read (or the wait could not be done), false on timeout or a wake-up only.
+    bool waitReadable(int timeout_ms, int wake_fd) const;
+
     void setConfig(const CSrtMuxerConfig& config);
 
     void getSocketOption(int level, int sockoptname, char* pw_dataptr, socklen_t& w_len, int& w_status);

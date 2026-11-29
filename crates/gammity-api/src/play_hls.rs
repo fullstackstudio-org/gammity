@@ -94,6 +94,9 @@ pub(super) async fn serve(
         Ok(client) => client,
         Err(response) => return Some(with_cors(state, *response)),
     };
+    // An on-demand output starts its segmenter now and a playlist request waits for the
+    // first segments (after the access check: a refused request starts nothing).
+    endpoint.demand(&resource).await;
     let response = match endpoint.serve(resource, client, head) {
         HlsReply::Playlist(text) => {
             let len = text.len();

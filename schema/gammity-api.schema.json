@@ -5894,7 +5894,7 @@
       "description": "One thing a config change does at runtime.",
       "properties": {
         "action": {
-          "description": "The action of the config diff: for streams `update_meta`, `reconcile_outputs`,\n`restart`, `add`, `remove` or `rename` (a new id, see `POST /streams/{id}/rename`); for\nmultiplexes `update_meta`, `reconcile_outputs`,\n`update_live`, `restart`, `added` or `removed`; for services `added`, `removed`,\n`replaced` or `updated_si`; for adapters `added`, `removed`, `live`, `retune` or\n`restart`; for sections `live`, `rebind_listeners`, `restart_streams`,\n`process_restart_required`, `reconnect_cam` or `reconnect_cas`.",
+          "description": "The action of the config diff: for streams `update_meta`, `reconcile_outputs`,\n`restart`, `add`, `remove` or `rename` (a new id, see `POST /streams/{id}/rename`); for\nmultiplexes `update_meta`, `reconcile_outputs`,\n`update_live`, `restart`, `added` or `removed`; for services `added`, `removed`,\n`replaced` or `updated_si`; for adapters `added`, `removed`, `live`, `retune` or\n`restart`; for sections `live`, `rebind_listeners`, `restart_streams`,\n`process_restart_required`, `reconnect_cam`, `reconnect_cas` or\n`restart_rtmp_server`.",
           "type": "string"
         },
         "affected_multiplexes": {
@@ -6995,6 +6995,227 @@
           "type": "string"
         }
       ]
+    },
+    "RtmpListenerInfo": {
+      "description": "One listener of the RTMP server.",
+      "properties": {
+        "bind": {
+          "description": "Configured address.",
+          "type": "string"
+        },
+        "bound": {
+          "description": "Whether it is bound.",
+          "type": "boolean"
+        },
+        "error": {
+          "description": "Why it is not bound.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tls": {
+          "description": "Whether it speaks RTMPS.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "bind",
+        "tls",
+        "bound"
+      ],
+      "type": "object"
+    },
+    "RtmpNameEntry": {
+      "description": "A registered publish name.",
+      "properties": {
+        "input": {
+          "description": "Input id.",
+          "type": "string"
+        },
+        "key_required": {
+          "description": "Whether the input requires a stream key.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Publish name.",
+          "type": "string"
+        },
+        "publisher": {
+          "description": "Id of its publisher, when one is connected.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "stream": {
+          "description": "Stream of the input.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "stream",
+        "input",
+        "key_required"
+      ],
+      "type": "object"
+    },
+    "RtmpOverview": {
+      "description": "Answer of `GET /rtmp`.",
+      "properties": {
+        "app": {
+          "description": "The application publishers connect to (`rtmp://host/<app>/<name>`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "listeners": {
+          "description": "The listeners of the server.",
+          "items": {
+            "$ref": "#/$defs/RtmpListenerInfo"
+          },
+          "type": "array"
+        },
+        "names": {
+          "description": "Publish names of the running listener inputs.",
+          "items": {
+            "$ref": "#/$defs/RtmpNameEntry"
+          },
+          "type": "array"
+        },
+        "publishers": {
+          "description": "Connected publishers.",
+          "items": {
+            "$ref": "#/$defs/RtmpPublisherEntry"
+          },
+          "type": "array"
+        },
+        "running": {
+          "description": "Whether the RTMP server runs (`rtmp.listeners` has entries).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "running",
+        "listeners",
+        "names",
+        "publishers"
+      ],
+      "type": "object"
+    },
+    "RtmpPublisherEntry": {
+      "description": "A connected publisher.",
+      "properties": {
+        "audio_codec": {
+          "description": "`aac`, once the audio header arrived.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "audio_frames": {
+          "description": "Audio frames passed on.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "bytes": {
+          "description": "Media bytes received.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "discontinuities": {
+          "description": "Timestamp jumps and codec changes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dropped_frames": {
+          "description": "Frames dropped because the publisher sent faster than real time for too long.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "description": "Publisher id, for `DELETE /rtmp/publishers/{id}`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "input": {
+          "description": "Input id.",
+          "type": "string"
+        },
+        "keyframes": {
+          "description": "Video keyframes passed on.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "description": "Publish name.",
+          "type": "string"
+        },
+        "remote": {
+          "description": "Client address and port.",
+          "type": "string"
+        },
+        "started_ms": {
+          "description": "When it started publishing, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stream": {
+          "description": "Stream of the input.",
+          "type": "string"
+        },
+        "tls": {
+          "description": "Whether it came in over RTMPS.",
+          "type": "boolean"
+        },
+        "user": {
+          "description": "The user the publish policy knows it as.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "video_codec": {
+          "description": "`h264` or `h265`, once the video header arrived.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "video_frames": {
+          "description": "Video frames passed on.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "stream",
+        "input",
+        "remote",
+        "tls",
+        "started_ms",
+        "bytes",
+        "video_frames",
+        "audio_frames",
+        "keyframes",
+        "dropped_frames",
+        "discontinuities"
+      ],
+      "type": "object"
     },
     "SatModulation": {
       "description": "Modulation of a DVB-S2 transponder.",
@@ -9357,7 +9578,7 @@
           ]
         },
         "kind": {
-          "description": "`input_switch`, `input_down`, `input_up`, `all_failed`, `stopped`, `manual` or\n`scte35`; for descrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and\n`cam_down`; for quality monitoring `black_start`, `black_end`, `freeze_start`,\n`freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range` and\n`loudness_in_range`.",
+          "description": "`input_switch`, `input_down`, `input_up`, `all_failed`, `stopped`, `manual` or\n`scte35`; for descrambling inputs also `bad_key`, `cam_switch`, `cw_timeout` and\n`cam_down`; for quality monitoring `black_start`, `black_end`, `freeze_start`,\n`freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range` and\n`loudness_in_range`; for RTMP listener inputs `rtmp_publish_start` and\n`rtmp_publish_end`.",
           "type": "string"
         },
         "reason": {
@@ -11196,6 +11417,9 @@
     "reload": {
       "$ref": "#/$defs/ReloadResponse"
     },
+    "rtmp": {
+      "$ref": "#/$defs/RtmpOverview"
+    },
     "scan_request": {
       "$ref": "#/$defs/ScanRequestBody"
     },
@@ -11344,7 +11568,8 @@
     "session_summary",
     "scte35_insert",
     "scte35_insert_result",
-    "scte35"
+    "scte35",
+    "rtmp"
   ],
   "title": "gammity API",
   "type": "object"

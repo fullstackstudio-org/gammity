@@ -25,6 +25,7 @@ use crate::{
 mod adapters;
 mod cas;
 mod modulator;
+mod rtmp;
 mod simulcrypt;
 mod ui;
 
@@ -336,6 +337,7 @@ impl Validator {
         self.outputs_across_streams(c);
         self.cas_systems(c);
         self.scrambles(c);
+        self.rtmp(c);
     }
 
     fn settings(&mut self, c: &Config) {
@@ -360,6 +362,9 @@ impl Validator {
             99,
         );
         self.min("settings.failover.low_bitrate_s", f.low_bitrate_s, 1);
+        if let Some(v) = f.no_data_after_ms {
+            self.range("settings.failover.no_data_after_ms", v.into(), 200, 30_000);
+        }
         self.range(
             "settings.failover.switch_settle_ms",
             f.switch_settle_ms.into(),
@@ -695,19 +700,19 @@ impl Validator {
         }
     }
 
-    /// A policy for SRT publishers: only `allow`, `deny` and `backend` apply.
+    /// A policy for SRT and RTMP publishers: only `allow`, `deny` and `backend` apply.
     fn publish_policy(&mut self, base: &str, p: &PlayPolicy) {
         self.play_policy(base, p);
         if p.promo.is_some() {
             self.warn(
                 &format!("{base}.promo"),
-                "is not used for SRT publishers: they cannot be redirected",
+                "is not used for publishers: they cannot be redirected",
             );
         }
         if p.require != PlayRequire::None {
             self.warn(
                 &format!("{base}.require"),
-                "is not enforced for SRT publishers: use allow/deny or a backend",
+                "is not enforced for publishers: use allow/deny or a backend",
             );
         }
     }
@@ -1290,6 +1295,14 @@ impl Validator {
                 99,
             );
         }
+        if let Some(v) = s.backup.no_data_after_ms {
+            self.range(
+                &format!("{base}.backup.no_data_after_ms"),
+                v.into(),
+                200,
+                30_000,
+            );
+        }
         if let Some(v) = s.backup.low_bitrate_s {
             self.min(&format!("{base}.backup.low_bitrate_s"), v, 1);
         }
@@ -1389,6 +1402,8 @@ impl Validator {
             Input::Hls(i) => self.hls_input(base, i),
             Input::Srt(i) => self.srt_input(base, i),
             Input::Rtsp(i) => self.rtsp_input(base, i),
+            // Checked with the RTMP server, see `rtmp`.
+            Input::Rtmp(_) => {}
             Input::File(i) => self.file_input(base, i),
             Input::Dvb(i) => self.dvb_input(base, i),
             Input::Image(i) => self.image_input(base, i),
@@ -1757,6 +1772,7 @@ impl Validator {
             Output::Hls(o) => {
                 self.min(&format!("{base}.segment_s"), o.segment_s, 1);
                 self.min(&format!("{base}.window"), o.window, 1);
+                self.min(&format!("{base}.idle_s"), o.idle_s, 1);
                 self.subtitles(&format!("{base}.subtitles"), &o.subtitles, false);
                 let ts = o.container == HlsContainer::Ts;
                 self.subtitle_inserts(
@@ -1768,6 +1784,7 @@ impl Validator {
             Output::Dash(o) => {
                 self.min(&format!("{base}.segment_s"), o.segment_s, 1);
                 self.min(&format!("{base}.window"), o.window, 1);
+                self.min(&format!("{base}.idle_s"), o.idle_s, 1);
                 self.subtitles(&format!("{base}.subtitles"), &o.subtitles, true);
                 self.subtitle_inserts(
                     &format!("{base}.subtitles.insert"),

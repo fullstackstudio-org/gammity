@@ -44,6 +44,10 @@ pub enum AccessProtocol {
     Srt,
     /// SRT caller publishing to a listener input.
     SrtPublish,
+    /// RTMP client publishing to a listener input. Its credentials come from the query of
+    /// the stream key (`name?key=..&token=..`), which fills [`AccessRequest::query`] and
+    /// [`AccessRequest::token`].
+    RtmpPublish,
     /// A client fetching an XMLTV export (`/epg/{id}.xml`). The request's stream is the
     /// fixed name `epg` (so a play token signed for `epg` opens every export) and its output
     /// is the export id.
@@ -51,7 +55,8 @@ pub enum AccessProtocol {
 }
 
 impl AccessProtocol {
-    /// Stable lowercase name (`http_ts`, `hls`, `dash`, `srt`, `srt_publish`, `epg`).
+    /// Stable lowercase name (`http_ts`, `hls`, `dash`, `srt`, `srt_publish`,
+    /// `rtmp_publish`, `epg`).
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -60,6 +65,7 @@ impl AccessProtocol {
             Self::Dash => "dash",
             Self::Srt => "srt",
             Self::SrtPublish => "srt_publish",
+            Self::RtmpPublish => "rtmp_publish",
             Self::Epg => "epg",
         }
     }
@@ -68,6 +74,19 @@ impl AccessProtocol {
     #[must_use]
     pub fn is_http(self) -> bool {
         matches!(self, Self::HttpTs | Self::Hls | Self::Dash | Self::Epg)
+    }
+
+    /// Whether the client's credentials arrive as URL query parameters (percent-encoded in
+    /// [`AccessRequest::query`]): HTTP clients and RTMP publishers (the stream key's query).
+    #[must_use]
+    pub fn has_query(self) -> bool {
+        self.is_http() || self == Self::RtmpPublish
+    }
+
+    /// Whether the client publishes to an input rather than receiving a stream.
+    #[must_use]
+    pub fn is_publish(self) -> bool {
+        matches!(self, Self::SrtPublish | Self::RtmpPublish)
     }
 }
 

@@ -93,6 +93,9 @@ pub(super) async fn serve(
     } else {
         "video/mp4"
     };
+    // An on-demand output starts its segmenter now and a manifest request waits for the
+    // first segments (after the access check: a refused request starts nothing).
+    endpoint.demand(&resource).await;
     let response = match endpoint.serve(resource, client, head) {
         DashReply::Manifest(text) => {
             let len = text.len();

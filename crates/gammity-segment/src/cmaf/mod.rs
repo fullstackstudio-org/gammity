@@ -562,6 +562,18 @@ pub struct PackagerConfig {
     pub target: Duration,
 }
 
+/// The part of a [`Packager`]'s state that survives a restart of the output; see
+/// [`Packager::with_resume`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PackagerResume {
+    /// Availability start time of the dynamic manifest (must not change while players poll).
+    pub availability_start: Option<SystemTime>,
+    /// End of the last segment on the timeline (90 kHz).
+    pub timeline_end: Option<i64>,
+    /// Number of periods made so far (the ordinal of the next one).
+    pub periods: u64,
+}
+
 /// Remuxes TS segments to CMAF; see the module documentation.
 #[derive(Debug)]
 pub struct Packager {
@@ -602,6 +614,26 @@ impl Packager {
             pes: Vec::new(),
             segment_90k: 0,
             timeline_end: None,
+        }
+    }
+
+    /// Continues the timeline of an earlier packager (an output that stopped and started
+    /// again): the availability start time and the period numbering carry on, and the first
+    /// segment starts a new period placed where the wall clock says the live edge is.
+    #[must_use]
+    pub fn with_resume(mut self, resume: PackagerResume) -> Self {
+        self.availability_start = resume.availability_start;
+        self.timeline_end = resume.timeline_end;
+        self.periods = resume.periods;
+        self
+    }
+
+    /// What a later packager needs to continue this one's timeline.
+    pub fn resume_state(&self) -> PackagerResume {
+        PackagerResume {
+            availability_start: self.availability_start,
+            timeline_end: self.timeline_end,
+            periods: self.periods,
         }
     }
 

@@ -92,10 +92,10 @@ fn missing_required_key_reports_the_object() {
 #[test]
 fn unknown_type_value() {
     let mut c = base();
-    c["streams"][0]["inputs"][0]["type"] = json!("rtmp");
+    c["streams"][0]["inputs"][0]["type"] = json!("ndi");
     let (path, message) = parse_error(&c);
     assert_eq!(path, "streams[0].inputs[0].type");
-    assert!(message.contains("rtmp"), "{message}");
+    assert!(message.contains("ndi"), "{message}");
 }
 
 #[test]

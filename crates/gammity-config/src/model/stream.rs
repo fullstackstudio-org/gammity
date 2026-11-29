@@ -140,7 +140,7 @@ pub enum OnAllFailed {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FailOn {
-    /// No packets, or no elementary-stream data, for a second.
+    /// No packets, or no elementary-stream data, for `no_data_after_ms`.
     NoData,
     /// No PAT/PMT for the selected program.
     NoPsi,
@@ -170,6 +170,13 @@ pub struct Backup {
     /// returns to it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub return_after_s: Option<u32>,
+    /// Milliseconds without data (or without elementary-stream data) after which an input
+    /// counts as `no_data`, 200 to 30000. Default per input type: 2000 for network inputs
+    /// (http, hls, srt, rtsp, rtmp) and 1000 for udp, dvb, file and stream inputs. An explicit
+    /// value applies to every input.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 200, max = 30000))]
+    pub no_data_after_ms: Option<u32>,
     /// Seconds after an input starts before it may count as unavailable. Default per input
     /// type: udp, srt and file 5, http and hls 10, dvb 120.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -230,6 +237,13 @@ pub struct Failover {
     #[serde(skip_serializing_if = "d::failover_return_after_s::is")]
     #[schemars(transform = d::failover_return_after_s::schema)]
     pub return_after_s: u32,
+    /// Milliseconds without data (or without elementary-stream data) after which an input
+    /// counts as `no_data`, 200 to 30000. Default per input type: 2000 for network inputs
+    /// (http, hls, srt, rtsp, rtmp) and 1000 for udp, dvb, file and stream inputs. An explicit
+    /// value applies to every input.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 200, max = 30000))]
+    pub no_data_after_ms: Option<u32>,
     /// Seconds after an input starts before it may count as unavailable. Default per input
     /// type: udp, srt and file 5, http and hls 10, dvb 120.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -252,9 +266,9 @@ pub struct Failover {
     pub fail_on: Vec<FailOn>,
     /// Start the standby input already while the active input is degraded (continuity
     /// errors or a low bitrate), without switching, so a failure that follows is switched
-    /// seamlessly. Costs the bandwidth and CPU of one more input while it runs.
-    #[serde(skip_serializing_if = "d::yes::is")]
-    #[schemars(transform = d::yes::schema)]
+    /// seamlessly. Costs the bandwidth and CPU of one more input while it runs. Off by
+    /// default: backups then start only once the input on air is actually failing.
+    #[serde(skip_serializing_if = "is_false")]
     pub warm_on_degraded: bool,
     /// Seconds a standby input started for a degraded input keeps running after it recovered.
     #[serde(skip_serializing_if = "d::failover_warm_grace_s::is")]
@@ -289,12 +303,13 @@ impl Default for Failover {
         Self {
             down_after_s: d::failover_down_after_s::get(),
             return_after_s: d::failover_return_after_s::get(),
+            no_data_after_ms: None,
             initial_delay_s: None,
             start_delay_s: d::failover_start_delay_s::get(),
             on_all_failed: OnAllFailed::default(),
             warm_standby: false,
             fail_on: d::fail_on::get(),
-            warm_on_degraded: true,
+            warm_on_degraded: false,
             warm_grace_s: d::failover_warm_grace_s::get(),
             low_bitrate_percent: d::failover_low_bitrate_percent::get(),
             low_bitrate_s: d::failover_low_bitrate_s::get(),
@@ -323,6 +338,7 @@ impl Backup {
             values: Failover {
                 down_after_s: self.down_after_s.unwrap_or(global.down_after_s),
                 return_after_s: self.return_after_s.unwrap_or(global.return_after_s),
+                no_data_after_ms: self.no_data_after_ms.or(global.no_data_after_ms),
                 initial_delay_s: self.initial_delay_s.or(global.initial_delay_s),
                 start_delay_s: self.start_delay_s.unwrap_or(global.start_delay_s),
                 on_all_failed: self.on_all_failed.unwrap_or(global.on_all_failed),
@@ -351,6 +367,16 @@ pub fn default_initial_delay_s(kind: &str) -> u32 {
         "http" | "hls" | "rtsp" => 10,
         "dvb" => 120,
         _ => 5,
+    }
+}
+
+/// Default `no_data_after_ms` of an input type (the `type` key of the input): network inputs
+/// stall for short moments now and then, so they get a longer window than local ones.
+#[must_use]
+pub fn default_no_data_after_ms(kind: &str) -> u32 {
+    match kind {
+        "http" | "hls" | "srt" | "rtsp" | "rtmp" => 2000,
+        _ => 1000,
     }
 }
 

@@ -82,7 +82,7 @@ The policy of a client is the most specific of `outputs[].play` (HTTP-TS and SRT
 `require` applies to HTTP protocols only; SRT callers are checked by `allow`/`deny` (a refused caller is
 disconnected right after the handshake). A policy can also name an access backend (`"backend": "<id>"`, an entry of
 `auth.backends`: an HTTP endpoint such as a PHP script, or a static list of tokens and users) that must admit the
-client after the address lists and `require`; backends decide about SRT callers and SRT publishers too (policy
+client after the address lists and `require`; backends decide about SRT callers and SRT and RTMP publishers too (policy
 `inputs[].publish`, else `auth.publish`). See [auth-backend.md](auth-backend.md). The user of a decision is recorded in
 the session.
 
@@ -145,6 +145,8 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `POST /adapters`, `PUT /adapters/{id}`, `DELETE /adapters/{id}` | add, replace or remove an adapter in the config (revision required, like streams); a tuning change retunes the adapter in place and no stream restarts; `DELETE` while a stream reads from the adapter: 409 `adapter_in_use`, with the streams in `details` |
 | `GET /softcams` | every softcam of `softcam[]`: connection state, card CAID and providers, ECM numbers and response times, the inputs that use it (see [Conditional access](#conditional-access)) |
 | `POST /softcams/{id}/reconnect` | drop the connection(s) of a softcam and connect again (writes nothing; operator) |
+| `GET /rtmp` | the RTMP server: `running`, `app`, `listeners` (`bind`, `tls`, `bound`, `error`), `names` (publish names of the running listener inputs: `name`, `stream`, `input`, `key_required`, `publisher`) and `publishers` (`id`, `name`, `stream`, `input`, `remote`, `tls`, `user`, `started_ms`, `video_codec`, `audio_codec`, `bytes`, `video_frames`, `audio_frames`, `keyframes`, `dropped_frames`, `discontinuities`); stream keys never appear. See [rtmp.md](rtmp.md) |
+| `DELETE /rtmp/publishers/{id}` | disconnect an RTMP publisher (operator; writes nothing; it may reconnect); 404 `publisher_not_found` |
 | `GET /cas`, `GET /cas/{id}` | the Simulcrypt CA systems of `cas[]`: ECMG channel, EMMG listener with its EMM generators, the streams and multiplex services that use it (see [Conditional access](#conditional-access)) |
 | `POST /adapters/{id}/scan` | start a transponder scan (`202 { scan_id }`, admin only, writes nothing; see [Scans](#scans)) |
 | `GET /adapters/{id}/scan` | the running scan, or the result of the last one (kept for an hour) |
@@ -651,7 +653,7 @@ on air has been unavailable (`fail_on`, default `no_data` and `no_psi`) for `dow
 healthy input with the highest priority (ties: list order). It returns only to an input with a strictly higher
 priority, once that input has been healthy for `return_after_s`; inputs with the same priority never switch back by
 themselves. Inputs with a higher priority than the one on air keep running for the return; the others start only
-when the input on air has been unavailable for `start_delay_s`, is degraded (`warm_on_degraded`), or always with
+when the input on air has been unavailable for `start_delay_s`, is degraded and `warm_on_degraded` is on (off by default), or always with
 `warm_standby`. A switch is made before break: the old input stays on air until the new one is ready (PAT/PMT known,
 data for `switch_settle_ms`, a keyframe) and the cut is made at the new input's keyframe, so continuity counters
 continue, the timeline continues (`processing.timestamps`) and the PMT gets a new version only if the composition

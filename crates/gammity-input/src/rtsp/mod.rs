@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use bytes::Bytes;
 use gammity_config::model::{RtspInput, RtspTracks, RtspTransport};
+use gammity_core::repeat::{RetryLog, RetryNote};
 use gammity_core::stats::Counter;
 use gammity_core::{
     Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus, TsChunk,
@@ -289,6 +290,7 @@ fn lost(reason: impl Into<String>) -> Ended {
 impl Source for RtspSource {
     async fn run(self: Box<Self>, ctx: SourceCtx) -> Result<(), SourceError> {
         let mut delay = self.base_delay;
+        let mut retry_log = RetryLog::new();
         loop {
             ctx.set_status(SourceStatus::Connecting);
             self.stats.attempts.inc();
@@ -298,8 +300,19 @@ impl Source for RtspSource {
                     self.stats.disconnects.inc();
                     if got_data {
                         delay = self.base_delay;
+                        retry_log.recovered();
                     }
-                    tracing::warn!(source = %ctx.key, "RTSP input lost ({reason}), retrying in {delay:?}");
+                    match retry_log.failed(ctx.on_air(), std::time::Instant::now()) {
+                        RetryNote::Lost => {
+                            tracing::warn!(source = %ctx.key, "RTSP input lost ({reason}), retrying in {delay:?}");
+                        }
+                        RetryNote::Summary { attempts } => {
+                            tracing::warn!(source = %ctx.key, "RTSP input still retrying ({reason}): {attempts} more failed attempts, retrying in {delay:?}");
+                        }
+                        RetryNote::Quiet => {
+                            tracing::debug!(source = %ctx.key, "RTSP input unavailable ({reason}), retrying in {delay:?}");
+                        }
+                    }
                     ctx.set_status(SourceStatus::Failed { reason });
                     tokio::select! {
                         biased;
@@ -697,7 +710,7 @@ async fn setup(settings: &Settings, stats: &RtspStats, ctx: &SourceCtx) -> Resul
             let mut next = next;
             let _ = next.set_username("");
             let _ = next.set_password(None);
-            tracing::info!(source = %ctx.key, "RTSP redirect to {}", SourceKey::new(next.as_str()));
+            info_on_air!(ctx, source = %ctx.key, "RTSP redirect to {}", SourceKey::new(next.as_str()));
             if next.host_str() != url.host_str()
                 || next.port_or_known_default() != url.port_or_known_default()
             {
@@ -723,7 +736,7 @@ async fn setup(settings: &Settings, stats: &RtspStats, ctx: &SourceCtx) -> Resul
     let (selected, skipped) = select_tracks(specs, settings.tracks);
     if !skipped.is_empty() {
         stats.skipped_tracks.add(skipped.len() as u64);
-        tracing::warn!(source = %ctx.key, "RTSP tracks not received (unsupported): {}", skipped.join(", "));
+        warn_on_air!(ctx, source = %ctx.key, "RTSP tracks not received (unsupported): {}", skipped.join(", "));
     }
     if selected.is_empty() {
         let found = if skipped.is_empty() {
@@ -877,7 +890,7 @@ async fn setup(settings: &Settings, stats: &RtspStats, ctx: &SourceCtx) -> Resul
     }
     stats.sessions.inc();
     let names: Vec<&str> = tracks.iter().map(|t| t.spec.codec.name()).collect();
-    tracing::info!(source = %ctx.key, "RTSP session playing: {} over {}", names.join(" + "), if udp { "UDP" } else { "TCP" });
+    info_on_air!(ctx, source = %ctx.key, "RTSP session playing: {} over {}", names.join(" + "), if udp { "UDP" } else { "TCP" });
 
     let keepalive_method = if public.to_ascii_uppercase().contains("GET_PARAMETER") {
         "GET_PARAMETER"

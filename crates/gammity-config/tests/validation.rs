@@ -591,6 +591,42 @@ fn processing_numbers_are_range_checked() {
     );
 }
 
+#[test]
+fn no_data_after_ms_is_range_checked() {
+    let mut c = base();
+    c["settings"]["failover"] = json!({ "no_data_after_ms": 199 });
+    c["streams"][0]["backup"] = json!({ "no_data_after_ms": 30_001 });
+    assert_error(
+        &c,
+        "settings.failover.no_data_after_ms",
+        "between 200 and 30000",
+    );
+    assert_error(
+        &c,
+        "streams[0].backup.no_data_after_ms",
+        "between 200 and 30000",
+    );
+    c["settings"]["failover"] = json!({ "no_data_after_ms": 200 });
+    c["streams"][0]["backup"] = json!({ "no_data_after_ms": 30_000 });
+    assert_valid(&c);
+}
+
+#[test]
+fn segmented_output_idle_s_must_be_at_least_one() {
+    let mut c = base();
+    c["streams"][0]["outputs"] = json!([
+        { "type": "hls", "id": "h", "on_demand": true, "idle_s": 0 },
+        { "type": "dash", "id": "d", "on_demand": true, "idle_s": 0 }
+    ]);
+    assert_error(&c, "streams[0].outputs[0].idle_s", "at least 1");
+    assert_error(&c, "streams[0].outputs[1].idle_s", "at least 1");
+    c["streams"][0]["outputs"] = json!([
+        { "type": "hls", "id": "h", "on_demand": true },
+        { "type": "dash", "id": "d", "on_demand": true, "idle_s": 30 }
+    ]);
+    assert_valid(&c);
+}
+
 fn srt_input(extra: Value) -> Value {
     let mut input =
         json!({ "id": "s", "type": "srt", "mode": "caller", "host": "x.example", "port": 9000 });
@@ -1060,10 +1096,10 @@ fn promo_token_format_and_token_deny_are_checked() {
         ok["auth"]["play"]["promo"] = json!({ "url": url });
         assert_valid(&ok);
     }
-    // Promo does nothing for SRT publishers.
+    // Promo does nothing for publishers.
     let mut warn = c.clone();
     warn["auth"]["publish"] = json!({ "promo": { "url": "/x" } });
-    assert_warning(&warn, "auth.publish.promo", "SRT publishers");
+    assert_warning(&warn, "auth.publish.promo", "publishers");
     // A format without `require: "token"` does nothing.
     let mut warn = c.clone();
     warn["auth"]["play"]["require"] = json!("none");
@@ -1420,5 +1456,91 @@ fn dvb_tracks_inserts_and_ocr_settings() {
             json!([{ "as": "cea608", "from": { "source": "dvb" } }])
         ))
         .is_err()
+    );
+}
+
+fn rtmp_config(input: Value) -> Value {
+    let mut c = base();
+    c["rtmp"] = json!({ "listeners": [{ "bind": "127.0.0.1:19350" }] });
+    c["streams"][0]["inputs"] = json!([input]);
+    c
+}
+
+#[test]
+fn rtmp_listener_inputs_need_the_rtmp_server() {
+    let mut c = rtmp_config(json!({ "type": "rtmp", "id": "r", "mode": "listener", "key": "k1" }));
+    assert_valid(&c);
+    c["rtmp"] = json!({});
+    assert_error(&c, "streams[0].inputs[0].mode", "rtmp.listeners");
+}
+
+#[test]
+fn rtmp_listener_inputs_need_a_key_or_a_restricting_policy() {
+    let open = json!({ "type": "rtmp", "id": "r", "mode": "listener" });
+    let c = rtmp_config(open.clone());
+    assert_error(&c, "streams[0].inputs[0].key", "anybody could publish");
+    // A non-empty allow list or a backend restricts publishers.
+    let mut allowed = open.clone();
+    allowed["publish"] = json!({ "allow": ["10.0.0.0/8"] });
+    assert_valid(&rtmp_config(allowed));
+    let mut c = rtmp_config(open.clone());
+    c["auth"] = json!({ "publish": { "allow": ["192.0.2.0/24"] } });
+    assert_valid(&c);
+    let mut c = rtmp_config(open.clone());
+    c["auth"] = json!({ "backends": [{ "type": "static", "id": "b", "tokens": [{ "token": "t" }] }],
+                        "publish": { "backend": "b" } });
+    assert_valid(&c);
+    // `require` is not enforced for publishers, so it does not count.
+    let mut required = open;
+    required["publish"] = json!({ "require": "token", "token_secret": "0123456789abcdef" });
+    let c = rtmp_config(required);
+    assert_error(&c, "streams[0].inputs[0].key", "anybody could publish");
+    assert_warning(&c, "streams[0].inputs[0].publish.require", "not enforced");
+}
+
+#[test]
+fn rtmp_publish_names_are_unique_and_well_formed() {
+    let mut c = rtmp_config(json!({ "type": "rtmp", "id": "r", "mode": "listener", "key": "k" }));
+    let mut second = c["streams"][0].clone();
+    second["id"] = json!("other");
+    second["inputs"][0]["name"] = json!("s1");
+    c["streams"].as_array_mut().unwrap().push(second);
+    let first_id = c["streams"][0]["id"].as_str().unwrap().to_owned();
+    c["streams"][1]["inputs"][0]["name"] = json!(first_id);
+    assert_error(
+        &c,
+        "streams[1].inputs[0].name",
+        "already used by streams[0].inputs[0]",
+    );
+    c["streams"][1]["inputs"][0]["name"] = json!("bad/name");
+    assert_error(&c, "streams[1].inputs[0].name", "publish name");
+}
+
+#[test]
+fn rtmp_server_settings_are_checked() {
+    let mut c = rtmp_config(json!({ "type": "rtmp", "id": "r", "mode": "listener", "key": "k" }));
+    c["rtmp"]["app"] = json!("li/ve");
+    c["rtmp"]["max_connections"] = json!(0);
+    c["rtmp"]["listeners"] = json!([
+        { "bind": "127.0.0.1:19350" },
+        { "bind": "0.0.0.0:19350" },
+        { "bind": "127.0.0.1:0", "tls": { "cert": "", "key": "/k.pem" } }
+    ]);
+    assert_error(&c, "rtmp.app", "letters");
+    assert_error(&c, "rtmp.max_connections", "at least 1");
+    assert_error(
+        &c,
+        "rtmp.listeners[1].bind",
+        "conflicts with rtmp.listeners[0]",
+    );
+    assert_error(&c, "rtmp.listeners[2].bind", "port 0");
+    assert_error(&c, "rtmp.listeners[2].tls.cert", "must not be empty");
+    let http_bind = base()["http"]["listeners"][0]["bind"].clone();
+    let mut c = rtmp_config(json!({ "type": "rtmp", "id": "r", "mode": "listener", "key": "k" }));
+    c["rtmp"]["listeners"] = json!([{ "bind": http_bind }]);
+    assert_error(
+        &c,
+        "rtmp.listeners[0].bind",
+        "conflicts with http.listeners[0]",
     );
 }

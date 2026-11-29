@@ -63,6 +63,7 @@ the old URLs lose it. The plan shows it as one `rename` item (`local`, or `wide`
 | `auth.play`, `auth.publish`, `auth.backends`, `auth.token_deny` | `live`: new viewers and senders of every stream are checked against the new rules at once, running sessions at their next re-check | `global` |
 | `softcam[]` (an entry added, removed or changed) | `reconnect_cam`: only the changed connections reconnect; descrambling of the streams that use them pauses until they are back, the streams do not restart | `wide` with users, else `local` |
 | `cas[]` (an entry added, removed or changed) | `reconnect_cas`: the ECMG channel and EMMG listener are set up again; the scrambled services extend their crypto period and do not restart | `wide` with users, else `local` |
+| `rtmp` | `restart_rtmp_server`: the RTMP server restarts with the new settings; connected publishers are disconnected and reconnect, the streams keep running | `wide` with RTMP inputs, else `local` |
 | `settings.flush_ms` | `restart_streams`: every running stream restarts | `global` |
 | `http` | `rebind_listeners`: changed listeners are rebound, their viewers and dashboard users reconnect | `global` |
 | `settings.threads`, `settings.source_bus_chunks`, `settings.stream_bus_chunks` | `process_restart_required`: takes effect after a restart of gammity; `GET /config` lists them under the restart needed | `process_restart` |
@@ -335,6 +336,36 @@ An on-demand stream does not use its inputs while nobody watches. Its outputs an
   them. Playlist requests never start a stream.
 - `POST /streams/{id}/restart` on an idle stream keeps it idle. Changing `on_demand` restarts the stream task;
   a stream that was idle stays idle.
+
+## On-demand HLS and DASH outputs
+
+An `hls` or `dash` output normally cuts the stream into segments all the time and keeps `window` segments (plus a
+margin of two) in memory, whether or not anybody plays them. With many channels and `window: 12` that is the bulk
+of the memory of the process (tens of MB per channel). Set `on_demand: true` on the output when it is played only
+now and then:
+
+```json
+{ "type": "hls", "id": "hls", "segment_s": 4, "window": 12, "on_demand": true, "idle_s": 120 }
+```
+
+- The segmenter does not run and holds no segments (output state `idle`, "Idle, no viewers" in the dashboard)
+  until the first admitted request for the playlist or manifest, an init segment or a media segment. A request
+  that is refused by the access policy starts nothing.
+- A playlist or manifest request waits until the first segments exist (the same two segments the playlist
+  needs anyway), at most `2 * segment_s + 5` seconds; concurrent first requests share that wait. After the
+  bound the reply is the usual `503` with `Retry-After`.
+- After `idle_s` (default 120) seconds without any request to that output, the segmenter stops and every segment
+  is freed. The next request starts it again.
+- A restart is a discontinuity for players that kept polling: the media sequence keeps increasing, the first new
+  TS segment carries `#EXT-X-DISCONTINUITY` (fMP4 and DASH: a new period with its own init segments, the DASH
+  `availabilityStartTime` does not change), and `#EXT-X-DISCONTINUITY-SEQUENCE` goes up.
+- Default is `false`: the segmenter always runs. It is a different switch from the stream-level `on_demand`
+  above, which stops the inputs; the two combine (an idle stream stays idle until a request arrives, and the
+  output then waits for it).
+- `gammity import` creates `on_demand: true` HLS outputs for `settings.http_play_hls: true`.
+
+Idle on-demand outputs still take chunks off the stream bus (and drop them), so they cost almost nothing. The
+trade-off is the start-up delay of the first viewer: about two segments plus the time until the next keyframe.
 
 ## M3U playlists
 

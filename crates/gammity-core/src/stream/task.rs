@@ -581,6 +581,7 @@ impl Failover {
     fn step(&mut self, core: &mut StreamCore, now: Instant) -> Result<(), StreamError> {
         let wall = now.into_std();
         let low_bitrate = self.ctl.policy().low_bitrate;
+        let no_data_after = self.ctl.policy().no_data_after;
         for i in 0..self.inputs.len() {
             if !self.ctl.wants_running(i) {
                 continue;
@@ -592,9 +593,11 @@ impl Failover {
                     sample = sample.with_signal(signal, self.on_air == Some(i));
                 }
                 probe.set_low_bitrate(low_bitrate);
+                probe.set_no_data_after(no_data_after.unwrap_or(slot.no_data_after));
                 let cond = probe.update(sample, wall);
                 let since = probe.no_data_since(wall).filter(|_| cond.no_data);
                 self.ctl.report_since(i, cond, since.unwrap_or(wall), wall);
+                self.ctl.report_stall(i, probe.stalled_since(wall));
             }
         }
         self.ctl.tick(wall);
@@ -645,6 +648,7 @@ impl Failover {
             }
         }
         self.manage_preroll(wall)?;
+        self.sync_air();
         let on_air = self.on_air;
         self.move_pipeline(core, now)?;
         // The published state changes with events and switches; otherwise only the "since"
@@ -705,6 +709,27 @@ impl Failover {
         Ok(())
     }
 
+    /// Tells the sources which of them are used: the one on air, and the target of a switch
+    /// that has been decided (it is about to be used). Every other running input is a standby
+    /// whose sources only log at debug level. Warming up a standby that is merely being
+    /// prepared does not make it loud.
+    fn sync_air(&mut self) {
+        let target = self.ctl.active();
+        let switching = self.had_input && target != self.on_air;
+        if let Some(p) = self.preroll.as_mut() {
+            p.sub.set_on_air(switching && target == Some(p.input));
+        }
+        if let Some(sub) = self.sub.as_mut() {
+            sub.set_on_air(true);
+        }
+    }
+
+    /// Whether health changes of `input` are news: it is on air, or a switch to it has been
+    /// decided. Everything else is a standby, which stays out of the log above debug level.
+    fn is_in_use(&self, input: usize) -> bool {
+        Some(input) == self.on_air || Some(input) == self.ctl.active()
+    }
+
     /// Moves the pipeline to the controller's active input: at once for the first input,
     /// otherwise once the target is ready (see [`crate::stream::splice`]), at the latest
     /// after the policy's `max_wait`.
@@ -719,7 +744,9 @@ impl Failover {
             {
                 // The source bus of the input on air closed: subscribe again.
                 let slot = &self.inputs[i];
-                self.sub = Some(self.registry.subscribe(&slot.source, slot.demand.clone())?);
+                let mut sub = self.registry.subscribe(&slot.source, slot.demand.clone())?;
+                sub.set_on_air(true);
+                self.sub = Some(sub);
                 self.feed.gate = None;
             }
             return Ok(());
@@ -905,6 +932,9 @@ impl Failover {
             wait: now.saturating_duration_since(since),
             quiet: self.ctl.all_failed(),
         });
+        let mut sub = sub;
+        // The source now feeds the output: it logs its own trouble at normal levels.
+        sub.set_on_air(true);
         self.sub = Some(sub);
         self.on_air = Some(t);
         self.had_input = true;
@@ -999,7 +1029,14 @@ impl Failover {
             BackupEvent::Switch { .. } => return,
             BackupEvent::InputDown { input, cause } => {
                 let id = self.input_id(input);
-                tracing::warn!(stream = %self.id, input = %id, %cause, "input unavailable");
+                match health_log_level(self.is_in_use(input), false) {
+                    tracing::Level::WARN => {
+                        tracing::warn!(stream = %self.id, input = %id, %cause, "input unavailable");
+                    }
+                    _ => {
+                        tracing::debug!(stream = %self.id, input = %id, %cause, "input unavailable");
+                    }
+                }
                 (
                     StreamEventKind::InputDown,
                     Some(id),
@@ -1009,7 +1046,14 @@ impl Failover {
             }
             BackupEvent::InputUp { input } => {
                 let id = self.input_id(input);
-                tracing::info!(stream = %self.id, input = %id, "input available");
+                match health_log_level(self.is_in_use(input), true) {
+                    tracing::Level::INFO => {
+                        tracing::info!(stream = %self.id, input = %id, "input available");
+                    }
+                    _ => {
+                        tracing::debug!(stream = %self.id, input = %id, "input available");
+                    }
+                }
                 (
                     StreamEventKind::InputUp,
                     Some(id),
@@ -1092,6 +1136,18 @@ impl Drop for Failover {
 }
 
 /// Receives from the subscription of the input on air; pends forever without one.
+/// The log level of an input's health change. An input that is in use (on air, or being
+/// switched to) is news: going unavailable is a warning, coming back is info. A standby input
+/// is not on air and nobody depends on it yet, so its health only goes to debug; the API,
+/// the dashboard and the metrics still show it.
+fn health_log_level(in_use: bool, up: bool) -> tracing::Level {
+    match (in_use, up) {
+        (true, false) => tracing::Level::WARN,
+        (true, true) => tracing::Level::INFO,
+        (false, _) => tracing::Level::DEBUG,
+    }
+}
+
 async fn recv_on_air(sub: &mut Option<SourceSubscription>) -> Result<TsChunk, RecvError> {
     match sub {
         Some(s) => s.rx().recv().await,
@@ -1236,6 +1292,15 @@ mod tests {
     use crate::bus::BusTx;
     use crate::mock;
     use std::time::Duration;
+
+    #[test]
+    fn only_inputs_in_use_log_their_health_above_debug() {
+        use tracing::Level;
+        assert_eq!(health_log_level(true, false), Level::WARN);
+        assert_eq!(health_log_level(true, true), Level::INFO);
+        assert_eq!(health_log_level(false, false), Level::DEBUG);
+        assert_eq!(health_log_level(false, true), Level::DEBUG);
+    }
 
     fn core(out: &BusTx) -> (StreamCore, Arc<StreamStats>) {
         let stats = Arc::new(StreamStats::default());

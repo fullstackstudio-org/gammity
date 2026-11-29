@@ -18,6 +18,7 @@ use gammity_config::model::{
     FailOn as ConfigFailOn, Failover, Input, OnAllFailed, Output, PassDrop,
     PidLayout as ConfigPidLayout, PidSelector, Processing, PsiMode as ConfigPsiMode, Settings,
     Softcam, Stream, TdtMode, Timestamps as ConfigTimestamps, default_initial_delay_s,
+    default_no_data_after_ms,
 };
 use gammity_core::stream::backup::{
     AllFailed, BackupMode, BackupPolicy, FailOn, LowBitrate, SwitchTiming,
@@ -39,6 +40,9 @@ use gammity_output::PlayRegistry;
 pub struct WiringCtx<'a> {
     /// Registry the HTTP-TS outputs register their paths in.
     pub play: &'a PlayRegistry,
+    /// Registry the RTMP listener inputs register their publish names in (none in unit
+    /// tests of the wiring: such inputs then fail).
+    pub rtmp: Option<&'a gammity_input::rtmp::RtmpRegistry>,
     /// PSI versions that survive stream restarts.
     pub versions: &'a PsiVersionStore,
     /// Datapath tunables for every stream.
@@ -223,6 +227,12 @@ pub fn build_stream(
                 Input::Image(image) => gammity_input::ImageFactory::new(image, ctx.ffmpeg)
                     .map(|f| Arc::new(f) as Arc<dyn gammity_core::SourceFactory>)
                     .map_err(|e| e.to_string()),
+                Input::Rtmp(rtmp) => match ctx.rtmp {
+                    Some(registry) => gammity_input::RtmpFactory::new(&stream.id, rtmp, registry)
+                        .map(|f| Arc::new(f) as Arc<dyn gammity_core::SourceFactory>)
+                        .map_err(|e| e.to_string()),
+                    None => Err("the RTMP server is not available".to_owned()),
+                },
                 other => gammity_input::factory_for_stream(
                     &stream.id,
                     other,
@@ -330,6 +340,9 @@ pub fn build_stream(
                         pnr: input.pnr(),
                         priority,
                         initial_delay: Duration::from_secs(u64::from(default_initial_delay_s(
+                            input.kind(),
+                        ))),
+                        no_data_after: Duration::from_millis(u64::from(default_no_data_after_ms(
                             input.kind(),
                         ))),
                         analyzer,
@@ -538,6 +551,9 @@ pub fn backup_policy(stream: &Stream, global: &Failover, adapters: &[Adapter]) -
         down_after: secs(v.down_after_s.max(1)),
         return_after: secs(v.return_after_s),
         initial_delay: v.initial_delay_s.map(secs),
+        no_data_after: v
+            .no_data_after_ms
+            .map(|ms| Duration::from_millis(u64::from(ms))),
         start_delay: secs(v.start_delay_s),
         on_all_failed: match v.on_all_failed {
             OnAllFailed::KeepLast => AllFailed::KeepLast,
@@ -807,6 +823,7 @@ mod tests {
         let (play, versions) = ctx_parts();
         let failover = Failover::default();
         let ctx = WiringCtx {
+            rtmp: None,
             play: &play,
             versions: &versions,
             settings: StreamSettings::default(),
@@ -838,6 +855,7 @@ mod tests {
         let (play, versions) = ctx_parts();
         let failover = Failover::default();
         let ctx = WiringCtx {
+            rtmp: None,
             play: &play,
             versions: &versions,
             settings: StreamSettings::default(),
@@ -906,6 +924,7 @@ mod tests {
         let global = Failover::default();
         let build = |s: &Stream, global: &Failover| {
             let ctx = WiringCtx {
+                rtmp: None,
                 play: &play,
                 versions: &versions,
                 settings: StreamSettings::default(),
@@ -961,6 +980,33 @@ mod tests {
     }
 
     #[test]
+    fn no_data_after_defaults_per_input_type_and_overrides() {
+        use gammity_config::model::default_no_data_after_ms;
+        for kind in ["http", "hls", "srt", "rtsp", "rtmp"] {
+            assert_eq!(default_no_data_after_ms(kind), 2000, "{kind}");
+        }
+        for kind in ["udp", "dvb", "file", "stream", "image"] {
+            assert_eq!(default_no_data_after_ms(kind), 1000, "{kind}");
+        }
+        let global: Failover =
+            serde_json::from_str(r#"{ "no_data_after_ms": 4000 }"#).expect("failover");
+        let plain =
+            stream(r#"{ "id": "a", "inputs": [{ "type": "file", "id": "f", "path": "/x.ts" }] }"#);
+        assert_eq!(
+            backup_policy(&plain, &global, &[]).no_data_after,
+            Some(Duration::from_millis(4000))
+        );
+        let over = stream(
+            r#"{ "id": "a", "inputs": [{ "type": "file", "id": "f", "path": "/x.ts" }],
+                 "backup": { "no_data_after_ms": 700 } }"#,
+        );
+        assert_eq!(
+            backup_policy(&over, &global, &[]).no_data_after,
+            Some(Duration::from_millis(700))
+        );
+    }
+
+    #[test]
     fn backup_policy_merges_global_defaults_and_stream_overrides() {
         use gammity_core::stream::backup::{AllFailed, BackupMode};
         let global: Failover = serde_json::from_str(
@@ -976,6 +1022,7 @@ mod tests {
         assert_eq!(p.return_after, Duration::from_secs(20));
         assert_eq!(p.start_delay, Duration::from_secs(5));
         assert_eq!(p.initial_delay, None);
+        assert_eq!(p.no_data_after, None, "per-input default applies");
         assert!(p.warm_standby);
         assert!(p.fail_on.no_data && !p.fail_on.no_psi);
 
@@ -997,6 +1044,7 @@ mod tests {
         // Building a stream pushes its policy into the live handle.
         let (play, versions) = ctx_parts();
         let ctx = WiringCtx {
+            rtmp: None,
             play: &play,
             versions: &versions,
             settings: StreamSettings::default(),

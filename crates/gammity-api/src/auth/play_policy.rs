@@ -13,8 +13,8 @@
 //! - `user`: a logged-in dashboard user or an API token (session cookie or
 //!   `Authorization: Bearer`), of any role.
 //!
-//! `require` is enforced for HTTP protocols (HTTP-TS, HLS, DASH) only; SRT callers and SRT
-//! publishers are checked by the address lists and the backend.
+//! `require` is enforced for HTTP protocols (HTTP-TS, HLS, DASH) only; SRT callers and SRT and
+//! RTMP publishers are checked by the address lists and the backend.
 //!
 //! Before all of that, a token listed in `auth.token_deny` (revoked) is refused by every
 //! policy. After it, a refused HTTP client is redirected to the policy's `promo` when it has
@@ -33,9 +33,9 @@
 //! made for the stream name `epg` and so opens every export.
 //!
 //! The most specific policy wins as a whole: output, then stream, then `auth.play`. For SRT
-//! publishers (protocol `srt_publish`, where the request's output is the input id) the
-//! policy is the input's `publish`, else `auth.publish`; the stream's `play` never applies to
-//! publishers.
+//! and RTMP publishers (protocols `srt_publish` and `rtmp_publish`, where the request's output
+//! is the input id) the policy is the input's `publish`, else `auth.publish`; the stream's
+//! `play` never applies to publishers.
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -129,7 +129,7 @@ fn token_revoked(config: &Config, policy: &PlayPolicy, request: &AccessRequest) 
         return false;
     }
     let decode = |t: &str| {
-        if request.protocol.is_http() {
+        if request.protocol.has_query() {
             super::backend::percent_decode(t)
         } else {
             t.to_owned()
@@ -185,10 +185,10 @@ fn promo_location(config: &Config, policy: &PlayPolicy, request: &AccessRequest)
 }
 
 /// The policy that applies to `request`: [`effective_policy`] for play clients,
-/// [`publish_policy`] for SRT publishers.
+/// [`publish_policy`] for SRT and RTMP publishers.
 #[must_use]
 pub fn request_policy<'a>(config: &'a Config, request: &AccessRequest) -> &'a PlayPolicy {
-    if request.protocol == AccessProtocol::SrtPublish {
+    if request.protocol.is_publish() {
         publish_policy(config, request.stream.as_str(), request.output.as_str())
     } else if request.protocol == AccessProtocol::Epg {
         // An export is not a stream: the global play policy applies.
@@ -206,6 +206,7 @@ pub fn publish_policy<'a>(config: &'a Config, stream: &str, input: &str) -> &'a 
         .and_then(|s| {
             s.inputs.iter().find_map(|i| match i {
                 Input::Srt(srt) if srt.id == input => srt.publish.as_ref(),
+                Input::Rtmp(rtmp) if rtmp.id == input => rtmp.publish.as_ref(),
                 _ => None,
             })
         })
@@ -241,7 +242,8 @@ pub fn decide_with(policy: &PlayPolicy, request: &AccessRequest, now: u64) -> De
         }
     }
     if !request.protocol.is_http() {
-        // SRT: `require` does not apply (no URL, no cookie); the backend may decide.
+        // SRT and RTMP publishers: `require` does not apply (no cookie, no signed URL); the
+        // backend may decide.
         return Decision::allow(None);
     }
     match policy.require {
@@ -392,6 +394,42 @@ mod tests {
         let d = decide_with(&p, &elsewhere, now);
         assert!(!d.allow);
         assert_eq!(d.reason.as_deref(), Some("invalid token"));
+    }
+
+    #[test]
+    fn rtmp_publishers_use_the_input_policy_and_address_lists() {
+        let config: Config = gammity_config::parse_str(
+            r#"{ "version": 1,
+                "auth": { "publish": { "allow": ["10.0.0.0/8"] }, "play": { "require": "user" } },
+                "rtmp": { "listeners": [{ "bind": "127.0.0.1:19350" }] },
+                "streams": [
+                  { "id": "a", "inputs": [
+                      { "type": "rtmp", "id": "own", "mode": "listener",
+                        "publish": { "allow": ["192.0.2.0/24"] } },
+                      { "type": "rtmp", "id": "dflt", "mode": "listener", "name": "b" } ] } ] }"#,
+        )
+        .unwrap();
+        let mut r = AccessRequest::new(
+            StreamId::new("a"),
+            OutputId::new("own"),
+            AccessProtocol::RtmpPublish,
+        );
+        assert_eq!(request_policy(&config, &r).allow.len(), 1);
+        assert_eq!(
+            request_policy(&config, &r).allow[0].to_string(),
+            "192.0.2.0/24"
+        );
+        r.output = OutputId::new("dflt");
+        assert_eq!(
+            request_policy(&config, &r).allow[0].to_string(),
+            "10.0.0.0/8"
+        );
+        // `require` of a play policy never applies to publishers.
+        r.ip = Some("10.1.1.1".parse().unwrap());
+        let user = policy(r#"{ "require": "user" }"#);
+        assert!(decide_with(&user, &r, 0).allow);
+        r.ip = Some("192.0.2.9".parse().unwrap());
+        assert!(!decide_with(request_policy(&config, &r), &r, 0).allow);
     }
 
     #[test]

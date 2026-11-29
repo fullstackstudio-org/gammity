@@ -22,7 +22,9 @@ use tokio_util::task::TaskTracker;
 
 use crate::bus::{SOURCE_BUS_CAPACITY, SourceBusRx, SourceBusTx};
 use crate::restart::{Backoff, Exit, RestartPolicy, STOP_TIMEOUT, classify};
-use crate::source::{Demand, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus};
+use crate::source::{
+    AirState, Demand, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus,
+};
 use crate::stats::SourceStats;
 
 /// Time a source keeps running after its last subscriber left.
@@ -81,6 +83,7 @@ struct Entry {
     bus: SourceBusTx,
     status: watch::Receiver<SourceStatus>,
     stats: Arc<SourceStats>,
+    air: AirState,
     subscribers: HashMap<u64, Demand>,
     refs: watch::Sender<usize>,
     demand: watch::Sender<Demand>,
@@ -175,6 +178,8 @@ impl SourceRegistry {
             rx: entry.bus.subscribe(),
             status: entry.status.clone(),
             stats: Arc::clone(&entry.stats),
+            air: entry.air.clone(),
+            on_air: false,
         })
     }
 
@@ -228,6 +233,7 @@ impl SourceRegistry {
         let (refs_tx, refs_rx) = watch::channel(0usize);
         let (demand_tx, demand_rx) = watch::channel(Demand::all());
         let stats = Arc::new(SourceStats::default());
+        let air = AirState::default();
         let runner = Runner {
             inner: Arc::clone(&self.inner),
             key,
@@ -237,6 +243,7 @@ impl SourceRegistry {
             status: status_tx,
             demand: demand_rx,
             stats: Arc::clone(&stats),
+            air: air.clone(),
             refs: refs_rx,
             cancel: self.inner.cancel.child_token(),
         };
@@ -246,6 +253,7 @@ impl SourceRegistry {
             bus,
             status: status_rx,
             stats,
+            air,
             subscribers: HashMap::new(),
             refs: refs_tx,
             demand: demand_tx,
@@ -264,9 +272,26 @@ pub struct SourceSubscription {
     rx: SourceBusRx,
     status: watch::Receiver<SourceStatus>,
     stats: Arc<SourceStats>,
+    air: AirState,
+    on_air: bool,
 }
 
 impl SourceSubscription {
+    /// Marks this subscription as using the source (the stream has it on air or is switching to
+    /// it) or not. While any subscription does, the source logs its connection trouble at
+    /// normal levels; otherwise only at debug level. Dropping the subscription clears it.
+    pub fn set_on_air(&mut self, on_air: bool) {
+        if on_air == self.on_air {
+            return;
+        }
+        self.on_air = on_air;
+        if on_air {
+            self.air.raise();
+        } else {
+            self.air.lower();
+        }
+    }
+
     /// Key of the subscribed source.
     pub fn key(&self) -> &SourceKey {
         &self.key
@@ -299,6 +324,7 @@ impl SourceSubscription {
 
 impl Drop for SourceSubscription {
     fn drop(&mut self) {
+        self.set_on_air(false);
         let mut entries = self.inner.entries();
         if let Some(entry) = entries.get_mut(&self.key).filter(|e| e.id == self.entry_id) {
             entry.subscribers.remove(&self.sub_id);
@@ -324,6 +350,7 @@ struct Runner {
     status: watch::Sender<SourceStatus>,
     demand: watch::Receiver<Demand>,
     stats: Arc<SourceStats>,
+    air: AirState,
     refs: watch::Receiver<usize>,
     cancel: CancellationToken,
 }
@@ -357,7 +384,11 @@ impl Runner {
                     };
                     self.stats.failures.inc();
                     let delay = backoff.next_delay(ran_for);
-                    tracing::warn!(source = %self.key, %reason, retry_in = ?delay, "source stopped, restarting");
+                    if self.air.is_on_air() {
+                        tracing::warn!(source = %self.key, %reason, retry_in = ?delay, "source stopped, restarting");
+                    } else {
+                        tracing::debug!(source = %self.key, %reason, retry_in = ?delay, "source stopped, restarting");
+                    }
                     self.status.send_replace(SourceStatus::Failed { reason });
                     restart_at = Some(Instant::now() + delay);
                 }
@@ -410,6 +441,7 @@ impl Runner {
             demand: self.demand.clone(),
             cancel: cancel.clone(),
             stats: Arc::clone(&self.stats),
+            air: self.air.clone(),
         };
         self.stats.starts.inc();
         self.status.send_replace(SourceStatus::Connecting);

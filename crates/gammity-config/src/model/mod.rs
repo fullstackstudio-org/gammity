@@ -13,6 +13,7 @@ mod net;
 mod output;
 mod pid;
 mod quality;
+mod rtmp;
 mod settings;
 mod stream;
 mod ui;
@@ -44,8 +45,8 @@ pub use epg::{
 };
 pub use input::{
     DvbInput, FileInput, FilePace, HlsIndex, HlsInput, HlsMaxBandwidth, HlsVariant, HlsVariantName,
-    HttpInput, ImageAudioCodec, ImageInput, Input, RtspInput, RtspTracks, RtspTransport, SrtInput,
-    SrtMode, StreamInput, UdpInput,
+    HttpInput, ImageAudioCodec, ImageInput, Input, RtmpInput, RtmpMode, RtspInput, RtspTracks,
+    RtspTransport, SrtInput, SrtMode, StreamInput, UdpInput,
 };
 pub use monitoring::{
     Exporter, InfluxApi, InfluxExporter, Monitoring, WebhookEvent, WebhookExporter, ZabbixExporter,
@@ -70,6 +71,7 @@ pub use quality::{
     AudioCheck, BlackCheck, EffectiveQuality, FreezeCheck, LoudnessCheck, QualityDefaults,
     SilenceCheck, StreamQuality, VideoCheck, defaults as quality_defaults,
 };
+pub use rtmp::{RtmpConfig, RtmpListener};
 pub use settings::{
     HttpConfig, Listener, ListenerRole, LogFile, LogFormat, LogLevel, Logging, Playlist,
     PlaylistOutput, SessionStats, Settings, SubtitleSettings, Syslog, SyslogFacility, SyslogTarget,
@@ -78,7 +80,7 @@ pub use settings::{
 pub use stream::{
     Backup, BackupMode, EffectiveFailover, FailOn, Failover, Languages, OnAllFailed, OnDemand,
     PassDrop, PidLayout, PidMapEntry, Processing, Psi, PsiMode, Scte35, ServiceInfo, Stream,
-    TdtMode, Timestamps, default_initial_delay_s,
+    TdtMode, Timestamps, default_initial_delay_s, default_no_data_after_ms,
 };
 
 pub use ui::{UiConfig, UiServer};
@@ -146,6 +148,10 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "defaults::is_default")]
     #[schemars(transform = defaults::default_schema::<UiConfig>)]
     pub ui: UiConfig,
+    /// The RTMP server that publishers connect to (inputs of type `rtmp`, mode `listener`).
+    #[serde(default, skip_serializing_if = "defaults::is_default")]
+    #[schemars(transform = defaults::default_schema::<RtmpConfig>)]
+    pub rtmp: RtmpConfig,
 }
 
 impl Default for Config {
@@ -167,6 +173,7 @@ impl Default for Config {
             cas: Vec::new(),
             multiplexes: Vec::new(),
             ui: UiConfig::default(),
+            rtmp: RtmpConfig::default(),
         }
     }
 }

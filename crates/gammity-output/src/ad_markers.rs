@@ -73,6 +73,16 @@ impl AdMarkers {
         }
     }
 
+    /// Markers that write into an existing timeline (an on-demand output starting again).
+    pub(crate) fn resume(timeline: SharedTimeline, split: bool) -> Self {
+        Self {
+            tracker: CueTracker::new(),
+            timeline,
+            split,
+            cues: Vec::new(),
+        }
+    }
+
     /// The shared marks.
     pub(crate) fn timeline(&self) -> SharedTimeline {
         self.timeline.clone()

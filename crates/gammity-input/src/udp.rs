@@ -172,7 +172,7 @@ impl Source for UdpSource {
                 () = tick(&mut renew) => {
                     match membership.renew(&SockRef::from(&socket)) {
                         Ok(()) => self.stats.renewals.inc(),
-                        Err(e) => tracing::warn!(source = %ctx.key, "multicast re-join failed: {e}"),
+                        Err(e) => warn_on_air!(ctx, source = %ctx.key, "multicast re-join failed: {e}"),
                     }
                 }
                 ready = socket.readable() => {

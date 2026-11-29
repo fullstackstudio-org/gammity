@@ -16,7 +16,10 @@
 //!   stream switches to the healthy input with the highest priority.
 //! - Standby inputs with the same or a lower priority than the active one only run when needed:
 //!   once the active input has been unhealthy for `start_delay` (or always with
-//!   `warm_standby`). Inputs with a strictly higher priority than the active one keep running,
+//!   `warm_standby`). For `no_data` this counts from the moment its data stopped
+//!   ([`BackupController::report_stall`]), also while the `no_data` window has not declared it
+//!   failed yet, so the backup is warm by the time a network input with a long window fails
+//!   over. Inputs with a strictly higher priority than the active one keep running,
 //!   so their health is known for the return.
 //! - Return: only to an input with a strictly higher priority than the active one, after it has
 //!   been healthy for `return_after` without a break. Inputs with the same priority never switch
@@ -25,9 +28,10 @@
 //!   `keep_last` stays on the active input; `stop` deactivates the stream until an input
 //!   recovers.
 //!
-//! - Degraded warm-up: when the active input is running but degraded (continuity errors, or
-//!   its bitrate fell below a share of its recent average: `low_bitrate`), the standby inputs
-//!   are started already (`preparing`), whether or not those conditions are in `fail_on`. If
+//! - Degraded warm-up (opt-in, `warm_on_degraded`, off by default): when the active input is
+//!   running but degraded (continuity errors, or its bitrate fell below a share of its recent
+//!   average: `low_bitrate`), the standby inputs are started already (`preparing`), whether or
+//!   not those conditions are in `fail_on`. If
 //!   the active input then fails, the target is warm and the switch is seamless; if it
 //!   recovers, the standby inputs stop again `warm_grace` after the last degraded moment.
 //!
@@ -149,6 +153,9 @@ pub struct BackupPolicy {
     pub return_after: Duration,
     /// Grace after an input starts; `None` uses the per-input default ([`InputDesc`]).
     pub initial_delay: Option<Duration>,
+    /// How long without data counts as `no_data`; `None` uses the per-input default
+    /// (`InputSlotSpec::no_data_after`).
+    pub no_data_after: Option<Duration>,
     /// How long the active input must be unhealthy before standby inputs are started.
     pub start_delay: Duration,
     /// Behaviour when every input has failed.
@@ -174,11 +181,12 @@ impl Default for BackupPolicy {
             down_after: Duration::from_secs(5),
             return_after: Duration::from_secs(10),
             initial_delay: None,
+            no_data_after: None,
             start_delay: Duration::from_secs(5),
             on_all_failed: AllFailed::KeepLast,
             warm_standby: false,
             fail_on: FailOn::default(),
-            warm_on_degraded: true,
+            warm_on_degraded: false,
             warm_grace: Duration::from_secs(10),
             low_bitrate: LowBitrate::default(),
             switch: SwitchTiming::default(),
@@ -376,6 +384,8 @@ struct Slot {
     cond: Option<Conditions>,
     bad_since: Option<Instant>,
     good_since: Option<Instant>,
+    /// Since when the input delivers no data (stalled), as far as known.
+    stalled_since: Option<Instant>,
     /// Last health reported through an event (`InputDown`/`InputUp`).
     reported: Option<bool>,
 }
@@ -391,7 +401,7 @@ pub struct BackupSnapshot {
     pub active: Option<usize>,
     /// Every input has failed.
     pub all_failed: bool,
-    /// Standby inputs were started because the active input is unhealthy.
+    /// Standby inputs were started because the active input is unhealthy (or its data stalled).
     pub preparing: bool,
     /// Per input.
     pub inputs: Vec<InputState>,
@@ -443,6 +453,7 @@ impl BackupController {
                 cond: None,
                 bad_since: None,
                 good_since: None,
+                stalled_since: None,
                 reported: None,
             })
             .collect();
@@ -574,6 +585,16 @@ impl BackupController {
         }
     }
 
+    /// Reports since when input `i` delivers no data (`None`: data flows), measured before the
+    /// `no_data` window declares it failed. A stall of the active input that lasts
+    /// `start_delay` starts the standby inputs, without counting as a failure. Reports for
+    /// inputs that should not run are ignored.
+    pub fn report_stall(&mut self, i: usize, since: Option<Instant>) {
+        if let Some(slot) = self.slots.get_mut(i).filter(|s| s.running) {
+            slot.stalled_since = since;
+        }
+    }
+
     /// Takes the events collected since the last call.
     pub fn take_events(&mut self) -> Vec<BackupEvent> {
         std::mem::take(&mut self.events)
@@ -680,6 +701,25 @@ impl BackupController {
         Some(now.saturating_duration_since(from))
     }
 
+    /// How long the data of input `i` has been stalled (initial delay excluded), when `no_data`
+    /// is a failure condition at all.
+    fn stalled_for(&self, i: usize, now: Instant) -> Option<Duration> {
+        if !self.policy.fail_on.no_data {
+            return None;
+        }
+        let since = self.slots[i].stalled_since?;
+        let from = self.grace_end(i).map_or(since, |end| since.max(end));
+        (now >= from).then(|| now.saturating_duration_since(from))
+    }
+
+    /// Whether the standby inputs should be prepared for active input `a`: it has been
+    /// unhealthy, or its data has been stalled, for `start_delay` (at most `down_after`).
+    fn needs_standby(&self, a: usize, now: Instant) -> bool {
+        let prepare_after = self.policy.start_delay.min(self.policy.down_after);
+        let past = |d: Option<Duration>| d.is_some_and(|d| d >= prepare_after);
+        past(self.down_for(a, now)) || past(self.stalled_for(a, now))
+    }
+
     /// How long input `i` has been healthy.
     fn up_for(&self, i: usize, now: Instant) -> Option<Duration> {
         if self.health(i, now) != Health::Healthy {
@@ -760,9 +800,8 @@ impl BackupController {
             return;
         };
         let down = self.down_for(a, now);
-        let prepare_after = self.policy.start_delay.min(self.policy.down_after);
         let warm = self.degraded_warm(a, now);
-        self.preparing = down.is_some_and(|d| d >= prepare_after) || warm;
+        self.preparing = self.needs_standby(a, now) || warm;
         if let Some(d) = down
             && d >= self.policy.down_after
         {
@@ -819,9 +858,8 @@ impl BackupController {
             self.all_failed = false;
         }
         let down = self.down_for(a, now);
-        let prepare_after = self.policy.start_delay.min(self.policy.down_after);
         let warm = self.degraded_warm(a, now);
-        self.preparing = down.is_some_and(|d| d >= prepare_after) || warm;
+        self.preparing = self.needs_standby(a, now) || warm;
         if let Some(d) = down
             && d >= self.policy.down_after
         {
@@ -903,6 +941,7 @@ impl BackupController {
                 slot.cond = None;
                 slot.bad_since = None;
                 slot.good_since = None;
+                slot.stalled_since = None;
                 slot.reported = None;
             } else if !w && slot.running {
                 slot.running = false;
@@ -910,6 +949,7 @@ impl BackupController {
                 slot.cond = None;
                 slot.bad_since = None;
                 slot.good_since = None;
+                slot.stalled_since = None;
                 slot.reported = None;
             }
         }
@@ -1294,6 +1334,107 @@ mod tests {
     }
 
     #[test]
+    fn a_stall_warms_the_standby_before_the_no_data_window_declares_a_failure() {
+        // A network input with a no_data window (2 s) as long as down_after: counted from the
+        // declared failure, the backup would only start at the failover itself. Counted from
+        // the stall, it starts after start_delay and is warm when the failover comes.
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let descs = [
+            InputDesc {
+                priority: 1,
+                initial_delay: Duration::from_secs(1),
+            },
+            InputDesc {
+                priority: 2,
+                initial_delay: Duration::from_secs(1),
+            },
+        ];
+        let policy = BackupPolicy {
+            down_after: Duration::from_secs(2),
+            start_delay: Duration::from_secs(1),
+            ..policy()
+        };
+        let mut ctl = BackupController::new(&descs, policy);
+        // The last packet of input 0 arrives at 5 s.
+        let last = at(5000);
+        let mut started_at = None;
+        let mut switched_at = None;
+        for ms in (100..=9000).step_by(100) {
+            let now = at(ms);
+            let stalled = now.saturating_duration_since(last) >= Duration::from_millis(500);
+            let declared = now.saturating_duration_since(last) >= Duration::from_secs(2);
+            if ctl.wants_running(0) {
+                let cond = Conditions {
+                    no_data: declared,
+                    ..Conditions::default()
+                };
+                ctl.report_since(0, cond, last, now);
+                ctl.report_stall(0, stalled.then_some(last));
+            }
+            if ctl.wants_running(1) {
+                ctl.report(1, Conditions::default(), now);
+                ctl.report_stall(1, None);
+            }
+            ctl.tick(now);
+            if started_at.is_none() && ctl.wants_running(1) {
+                started_at = Some(ms);
+            }
+            if switched_at.is_none() && ctl.active() == Some(1) {
+                switched_at = Some(ms);
+            }
+        }
+        assert_eq!(
+            started_at,
+            Some(6000),
+            "standby started start_delay after the stall"
+        );
+        assert_eq!(
+            switched_at,
+            Some(7000),
+            "failover down_after after the last packet"
+        );
+
+        // A short stall (less than start_delay) starts nothing and is no failure.
+        let mut ctl = BackupController::new(&descs, policy);
+        for ms in (100..=9000).step_by(100) {
+            let now = at(ms);
+            let stalled = (5500..5900).contains(&ms);
+            ctl.report(0, Conditions::default(), now);
+            ctl.report_stall(0, stalled.then_some(at(5000)));
+            ctl.tick(now);
+            assert!(
+                !ctl.wants_running(1),
+                "no standby for a short stall at {ms} ms"
+            );
+        }
+
+        // A stall that ends before the failure was declared stops the standby again.
+        let mut ctl = BackupController::new(&descs, policy);
+        for ms in (100..=9000).step_by(100) {
+            let now = at(ms);
+            let stalled = (5500..6500).contains(&ms);
+            ctl.report(0, Conditions::default(), now);
+            ctl.report_stall(0, stalled.then_some(at(5000)));
+            ctl.tick(now);
+            if ms == 6200 {
+                assert!(ctl.wants_running(1), "warming during the stall");
+            }
+            if ms == 7000 {
+                assert!(!ctl.wants_running(1), "stopped once data flows again");
+            }
+        }
+        assert_eq!(ctl.active(), Some(0));
+        assert!(
+            !ctl.take_events().iter().any(|e| matches!(
+                e,
+                BackupEvent::InputDown { .. } | BackupEvent::Switch { to: 1, .. }
+            )),
+            "a stall alone is no failure"
+        );
+    }
+
+    #[test]
     fn passive_reports_all_failed_once_per_outage_and_keeps_cycling() {
         let mut c = BackupController::new(
             &[1, 2, 3].map(|priority| InputDesc {
@@ -1397,6 +1538,7 @@ mod tests {
             down_after: Duration::from_secs(5),
             start_delay: Duration::from_secs(1),
             initial_delay: Some(Duration::from_secs(1)),
+            warm_on_degraded: true,
             warm_grace: Duration::from_secs(10),
             ..policy()
         };
@@ -1462,7 +1604,69 @@ mod tests {
     }
 
     #[test]
-    fn warm_on_degraded_can_be_switched_off_and_low_bitrate_can_fail_over() {
+    fn a_standby_stopped_after_the_grace_reports_no_failure() {
+        // A dead backup is started for a degraded input. It is reported unavailable only when
+        // it fails while it runs (after its own initial delay); stopping it again is not a
+        // failure and produces no event.
+        let t0 = Instant::now();
+        let at = |s: f64| t0 + Duration::from_secs_f64(s);
+        let descs = [
+            InputDesc {
+                priority: 1,
+                initial_delay: Duration::from_secs(1),
+            },
+            InputDesc {
+                priority: 2,
+                initial_delay: Duration::from_secs(10),
+            },
+        ];
+        let policy = BackupPolicy {
+            warm_on_degraded: true,
+            warm_grace: Duration::from_secs(3),
+            ..policy()
+        };
+        let mut ctl = BackupController::new(&descs, policy);
+        let low = Conditions {
+            low_bitrate: true,
+            ..Conditions::default()
+        };
+        let dead = Conditions {
+            no_data: true,
+            ..Conditions::default()
+        };
+        let mut down_events = 0;
+        for k in 1..=300u32 {
+            let now = at(f64::from(k) / 10.0);
+            // The input on air is degraded for one second, then fine.
+            let c0 = if (20..30).contains(&k) {
+                low
+            } else {
+                Conditions::default()
+            };
+            for i in 0..2 {
+                if ctl.wants_running(i) {
+                    ctl.report(i, if i == 0 { c0 } else { dead }, now);
+                }
+            }
+            ctl.tick(now);
+            if k == 25 {
+                assert!(ctl.wants_running(1), "started for the degraded input");
+            }
+            if k == 120 {
+                assert!(!ctl.wants_running(1), "stopped after the grace period");
+            }
+            down_events += ctl
+                .take_events()
+                .iter()
+                .filter(|e| matches!(e, BackupEvent::InputDown { input: 1, .. }))
+                .count();
+        }
+        // The backup ran about 4 s, less than its 10 s initial delay: never unavailable.
+        assert_eq!(down_events, 0, "a short warm-up is not a failure");
+    }
+
+    #[test]
+    fn warm_on_degraded_is_off_by_default_and_low_bitrate_can_fail_over() {
         let t0 = Instant::now();
         let descs = [
             InputDesc {
@@ -1478,13 +1682,8 @@ mod tests {
             low_bitrate: true,
             ..Conditions::default()
         };
-        let mut off = BackupController::new(
-            &descs,
-            BackupPolicy {
-                warm_on_degraded: false,
-                ..policy()
-            },
-        );
+        assert!(!BackupPolicy::default().warm_on_degraded, "cold by default");
+        let mut off = BackupController::new(&descs, policy());
         let mut fail = BackupController::new(
             &descs,
             BackupPolicy {
@@ -1507,7 +1706,7 @@ mod tests {
                 ctl.tick(now);
             }
         }
-        assert!(!off.wants_running(1), "no warm-up when switched off");
+        assert!(!off.wants_running(1), "no warm-up unless opted in");
         assert_eq!(off.active(), Some(0));
         assert_eq!(fail.active(), Some(1), "low_bitrate in fail_on fails over");
         assert!(fail.take_events().iter().any(|e| matches!(

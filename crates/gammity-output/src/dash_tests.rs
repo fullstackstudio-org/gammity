@@ -582,3 +582,80 @@ async fn srt_download_serves_the_cue_history() {
     assert_eq!(text.matches(" --> ").count(), 1, "{text}");
     out.stop().await;
 }
+
+fn availability_start(mpd: &str) -> String {
+    mpd.split("availabilityStartTime=\"")
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn on_demand_holds_nothing_until_the_first_request_then_frees_after_idle_s() {
+    let out = Running::start(
+        serde_json::json!({ "segment_s": 1, "window": 3, "on_demand": true, "idle_s": 1 }),
+    )
+    .await;
+    let ep = out.endpoint();
+    assert!(ep.on_demand());
+    assert_eq!(*out.status.borrow(), OutputStatus::Idle);
+    let data = read_fixture("h264_aac_spts.ts");
+    out.send(&data, 4).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(ep.store().is_empty());
+    assert!(!ep.is_ready());
+
+    // The first request starts the segmenter and waits for the first segments.
+    let feed = async {
+        for _ in 0..6 {
+            out.send(&data, 1).await;
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    };
+    let ((), (), ()) = tokio::join!(
+        ep.demand(&DashResource::Manifest),
+        ep.demand(&DashResource::Manifest),
+        feed
+    );
+    assert_eq!(*out.status.borrow(), OutputStatus::Running);
+    let DashReply::Manifest(first) =
+        ep.serve(DashResource::Manifest, client("10.0.0.1", "a"), false)
+    else {
+        panic!("no manifest after waiting");
+    };
+    let last_before = ep.store().latest().unwrap().sequence;
+
+    // Nobody asks any more: the segments are freed.
+    assert!(wait_until(Duration::from_secs(6), || ep.store().is_empty()).await);
+    assert_eq!(ep.store().memory(), 0);
+    assert!(!ep.is_ready());
+    assert!(
+        wait_until(Duration::from_secs(2), || *out.status.borrow()
+            == OutputStatus::Idle)
+        .await
+    );
+
+    // A later request starts it again: the sequence keeps increasing, the availability
+    // start time stays and a new period begins.
+    let feed = async {
+        for _ in 0..6 {
+            out.send(&data, 1).await;
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    };
+    let ((), ()) = tokio::join!(ep.demand(&DashResource::Manifest), feed);
+    let DashReply::Manifest(second) =
+        ep.serve(DashResource::Manifest, client("10.0.0.1", "a"), false)
+    else {
+        panic!("no manifest after the restart");
+    };
+    let store = ep.store();
+    assert!(store.segments().iter().all(|s| s.sequence > last_before));
+    assert_eq!(availability_start(&first), availability_start(&second));
+    assert!(
+        store.latest().unwrap().period.ordinal >= 1,
+        "period numbering continues"
+    );
+    out.stop().await;
+}

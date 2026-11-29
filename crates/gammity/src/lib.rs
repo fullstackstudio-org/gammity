@@ -7,6 +7,7 @@ pub mod epg;
 pub mod http;
 pub mod logging;
 pub mod mux;
+pub mod rtmp;
 pub mod run;
 pub mod update_check;
 pub mod wiring;

@@ -54,6 +54,10 @@ pub enum StreamEventKind {
     LoudnessOutOfRange,
     /// The short-term loudness of an audio track is back in the target range.
     LoudnessInRange,
+    /// An RTMP publisher started publishing to a listener input.
+    RtmpPublishStart,
+    /// The RTMP publisher of a listener input went away.
+    RtmpPublishEnd,
 }
 
 impl StreamEventKind {
@@ -74,6 +78,8 @@ impl StreamEventKind {
             Self::SilenceEnd => "silence_end",
             Self::LoudnessOutOfRange => "loudness_out_of_range",
             Self::LoudnessInRange => "loudness_in_range",
+            Self::RtmpPublishStart => "rtmp_publish_start",
+            Self::RtmpPublishEnd => "rtmp_publish_end",
         }
     }
 

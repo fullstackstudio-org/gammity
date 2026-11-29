@@ -57,6 +57,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use bytes::Bytes;
 use gammity_config::model::{HlsInput, HlsVariant, HlsVariantName};
+use gammity_core::repeat::{RetryLog, RetryNote};
 use gammity_core::stats::Counter;
 use gammity_core::{
     Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus, TsChunk,
@@ -336,7 +337,7 @@ struct Fetcher {
 impl Fetcher {
     async fn run(&mut self, ctx: &SourceCtx) {
         let mut delay = MIN_BACKOFF;
-        let mut repeated = gammity_core::repeat::RepeatedFailure::new();
+        let mut retry_log = RetryLog::new();
         loop {
             ctx.set_status(SourceStatus::Connecting);
             let wait = match self.session(ctx).await {
@@ -353,7 +354,7 @@ impl Fetcher {
                 }
                 Ended::Unsupported(what) => {
                     let reason = format!("unsupported: {what}");
-                    tracing::warn!(source = %ctx.key, "HLS input: {reason}");
+                    warn_on_air!(ctx, source = %ctx.key, "HLS input: {reason}");
                     ctx.set_status(SourceStatus::Failed { reason });
                     UNSUPPORTED_RETRY
                 }
@@ -361,12 +362,18 @@ impl Fetcher {
                     self.stats.reconnects.inc();
                     if healthy {
                         delay = MIN_BACKOFF;
-                        repeated.clear();
+                        retry_log.recovered();
                     }
-                    if repeated.is_new(&reason) {
-                        tracing::warn!(source = %ctx.key, "HLS input lost ({reason}), retrying in {delay:?}");
-                    } else {
-                        tracing::debug!(source = %ctx.key, "HLS input still unavailable ({reason}), retrying in {delay:?}");
+                    match retry_log.failed(ctx.on_air(), std::time::Instant::now()) {
+                        RetryNote::Lost => {
+                            tracing::warn!(source = %ctx.key, "HLS input lost ({reason}), retrying in {delay:?}");
+                        }
+                        RetryNote::Summary { attempts } => {
+                            tracing::warn!(source = %ctx.key, "HLS input still retrying ({reason}): {attempts} more failed attempts, retrying in {delay:?}");
+                        }
+                        RetryNote::Quiet => {
+                            tracing::debug!(source = %ctx.key, "HLS input unavailable ({reason}), retrying in {delay:?}");
+                        }
                     }
                     ctx.set_status(SourceStatus::Failed { reason });
                     let wait = delay;
@@ -564,7 +571,8 @@ impl Fetcher {
             }
             Some(next) if next < first => {
                 self.stats.segments_missed.add(first - next);
-                tracing::warn!(
+                warn_on_air!(
+                    ctx,
                     missed = first - next,
                     "HLS segments left the playlist unfetched"
                 );
@@ -572,7 +580,10 @@ impl Fetcher {
                 first
             }
             Some(next) if next > end => {
-                tracing::warn!("HLS media sequence went backwards: restarting at the live edge");
+                warn_on_air!(
+                    ctx,
+                    "HLS media sequence went backwards: restarting at the live edge"
+                );
                 self.pending_discontinuity = true;
                 at_edge(self)
             }
@@ -599,7 +610,7 @@ impl Fetcher {
                 Err(FetchError::Failed(e)) => {
                     self.stats.segments_failed.inc();
                     self.pending_discontinuity = true;
-                    tracing::warn!(sequence = seg.sequence, "HLS segment skipped: {e}");
+                    warn_on_air!(ctx, sequence = seg.sequence, "HLS segment skipped: {e}");
                 }
                 Ok(data) => {
                     self.stats.segments_fetched.inc();

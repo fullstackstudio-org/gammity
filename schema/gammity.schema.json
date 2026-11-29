@@ -835,6 +835,16 @@
           ],
           "description": "How the active input is chosen. Default: `active`."
         },
+        "no_data_after_ms": {
+          "description": "Milliseconds without data (or without elementary-stream data) after which an input\ncounts as `no_data`, 200 to 30000. Default per input type: 2000 for network inputs\n(http, hls, srt, rtsp, rtmp) and 1000 for udp, dvb, file and stream inputs. An explicit\nvalue applies to every input.",
+          "format": "uint32",
+          "maximum": 30000,
+          "minimum": 200,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "on_all_failed": {
           "anyOf": [
             {
@@ -2394,7 +2404,7 @@
       "oneOf": [
         {
           "const": "no_data",
-          "description": "No packets, or no elementary-stream data, for a second.",
+          "description": "No packets, or no elementary-stream data, for `no_data_after_ms`.",
           "type": "string"
         },
         {
@@ -2466,6 +2476,16 @@
           "minimum": 1,
           "type": "integer"
         },
+        "no_data_after_ms": {
+          "description": "Milliseconds without data (or without elementary-stream data) after which an input\ncounts as `no_data`, 200 to 30000. Default per input type: 2000 for network inputs\n(http, hls, srt, rtsp, rtmp) and 1000 for udp, dvb, file and stream inputs. An explicit\nvalue applies to every input.",
+          "format": "uint32",
+          "maximum": 30000,
+          "minimum": 200,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "on_all_failed": {
           "$ref": "#/$defs/OnAllFailed",
           "default": "keep_last",
@@ -2509,8 +2529,7 @@
           "type": "integer"
         },
         "warm_on_degraded": {
-          "default": true,
-          "description": "Start the standby input already while the active input is degraded (continuity\nerrors or a low bitrate), without switching, so a failure that follows is switched\nseamlessly. Costs the bandwidth and CPU of one more input while it runs.",
+          "description": "Start the standby input already while the active input is degraded (continuity\nerrors or a low bitrate), without switching, so a failure that follows is switched\nseamlessly. Costs the bandwidth and CPU of one more input while it runs. Off by\ndefault: backups then start only once the input on air is actually failing.",
           "type": "boolean"
         },
         "warm_standby": {
@@ -3560,6 +3579,84 @@
             "type",
             "id",
             "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "RTMP: a publisher (OBS, an encoder) sends H.264/H.265 and AAC to the RTMP server,\nmuxed into TS.",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "description": "Disabled inputs are ignored.",
+              "type": "boolean"
+            },
+            "id": {
+              "description": "Input id, unique within the stream.",
+              "type": "string"
+            },
+            "key": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Stream key the publisher must send as `?key=` (compared in constant time)."
+            },
+            "mode": {
+              "$ref": "#/$defs/RtmpMode",
+              "description": "`listener`: wait for a publisher on the RTMP server."
+            },
+            "name": {
+              "description": "Publish name (the last part of the RTMP URL). Default: the stream id. Letters, digits,\n`.`, `_` and `-`; unique over all RTMP listener inputs.",
+              "maxLength": 128,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "priority": {
+              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "publish": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlayPolicy"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Access policy for publishers of this input; replaces `auth.publish`. Only `allow`,\n`deny` and `backend` apply; `token`, `user` and `password` of the stream key's query\nreach the backend."
+            },
+            "timeout_s": {
+              "description": "Seconds without data before the input counts as failed. Default: 5.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "rtmp",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "mode"
           ],
           "type": "object"
         },
@@ -5079,6 +5176,17 @@
               "description": "Output id, unique within the stream.",
               "type": "string"
             },
+            "idle_s": {
+              "default": 120,
+              "description": "With `on_demand`: seconds without a request after which the segmenter stops.\nDefault: 120.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "on_demand": {
+              "description": "Run the segmenter only while someone watches: it starts at the first request for the\nplaylist or a segment (which waits for the first segments) and stops, freeing every\nsegment, after `idle_s` seconds without a request. For outputs that are played only\nnow and then. Default: off (the segmenter always runs).",
+              "type": "boolean"
+            },
             "path": {
               "description": "URL path. Default: `/hls/{id}` with the stream id.",
               "type": [
@@ -5136,6 +5244,17 @@
             "id": {
               "description": "Output id, unique within the stream.",
               "type": "string"
+            },
+            "idle_s": {
+              "default": 120,
+              "description": "With `on_demand`: seconds without a request after which the segmenter stops.\nDefault: 120.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "on_demand": {
+              "description": "Run the segmenter only while someone watches: it starts at the first request for the\nmanifest or a segment (which waits for the first segments) and stops, freeing every\nsegment, after `idle_s` seconds without a request. For outputs that are played only\nnow and then. Default: off (the segmenter always runs).",
+              "type": "boolean"
             },
             "path": {
               "description": "URL path. Default: `/dash/{id}` with the stream id.",
@@ -6217,6 +6336,74 @@
         {
           "const": "20",
           "description": "0.20.",
+          "type": "string"
+        }
+      ]
+    },
+    "RtmpConfig": {
+      "additionalProperties": false,
+      "description": "The RTMP server. Off until `listeners` has an entry.",
+      "properties": {
+        "app": {
+          "default": "live",
+          "description": "Application name publishers connect to: `rtmp://host/<app>/<name>`.",
+          "type": "string"
+        },
+        "listeners": {
+          "description": "Addresses the server accepts publishers on, for example `0.0.0.0:1935`.",
+          "items": {
+            "$ref": "#/$defs/RtmpListener"
+          },
+          "type": "array"
+        },
+        "max_connections": {
+          "default": 256,
+          "description": "Most connections at the same time over all listeners (publishing or not yet).",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_connections_per_ip": {
+          "default": 16,
+          "description": "Most connections at the same time from one client address.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "RtmpListener": {
+      "additionalProperties": false,
+      "description": "One RTMP listener.",
+      "properties": {
+        "bind": {
+          "description": "Address and port to bind, for example `0.0.0.0:1935`.",
+          "type": "string"
+        },
+        "tls": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Tls"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "TLS certificate and key: the listener speaks RTMPS. Without it, plain RTMP (the\nstream key travels in clear text)."
+        }
+      },
+      "required": [
+        "bind"
+      ],
+      "type": "object"
+    },
+    "RtmpMode": {
+      "description": "How an RTMP input gets its stream.",
+      "oneOf": [
+        {
+          "const": "listener",
+          "description": "A publisher connects to the RTMP server (`rtmp.listeners`) and publishes `name`.",
           "type": "string"
         }
       ]
@@ -8366,6 +8553,11 @@
         "$ref": "#/$defs/Multiplex"
       },
       "type": "array"
+    },
+    "rtmp": {
+      "$ref": "#/$defs/RtmpConfig",
+      "default": {},
+      "description": "The RTMP server that publishers connect to (inputs of type `rtmp`, mode `listener`)."
     },
     "settings": {
       "$ref": "#/$defs/Settings",

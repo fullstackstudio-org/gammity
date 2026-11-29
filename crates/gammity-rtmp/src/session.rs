@@ -1,0 +1,1158 @@
+//! High-level sans-I/O sessions for the three roles gammity needs.
+//!
+//! - [`ServerSession`]: accepts a connection and a publisher (`connect`, `releaseStream`,
+//!   `FCPublish`, `createStream`, `publish`), asks the caller to admit the connection and the
+//!   stream name, then yields metadata and media.
+//! - [`ClientSession`] with [`ClientRole::Play`]: connects, plays a stream and yields media.
+//! - [`ClientSession`] with [`ClientRole::Publish`]: connects, publishes a stream and lets the
+//!   caller send metadata and media.
+//!
+//! All sessions work the same way: [`push`](ServerSession::push) received bytes, then drain
+//! [`poll_event`](ServerSession::poll_event) and send what
+//! [`take_output`](ServerSession::take_output) returns. Protocol control (chunk size, window
+//! acknowledgements, ping) is handled inside the session.
+
+use std::collections::VecDeque;
+
+use bytes::Bytes;
+
+use crate::amf0::{Amf0Object, Amf0Value};
+use crate::chunk::{ChunkReader, ChunkWriter, Message};
+use crate::command::{Command, DataMessage, Status};
+use crate::control::{BandwidthLimit, ControlMessage, UserControlEvent};
+use crate::error::RtmpError;
+use crate::handshake::{ClientHandshake, HandshakeStatus, ServerHandshake};
+use crate::url::RtmpUrl;
+use crate::{DEFAULT_OUT_CHUNK_SIZE, message_type};
+
+/// Chunk stream for protocol control messages.
+const CSID_CONTROL: u32 = 2;
+/// Chunk stream for command messages.
+const CSID_COMMAND: u32 = 3;
+/// Chunk stream for audio messages.
+const CSID_AUDIO: u32 = 4;
+/// Chunk stream for data (metadata) messages.
+const CSID_DATA: u32 = 5;
+/// Chunk stream for video messages.
+const CSID_VIDEO: u32 = 6;
+/// Window acknowledgement size we announce.
+const DEFAULT_WINDOW: u32 = 2_500_000;
+/// Maximum number of message streams one connection may create on our server.
+const MAX_STREAMS: usize = 8;
+/// Maximum unparsed input a server session buffers while it waits for a caller decision.
+const MAX_BUFFER_WHILE_PENDING: usize = 2 * crate::MAX_MESSAGE_SIZE as usize;
+
+/// `onStatus` code for a publish name that is unknown or already taken.
+pub const CODE_PUBLISH_BAD_NAME: &str = "NetStream.Publish.BadName";
+/// `onStatus` code for a publisher that failed authentication.
+pub const CODE_PUBLISH_UNAUTHORIZED: &str = "NetStream.Publish.Unauthorized";
+
+/// Kind of a media message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKind {
+    /// Audio message (FLV audio tag body).
+    Audio,
+    /// Video message (FLV video tag body).
+    Video,
+}
+
+/// One audio or video message. Parse `data` with [`crate::flv`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Media {
+    /// Audio or video.
+    pub kind: MediaKind,
+    /// Message stream id it arrived on.
+    pub stream_id: u32,
+    /// RTMP timestamp in milliseconds (wraps at 2^32; the caller unwraps).
+    pub timestamp_ms: u32,
+    /// FLV tag body.
+    pub data: Bytes,
+}
+
+/// Something a session reports to its caller.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SessionEvent {
+    /// Server: a client sent `connect`. Answer with [`ServerSession::accept_connect`] or
+    /// [`ServerSession::reject_connect`].
+    ConnectRequest {
+        /// The `app` property (may carry a query).
+        app: String,
+        /// The `tcUrl` property, when present.
+        tc_url: Option<String>,
+        /// The whole command object.
+        command_object: Amf0Object,
+    },
+    /// Server: a client wants to publish. Answer with [`ServerSession::accept_publish`] or
+    /// [`ServerSession::reject_publish`].
+    PublishRequest {
+        /// Message stream id of the publish.
+        stream_id: u32,
+        /// Stream name including its query (`name?key=..`).
+        name: String,
+        /// Publishing type (`live`, `record`, `append`).
+        publish_type: String,
+    },
+    /// Client: the server accepted `connect`.
+    Connected,
+    /// Client (publish): the server started our publish; media may be sent now.
+    Publishing {
+        /// Message stream id.
+        stream_id: u32,
+    },
+    /// Client (play): playback started.
+    Playing {
+        /// Message stream id.
+        stream_id: u32,
+    },
+    /// Client: the server refused `connect`, `createStream`, `publish` or `play`. The caller
+    /// should close the connection.
+    Rejected {
+        /// The status the server sent.
+        status: Status,
+    },
+    /// Client: any `onStatus` received (also the ones that cause other events).
+    Status {
+        /// Message stream id.
+        stream_id: u32,
+        /// The status.
+        status: Status,
+    },
+    /// Stream metadata (`@setDataFrame onMetaData` or `onMetaData`).
+    Metadata {
+        /// Message stream id.
+        stream_id: u32,
+        /// Usually an ECMA array.
+        value: Amf0Value,
+    },
+    /// Audio or video data.
+    Media(Media),
+    /// The publisher stopped (server) or the played stream ended (client).
+    StreamEnded {
+        /// Message stream id.
+        stream_id: u32,
+    },
+}
+
+/// Connection plumbing shared by all roles.
+#[derive(Debug)]
+struct Conn {
+    reader: ChunkReader,
+    writer: ChunkWriter,
+    out: Vec<u8>,
+    events: VecDeque<SessionEvent>,
+    /// Window the peer asked us to acknowledge (0 = none yet).
+    peer_window: u32,
+    /// Byte count at our last Acknowledgement.
+    last_ack: u64,
+    /// Window acknowledgement size we last announced.
+    our_window: u32,
+}
+
+impl Conn {
+    fn new() -> Self {
+        Self {
+            reader: ChunkReader::new(),
+            writer: ChunkWriter::new(),
+            out: Vec::new(),
+            events: VecDeque::new(),
+            peer_window: 0,
+            last_ack: 0,
+            our_window: 0,
+        }
+    }
+
+    fn send_control(&mut self, msg: &ControlMessage) -> Result<(), RtmpError> {
+        if let ControlMessage::SetChunkSize(size) = msg {
+            return self.writer.set_chunk_size(*size, &mut self.out);
+        }
+        if let ControlMessage::WindowAckSize(w) = msg {
+            self.our_window = *w;
+        }
+        let (type_id, payload) = msg.encode();
+        self.writer
+            .write_parts(CSID_CONTROL, 0, type_id, 0, &payload, &mut self.out)
+    }
+
+    fn send_command(&mut self, stream_id: u32, cmd: &Command) -> Result<(), RtmpError> {
+        let payload = cmd.encode();
+        self.writer.write_parts(
+            CSID_COMMAND,
+            0,
+            message_type::COMMAND_AMF0,
+            stream_id,
+            &payload,
+            &mut self.out,
+        )
+    }
+
+    fn send_data(&mut self, stream_id: u32, data: &DataMessage) -> Result<(), RtmpError> {
+        let payload = data.encode();
+        self.writer.write_parts(
+            CSID_DATA,
+            0,
+            message_type::DATA_AMF0,
+            stream_id,
+            &payload,
+            &mut self.out,
+        )
+    }
+
+    fn send_media(
+        &mut self,
+        kind: MediaKind,
+        stream_id: u32,
+        timestamp_ms: u32,
+        payload: &[u8],
+    ) -> Result<(), RtmpError> {
+        let (csid, type_id) = match kind {
+            MediaKind::Audio => (CSID_AUDIO, message_type::AUDIO),
+            MediaKind::Video => (CSID_VIDEO, message_type::VIDEO),
+        };
+        self.writer.write_parts(
+            csid,
+            timestamp_ms,
+            type_id,
+            stream_id,
+            payload,
+            &mut self.out,
+        )
+    }
+
+    /// Handles protocol control messages. Returns the User Control event, if any, for the role.
+    fn handle_control(&mut self, msg: &Message) -> Result<Option<UserControlEvent>, RtmpError> {
+        let Some(ctrl) = ControlMessage::decode(msg.type_id, &msg.payload)? else {
+            return Ok(None);
+        };
+        match ctrl {
+            // The chunk reader already applied Set Chunk Size and Abort.
+            ControlMessage::SetChunkSize(_)
+            | ControlMessage::Abort(_)
+            | ControlMessage::Acknowledgement(_) => {}
+            ControlMessage::WindowAckSize(w) => self.peer_window = w,
+            ControlMessage::SetPeerBandwidth { window, .. } => {
+                // Answer with our window acknowledgement size when it differs.
+                if window != self.our_window {
+                    self.send_control(&ControlMessage::WindowAckSize(window))?;
+                }
+            }
+            ControlMessage::UserControl(UserControlEvent::PingRequest(t)) => {
+                self.send_control(&ControlMessage::UserControl(
+                    UserControlEvent::PingResponse(t),
+                ))?;
+            }
+            ControlMessage::UserControl(ev) => return Ok(Some(ev)),
+        }
+        Ok(None)
+    }
+
+    /// Sends an Acknowledgement when a full window of bytes arrived since the last one.
+    fn acknowledge(&mut self) -> Result<(), RtmpError> {
+        let received = self.reader.bytes_received();
+        if self.peer_window > 0 && received - self.last_ack >= u64::from(self.peer_window) {
+            self.last_ack = received;
+            // The sequence number is the byte count modulo 2^32.
+            self.send_control(&ControlMessage::Acknowledgement(received as u32))?;
+        }
+        Ok(())
+    }
+}
+
+/// Settings for a [`ServerSession`].
+#[derive(Debug, Clone)]
+pub struct ServerConfig {
+    /// Outgoing chunk size announced after `connect` is accepted.
+    pub chunk_size: u32,
+    /// Window acknowledgement size and peer bandwidth announced to the client.
+    pub window_ack_size: u32,
+    /// Handshake time field (ms).
+    pub epoch: u32,
+    /// Seed for the handshake random bytes.
+    pub seed: u64,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            chunk_size: DEFAULT_OUT_CHUNK_SIZE,
+            window_ack_size: DEFAULT_WINDOW,
+            epoch: 0,
+            seed: 0x0067_616d_6d69_7479,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ServerStream {
+    Created,
+    PublishPending { name: String },
+    Publishing { name: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConnectState {
+    Waiting,
+    Pending { transaction_id_bits: u64 },
+    Accepted,
+    Rejected,
+}
+
+/// Server role: accepts one connection and publishers on it.
+#[derive(Debug)]
+pub struct ServerSession {
+    config: ServerConfig,
+    handshake: ServerHandshake,
+    conn: Conn,
+    connect: ConnectState,
+    streams: Vec<(u32, ServerStream)>,
+    next_stream_id: u32,
+}
+
+impl ServerSession {
+    /// A new session waiting for the client's C0+C1.
+    pub fn new(config: ServerConfig) -> Self {
+        Self {
+            handshake: ServerHandshake::new(config.epoch, config.seed),
+            config,
+            conn: Conn::new(),
+            connect: ConnectState::Waiting,
+            streams: Vec::new(),
+            next_stream_id: 1,
+        }
+    }
+
+    /// Feeds received bytes. Errors are protocol errors: close the connection.
+    ///
+    /// While a `ConnectRequest` or `PublishRequest` waits for an answer, later messages stay
+    /// buffered (up to 16 MiB) and are processed once the caller accepts or rejects.
+    pub fn push(&mut self, input: &[u8]) -> Result<(), RtmpError> {
+        if self.handshake.is_done() {
+            self.conn.reader.push(input);
+        } else {
+            match self.handshake.push(input, &mut self.conn.out)? {
+                HandshakeStatus::InProgress => return Ok(()),
+                HandshakeStatus::Done { remaining } => self.conn.reader.push(&remaining),
+            }
+        }
+        self.process()
+    }
+
+    /// Whether a connect or publish request waits for the caller's answer.
+    pub fn awaiting_decision(&self) -> bool {
+        matches!(self.connect, ConnectState::Pending { .. })
+            || self
+                .streams
+                .iter()
+                .any(|(_, s)| matches!(s, ServerStream::PublishPending { .. }))
+    }
+
+    fn process(&mut self) -> Result<(), RtmpError> {
+        while !self.awaiting_decision() {
+            let Some(msg) = self.conn.reader.next_message()? else {
+                break;
+            };
+            self.handle(&msg)?;
+        }
+        if self.awaiting_decision() && self.conn.reader.buffered() > MAX_BUFFER_WHILE_PENDING {
+            return Err(RtmpError::ResourceLimit);
+        }
+        self.conn.acknowledge()
+    }
+
+    /// The next event, if any.
+    pub fn poll_event(&mut self) -> Option<SessionEvent> {
+        self.conn.events.pop_front()
+    }
+
+    /// Bytes to send to the client.
+    pub fn take_output(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.conn.out)
+    }
+
+    /// Whether a stream is currently publishing.
+    pub fn is_publishing(&self, stream_id: u32) -> bool {
+        matches!(
+            self.stream(stream_id),
+            Some(ServerStream::Publishing { .. })
+        )
+    }
+
+    /// Accepts the pending `connect`, then processes input buffered meanwhile (poll events
+    /// again afterwards).
+    pub fn accept_connect(&mut self) -> Result<(), RtmpError> {
+        let ConnectState::Pending {
+            transaction_id_bits,
+        } = self.connect
+        else {
+            return Err(RtmpError::InvalidState("no connect pending"));
+        };
+        let window = self.config.window_ack_size;
+        self.conn
+            .send_control(&ControlMessage::WindowAckSize(window))?;
+        self.conn.send_control(&ControlMessage::SetPeerBandwidth {
+            window,
+            limit: BandwidthLimit::Dynamic,
+        })?;
+        self.conn
+            .send_control(&ControlMessage::SetChunkSize(self.config.chunk_size))?;
+        let mut info = Status {
+            level: "status".into(),
+            code: "NetConnection.Connect.Success".into(),
+            description: "Connection succeeded.".into(),
+        }
+        .to_object();
+        info.push(("objectEncoding".into(), Amf0Value::Number(0.0)));
+        self.conn.send_command(
+            0,
+            &Command::Result {
+                transaction_id: f64::from_bits(transaction_id_bits),
+                command_object: Amf0Value::Object(vec![
+                    ("fmsVer".into(), Amf0Value::string("FMS/3,0,1,123")),
+                    ("capabilities".into(), Amf0Value::Number(31.0)),
+                ]),
+                args: vec![Amf0Value::Object(info)],
+            },
+        )?;
+        self.connect = ConnectState::Accepted;
+        self.process()
+    }
+
+    /// Rejects the pending `connect` with a description. The caller should close the
+    /// connection once the output is sent.
+    pub fn reject_connect(&mut self, description: &str) -> Result<(), RtmpError> {
+        let ConnectState::Pending {
+            transaction_id_bits,
+        } = self.connect
+        else {
+            return Err(RtmpError::InvalidState("no connect pending"));
+        };
+        let info = Status {
+            level: "error".into(),
+            code: "NetConnection.Connect.Rejected".into(),
+            description: description.into(),
+        }
+        .to_object();
+        self.conn.send_command(
+            0,
+            &Command::Error {
+                transaction_id: f64::from_bits(transaction_id_bits),
+                command_object: Amf0Value::Null,
+                args: vec![Amf0Value::Object(info)],
+            },
+        )?;
+        self.connect = ConnectState::Rejected;
+        self.process()
+    }
+
+    /// Accepts the pending publish on `stream_id`; media is reported from now on. Input
+    /// buffered meanwhile is processed (poll events again afterwards).
+    pub fn accept_publish(&mut self, stream_id: u32) -> Result<(), RtmpError> {
+        let Some(ServerStream::PublishPending { name }) = self.stream(stream_id).cloned() else {
+            return Err(RtmpError::InvalidState("no publish pending on this stream"));
+        };
+        self.conn
+            .send_control(&ControlMessage::UserControl(UserControlEvent::StreamBegin(
+                stream_id,
+            )))?;
+        self.conn.send_command(
+            stream_id,
+            &Command::on_status(
+                "status",
+                "NetStream.Publish.Start",
+                &format!("{name} is now published."),
+            ),
+        )?;
+        self.set_stream(stream_id, ServerStream::Publishing { name });
+        self.process()
+    }
+
+    /// Rejects the pending publish on `stream_id` with an `onStatus` error.
+    ///
+    /// Use [`CODE_PUBLISH_BAD_NAME`] or [`CODE_PUBLISH_UNAUTHORIZED`] as `code`.
+    pub fn reject_publish(
+        &mut self,
+        stream_id: u32,
+        code: &str,
+        description: &str,
+    ) -> Result<(), RtmpError> {
+        if !matches!(
+            self.stream(stream_id),
+            Some(ServerStream::PublishPending { .. })
+        ) {
+            return Err(RtmpError::InvalidState("no publish pending on this stream"));
+        }
+        self.conn
+            .send_command(stream_id, &Command::on_status("error", code, description))?;
+        self.set_stream(stream_id, ServerStream::Created);
+        self.process()
+    }
+
+    fn stream(&self, stream_id: u32) -> Option<&ServerStream> {
+        self.streams
+            .iter()
+            .find(|(id, _)| *id == stream_id)
+            .map(|(_, s)| s)
+    }
+
+    fn set_stream(&mut self, stream_id: u32, state: ServerStream) {
+        if let Some(entry) = self.streams.iter_mut().find(|(id, _)| *id == stream_id) {
+            entry.1 = state;
+        }
+    }
+
+    /// Ends a publish on `stream_id` (if one is pending or active) and reports it.
+    fn end_publish(&mut self, stream_id: u32) {
+        match self.stream(stream_id) {
+            Some(ServerStream::Publishing { .. }) => {
+                self.set_stream(stream_id, ServerStream::Created);
+                self.conn
+                    .events
+                    .push_back(SessionEvent::StreamEnded { stream_id });
+            }
+            Some(ServerStream::PublishPending { .. }) => {
+                self.set_stream(stream_id, ServerStream::Created);
+            }
+            _ => {}
+        }
+    }
+
+    fn handle(&mut self, msg: &Message) -> Result<(), RtmpError> {
+        match msg.type_id {
+            message_type::COMMAND_AMF0 | message_type::COMMAND_AMF3 => {
+                let cmd = Command::decode_message(msg.type_id, &msg.payload)?;
+                self.handle_command(msg.stream_id, cmd)
+            }
+            message_type::DATA_AMF0 | message_type::DATA_AMF3 => {
+                // Data messages are informational: a malformed one is ignored.
+                if self.is_publishing(msg.stream_id)
+                    && let Ok(data) = DataMessage::decode_message(msg.type_id, &msg.payload)
+                    && let Some(value) = data.metadata()
+                {
+                    self.conn.events.push_back(SessionEvent::Metadata {
+                        stream_id: msg.stream_id,
+                        value: value.clone(),
+                    });
+                }
+                Ok(())
+            }
+            message_type::AUDIO | message_type::VIDEO => {
+                if self.is_publishing(msg.stream_id) && !msg.payload.is_empty() {
+                    let kind = if msg.type_id == message_type::AUDIO {
+                        MediaKind::Audio
+                    } else {
+                        MediaKind::Video
+                    };
+                    self.conn.events.push_back(SessionEvent::Media(Media {
+                        kind,
+                        stream_id: msg.stream_id,
+                        timestamp_ms: msg.timestamp,
+                        data: msg.payload.clone(),
+                    }));
+                }
+                Ok(())
+            }
+            _ => {
+                // Clients do not send meaningful User Control events to a publish server.
+                self.conn.handle_control(msg)?;
+                Ok(())
+            }
+        }
+    }
+
+    fn handle_command(&mut self, msg_stream: u32, cmd: Command) -> Result<(), RtmpError> {
+        if let Command::Connect {
+            transaction_id,
+            command_object,
+            ..
+        } = cmd
+        {
+            if self.connect != ConnectState::Waiting {
+                return Err(RtmpError::InvalidState("duplicate connect"));
+            }
+            let get = |k: &str| {
+                crate::amf0::object_get(&command_object, k)
+                    .and_then(Amf0Value::as_str)
+                    .map(str::to_owned)
+            };
+            let app = get("app").unwrap_or_default();
+            let tc_url = get("tcUrl");
+            self.connect = ConnectState::Pending {
+                transaction_id_bits: transaction_id.to_bits(),
+            };
+            self.conn.events.push_back(SessionEvent::ConnectRequest {
+                app,
+                tc_url,
+                command_object,
+            });
+            return Ok(());
+        }
+        if self.connect != ConnectState::Accepted {
+            // Nothing but connect is valid before the connection is accepted.
+            return Ok(());
+        }
+        match cmd {
+            Command::ReleaseStream { transaction_id, .. }
+            | Command::FcPublish { transaction_id, .. } => {
+                if transaction_id != 0.0 {
+                    self.conn.send_command(
+                        0,
+                        &Command::Result {
+                            transaction_id,
+                            command_object: Amf0Value::Null,
+                            args: vec![Amf0Value::Undefined],
+                        },
+                    )?;
+                }
+            }
+            Command::CreateStream { transaction_id } => {
+                if self.streams.len() >= MAX_STREAMS {
+                    self.conn.send_command(
+                        0,
+                        &Command::Error {
+                            transaction_id,
+                            command_object: Amf0Value::Null,
+                            args: vec![Amf0Value::Object(
+                                Status {
+                                    level: "error".into(),
+                                    code: "NetConnection.Call.Failed".into(),
+                                    description: "Too many streams.".into(),
+                                }
+                                .to_object(),
+                            )],
+                        },
+                    )?;
+                    return Ok(());
+                }
+                let id = self.next_stream_id;
+                self.next_stream_id = self.next_stream_id.wrapping_add(1).max(1);
+                self.streams.push((id, ServerStream::Created));
+                self.conn.send_command(
+                    0,
+                    &Command::Result {
+                        transaction_id,
+                        command_object: Amf0Value::Null,
+                        args: vec![Amf0Value::Number(f64::from(id))],
+                    },
+                )?;
+            }
+            Command::Publish {
+                name, publish_type, ..
+            } => match self.stream(msg_stream) {
+                Some(ServerStream::Created) => {
+                    self.set_stream(
+                        msg_stream,
+                        ServerStream::PublishPending { name: name.clone() },
+                    );
+                    self.conn.events.push_back(SessionEvent::PublishRequest {
+                        stream_id: msg_stream,
+                        name,
+                        publish_type,
+                    });
+                }
+                Some(_) => {
+                    self.conn.send_command(
+                        msg_stream,
+                        &Command::on_status(
+                            "error",
+                            CODE_PUBLISH_BAD_NAME,
+                            "Stream is already publishing.",
+                        ),
+                    )?;
+                }
+                None => {
+                    self.conn.send_command(
+                        msg_stream,
+                        &Command::on_status("error", CODE_PUBLISH_BAD_NAME, "Unknown stream."),
+                    )?;
+                }
+            },
+            Command::Play { .. } => {
+                self.conn.send_command(
+                    msg_stream,
+                    &Command::on_status(
+                        "error",
+                        "NetStream.Play.Failed",
+                        "Playing is not supported here.",
+                    ),
+                )?;
+            }
+            Command::FcUnpublish { name, .. } => {
+                let found = self.streams.iter().find_map(|(id, s)| match s {
+                    ServerStream::Publishing { name: n }
+                    | ServerStream::PublishPending { name: n }
+                        if *n == name =>
+                    {
+                        Some(*id)
+                    }
+                    _ => None,
+                });
+                if let Some(id) = found {
+                    self.end_publish(id);
+                }
+            }
+            Command::CloseStream { .. } => self.end_publish(msg_stream),
+            Command::DeleteStream { stream_id, .. }
+                if stream_id >= 0.0 && stream_id <= f64::from(u32::MAX) =>
+            {
+                let id = stream_id as u32;
+                self.end_publish(id);
+                self.streams.retain(|(s, _)| *s != id);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// What a [`ClientSession`] does once connected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientRole {
+    /// Play (pull) a stream.
+    Play,
+    /// Publish (push) a stream.
+    Publish,
+}
+
+/// Settings for a [`ClientSession`].
+#[derive(Debug, Clone)]
+pub struct ClientConfig {
+    /// Play or publish.
+    pub role: ClientRole,
+    /// `tcUrl` sent in `connect`.
+    pub tc_url: String,
+    /// Application name sent in `connect`.
+    pub app: String,
+    /// Stream name to play or publish, including any query.
+    pub stream: String,
+    /// `flashVer` sent in `connect`.
+    pub flash_ver: String,
+    /// Outgoing chunk size announced after the handshake.
+    pub chunk_size: u32,
+    /// Buffer length announced to the server when playing (ms).
+    pub buffer_ms: u32,
+    /// Handshake time field (ms).
+    pub epoch: u32,
+    /// Seed for the handshake random bytes.
+    pub seed: u64,
+}
+
+impl ClientConfig {
+    /// Settings for `url`, which must name a stream (`rtmp://host/app/stream`).
+    pub fn from_url(url: &RtmpUrl, role: ClientRole) -> Result<Self, RtmpError> {
+        let stream = url
+            .stream
+            .clone()
+            .ok_or(RtmpError::InvalidUrl("missing stream name"))?;
+        let flash_ver = match role {
+            ClientRole::Play => "LNX 9,0,124,2",
+            ClientRole::Publish => "FMLE/3.0 (compatible; gammity)",
+        };
+        Ok(Self {
+            role,
+            tc_url: url.tc_url(),
+            app: url.app.clone(),
+            stream,
+            flash_ver: flash_ver.into(),
+            chunk_size: DEFAULT_OUT_CHUNK_SIZE,
+            buffer_ms: 3000,
+            epoch: 0,
+            seed: 0x0072_746d_7063_6c69,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClientState {
+    Handshake,
+    Connecting,
+    CreatingStream,
+    Starting,
+    Active,
+    Failed,
+}
+
+/// Client role: plays or publishes one stream.
+#[derive(Debug)]
+pub struct ClientSession {
+    config: ClientConfig,
+    handshake: ClientHandshake,
+    conn: Conn,
+    state: ClientState,
+    next_transaction: f64,
+    connect_txn: f64,
+    create_stream_txn: f64,
+    stream_id: Option<u32>,
+}
+
+impl ClientSession {
+    /// A new session; C0+C1 are ready in [`take_output`](Self::take_output).
+    pub fn new(config: ClientConfig) -> Result<Self, RtmpError> {
+        let mut handshake = ClientHandshake::new(config.epoch, config.seed);
+        let mut conn = Conn::new();
+        handshake.start(&mut conn.out)?;
+        Ok(Self {
+            config,
+            handshake,
+            conn,
+            state: ClientState::Handshake,
+            next_transaction: 1.0,
+            connect_txn: 0.0,
+            create_stream_txn: 0.0,
+            stream_id: None,
+        })
+    }
+
+    /// Feeds received bytes. Errors are protocol errors: close the connection.
+    pub fn push(&mut self, input: &[u8]) -> Result<(), RtmpError> {
+        if self.handshake.is_done() {
+            self.conn.reader.push(input);
+        } else {
+            match self.handshake.push(input, &mut self.conn.out)? {
+                HandshakeStatus::InProgress => return Ok(()),
+                HandshakeStatus::Done { remaining } => {
+                    self.send_connect()?;
+                    self.conn.reader.push(&remaining);
+                }
+            }
+        }
+        while let Some(msg) = self.conn.reader.next_message()? {
+            self.handle(&msg)?;
+        }
+        self.conn.acknowledge()
+    }
+
+    /// The next event, if any.
+    pub fn poll_event(&mut self) -> Option<SessionEvent> {
+        self.conn.events.pop_front()
+    }
+
+    /// Bytes to send to the server.
+    pub fn take_output(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.conn.out)
+    }
+
+    /// The message stream id, once `createStream` succeeded.
+    pub fn stream_id(&self) -> Option<u32> {
+        self.stream_id
+    }
+
+    /// Whether publishing or playing has started.
+    pub fn is_active(&self) -> bool {
+        self.state == ClientState::Active
+    }
+
+    /// Publish role: sends `@setDataFrame("onMetaData", metadata)`.
+    pub fn send_metadata(&mut self, metadata: Amf0Value) -> Result<(), RtmpError> {
+        let stream_id = self.publishing_stream()?;
+        self.conn.send_data(
+            stream_id,
+            &DataMessage::SetDataFrame {
+                name: "onMetaData".into(),
+                value: metadata,
+            },
+        )
+    }
+
+    /// Publish role: sends an FLV audio tag body.
+    pub fn send_audio(&mut self, timestamp_ms: u32, data: &[u8]) -> Result<(), RtmpError> {
+        let stream_id = self.publishing_stream()?;
+        self.conn
+            .send_media(MediaKind::Audio, stream_id, timestamp_ms, data)
+    }
+
+    /// Publish role: sends an FLV video tag body.
+    pub fn send_video(&mut self, timestamp_ms: u32, data: &[u8]) -> Result<(), RtmpError> {
+        let stream_id = self.publishing_stream()?;
+        self.conn
+            .send_media(MediaKind::Video, stream_id, timestamp_ms, data)
+    }
+
+    /// Ends the publish or playback politely (`FCUnpublish` and `deleteStream`).
+    pub fn close(&mut self) -> Result<(), RtmpError> {
+        let Some(stream_id) = self.stream_id.take() else {
+            return Ok(());
+        };
+        if self.config.role == ClientRole::Publish {
+            let txn = self.next_txn();
+            self.conn.send_command(
+                0,
+                &Command::FcUnpublish {
+                    transaction_id: txn,
+                    name: self.config.stream.clone(),
+                },
+            )?;
+        }
+        let txn = self.next_txn();
+        self.conn.send_command(
+            0,
+            &Command::DeleteStream {
+                transaction_id: txn,
+                stream_id: f64::from(stream_id),
+            },
+        )?;
+        self.state = ClientState::Failed;
+        Ok(())
+    }
+
+    fn publishing_stream(&self) -> Result<u32, RtmpError> {
+        match (self.config.role, self.state, self.stream_id) {
+            (ClientRole::Publish, ClientState::Active, Some(id)) => Ok(id),
+            _ => Err(RtmpError::InvalidState("not publishing")),
+        }
+    }
+
+    fn next_txn(&mut self) -> f64 {
+        let t = self.next_transaction;
+        self.next_transaction += 1.0;
+        t
+    }
+
+    fn send_connect(&mut self) -> Result<(), RtmpError> {
+        self.conn
+            .send_control(&ControlMessage::SetChunkSize(self.config.chunk_size))?;
+        let mut object = vec![
+            ("app".into(), Amf0Value::string(&self.config.app)),
+            ("type".into(), Amf0Value::string("nonprivate")),
+            ("flashVer".into(), Amf0Value::string(&self.config.flash_ver)),
+            ("tcUrl".into(), Amf0Value::string(&self.config.tc_url)),
+        ];
+        if self.config.role == ClientRole::Play {
+            object.extend([
+                ("fpad".into(), Amf0Value::Boolean(false)),
+                ("capabilities".into(), Amf0Value::Number(15.0)),
+                ("audioCodecs".into(), Amf0Value::Number(4071.0)),
+                ("videoCodecs".into(), Amf0Value::Number(252.0)),
+                ("videoFunction".into(), Amf0Value::Number(1.0)),
+                // Enhanced RTMP: we can receive HEVC and AVC in the extended layout.
+                (
+                    "fourCcList".into(),
+                    Amf0Value::StrictArray(vec![
+                        Amf0Value::string("hvc1"),
+                        Amf0Value::string("avc1"),
+                    ]),
+                ),
+            ]);
+        }
+        let txn = self.next_txn();
+        self.connect_txn = txn;
+        self.conn.send_command(
+            0,
+            &Command::Connect {
+                transaction_id: txn,
+                command_object: object,
+                args: vec![],
+            },
+        )?;
+        self.state = ClientState::Connecting;
+        Ok(())
+    }
+
+    fn fail(&mut self, status: Status) {
+        self.state = ClientState::Failed;
+        self.conn
+            .events
+            .push_back(SessionEvent::Rejected { status });
+    }
+
+    fn handle(&mut self, msg: &Message) -> Result<(), RtmpError> {
+        let ours = self.stream_id.is_some_and(|id| id == msg.stream_id);
+        match msg.type_id {
+            message_type::COMMAND_AMF0 | message_type::COMMAND_AMF3 => {
+                let cmd = Command::decode_message(msg.type_id, &msg.payload)?;
+                self.handle_command(msg.stream_id, cmd)
+            }
+            message_type::DATA_AMF0 | message_type::DATA_AMF3 => {
+                if ours
+                    && let Ok(data) = DataMessage::decode_message(msg.type_id, &msg.payload)
+                    && let Some(value) = data.metadata()
+                {
+                    self.conn.events.push_back(SessionEvent::Metadata {
+                        stream_id: msg.stream_id,
+                        value: value.clone(),
+                    });
+                }
+                Ok(())
+            }
+            message_type::AUDIO | message_type::VIDEO => {
+                if ours && self.config.role == ClientRole::Play && !msg.payload.is_empty() {
+                    let kind = if msg.type_id == message_type::AUDIO {
+                        MediaKind::Audio
+                    } else {
+                        MediaKind::Video
+                    };
+                    self.conn.events.push_back(SessionEvent::Media(Media {
+                        kind,
+                        stream_id: msg.stream_id,
+                        timestamp_ms: msg.timestamp,
+                        data: msg.payload.clone(),
+                    }));
+                }
+                Ok(())
+            }
+            _ => {
+                if let Some(UserControlEvent::StreamEof(id)) = self.conn.handle_control(msg)?
+                    && Some(id) == self.stream_id
+                    && self.state == ClientState::Active
+                {
+                    self.conn
+                        .events
+                        .push_back(SessionEvent::StreamEnded { stream_id: id });
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn handle_command(&mut self, msg_stream: u32, cmd: Command) -> Result<(), RtmpError> {
+        match cmd {
+            Command::Result {
+                transaction_id,
+                args,
+                ..
+            } => {
+                if self.state == ClientState::Connecting && transaction_id == self.connect_txn {
+                    self.conn.events.push_back(SessionEvent::Connected);
+                    self.request_stream()?;
+                } else if self.state == ClientState::CreatingStream
+                    && transaction_id == self.create_stream_txn
+                {
+                    let id = args
+                        .iter()
+                        .find_map(Amf0Value::as_number)
+                        .filter(|n| *n >= 1.0 && *n <= f64::from(u32::MAX) && n.fract() == 0.0)
+                        .ok_or(RtmpError::InvalidCommand("createStream result"))?;
+                    self.start_stream(id as u32)?;
+                }
+            }
+            Command::Error { transaction_id, .. }
+                if transaction_id == self.connect_txn
+                    || transaction_id == self.create_stream_txn =>
+            {
+                let status = cmd.status().unwrap_or(Status {
+                    level: "error".into(),
+                    code: "NetConnection.Call.Failed".into(),
+                    description: String::new(),
+                });
+                self.fail(status);
+            }
+            Command::OnStatus { ref info, .. } => {
+                let status = Status::from_object(info);
+                self.conn.events.push_back(SessionEvent::Status {
+                    stream_id: msg_stream,
+                    status: status.clone(),
+                });
+                self.handle_status(msg_stream, status);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn handle_status(&mut self, msg_stream: u32, status: Status) {
+        if self.state == ClientState::Failed {
+            return;
+        }
+        if status.is_error() {
+            self.fail(status);
+            return;
+        }
+        let Some(stream_id) = self.stream_id else {
+            return;
+        };
+        if msg_stream != stream_id && msg_stream != 0 {
+            return;
+        }
+        match (self.config.role, status.code.as_str()) {
+            (ClientRole::Publish, "NetStream.Publish.Start")
+                if self.state == ClientState::Starting =>
+            {
+                self.state = ClientState::Active;
+                self.conn
+                    .events
+                    .push_back(SessionEvent::Publishing { stream_id });
+            }
+            (ClientRole::Play, "NetStream.Play.Start") if self.state == ClientState::Starting => {
+                self.state = ClientState::Active;
+                self.conn
+                    .events
+                    .push_back(SessionEvent::Playing { stream_id });
+            }
+            (
+                ClientRole::Play,
+                "NetStream.Play.UnpublishNotify"
+                | "NetStream.Play.Stop"
+                | "NetStream.Play.Complete",
+            ) if self.state == ClientState::Active => {
+                self.conn
+                    .events
+                    .push_back(SessionEvent::StreamEnded { stream_id });
+            }
+            _ => {}
+        }
+    }
+
+    fn request_stream(&mut self) -> Result<(), RtmpError> {
+        if self.config.role == ClientRole::Publish {
+            let name = self.config.stream.clone();
+            let t = self.next_txn();
+            self.conn.send_command(
+                0,
+                &Command::ReleaseStream {
+                    transaction_id: t,
+                    name: name.clone(),
+                },
+            )?;
+            let t = self.next_txn();
+            self.conn.send_command(
+                0,
+                &Command::FcPublish {
+                    transaction_id: t,
+                    name,
+                },
+            )?;
+        }
+        let t = self.next_txn();
+        self.create_stream_txn = t;
+        self.conn
+            .send_command(0, &Command::CreateStream { transaction_id: t })?;
+        self.state = ClientState::CreatingStream;
+        Ok(())
+    }
+
+    fn start_stream(&mut self, stream_id: u32) -> Result<(), RtmpError> {
+        self.stream_id = Some(stream_id);
+        let name = self.config.stream.clone();
+        let t = self.next_txn();
+        match self.config.role {
+            ClientRole::Publish => {
+                self.conn.send_command(
+                    stream_id,
+                    &Command::Publish {
+                        transaction_id: t,
+                        name,
+                        publish_type: "live".into(),
+                    },
+                )?;
+            }
+            ClientRole::Play => {
+                self.conn.send_command(
+                    stream_id,
+                    &Command::Play {
+                        transaction_id: t,
+                        name,
+                        start: Some(-2000.0),
+                        duration: None,
+                        reset: None,
+                    },
+                )?;
+                self.conn.send_control(&ControlMessage::UserControl(
+                    UserControlEvent::SetBufferLength {
+                        stream_id,
+                        buffer_ms: self.config.buffer_ms,
+                    },
+                ))?;
+            }
+        }
+        self.state = ClientState::Starting;
+        Ok(())
+    }
+}

@@ -202,7 +202,7 @@ A refused HTTP client (HTTP-TS, HLS, DASH) can be sent somewhere instead of gett
 `promo` has exactly one of `stream` (a stream whose enabled HTTP-TS output the client is sent to, for example a loop
 that says how to subscribe) and `url` (an absolute `http(s)` URL or a path). The answer is `302` with a `Location`
 header and no body that reveals why access was refused. The promo stream's own policy never redirects (a stream is not
-redirected to itself), so give it a policy that admits everybody. SRT callers, SRT publishers, XMLTV exports and
+redirected to itself), so give it a policy that admits everybody. SRT callers, SRT and RTMP publishers, XMLTV exports and
 re-checks of running sessions are never redirected. The most specific policy (output, stream, `auth.play`) decides
 which `promo` applies.
 
@@ -222,7 +222,7 @@ the token expires. Entries may use `${env:NAME}`.
 
 ## Precedence
 
-A policy is the most specific of `outputs[].play`, `streams[].play` and `auth.play` (for SRT publishers:
+A policy is the most specific of `outputs[].play`, `streams[].play` and `auth.play` (for SRT and RTMP publishers:
 `inputs[].publish`, else `auth.publish`; the stream's `play` never applies to publishers). It is taken as a whole. The
 checks run in this order and the first refusal wins:
 
@@ -242,16 +242,16 @@ present (empty when unknown), so a script can read them without `isset` checks.
 | Field | Meaning |
 | --- | --- |
 | `stream` | Stream id. |
-| `output` | Output id. For `srt_publish` the input id. |
-| `protocol` | `http_ts`, `hls`, `dash`, `srt` (caller of a listener output), `srt_publish` (sender to a listener input) or `epg` (a client fetching an XMLTV export; `stream` is then `epg` and `output` the export id). |
+| `output` | Output id. For `srt_publish` and `rtmp_publish` the input id. |
+| `protocol` | `http_ts`, `hls`, `dash`, `srt` (caller of a listener output), `srt_publish` (sender to a listener input), `rtmp_publish` (RTMP publisher of a listener input, see [rtmp.md](rtmp.md)) or `epg` (a client fetching an XMLTV export; `stream` is then `epg` and `output` the export id). |
 | `ip` | Client address (after `http.trusted_proxies` for HTTP). |
 | `ua` | `User-Agent` of an HTTP client. |
-| `token` | HTTP: the `token` query parameter (decoded). SRT: the `s` field of the stream id. |
+| `token` | HTTP: the `token` query parameter (decoded). SRT: the `s` field of the stream id. RTMP: the `token` parameter of the stream key's query (decoded). |
 | `user` | A gammity user the transport already authenticated (dashboard session or API token), else empty. |
 | `session_id` | The gammity session id on re-checks; empty when the client is connecting (its session does not exist yet). |
 | `recheck` | `1` for a re-check of a running session, else `0`. |
 | `packages` | The packages of the requested stream (`streams[].packages`), comma separated; empty when the stream has none. |
-| `q_<name>` | Every query parameter of the client's URL (decoded), prefixed with `q_`: `?token=a&box=7` gives `q_token=a`, `q_box=7`. |
+| `q_<name>` | Every query parameter of the client's URL (decoded), prefixed with `q_`: `?token=a&box=7` gives `q_token=a`, `q_box=7`. For an RTMP publisher the query of its stream key (`name?token=a&user=b`), without `key`: the stream key of the input stays with gammity. |
 | `streamid` | SRT only: the raw stream id. |
 | `srt_<key>` | SRT only: every field of a stream id in the access control syntax, see below. |
 
@@ -276,6 +276,17 @@ A stream id without the `#!::` prefix is only sent raw (`streamid`). Examples:
 ffplay 'srt://gammity.example:9001?streamid=#!::r=news,s=TOKEN,m=request'
 # Publish to a listener input with a user and password:
 ffmpeg -re -i in.ts -c copy -f mpegts 'srt://gammity.example:9000?streamid=#!::r=news,u=studio,s=PASSWORD,m=publish'
+```
+
+### RTMP publishers
+
+An RTMP publisher sends its credentials in the query of its stream key (`rtmp://host/live/<name>?token=...`, or
+in OBS server `rtmp://host/live`, stream key `<name>?token=...`). gammity checks the input's own `key` first (when
+set); the backend then gets `token` and every other parameter as `q_<name>`. The static backend takes `token`, or
+`user` and `password`, from that query, as for HTTP clients:
+
+```sh
+ffmpeg -re -i in.mp4 -c copy -f flv 'rtmp://gammity.example/live/news?user=studio&password=PASSWORD'
 ```
 
 ## The answer
@@ -313,7 +324,7 @@ At most `max_concurrency` requests per backend run at the same time; a client th
 
 With `recheck_s` > 0 every session admitted by that backend is asked about again every `recheck_s` seconds with
 `recheck=1` and its `session_id`. A re-check skips the cache (its answer refreshes the cache). A refusal closes the
-session with the reason `access_revoked` (an SRT publisher is disconnected). A backend that fails during a re-check
+session with the reason `access_revoked` (an SRT or RTMP publisher is disconnected). A backend that fails during a re-check
 does **not** close the session: only an explicit refusal revokes access, so a short outage of the backend does not
 drop every viewer. A re-check runs the whole policy again (address lists, `require`, backend), so a signed
 `?token=` that expired in the meantime also closes the session. `max_duration_s` is enforced independently.
@@ -392,7 +403,7 @@ foreach (['stream', 'output', 'protocol', 'ip', 'ua', 'token', 'user', 'session_
 }
 
 // Logged-in gammity users (dashboard or API token) may watch anything, but not publish.
-if ($f['user'] !== '' && $f['protocol'] !== 'srt_publish') {
+if ($f['user'] !== '' && !in_array($f['protocol'], ['srt_publish', 'rtmp_publish'], true)) {
     log_line('allow', $f, $f['user']);
     answer(200, ['allow' => true, 'user' => $f['user']]);
 }

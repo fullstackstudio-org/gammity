@@ -166,6 +166,23 @@ impl TlsServer {
         Ok(true)
     }
 
+    /// A TLS acceptor with this certificate (reloaded like the HTTP listeners') that offers
+    /// no ALPN protocol: for RTMPS listeners. Call [`TlsServer::watch`] to follow renewals.
+    pub fn acceptor_without_alpn(&self) -> Result<TlsAcceptor, String> {
+        let config = ServerConfig::builder_with_provider(Arc::new(default_provider()))
+            .with_safe_default_protocol_versions()
+            .map_err(|e| format!("no usable TLS protocol version: {e}"))?
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::clone(&self.resolver) as Arc<dyn ResolvesServerCert>);
+        Ok(TlsAcceptor::from(Arc::new(config)))
+    }
+
+    /// Looks at the certificate files every poll interval and loads a renewed pair, until
+    /// `cancel` fires.
+    pub fn watch(&self, cancel: CancellationToken) {
+        self.spawn_watcher(cancel);
+    }
+
     fn spawn_watcher(&self, cancel: CancellationToken) {
         let server = self.clone();
         tokio::spawn(async move {

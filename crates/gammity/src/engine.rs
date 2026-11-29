@@ -71,6 +71,8 @@ pub struct Engine {
     ci: gammity_cas::ci::CiService,
     /// Counters of the scrambled services per multiplex, kept over config applies.
     mux_ca: HashMap<String, crate::mux::MuxCaStats>,
+    /// The RTMP server and the publish names of the RTMP listener inputs.
+    rtmp: crate::rtmp::RtmpService,
     cancel: CancellationToken,
     wake_rx: Option<tokio::sync::mpsc::Receiver<Wake>>,
 }
@@ -116,6 +118,10 @@ impl Engine {
             .access()
             .set_demand_hook(Arc::new(runtime.on_demand().clone()));
         let wake_rx = runtime.on_demand().take_wake_receiver();
+        let rtmp = crate::rtmp::RtmpService::new(
+            gammity_input::rtmp::RtmpRegistry::new(runtime.events().clone()),
+            sessions.access().clone(),
+        );
         Self {
             supervisor,
             muxes,
@@ -141,6 +147,7 @@ impl Engine {
             simulcrypt: None,
             cas: gammity_cas::CasRegistry::new(),
             mux_ca: HashMap::new(),
+            rtmp,
             cancel: CancellationToken::new(),
             wake_rx,
         }
@@ -198,6 +205,11 @@ impl Engine {
     /// Paths of the HTTP-TS outputs.
     pub fn play(&self) -> &PlayRegistry {
         &self.play
+    }
+
+    /// The publish names and publishers of the RTMP listener inputs.
+    pub fn rtmp(&self) -> &gammity_input::rtmp::RtmpRegistry {
+        self.rtmp.registry()
     }
 
     /// The quality monitors.
@@ -305,6 +317,8 @@ impl Engine {
         self.dvb.apply_before_streams(&diff, &config).await;
         self.apply_cam(&config);
         self.apply_simulcrypt(&config).await;
+        // `rtmp` restarts only the RTMP server; listener inputs wait for their publishers.
+        self.rtmp.apply(&config.rtmp).await;
         // `settings.ffmpeg_path` and `settings.preview_concurrency` apply live; the preview
         // outputs follow the runtime (available or unavailable) without a restart.
         self.play.previews().runtime().configure(
@@ -481,6 +495,7 @@ impl Engine {
         }
         let ctx = WiringCtx {
             play: &self.play,
+            rtmp: Some(self.rtmp.registry()),
             versions: &self.versions,
             settings,
             failover: &config.settings.failover,
@@ -537,6 +552,7 @@ impl Engine {
         // Every client ends with the same reason, whatever it is attached to; the records
         // of the sessions that are still open are written by the caller (`finish_sessions`).
         self.sessions.close_all(REASON_SHUTDOWN);
+        self.rtmp.stop().await;
         self.quality.shutdown().await;
         for id in self.muxes.ids() {
             self.sessions.close_stream(&id, REASON_SHUTDOWN);

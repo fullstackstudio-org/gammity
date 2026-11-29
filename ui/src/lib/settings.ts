@@ -9,6 +9,7 @@
 export type SectionKey =
   | 'general'
   | 'http'
+  | 'rtmp'
   | 'logging'
   | 'access'
   | 'users'
@@ -65,6 +66,17 @@ export const MENU: { title: string; sections: Section[] }[] = [
           { path: 'http', title: 'Listeners', only: ['listeners'] },
           { path: 'http', title: 'Network', only: ['trusted_proxies', 'cors_origins', 'metrics_public'] },
           { path: 'http', title: 'Playlist', only: ['playlist'] },
+        ],
+      },
+      {
+        key: 'rtmp',
+        label: 'RTMP server',
+        title: 'RTMP server',
+        context: 'Where publishers (OBS, encoders) send to. Inputs of type RTMP register a publish name on it.',
+        kind: 'form',
+        groups: [
+          { path: 'rtmp', title: 'Listeners', intro: 'Without a listener the RTMP server is off. Add TLS for RTMPS; plain RTMP sends the stream key in clear text.', only: ['listeners'] },
+          { path: 'rtmp', title: 'Publishing', only: ['app', 'max_connections', 'max_connections_per_ip'] },
         ],
       },
       {
@@ -205,4 +217,4 @@ export function keysFor(group: Group, allKeys: string[]): string[] {
 }
 
 /** The objects of the config the forms are responsible for; every key of them must be in a group. */
-export const COVERED_OBJECTS = ['settings', 'http', 'auth', 'logging', 'epg', 'monitoring', 'ui'];
+export const COVERED_OBJECTS = ['settings', 'http', 'auth', 'logging', 'epg', 'monitoring', 'ui', 'rtmp'];

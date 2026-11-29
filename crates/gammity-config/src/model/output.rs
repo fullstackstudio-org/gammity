@@ -574,6 +574,21 @@ pub struct HlsOutput {
     /// keyframe; segments stay at least one second long.
     #[serde(default, skip_serializing_if = "d::is_false")]
     pub split_at_cues: bool,
+    /// Run the segmenter only while someone watches: it starts at the first request for the
+    /// playlist or a segment (which waits for the first segments) and stops, freeing every
+    /// segment, after `idle_s` seconds without a request. For outputs that are played only
+    /// now and then. Default: off (the segmenter always runs).
+    #[serde(default, skip_serializing_if = "d::is_false")]
+    pub on_demand: bool,
+    /// With `on_demand`: seconds without a request after which the segmenter stops.
+    /// Default: 120.
+    #[serde(
+        default = "d::segmented_idle_s::get",
+        skip_serializing_if = "d::segmented_idle_s::is"
+    )]
+    #[schemars(transform = d::segmented_idle_s::schema)]
+    #[schemars(range(min = 1))]
+    pub idle_s: u32,
 }
 
 /// How an HLS output marks SCTE-35 ad breaks in its media playlists.
@@ -644,6 +659,21 @@ pub struct DashOutput {
     /// HLS output).
     #[serde(default, skip_serializing_if = "d::is_false")]
     pub split_at_cues: bool,
+    /// Run the segmenter only while someone watches: it starts at the first request for the
+    /// manifest or a segment (which waits for the first segments) and stops, freeing every
+    /// segment, after `idle_s` seconds without a request. For outputs that are played only
+    /// now and then. Default: off (the segmenter always runs).
+    #[serde(default, skip_serializing_if = "d::is_false")]
+    pub on_demand: bool,
+    /// With `on_demand`: seconds without a request after which the segmenter stops.
+    /// Default: 120.
+    #[serde(
+        default = "d::segmented_idle_s::get",
+        skip_serializing_if = "d::segmented_idle_s::is"
+    )]
+    #[schemars(transform = d::segmented_idle_s::schema)]
+    #[schemars(range(min = 1))]
+    pub idle_s: u32,
 }
 
 /// SRT output.

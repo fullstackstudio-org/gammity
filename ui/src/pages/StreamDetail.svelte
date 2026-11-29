@@ -7,7 +7,7 @@
   // unsaved changes of all tabs and saves them in one change. Without an id the page is in
   // create mode and shows the settings tabs only.
   import { onMount } from 'svelte';
-  import type { AnalyzerInfo, InputInfo, OutputInfo, StreamStatus, SubtitleTrackRow } from '../lib/api-types';
+  import type { AnalyzerInfo, InputInfo, OutputInfo, RtmpOverview, StreamStatus, SubtitleTrackRow } from '../lib/api-types';
   import { api, ApiFailure, errorText } from '../lib/api';
   import { auth } from '../lib/auth.svelte';
   import { bitrate, capital, dateTime, duration, int } from '../lib/format';
@@ -40,6 +40,7 @@
   import PreviewFrame from '../lib/components/PreviewFrame.svelte';
   import ScramblePanel from '../lib/components/ScramblePanel.svelte';
   import QualityPanel from '../lib/components/QualityPanel.svelte';
+  import RtmpPanel from '../lib/components/RtmpPanel.svelte';
   import SessionsTable from '../lib/components/SessionsTable.svelte';
   import SettingsPanel from '../lib/components/SettingsPanel.svelte';
   import SignalChain from '../lib/components/SignalChain.svelte';
@@ -90,6 +91,28 @@
   let outputRates = $state<Record<string, number>>({});
 
   const row = $derived(watched ? (live.rows[watched] ?? detail?.summary ?? null) : null);
+
+  // ---- RTMP listener inputs ---------------------------------------------------------------
+
+  /** The RTMP inputs of the form, for their publishing panels. */
+  const rtmpInputs = $derived(
+    ((s.draft?.inputs as Record<string, unknown>[] | undefined) ?? []).filter((i) => i?.type === 'rtmp'),
+  );
+  /** Listeners, names and publishers of the RTMP server, polled while the Inputs tab shows. */
+  let rtmp = $state<RtmpOverview | null>(null);
+  async function loadRtmp() {
+    try {
+      rtmp = await api.get<RtmpOverview>('/rtmp');
+    } catch {
+      rtmp = null;
+    }
+  }
+  $effect(() => {
+    if (tab !== 'inputs' || creating || rtmpInputs.length === 0) return;
+    void loadRtmp();
+    const timer = setInterval(() => void loadRtmp(), 2000);
+    return () => clearInterval(timer);
+  });
 
   // DVB inputs show the state of their adapter; the adapter list topic is only open while there is one.
   const hasDvb = $derived(detail?.inputs.some((i) => i.adapter) ?? false);
@@ -271,6 +294,8 @@
     ecmg_down: 'ECMG down',
     cp_extended: 'Crypto period extended',
     scte35: 'SCTE-35 cue',
+    rtmp_publish_start: 'Publisher connected',
+    rtmp_publish_end: 'Publisher left',
   };
 
   /** Microseconds as milliseconds with one decimal. */
@@ -587,6 +612,11 @@
         <SettingsPanel title="Failover" intro="Leave a setting empty to use the global failover settings. Only what you set here overrides them.">
           <Field node={s.props.backup} bind:value={s.draft.backup} path="backup" bare />
         </SettingsPanel>
+        {#if !creating}
+          {#each rtmpInputs as item (String(item.id))}
+            <RtmpPanel stream={watched ?? ''} input={item} overview={rtmp} onchange={loadRtmp} />
+          {/each}
+        {/if}
         {#if detail}
           {#each detail.inputs.filter((i) => i.descramble) as input (input.id)}
             {#if input.descramble}<DescramblePanel input={input.id} d={input.descramble} active={input.active} />{/if}

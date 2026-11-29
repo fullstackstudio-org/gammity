@@ -226,6 +226,9 @@ impl Conv {
             hls.insert("type".into(), json!("hls"));
             hls.insert("id".into(), json!(output_ids.claim_exact("hls")));
             self.hls_defaults(&mut hls);
+            // Astra's http_play HLS is for occasional viewers: run the segmenter on demand
+            // instead of keeping every channel's window in memory.
+            hls.insert("on_demand".into(), json!(true));
             outputs.push(Value::Object(hls));
             output_paths.push("settings.http_play_hls".to_owned());
         }

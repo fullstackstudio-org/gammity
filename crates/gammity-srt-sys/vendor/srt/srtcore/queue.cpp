@@ -53,6 +53,10 @@ modified by
 #include "platform_sys.h"
 
 #include <cstring>
+#ifndef _WIN32
+#include <fcntl.h>  // gammity patch (idle multiplexer wait)
+#include <unistd.h> // gammity patch (idle multiplexer wait)
+#endif
 
 #include "common.h"
 #include "api.h"
@@ -852,6 +856,13 @@ void srt::CRendezvousQueue::remove(const SRTSOCKET& id)
     }
 }
 
+// gammity patch (idle multiplexer wait)
+bool srt::CRendezvousQueue::empty() const
+{
+    ScopedLock vg(m_RIDListLock);
+    return m_lRendezvousID.empty();
+}
+
 srt::CUDT* srt::CRendezvousQueue::retrieve(const sockaddr_any& addr, SRTSOCKET& w_id) const
 {
     ScopedLock vg(m_RIDListLock);
@@ -1180,10 +1191,64 @@ srt::CRcvQueue::CRcvQueue()
     , m_BufferCond()
 {
     setupCond(m_BufferCond, "QueueBuffer");
+
+    // gammity patch (idle multiplexer wait): the wake-up pipe, non-blocking on both ends.
+    m_iWakePipe[0] = m_iWakePipe[1] = -1;
+#ifndef _WIN32
+    int fds[2];
+    if (::pipe(fds) == 0)
+    {
+        bool ok = true;
+        for (int i = 0; i < 2; ++i)
+        {
+            const int fl = ::fcntl(fds[i], F_GETFL);
+            ok = ok && fl != -1 && ::fcntl(fds[i], F_SETFL, fl | O_NONBLOCK) != -1 &&
+                 ::fcntl(fds[i], F_SETFD, FD_CLOEXEC) != -1;
+        }
+        if (ok)
+        {
+            m_iWakePipe[0] = fds[0];
+            m_iWakePipe[1] = fds[1];
+        }
+        else
+        {
+            ::close(fds[0]);
+            ::close(fds[1]);
+        }
+    }
+#endif
+}
+
+// gammity patch (idle multiplexer wait)
+void srt::CRcvQueue::wakeWorker()
+{
+#ifndef _WIN32
+    if (m_iWakePipe[1] >= 0)
+    {
+        const char b = 1;
+        // A full pipe (EAGAIN) already holds a pending wake-up.
+        const ssize_t ret SRT_ATR_UNUSED = ::write(m_iWakePipe[1], &b, 1);
+    }
+#endif
+}
+
+// gammity patch (idle multiplexer wait): true when no socket on this multiplexer has timers
+// that the worker must drive (ACK/NAK/keepalive/EXP of connected sockets, handshake
+// retransmission and TTL of connecting sockets). Only the worker thread calls this.
+bool srt::CRcvQueue::isIdle() const
+{
+    return m_iWakePipe[0] >= 0 && !m_bClosing && m_pRcvUList->m_pUList == NULL && m_pRendezvousQueue->empty();
 }
 
 srt::CRcvQueue::~CRcvQueue()
 {
+#ifndef _WIN32
+    // gammity patch (idle multiplexer wait)
+    if (m_iWakePipe[0] >= 0)
+        ::close(m_iWakePipe[0]);
+    if (m_iWakePipe[1] >= 0)
+        ::close(m_iWakePipe[1]);
+#endif
     delete m_pUnitQueue;
     delete m_pRcvUList;
     delete m_pHash;
@@ -1209,6 +1274,7 @@ void srt::CRcvQueue::resetAtFork()
 void srt::CRcvQueue::stop()
 {
     m_bClosing = true;
+    wakeWorker(); // gammity patch (idle multiplexer wait)
 
     if (m_WorkerThread.joinable())
     {
@@ -1408,6 +1474,25 @@ srt::EReadStatus srt::CRcvQueue::worker_RetrieveUnit(int32_t& w_id, CUnit*& w_un
             m_pHash->insert(ne->m_SocketID, ne);
         }
     }
+
+    // gammity patch (idle multiplexer wait): upstream reads with a blocking recvmsg() whose
+    // SO_RCVTIMEO is 100 us (the UNIX macro that selects the select() path is never
+    // defined), so an idle worker wakes up every kernel tick: hundreds of times per second
+    // per multiplexer. With nothing to time, wait for a packet or a wake-up instead. The
+    // timeout is only a safety net. With connected or connecting sockets the upstream path
+    // below runs unchanged.
+    if (isIdle())
+    {
+        THREAD_PAUSED();
+        const bool readable = m_pChannel->waitReadable(1000, m_iWakePipe[0]);
+        THREAD_RESUMED();
+        if (!readable)
+        {
+            w_unit = NULL;
+            return RST_AGAIN;
+        }
+    }
+
     // find next available slot for incoming packet
     w_unit = m_pUnitQueue->getNextAvailUnit();
     if (!w_unit)
@@ -1775,6 +1860,9 @@ void srt::CRcvQueue::registerConnector(const SRTSOCKET&                id,
     HLOGC(cnlog.Debug,
           log << "registerConnector: adding @" << id << " addr=" << addr.str() << " TTL=" << FormatTime(ttl));
     m_pRendezvousQueue->insert(id, u, addr, ttl);
+    // gammity patch (idle multiplexer wait): no wake-up here. CUDT::startConnect() wakes
+    // the worker once it has sent the first request and set m_tsLastReqTime; a worker
+    // woken now would find m_tsLastReqTime still zero and repeat the request at once.
 }
 
 void srt::CRcvQueue::removeConnector(const SRTSOCKET& id)
@@ -1801,8 +1889,11 @@ void srt::CRcvQueue::removeConnector(const SRTSOCKET& id)
 void srt::CRcvQueue::setNewEntry(CUDT* u)
 {
     HLOGC(cnlog.Debug, log << CUDTUnited::CONID(u->m_SocketID) << "setting socket PENDING FOR CONNECTION");
-    ScopedLock listguard(m_IDLock);
-    m_vNewEntry.push_back(u);
+    {
+        ScopedLock listguard(m_IDLock);
+        m_vNewEntry.push_back(u);
+    }
+    wakeWorker(); // gammity patch (idle multiplexer wait)
 }
 
 bool srt::CRcvQueue::ifNewEntry()

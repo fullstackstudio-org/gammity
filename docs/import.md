@@ -171,7 +171,7 @@ with a warning.
 | `#biss=` on an output | unsupported; the output is left out rather than sent clear |
 | `np://`, modulators | unsupported (`type: "modulator"` is experimental) |
 | `settings.http_play_stream: true` | every stream gets an `http_ts` output at `/play/<id>` |
-| `settings.http_play_hls: true` | every stream gets an `hls` output; `hls.duration` and `hls.quantity` become `segment_s` and `window` |
+| `settings.http_play_hls: true` | every stream gets an `hls` output with `on_demand: true` (Astra's HTTP play HLS is meant for occasional viewers, so the segmenter starts at the first request and frees its segments after `idle_s` without one; remove `on_demand` to keep it always running); `hls.duration` and `hls.quantity` become `segment_s` and `window` |
 
 ### Adapters (`dvb_tune`)
 

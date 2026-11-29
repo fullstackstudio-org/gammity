@@ -1,4 +1,4 @@
-//! Input drivers (UDP, RTP, HTTP-TS, HLS, SRT, RTSP, file) that feed aligned MPEG-TS into the core.
+//! Input drivers (UDP, RTP, HTTP-TS, HLS, SRT, RTSP, RTMP, file) that feed aligned MPEG-TS into the core.
 //!
 //! Every driver is a [`gammity_core::SourceFactory`] built from its `gammity-config` input
 //! type; use [`factory_for`] to get the right one for an [`Input`]. The factories normalise
@@ -12,6 +12,29 @@
 //! Linux is the only target platform. The code compiles on other Unix systems (so development
 //! on macOS works) but the socket behaviour that matters in production is only tested on Linux.
 
+/// Logs at `warn` while the source is on air and at `debug` otherwise: a standby input stays
+/// out of the log about its own trouble (the API and the metrics still show it).
+macro_rules! warn_on_air {
+    ($ctx:expr, $($arg:tt)+) => {
+        if $ctx.on_air() {
+            tracing::warn!($($arg)+);
+        } else {
+            tracing::debug!($($arg)+);
+        }
+    };
+}
+
+/// Like `warn_on_air!`, for `info`.
+macro_rules! info_on_air {
+    ($ctx:expr, $($arg:tt)+) => {
+        if $ctx.on_air() {
+            tracing::info!($($arg)+);
+        } else {
+            tracing::debug!($($arg)+);
+        }
+    };
+}
+
 mod file;
 mod hls;
 mod hls_playlist;
@@ -19,6 +42,7 @@ mod http_ts;
 mod image;
 #[allow(unsafe_code)] // Interface lookups (`getifaddrs`, `if_nametoindex`) need libc; see `net`.
 mod net;
+pub mod rtmp;
 mod rtp;
 mod rtsp;
 mod srt;
@@ -38,6 +62,7 @@ pub use image::{
     ImageFactory, ImageStats, LOOP_SECONDS, MAX_PICTURE_BYTES, RenderedLoop, find_ffmpeg,
     is_png_or_jpeg,
 };
+pub use rtmp::{RtmpFactory, RtmpRegistry, RtmpServer, RtmpServerConfig, RtmpServerListener};
 pub use rtp::RtpStats;
 pub use rtsp::{RtspFactory, RtspStats, RtspTrackStats};
 pub use srt::{PublishAccess, SrtFactory, SrtStats};

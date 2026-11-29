@@ -111,7 +111,7 @@ impl Conv {
                     if self.globals.http_play_hls {
                         self.report.info(
                             &path,
-                            "every stream gets an `hls` output (served at /hls/<id>/index.m3u8)",
+                            "every stream gets an `hls` output (served at /hls/<id>/index.m3u8) with `on_demand: true`: the segmenter runs only while someone watches",
                         );
                     }
                 }

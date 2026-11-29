@@ -78,6 +78,8 @@ const MATRIX: &[(On, &str, Level)] = &[
     (On::Post, "/multiplexes/*/enable", Level::Operate),
     (On::Post, "/multiplexes/*/disable", Level::Operate),
     (On::Delete, "/sessions/*", Level::Operate),
+    // Disconnecting an RTMP publisher is a session action; it may reconnect.
+    (On::Delete, "/rtmp/publishers/*", Level::Operate),
     // Bulk actions: the route needs an operator; the actions that edit the config beyond
     // turning streams and multiplexes on or off check for an admin themselves
     // (`routes::bulk`). The dry runs follow the write they simulate.
@@ -182,6 +184,11 @@ mod tests {
             Level::Operate
         );
         assert_eq!(required(&Method::DELETE, "/sessions/7"), Level::Operate);
+        assert_eq!(
+            required(&Method::DELETE, "/rtmp/publishers/7"),
+            Level::Operate
+        );
+        assert_eq!(required(&Method::GET, "/rtmp"), Level::Read);
         assert_eq!(required(&Method::POST, "/bulk/sessions"), Level::Operate);
         assert_eq!(
             required(&Method::POST, "/bulk/streams/plan"),

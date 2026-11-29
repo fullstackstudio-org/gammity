@@ -35,6 +35,13 @@
 //! Sessions work as for HLS (protocol `dash`): one per client key (the `token` query
 //! parameter, else address plus `User-Agent`), ended after three segment durations
 //! without a request.
+//!
+//! With `on_demand: true` the segmenter only runs while somebody watches, exactly as for HLS
+//! (see [`crate::hls`]): the first admitted request starts it and a manifest request waits
+//! for the first segments; after `idle_s` seconds without a request the segments are freed.
+//! A restart keeps the availability start time and the sequence numbers increasing and the
+//! first new segment starts a new period, so a player that kept polling picks up the new
+//! period.
 
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime};
@@ -53,9 +60,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::ad_markers::{AdMarkers, SharedTimeline, dash_events};
 use crate::segmented::{
-    Based, ClientSessions, CmafPipeline, PathRegistry, Registration, SegmentClient, SubtitleOffer,
-    base_path, parse_sequence, ready_segments, srt_download, subtitle_pipeline, subtitle_selection,
-    valid_subtitle_name, valid_track_key,
+    Based, ClientSessions, CmafPipeline, CmafResume, DemandGate, DemandWatcher, PathRegistry,
+    Registration, SegmentClient, SubtitleOffer, base_path, parse_sequence, ready_segments,
+    srt_download, subtitle_pipeline, subtitle_selection, subtitle_store, valid_subtitle_name,
+    valid_track_key,
 };
 use crate::{OutputBuildError, PlayRegistry, PlayRegistryError};
 
@@ -85,6 +93,13 @@ pub enum DashResource {
 }
 
 impl DashResource {
+    /// Whether this is the manifest (a request that may wait for the first segments of an
+    /// on-demand output).
+    #[must_use]
+    pub fn is_manifest(&self) -> bool {
+        matches!(self, Self::Manifest)
+    }
+
     /// Parses the part of the path after the base path (without the leading `/`).
     pub fn parse(rest: &str) -> Option<Self> {
         if rest == MANIFEST_NAME {
@@ -144,6 +159,8 @@ pub struct DashEndpoint {
     clients: ClientSessions,
     /// SCTE-35 cues for the `EventStream`s.
     ads: Option<SharedTimeline>,
+    /// Present for an on-demand output.
+    gate: Option<Arc<DemandGate>>,
 }
 
 impl Based for DashEndpoint {
@@ -218,6 +235,33 @@ impl DashEndpoint {
         })
     }
 
+    /// Whether the output runs on demand (see the module documentation).
+    pub fn on_demand(&self) -> bool {
+        self.gate.is_some()
+    }
+
+    /// Whether the segmenter holds enough segments to serve a manifest.
+    pub fn is_ready(&self) -> bool {
+        self.can_answer()
+    }
+
+    fn can_answer(&self) -> bool {
+        self.unsupported().is_some() || ready_segments(&self.store, MIN_SEGMENTS).is_some()
+    }
+
+    /// Registers a request for an on-demand output (it wakes an idle segmenter) and, for the
+    /// manifest, waits until the segmenter can answer (at most `2 * segment_s + 5`
+    /// seconds). Does nothing for an output that is not on demand. Call it once the request
+    /// is admitted and before [`Self::serve`].
+    pub async fn demand(&self, resource: &DashResource) {
+        if let Some(gate) = &self.gate {
+            gate.touch();
+            if resource.is_manifest() {
+                gate.wait_ready().await;
+            }
+        }
+    }
+
     /// Why the stream cannot be remuxed, if it cannot.
     pub fn unsupported(&self) -> Option<String> {
         self.unsupported
@@ -230,6 +274,9 @@ impl DashEndpoint {
     pub fn serve(&self, resource: DashResource, client: DashClient, head: bool) -> DashReply {
         if self.cancel.is_cancelled() {
             return DashReply::NotFound;
+        }
+        if let Some(gate) = &self.gate {
+            gate.touch();
         }
         let reply = match resource {
             DashResource::Manifest => {
@@ -376,6 +423,8 @@ pub struct DashFactory {
     registry: PlayRegistry,
     events: bool,
     split_at_cues: bool,
+    on_demand: bool,
+    idle_s: u32,
 }
 
 impl DashFactory {
@@ -402,6 +451,8 @@ impl DashFactory {
             registry,
             events: dash_events(cfg.ad_markers),
             split_at_cues: cfg.split_at_cues,
+            on_demand: cfg.on_demand,
+            idle_s: cfg.idle_s,
         })
     }
 
@@ -424,6 +475,14 @@ struct DashTask {
     factory: DashFactory,
 }
 
+/// Waits for a request while the on-demand segmenter is idle; never resolves otherwise.
+async fn requested(watcher: &mut Option<DemandWatcher>, idle: bool) {
+    match watcher {
+        Some(w) if idle => w.requested().await,
+        _ => std::future::pending().await,
+    }
+}
+
 #[async_trait]
 impl Output for DashTask {
     async fn run(self: Box<Self>, ctx: OutputCtx) -> Result<(), OutputError> {
@@ -437,10 +496,14 @@ impl Output for DashTask {
         } = ctx;
         let store = Arc::new(CmafStore::new(CmafStoreConfig::new(f.window)));
         let unsupported = Arc::new(RwLock::new(None));
-        let subs = subtitle_pipeline(f.subtitles.as_ref(), f.window, &f.stream);
-        let subtitles = subs.as_ref().map(|p| Arc::clone(p.store()));
-        let ads = (f.events || f.split_at_cues).then(|| AdMarkers::new(f.window, f.split_at_cues));
-        let shared = ads.as_ref().filter(|_| f.events).map(AdMarkers::timeline);
+        let sub_store = subtitle_store(f.subtitles.as_ref(), f.window);
+        let ad_timeline = (f.events || f.split_at_cues)
+            .then(|| AdMarkers::new(f.window, f.split_at_cues).timeline());
+        let shared = ad_timeline.clone().filter(|_| f.events);
+        let gate = f
+            .on_demand
+            .then(|| DemandGate::new(f.idle_s, f.segment_s, cancel.clone()));
+        let mut watcher = gate.as_ref().map(DemandGate::watcher);
         let endpoint = Arc::new(DashEndpoint {
             base: f.base.clone(),
             stream: f.stream.clone(),
@@ -450,8 +513,9 @@ impl Output for DashTask {
             window: f.window,
             cancel: cancel.clone(),
             unsupported: Arc::clone(&unsupported),
-            subtitles,
+            subtitles: sub_store.clone(),
             ads: shared,
+            gate: gate.clone(),
             offer: f.offer,
             clients: ClientSessions::new(
                 f.stream.clone(),
@@ -468,29 +532,86 @@ impl Output for DashTask {
             .dash()
             .register(Arc::clone(&endpoint))
             .map_err(|e| OutputError::Other(e.to_string()))?;
-        status.send_replace(OutputStatus::Running);
 
-        let mut pipeline = CmafPipeline::new(f.segment_s, store, unsupported)
-            .with_subtitles(subs)
-            .with_ad_markers(ads);
+        let start = |resume: CmafResume| {
+            CmafPipeline::resume(
+                f.segment_s,
+                Arc::clone(&store),
+                Arc::clone(&unsupported),
+                resume,
+            )
+            .with_subtitles(subtitle_pipeline(
+                f.subtitles.as_ref(),
+                sub_store.as_ref(),
+                &f.stream,
+            ))
+            .with_ad_markers(
+                ad_timeline
+                    .clone()
+                    .map(|t| AdMarkers::resume(t, f.split_at_cues)),
+            )
+        };
+        let mut resume = CmafResume::default();
+        // `None` while an on-demand output is idle.
+        let mut pipeline = if f.on_demand {
+            status.send_replace(OutputStatus::Idle);
+            None
+        } else {
+            status.send_replace(OutputStatus::Running);
+            Some(start(resume))
+        };
         let mut sweep = tokio::time::interval(SWEEP_INTERVAL);
         sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => break,
-                _ = sweep.tick() => endpoint.expire_sessions(Instant::now()),
-                received = bus.recv() => match received {
-                    Ok(chunk) => pipeline.push(chunk.data(), chunk.recv()),
-                    Err(RecvError::Lagged(n)) => {
+                _ = sweep.tick() => {
+                    endpoint.expire_sessions(Instant::now());
+                    if pipeline.is_some()
+                        && let Some(w) = watcher.as_mut()
+                        && w.idle_expired()
+                    {
+                        // Nobody asked for `idle_s`: stop, and free everything held.
+                        if let Some(p) = pipeline.take() {
+                            resume = p.resume_state();
+                        }
+                        store.clear();
+                        *unsupported.write().unwrap_or_else(PoisonError::into_inner) = None;
+                        if let Some(s) = &sub_store {
+                            s.clear();
+                        }
+                        w.gate().set_ready(false);
+                        status.send_replace(OutputStatus::Idle);
+                        tracing::debug!(stream = %f.stream, output = %f.output, "on-demand DASH output idle: segments freed");
+                    }
+                }
+                () = requested(&mut watcher, pipeline.is_none()) => {
+                    pipeline = Some(start(resume));
+                    status.send_replace(OutputStatus::Running);
+                    tracing::debug!(stream = %f.stream, output = %f.output, "on-demand DASH output started");
+                }
+                received = bus.recv() => match (received, pipeline.as_mut()) {
+                    (Err(RecvError::Closed), _) => break,
+                    // Idle: nothing is kept; the chunks are only taken off the bus.
+                    (_, None) => {}
+                    (Ok(chunk), Some(p)) => p.push(chunk.data(), chunk.recv()),
+                    (Err(RecvError::Lagged(n)), Some(p)) => {
                         stats.lag_events.inc();
                         stats.dropped_chunks.add(n);
-                        pipeline.lagged();
+                        p.lagged();
                     }
-                    Err(RecvError::Closed) => break,
                 },
             }
-            pipeline.drain(&status);
+            if let Some(p) = pipeline.as_mut() {
+                p.drain(&status);
+                if let Some(w) = &watcher
+                    && !w.gate().is_ready()
+                    && endpoint.can_answer()
+                {
+                    w.gate().set_ready(true);
+                }
+            }
         }
         endpoint.clients.close_all();
         Ok(())

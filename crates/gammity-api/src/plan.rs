@@ -1261,6 +1261,39 @@ impl Ctx<'_> {
                 item.affected_streams = streams;
                 item.affected_multiplexes = muxes;
             }
+            (Section::Rtmp, SectionAction::RestartRtmpServer) => {
+                // Streams with an RTMP listener input lose their publisher until it
+                // reconnects.
+                let mut users = Vec::new();
+                for config in [self.after, self.before] {
+                    for st in config.streams.iter().filter(|st| st.enabled) {
+                        if st.inputs.iter().any(|i| {
+                            matches!(i, gammity_config::model::Input::Rtmp(_)) && i.enabled()
+                        }) {
+                            users.push(st.id.clone());
+                        }
+                    }
+                }
+                let users = sorted(users);
+                item.interrupts = !users.is_empty();
+                item.severity = if users.is_empty() {
+                    PlanSeverity::Local
+                } else {
+                    PlanSeverity::Wide
+                };
+                item.description = if users.is_empty() {
+                    "The RTMP server restarts with the new settings; no stream has an RTMP \
+                     input."
+                        .to_owned()
+                } else {
+                    format!(
+                        "The RTMP server restarts with the new settings: the publishers of {} \
+                         are disconnected and must reconnect (the streams keep running).",
+                        list(&users)
+                    )
+                };
+                item.affected_streams = users;
+            }
             (Section::Settings, SectionAction::Live) => {
                 item.description = format!("Applies {fields} live; nothing restarts.");
             }
