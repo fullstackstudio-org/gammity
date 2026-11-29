@@ -7,6 +7,8 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-29
+
 ### Added
 
 - RTMP ingest: OBS, encoders and ffmpeg publish H.264 or H.265 (enhanced RTMP) with AAC to gammity. A new top-level
