@@ -1006,7 +1006,8 @@ export type Input = {
   id: string;
   /** Stream key the publisher must send as `?key=` (compared in constant time). */
   key?: Secret | null;
-  /** `listener`: wait for a publisher on the RTMP server. */
+  /** `listener`: wait for a publisher on the RTMP server. `caller`: play a stream from the
+   * server at `url`. */
   mode: RtmpMode;
   /** Publish name (the last part of the RTMP URL). Default: the stream id. Letters, digits,
    * `.`, `_` and `-`; unique over all RTMP listener inputs. */
@@ -1020,6 +1021,10 @@ export type Input = {
   /** Seconds without data before the input counts as failed. Default: 5. */
   timeout_s?: number | null;
   type: "rtmp";
+  /** `caller`: the stream to play, `rtmp://host[:port]/app/stream[?query]` or `rtmps://...`
+   * (default ports 1935 and 443). Credentials of the server belong in the query of the
+   * stream name (`?key=...`); the query is masked in the API and in logs. */
+  url?: string | null;
 } | {
   /** Descramble this input. Descrambling is only lawful for content you hold the rights to
    * or have the provider's permission for; see docs/cas.md. */
@@ -1572,6 +1577,23 @@ export type Output = {
   /** Image width in pixels. */
   width?: number;
 } | {
+  /** Disabled outputs are not started. */
+  enabled?: boolean;
+  /** Output id, unique within the stream. */
+  id: string;
+  /** The stream key, sent as the stream name (YouTube and Twitch call it that). To publish
+   * to a gammity listener with a key, use `<name>?key=<key>`. */
+  key?: Secret | null;
+  /** Seconds to wait before reconnecting after the connection was lost or refused; the
+   * wait doubles up to 30 seconds (or this value, if larger) while the server stays
+   * unavailable. Default: 5. */
+  reconnect_s?: number;
+  type: "rtmp";
+  /** Where to publish: `rtmp://host[:port]/app` or `rtmps://...` (default ports 1935 and
+   * 443), for example `rtmp://a.rtmp.youtube.com/live2`. With `key` the URL names no
+   * stream; without `key` it ends in the stream name (and its query). */
+  url: string;
+} | {
   /** Output attenuation in dB, 0 to 31 (switched resistor network). */
   attenuation_db?: number | null;
   /** The modulator driver. */
@@ -1827,7 +1849,7 @@ export interface RtmpListener {
 }
 
 /** How an RTMP input gets its stream. */
-export type RtmpMode = "listener";
+export type RtmpMode = "listener" | "caller";
 
 /** `"auto"` detects RTP, `true` always expects RTP, `false` never. */
 export type RtpMode = "auto" | boolean;

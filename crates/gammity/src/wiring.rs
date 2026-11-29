@@ -243,12 +243,16 @@ pub fn build_stream(
                 Input::Image(image) => gammity_input::ImageFactory::new(image, ctx.ffmpeg)
                     .map(|f| Arc::new(f) as Arc<dyn gammity_core::SourceFactory>)
                     .map_err(|e| e.to_string()),
-                Input::Rtmp(rtmp) => match ctx.rtmp {
-                    Some(registry) => gammity_input::RtmpFactory::new(&stream.id, rtmp, registry)
-                        .map(|f| Arc::new(f) as Arc<dyn gammity_core::SourceFactory>)
-                        .map_err(|e| e.to_string()),
-                    None => Err("the RTMP server is not available".to_owned()),
-                },
+                Input::Rtmp(rtmp) if rtmp.mode == gammity_config::model::RtmpMode::Listener => {
+                    match ctx.rtmp {
+                        Some(registry) => {
+                            gammity_input::RtmpFactory::new(&stream.id, rtmp, registry)
+                                .map(|f| Arc::new(f) as Arc<dyn gammity_core::SourceFactory>)
+                                .map_err(|e| e.to_string())
+                        }
+                        None => Err("the RTMP server is not available".to_owned()),
+                    }
+                }
                 other => gammity_input::factory_for_stream(
                     &stream.id,
                     other,

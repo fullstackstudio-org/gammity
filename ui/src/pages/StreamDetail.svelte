@@ -99,9 +99,11 @@
 
   // ---- RTMP listener inputs ---------------------------------------------------------------
 
-  /** The RTMP inputs of the form, for their publishing panels. */
+  /** The RTMP listener inputs of the form, for their publishing panels (a caller input has none). */
   const rtmpInputs = $derived(
-    ((s.draft?.inputs as Record<string, unknown>[] | undefined) ?? []).filter((i) => i?.type === 'rtmp'),
+    ((s.draft?.inputs as Record<string, unknown>[] | undefined) ?? []).filter(
+      (i) => i?.type === 'rtmp' && i?.mode !== 'caller',
+    ),
   );
   /** Listeners, names and publishers of the RTMP server, polled while the Inputs tab shows. */
   let rtmp = $state<RtmpOverview | null>(null);

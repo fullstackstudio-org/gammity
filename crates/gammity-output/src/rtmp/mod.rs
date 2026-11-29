@@ -1,0 +1,521 @@
+//! RTMP push output (AD-24): publishes the stream to an RTMP(S) server (YouTube, Twitch,
+//! another gammity) as H.264/H.265 and AAC.
+//!
+//! - One TCP connection per output (TLS for `rtmps://`, through rustls with the platform
+//!   verifier), one publish on it. The stream is converted from TS to FLV tags by
+//!   [`convert::Converter`]; the connection starts with `@setDataFrame`/`onMetaData`, the
+//!   sequence headers and a keyframe, and a new sequence header follows whenever the codec
+//!   configuration changes (an input switch).
+//! - A stream with codecs RTMP cannot carry (MPEG-2 video, MP2, AC-3, ...) gives the status
+//!   `unsupported_codec` and no connection (an open one is closed); the output keeps reading
+//!   the stream and connects when the codecs fit.
+//! - A lost or refused connection is retried after `reconnect_s`, doubling up to 30 s, and
+//!   starts again from a keyframe. The retry log follows the usual repetition rule.
+//! - Sending never blocks the bus: the output reads its own copy of the bus, bytes that the
+//!   socket does not take wait in a buffer of at most [`MAX_PENDING`], and a peer that takes
+//!   nothing for [`SLOW_STALL`] or lets the buffer fill is a slow consumer: the connection
+//!   is closed and opened again.
+//! - The stream key never appears in a log line, a status or an error: logs name the server
+//!   and application (`rtmp://host/app`), and text that comes back from the server is cleaned
+//!   of the stream name.
+
+mod convert;
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use gammity_config::model::RtmpOutput;
+use gammity_core::repeat::RepeatedFailure;
+use gammity_core::stats::Counter;
+use gammity_core::{
+    Output, OutputCtx, OutputError, OutputEvent, OutputFactory, OutputId, OutputStatus, StreamId,
+};
+use gammity_rtmp::{ClientConfig, ClientRole, ClientSession, RtmpUrl, SessionEvent};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::time::MissedTickBehavior;
+
+use self::convert::{Converter, Readiness, Tag};
+use crate::OutputBuildError;
+
+/// Longest TCP connect and TLS handshake.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Longest wait from the first byte sent to the start of the publish.
+const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
+/// Largest wait between two attempts, unless `reconnect_s` is larger.
+const MAX_BACKOFF: Duration = Duration::from_secs(30);
+/// Most bytes that may wait for the socket (about 4 s of a 8 Mbit/s stream).
+pub(crate) const MAX_PENDING: usize = 4 << 20;
+/// Longest the socket may take nothing while bytes wait.
+pub(crate) const SLOW_STALL: Duration = Duration::from_secs(5);
+/// How often the slow-consumer rule is checked.
+const TICK: Duration = Duration::from_secs(1);
+/// Size of the read buffer (the server only sends small control messages).
+const READ_BUF: usize = 16 * 1024;
+
+/// Counters of an RTMP output; they survive restarts of the output.
+#[derive(Debug, Default)]
+pub struct RtmpOutputStats {
+    /// Connection attempts, successful or not.
+    pub attempts: Counter,
+    /// Connections that reached the start of the publish.
+    pub connections: Counter,
+    /// Connections that were made again after a lost one (`connections` minus the first).
+    pub reconnects: Counter,
+    /// Connections lost or closed because of a failure.
+    pub disconnects: Counter,
+    /// Connections closed because the peer did not take the data.
+    pub slow_disconnects: Counter,
+    /// Bytes written to the connection (RTMP messages, protocol overhead included).
+    pub bytes: Counter,
+    /// Video frames sent.
+    pub video_frames: Counter,
+    /// Audio frames sent.
+    pub audio_frames: Counter,
+    /// Sequence headers sent.
+    pub sequence_headers: Counter,
+    /// 1 while the stream has codecs RTMP cannot carry (gauge).
+    pub unsupported: Counter,
+    last_error: Mutex<Option<String>>,
+}
+
+impl RtmpOutputStats {
+    /// Why the last attempt or connection failed (the key is not in it).
+    #[must_use]
+    pub fn last_error(&self) -> Option<String> {
+        self.last_error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set_error(&self, reason: &str) {
+        *self
+            .last_error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(reason.to_owned());
+    }
+}
+
+/// Creates RTMP outputs from an [`RtmpOutput`] of stream `stream_id`.
+///
+/// Keep a clone of [`RtmpOutputFactory::stats`] to read the counters.
+#[derive(Debug, Clone)]
+pub struct RtmpOutputFactory {
+    cfg: RtmpOutput,
+    url: RtmpUrl,
+    stream: StreamId,
+    output: OutputId,
+    stats: Arc<RtmpOutputStats>,
+}
+
+impl RtmpOutputFactory {
+    /// Validates the output configuration and builds the factory.
+    pub fn new(stream_id: &str, cfg: &RtmpOutput) -> Result<Self, OutputBuildError> {
+        let url = RtmpUrl::parse(&cfg.url)
+            .map_err(|e| OutputBuildError::Invalid(format!("RTMP url: {e}")))?;
+        match (&cfg.key, &url.stream) {
+            (Some(_), Some(_)) => {
+                return Err(OutputBuildError::Invalid(
+                    "RTMP url must not name the stream when `key` is set".into(),
+                ));
+            }
+            (None, None) => {
+                return Err(OutputBuildError::Invalid(
+                    "RTMP output needs a `key` or a stream name in the url".into(),
+                ));
+            }
+            _ => {}
+        }
+        if url.tls {
+            install_crypto_provider();
+        }
+        Ok(Self {
+            cfg: cfg.clone(),
+            url,
+            stream: StreamId::new(stream_id),
+            output: OutputId::new(&cfg.id),
+            stats: Arc::new(RtmpOutputStats::default()),
+        })
+    }
+
+    /// Counters shared by every output this factory creates.
+    pub fn stats(&self) -> Arc<RtmpOutputStats> {
+        Arc::clone(&self.stats)
+    }
+}
+
+impl OutputFactory for RtmpOutputFactory {
+    fn create(&self) -> Result<Box<dyn Output>, OutputError> {
+        // The key is resolved on every (re)start, so a changed environment variable is
+        // picked up at the next restart.
+        let stream_name = match &self.cfg.key {
+            Some(key) => key
+                .resolve()
+                .map_err(|e| OutputError::Other(format!("key: {e}")))?
+                .into_owned(),
+            None => self.url.stream.clone().unwrap_or_default(),
+        };
+        let mut url = self.url.clone();
+        url.stream = Some(stream_name);
+        Ok(Box::new(RtmpOutputTask {
+            url,
+            base_delay: Duration::from_secs(u64::from(self.cfg.reconnect_s.max(1))),
+            stream: self.stream.clone(),
+            output: self.output.clone(),
+            stats: Arc::clone(&self.stats),
+        }))
+    }
+}
+
+/// reqwest-free: rustls needs a process-wide provider only when none is installed yet.
+fn install_crypto_provider() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // Err means another component installed a provider first, which is fine.
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+}
+
+#[derive(Debug)]
+struct RtmpOutputTask {
+    /// The target; its `stream` holds the stream name with the key: never log it.
+    url: RtmpUrl,
+    base_delay: Duration,
+    stream: StreamId,
+    output: OutputId,
+    stats: Arc<RtmpOutputStats>,
+}
+
+/// A byte stream to the server: TCP or TLS over TCP.
+trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
+
+/// How a stretch of waiting or publishing ended.
+enum End {
+    /// Cancelled or the stream stopped: the output ends.
+    Stop,
+    /// The stream has codecs RTMP cannot carry; the output goes back to waiting.
+    Unsupported,
+    /// The connection was lost; `carried` tells whether it delivered frames.
+    Lost { reason: String, carried: bool },
+}
+
+#[async_trait]
+impl Output for RtmpOutputTask {
+    async fn run(self: Box<Self>, mut ctx: OutputCtx) -> Result<(), OutputError> {
+        let mut conv = Converter::new();
+        let mut delay = self.base_delay;
+        let mut repeated = RepeatedFailure::new();
+        let mut connected_before = false;
+        // The server and application, for logs.
+        let label = self.url.tc_url();
+        loop {
+            if !self.wait_for_stream(&mut ctx, &mut conv).await {
+                return Ok(());
+            }
+            ctx.set_status(OutputStatus::Starting);
+            self.stats.attempts.inc();
+            let attempt = tokio::select! {
+                biased;
+                () = ctx.cancel.cancelled() => return Ok(()),
+                r = self.connect() => r,
+            };
+            let reason = match attempt {
+                Ok((io, session)) => {
+                    tracing::info!(stream = %self.stream, output = %self.output, "RTMP output publishing to {label}");
+                    self.stats.connections.inc();
+                    if connected_before {
+                        self.stats.reconnects.inc();
+                    }
+                    connected_before = true;
+                    ctx.set_status(OutputStatus::Running);
+                    match self.publish(io, session, &mut ctx, &mut conv).await {
+                        End::Stop => return Ok(()),
+                        End::Unsupported => continue,
+                        End::Lost { reason, carried } => {
+                            self.stats.disconnects.inc();
+                            if carried {
+                                delay = self.base_delay;
+                                repeated.clear();
+                            }
+                            reason
+                        }
+                    }
+                }
+                Err(reason) => reason,
+            };
+            self.stats.set_error(&reason);
+            if repeated.is_new(&reason) {
+                tracing::warn!(stream = %self.stream, output = %self.output, "RTMP output to {label} lost ({reason}), retrying in {delay:?}");
+            } else {
+                tracing::debug!(stream = %self.stream, output = %self.output, "RTMP output to {label} still unavailable ({reason}), retrying in {delay:?}");
+            }
+            ctx.set_status(OutputStatus::Failed { reason });
+            // The stream goes on while we wait; keep the converter current but send nothing.
+            let wait = tokio::time::sleep(delay);
+            tokio::pin!(wait);
+            let mut sink = Vec::new();
+            conv.idle();
+            loop {
+                tokio::select! {
+                    biased;
+                    () = &mut wait => break,
+                    ev = ctx.next() => match ev {
+                        OutputEvent::Chunk(chunk) => {
+                            conv.push(chunk.data(), &mut sink);
+                            sink.clear();
+                        }
+                        OutputEvent::Lagged(_) => {}
+                        OutputEvent::Closed | OutputEvent::Cancelled => return Ok(()),
+                    },
+                }
+            }
+            delay = (delay * 2).min(MAX_BACKOFF.max(self.base_delay));
+        }
+    }
+}
+
+impl RtmpOutputTask {
+    /// Text from the server or the stack with the stream name (the key) taken out.
+    fn clean(&self, text: &str) -> String {
+        clean(self.url.stream.as_deref(), text)
+    }
+
+    /// Reads the stream until it has codecs RTMP can carry. Returns false when the output
+    /// has to end.
+    async fn wait_for_stream(&self, ctx: &mut OutputCtx, conv: &mut Converter) -> bool {
+        let mut sink = Vec::new();
+        conv.idle();
+        loop {
+            match conv.readiness() {
+                Readiness::Supported => {
+                    self.stats.unsupported.set(0);
+                    return true;
+                }
+                Readiness::Unsupported(reason) => {
+                    self.stats.unsupported.set(1);
+                    ctx.set_status(OutputStatus::UnsupportedCodec {
+                        reason: reason.clone(),
+                    });
+                }
+                Readiness::Unknown => {
+                    self.stats.unsupported.set(0);
+                    ctx.set_status(OutputStatus::Starting);
+                }
+            }
+            match ctx.next().await {
+                OutputEvent::Chunk(chunk) => {
+                    conv.push(chunk.data(), &mut sink);
+                    sink.clear();
+                }
+                OutputEvent::Lagged(_) => {}
+                OutputEvent::Closed | OutputEvent::Cancelled => return false,
+            }
+        }
+    }
+
+    /// Opens the connection and runs the handshake, `connect`, `createStream` and `publish`.
+    async fn connect(&self) -> Result<(Box<dyn Io>, ClientSession), String> {
+        let url = &self.url;
+        let tcp = tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            TcpStream::connect((url.host.as_str(), url.port)),
+        )
+        .await
+        .map_err(|_| format!("connect timed out after {CONNECT_TIMEOUT:?}"))?
+        .map_err(|e| format!("connect failed: {e}"))?;
+        let _ = tcp.set_nodelay(true);
+        let mut io: Box<dyn Io> = if url.tls {
+            use rustls_platform_verifier::ConfigVerifierExt as _;
+            let config = rustls::ClientConfig::with_platform_verifier()
+                .map_err(|e| format!("TLS setup: {e}"))?;
+            let name = rustls::pki_types::ServerName::try_from(url.host.clone())
+                .map_err(|_| format!("invalid TLS server name {:?}", url.host))?;
+            let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+            let tls = tokio::time::timeout(CONNECT_TIMEOUT, connector.connect(name, tcp))
+                .await
+                .map_err(|_| "TLS handshake timed out".to_owned())?
+                .map_err(|e| format!("TLS handshake failed: {e}"))?;
+            Box::new(tls)
+        } else {
+            Box::new(tcp)
+        };
+        let config = ClientConfig::from_url(url, ClientRole::Publish)
+            .map_err(|e| format!("RTMP url: {e}"))?;
+        let mut session = ClientSession::new(config).map_err(|e| format!("RTMP session: {e}"))?;
+        let mut buf = vec![0u8; READ_BUF];
+        let setup = async {
+            loop {
+                let out = session.take_output();
+                if !out.is_empty() {
+                    io.write_all(&out)
+                        .await
+                        .map_err(|e| format!("write failed: {e}"))?;
+                }
+                while let Some(event) = session.poll_event() {
+                    match event {
+                        SessionEvent::Publishing { .. } => return Ok(()),
+                        SessionEvent::Rejected { status } => {
+                            return Err(self.clean(&format!(
+                                "the server refused: {} {}",
+                                status.code, status.description
+                            )));
+                        }
+                        _ => {}
+                    }
+                }
+                let n = io
+                    .read(&mut buf)
+                    .await
+                    .map_err(|e| format!("read failed: {e}"))?;
+                if n == 0 {
+                    return Err("connection closed during the handshake".to_owned());
+                }
+                session
+                    .push(&buf[..n])
+                    .map_err(|e| format!("protocol error: {e}"))?;
+            }
+        };
+        tokio::time::timeout(SETUP_TIMEOUT, setup)
+            .await
+            .map_err(|_| "the server did not start the publish in time".to_owned())??;
+        Ok((io, session))
+    }
+
+    /// Sends the stream over one connection until it ends.
+    async fn publish(
+        &self,
+        io: Box<dyn Io>,
+        mut session: ClientSession,
+        ctx: &mut OutputCtx,
+        conv: &mut Converter,
+    ) -> End {
+        let stats = &self.stats;
+        let (mut rd, mut wr) = tokio::io::split(io);
+        let mut rbuf = vec![0u8; READ_BUF];
+        let mut pending: Vec<u8> = session.take_output();
+        let mut last_progress = Instant::now();
+        let mut tags: Vec<Tag> = Vec::new();
+        let mut carried = false;
+        let mut counted = (conv.video_frames, conv.audio_frames, conv.sequence_headers);
+        let frames_before = counted.0 + counted.1;
+        // Start over: metadata, sequence headers, keyframe; time stamps from zero.
+        conv.restart();
+        let mut tick = tokio::time::interval(TICK);
+        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let end = 'conn: loop {
+            tokio::select! {
+                biased;
+                r = rd.read(&mut rbuf) => match r {
+                    Ok(0) => break End::Lost { reason: "connection closed by the server".into(), carried },
+                    Ok(n) => {
+                        if let Err(e) = session.push(&rbuf[..n]) {
+                            break End::Lost { reason: format!("protocol error: {e}"), carried };
+                        }
+                        while let Some(event) = session.poll_event() {
+                            if let SessionEvent::Rejected { status } = event {
+                                let reason = self.clean(&format!("the server stopped the publish: {} {}", status.code, status.description));
+                                break 'conn End::Lost { reason, carried };
+                            }
+                        }
+                        enqueue(&mut pending, &session.take_output(), &mut last_progress);
+                    }
+                    Err(e) => break End::Lost { reason: format!("read failed: {e}"), carried },
+                },
+                w = wr.write(&pending), if !pending.is_empty() => match w {
+                    Ok(0) => break End::Lost { reason: "connection closed".into(), carried },
+                    Ok(n) => {
+                        pending.drain(..n);
+                        stats.bytes.add(n as u64);
+                        last_progress = Instant::now();
+                    }
+                    Err(e) => break End::Lost { reason: format!("write failed: {e}"), carried },
+                },
+                ev = ctx.next() => match ev {
+                    OutputEvent::Chunk(chunk) => {
+                        conv.push(chunk.data(), &mut tags);
+                        if let Readiness::Unsupported(reason) = conv.readiness() {
+                            tracing::info!(stream = %self.stream, output = %self.output, "RTMP output stopped: {reason}");
+                            break End::Unsupported;
+                        }
+                        if let Err(e) = send_tags(&mut session, &mut tags) {
+                            break End::Lost { reason: format!("protocol error: {e}"), carried };
+                        }
+                        enqueue(&mut pending, &session.take_output(), &mut last_progress);
+                        carried = conv.video_frames + conv.audio_frames > frames_before;
+                        counted = count(stats, conv, counted);
+                        if pending.len() > MAX_PENDING {
+                            stats.slow_disconnects.inc();
+                            break End::Lost { reason: "peer too slow (send buffer full)".into(), carried };
+                        }
+                    }
+                    OutputEvent::Lagged(_) => {}
+                    OutputEvent::Closed | OutputEvent::Cancelled => break End::Stop,
+                },
+                _ = tick.tick() => {
+                    if !pending.is_empty() && last_progress.elapsed() >= SLOW_STALL {
+                        stats.slow_disconnects.inc();
+                        break End::Lost { reason: "peer too slow (nothing taken for 5 s)".into(), carried };
+                    }
+                }
+            }
+        };
+        // A polite end gets a moment to go out; a broken connection does not.
+        if matches!(end, End::Stop | End::Unsupported) {
+            let _ = session.close();
+            pending.extend_from_slice(&session.take_output());
+            let _ = tokio::time::timeout(Duration::from_millis(300), wr.write_all(&pending)).await;
+        }
+        let _ = tokio::time::timeout(Duration::from_millis(200), wr.shutdown()).await;
+        end
+    }
+}
+
+/// Appends `data` to the bytes that wait for the socket; the clock of the slow-consumer rule
+/// starts when the buffer was empty before.
+fn enqueue(pending: &mut Vec<u8>, data: &[u8], last_progress: &mut Instant) {
+    if pending.is_empty() && !data.is_empty() {
+        *last_progress = Instant::now();
+    }
+    pending.extend_from_slice(data);
+}
+
+/// Text with the stream name and its query removed.
+fn clean(stream: Option<&str>, text: &str) -> String {
+    let mut out = text.to_owned();
+    if let Some(stream) = stream.filter(|s| !s.is_empty()) {
+        out = out.replace(stream, "***");
+        if let (_, Some(query)) = gammity_rtmp::url::split_stream_name(stream)
+            && !query.is_empty()
+        {
+            out = out.replace(query, "***");
+        }
+    }
+    out
+}
+
+/// Queues the tags on the session.
+fn send_tags(
+    session: &mut ClientSession,
+    tags: &mut Vec<Tag>,
+) -> Result<(), gammity_rtmp::RtmpError> {
+    for tag in tags.drain(..) {
+        match tag {
+            Tag::Metadata(value) => session.send_metadata(value)?,
+            Tag::Video { ts, body } => session.send_video(ts, &body)?,
+            Tag::Audio { ts, body } => session.send_audio(ts, &body)?,
+        }
+    }
+    Ok(())
+}
+
+/// Adds what the converter did since `seen` to the counters.
+fn count(stats: &RtmpOutputStats, conv: &Converter, seen: (u64, u64, u64)) -> (u64, u64, u64) {
+    let now = (conv.video_frames, conv.audio_frames, conv.sequence_headers);
+    stats.video_frames.add(now.0 - seen.0);
+    stats.audio_frames.add(now.1 - seen.1);
+    stats.sequence_headers.add(now.2 - seen.2);
+    now
+}

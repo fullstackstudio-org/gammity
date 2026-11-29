@@ -503,6 +503,20 @@ pub fn redact_url(url: &str) -> String {
     format!("{scheme}://{host}{path}")
 }
 
+/// `rtmp://host[:port]/app` of an RTMP URL: no user info, no stream name, no query.
+fn rtmp_app_url(url: &str) -> String {
+    let url = redact_url(url);
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url;
+    };
+    let mut parts = rest.splitn(3, '/');
+    let authority = parts.next().unwrap_or_default();
+    match parts.next() {
+        Some(app) if !app.is_empty() => format!("{scheme}://{authority}/{app}"),
+        _ => format!("{scheme}://{authority}"),
+    }
+}
+
 fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
 }
@@ -528,6 +542,8 @@ pub fn target_of(config: &Value) -> Option<String> {
             Some(format!("{scheme}://{}", host_port(addr, port)))
         }
         "http" | "hls" | "rtsp" => str_of(config, "url").map(redact_url),
+        // A stream name may be the key of the server: only the server and the application.
+        "rtmp" => str_of(config, "url").map(rtmp_app_url),
         "srt" => {
             let mode = str_of(config, "mode").unwrap_or("caller");
             let host = str_of(config, "host").unwrap_or("0.0.0.0");
@@ -751,6 +767,11 @@ mod tests {
             target_of(&json!({"type":"rtsp","url":"rtsp://admin:pw@cam:554/s1?token=x"}))
                 .as_deref(),
             Some("rtsp://cam:554/s1")
+        );
+        assert_eq!(
+            target_of(&json!({"type":"rtmp","url":"rtmps://u:p@live.example.com:443/app/SECRET-key?key=1"}))
+                .as_deref(),
+            Some("rtmps://live.example.com:443/app")
         );
         assert_eq!(
             target_of(&json!({"type":"srt","mode":"listener","port":9000})).as_deref(),

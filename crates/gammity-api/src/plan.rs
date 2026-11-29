@@ -1268,7 +1268,9 @@ impl Ctx<'_> {
                 for config in [self.after, self.before] {
                     for st in config.streams.iter().filter(|st| st.enabled) {
                         if st.inputs.iter().any(|i| {
-                            matches!(i, gammity_config::model::Input::Rtmp(_)) && i.enabled()
+                            matches!(i, gammity_config::model::Input::Rtmp(r)
+                                if r.mode == gammity_config::model::RtmpMode::Listener)
+                                && i.enabled()
                         }) {
                             users.push(st.id.clone());
                         }
@@ -1283,7 +1285,7 @@ impl Ctx<'_> {
                 };
                 item.description = if users.is_empty() {
                     "The RTMP server restarts with the new settings; no stream has an RTMP \
-                     input."
+                     listener input."
                         .to_owned()
                 } else {
                     format!(

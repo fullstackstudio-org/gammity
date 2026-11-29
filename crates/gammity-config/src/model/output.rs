@@ -29,6 +29,8 @@ pub enum Output {
     Srt(SrtOutput),
     /// JPEG preview images.
     Preview(PreviewOutput),
+    /// RTMP(S) push to a server (YouTube, Twitch, another gammity).
+    Rtmp(RtmpOutput),
     /// A DVB modulator card (experimental, see `docs/modulators.md`).
     Modulator(ModulatorOutput),
 }
@@ -44,6 +46,7 @@ impl Output {
             Self::Dash(o) => &o.id,
             Self::Srt(o) => &o.id,
             Self::Preview(o) => &o.id,
+            Self::Rtmp(o) => &o.id,
             Self::Modulator(o) => &o.id,
         }
     }
@@ -58,6 +61,7 @@ impl Output {
             Self::Dash(_) => "dash",
             Self::Srt(_) => "srt",
             Self::Preview(_) => "preview",
+            Self::Rtmp(_) => "rtmp",
             Self::Modulator(_) => "modulator",
         }
     }
@@ -72,6 +76,7 @@ impl Output {
             Self::Dash(o) => o.enabled,
             Self::Srt(o) => o.enabled,
             Self::Preview(o) => o.enabled,
+            Self::Rtmp(o) => o.enabled,
             Self::Modulator(o) => o.enabled,
         }
     }
@@ -85,7 +90,7 @@ impl Output {
             Self::Hls(o) => (&o.path, "/hls/{id}"),
             Self::Dash(o) => (&o.path, "/dash/{id}"),
             Self::Preview(o) => (&o.path, "/preview/{id}.jpg"),
-            Self::Udp(_) | Self::Srt(_) | Self::Modulator(_) => return None,
+            Self::Udp(_) | Self::Srt(_) | Self::Rtmp(_) | Self::Modulator(_) => return None,
         };
         let template = path.as_deref().unwrap_or(default);
         Some(template.replace("{id}", stream_id))
@@ -715,6 +720,38 @@ pub struct DashOutput {
     #[schemars(transform = d::segmented_idle_s::schema)]
     #[schemars(range(min = 1))]
     pub idle_s: u32,
+}
+
+/// RTMP output: gammity connects to an RTMP(S) server and publishes the stream to it. H.264
+/// and H.265 (enhanced RTMP) video and AAC audio can be sent; a stream in another codec
+/// (MPEG-2 video, MP2, AC-3) shows the output status `unsupported_codec`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RtmpOutput {
+    /// Output id, unique within the stream.
+    pub id: String,
+    /// Disabled outputs are not started.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// Where to publish: `rtmp://host[:port]/app` or `rtmps://...` (default ports 1935 and
+    /// 443), for example `rtmp://a.rtmp.youtube.com/live2`. With `key` the URL names no
+    /// stream; without `key` it ends in the stream name (and its query).
+    pub url: String,
+    /// The stream key, sent as the stream name (YouTube and Twitch call it that). To publish
+    /// to a gammity listener with a key, use `<name>?key=<key>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<Secret>,
+    /// Seconds to wait before reconnecting after the connection was lost or refused; the
+    /// wait doubles up to 30 seconds (or this value, if larger) while the server stays
+    /// unavailable. Default: 5.
+    #[serde(
+        default = "d::rtmp_reconnect_s::get",
+        skip_serializing_if = "d::rtmp_reconnect_s::is"
+    )]
+    #[schemars(transform = d::rtmp_reconnect_s::schema)]
+    #[schemars(range(min = 1))]
+    pub reconnect_s: u32,
 }
 
 /// SRT output.

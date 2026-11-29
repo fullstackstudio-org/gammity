@@ -205,6 +205,7 @@ impl Validator {
             let kind = match o {
                 Output::Hls(_) => "hls",
                 Output::Dash(_) => "dash",
+                Output::Rtmp(_) => "rtmp",
                 Output::Preview(_) => "preview",
                 Output::Udp(u) if u.scramble.is_some() => {
                     self.error(

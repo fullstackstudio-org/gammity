@@ -18,6 +18,7 @@ bytes.workspace = true
 gammity-config.workspace = true
 gammity-core.workspace = true
 gammity-dvb.workspace = true
+gammity-rtmp.workspace = true
 gammity-segment.workspace = true
 gammity-srt.workspace = true
 gammity-ts.workspace = true
@@ -25,9 +26,12 @@ getrandom.workspace = true
 # tz-system: the daily `reload` of UDP outputs follows the local time zone.
 jiff = { workspace = true, features = ["tz-system"] }
 libc.workspace = true
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
 socket2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["net", "time", "io-util", "rt", "macros", "sync", "process"] }
+tokio-rustls.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 

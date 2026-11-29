@@ -6,7 +6,10 @@ mod support;
 
 use std::path::PathBuf;
 
-use gammity_config::{Config, load_file, load_str, model::Input};
+use gammity_config::{
+    Config, load_file, load_str,
+    model::{Input, Output},
+};
 use serde_json::json;
 use support::{assert_valid, base};
 
@@ -36,7 +39,12 @@ fn rtmp_example_loads() {
     let loaded = load_file(example("rtmp.json")).unwrap();
     assert_eq!(loaded.config.rtmp.listeners.len(), 1);
     assert!(matches!(loaded.config.streams[0].inputs[0], Input::Rtmp(_)));
-    // Only the unset key variable produces a warning.
+    assert!(matches!(
+        loaded.config.streams[0].outputs[2],
+        Output::Rtmp(_)
+    ));
+    assert!(matches!(loaded.config.streams[1].inputs[0], Input::Rtmp(_)));
+    // Only the unset key variables produce a warning.
     assert!(loaded.warnings.iter().all(|w| !w.is_error()));
 }
 

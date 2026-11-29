@@ -1,0 +1,473 @@
+//! Tests of the RTMP push output (task 9.3): the output task reads a bus fed with the TS
+//! fixtures and publishes to a test server built on `gammity-rtmp` (`ServerSession`).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::needless_pass_by_value
+)]
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use gammity_config::model::RtmpOutput;
+use gammity_core::mock::wait_until;
+use gammity_core::stats::OutputStats;
+use gammity_core::{
+    OutputCtx, OutputError, OutputFactory, OutputId, OutputStatus, StreamBusTx, StreamId, TsChunk,
+};
+use gammity_output::testing::read_fixture;
+use gammity_output::{RtmpOutputFactory, RtmpOutputStats};
+use gammity_rtmp::session::ServerConfig;
+use gammity_rtmp::{
+    Amf0Value, AudioPacket, MediaKind, ServerSession, SessionEvent, VideoCodec, VideoFrameType,
+    VideoPacket,
+};
+use gammity_ts::packet::TS_PACKET_SIZE;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpSocket, TcpStream};
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
+
+const WAIT: Duration = Duration::from_secs(20);
+const KEY: &str = "push-key-4711?key=hunter2";
+
+/// One thing the server received.
+#[derive(Debug, Clone)]
+enum Rec {
+    Meta(Amf0Value),
+    Video(u32, Bytes),
+    Audio(u32, Bytes),
+}
+
+#[derive(Debug, Default)]
+struct Conn {
+    name: String,
+    recs: Vec<Rec>,
+}
+
+#[derive(Clone, Default)]
+struct Behaviour {
+    /// Close the connection after this many video frames.
+    close_after_video: Option<usize>,
+    /// Do not read anything after the publish started.
+    never_read: bool,
+    /// Refuse the publish with this description.
+    refuse: Option<&'static str>,
+}
+
+struct Sink {
+    port: u16,
+    accepted: Arc<AtomicUsize>,
+    conns: Arc<Mutex<Vec<Conn>>>,
+}
+
+impl Sink {
+    async fn start(behaviour: Behaviour) -> Self {
+        let socket = TcpSocket::new_v4().unwrap();
+        if behaviour.never_read {
+            // A small window: the sender notices quickly that nothing is taken.
+            socket.set_recv_buffer_size(4096).unwrap();
+        }
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = socket.listen(8).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let conns = Arc::new(Mutex::new(Vec::new()));
+        let (a, c) = (Arc::clone(&accepted), Arc::clone(&conns));
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                a.fetch_add(1, Ordering::SeqCst);
+                let index = {
+                    let mut conns = c.lock().unwrap();
+                    conns.push(Conn::default());
+                    conns.len() - 1
+                };
+                let (b, c) = (behaviour.clone(), Arc::clone(&c));
+                tokio::spawn(async move {
+                    let _ = serve(socket, b, c, index).await;
+                });
+            }
+        });
+        Self {
+            port,
+            accepted,
+            conns,
+        }
+    }
+
+    fn accepted(&self) -> usize {
+        self.accepted.load(Ordering::SeqCst)
+    }
+
+    fn conn(&self, i: usize) -> Conn {
+        let conns = self.conns.lock().unwrap();
+        Conn {
+            name: conns[i].name.clone(),
+            recs: conns[i].recs.clone(),
+        }
+    }
+
+    fn videos(&self, i: usize) -> usize {
+        self.conns.lock().unwrap()[i]
+            .recs
+            .iter()
+            .filter(|r| matches!(r, Rec::Video(..)))
+            .count()
+    }
+}
+
+async fn serve(
+    mut socket: TcpStream,
+    behaviour: Behaviour,
+    conns: Arc<Mutex<Vec<Conn>>>,
+    index: usize,
+) -> Result<(), std::io::Error> {
+    let mut session = ServerSession::new(ServerConfig::default());
+    let mut buf = vec![0u8; 16 * 1024];
+    let mut videos = 0usize;
+    loop {
+        let n = socket.read(&mut buf).await?;
+        if n == 0 {
+            return Ok(());
+        }
+        if session.push(&buf[..n]).is_err() {
+            return Ok(());
+        }
+        loop {
+            while let Some(event) = session.poll_event() {
+                match event {
+                    SessionEvent::ConnectRequest { .. } => session.accept_connect().unwrap(),
+                    SessionEvent::PublishRequest {
+                        stream_id, name, ..
+                    } => {
+                        conns.lock().unwrap()[index].name = name.clone();
+                        if let Some(description) = behaviour.refuse {
+                            session
+                                .reject_publish(
+                                    stream_id,
+                                    "NetStream.Publish.BadName",
+                                    &format!("{description}: {name}"),
+                                )
+                                .unwrap();
+                        } else {
+                            session.accept_publish(stream_id).unwrap();
+                        }
+                    }
+                    SessionEvent::Metadata { value, .. } => {
+                        conns.lock().unwrap()[index].recs.push(Rec::Meta(value));
+                    }
+                    SessionEvent::Media(m) => {
+                        let rec = match m.kind {
+                            MediaKind::Video => {
+                                videos += 1;
+                                Rec::Video(m.timestamp_ms, m.data)
+                            }
+                            MediaKind::Audio => Rec::Audio(m.timestamp_ms, m.data),
+                        };
+                        conns.lock().unwrap()[index].recs.push(rec);
+                    }
+                    _ => {}
+                }
+            }
+            if !session.awaiting_decision() {
+                break;
+            }
+        }
+        let out = session.take_output();
+        if !out.is_empty() {
+            socket.write_all(&out).await?;
+        }
+        if behaviour.close_after_video.is_some_and(|n| videos >= n) {
+            return Ok(());
+        }
+        if behaviour.never_read && !conns.lock().unwrap()[index].name.is_empty() {
+            // Keep the connection open and read nothing more.
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+fn config(port: u16, extra: serde_json::Value) -> RtmpOutput {
+    let mut v = serde_json::json!({
+        "id": "push", "url": format!("rtmp://127.0.0.1:{port}/live"), "key": KEY,
+        "reconnect_s": 1
+    });
+    for (k, val) in extra.as_object().into_iter().flatten() {
+        v[k] = val.clone();
+    }
+    serde_json::from_value(v).unwrap()
+}
+
+struct Running {
+    bus: StreamBusTx,
+    cancel: CancellationToken,
+    task: tokio::task::JoinHandle<Result<(), OutputError>>,
+    status: watch::Receiver<OutputStatus>,
+    stats: Arc<RtmpOutputStats>,
+}
+
+fn start(cfg: &RtmpOutput) -> Running {
+    let factory = RtmpOutputFactory::new("news", cfg).unwrap();
+    let stats = factory.stats();
+    let bus = StreamBusTx::new(1 << 12);
+    let cancel = CancellationToken::new();
+    let (status_tx, status) = watch::channel(OutputStatus::Idle);
+    let ctx = OutputCtx {
+        stream_id: StreamId::new("news"),
+        output_id: OutputId::new("push"),
+        bus: bus.subscribe(),
+        status: status_tx,
+        cancel: cancel.clone(),
+        stats: Arc::new(OutputStats::default()),
+    };
+    let task = tokio::spawn(factory.create().unwrap().run(ctx));
+    Running {
+        bus,
+        cancel,
+        task,
+        status,
+        stats,
+    }
+}
+
+impl Running {
+    /// Feeds the fixture over and over at about `kbps` until the handle is aborted.
+    fn feed(&self, name: &str, kbps: u64) -> tokio::task::JoinHandle<()> {
+        let bus = self.bus.clone();
+        let data = read_fixture(name);
+        tokio::spawn(async move {
+            let chunks: Vec<Bytes> = data
+                .as_chunks::<TS_PACKET_SIZE>()
+                .0
+                .chunks(7)
+                .map(|c| Bytes::from(c.concat()))
+                .collect();
+            let per_chunk = Duration::from_micros(7 * 188 * 8 * 1000 / kbps.max(1));
+            let mut next = tokio::time::Instant::now();
+            loop {
+                for chunk in &chunks {
+                    bus.send(TsChunk::new_unchecked(chunk.clone(), Instant::now()));
+                    next += per_chunk;
+                    tokio::time::sleep_until(next).await;
+                }
+            }
+        })
+    }
+
+    async fn stop(self) {
+        self.cancel.cancel();
+        tokio::time::timeout(WAIT, self.task)
+            .await
+            .expect("output ended")
+            .unwrap()
+            .unwrap();
+    }
+}
+
+fn video_packet(body: &Bytes) -> VideoPacket {
+    VideoPacket::parse(body).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pushes_metadata_headers_and_frames_under_the_stream_key() {
+    let sink = Sink::start(Behaviour::default()).await;
+    let run = start(&config(sink.port, serde_json::json!({})));
+    let feeder = run.feed("h264_aac_spts.ts", 2000);
+    assert!(wait_until(WAIT, || sink.accepted() > 0 && sink.videos(0) >= 40).await);
+    let mut status = run.status.clone();
+    assert_eq!(*status.borrow_and_update(), OutputStatus::Running);
+    let conn = sink.conn(0);
+    // The key is the stream name (and its query).
+    assert_eq!(conn.name, KEY);
+    // First `onMetaData`, then the sequence headers, then a keyframe first.
+    let Some(Rec::Meta(Amf0Value::EcmaArray(meta))) = conn.recs.first() else {
+        panic!("first message is not metadata: {:?}", conn.recs.first());
+    };
+    assert!(
+        meta.iter()
+            .any(|(k, v)| k == "width" && v.as_number().unwrap() > 0.0)
+    );
+    let videos: Vec<(u32, VideoPacket)> = conn
+        .recs
+        .iter()
+        .filter_map(|r| match r {
+            Rec::Video(ts, b) => Some((*ts, video_packet(b))),
+            _ => None,
+        })
+        .collect();
+    assert!(matches!(
+        videos[0].1,
+        VideoPacket::SequenceStart {
+            codec: VideoCodec::Avc,
+            ..
+        }
+    ));
+    assert!(matches!(
+        videos[1].1,
+        VideoPacket::CodedFrames {
+            frame_type: VideoFrameType::Key,
+            ..
+        }
+    ));
+    let audio: Vec<(u32, AudioPacket)> = conn
+        .recs
+        .iter()
+        .filter_map(|r| match r {
+            Rec::Audio(ts, b) => Some((*ts, AudioPacket::parse(b).unwrap())),
+            _ => None,
+        })
+        .collect();
+    assert!(matches!(audio[0].1, AudioPacket::AacSequenceHeader(_)));
+    assert!(audio.len() > 20);
+    // Time stamps start near zero and never go back within a track.
+    for ts in [
+        videos.iter().map(|v| v.0).collect::<Vec<_>>(),
+        audio.iter().map(|a| a.0).collect(),
+    ] {
+        assert!(ts[0] < 1000, "{ts:?}");
+        assert!(ts.windows(2).all(|w| w[0] <= w[1]), "{ts:?}");
+    }
+    // The 40 fps... of the fixture: the time stamps span what was sent.
+    assert!(run.stats.bytes.get() > 10_000);
+    assert!(run.stats.video_frames.get() >= 30);
+    assert!(run.stats.sequence_headers.get() >= 2);
+    assert_eq!(run.stats.last_error(), None);
+    feeder.abort();
+    run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reconnects_after_the_server_closes_and_starts_with_headers() {
+    let sink = Sink::start(Behaviour {
+        close_after_video: Some(15),
+        ..Behaviour::default()
+    })
+    .await;
+    let run = start(&config(sink.port, serde_json::json!({})));
+    let feeder = run.feed("h264_aac_spts.ts", 2000);
+    assert!(wait_until(WAIT, || sink.accepted() >= 2 && sink.videos(1) >= 5).await);
+    let second = sink.conn(1);
+    let first_video = second
+        .recs
+        .iter()
+        .find_map(|r| match r {
+            Rec::Video(_, b) => Some(video_packet(b)),
+            _ => None,
+        })
+        .unwrap();
+    assert!(matches!(first_video, VideoPacket::SequenceStart { .. }));
+    assert!(matches!(second.recs.first(), Some(Rec::Meta(_))));
+    assert!(run.stats.reconnects.get() >= 1);
+    assert!(run.stats.disconnects.get() >= 1);
+    assert!(run.stats.connections.get() >= 2);
+    feeder.abort();
+    run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unsupported_codecs_give_the_status_and_no_connection() {
+    let sink = Sink::start(Behaviour::default()).await;
+    let run = start(&config(sink.port, serde_json::json!({})));
+    let feeder = run.feed("mpeg2_mp2_spts.ts", 2000);
+    let status = run.status.clone();
+    assert!(
+        wait_until(WAIT, || matches!(
+            &*status.borrow(),
+            OutputStatus::UnsupportedCodec { reason } if reason.contains("MPEG-2")
+        ))
+        .await,
+        "status {:?}",
+        *status.borrow()
+    );
+    assert_eq!(run.stats.unsupported.get(), 1);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(sink.accepted(), 0, "connected with an unsupported stream");
+    feeder.abort();
+    // A stream with fitting codecs recovers the output.
+    let feeder = run.feed("h264_aac_spts.ts", 2000);
+    assert!(wait_until(WAIT, || sink.accepted() == 1 && sink.videos(0) >= 5).await);
+    assert_eq!(run.stats.unsupported.get(), 0);
+    assert_eq!(*run.status.borrow(), OutputStatus::Running);
+    feeder.abort();
+    run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_peer_that_does_not_read_is_closed_without_blocking_the_bus() {
+    let sink = Sink::start(Behaviour {
+        never_read: true,
+        ..Behaviour::default()
+    })
+    .await;
+    let run = start(&config(sink.port, serde_json::json!({})));
+    // Much faster than the peer reads (it reads nothing).
+    let feeder = run.feed("h264_aac_spts.ts", 80_000);
+    assert!(
+        wait_until(Duration::from_secs(40), || run.stats.slow_disconnects.get()
+            >= 1)
+        .await,
+        "no slow-consumer disconnect: {:?} {:?}",
+        run.stats.last_error(),
+        *run.status.borrow()
+    );
+    // The bus is not held up: the feeder keeps sending (the task above returned in time)
+    // and the output opens a new connection.
+    assert!(wait_until(WAIT, || sink.accepted() >= 2).await);
+    feeder.abort();
+    run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_publish_is_reported_without_the_key() {
+    let sink = Sink::start(Behaviour {
+        refuse: Some("no such stream"),
+        ..Behaviour::default()
+    })
+    .await;
+    let run = start(&config(sink.port, serde_json::json!({})));
+    let feeder = run.feed("h264_aac_spts.ts", 2000);
+    let status = run.status.clone();
+    assert!(
+        wait_until(WAIT, || matches!(
+            &*status.borrow(),
+            OutputStatus::Failed { .. }
+        ))
+        .await
+    );
+    let OutputStatus::Failed { reason } = status.borrow().clone() else {
+        panic!()
+    };
+    assert!(reason.contains("NetStream.Publish.BadName"), "{reason}");
+    assert!(
+        !reason.contains("hunter2") && !reason.contains("push-key"),
+        "{reason}"
+    );
+    let last = run.stats.last_error().unwrap();
+    assert!(
+        !last.contains("hunter2") && !last.contains("push-key"),
+        "{last}"
+    );
+    // It tries again.
+    assert!(wait_until(WAIT, || sink.accepted() >= 2).await);
+    feeder.abort();
+    run.stop().await;
+}
+
+#[test]
+fn the_url_and_key_are_checked() {
+    let build = |v: serde_json::Value| {
+        RtmpOutputFactory::new("s", &serde_json::from_value(v).unwrap()).map(|_| ())
+    };
+    assert!(build(serde_json::json!({ "id": "o", "url": "rtmp://h/app", "key": "k" })).is_ok());
+    assert!(build(serde_json::json!({ "id": "o", "url": "rtmp://h/app/name" })).is_ok());
+    // A key and a stream name in the url are two stream names.
+    assert!(
+        build(serde_json::json!({ "id": "o", "url": "rtmp://h/app/name", "key": "k" })).is_err()
+    );
+    // Neither is no stream name.
+    assert!(build(serde_json::json!({ "id": "o", "url": "rtmp://h/app" })).is_err());
+    assert!(build(serde_json::json!({ "id": "o", "url": "http://h/app", "key": "k" })).is_err());
+}

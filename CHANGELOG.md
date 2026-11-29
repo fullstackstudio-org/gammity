@@ -18,6 +18,15 @@ All notable changes to gammity are documented in this file. The format is based 
   periods the window uses, and counts towards the client's session. The output status shows `encryption` and the
   current key period; the validation warns when no HTTPS listener has the `play` role. It stops casual copying, not
   a determined viewer (no DRM). Works with `on_demand`. See docs/hls.md.
+- RTMP pull and push. An input `{ "type": "rtmp", "mode": "caller", "url": "rtmp://host/app/stream?key=..." }` connects
+  to an RTMP or RTMPS server, plays the stream and turns H.264/H.265 and AAC into a transport stream like the
+  listener input does; it reconnects with a backoff, and `timeout_s` without media is a failure, so failover works.
+  A new output `{ "type": "rtmp", "url": "rtmp://a.rtmp.youtube.com/live2", "key": ..., "reconnect_s": ... }`
+  pushes a stream to YouTube, Twitch or another gammity: H.264 as classic RTMP, H.265 as enhanced RTMP, AAC; it sends
+  `onMetaData`, sequence headers and starts at a keyframe, sends new sequence headers when an input switch changes the
+  codecs, reconnects after a loss, and closes a server that does not take the data (a slow consumer) without holding up
+  the stream. A stream with MPEG-2 video or MP2/AC-3 audio gives the output status `unsupported_codec`. Stream keys are
+  secrets: masked in the API, never logged. See docs/rtmp.md.
 
 ### Changed
 

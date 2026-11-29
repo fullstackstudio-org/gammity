@@ -62,7 +62,7 @@ pub use net::{Cidr, RtpMode};
 pub use output::{
     DashAdMarkers, DashOutput, HlsAdMarkers, HlsContainer, HlsEncryption, HlsEncryptionMethod,
     HlsOutput, HttpTsOutput, ModulatorBackendKind, ModulatorModulation, ModulatorOutput,
-    ModulatorStandard, Output, PreviewMode, PreviewOutput, SrtOutput, SubtitleConfig,
+    ModulatorStandard, Output, PreviewMode, PreviewOutput, RtmpOutput, SrtOutput, SubtitleConfig,
     SubtitleFormat, SubtitleInsert, SubtitleMode, SubtitleTrack, SubtitleTracks, Subtitles,
     TsSubtitles, UdpOutput, check_packetfilter, parse_hhmm,
 };

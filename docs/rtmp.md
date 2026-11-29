@@ -1,9 +1,17 @@
-# RTMP ingest (OBS, encoders)
+# RTMP (ingest, pull and push)
 
-gammity runs one RTMP server for the whole process. An input of type `rtmp` with `mode: "listener"` registers a
-publish name on it; a publisher (OBS, vMix, a hardware encoder, ffmpeg) sends H.264 or H.265 with AAC to that name
-and the input turns it into an ordinary transport stream: processing, failover, HTTP-TS, HLS/DASH, UDP and SRT
-outputs and previews work as for any other source.
+gammity speaks RTMP in three ways:
+
+- **Listener input** (below): gammity runs one RTMP server for the whole process; a publisher (OBS, vMix, a hardware
+  encoder, ffmpeg) sends H.264 or H.265 with AAC to it.
+- **Caller input** ([Pulling from an RTMP server](#pulling-from-an-rtmp-server)): gammity connects to an RTMP(S)
+  server and plays a stream from it.
+- **Output** ([Pushing to an RTMP server](#pushing-to-an-rtmp-server)): gammity publishes a stream to YouTube, Twitch
+  or another RTMP server.
+
+An input of type `rtmp` with `mode: "listener"` registers a publish name on the server; the input turns what is
+published into an ordinary transport stream: processing, failover, HTTP-TS, HLS/DASH, UDP and SRT outputs and
+previews work as for any other source.
 
 ```json
 {
@@ -52,7 +60,7 @@ network.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `mode` | (required) | `listener`: wait for a publisher on the RTMP server. |
+| `mode` | (required) | `listener`: wait for a publisher on the RTMP server. `caller`: pull from a server, see below. |
 | `name` | the stream id | The publish name, the last part of the URL. Letters, digits, `.`, `_` and `-`; unique over all RTMP listener inputs (disabled ones included). |
 | `key` | none | The stream key the publisher must send as `?key=`. A secret (`${env:NAME}` allowed, redacted in the API, never logged), compared in constant time. A new key restarts the input and disconnects its publisher. |
 | `publish` | `auth.publish` | The access policy for publishers of this input. Only `allow`, `deny` and `backend` apply. |
@@ -107,6 +115,67 @@ gammity builds a single-program stream (program 1, PMT on PID 0x1000, video on 0
   `-re`) is not passed on in bursts; once more than 5 s of media waits, gammity drops to the newest keyframe and
   counts the dropped frames (`dropped_frames` in `GET /rtmp`, `gammity_rtmp_publisher_dropped_frames` in the metrics);
 - the PCR runs on the video PID, 800 ms behind the newest timestamp, at least every 30 ms.
+
+## Pulling from an RTMP server
+
+```json
+{ "type": "rtmp", "id": "origin", "mode": "caller",
+  "url": "rtmp://origin.example.com/live/main?key=SECRET", "timeout_s": 10 }
+```
+
+`mode: "caller"` makes gammity connect to the server at `url` (`rtmp://` or `rtmps://`, default ports 1935 and 443),
+send `connect`, `createStream` and `play` and turn the media into a transport stream by the same rules as for a
+listener input ([What happens to the media](#what-happens-to-the-media)). The RTMP server section is not needed.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `url` | (required) | `rtmp[s]://host[:port]/app/stream[?query]`. A caller input needs a stream name. Whatever the server wants as a key goes into the query of the stream name; the query is masked in the API and in logs. |
+| `timeout_s` | 5 | Seconds without media after which the input counts as failed, so failover switches to the next input. The connect and the start of the playback have 10 s each. |
+| `priority` | | As for every input. |
+
+`name`, `key` and `publish` belong to listener inputs and are refused on a caller input.
+
+A session that ends (the server closes the connection or the stream, no media for `timeout_s`, a refusal) is retried
+after 1 s, doubling up to 30 s; the wait starts again after a session that delivered media. While the input is not on
+air, its trouble is logged at debug level only; an input that is on air logs the loss once and then a summary of the
+repeated failures. TLS (`rtmps://`) uses rustls with the platform's certificate verifier. The stream name and its
+query never appear in a log, a status or an error: texts the server sends back are cleaned of them.
+
+## Pushing to an RTMP server
+
+```json
+{ "type": "rtmp", "id": "youtube", "url": "rtmp://a.rtmp.youtube.com/live2", "key": "${env:YOUTUBE_STREAM_KEY}" }
+```
+
+An `rtmp` output publishes the stream to a server with one TCP connection (TLS for `rtmps://`).
+
+| Field | Default | Meaning |
+|---|---|---|
+| `url` | (required) | `rtmp[s]://host[:port]/app`. Without `key` the URL ends in the stream name (`rtmp://host/app/name?query`), which is then your secret: prefer `key`. |
+| `key` | none | The stream key, sent as the stream name (what YouTube and Twitch call the stream key). A secret (`${env:NAME}` allowed, redacted in the API, never logged). Not together with a stream name in `url`. To publish to a gammity listener input with a key, use `<name>?key=<key>`. |
+| `reconnect_s` | 5 | Wait before reconnecting after a lost or refused connection; it doubles up to 30 s (or this value if larger) while the server stays unavailable, and starts again after a connection that carried frames. |
+
+What is sent:
+
+- H.264 as classic FLV (`avcC` decoder configuration), H.265 as enhanced RTMP (`hvc1`, `hvcC`), AAC (the
+  AudioSpecificConfig from the ADTS headers). The first video stream of the program and its first AAC stream are used;
+  other tracks are left out.
+- The connection starts with `@setDataFrame`/`onMetaData` (size and codecs), the sequence headers and a keyframe: the
+  first frame sent is the first keyframe after the connection was made (at most one GOP of the stream is skipped; audio
+  before it is dropped). Time stamps start at zero for every connection. Frames carry their composition time.
+- An input switch that changes the codec configuration (another encoder, a new SPS) sends new sequence headers in
+  front of the next keyframe; a timestamp jump of the new input is folded away, so the time stamps never go back.
+- MPEG-2 and MPEG-4 part 2 video and MP2, AC-3, E-AC-3 and DTS audio cannot be carried: the output status is
+  `unsupported_codec` with the reason, nothing connects (an open connection is closed), and the output sends again as
+  soon as the stream has H.264/H.265 and AAC (or one of them alone). The rest of the stream is not affected.
+- The output never holds up the stream. What the socket does not take waits in a buffer of at most 4 MiB; a server that
+  takes nothing for 5 s, or lets the buffer fill, is a slow consumer: the connection is closed and opened again.
+- `on_demand` streams cannot have an `rtmp` output (it pushes data), and an `rtmp` output is not possible in a
+  multiplex.
+
+The stream key never appears in a log line, a status, an error or the API: the target of the output is shown as
+`rtmp://host/app`, and what the server answers is cleaned of the stream name. A refusal of the server (for example
+`NetStream.Publish.BadName`) shows as the status `failed` with the server's code.
 
 ## API and metrics
 
