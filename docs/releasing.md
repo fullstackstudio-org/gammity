@@ -7,8 +7,9 @@ the GitHub release. Nothing else needs to be done by hand.
 ## Procedure
 
 1. Make sure `main` is green in CI.
-2. Set the version in the workspace `Cargo.toml` (`[workspace.package] version = "X.Y.Z"`), run `cargo build` so
-   `Cargo.lock` follows.
+2. Set the version in the workspace `Cargo.toml` (`[workspace.package] version = "X.Y.Z"`) and in the
+   `version` of every internal `gammity-*` entry under `[workspace.dependencies]`, then run `cargo build` so
+   `Cargo.lock` follows. Do not tag before that build succeeds.
 3. In `CHANGELOG.md`, move the entries under `## [Unreleased]` into a new section directly below it:
 
    ```markdown
