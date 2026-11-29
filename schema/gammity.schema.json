@@ -3608,7 +3608,7 @@
             },
             "mode": {
               "$ref": "#/$defs/RtmpMode",
-              "description": "`listener`: wait for a publisher on the RTMP server."
+              "description": "`listener`: wait for a publisher on the RTMP server. `caller`: play a stream from the\nserver at `url`."
             },
             "name": {
               "description": "Publish name (the last part of the RTMP URL). Default: the stream id. Letters, digits,\n`.`, `_` and `-`; unique over all RTMP listener inputs.",
@@ -3651,6 +3651,13 @@
             "type": {
               "const": "rtmp",
               "type": "string"
+            },
+            "url": {
+              "description": "`caller`: the stream to play, `rtmp://host[:port]/app/stream[?query]` or `rtmps://...`\n(default ports 1935 and 443). Credentials of the server belong in the query of the\nstream name (`?key=...`); the query is masked in the API and in logs.",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -5536,6 +5543,53 @@
         },
         {
           "additionalProperties": false,
+          "description": "RTMP(S) push to a server (YouTube, Twitch, another gammity).",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "description": "Disabled outputs are not started.",
+              "type": "boolean"
+            },
+            "id": {
+              "description": "Output id, unique within the stream.",
+              "type": "string"
+            },
+            "key": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stream key, sent as the stream name (YouTube and Twitch call it that). To publish\nto a gammity listener with a key, use `<name>?key=<key>`."
+            },
+            "reconnect_s": {
+              "default": 5,
+              "description": "Seconds to wait before reconnecting after the connection was lost or refused; the\nwait doubles up to 30 seconds (or this value, if larger) while the server stays\nunavailable. Default: 5.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": {
+              "const": "rtmp",
+              "type": "string"
+            },
+            "url": {
+              "description": "Where to publish: `rtmp://host[:port]/app` or `rtmps://...` (default ports 1935 and\n443), for example `rtmp://a.rtmp.youtube.com/live2`. With `key` the URL names no\nstream; without `key` it ends in the stream name (and its query).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "A DVB modulator card (experimental, see `docs/modulators.md`).",
           "properties": {
             "attenuation_db": {
@@ -6404,6 +6458,11 @@
         {
           "const": "listener",
           "description": "A publisher connects to the RTMP server (`rtmp.listeners`) and publishes `name`.",
+          "type": "string"
+        },
+        {
+          "const": "caller",
+          "description": "gammity connects to an RTMP server (`url`) and plays a stream from it.",
           "type": "string"
         }
       ]

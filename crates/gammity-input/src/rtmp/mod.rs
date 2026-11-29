@@ -15,6 +15,7 @@
 //! Keys and the query of a stream name never appear in a log line; names are logged after
 //! the query is cut off.
 
+mod caller;
 mod registry;
 mod remux;
 pub mod server;
@@ -35,6 +36,7 @@ use gammity_rtmp::{ServerSession, SessionEvent};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::Instant;
 
+pub use caller::{RtmpCallerFactory, RtmpCallerStats};
 pub use registry::{
     RtmpListenerStatus, RtmpNameInfo, RtmpPublisherInfo, RtmpRegistry, RtmpSnapshot,
 };
@@ -149,7 +151,9 @@ impl RtmpFactory {
         registry: &RtmpRegistry,
     ) -> Result<Self, InputError> {
         if input.mode != RtmpMode::Listener {
-            return Err(InputError::Unsupported("rtmp caller"));
+            return Err(InputError::Invalid(
+                "an RTMP caller input does not use the RTMP server".into(),
+            ));
         }
         let name = input.publish_name(stream).to_owned();
         if name.is_empty() || name.contains(['/', '?', '&']) {

@@ -10,7 +10,7 @@ export const PRIMARY: Record<string, string[]> = {
   'Input:hls': ['id', 'url', 'variant', 'priority', 'pnr', 'descramble'],
   'Input:srt': ['id', 'mode', 'host', 'port', 'passphrase', 'streamid', 'latency_ms', 'priority', 'pnr', 'descramble'],
   'Input:rtsp': ['id', 'url', 'transport', 'tracks', 'username', 'password', 'priority', 'timeout_s', 'descramble'],
-  'Input:rtmp': ['id', 'mode', 'name', 'key', 'publish', 'priority', 'timeout_s'],
+  'Input:rtmp': ['id', 'mode', 'url', 'name', 'key', 'publish', 'priority', 'timeout_s'],
   'Input:file': ['id', 'path', 'loop', 'pace', 'priority', 'pnr', 'descramble'],
   'Input:dvb': ['id', 'adapter', 'pnr', 'priority', 'timeout_s', 'descramble'],
   // What an adapter tunes to: the settings an operator knows from the transponder list first.
@@ -24,6 +24,7 @@ export const PRIMARY: Record<string, string[]> = {
   'Output:hls': ['id', 'path', 'segment_s', 'window', 'container', 'subtitles'],
   'Output:dash': ['id', 'path', 'segment_s', 'window', 'subtitles'],
   'Output:srt': ['id', 'mode', 'host', 'port', 'passphrase', 'streamid', 'latency_ms', 'max_clients', 'subtitles'],
+  'Output:rtmp': ['id', 'url', 'key', 'reconnect_s'],
   'Output:preview': ['id', 'mode', 'path', 'interval_s', 'width'],
   'Output:modulator': ['id', 'device', 'standard', 'frequency_mhz', 'modulation', 'symbol_rate_kbd', 'bandwidth_mhz', 'attenuation_db', 'gain', 'input_bitrate_kbps'],
   // Descrambling of an input: the key or the softcams first; secrets are write-only fields.
@@ -64,7 +65,7 @@ export const PRIMARY: Record<string, string[]> = {
 /** Types offered when adding an input or output (the reserved ones stay out of the menu). */
 export const OFFERED: Record<string, string[]> = {
   Input: ['udp', 'http', 'hls', 'srt', 'rtsp', 'rtmp', 'file', 'dvb'],
-  Output: ['udp', 'http_ts', 'hls', 'dash', 'srt', 'preview', 'modulator'],
+  Output: ['udp', 'http_ts', 'hls', 'dash', 'srt', 'rtmp', 'preview', 'modulator'],
 };
 
 export const TYPE_LABEL: Record<string, string> = {
@@ -73,7 +74,7 @@ export const TYPE_LABEL: Record<string, string> = {
   hls: 'HLS',
   srt: 'SRT',
   rtsp: 'RTSP',
-  rtmp: 'RTMP (publisher)',
+  rtmp: 'RTMP',
   file: 'File',
   dvb: 'DVB adapter',
   dvbs: 'DVB-S (satellite)',

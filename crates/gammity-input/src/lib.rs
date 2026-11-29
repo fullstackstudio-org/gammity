@@ -62,7 +62,10 @@ pub use image::{
     ImageFactory, ImageStats, LOOP_SECONDS, MAX_PICTURE_BYTES, RenderedLoop, find_ffmpeg,
     is_png_or_jpeg,
 };
-pub use rtmp::{RtmpFactory, RtmpRegistry, RtmpServer, RtmpServerConfig, RtmpServerListener};
+pub use rtmp::{
+    RtmpCallerFactory, RtmpCallerStats, RtmpFactory, RtmpRegistry, RtmpServer, RtmpServerConfig,
+    RtmpServerListener,
+};
 pub use rtp::RtpStats;
 pub use rtsp::{RtspFactory, RtspStats, RtspTrackStats};
 pub use srt::{PublishAccess, SrtFactory, SrtStats};
@@ -117,7 +120,7 @@ pub fn factory_for_stream(
 
 /// Builds the source factory for a configured input.
 ///
-/// Supports `udp` (including RTP), `http`, `hls`, `srt`, `rtsp` and `file`; other input types return
+/// Supports `udp` (including RTP), `http`, `hls`, `srt`, `rtsp`, `rtmp` in caller mode and `file`; other input types return
 /// [`InputError::Unsupported`].
 pub fn factory_for(input: &Input) -> Result<Arc<dyn SourceFactory>, InputError> {
     match input {
@@ -126,6 +129,9 @@ pub fn factory_for(input: &Input) -> Result<Arc<dyn SourceFactory>, InputError> 
         Input::Hls(i) => Ok(Arc::new(HlsFactory::new(i)?)),
         Input::Srt(i) => Ok(Arc::new(SrtFactory::new(i)?)),
         Input::Rtsp(i) => Ok(Arc::new(RtspFactory::new(i)?)),
+        Input::Rtmp(i) if i.mode == gammity_config::model::RtmpMode::Caller => {
+            Ok(Arc::new(RtmpCallerFactory::new(i)?))
+        }
         Input::File(i) => Ok(Arc::new(FileFactory::new(i)?)),
         other => Err(InputError::Unsupported(other.kind())),
     }

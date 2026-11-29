@@ -23,7 +23,29 @@
       ],
       "outputs": [
         { "type": "http_ts", "id": "http" },
-        { "type": "hls", "id": "hls" }
+        { "type": "hls", "id": "hls" },
+        {
+          "type": "rtmp",
+          "id": "youtube",
+          "url": "rtmp://a.rtmp.youtube.com/live2",
+          "key": "${env:YOUTUBE_STREAM_KEY}"
+        }
+      ]
+    },
+    {
+      "id": "relay",
+      "name": "Relay from an RTMP server",
+      "inputs": [
+        {
+          "type": "rtmp",
+          "id": "origin",
+          "mode": "caller",
+          "url": "rtmp://origin.example.com/live/relay?key=change-me",
+          "timeout_s": 10
+        }
+      ],
+      "outputs": [
+        { "type": "http_ts", "id": "http" }
       ]
     }
   ]

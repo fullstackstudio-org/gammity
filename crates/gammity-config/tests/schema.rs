@@ -86,6 +86,7 @@ fn schema_is_strict_and_complete() {
             "dash",
             "srt",
             "preview",
+            "rtmp",
             "modulator"
         ]
     );

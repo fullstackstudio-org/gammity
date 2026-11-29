@@ -15,6 +15,8 @@
 //!   [`PlayRegistry`].
 //! - [`ModulatorFactory`]: a DVB modulator card (experimental); reports itself unavailable on a
 //!   host without the device.
+//! - [`RtmpOutputFactory`]: RTMP(S) push of H.264/H.265 and AAC to a server (YouTube, Twitch,
+//!   another gammity); other codecs give the status `unsupported_codec`.
 //! - [`HlsFactory`]: HLS with TS segments kept in memory; registers its base path in the
 //!   [`HlsRegistry`] of the [`PlayRegistry`] (playlist and segments are served by the play
 //!   router), with one session per HLS client; with `container: "fmp4"` the segments are
@@ -36,6 +38,7 @@ mod net;
 pub mod pacer;
 pub mod preview;
 pub mod quality;
+mod rtmp;
 mod rtp;
 mod sap;
 mod segmented;
@@ -65,6 +68,7 @@ pub use preview::{
     FfmpegDecoder, PreviewDecoder, PreviewEndpoint, PreviewError, PreviewEvent, PreviewFactory,
     PreviewImage, PreviewParams, PreviewRegistry, PreviewReply, PreviewRuntime, PreviewState,
 };
+pub use rtmp::{RtmpOutputFactory, RtmpOutputStats};
 #[cfg(any(test, feature = "test-util"))]
 pub use rtp::{RtpHeader, parse_rtp};
 pub use segmented::{SegmentAdmission, SegmentClient};
@@ -85,7 +89,7 @@ pub enum OutputBuildError {
 /// Builds the output factory for one configured output of stream `stream_id`.
 ///
 /// Supports every output type: `udp` (including RTP), `http_ts`, `hls` (TS and fMP4), `dash`,
-/// `srt`, `preview` and `modulator`. HTTP outputs register their path in `play`; SRT listener callers are
+/// `srt`, `rtmp`, `preview` and `modulator`. HTTP outputs register their path in `play`; SRT listener callers are
 /// recorded in the session registry of `play`. [`OutputBuildError::Unsupported`] is kept for
 /// options a build does not implement.
 pub fn factory_for(
@@ -126,6 +130,7 @@ pub fn factory_for_mux(
         Output::Hls(_) => Err(OutputBuildError::Unsupported("hls on a multiplex")),
         Output::Dash(_) => Err(OutputBuildError::Unsupported("dash on a multiplex")),
         Output::Preview(_) => Err(OutputBuildError::Unsupported("preview on a multiplex")),
+        Output::Rtmp(_) => Err(OutputBuildError::Unsupported("rtmp on a multiplex")),
         Output::Modulator(_) => Err(OutputBuildError::Unsupported("modulator on a multiplex")),
     }
 }
@@ -176,6 +181,7 @@ fn plain_factory(
             o,
             play.sessions().clone(),
         )?)),
+        Output::Rtmp(o) => Ok(Arc::new(RtmpOutputFactory::new(stream_id, o)?)),
         Output::Modulator(o) => Ok(Arc::new(ModulatorFactory::new(stream_id, o)?)),
     }
 }

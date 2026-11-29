@@ -1517,6 +1517,93 @@ fn rtmp_publish_names_are_unique_and_well_formed() {
 }
 
 #[test]
+fn rtmp_caller_inputs_need_a_url_with_a_stream_and_no_listener_settings() {
+    let url = "rtmp://origin.example.com/live/main?key=k";
+    // A caller does not use the RTMP server.
+    let mut c = base();
+    c["streams"][0]["inputs"] =
+        json!([{ "type": "rtmp", "id": "r", "mode": "caller", "url": url }]);
+    assert_valid(&c);
+    for (bad, what) in [
+        ("http://origin/live/main", "rtmp://"),
+        ("rtmp://origin/live", "no stream name"),
+        ("rtmp://origin", "no application"),
+        ("rtmp://u:p@origin/live/main", "user info"),
+        ("rtmp://origin:0/live/main", "invalid port"),
+    ] {
+        let mut c = base();
+        c["streams"][0]["inputs"] =
+            json!([{ "type": "rtmp", "id": "r", "mode": "caller", "url": bad }]);
+        assert_error(&c, "streams[0].inputs[0].url", what);
+    }
+    let mut c = base();
+    c["streams"][0]["inputs"] = json!([{ "type": "rtmp", "id": "r", "mode": "caller" }]);
+    assert_error(&c, "streams[0].inputs[0].url", "required");
+    let mut c = base();
+    c["streams"][0]["inputs"] = json!([{ "type": "rtmp", "id": "r", "mode": "caller", "url": url,
+                                         "name": "n", "key": "k" }]);
+    assert_error(&c, "streams[0].inputs[0].name", "listener mode");
+    assert_error(&c, "streams[0].inputs[0].key", "listener mode");
+    // A url on a listener input is a mistake too.
+    let c = rtmp_config(
+        json!({ "type": "rtmp", "id": "r", "mode": "listener", "key": "k",
+                                "url": url }),
+    );
+    assert_error(&c, "streams[0].inputs[0].url", "caller mode");
+}
+
+fn rtmp_output_config(output: Value) -> Value {
+    let mut c = base();
+    c["streams"][0]["outputs"] = json!([output]);
+    c
+}
+
+#[test]
+fn rtmp_outputs_need_a_url_and_a_stream_key() {
+    let ok = json!({ "type": "rtmp", "id": "yt", "url": "rtmp://a.rtmp.youtube.com/live2",
+                     "key": "abcd-1234" });
+    assert_valid(&rtmp_output_config(ok.clone()));
+    // The stream name in the url instead of a key.
+    let named = rtmp_output_config(
+        json!({ "type": "rtmp", "id": "yt", "url": "rtmps://live.example.com/app/name?k=1" }),
+    );
+    assert_valid(&named);
+    // ... but that stream name shows in the config API.
+    assert_warning(&named, "streams[0].outputs[0].url", "put the stream key");
+    // Both are two stream names; neither is none.
+    let mut both = ok.clone();
+    both["url"] = json!("rtmp://h/live2/name");
+    assert_error(
+        &rtmp_output_config(both),
+        "streams[0].outputs[0].url",
+        "key",
+    );
+    assert_error(
+        &rtmp_output_config(json!({ "type": "rtmp", "id": "yt", "url": "rtmp://h/live2" })),
+        "streams[0].outputs[0].key",
+        "required",
+    );
+    let mut bad = ok.clone();
+    bad["url"] = json!("srt://h:1/x");
+    assert_error(
+        &rtmp_output_config(bad),
+        "streams[0].outputs[0].url",
+        "rtmp://",
+    );
+    let mut bad = ok.clone();
+    bad["reconnect_s"] = json!(0);
+    assert_error(
+        &rtmp_output_config(bad),
+        "streams[0].outputs[0].reconnect_s",
+        "at least 1",
+    );
+    // It pushes data, which an on-demand stream does not do.
+    let mut c = rtmp_output_config(ok);
+    c["streams"][0]["on_demand"] = json!({});
+    assert_error(&c, "streams[0].outputs[0]", "on_demand");
+}
+
+#[test]
 fn rtmp_server_settings_are_checked() {
     let mut c = rtmp_config(json!({ "type": "rtmp", "id": "r", "mode": "listener", "key": "k" }));
     c["rtmp"]["app"] = json!("li/ve");

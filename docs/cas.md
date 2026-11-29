@@ -279,7 +279,7 @@ UDP). It scrambles a whole stream or single services of a multiplex.
                 "cas": [{ "id": "cas1", "ecm_pid": 7937, "access_criteria": "0102" }, { "id": "cas2" }] } }]
 ```
 
-- **Every output of the stream is scrambled.** `hls`, `dash` and `preview` outputs are a validation error on such a
+- **Every output of the stream is scrambled.** `hls`, `dash`, `rtmp` and `preview` outputs are a validation error on such a
   stream, and so is BISS on top of it. The stream needs the regenerated PSI (`psi.mode = "regenerate"`): its PMT gets
   one CA descriptor per CA system (CAID, ECM PID, `ecm_private_data`), CA data of the input is stripped, and the SDT
   has `free_CA_mode` set.

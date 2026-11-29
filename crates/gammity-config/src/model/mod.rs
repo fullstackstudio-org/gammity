@@ -62,8 +62,8 @@ pub use net::{Cidr, RtpMode};
 pub use output::{
     DashAdMarkers, DashOutput, HlsAdMarkers, HlsContainer, HlsOutput, HttpTsOutput,
     ModulatorBackendKind, ModulatorModulation, ModulatorOutput, ModulatorStandard, Output,
-    PreviewMode, PreviewOutput, SrtOutput, SubtitleConfig, SubtitleFormat, SubtitleInsert,
-    SubtitleMode, SubtitleTrack, SubtitleTracks, Subtitles, TsSubtitles, UdpOutput,
+    PreviewMode, PreviewOutput, RtmpOutput, SrtOutput, SubtitleConfig, SubtitleFormat,
+    SubtitleInsert, SubtitleMode, SubtitleTrack, SubtitleTracks, Subtitles, TsSubtitles, UdpOutput,
     check_packetfilter, parse_hhmm,
 };
 pub use pid::{CODEC_NAMES, MAX_PID, PidSelector};

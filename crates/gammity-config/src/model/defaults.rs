@@ -112,6 +112,7 @@ default_value!(rtsp_connect_timeout_s: u32 = 5);
 default_value!(rtmp_app: String = "live".to_owned());
 default_value!(rtmp_max_connections: u32 = 256);
 default_value!(rtmp_max_connections_per_ip: u32 = 16);
+default_value!(rtmp_reconnect_s: u32 = 5);
 default_value!(image_width: u32 = 1280);
 default_value!(image_height: u32 = 720);
 default_value!(image_fps: u32 = 25);

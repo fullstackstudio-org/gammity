@@ -465,12 +465,15 @@ pub struct SrtInput {
 pub enum RtmpMode {
     /// A publisher connects to the RTMP server (`rtmp.listeners`) and publishes `name`.
     Listener,
+    /// gammity connects to an RTMP server (`url`) and plays a stream from it.
+    Caller,
 }
 
 /// RTMP input. In `listener` mode the input registers its publish `name` on the shared RTMP
 /// server; a publisher sends to `rtmp://host/<rtmp.app>/<name>?key=<key>` (OBS: server
-/// `rtmp://host/<rtmp.app>`, stream key `<name>?key=<key>`). H.264 or H.265 (enhanced RTMP)
-/// and AAC are muxed into an SPTS.
+/// `rtmp://host/<rtmp.app>`, stream key `<name>?key=<key>`). In `caller` mode gammity
+/// connects to the RTMP(S) server at `url` and plays the stream it names. H.264 or H.265
+/// (enhanced RTMP) and AAC are muxed into an SPTS.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RtmpInput {
@@ -488,8 +491,14 @@ pub struct RtmpInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub timeout_s: Option<u32>,
-    /// `listener`: wait for a publisher on the RTMP server.
+    /// `listener`: wait for a publisher on the RTMP server. `caller`: play a stream from the
+    /// server at `url`.
     pub mode: RtmpMode,
+    /// `caller`: the stream to play, `rtmp://host[:port]/app/stream[?query]` or `rtmps://...`
+    /// (default ports 1935 and 443). Credentials of the server belong in the query of the
+    /// stream name (`?key=...`); the query is masked in the API and in logs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     /// Publish name (the last part of the RTMP URL). Default: the stream id. Letters, digits,
     /// `.`, `_` and `-`; unique over all RTMP listener inputs.
     #[serde(default, skip_serializing_if = "Option::is_none")]

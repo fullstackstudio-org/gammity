@@ -1219,6 +1219,7 @@ impl Validator {
                 let kind = match o {
                     Output::Udp(_) => "udp",
                     Output::Srt(srt) if srt.mode == SrtMode::Caller => "srt caller",
+                    Output::Rtmp(_) => "rtmp",
                     _ => continue,
                 };
                 if o.enabled() {
@@ -1753,6 +1754,7 @@ impl Validator {
                 );
             }
             Output::Modulator(o) => self.modulator_output(base, o),
+            Output::Rtmp(o) => self.rtmp_output(base, o),
             Output::HttpTs(o) => {
                 if let Some(play) = &o.play {
                     self.play_policy(&format!("{base}.play"), play);

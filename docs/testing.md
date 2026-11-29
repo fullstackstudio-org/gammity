@@ -131,6 +131,29 @@ ffprobe http://127.0.0.1:<play port>/play/<stream>          # h264 + aac
 ffmpeg -re -f lavfi -i testsrc2 -f lavfi -i sine -c:v libx265 -c:a aac -f flv 'rtmp://127.0.0.1:19350/live/test?key=KEY'
 ```
 
+### RTMP pull and push (`gammity-input/tests/rtmp_caller.rs`, `gammity-output/tests/rtmp.rs`, `gammity/tests/rtmp_loopback.rs`)
+
+All three run without external tools. The caller test talks to a test play server built on `gammity-rtmp`
+(`connect`, `createStream`, `play`, generated H.264 and AAC): the TS must pass the analyzer without continuity errors,
+the source reconnects after the server closed the connection, a silent server fails the input after `timeout_s`, and
+a refused play is reported without the stream key. The output tests feed the TS fixtures to the output task and
+publish to a `ServerSession`: metadata, sequence headers and a keyframe come first, the key is the stream name,
+time stamps never go back, a closed connection is reopened with new headers, MPEG-2 and AC-3 streams give the status
+`unsupported_codec` without a connection (and recover when the codecs fit), a server that stops reading is closed as a
+slow consumer, and a refusal never shows the key. The binary test pushes a looped fixture from one stream to the RTMP
+listener input of another in the same gammity and compares codecs and frame counts of both over HTTP-TS (within the
+startup GOP).
+
+With ffmpeg (ports from 18000 up on the Linux VM):
+
+```sh
+# Push: ffmpeg is the server, gammity an rtmp output with url rtmp://127.0.0.1:18936/live and key "x".
+ffmpeg -y -listen 1 -i rtmp://127.0.0.1:18936/live/x -c copy out.flv   # then ffprobe out.flv
+# Pull: gammity a caller input with url rtmp://127.0.0.1:18956/live/x.
+ffmpeg -re -f lavfi -i testsrc=size=640x360:rate=25 -f lavfi -i sine -c:v libx264 -g 50 -c:a aac -t 12 \
+  -f flv -listen 1 rtmp://127.0.0.1:18956/live/x
+```
+
 ### Multiplex (`tests/multiplex.rs`)
 
 Five file streams (H.264/AAC, MPEG-2/MP2, HEVC/AC-3, one program of the MPTS fixture and its audio-only program
