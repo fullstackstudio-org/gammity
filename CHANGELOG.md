@@ -7,17 +7,40 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
-- Lists have checkboxes for bulk actions (shift-click ticks a range, Escape clears): streams can be turned on or off, restarted, switched to another input, tagged, given a category, exported as JSON or deleted; sessions can be disconnected (also all sessions of a filtered user or stream); multiplexes, adapters and users can be turned on or off and deleted. Changes to the config are one reviewed save (`POST /api/v1/bulk/{entity}`, with a `/plan` dry run).
-- Logs is back in the header (it is no longer in Settings; `#/logs` and the old address keep working).
-- Settings that take the id of something (EPG source and channel, adapter, softcam, CA system, stream, access backend, package, input and output type) are searchable selects instead of text boxes with suggestions. Typing an XMLTV URL into the EPG source of a stream offers to add it as a new EPG source in the same save.
-- A reference to an EPG source, adapter, stream, softcam, CA system or access backend that does not exist now says what the setting takes, where to define it and which ids exist; a URL in `epg.source` gets its own advice. The review dialog names the setting in words ("Stream NPO 1 (id 3731) → EPG → Source") and has a "Go to field" link.
-- Input switches (failover, return and manual) are now seamless: the new input is warmed up first, the old one stays on air until the new one's next keyframe, and the timestamps run on without a jump (`processing.timestamps`, default `continuous`). A degraded input (continuity errors, or the new `low_bitrate` condition) starts its backup early. Every switch reports its gap in the log, the stream events and `/metrics`. See docs/failover.md.
-- Null packets no longer count as continuity errors in the analyzer (their counter is undefined); a CBR input padded with null packets used to show many false CC errors.
-- Manual ad breaks (the "Ad break now" and "Return now" controls and `POST /streams/{id}/scte35`) are off unless `settings.manual_ad_breaks` is turned on.
-- SCTE-35 ad cues: cue PIDs pass through every TS output and the multiplexer, the analyzer lists the cues (Analysis tab, `stream.event`, `gammity_scte35_cues_total`), HLS outputs can mark ad breaks with `EXT-X-DATERANGE` or `EXT-X-CUE-OUT`/`-IN` (`ad_markers`) and cut segments at splice points (`split_at_cues`), DASH outputs can carry them as an `EventStream`, and operators can insert a break by hand (`processing.scte35`, `POST /api/v1/streams/{id}/scte35`, a control on the stream page). See docs/scte35.md.
-- DVB bitmap subtitles can be read with OCR (models downloaded with `gammity models fetch`, opt-in with `settings.subtitles.ocr`) and offered as text like teletext; subtitle tracks are also offered as TTML (`stpp`) in DASH and as an SRT download, and TS outputs can add teletext or DVB subtitle PIDs re-encoded from another subtitle track (`subtitles.insert`).
-- HLS and DASH outputs offer teletext subtitle pages and CEA-608 closed captions as WebVTT subtitle tracks (setting `subtitles`, on by default); DVB bitmap subtitles still pass through untouched, and the dashboard shows the subtitle tracks of a stream.
-- Per-session viewing statistics: every finished HTTP-TS, HLS, DASH or SRT session is recorded (stream, user, package, address, player, duration, bytes, why it ended) in daily files under `data_dir/sessions/`, with a Statistics tab on the Sessions page, `/api/v1/stats/*` endpoints, a CSV export, `session_start`/`session_end` webhook events, an InfluxDB `gammity_session` measurement and Prometheus counters. See docs/statistics.md.
-- Streams can now be checked for a black or frozen picture, silence and loudness (EBU R128), using ffmpeg
-  if it is installed. Problems show up in the dashboard, the logs, `/metrics`, webhooks, InfluxDB and Zabbix.
-  Off by default; see docs/quality.md.
+## [0.1.0] - 2026-11-29
+
+The first release. gammity receives MPEG-TS from network sources and DVB tuners, processes it and sends it
+out again, from one static Linux binary with an embedded dashboard and one JSON config file.
+
+### Added
+
+- Inputs: UDP and multicast (with source-specific multicast), HTTP-TS, HLS, SRT (caller and listener), RTSP,
+  files, DVB tuners (satellite, terrestrial, cable, with scanning), still images as a "no signal" slate, and
+  other gammity streams.
+- Outputs: UDP and multicast with a paced sender, HTTP-TS, HLS, DASH, SRT, a preview for the dashboard and DVB
+  modulators (experimental).
+- Failover between inputs, passive or active, with seamless switches: the backup is warmed up first and takes
+  over on a keyframe with continuous timestamps. A degraded input (continuity errors, low bitrate) starts its
+  backup early.
+- Processing: PID filtering and remapping, service selection, a multiplexer that builds an MPTS
+  from several streams, and a TS analyzer (continuity, PCR, PSI/SI, bitrates) per stream.
+- Conditional access: BISS descrambling and scrambling, newcamd softcams, and a DVB Simulcrypt head-end. All
+  of it is off unless the config turns it on.
+- Subtitles: teletext and CEA-608 as WebVTT in HLS and DASH, DVB bitmap subtitles as text through OCR
+  (`gammity models fetch`), TTML in DASH, SRT downloads, and teletext or DVB subtitle PIDs inserted into TS
+  outputs.
+- SCTE-35: cue pass-through, HLS `EXT-X-DATERANGE` and `EXT-X-CUE-OUT`/`-IN` markers, DASH `EventStream`, and
+  manual ad breaks behind `settings.manual_ad_breaks`.
+- Quality monitoring with ffmpeg: black or frozen picture, silence and EBU R128 loudness.
+- EPG from XMLTV sources and DVB EIT, served as XMLTV and inserted into TS outputs.
+- Access control: users with roles, API tokens, signed play URLs, packages, IP networks and HTTP or middleware
+  backends.
+- Per-session viewing statistics in daily files, with a Statistics tab, an API and a CSV export.
+- Monitoring: Prometheus `/metrics`, webhooks, InfluxDB and Zabbix.
+- The dashboard: streams, multiplexes, adapters, sessions, logs and every setting, editable in place while
+  streams run. Saving a change restarts only what it affects, and the review dialog says beforehand what will
+  restart. Lists have bulk actions.
+- `gammity import astra` converts a Cesbo Astra config (JSON or Lua) and reports what it could not map; the
+  same import is under Settings > Tools in the dashboard.
+- `gammity update` installs a newer release from GitHub after checking its minisign signature and checksum,
+  and `gammity update --rollback` puts the previous binary back.

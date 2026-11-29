@@ -12,8 +12,8 @@ realtime dashboard, configured by one JSON file. Linux is the target platform.
 
 ## Status
 
-Early development. Only the project skeleton exists: the CLI, the HTTP server with the embedded
-web UI and a health endpoint. Streaming functionality is not implemented yet.
+The first release is 0.1.0. It runs 93 production channels on a test server; DVB tuners, CAMs and
+modulators still need checking on real hardware. See [CHANGELOG.md](CHANGELOG.md) for what it does.
 
 ## Building
 
