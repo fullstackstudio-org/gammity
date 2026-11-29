@@ -155,7 +155,7 @@ jobs:
           path: |
             dist/*.tar.gz
             dist/*.sha256
-            dist/gammity-*-linux-musl
+            dist/gammity-${{ matrix.arch }}-linux-musl
           if-no-files-found: error
           retention-days: 7
 
