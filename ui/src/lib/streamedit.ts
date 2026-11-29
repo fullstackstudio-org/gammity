@@ -10,7 +10,7 @@ const STREAM_TAB_OF: Record<string, StreamTab> = {
   processing: 'processing',
   outputs: 'outputs',
   epg: 'epg',
-  scramble: 'access',
+  scramble: 'cas',
   play: 'access',
 };
 

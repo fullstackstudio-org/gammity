@@ -19,16 +19,16 @@ export interface Route {
 }
 
 export const routes: Route[] = [
-  { path: '/overview', label: 'Overview', icon: 'overview' },
   { path: '/streams', label: 'Streams', icon: 'streams' },
-  { path: '/mosaic', label: 'Mosaic', icon: 'grid' },
+  { path: '/overview', label: 'Overview', icon: 'overview' },
+  { path: '/sessions', label: 'Sessions', icon: 'sessions' },
   { path: '/multiplexes', label: 'Multiplexes', icon: 'multiplex' },
   { path: '/adapters', label: 'Adapters', icon: 'adapter' },
-  { path: '/sessions', label: 'Sessions', icon: 'sessions' },
+  { path: '/mosaic', label: 'Mosaic', icon: 'grid' },
   { path: '/epg', label: 'EPG', icon: 'epg' },
   { path: '/logs', label: 'Logs', icon: 'logs' },
   { path: '/settings', label: 'Settings', icon: 'gear', hidden: true },
-  // The live state of softcams and CA systems; it sits in Settings > Conditional access.
+  // The live state of softcams and CA systems; its settings sit in Config > Integrations.
   { path: '/cas', label: 'Conditional access', icon: 'key', hidden: true },
   { path: '/servers', label: 'All servers', icon: 'system', servers: true },
 ];
@@ -39,11 +39,6 @@ const LEGACY: Record<string, SectionKey> = {
   '/config': 'json',
   '/system': 'system',
 };
-
-/** Whether a route belongs to the Settings area (the gear in the header is lit). */
-export function inSettings(path: string): boolean {
-  return path === '/settings' || path === '/cas';
-}
 
 export function settingsHref(key: SectionKey): string {
   return `#/settings/${key}`;
@@ -57,6 +52,7 @@ export type StreamTab =
   | 'outputs'
   | 'epg'
   | 'access'
+  | 'cas'
   | 'analysis'
   | 'sessions'
   | 'logs'
@@ -65,13 +61,14 @@ export type StreamTab =
 /** `settings`: the tab holds settings, so it also shows in create mode. */
 export const streamTabs: { key: StreamTab; label: string; settings?: boolean }[] = [
   { key: 'overview', label: 'Overview', settings: true },
-  { key: 'inputs', label: 'Inputs', settings: true },
+  { key: 'inputs', label: 'Input', settings: true },
   { key: 'processing', label: 'Processing', settings: true },
-  { key: 'outputs', label: 'Outputs', settings: true },
+  { key: 'outputs', label: 'Output', settings: true },
   { key: 'epg', label: 'EPG', settings: true },
-  { key: 'access', label: 'Scrambling & access', settings: true },
+  { key: 'access', label: 'Auth', settings: true },
+  { key: 'cas', label: 'CAS', settings: true },
   { key: 'analysis', label: 'Analysis' },
-  { key: 'sessions', label: 'Sessions' },
+  { key: 'sessions', label: 'Play sessions' },
   { key: 'logs', label: 'Logs' },
   { key: 'advanced', label: 'Advanced' },
 ];

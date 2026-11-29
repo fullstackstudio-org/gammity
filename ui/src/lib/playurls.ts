@@ -1,0 +1,125 @@
+// The addresses a stream exposes, built from its configured outputs and the HTTP listeners that
+// carry the `play` role. Nothing here asks the server: it is the same arithmetic the server does
+// (default paths with `{id}`, `/index.m3u8` for HLS, `/manifest.mpd` for DASH). An access policy
+// that wants a token is not reflected: the URLs are shown without one.
+
+import type { CfgStream } from './streamcfg';
+
+export type PlayGroup = 'web' | 'srt' | 'push';
+
+export interface PlayUrl {
+  group: PlayGroup;
+  /** Protocol badge: `HLS`, `DASH`, `HTTP-TS`, `JPEG`, `SRT`, `UDP`, `RTP`. */
+  protocol: string;
+  /** The output (`id` of the stream's `outputs[]`) the address belongs to. */
+  output: string;
+  url: string;
+  enabled: boolean;
+}
+
+export const GROUP_TITLE: Record<PlayGroup, string> = {
+  web: 'Playback over HTTP',
+  srt: 'Playback over SRT',
+  push: 'Sent to a destination',
+};
+
+interface Listener {
+  bind?: string;
+  roles?: string[];
+  tls?: unknown;
+}
+
+/** The port of a `host:port` or `[v6]:port` bind address. */
+function portOf(bind: string): number | null {
+  const m = bind.match(/:(\d+)$/);
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * Scheme, host and port viewers use for the `play` role: the listener the dashboard is served
+ * from when it plays, else the first listener that plays. The host is the one in the address bar.
+ */
+export function playBase(config: unknown, here: { protocol: string; hostname: string; port: string }): string {
+  const listeners = ((config as { http?: { listeners?: Listener[] } } | null)?.http?.listeners ?? []).filter(
+    (l) => !l.roles || l.roles.includes('play'),
+  );
+  const current = Number(here.port || (here.protocol === 'https:' ? 443 : 80));
+  const listener = listeners.find((l) => l.bind && portOf(l.bind) === current) ?? listeners[0];
+  const host = here.hostname.includes(':') ? `[${here.hostname}]` : here.hostname;
+  if (!listener?.bind) return `${here.protocol}//${host}${here.port ? `:${here.port}` : ''}`;
+  const scheme = listener.tls ? 'https' : 'http';
+  const port = portOf(listener.bind);
+  const standard = (scheme === 'https' && port === 443) || (scheme === 'http' && port === 80);
+  return `${scheme}://${host}${port && !standard ? `:${port}` : ''}`;
+}
+
+const DEFAULT_PATH: Record<string, string> = {
+  http_ts: '/play/{id}',
+  hls: '/hls/{id}',
+  dash: '/dash/{id}',
+  preview: '/preview/{id}.jpg',
+};
+
+/** Every address of the stream, in the order of its outputs. */
+export function playUrls(stream: CfgStream, config: unknown, here: { protocol: string; hostname: string; port: string }): PlayUrl[] {
+  const base = playBase(config, here);
+  const out: PlayUrl[] = [];
+  for (const o of stream.outputs ?? []) {
+    const enabled = o.enabled !== false;
+    const path = () => {
+      const custom = typeof o.path === 'string' && o.path !== '' ? o.path : DEFAULT_PATH[o.type];
+      return custom.replaceAll('{id}', stream.id);
+    };
+    const num = (key: string) => (typeof o[key] === 'number' ? (o[key] as number) : undefined);
+    const str = (key: string) => (typeof o[key] === 'string' && o[key] !== '' ? (o[key] as string) : undefined);
+    switch (o.type) {
+      case 'hls':
+        out.push({ group: 'web', protocol: 'HLS', output: o.id, url: `${base}${path().replace(/\/$/, '')}/index.m3u8`, enabled });
+        break;
+      case 'dash':
+        out.push({ group: 'web', protocol: 'DASH', output: o.id, url: `${base}${path().replace(/\/$/, '')}/manifest.mpd`, enabled });
+        break;
+      case 'http_ts':
+        out.push({ group: 'web', protocol: 'HTTP-TS', output: o.id, url: `${base}${path()}`, enabled });
+        break;
+      case 'preview':
+        out.push({ group: 'web', protocol: 'JPEG', output: o.id, url: `${base}${path()}`, enabled });
+        break;
+      case 'srt': {
+        const port = num('port');
+        const streamid = str('streamid');
+        if (str('mode') === 'listener') {
+          const host = here.hostname.includes(':') ? `[${here.hostname}]` : here.hostname;
+          out.push({ group: 'srt', protocol: 'SRT', output: o.id, url: `srt://${host}:${port ?? ''}${streamid ? `?streamid=${streamid}` : ''}`, enabled });
+        } else {
+          out.push({ group: 'push', protocol: 'SRT', output: o.id, url: `srt://${str('host') ?? ''}:${port ?? ''}${streamid ? `?streamid=${streamid}` : ''}`, enabled });
+        }
+        break;
+      }
+      case 'udp':
+        out.push({
+          group: 'push',
+          protocol: o.rtp === true ? 'RTP' : 'UDP',
+          output: o.id,
+          url: `${o.rtp === true ? 'rtp' : 'udp'}://${str('address') ?? ''}:${num('port') ?? ''}`,
+          enabled,
+        });
+        break;
+      default:
+        break;
+    }
+  }
+  return out;
+}
+
+/** Embed code for a player page: HLS plays natively in Safari, DASH needs dash.js. */
+export function embedCode(protocol: string, url: string): string | null {
+  switch (protocol) {
+    case 'HLS':
+      return `<video controls autoplay muted playsinline src="${url}"></video>`;
+    case 'DASH':
+      return `<video id="gammity-player" controls autoplay muted playsinline></video>\n<script src="https://cdn.dashjs.org/latest/dash.all.min.js"></script>\n<script>dashjs.MediaPlayer().create().initialize(document.getElementById('gammity-player'), '${url}', true);</script>`;
+    default:
+      return null;
+  }
+}

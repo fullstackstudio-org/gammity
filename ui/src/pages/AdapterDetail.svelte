@@ -262,17 +262,11 @@
   }
 </script>
 
-{#snippet crumb()}
-  <a class="back" href="#/adapters"><Icon name="back" size={15} /> Back to the adapters</a>
-{/snippet}
-
 {#snippet lead()}
   <div class="lead">
     {#if creating}
-      <h1>New adapter</h1>
       <p class="context">Add a DVB adapter to the config file.</p>
     {:else}
-      <h1>{detail?.name ?? id}</h1>
       <p class="context">
         <span class="mono">{id}</span>
         {#if detail}
@@ -285,7 +279,11 @@
   </div>
 {/snippet}
 
-<PageHeader {crumb} {lead}>
+<PageHeader
+  plain
+  crumbs={[{ label: 'DVB adapters', href: '#/adapters' }, { label: creating ? 'New adapter' : (detail?.name ?? id) }]}
+  {lead}
+>
   {#snippet tabs()}
     <Tabs
       items={tabItems}
@@ -754,21 +752,6 @@
 </div>
 
 <style>
-  .back {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    color: var(--muted);
-    text-decoration: none;
-  }
-  .back:hover {
-    color: var(--accent);
-  }
-  h1 {
-    font-size: 26px;
-    font-weight: 600;
-    line-height: 1.2;
-  }
   .context {
     margin: 4px 0 0;
     display: flex;

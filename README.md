@@ -77,6 +77,7 @@ gammity ships no keys, card data or server addresses, and you are responsible fo
 ## Documentation
 
 - [docs/api.md](docs/api.md): the REST and WebSocket API.
+- [docs/dashboard.md](docs/dashboard.md): the dashboard: navigation, the streams list, the stream page, the config section.
 - [docs/dvb.md](docs/dvb.md): receiving from DVB tuners (satellite, terrestrial, cable): configuration, scanning, running without root, troubleshooting.
 - [docs/cas.md](docs/cas.md): conditional access: BISS, softcam (newcamd) descrambling, BISS output
   scrambling and the DVB Simulcrypt head-end.
@@ -90,7 +91,7 @@ gammity ships no keys, card data or server addresses, and you are responsible fo
   silence, EBU R128 loudness) with events, metrics and alerts; needs ffmpeg.
 - [docs/operations.md](docs/operations.md): installing and updating, TLS, metrics, playlists, "no signal" slates, radio, the mosaic, several servers in one dashboard, logging.
 - [docs/astra-migration.md](docs/astra-migration.md): moving from Cesbo Astra: concepts, config options and API commands mapped to gammity.
-- [docs/import.md](docs/import.md): converting an Astra config (JSON or Lua) with `gammity import astra` or Settings > Tools > Import, and what is mapped or reported.
+- [docs/import.md](docs/import.md): converting an Astra config (JSON or Lua) with `gammity import astra` or Config > Import, and what is mapped or reported.
 - [docs/testing.md](docs/testing.md): tests and the manual checks per release.
 - [docs/releasing.md](docs/releasing.md): cutting a release (changelog, tag, signing).
 - [CHANGELOG.md](CHANGELOG.md): what changed per release.

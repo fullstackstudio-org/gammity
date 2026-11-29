@@ -49,8 +49,8 @@ async function confirmSave(page: Page) {
   await dialog.getByRole('button', { name: /^Save/ }).click();
 }
 
-/** The button that opens the review: "Review & save" on an entity page, "Review changes" in Settings. */
-const reviewButton = (page: Page) => page.getByRole('button', { name: /^Review (changes|& save)$/ });
+/** The button that opens the review dialog: Save, on an entity page and in Settings. */
+const reviewButton = (page: Page) => page.getByRole('button', { name: 'Save', exact: true });
 
 async function reviewAndSave(page: Page) {
   await reviewButton(page).click();
@@ -85,6 +85,76 @@ test('login, stream table and stream detail', async ({ page }) => {
   await expect(page.getByRole('link', { name: 'Duplicate' })).toBeVisible();
 });
 
+test('the status pill sits in the header of every page', async ({ page }) => {
+  await login(page, 'admin');
+  const pill = page.getByRole('status', { name: 'Live numbers' });
+  for (const route of ['/#/streams', '/#/overview', '/#/settings/general', '/#/streams/demo']) {
+    await page.goto(route);
+    await expect(pill).toContainText('Streams');
+    await expect(pill).toContainText('Clients');
+    await expect(pill).toContainText('Uptime');
+    await expect(pill).toContainText(/In .*bit\/s.*Out .*bit\/s/);
+  }
+});
+
+test('stream list: status chips with counts, sort, view toggles and the pagination footer', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/streams');
+  const rows = page.locator('tbody tr.row');
+  await expect(rows.first()).toBeVisible();
+  const total = await rows.count();
+  await expect(page.getByText(new RegExp(`^1.${total} of ${total}$`))).toBeVisible();
+
+  const chips = page.getByRole('group', { name: 'Filter by status' });
+  for (const name of ['Online', 'Waiting', 'Disabled', 'Error']) {
+    await expect(chips.getByRole('button', { name: new RegExp(`^${name} \\(\\d+\\)$`) })).toBeVisible();
+  }
+  // A chip filters; the same chip again turns the filter off.
+  await chips.getByRole('button', { name: /^Error/ }).click();
+  await expect(chips.getByRole('button', { name: /^Error/ })).toHaveAttribute('aria-pressed', 'true');
+  expect(await rows.count()).toBeLessThanOrEqual(total);
+  await chips.getByRole('button', { name: /^Error/ }).click();
+  await expect(rows).toHaveCount(total);
+
+  await page.getByLabel('Sort by').selectOption('name');
+  await expect(page.getByRole('button', { name: /^Ascending|^Descending/ })).toBeVisible();
+  await page.getByLabel('Sort by').selectOption('config');
+
+  await page.getByLabel('Per page').selectOption('25');
+  await page.getByRole('button', { name: 'Compact list' }).click();
+  await expect(page.getByRole('button', { name: 'Compact list' })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Grid' }).click();
+  await expect(page.locator('.raster')).toBeVisible();
+  await page.getByRole('button', { name: 'List', exact: true }).click();
+  await expect(rows.first()).toBeVisible();
+});
+
+test('stream page: playback addresses, sticky footer with Delete and a Save that waits for a change', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/streams/demo/outputs');
+  const urls = page.getByRole('region', { name: 'Playback addresses' });
+  await expect(urls).toContainText('HTTP-TS');
+  await expect(urls).toContainText('/play/demo');
+  await expect(urls.getByRole('button', { name: /^Copy the HTTP-TS address/ })).toBeVisible();
+
+  const footer = page.getByRole('region', { name: 'Unsaved changes' });
+  await expect(footer.getByRole('button', { name: 'Delete stream' })).toBeVisible();
+  await expect(footer.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+  await page.getByRole('link', { name: 'Overview', exact: true }).click();
+  await page.getByLabel('Description', { exact: true }).fill('Typed in the e2e test');
+  await expect(footer.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+  await footer.getByRole('button', { name: 'Discard' }).click();
+  await footer.getByRole('button', { name: 'Yes' }).click();
+  await expect(footer.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+
+  // The sessions of the stream are on the Play sessions tab.
+  await sectionTab(page, 'Play sessions').click();
+  const head = page.getByRole('row').first();
+  for (const name of ['Protocol', 'Address', 'Transmitted', 'Duration', 'Token', 'User', 'User agent']) {
+    await expect(head.getByRole('columnheader', { name, exact: true })).toBeVisible();
+  }
+});
+
 test('create a stream with a UDP input and an HLS output through the form', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/streams');
@@ -93,13 +163,13 @@ test('create a stream with a UDP input and an HLS output through the form', asyn
   await page.getByLabel('Name', { exact: true }).fill('E2E stream');
   // Create mode shows the settings tabs only: there is no live state yet.
   await expect(sectionTab(page, 'Analysis')).toHaveCount(0);
-  await expect(sectionTab(page, 'Sessions')).toHaveCount(0);
+  await expect(sectionTab(page, 'Play sessions')).toHaveCount(0);
 
-  await sectionTab(page, 'Inputs').click();
+  await sectionTab(page, 'Input').click();
   await page.getByLabel(/^Address/).fill('127.0.0.1');
   await page.getByLabel(/^Port/).fill('15000');
 
-  await sectionTab(page, 'Outputs').click();
+  await sectionTab(page, 'Output').click();
   await pick(page, page.getByLabel('Type of the new output'), /^hls\b/);
   await page.getByRole('button', { name: 'Add output' }).click();
   await expect(page.getByRole('region', { name: 'output 1' })).toBeVisible();
@@ -173,7 +243,7 @@ test('secrets stay hidden and are kept when the form is saved without touching t
   await login(page, 'admin');
   await page.goto('/#/streams/+new');
   await page.getByLabel(/^ID/).first().fill('e2e-secret');
-  await sectionTab(page, 'Inputs').click();
+  await sectionTab(page, 'Input').click();
   await pick(page, page.getByLabel('Type of input 1'), /^srt\b/);
   const input = page.getByRole('region', { name: 'input 1' });
   await input.getByLabel(/^Mode/).selectOption('caller');
@@ -198,7 +268,7 @@ test('server problems show at the field', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/streams/+new');
   await page.getByLabel(/^ID/).first().fill('demo');
-  await sectionTab(page, 'Inputs').click();
+  await sectionTab(page, 'Input').click();
   await page.getByLabel(/^Address/).fill('127.0.0.1');
   await page.getByRole('button', { name: 'Create stream' }).click();
   await sectionTab(page, 'Overview').click();
@@ -257,7 +327,7 @@ test('the JSON editor validates and saves with a diff', async ({ page }) => {
   await page.keyboard.press('Meta+End');
   await page.keyboard.type('}');
   await expect(page.getByText(/Not valid JSON/)).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Review and save' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
   await page.getByRole('button', { name: 'Revert edits' }).click();
   await expect(page.getByText(/Not valid JSON/)).toHaveCount(0);
 
@@ -266,7 +336,7 @@ test('the JSON editor validates and saves with a diff', async ({ page }) => {
   const current = streamsInFile().find((s) => s.id === 'demo')?.name ?? '';
   expect(text).toContain(current);
   await page.locator('.cm-content').fill(text.replace(current, 'Edited in the JSON editor'));
-  await page.getByRole('button', { name: 'Review and save' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByRole('dialog').getByRole('group', { name: 'Changes' })).toContainText('Edited in the JSON editor');
   await confirmSave(page);
   await expect(page.getByText(/Config saved/)).toBeVisible();
@@ -275,7 +345,8 @@ test('the JSON editor validates and saves with a diff', async ({ page }) => {
 
 test('users: add, turn off and delete a user', async ({ page }) => {
   await login(page, 'admin');
-  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Main menu' }).getByRole('link', { name: 'Config', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Config sections' }).getByRole('link', { name: 'Auth', exact: true }).click();
   await page.getByRole('navigation', { name: 'Settings categories' }).getByRole('link', { name: 'Users', exact: true }).click();
   await expect(page).toHaveURL(/#\/settings\/users$/);
   await page.getByRole('button', { name: 'Add user' }).first().click();
@@ -295,8 +366,9 @@ test('an observer sees no editing controls', async ({ page }) => {
   await page.goto('/#/streams');
   await expect(page.getByRole('link', { name: 'Add stream' })).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Users', exact: true })).toHaveCount(0);
-  await page.goto('/#/settings');
+  await page.goto('/#/settings/access');
   await expect(page.getByRole('navigation', { name: 'Settings categories' }).getByRole('link', { name: 'Users', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('navigation', { name: 'Config sections' }).getByRole('link', { name: 'Import', exact: true })).toHaveCount(0);
   await page.goto('/#/multiplexes');
   await expect(page.getByRole('link', { name: 'Add multiplex' })).toHaveCount(0);
   await page.goto('/#/streams');
@@ -365,16 +437,34 @@ for (const role of ['operator', 'observer']) {
 
 const settingsMenu = (page: Page) => page.getByRole('navigation', { name: 'Settings categories' });
 
-test('navigation: the header keeps the daily pages, the rest lives in Settings, old addresses redirect', async ({ page }) => {
+test('navigation: the rail holds the sections, the tabs the pages, old addresses redirect', async ({ page }) => {
   await login(page, 'admin');
-  const header = page.getByRole('navigation', { name: 'Main menu' });
-  for (const name of ['Overview', 'Streams', 'Mosaic', 'Multiplexes', 'Adapters', 'Sessions', 'EPG', 'Logs']) {
-    await expect(header.getByRole('link', { name, exact: true })).toBeVisible();
+  // Streams is the start page.
+  await expect(page).toHaveURL(/#\/streams$|\/$/);
+  const rail = page.getByRole('navigation', { name: 'Main menu' });
+  for (const name of ['Streams', 'Statistics', 'Config', 'DVB adapters', 'Mosaic', 'EPG', 'CAS', 'Logs']) {
+    await expect(rail.getByRole('link', { name, exact: true })).toBeVisible();
   }
-  for (const name of ['Users', 'System', 'Config', 'CAS']) {
-    await expect(header.getByRole('link', { name, exact: true })).toHaveCount(0);
+  for (const name of ['Users', 'System', 'Multiplexes', 'Sessions', 'Overview']) {
+    await expect(rail.getByRole('link', { name, exact: true })).toHaveCount(0);
   }
-  await expect(page.getByRole('link', { name: 'Settings', exact: true })).toBeVisible();
+  // Every other page is a tab of its section.
+  const tabs = (label: string) => page.getByRole('navigation', { name: label });
+  await expect(tabs('Streams sections').getByRole('link', { name: 'Multiplexes' })).toBeVisible();
+  await expect(tabs('Streams sections').getByRole('link', { name: 'DVB adapters' })).toBeVisible();
+  await rail.getByRole('link', { name: 'Statistics', exact: true }).click();
+  for (const name of ['Overview', 'Live sessions', 'Statistics']) {
+    await expect(tabs('Statistics sections').getByRole('link', { name, exact: true })).toBeVisible();
+  }
+  await rail.getByRole('link', { name: 'Config', exact: true }).click();
+  for (const name of ['Settings', 'Auth', 'Events / webhooks', 'Integrations', 'Config editor', 'Import']) {
+    await expect(tabs('Config sections').getByRole('link', { name, exact: true })).toBeVisible();
+  }
+  // The rail expands to show its labels.
+  await rail.getByRole('link', { name: 'Streams', exact: true }).click();
+  await page.getByRole('button', { name: 'Expand the menu' }).click();
+  await expect(page.getByRole('button', { name: 'Collapse the menu' })).toHaveAttribute('aria-expanded', 'true');
+  await page.getByRole('button', { name: 'Collapse the menu' }).click();
 
   for (const [old, now] of [
     ['users', 'users'],
@@ -390,6 +480,9 @@ test('navigation: the header keeps the daily pages, the rest lives in Settings, 
   await expect(page.getByRole('heading', { name: 'Logs', exact: true })).toBeVisible();
   await page.goto('/#/softcams');
   await expect(page.getByRole('heading', { name: 'Conditional access' })).toBeVisible();
+  await expect(rail.getByRole('link', { name: 'CAS', exact: true })).toHaveAttribute('aria-current', 'page');
+  // The settings of the softcams and CA systems sit under Config > Integrations.
+  await page.goto('/#/settings/cas');
   await expect(settingsMenu(page).getByRole('link', { name: 'Conditional access' })).toHaveAttribute('aria-current', 'page');
 });
 
@@ -410,7 +503,7 @@ test('settings: change the log level and add an http listener, review the diff a
   await page.goto('/#/settings/logging');
   await expect(page.getByRole('heading', { name: 'Logging', exact: true })).toBeVisible();
   await page.getByLabel(/^Level/).selectOption('debug');
-  await page.getByRole('button', { name: 'Review changes' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByRole('dialog').getByRole('group', { name: 'Changes' })).toContainText('debug');
   await confirmSave(page);
   await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
@@ -474,7 +567,7 @@ test('settings: revoked tokens can be added, and a removal asks for the others a
   // Removing the first one: the other cannot be matched any more and has to be typed again.
   await tokens.getByRole('button', { name: 'Remove Revoked tokens 1' }).click();
   await expect(tokens.getByText(/needs typing again/)).toBeVisible();
-  await page.getByRole('button', { name: 'Review changes' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByText('Type this value again or remove the row.').first()).toBeVisible();
   await tokens.getByRole('textbox', { name: 'Revoked tokens 1' }).fill('revoked-two');
   await reviewAndSave(page);
@@ -513,7 +606,7 @@ test('settings: an observer sees the forms read-only', async ({ page }) => {
   await page.goto('/#/settings/logging');
   await expect(page.getByRole('heading', { name: 'Logging', exact: true })).toBeVisible();
   await expect(page.getByLabel(/^Level/)).toBeDisabled();
-  await expect(page.getByRole('button', { name: 'Review changes' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0);
   await expect(page.getByText(/can look at the configuration but not change it/)).toBeVisible();
 });
 
@@ -556,7 +649,7 @@ test('the review dialog names the impact the server plans, and falls back to the
   );
   await page.goto('/#/settings/logging');
   await page.getByLabel(/^Ring size/).fill('1234');
-  await page.getByRole('button', { name: 'Review changes' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(dialog.getByRole('alert').filter({ hasText: 'This change restarts gammity' })).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Save and restart gammity' })).toBeVisible();
   await dialog.getByRole('button', { name: 'Back to editing' }).click();
@@ -564,7 +657,7 @@ test('the review dialog names the impact the server plans, and falls back to the
   // An older server without the plan endpoint: just the diff.
   await page.unroute('**/api/v1/config/plan');
   await page.route('**/api/v1/config/plan', (route) => route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ ok: false, error: { code: 'not_found', message: 'no' } }) }));
-  await page.getByRole('button', { name: 'Review changes' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(dialog.getByRole('group', { name: 'Changes' })).toContainText('1234');
   await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeVisible();
 });
@@ -667,7 +760,7 @@ test('edit an output on the Outputs tab: review the impact, save, and the live s
   const card = page.getByRole('region', { name: 'output 1' });
   // The live state of the output sits on top of its own settings.
   await expect(card.locator('[data-output="ts"]')).toBeVisible();
-  await expect(unsavedBar(page)).toHaveCount(0);
+  await expect(unsavedBar(page)).not.toContainText('unsaved change');
 
   await card.getByLabel(/^Max clients/).fill('7');
   await expect(unsavedBar(page)).toContainText('1 unsaved change');
@@ -681,7 +774,7 @@ test('edit an output on the Outputs tab: review the impact, save, and the live s
   // Saving keeps the page and the live state; the bar goes away.
   await expect(card.locator('[data-output="ts"]')).toBeVisible();
   await expect(card.getByLabel(/^Max clients/)).toHaveValue('7');
-  await expect(unsavedBar(page)).toHaveCount(0);
+  await expect(unsavedBar(page)).not.toContainText('unsaved change');
 });
 
 test('changes on two tabs are saved together in one request', async ({ page }) => {
@@ -692,14 +785,14 @@ test('changes on two tabs are saved together in one request', async ({ page }) =
   });
   await page.goto('/#/streams/demo');
   await page.getByLabel('Name', { exact: true }).fill('Two tabs');
-  await sectionTab(page, 'Outputs').click();
+  await sectionTab(page, 'Output').click();
   await page.getByRole('region', { name: 'output 1' }).getByLabel(/^Max clients/).fill('9');
 
   await expect(unsavedBar(page)).toContainText('2 unsaved changes');
   // The tabs that hold changes carry a dot.
   await expect(sectionTab(page, 'Overview').getByRole('img', { name: 'unsaved changes' })).toBeVisible();
-  await expect(sectionTab(page, 'Outputs').getByRole('img', { name: 'unsaved changes' })).toBeVisible();
-  await expect(sectionTab(page, 'Inputs').getByRole('img', { name: 'unsaved changes' })).toHaveCount(0);
+  await expect(sectionTab(page, 'Output').getByRole('img', { name: 'unsaved changes' })).toBeVisible();
+  await expect(sectionTab(page, 'Input').getByRole('img', { name: 'unsaved changes' })).toHaveCount(0);
 
   await reviewAndSave(page);
   await expect(page.getByText('Stream demo saved.')).toBeVisible();
@@ -719,7 +812,7 @@ test('discard throws the unsaved changes of every tab away', async ({ page }) =>
   await unsavedBar(page).getByRole('button', { name: 'Discard' }).click();
   await unsavedBar(page).getByRole('button', { name: 'Yes' }).click();
   await expect(name).toHaveValue(before);
-  await expect(unsavedBar(page)).toHaveCount(0);
+  await expect(unsavedBar(page)).not.toContainText('unsaved change');
 });
 
 test('leaving a page with unsaved changes asks first; moving between its tabs does not', async ({ page }) => {
@@ -742,7 +835,7 @@ test('leaving a page with unsaved changes asks first; moving between its tabs do
     asked = `unexpected: ${d.message()}`;
     void d.dismiss();
   });
-  await sectionTab(page, 'Inputs').click();
+  await sectionTab(page, 'Input').click();
   await expect(page).toHaveURL(/#\/streams\/demo\/inputs$/);
   await sectionTab(page, 'Overview').click();
   await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Unsaved name');
@@ -763,7 +856,7 @@ test('an observer sees the settings as plain values, without form controls or a 
   await expect(card).toContainText('Max clients');
   await expect(card.locator('input, select, textarea')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Add output' })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: /^Review/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0);
   await expect(unsavedBar(page)).toHaveCount(0);
   await expect(page.getByText(/can look at the configuration but not change it/)).toBeVisible();
 

@@ -222,7 +222,7 @@ the embedded key.
 
 With `settings.update_check` on (the default) the server asks the GitHub releases API for the latest release a
 minute after start-up and then every 12 hours (an hour after a failed attempt). When a newer release exists the
-top bar shows "Update vX.Y.Z" with the command to run, `GET /api/v1/system/update` reports the details and the
+header of every page shows "Update vX.Y.Z" with the command to run, `GET /api/v1/system/update` reports the details and the
 `system.stats` WebSocket frames carry `update`. The check never downloads or installs anything, sends nothing but
 the API request (no telemetry), and failures are logged once as a warning and then at debug level; streaming is
 never affected. Turn it off on hosts without internet access, or if you prefer not to contact GitHub at all:
@@ -462,13 +462,13 @@ dashboard's Content-Security-Policy admits the hosts of configured picture URLs 
 problems first, hide the names). Each cell is the preview picture, else the stream picture, else a calm
 placeholder that says why there is none; a stream with an error gets a red frame and "No signal". Pictures
 refresh when the server announces a new one (`stream.preview`), so the wall costs no polling; only cells on
-screen load pictures. "Full screen" hides the top bar and the tally ribbon (Escape or "Leave full screen"
+screen load pictures. "Full screen" hides the navigation rail and the page header (Escape or "Leave full screen"
 returns); `#/mosaic?kiosk=1` opens the wall in that mode for a screen that shows it all day. The settings are
 kept per browser.
 
 ## Several servers in one dashboard
 
-`ui.servers` lists other gammity instances. The dashboard then shows a server switcher in the top bar; choosing a
+`ui.servers` lists other gammity instances. The dashboard then shows a server switcher in the page header and a Servers item in the rail; choosing a
 server makes every page show that server, talking to its API directly with an API token. "All servers…" in the
 switcher opens a page with every server's streams online, errors, sessions, version and uptime.
 

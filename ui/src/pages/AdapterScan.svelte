@@ -246,14 +246,14 @@
   const stepIndex = $derived(step === 'done' ? STEPS.length : STEPS.findIndex((s) => s.key === step));
 </script>
 
-{#snippet crumb()}
-  <a class="back" href={adapterHref(id, 'services')}><Icon name="back" size={15} /> Back to the adapter</a>
-{/snippet}
-
 <PageHeader
-  title="Scan for services"
-  context={detail ? `${detail.name ?? id}: find the services on ${detail.tune} and make streams of them.` : 'Find services and make streams of them.'}
-  {crumb}
+  plain
+  crumbs={[
+    { label: 'DVB adapters', href: '#/adapters' },
+    { label: detail?.name ?? id, href: adapterHref(id, 'services') },
+    { label: 'Scan for services' },
+  ]}
+  context={detail ? `Find the services on ${detail.tune} and make streams of them.` : 'Find services and make streams of them.'}
 />
 
 <div class="pg">
@@ -339,16 +339,6 @@
 </div>
 
 <style>
-  .back {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    color: var(--muted);
-    text-decoration: none;
-  }
-  .back:hover {
-    color: var(--accent);
-  }
   .box {
     padding: 16px;
   }

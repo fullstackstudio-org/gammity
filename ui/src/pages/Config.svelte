@@ -217,6 +217,36 @@
   function jump(path: string) {
     editor?.reveal(path);
   }
+
+  let fileInput = $state<HTMLInputElement>();
+
+  /** The text in the editor as a file (secrets stay hidden: they show as `***`). */
+  function download() {
+    const blob = new Blob([text.endsWith('\n') ? text : `${text}\n`], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'gammity-config.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  /** Loads a file into the editor; nothing is saved until Save and the review. */
+  async function upload(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    if (file.size > 8 * 1024 * 1024) {
+      toasts.show('bad', 'That file is too large for a config (8 MB at most).');
+      return;
+    }
+    text = await file.text();
+    validated = null;
+    toasts.show('ok', `Loaded ${file.name} into the editor. Check it, then save.`, 6000);
+  }
 </script>
 
 <PageHeader title="Raw JSON" context="The whole config as JSON, for what the forms do not cover. The file on disk stays the source of truth." />
@@ -316,6 +346,11 @@
         <button type="button" class="btn small" onclick={() => void navigator.clipboard?.writeText(text)}>
           <Icon name="copy" size={14} /> Copy
         </button>
+        <button type="button" class="btn small" onclick={download}>Download config</button>
+        {#if editable}
+          <button type="button" class="btn small" disabled={saving} onclick={() => fileInput?.click()}>Upload config</button>
+          <input bind:this={fileInput} type="file" accept="application/json,.json" class="sr-only" tabindex="-1" aria-label="Config file to load into the editor" onchange={upload} />
+        {/if}
       </div>
       <div class="ed">
         <JsonEditor bind:this={editor} bind:text issues={editorIssues} readonly={!editable || saving} label="Config JSON" />
@@ -355,7 +390,7 @@
           </button>
           <button type="button" class="btn" disabled={!dirty} onclick={revert}>Revert edits</button>
           <span class="sp"></span>
-          <button type="button" class="btn primary" disabled={!dirty || !!syntaxError} onclick={startReview}>Review and save</button>
+          <button type="button" class="btn primary" disabled={!dirty || !!syntaxError} onclick={startReview}>Save</button>
         </div>
       {/if}
     </div>

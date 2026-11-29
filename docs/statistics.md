@@ -1,8 +1,8 @@
 # Session statistics
 
 gammity records one line for every client session that ends (HTTP-TS, HLS, DASH and SRT
-viewers): who watched what, for how long and how much. The records feed the **Statistics** tab on
-the Sessions page, the `/api/v1/stats/*` endpoints and a CSV export, for example for billing. There
+viewers): who watched what, for how long and how much. The records feed the **Statistics** tab in the
+Statistics section of the dashboard (next to Live sessions), the `/api/v1/stats/*` endpoints and a CSV export, for example for billing. There
 is no database: the records are plain JSON Lines files.
 
 ## Settings

@@ -89,14 +89,16 @@
   );
 </script>
 
-<PageHeader title="Adapters" context="DVB frontends that stay tuned to one transponder. Streams read their services from them.">
+<PageHeader
+  title="DVB adapters"
+  context="Frontends that stay tuned to one transponder. Streams read their services from them."
+  add={live.canEditConfig ? { href: newAdapterHref(), label: 'Add adapter' } : undefined}
+>
   {#snippet tabs()}
     <Tabs items={tabItems} current={view} href={tabHref} label="Adapter sections" />
   {/snippet}
   {#snippet actions()}
-    {#if live.canEditConfig}
-      <a class="btn primary" href={newAdapterHref()}><Icon name="plus" size={15} /> Add adapter</a>
-    {:else if live.adaptersLoaded}
+    {#if !live.canEditConfig && live.adaptersLoaded}
       <span class="t-small" role="note">Adapters can only be added by an administrator when the config is writable.</span>
     {/if}
   {/snippet}

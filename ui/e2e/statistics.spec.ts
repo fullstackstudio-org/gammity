@@ -67,10 +67,10 @@ test('statistics: open the tab, filter, group and download the CSV', async ({ pa
   await login(page, 'admin');
   await page.goto('/#/sessions');
   await expect(page.getByRole('heading', { name: 'Sessions', exact: true })).toBeVisible();
-  await page.getByRole('navigation', { name: 'Sessions sections' }).getByRole('link', { name: 'Statistics' }).click();
+  await page.getByRole('navigation', { name: 'Statistics sections' }).getByRole('link', { name: 'Statistics' }).click();
   await expect(page).toHaveURL(/#\/sessions\/statistics$/);
-  // The header keeps its place: Sessions is still the lit page.
-  await expect(page.getByRole('navigation', { name: 'Main menu' }).getByRole('link', { name: 'Sessions', exact: true })).toBeVisible();
+  // The rail keeps its place: Statistics is still the lit section.
+  await expect(page.getByRole('navigation', { name: 'Main menu' }).getByRole('link', { name: 'Statistics', exact: true })).toHaveAttribute('aria-current', 'page');
 
   // Only the sessions of the two seeded users, so other tests cannot change the numbers.
   await page.getByLabel('User', { exact: true }).fill('e2e-ann,e2e-bob');

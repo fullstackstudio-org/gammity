@@ -9,6 +9,7 @@
   import { describePath } from '../lib/pathlabel';
   import type { ConfigView, WriteResult } from '../lib/api-types';
   import { api, ApiFailure, errorText } from '../lib/api';
+  import { downloadJson } from '../lib/bulk.svelte';
   import { live } from '../lib/live.svelte';
   import { toasts } from '../lib/toast.svelte';
   import { casHref } from '../lib/router.svelte';
@@ -295,6 +296,13 @@
     <p class="t-small lead">The overview of these servers, with their stream counts, is on the <a href="#/servers">All servers</a> page.</p>
   {/if}
 
+  {#if section.key === 'http' || section.key === 'rtmp'}
+    <div class="note" role="note">
+      <Icon name="warn" size={16} />
+      <span>Changing the network settings can cut you off: if you move or remove the listener this dashboard is served from, you lose access until the config file is fixed on the host.</span>
+    </div>
+  {/if}
+
   {#if restart.length > 0}
     <div class="note" role="status">
       <Icon name="warn" size={16} />
@@ -395,8 +403,9 @@
         <footer class="bar">
           <span class="t-small">{#if saving}Saving.{:else if dirty}You have unsaved changes.{:else}No changes.{/if}</span>
           <span class="sp"></span>
+          <button type="button" class="btn" title="The running config; secrets are hidden" onclick={() => downloadJson('gammity-config.json', live.configRaw)}>Download config</button>
           <button type="button" class="btn" disabled={!dirty || saving} onclick={revert}>Revert</button>
-          <button type="submit" class="btn primary" disabled={!dirty || saving}>Review changes</button>
+          <button type="submit" class="btn primary" disabled={!dirty || saving}>Save</button>
         </footer>
       {/if}
     </form>
@@ -467,9 +476,15 @@
     font-size: 13.5px;
   }
   .body {
-    display: flex;
-    flex-direction: column;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 16px;
+    align-items: start;
+  }
+  @media (max-width: 1150px) {
+    .body {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
   .group {
     padding: 16px 20px 20px;
@@ -498,6 +513,7 @@
     gap: 14px;
   }
   .bar {
+    grid-column: 1 / -1;
     position: sticky;
     bottom: 0;
     display: flex;

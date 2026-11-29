@@ -62,7 +62,7 @@ test.beforeAll(async ({ playwright }) => {
 
 test('the adapter list shows lock and SNR, and a lost lock appears within seconds', async ({ page }) => {
   await login(page, 'admin');
-  await page.getByRole('link', { name: 'Adapters', exact: true }).first().click();
+  await page.getByRole('link', { name: 'DVB adapters', exact: true }).first().click();
   const t1 = page.locator('tr[data-adapter="t1"]');
   await expect(t1).toBeVisible();
   await expect(t1.getByText('Locked')).toBeVisible();
@@ -119,7 +119,7 @@ test('an adapter and a DVB stream are made through the editors', async ({ page }
   expect(made?.inputs[0]).toMatchObject({ type: 'dvb', adapter: 't1', pnr: 103 });
 
   // The input row of the stream shows the state of its adapter.
-  await page.getByRole('link', { name: 'Inputs', exact: true }).click();
+  await page.getByRole('link', { name: 'Input', exact: true }).click();
   await expect(page.getByRole('link', { name: /Locked/ })).toBeVisible();
 });
 
@@ -135,7 +135,7 @@ test('edit an adapter in place: tuning next to the live signal, filters next to 
   await page.getByLabel(/^Lock timeout/).fill('45');
   await expect(page.getByRole('region', { name: 'Unsaved changes' })).toContainText('2 unsaved changes');
 
-  await page.getByRole('button', { name: 'Review & save' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('group', { name: 'Changes' })).toContainText('27501');
   await dialog.getByRole('button', { name: /^Save/ }).click();
@@ -143,7 +143,7 @@ test('edit an adapter in place: tuning next to the live signal, filters next to 
   const s1 = fileConfig().adapters?.find((a) => a.id === 's1') as unknown as { tune: { symbol_rate: number }; lock_timeout_s: number };
   expect(s1.tune.symbol_rate).toBe(27501);
   expect(s1.lock_timeout_s).toBe(45);
-  await expect(page.getByRole('region', { name: 'Unsaved changes' })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Unsaved changes' })).not.toContainText('unsaved change');
   await expect(page.getByRole('region', { name: 'Demux filters' })).toBeVisible();
 });
 

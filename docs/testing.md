@@ -306,9 +306,9 @@ before sending, the multiplex comes on air with both services, a service is remo
 back), server problems at their field, secrets that stay hidden and are kept, two browsers editing one stream
 (the second gets the conflict message, re-applies and both changes end up in the file), the JSON editor with its
 review step, user management and an observer without editing controls. The settings of a stream, a multiplex and
-an adapter are edited in place on their pages, next to the live state: the tests change an output on the Outputs
+an adapter are edited in place on their pages, next to the live state: the tests change an output on the Output
 tab (the live state stays on screen), change two tabs and save once (one request, a dot on each changed tab, the
-count in the bar at the bottom), discard, the question before leaving a page with unsaved changes, an observer who
+count in the footer), discard, the question before leaving a page with unsaved changes, an observer who
 sees plain values and no controls, the old `/edit` addresses redirecting to the page, renaming a stream from the
 Overview tab, and a multiplex edited the same way. Everything is local; no real stream
 addresses and no mail are involved.
@@ -358,7 +358,7 @@ Deviations found on a specific box go in this section, with the box model and fi
 ### RTMP from OBS Studio
 
 1. Configure a stream with an RTMP listener input (see [rtmp.md](rtmp.md)) with a `key`, and an HLS or HTTP-TS
-   output. Open the stream's Inputs tab in the dashboard: the RTMP panel shows the server URL and, while the key is
+   output. Open the stream's Input tab in the dashboard: the RTMP panel shows the server URL and, while the key is
    in the form, the stream key to copy.
 2. In OBS: Settings, Stream, Service "Custom", Server `rtmp://<host>/live` (or `rtmps://<host>:<port>/live` for an
    RTMPS listener), Stream Key `<name>?key=<key>`. Start streaming.

@@ -19,7 +19,8 @@ function write(key: string, value: string) {
   }
 }
 
-export type StreamView = 'lijst' | 'raster';
+/** The stream list as a table (`lijst`), a one-line table (`compact`) or tiles (`raster`). */
+export type StreamView = 'lijst' | 'compact' | 'raster';
 export type StreamFilter = 'all' | StreamState;
 /** Size of the tiles in the grid: more small ones or fewer big ones. */
 export type TileSize = 's' | 'm' | 'l';
@@ -29,8 +30,13 @@ function readTileSize(): TileSize {
   return v === 's' || v === 'l' ? v : 'm';
 }
 
+function readView(): StreamView {
+  const v = read('gammity-streamview');
+  return v === 'raster' || v === 'compact' ? v : 'lijst';
+}
+
 class Prefs {
-  streamView = $state<StreamView>(read('gammity-streamview') === 'raster' ? 'raster' : 'lijst');
+  streamView = $state<StreamView>(readView());
   /** Not persisted: the Overview panel set it to jump to the faulty streams. */
   streamFilter = $state<StreamFilter>('all');
 

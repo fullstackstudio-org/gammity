@@ -92,11 +92,13 @@
   );
 </script>
 
-<PageHeader title="Multiplexes" context="Several streams combined into one constant-bitrate transport stream, with its own network, channel numbers and outputs.">
+<PageHeader
+  title="Multiplexes"
+  context="Several streams combined into one constant-bitrate transport stream."
+  add={live.canEditConfig ? { href: newMuxHref(), label: 'Add multiplex' } : undefined}
+>
   {#snippet actions()}
-    {#if live.canEditConfig}
-      <a class="btn primary" href={newMuxHref()}><Icon name="plus" size={15} /> Add multiplex</a>
-    {:else if auth.canAdmin}
+    {#if !live.canEditConfig && auth.canAdmin}
       <span class="t-small" role="note">The configuration is read-only on this server, so multiplexes cannot be added or edited here.</span>
     {/if}
   {/snippet}

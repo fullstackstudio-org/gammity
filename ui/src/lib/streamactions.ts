@@ -54,3 +54,15 @@ export async function deleteStream(id: string, name: string): Promise<boolean> {
     return false;
   }
 }
+
+/** Restarts the stream task and its inputs; returns whether it worked. */
+export async function restartStream(id: string, name: string): Promise<boolean> {
+  try {
+    await api.post(`/streams/${encodeURIComponent(id)}/restart`);
+    toasts.show('ok', `Stream ${name} restarted.`);
+    return true;
+  } catch (e) {
+    toasts.show('bad', `Stream ${name} not restarted: ${errorText(e)}`);
+    return false;
+  }
+}
