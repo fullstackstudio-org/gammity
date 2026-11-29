@@ -17,10 +17,12 @@
   import FormScope from '../lib/form/FormScope.svelte';
   import { DETAIL_KEEP, live, OUT_SIDE } from '../lib/live.svelte';
   import { muxHref, newStreamHref, router, streamHref, streamTabs, type StreamTab } from '../lib/router.svelte';
+  import { playUrls } from '../lib/playurls';
   import { usedIn } from '../lib/muxcfg';
   import { deleteStream, setStreamEnabled, switchReason } from '../lib/streamactions';
   import { toasts } from '../lib/toast.svelte';
   import AdvancedJson from '../lib/components/AdvancedJson.svelte';
+  import CaBadge from '../lib/components/CaBadge.svelte';
   import Chart, { type ChartSeries } from '../lib/components/Chart.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
   import DescramblePanel from '../lib/components/DescramblePanel.svelte';
@@ -31,6 +33,8 @@
   import LogView from '../lib/components/LogView.svelte';
   import NowNext from '../lib/components/NowNext.svelte';
   import OutputStatus from '../lib/components/OutputStatus.svelte';
+  import PlayEmbed from '../lib/components/PlayEmbed.svelte';
+  import PlayUrls from '../lib/components/PlayUrls.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
   import PidTable from '../lib/components/PidTable.svelte';
   import AdBreakControl from '../lib/components/AdBreakControl.svelte';
@@ -39,6 +43,7 @@
   import PictureControl from '../lib/components/PictureControl.svelte';
   import PreviewFrame from '../lib/components/PreviewFrame.svelte';
   import ScramblePanel from '../lib/components/ScramblePanel.svelte';
+  import QualityBadge from '../lib/components/QualityBadge.svelte';
   import QualityPanel from '../lib/components/QualityPanel.svelte';
   import RtmpPanel from '../lib/components/RtmpPanel.svelte';
   import SessionsTable from '../lib/components/SessionsTable.svelte';
@@ -340,24 +345,49 @@
   const moreProblems = $derived(moreKeys.some((k) => (s.ctx?.under(k) ?? 0) > 0));
 
   const title = $derived(creating ? (from ? `Duplicate ${from}` : 'New stream') : '');
+
+  /** Every address the stream's outputs expose, from the config and the listeners. */
+  const urls = $derived(
+    cfg && watched ? playUrls(cfg, live.configRaw, { protocol: window.location.protocol, hostname: window.location.hostname, port: window.location.port }) : [],
+  );
+
+  /** The tracks of an analyzer as short lines: `v1 H.264 (4.80 Mbit/s)`. */
+  function mediaLines(a: AnalyzerInfo | null | undefined): string[] {
+    if (!a) return [];
+    const count: Record<string, number> = {};
+    const out: string[] = [];
+    for (const p of a.pids) {
+      const prefix = { video: 'v', audio: 'a', subtitle: 's', teletext: 't' }[p.kind as string];
+      if (!prefix) continue;
+      count[prefix] = (count[prefix] ?? 0) + 1;
+      out.push(`${prefix}${count[prefix]} ${p.codec ?? p.label}${p.language ? ` ${p.language}` : ''} (${bitrate(p.bitrate_bps)})`);
+    }
+    return out;
+  }
+  const inputMedia = $derived(mediaLines(detail?.inputs.find((i) => i.active)?.analyzer));
+  const outputMedia = $derived(mediaLines(detail?.output_analyzer));
+
+  /** Static or on demand: the `on_demand` setting of the draft (the Save button writes it). */
+  const onDemand = $derived(Boolean(s.draft?.on_demand));
+  function setOnDemand(on: boolean) {
+    if (!s.loaded || !s.editable || on === onDemand) return;
+    s.draft.on_demand = on ? {} : null;
+  }
   const liveInput = (item: Record<string, unknown>): InputInfo | undefined => detail?.inputs.find((i) => i.id === item?.id);
   const liveOutput = (item: Record<string, unknown>): OutputInfo | undefined => detail?.outputs.find((o) => o.id === item?.id);
 </script>
 
-{#snippet crumb()}
-  <a href="#/streams" class="back"><Icon name="back" size={14} /> All streams</a>
-{/snippet}
-
 {#snippet lead()}
   {#if creating}
-    <h1 class="title display">{title}</h1>
     <p class="context">{from ? 'A copy of this stream; nothing is saved until you create it.' : 'Add a stream to the config file.'}</p>
   {:else if row}
-    <h1 class="title display">{row.name}</h1>
     <div class="idline">
       <span class="mono">{row.id}</span>
       {#each row.tags as t (t)}<span class="tag">{t}</span>{/each}
       {#if row.description}<span class="t-small">{row.description}</span>{/if}
+      {#if auth.canAdmin && live.canEditConfig}
+        <a class="dup" href={newStreamHref(watched ?? undefined)}><Icon name="copy" size={14} /> Duplicate</a>
+      {/if}
     </div>
     {#if used.length > 0}
       <div class="usedin t-small">
@@ -368,35 +398,6 @@
       </div>
     {/if}
     {#if guide}<NowNext source={guide.source} channel={guide.channel} />{/if}
-    {#if auth.canOperate}
-      <div class="edits" role="group" aria-label="Manage this stream">
-        <span class="onoff">
-          <Switch
-            checked={row.enabled}
-            label="Turn this stream {row.enabled ? 'off' : 'on'}"
-            disabledReason={switchReason()}
-            onchange={(next) => void setStreamEnabled(watched ?? '', row.name, next)}
-          />
-          <span class="t-label">{row.enabled ? 'On' : 'Off'}</span>
-        </span>
-        {#if !auth.canAdmin}
-          <!-- Operators can only turn streams on and off. -->
-        {:else if live.canEditConfig}
-          <a class="btn" href={newStreamHref(watched ?? undefined)}><Icon name="copy" size={15} /> Duplicate</a>
-          <ConfirmButton
-            label="Delete"
-            confirmText="Delete this stream from the config?"
-            danger
-            busy={removing}
-            onconfirm={remove}
-          >
-            {#snippet icon()}<Icon name="trash" size={15} />{/snippet}
-          </ConfirmButton>
-        {/if}
-      </div>
-    {/if}
-  {:else}
-    <h1 class="title display">{id}</h1>
   {/if}
 {/snippet}
 
@@ -409,7 +410,30 @@
   />
 {/snippet}
 
-<PageHeader {crumb} lead={missing || s.missing ? undefined : lead} title={missing || s.missing ? (id ?? 'Stream') : undefined} tabs={missing || s.missing ? undefined : tabsRow} />
+{#snippet removeBtn()}
+  {#if auth.canAdmin && live.canEditConfig}
+    <ConfirmButton
+      label="Delete stream"
+      confirmText="Delete this stream from the config?"
+      danger
+      busy={removing}
+      onconfirm={remove}
+    >
+      {#snippet icon()}<Icon name="trash" size={15} />{/snippet}
+    </ConfirmButton>
+  {/if}
+{/snippet}
+
+<PageHeader
+  plain
+  crumbs={[
+    { label: 'Streams', href: '#/streams' },
+    { label: creating ? title : (row?.name ?? id ?? 'Stream'), href: !creating && !missing && !s.missing ? streamHref(watched ?? '') : undefined },
+    ...(!missing && !s.missing ? [{ label: streamTabs.find((t) => t.key === tab)?.label ?? 'Overview' }] : []),
+  ]}
+  lead={missing || s.missing ? undefined : lead}
+  tabs={missing || s.missing ? undefined : tabsRow}
+/>
 
 <div class="pg" class:stale={live.stale}>
   {#if missing || s.missing}
@@ -442,114 +466,17 @@
     {/snippet}
 
     {#if tab === 'overview'}
-      {#if row}
-        <div class="hero">
-        <div class="preview">
-          <PreviewFrame {row} large />
-          <PictureControl {row} />
-        </div>
-
-        <div class="panel health">
-          <div class="h-top">
-            <div class="h-status">
-              <span class="st"><StatusMark status={row.status} size={13} /></span>
-              {#if row.status === 'onair' && row.online_since_ms}
-                <span class="t-small num">for {duration((live.now - row.online_since_ms) / 1000)}</span>
-              {/if}
-            </div>
-            {#if auth.canOperate}
-              <ConfirmButton
-                label="Restart stream"
-                confirmText="Restart this stream?"
-                busy={restarting}
-                disabled={!row.enabled}
-                title={row.enabled ? 'Restart the stream task and its inputs' : 'The stream is off'}
-                onconfirm={restart}
-              >
-                {#snippet icon()}<Icon name="restart" size={15} />{/snippet}
-              </ConfirmButton>
-            {/if}
-          </div>
-          {#if row.issue}<p class="issue">{capital(row.issue)}. Check the source or switch to a backup input.</p>{/if}
-
-          <div class="h-chart">
-            <div class="t-label">Bit rate, last 60 seconds</div>
-            <div class="big num">{row.status === 'off' ? '-' : bitrate(row.bitrate_bps)}</div>
-            <Chart
-              times={chartTimes}
-              series={rateSeries}
-              domain={[live.now - 60_000, live.now]}
-              height={112}
-              left={{ kind: 'rate', perUnit: 1000 }}
-              empty="Collecting bit rate samples."
-              label="Bit rate of the last 60 seconds"
-            />
-          </div>
-
-          <dl class="facts">
-            <div>
-              <dt>CC errors</dt>
-              <dd class="num" class:bad={row.cc_errors_1m > 0}>{int(row.cc_errors_1m)} <span class="t-small">in the last minute, {int(row.cc_errors)} in total</span></dd>
-            </div>
-            <div>
-              <dt>Active input</dt>
-              <dd>
-                {#if row.active_input}
-                  {row.active_input.id} <span class="t-small">{row.active_input.kind}{priority ? `, priority ${priority.index + 1} of ${priority.total}` : ''}</span>
-                {:else}
-                  <span class="bad">None</span>
-                {/if}
-              </dd>
-            </div>
-            <div>
-              <dt>Viewers</dt>
-              <dd class="num">{int(row.sessions)} <span class="t-small">{row.outputs_running} of {row.outputs_total} outputs running</span></dd>
-            </div>
-            <div>
-              <dt>Restarts</dt>
-              <dd class="num" class:warn={row.restarts > 0}>{int(row.restarts)} <span class="t-small">{row.scrambled ? 'scrambled' : 'not scrambled'}</span></dd>
-            </div>
-          </dl>
-        </div>
-      </div>
-
-
-        {#if auth.canOperate && watched && cfg?.processing?.scte35?.insert}
-          <AdBreakControl streamId={watched} {events} />
-        {/if}
-
-        {#if detail}
-        {#if detail.warnings.length > 0}
-          <div class="panel warnbox">
-            <strong>Check the config:</strong>
-            <ul>
-              {#each detail.warnings as w (w)}<li>{w}</li>{/each}
-            </ul>
-          </div>
-        {/if}
-        {#if id}<QualityPanel {id} quality={detail.quality} />{/if}
-        <div class="panel chainbox">
-          <div class="panel-head">Signal chain</div>
-          <div class="chainpad">
-            <SignalChain {row} {detail} {cfg} {outputRates} spark={sparkValues} />
-          </div>
-        </div>
-      {:else if !failure}
-        <div class="panel gone muted">Loading the signal chain.</div>
-      {/if}
-      {/if}
-
       {#snippet general()}
         <SettingsPanel
-          title="General"
+          title="Stream"
           intro={creating ? 'A stream needs an id and at least one input; the rest can wait.' : undefined}
         >
-          <div class="fgrid">
+          <div class="fgrid top">
             <Field node={s.props.id} bind:value={s.draft.id} path="id" required />
             <Field node={s.props.name} bind:value={s.draft.name} path="name" />
             <Field node={s.props.description} bind:value={s.draft.description} path="description" />
-            <Field node={s.props.tags} bind:value={s.draft.tags} path="tags" />
             <Field node={s.props.category} bind:value={s.draft.category} path="category" />
+            <Field node={s.props.tags} bind:value={s.draft.tags} path="tags" />
           </div>
           {#if s.renamed}
             <p class="note">
@@ -560,10 +487,14 @@
           {#if creating}
             <Field node={s.props.enabled} bind:value={s.draft.enabled} path="enabled" label="Enabled (the stream runs)" />
           {/if}
+        </SettingsPanel>
+      {/snippet}
+      {#snippet moreSettings()}
+        <SettingsPanel title="Operation">
           <Field node={s.props.on_demand} bind:value={s.draft.on_demand} path="on_demand" label="Start only while someone is watching" />
         </SettingsPanel>
         {#if moreKeys.length > 0 && (moreSet || !!s.editable)}
-          <details class="panel more" open={moreSet || moreProblems}>
+          <details class="panel more" open={moreProblems}>
             <summary>More settings</summary>
             <div class="fgrid">
               {#each moreKeys as key (key)}
@@ -574,6 +505,140 @@
         {/if}
       {/snippet}
       {@render settingsOnly(general)}
+
+      {#if row}
+        <div class="hero">
+          <section class="panel ctl" aria-label="Control and preview">
+            <div class="ctl-bar">
+              {#if auth.canOperate}
+                <button
+                  type="button"
+                  class="btn"
+                  disabled={switchReason() !== undefined}
+                  title={switchReason()}
+                  onclick={() => void setStreamEnabled(watched ?? '', row.name, !row.enabled)}
+                >
+                  {row.enabled ? 'Disable' : 'Enable'}
+                </button>
+                <ConfirmButton
+                  label="Restart"
+                  confirmText="Restart this stream?"
+                  busy={restarting}
+                  disabled={!row.enabled}
+                  title={row.enabled ? 'Restart the stream task and its inputs' : 'The stream is off'}
+                  onconfirm={restart}
+                >
+                  {#snippet icon()}<Icon name="restart" size={15} />{/snippet}
+                </ConfirmButton>
+              {/if}
+              <div class="seg mode" role="group" aria-label="Mode">
+                <button type="button" aria-pressed={!onDemand} disabled={!s.editable} onclick={() => setOnDemand(false)}>Static</button>
+                <button type="button" aria-pressed={onDemand} disabled={!s.editable} onclick={() => setOnDemand(true)}>On demand</button>
+              </div>
+            </div>
+            <div class="preview">
+              <PreviewFrame {row} large />
+              <PictureControl {row} />
+            </div>
+            <PlayEmbed {urls} />
+          </section>
+
+          <section class="panel health" aria-label="Status">
+            <div class="h-top">
+              <div class="h-status">
+                <span class="chip-st st-{row.status}"><StatusMark status={row.status} size={11} /></span>
+                {#if row.status === 'onair' && row.online_since_ms}
+                  <span class="t-small num">for {duration((live.now - row.online_since_ms) / 1000)}</span>
+                {/if}
+                <CaBadge ca={row.ca} />
+                <QualityBadge quality={row.quality} />
+              </div>
+            </div>
+            {#if row.issue}<p class="issue">{capital(row.issue)}. Check the source or switch to a backup input.</p>{/if}
+
+            <dl class="facts">
+              <div>
+                <dt>Bit rate</dt>
+                <dd class="num">{row.status === 'off' ? '-' : bitrate(row.bitrate_bps)}</dd>
+              </div>
+              <div>
+                <dt>Uptime</dt>
+                <dd class="num">{row.status === 'onair' && row.online_since_ms ? duration((live.now - row.online_since_ms) / 1000) : '-'}</dd>
+              </div>
+              <div>
+                <dt>Clients</dt>
+                <dd class="num">{int(row.sessions)} <span class="t-small">{row.outputs_running} of {row.outputs_total} outputs running</span></dd>
+              </div>
+              <div>
+                <dt>Active input</dt>
+                <dd>
+                  {#if row.active_input}
+                    {row.active_input.id} <span class="t-small">{row.active_input.kind}{priority ? `, priority ${priority.index + 1} of ${priority.total}` : ''}</span>
+                  {:else}
+                    <span class="bad">None</span>
+                  {/if}
+                </dd>
+              </div>
+              <div>
+                <dt>CC errors</dt>
+                <dd class="num" class:bad={row.cc_errors_1m > 0}>{int(row.cc_errors_1m)} <span class="t-small">last minute, {int(row.cc_errors)} total</span></dd>
+              </div>
+              <div>
+                <dt>Restarts</dt>
+                <dd class="num" class:warn={row.restarts > 0}>{int(row.restarts)} <span class="t-small">{row.scrambled ? 'scrambled' : 'not scrambled'}</span></dd>
+              </div>
+            </dl>
+
+            <div class="media">
+              <div class="mbox">
+                <h3>Input media info</h3>
+                {#each inputMedia as line (line)}<div class="mono">{line}</div>{:else}<div class="t-small">{detail ? 'No tracks seen.' : 'Loading.'}</div>{/each}
+              </div>
+              <div class="mbox">
+                <h3>Output media info</h3>
+                {#each outputMedia as line (line)}<div class="mono">{line}</div>{:else}<div class="t-small">{detail ? 'No tracks seen.' : 'Loading.'}</div>{/each}
+              </div>
+            </div>
+
+            <div class="h-chart">
+              <div class="t-label">Input and output bit rate, last 10 minutes</div>
+              <Chart
+                times={hist?.times ?? []}
+                series={rateHistory}
+                domain={histDomain}
+                height={130}
+                left={{ kind: 'rate' }}
+                empty="Collecting samples while this page is open."
+                label="Bit rate of the outgoing stream and the input on air, last 10 minutes"
+              />
+            </div>
+          </section>
+        </div>
+
+        {#if auth.canOperate && watched && cfg?.processing?.scte35?.insert}
+          <AdBreakControl streamId={watched} {events} />
+        {/if}
+        {#if detail}
+          {#if detail.warnings.length > 0}
+            <div class="panel warnbox">
+              <strong>Check the config:</strong>
+              <ul>
+                {#each detail.warnings as w (w)}<li>{w}</li>{/each}
+              </ul>
+            </div>
+          {/if}
+          {#if id}<QualityPanel {id} quality={detail.quality} />{/if}
+          <div class="panel chainbox">
+            <div class="panel-head">Signal chain</div>
+            <div class="chainpad">
+              <SignalChain {row} {detail} {cfg} {outputRates} spark={sparkValues} />
+            </div>
+          </div>
+        {:else if !failure}
+          <div class="panel gone muted">Loading the signal chain.</div>
+        {/if}
+      {/if}
+      {@render settingsOnly(moreSettings)}
     {:else if tab === 'inputs'}
       {#snippet inputEntry(item: Record<string, unknown>)}
         {#if detail}
@@ -665,6 +730,7 @@
         {/if}
       {/snippet}
       {#snippet outputsBody()}
+        {#if !creating}<PlayUrls {urls} outputs={detail?.outputs ?? []} />{/if}
         <SettingsPanel title="Outputs">
           <Field node={s.props.outputs} bind:value={s.draft.outputs} path="outputs" label="Outputs" headless entry={creating ? undefined : outputEntry} />
         </SettingsPanel>
@@ -685,6 +751,13 @@
       {@render settingsOnly(epgBody)}
     {:else if tab === 'access'}
       {#snippet accessBody()}
+        <SettingsPanel title="Access" intro="Who may watch this stream. Without an override the global access policy applies.">
+          <Field node={s.props.play} bind:value={s.draft.play} path="play" label="Override the access policy for this stream" />
+        </SettingsPanel>
+      {/snippet}
+      {@render settingsOnly(accessBody)}
+    {:else if tab === 'cas'}
+      {#snippet casBody()}
         {#if detail?.scramble}<ScramblePanel s={detail.scramble} title="Simulcrypt scrambling" />{/if}
         <SettingsPanel
           title="Scrambling"
@@ -692,11 +765,8 @@
         >
           <Field node={s.props.scramble} bind:value={s.draft.scramble} path="scramble" label="Simulcrypt scrambling" />
         </SettingsPanel>
-        <SettingsPanel title="Access" intro="Who may watch this stream. Without an override the global access policy applies.">
-          <Field node={s.props.play} bind:value={s.draft.play} path="play" label="Override the access policy for this stream" />
-        </SettingsPanel>
       {/snippet}
-      {@render settingsOnly(accessBody)}
+      {@render settingsOnly(casBody)}
     {:else if tab === 'logs'}
       <LogView stream={watched ?? ''} height="calc(100vh - 330px)" />
     {:else if tab === 'advanced'}
@@ -829,44 +899,14 @@
       <SessionsTable streamId={watched ?? ''} />
     {/if}
 
-    {#if settingsTab}<EditBar {s} createLabel="Create" />{/if}
+    <EditBar {s} createLabel="Create" remove={auth.canAdmin && live.canEditConfig ? removeBtn : undefined} />
   {/if}
 </div>
 
 <style>
-  .back {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    color: var(--muted);
-    text-decoration: none;
-  }
-  .back:hover {
-    color: var(--accent);
-    text-decoration: underline;
-  }
-  .title {
-    font-size: 36px;
-    font-weight: 700;
-    line-height: 1.1;
-    letter-spacing: 0.005em;
-  }
   .context {
-    margin: 4px 0 0;
+    margin: 2px 0 0;
     color: var(--muted);
-  }
-  .edits {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px 10px;
-    margin-top: 12px;
-  }
-  .onoff {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    margin-right: 6px;
   }
   .usedin {
     margin-top: 3px;
@@ -876,8 +916,18 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 5px 8px;
-    margin-top: 4px;
     color: var(--muted);
+  }
+  .dup {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-left: 6px;
+    color: var(--accent);
+    text-decoration: none;
+  }
+  .dup:hover {
+    text-decoration: underline;
   }
   .gone {
     display: flex;
@@ -929,11 +979,33 @@
     gap: 14px 18px;
     align-items: start;
   }
+  .fgrid.top {
+    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  }
   .hero {
     display: grid;
-    grid-template-columns: minmax(300px, 480px) minmax(0, 1fr);
+    grid-template-columns: minmax(300px, 520px) minmax(0, 1fr);
     gap: 16px;
     align-items: start;
+  }
+  .ctl {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px 16px 16px;
+  }
+  .ctl-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .mode {
+    margin-left: auto;
+  }
+  .mode button:disabled {
+    cursor: default;
+    opacity: 0.6;
   }
   .health {
     display: flex;
@@ -949,44 +1021,77 @@
   }
   .h-status {
     display: flex;
-    align-items: baseline;
-    gap: 10px;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 10px;
   }
-  .st {
-    font-size: 20px;
+  .chip-st {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 11px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    font-size: 14px;
     font-weight: 600;
+  }
+  .chip-st.st-onair {
+    border-color: color-mix(in srgb, var(--onair) 45%, var(--line));
+    background: color-mix(in srgb, var(--onair) 8%, var(--surface));
+  }
+  .chip-st.st-error {
+    border-color: color-mix(in srgb, var(--alarm) 45%, var(--line));
+    background: color-mix(in srgb, var(--alarm) 7%, var(--surface));
+  }
+  .chip-st.st-starting {
+    border-color: color-mix(in srgb, var(--caution) 45%, var(--line));
+    background: color-mix(in srgb, var(--caution) 8%, var(--surface));
   }
   .issue {
     margin: 0;
     color: var(--alarm);
     font-weight: 500;
   }
-  .h-chart .big {
-    font-size: 30px;
-    font-weight: 600;
-    line-height: 1.2;
-    margin-bottom: 4px;
-  }
   .facts {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px 24px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px 20px;
     margin: 0;
-    padding-top: 12px;
+    padding: 10px 0;
     border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
   }
   .facts dt {
     color: var(--muted);
-    font-size: 13px;
+    font-size: 12.5px;
     font-weight: 500;
   }
   .facts dd {
     margin: 1px 0 0;
-    font-size: 17px;
+    font-size: 15px;
     font-weight: 600;
   }
   .facts dd .t-small {
     font-weight: 400;
+  }
+  .media {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .mbox {
+    min-width: 0;
+    padding: 9px 12px;
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    background: var(--surface-2);
+    font-size: 12.5px;
+    line-height: 1.55;
+  }
+  .mbox h3 {
+    margin: 0 0 3px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--muted);
   }
   .chainpad {
     padding: 16px 18px 18px;
@@ -1103,9 +1208,6 @@
   @media (max-width: 1100px) {
     .hero {
       grid-template-columns: minmax(0, 1fr);
-    }
-    .preview {
-      max-width: 480px;
     }
     .split,
     .charts {

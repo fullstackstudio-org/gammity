@@ -244,16 +244,10 @@
   const liveOutput = (item: Record<string, unknown>): OutputInfo | undefined => detail?.outputs.find((o) => o.id === item?.id);
 </script>
 
-{#snippet crumb()}
-  <a href="#/multiplexes" class="back"><Icon name="back" size={14} /> All multiplexes</a>
-{/snippet}
-
 {#snippet lead()}
   {#if creating}
-    <h1 class="title display">{from ? `Duplicate ${from}` : 'New multiplex'}</h1>
     <p class="context">{from ? 'A copy of this multiplex; nothing is saved until you create it.' : 'Combine streams into one transport stream and add it to the config file.'}</p>
   {:else if row}
-    <h1 class="title display">{row.name}</h1>
     <div class="idline">
       <span class="mono">{row.id}</span>
       {#each row.tags as t (t)}<span class="tag">{t}</span>{/each}
@@ -286,8 +280,6 @@
         {/if}
       </div>
     {/if}
-  {:else}
-    <h1 class="title display">{id}</h1>
   {/if}
 {/snippet}
 
@@ -300,7 +292,15 @@
   />
 {/snippet}
 
-<PageHeader {crumb} lead={missing || s.missing ? undefined : lead} title={missing || s.missing ? (id ?? 'Multiplex') : undefined} tabs={missing || s.missing ? undefined : tabsRow} />
+<PageHeader
+  plain
+  crumbs={[
+    { label: 'Multiplexes', href: '#/multiplexes' },
+    { label: creating ? (from ? `Duplicate ${from}` : 'New multiplex') : (row?.name ?? id ?? 'Multiplex') },
+  ]}
+  lead={missing || s.missing ? undefined : lead}
+  tabs={missing || s.missing ? undefined : tabsRow}
+/>
 
 <div class="pg" class:stale={live.stale}>
   {#if missing || s.missing}
@@ -717,21 +717,6 @@
     font-weight: 600;
     color: var(--onair);
     white-space: nowrap;
-  }
-  .back {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    color: var(--muted);
-    text-decoration: none;
-  }
-  .back:hover {
-    color: var(--accent);
-  }
-  .title {
-    font-size: 30px;
-    font-weight: 600;
-    line-height: 1.15;
   }
   .context {
     margin: 4px 0 0;

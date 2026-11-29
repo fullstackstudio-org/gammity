@@ -7,6 +7,17 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Changed
+
+- Dashboard: restructured and restyled, light only. A narrow icon rail on the left (Streams, Statistics, Config,
+  DVB adapters, Mosaic, EPG, CAS, Logs, and Servers when `ui.servers` lists servers; the hamburger expands it to show
+  labels) replaces the top bar and its pages, each page has a title or breadcrumb with a status pill (version,
+  streams online, clients, in and out Mbit/s, uptime) and tabs for the pages of its section, the streams list is a
+  table with status filters, sorting and pagination, the stream page has Overview, Input, Processing, Output, EPG, Auth,
+  CAS, Analysis, Play sessions, Logs and Advanced tabs with the playback addresses of every output, and a sticky footer
+  with Delete and Save, and the Config section groups the settings in two-column cards. The dark theme and its toggle
+  are gone, and the dashboard no longer loads the Barlow fonts. Old addresses keep working.
+
 ## [0.2.0] - 2026-11-29
 
 ### Added

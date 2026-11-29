@@ -87,7 +87,7 @@
   const totalBytes = $derived(visible.reduce((sum, s) => sum + s.bytes_sent, 0));
   const totalRate = $derived(visible.reduce((sum, s) => sum + s.bitrate_bps, 0));
   const filtering = $derived(search.trim() !== '' || streamFilter !== '' || protocolFilter !== '' || !!userFilter);
-  const columns = $derived((streamId ? 9 : 10) + (auth.canOperate ? 1 : 0));
+  const columns = $derived((streamId ? 10 : 11) + (auth.canOperate ? 1 : 0));
 
   const streamChoices = $derived(streamCounts.map(([id, n]) => ({ value: id, detail: `${names[id] ?? id}, ${countOf(n, 'session')}` })));
   const userChoices = $derived(
@@ -141,6 +141,8 @@
       toasts.show('bad', `Could not close the session. ${errorText(e)}`);
     }
   }
+
+  const hasToken = (s: SessionInfo) => (s.query ?? []).some((p) => /token|key|auth/i.test(p.key));
 
   function queryText(s: SessionInfo): string {
     return (s.query ?? []).map((p) => (p.value ? `${p.key}=${p.value}` : p.key)).join('&');
@@ -232,8 +234,8 @@
         <tr>
           {#if auth.canOperate}<th class="chk"><SelectCheck selection={sel} {order} label="Select all listed sessions" /></th>{/if}
           {#if !streamId}<th>Stream</th>{/if}
-          <th>Protocol</th><th>IP address</th><th>Player</th><th>User</th><th>Output</th>
-          <th class="r">Duration</th><th class="r">Sent</th><th class="r">Rate</th><th class="r">Action</th>
+          <th>Protocol</th><th>Address</th><th class="r">Transmitted</th><th class="r">Rate</th><th class="r">Duration</th>
+          <th>Token</th><th>User</th><th>User agent</th><th>Output</th><th class="r">Action</th>
         </tr>
       </thead>
       <tbody>
@@ -262,12 +264,13 @@
               {/if}
               <td><span class="tag kind">{protocolName(s.protocol)}</span></td>
               <td class="mono" title={queryText(s) ? `Request parameters: ${queryText(s)}` : ''}>{s.ip ?? s.remote ?? '-'}</td>
-              <td class="ua muted" title={s.user_agent ?? s.peer_info ?? ''}>{s.user_agent ?? s.peer_info ?? '-'}</td>
-              <td>{s.user ?? '-'}</td>
-              <td class="mono">{s.output}</td>
-              <td class="r num" title={dateTime(s.started_at_ms)}>{duration(age(s))}</td>
               <td class="r num">{bytes(s.bytes_sent)}</td>
               <td class="r num">{s.bitrate_bps > 0 ? bitrate(s.bitrate_bps) : '-'}</td>
+              <td class="r num" title={dateTime(s.started_at_ms)}>{duration(age(s))}</td>
+              <td title="The request carried a token (its value is never shown)">{hasToken(s) ? 'token' : '-'}</td>
+              <td>{s.user ?? '-'}</td>
+              <td class="ua muted" title={s.user_agent ?? s.peer_info ?? ''}>{s.user_agent ?? s.peer_info ?? '-'}</td>
+              <td class="mono">{s.output}</td>
               <td class="r">
                 {#if auth.canOperate}
                   <ConfirmButton

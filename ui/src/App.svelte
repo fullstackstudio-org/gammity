@@ -6,9 +6,7 @@
   import { servers } from './lib/servers.svelte';
   import Login from './pages/Login.svelte';
   import Banners from './lib/components/Banners.svelte';
-  import TallyRibbon from './lib/components/TallyRibbon.svelte';
-  import TopBar from './lib/components/TopBar.svelte';
-  import SettingsShell from './lib/components/SettingsShell.svelte';
+  import Rail from './lib/components/Rail.svelte';
   import { sectionOf } from './lib/settings';
   import Toasts from './lib/components/Toasts.svelte';
   import Config from './pages/Config.svelte';
@@ -45,13 +43,9 @@
 {:else}
 
 <div class="shell">
-  {#if !kiosk}
-    <header class="chrome">
-      <TopBar />
-      <TallyRibbon />
-    </header>
-    <Banners />
-  {/if}
+  {#if !kiosk}<Rail />{/if}
+  <div class="col">
+  {#if !kiosk}<Banners />{/if}
   <main class:kiosk>
       {#if router.path === '/overview'}
         <Overview />
@@ -118,42 +112,39 @@
       {:else if router.path === '/logs'}
         <Logs />
       {:else if router.path === '/cas'}
-        <SettingsShell current="cas">
-          <Cas />
-        </SettingsShell>
+        <Cas />
       {:else if router.path === '/settings'}
         {@const section = sectionOf(router.settingsSection)}
         {#if section}
-          <SettingsShell current={section.key}>
-            {#key section.key}
-              {#if section.kind === 'form'}
-                {#await import('./pages/SettingsForm.svelte')}
-                  <div class="loading" aria-busy="true">Loading the settings.</div>
-                {:then form}
-                  <form.default {section} />
-                {/await}
-              {:else if section.key === 'users'}
-                {#await import('./pages/Users.svelte')}
-                  <div class="loading" aria-busy="true">Loading users.</div>
-                {:then users}
-                  <users.default />
-                {/await}
-              {:else if section.key === 'system'}
-                <System />
-              {:else if section.key === 'import'}
-                {#await import('./pages/Import.svelte')}
-                  <div class="loading" aria-busy="true">Loading the import.</div>
-                {:then page}
-                  <page.default />
-                {/await}
-              {:else}
-                <Config />
-              {/if}
-            {/key}
-          </SettingsShell>
+          {#key section.key}
+            {#if section.kind === 'form'}
+              {#await import('./pages/SettingsForm.svelte')}
+                <div class="loading" aria-busy="true">Loading the settings.</div>
+              {:then form}
+                <form.default {section} />
+              {/await}
+            {:else if section.key === 'users'}
+              {#await import('./pages/Users.svelte')}
+                <div class="loading" aria-busy="true">Loading users.</div>
+              {:then users}
+                <users.default />
+              {/await}
+            {:else if section.key === 'system'}
+              <System />
+            {:else if section.key === 'import'}
+              {#await import('./pages/Import.svelte')}
+                <div class="loading" aria-busy="true">Loading the import.</div>
+              {:then page}
+                <page.default />
+              {/await}
+            {:else}
+              <Config />
+            {/if}
+          {/key}
         {/if}
       {/if}
   </main>
+  </div>
 </div>
 
 {/if}
@@ -163,13 +154,16 @@
 <style>
   .shell {
     display: flex;
-    flex-direction: column;
+    align-items: flex-start;
     min-height: 100vh;
+    background: var(--paper);
   }
-  .chrome {
-    position: sticky;
-    top: 0;
-    z-index: 40;
+  .col {
+    flex: 1;
+    min-width: 0;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
   }
   .checking {
     min-height: 100vh;
@@ -183,6 +177,11 @@
     flex: 1;
     min-width: 0;
     padding-bottom: 32px;
+    display: flex;
+    flex-direction: column;
+  }
+  main > :global(.pg) {
+    flex: 1;
   }
   main.kiosk {
     padding-bottom: 0;

@@ -1,16 +1,17 @@
 <script lang="ts">
-  // The bar that appears at the bottom of an entity page while settings are edited: how many
-  // changes are unsaved, Discard, and Review & save (Create when the entity is new). It also holds
-  // the review dialog with the diff and the impact plan, and keeps messages above itself.
-  import { onMount } from 'svelte';
+  // The sticky footer of an entity page: how many changes are unsaved, Discard, and Save (Create
+  // when the entity is new; Save stays grey until something changed). Save opens the review
+  // dialog with the diff and the impact plan, so nothing is written unseen. A `remove` snippet
+  // puts a destructive button (Delete) on the left. Messages are kept above the footer.
+  import { onMount, type Snippet } from 'svelte';
   import type { EditSession } from '../editsession.svelte';
   import ConfirmButton from './ConfirmButton.svelte';
   import ReviewDialog from './ReviewDialog.svelte';
 
-  let { s, createLabel = 'Create' }: { s: EditSession; createLabel?: string } = $props();
+  let { s, createLabel = 'Create', remove }: { s: EditSession; createLabel?: string; remove?: Snippet } = $props();
 
   const creating = $derived(s.mode === 'new');
-  const visible = $derived(s.editable && s.loaded && (creating || s.dirty));
+  const visible = $derived(s.loaded && (s.editable || (remove !== undefined && !creating)));
   const count = $derived(s.changes.length);
 
   // Messages sit above the bar instead of covering its buttons.
@@ -30,32 +31,39 @@
 </script>
 
 {#if visible}
-  <div class="bar" role="region" aria-label="Unsaved changes">
+  <div class="bar" class:dirty={s.dirty} role="region" aria-label="Unsaved changes">
+    {#if remove && !creating}<div class="left">{@render remove()}</div>{/if}
     <span class="count" aria-live="polite">
       {#if s.saving}
         Saving.
       {:else if creating}
         New {s.kind.noun}{s.dirty ? ` · ${count} ${count === 1 ? 'change' : 'changes'}` : ''}
-      {:else}
+      {:else if s.dirty}
         <strong class="num">{count}</strong> unsaved {count === 1 ? 'change' : 'changes'}
+      {:else}
+        <span class="quiet">No changes</span>
       {/if}
     </span>
     <span class="sp"></span>
-    {#if creating}
-      <a class="btn" href="#/{s.kind.base.slice(1)}">Cancel</a>
-      <button type="button" class="btn primary" disabled={s.saving} onclick={() => s.review()}>
-        {s.saving ? 'Saving' : `${createLabel} ${s.kind.noun}`}
-      </button>
-    {:else}
-      <ConfirmButton
-        label="Discard"
-        confirmText="Discard all unsaved changes?"
-        disabled={s.saving}
-        onconfirm={() => s.discard()}
-      />
-      <button type="button" class="btn primary" disabled={s.saving} onclick={() => s.review()}>
-        {s.saving ? 'Saving' : 'Review & save'}
-      </button>
+    {#if s.editable}
+      {#if creating}
+        <a class="btn" href="#/{s.kind.base.slice(1)}">Cancel</a>
+        <button type="button" class="btn primary" disabled={s.saving} onclick={() => s.review()}>
+          {s.saving ? 'Saving' : `${createLabel} ${s.kind.noun}`}
+        </button>
+      {:else}
+        {#if s.dirty}
+          <ConfirmButton
+            label="Discard"
+            confirmText="Discard all unsaved changes?"
+            disabled={s.saving}
+            onconfirm={() => s.discard()}
+          />
+        {/if}
+        <button type="button" class="btn primary" disabled={s.saving || !s.dirty} onclick={() => s.review()}>
+          {s.saving ? 'Saving' : 'Save'}
+        </button>
+      {/if}
     {/if}
   </div>
 {/if}
@@ -89,22 +97,31 @@
 <style>
   .bar {
     position: sticky;
-    bottom: 12px;
+    bottom: 0;
     z-index: 20;
     display: flex;
     align-items: center;
     flex-wrap: wrap;
     gap: 8px 10px;
-    margin-top: 8px;
-    padding: 10px 14px;
-    border: 1px solid color-mix(in srgb, var(--caution) 55%, var(--line));
-    border-radius: 10px;
+    margin: auto -28px -32px;
+    padding: 10px 28px;
+    border-top: 1px solid var(--line);
     background: var(--surface);
-    box-shadow: var(--shadow-pop);
-    font-size: 14px;
+    font-size: 13.5px;
+  }
+  .bar.dirty {
+    box-shadow: 0 -2px 0 color-mix(in srgb, var(--caution) 55%, var(--line));
+  }
+  .left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
   }
   .count strong {
     font-weight: 600;
+  }
+  .quiet {
+    color: var(--muted);
   }
   .sp {
     flex: 1;

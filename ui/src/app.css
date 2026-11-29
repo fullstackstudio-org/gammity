@@ -1,77 +1,31 @@
 @import 'tailwindcss';
 
 /*
-  gammity design system (plan: .claude/plans/dashboard-design.md).
-  Light is the default theme; dark follows the OS until the viewer picks one with the toggle.
-  Status is never colour alone: every status has a shape and a word (see StatusMark.svelte).
+  gammity design system. Light only: a white page, grey (#f3f4f6) for table headers and quiet
+  separators, 1px borders, one blue accent for actions, links and the active navigation item. Red
+  is for destructive buttons, green/amber/red for status. Status is never colour alone: every
+  status has a shape and a word (see StatusMark.svelte).
 */
-/* Light is the default; the dark values live in two places (OS preference and the explicit toggle). */
 :root {
-  --paper: #f1f3f2;
+  --paper: #ffffff;
   --surface: #ffffff;
-  --surface-2: #f6f8f7;
-  --ink: #1a2321;
-  --muted: #5f6b68;
-  --line: #d9dfdd;
-  --accent: #0b6577;
+  --surface-2: #f3f4f6;
+  --ink: #1f2933;
+  --muted: #667085;
+  --line: #e2e5ea;
+  --accent: #1560bd;
   --on-accent: #ffffff;
-  --onair: #1e8a4c;
-  --alarm: #c2361f;
-  --caution: #b07a0a;
-  --idle: #8c9693;
-  --series2: #4a5a56;
-  --bar: #f9faf9;
-  --frame: #121a19;
-  --frame-ink: #d5dfdc;
-  --frame-muted: #8a9a96;
-  --shadow-pop: 0 6px 24px rgb(26 35 33 / 0.16), 0 1px 3px rgb(26 35 33 / 0.12);
+  --onair: #1a9a55;
+  --alarm: #d03a2b;
+  --caution: #b26a00;
+  --idle: #98a1ad;
+  --series2: #55606c;
+  --bar: #ffffff;
+  --frame: #111827;
+  --frame-ink: #e5e7eb;
+  --frame-muted: #9ca3af;
+  --shadow-pop: 0 6px 20px rgb(16 24 40 / 0.14), 0 1px 3px rgb(16 24 40 / 0.1);
   color-scheme: light;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) {
-    --paper: #101615;
-    --surface: #18201f;
-    --surface-2: #1c2524;
-    --ink: #e3e9e7;
-    --muted: #8f9c98;
-    --line: #27312f;
-    --accent: #4fb8c9;
-    --on-accent: #08171a;
-    --onair: #46c27c;
-    --alarm: #ff6a55;
-    --caution: #e6b43c;
-    --idle: #67716e;
-    --series2: #b4c2be;
-    --bar: #141b1a;
-    --frame: #0b100f;
-    --frame-ink: #d5dfdc;
-    --frame-muted: #7f8f8b;
-    --shadow-pop: 0 6px 24px rgb(0 0 0 / 0.5), 0 1px 3px rgb(0 0 0 / 0.4);
-    color-scheme: dark;
-  }
-}
-
-:root[data-theme='dark'] {
-  --paper: #101615;
-  --surface: #18201f;
-  --surface-2: #1c2524;
-  --ink: #e3e9e7;
-  --muted: #8f9c98;
-  --line: #27312f;
-  --accent: #4fb8c9;
-  --on-accent: #08171a;
-  --onair: #46c27c;
-  --alarm: #ff6a55;
-  --caution: #e6b43c;
-  --idle: #67716e;
-  --series2: #b4c2be;
-  --bar: #141b1a;
-  --frame: #0b100f;
-  --frame-ink: #d5dfdc;
-  --frame-muted: #7f8f8b;
-  --shadow-pop: 0 6px 24px rgb(0 0 0 / 0.5), 0 1px 3px rgb(0 0 0 / 0.4);
-  color-scheme: dark;
 }
 
 @theme inline {
@@ -86,8 +40,8 @@
   --color-alarm: var(--alarm);
   --color-caution: var(--caution);
   --color-idle: var(--idle);
-  --font-sans: 'Barlow', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  --font-display: 'Barlow Condensed', 'Barlow', ui-sans-serif, system-ui, sans-serif;
+  --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-display: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 }
 
@@ -101,7 +55,7 @@ body {
   background: var(--paper);
   color: var(--ink);
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;
   font-feature-settings: 'tnum' 1;
@@ -187,19 +141,21 @@ a {
   mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent);
 }
 
-/* Panels: the only rounded surfaces. */
+/* Panels (cards): white with a 1px border; the head is a quiet grey strip. */
 .panel {
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 6px;
 }
 .panel-head {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 10px 16px;
+  padding: 9px 16px;
   border-bottom: 1px solid var(--line);
-  font-size: 14px;
+  background: var(--surface-2);
+  border-radius: 6px 6px 0 0;
+  font-size: 13.5px;
   font-weight: 600;
 }
 
@@ -213,7 +169,7 @@ a {
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--ink);
-  border-radius: 6px;
+  border-radius: 5px;
   padding: 3px 12px;
   font: inherit;
   font-size: 13.5px;
@@ -240,6 +196,12 @@ a {
   background: color-mix(in srgb, var(--accent) 88%, black);
   border-color: color-mix(in srgb, var(--accent) 88%, black);
 }
+.btn.primary:disabled {
+  background: var(--surface-2);
+  border-color: var(--line);
+  color: var(--muted);
+  opacity: 1;
+}
 .btn.danger {
   border-color: color-mix(in srgb, var(--alarm) 55%, var(--line));
   color: var(--alarm);
@@ -259,7 +221,7 @@ a {
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--ink);
-  border-radius: 6px;
+  border-radius: 5px;
   padding: 3px 10px;
   font: inherit;
   font-size: 14px;
@@ -358,10 +320,10 @@ a {
   position: sticky;
   top: 0;
   z-index: 1;
-  background: var(--surface);
+  background: var(--surface-2);
   color: var(--muted);
-  font-size: 13px;
-  font-weight: 500;
+  font-size: 12.5px;
+  font-weight: 600;
   text-align: left;
   white-space: nowrap;
   padding: 8px 12px;
@@ -386,7 +348,7 @@ a {
   text-align: right;
 }
 .tbl td {
-  padding: 7px 12px;
+  padding: 6px 12px;
   border-bottom: 1px solid var(--line);
   vertical-align: middle;
 }
@@ -394,7 +356,7 @@ a {
   border-bottom: 0;
 }
 .tbl tbody tr:hover td {
-  background: color-mix(in srgb, var(--accent) 4%, var(--surface));
+  background: color-mix(in srgb, var(--accent) 3%, var(--surface));
 }
 
 /* Switch (on/off). */

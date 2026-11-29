@@ -1,0 +1,79 @@
+# The dashboard
+
+The dashboard is served by the gammity binary itself (`http.listeners` with the `ui` role). It is light only: a white
+page, grey table headers, one blue accent for actions, links and the active item, and green, amber and red for status
+only. There is no dark theme and no theme toggle. It uses the system font; nothing is loaded from another site.
+
+![The streams list](images/dashboard/streams-list.png)
+
+## Navigation
+
+A narrow icon rail on the left holds the sections. The hamburger at its top expands it to show the labels; the choice
+is remembered in the browser. On a narrow screen the rail is a drawer that the hamburger of the page header opens.
+Help and the signed-in user (change password, sign out) are at the bottom of the rail.
+
+| Rail item | What it holds |
+| --- | --- |
+| Streams (start page) | Tabs: Streams, Multiplexes, DVB adapters. |
+| Statistics | Tabs: Overview, Live sessions, Statistics (the viewing statistics, see [statistics.md](statistics.md)). |
+| Config | Tabs: Settings, Auth, Events / webhooks, Integrations, Config editor, Import. |
+| DVB adapters | The adapters and the devices of this machine, see [dvb.md](dvb.md). |
+| Mosaic | The multiviewer wall, see [operations.md](operations.md#mosaic). |
+| EPG | Sources, exports and what is on now, see [epg.md](epg.md). |
+| CAS | Live state of softcams and CA systems, see [cas.md](cas.md). |
+| Logs | The live server log. |
+| Servers | Only when `ui.servers` lists other servers; the server switcher is in the page header. |
+
+Every page has a title (a breadcrumb on detail pages, for example `Streams > News 24 > Output`) and, at the right, the
+status pill: connection, version, streams online of the total, clients, inbound and outbound bit rate, uptime. Under the
+title are the tabs of the section; on a list page a square **+** at their left makes a new entry.
+
+The old addresses keep working: `#/overview`, `#/sessions`, `#/multiplexes`, `#/adapters`, `#/settings/<category>`,
+`#/users`, `#/config`, `#/system` and the `/edit` addresses of streams, multiplexes and adapters.
+
+## The streams list
+
+A filter field, the view toggles (list, compact list, grid, and a link to the mosaic), a sort menu, and the status
+chips with counts: Online, Waiting (waiting for a signal, or an on-demand stream waiting for a viewer), Disabled and
+Error. A chip filters; the same chip again turns the filter off.
+
+The table shows per stream the name (a link) with "Always on" or "On demand" and the status word, the active input with
+one dot per input (green is on air, grey standby, red when every input is down, a ring for a disabled input), uptime
+and bit rate, what the stream's processing does, and the outputs with the clients watching and a "More" list of every
+output. At the right are restart, preview and the on/off switch. The footer pages the list (25 to 500 per page).
+Ticking rows opens the bulk bar (enable, disable, restart, input, tags, category, export, delete).
+
+## The stream page
+
+Tabs: Overview, Input, Processing, Output, EPG, Auth, CAS, Analysis, Play sessions, Logs and Advanced. The footer is
+always there: **Delete stream** at the left and **Save**, which stays grey until something changed and opens the
+review dialog that shows the diff and what restarts, as before.
+
+![A stream's overview](images/dashboard/stream-overview.png)
+
+Overview has the name, description, tags and category on top; below, at the left, Disable and Restart, a Static or
+On demand toggle (it edits `on_demand`, saved with Save), the preview and, under it, tabs for HLS, DASH and HTTP-TS
+with the address and an embed code to copy; at the right the status, bit rate, uptime, clients, the tracks of the
+active input and of the outgoing stream, and the bit rate chart.
+
+![A stream's playback addresses](images/dashboard/stream-output.png)
+
+Output starts with the playback addresses: one row per output that listens or sends to an address (HLS, DASH,
+HTTP-TS, the JPEG preview, SRT listeners, UDP, RTP and SRT callers), with a check while the output runs and a copy
+button. They are worked out from the stream's outputs and the `http.listeners` that have the `play` role, with the
+host of the address bar; an access policy that asks for a token is not added to them.
+
+## Config
+
+Settings and the other tabs show the forms in two-column cards, one card per group of settings, with Save (review
+first), Revert and Download config (the running config, secrets hidden). Network settings carry a warning that a
+wrong change can cut you off. The Config editor edits the whole config as JSON; it can also download the text and
+load a file into the editor (nothing is saved until you press Save and confirm the review).
+
+![The HTTP settings](images/dashboard/config-settings.png)
+
+## What is not there
+
+The dashboard only shows what gammity has. There is no transcoder and no archive (DVR) in gammity, so the stream list
+has no such columns and the stream page no such tabs; the sessions table has no country column because sessions carry
+no country.

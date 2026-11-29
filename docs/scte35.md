@@ -128,7 +128,7 @@ the middle of an input section, and keeps the continuity counter right). Inserti
 The answer has the event id, the splice PTS, the PID and the section in hex. The cue goes out on
 the next packets of the stream, so the HLS and DASH markers and the analyzer follow by themselves.
 
-On the Overview tab of such a stream, operators get "Ad break now" (with a duration) and "Return
+On the Overview tab of such a stream (under the preview and the status card), operators get "Ad break now" (with a duration) and "Return
 now"; both ask for confirmation.
 
 ## Player compatibility

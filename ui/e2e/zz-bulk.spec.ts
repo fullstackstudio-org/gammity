@@ -127,14 +127,14 @@ test('shift-click ticks a range, select-all follows the filter and Escape clears
   await expect(bar(page)).toHaveCount(0);
 
   // "Select all listed" takes what the search leaves.
-  await page.getByPlaceholder(/Search by name/).fill('bulk');
+  await page.getByPlaceholder(/Filter by name/).fill('bulk');
   await page.getByRole('checkbox', { name: 'Select all listed streams' }).check();
   await expect(bar(page)).toContainText('3 streams selected');
-  await page.getByPlaceholder(/Search by name/).fill('bulk-b');
+  await page.getByPlaceholder(/Filter by name/).fill('bulk-b');
   await page.getByRole('checkbox', { name: 'Select all listed streams' }).uncheck();
   await expect(bar(page)).toContainText('2 streams selected');
   await bar(page).getByRole('button', { name: 'Clear selection' }).click();
-  await page.getByPlaceholder(/Search by name/).fill('');
+  await page.getByPlaceholder(/Filter by name/).fill('');
 });
 
 test('bulk tags are added in one change', async ({ page }) => {
@@ -209,7 +209,7 @@ test('an observer sees no checkboxes', async ({ page }) => {
   await expect(page.getByRole('checkbox', { name: /^Select/ })).toHaveCount(0);
 });
 
-test('Logs is in the header again and Settings no longer lists it', async ({ page }) => {
+test('Logs is in the rail and Config no longer lists it', async ({ page }) => {
   await login(page, 'admin');
   const header = page.getByRole('navigation', { name: 'Main menu' });
   await header.getByRole('link', { name: 'Logs', exact: true }).click();
@@ -241,7 +241,7 @@ test('a URL typed into the EPG source becomes a new source, saved in the same ch
   page.on('request', (r) => {
     if (r.method() === 'PUT') writes.push({ method: r.method(), path: new URL(r.url()).pathname, body: r.postDataJSON() as Record<string, unknown> });
   });
-  await page.getByRole('button', { name: 'Review & save' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText('New EPG source epg-example-net-npo-1');
   await dialog.getByRole('button', { name: /^Save/ }).click();
@@ -312,7 +312,7 @@ test('a bad reference shows the plain message with a readable place, and Go to f
   await page.evaluate(() => {
     window.location.hash = '#/streams/bulk-c';
   });
-  await page.getByRole('button', { name: 'Review & save' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   const dialog = page.getByRole('dialog');
   const problem = dialog.getByRole('alert');
   await expect(problem).toContainText('Stream Bulk C (id bulk-c) → EPG → Source');
@@ -331,7 +331,7 @@ test('a bad reference shows the plain message with a readable place, and Go to f
 test('bulk delete removes the streams in one reviewed change', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/streams');
-  await page.getByPlaceholder(/Search by name/).fill('bulk');
+  await page.getByPlaceholder(/Filter by name/).fill('bulk');
   await page.getByRole('checkbox', { name: 'Select all listed streams' }).check();
   await expect(bar(page)).toContainText('3 streams selected');
   await bar(page).getByRole('button', { name: 'Delete…' }).click();

@@ -2,7 +2,7 @@
 
 gammity converts the configuration of Cesbo Astra into a gammity config. The converter is part of
 gammity itself (crate `gammity-import`): it runs in the `gammity import` command and behind the
-dashboard's **Settings > Tools > Import** page. It never contacts anything: the file is read
+dashboard's **Config > Import** page. It never contacts anything: the file is read
 locally (CLI) or posted to the gammity server you are logged in to (dashboard), and nothing is
 saved until you confirm.
 
@@ -45,7 +45,7 @@ but `check` also shows the warnings again.
 
 ## Dashboard
 
-**Settings > Tools > Import** (administrators only):
+**Config > Import** (administrators only):
 
 1. Paste the Astra config, or choose the file. **Convert** posts it to this gammity server only.
 2. The report is grouped as *Not converted*, *Check these* and *Notes*. The preview lists the
@@ -218,7 +218,7 @@ with a warning.
 Astra keeps only a hash of each password, and that hash cannot be turned into gammity's argon2id
 hash. Every imported user is therefore created **disabled**, with a placeholder hash in valid
 argon2id form whose digest no password produces. Nobody can log in as an imported user until an
-administrator sets a new password (Settings > Users, `POST /api/v1/users/{name}/password` or
+administrator sets a new password (Config > Auth > Users, `POST /api/v1/users/{name}/password` or
 `gammity hash-password`) and enables the user. This is safer than a known temporary password: an
 imported config never opens a login that someone could guess.
 
