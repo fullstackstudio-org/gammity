@@ -29,6 +29,14 @@ jobs:
             exit 1
           fi
 
+  shell:
+    name: Shell scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck (installer)
+        run: shellcheck packaging/install.sh
+
   ui:
     name: UI build
     runs-on: ubuntu-latest

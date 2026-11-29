@@ -12,6 +12,12 @@ realtime dashboard, configured by one JSON file. Linux is the target platform.
 
 ## Status
 
+Install the latest release as a systemd service on Linux (x86_64 or aarch64):
+
+```sh
+curl -fsSL https://gammity.com/install.sh | sh
+```
+
 The first release is 0.1.0. It runs 93 production channels on a test server; DVB tuners, CAMs and
 modulators still need checking on real hardware. See [CHANGELOG.md](CHANGELOG.md) for what it does.
 

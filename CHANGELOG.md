@@ -7,6 +7,17 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Added
+
+- `gammity service install | uninstall | status`: installs the running binary as the systemd service
+  `gammity` in one command (binary, system user, config directory, starter config with a generated admin
+  password, unit file, socket buffer sysctl, enable and start), safe to run again. `uninstall` removes the unit;
+  `--purge` also removes config, data, binary and user. `status` exits 0 when the service is active, 3 when not.
+- One-line installer: `curl -fsSL https://gammity.com/install.sh | sh` downloads the latest release for x86_64
+  or aarch64, checks it against `SHA256SUMS` (and the minisign signature when `minisign` is installed), installs
+  the binary and, after asking (default yes), runs `gammity service install`. Running it again upgrades. The
+  script is `packaging/install.sh` and is checked with shellcheck in CI.
+
 ## [0.1.0] - 2026-11-29
 
 The first release. gammity receives MPEG-TS from network sources and DVB tuners, processes it and sends it

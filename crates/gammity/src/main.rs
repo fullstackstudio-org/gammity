@@ -101,6 +101,64 @@ enum Command {
     /// The previous binary stays as `<path>.old`. With `--check` the exit code is 0 when up to
     /// date and 10 when an update is available.
     Update(UpdateArgs),
+    /// Install, remove or inspect gammity as a systemd service (Linux, run as root).
+    Service {
+        #[command(subcommand)]
+        command: ServiceCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ServiceCommand {
+    /// Install this binary as the systemd service `gammity`.
+    ///
+    /// Copies the running binary to --bin, creates the system user and the config directory,
+    /// writes a starter config (and prints the generated admin password once) when --config does
+    /// not exist, installs the systemd unit and the socket buffer sysctl file, then enables and
+    /// (re)starts the service. Safe to run again: finished steps are reported as "already ...",
+    /// and a re-run restarts the service so a new binary is picked up.
+    Install(ServiceInstallArgs),
+    /// Stop and remove the service. Config, data and the binary stay unless --purge is given.
+    Uninstall {
+        /// Also remove the config directory, /var/lib/gammity, /var/log/gammity, the sysctl
+        /// file, the binary and the service user.
+        #[arg(long)]
+        purge: bool,
+        /// Do not ask for confirmation.
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Show whether the service is enabled and active. Exit code 0 when active, 3 when not.
+    Status,
+}
+
+#[derive(Debug, clap::Args)]
+#[allow(clippy::struct_excessive_bools)]
+struct ServiceInstallArgs {
+    /// Configuration file of the service. Created with a starter config when missing.
+    #[arg(long, value_name = "PATH", default_value = cli::service::DEFAULT_CONFIG)]
+    config: PathBuf,
+    /// Address of the dashboard/API listener in a newly created config.
+    #[arg(long, value_name = "ADDR", default_value = cli::service::DEFAULT_LISTEN)]
+    listen: std::net::SocketAddr,
+    /// Where the binary is installed.
+    #[arg(long, value_name = "PATH", default_value = cli::service::DEFAULT_BIN)]
+    bin: PathBuf,
+    /// System user the service runs as (created when missing).
+    #[arg(long, value_name = "NAME", default_value = cli::service::DEFAULT_USER)]
+    user: String,
+    /// Enable the service but do not start it.
+    #[arg(long)]
+    no_start: bool,
+    /// Do not write /etc/sysctl.d/90-gammity.conf (socket buffer limits).
+    #[arg(long)]
+    no_sysctl: bool,
+    /// Replace an existing systemd unit that differs (the old one is saved as `.bak`).
+    #[arg(long)]
+    force: bool,
+    /// Do not ask for confirmation.
+    #[arg(short, long)]
+    yes: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -293,6 +351,27 @@ fn main() -> ExitCode {
             restart: args.restart,
             no_restart: args.no_restart,
         }),
+        Command::Service { command } => match command {
+            ServiceCommand::Install(args) => {
+                report(cli::service::install(&cli::service::InstallOptions {
+                    config: args.config,
+                    listen: args.listen,
+                    bin: args.bin,
+                    user: args.user,
+                    no_start: args.no_start,
+                    no_sysctl: args.no_sysctl,
+                    force: args.force,
+                    yes: args.yes,
+                }))
+            }
+            ServiceCommand::Uninstall { purge, yes } => {
+                report(cli::service::uninstall(cli::service::UninstallOptions {
+                    purge,
+                    yes,
+                }))
+            }
+            ServiceCommand::Status => cli::service::status(),
+        },
         Command::Import {
             platform,
             file,

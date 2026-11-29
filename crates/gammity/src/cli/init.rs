@@ -3,6 +3,7 @@
 use std::{
     fs::OpenOptions,
     io::{ErrorKind, Write},
+    net::SocketAddr,
     os::unix::fs::OpenOptionsExt,
     path::Path,
 };
@@ -16,7 +17,7 @@ const PASSWORD_LEN: usize = 20;
 const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
 
 /// Generate a random password from an unambiguous alphabet, without modulo bias.
-fn generate_password() -> Result<String> {
+pub(crate) fn generate_password() -> Result<String> {
     // Reject bytes at or above the largest multiple of the alphabet size.
     let limit = 256 - (256 % ALPHABET.len());
     let mut password = String::with_capacity(PASSWORD_LEN);
@@ -32,13 +33,12 @@ fn generate_password() -> Result<String> {
     Ok(password)
 }
 
-/// The starter config: a loopback listener for API and dashboard and one admin user.
-fn starter_config(password_hash: String) -> Result<Config> {
+/// The starter config: one listener on `bind` for API, dashboard and playback, and one admin
+/// user.
+pub(crate) fn starter_config(password_hash: String, bind: SocketAddr) -> Result<Config> {
     let mut config = Config::default();
     config.http.listeners.push(Listener {
-        bind: "127.0.0.1:8000"
-            .parse()
-            .context("invalid default bind address")?,
+        bind,
         roles: vec![ListenerRole::Api, ListenerRole::Ui, ListenerRole::Play],
         tls: None,
     });
@@ -52,11 +52,18 @@ fn starter_config(password_hash: String) -> Result<Config> {
     Ok(config)
 }
 
+/// The loopback address `gammity init` listens on.
+fn default_bind() -> Result<SocketAddr> {
+    "127.0.0.1:8000"
+        .parse()
+        .context("invalid default bind address")
+}
+
 /// Write the file (mode 0600) and print the generated admin password once.
 /// Refuses to overwrite an existing file.
 pub fn run(path: &Path) -> Result<()> {
     let password = generate_password()?;
-    let config = starter_config(hash_password::hash(&password)?)?;
+    let config = starter_config(hash_password::hash(&password)?, default_bind()?)?;
     let issues = gammity_config::validate(&config);
     if gammity_config::has_errors(&issues) {
         bail!("internal error: the starter configuration is invalid: {issues:?}");
@@ -100,7 +107,7 @@ mod tests {
     #[test]
     fn starter_config_is_valid_and_roundtrips() {
         let hash = hash_password::hash("test-password").unwrap();
-        let config = starter_config(hash).unwrap();
+        let config = starter_config(hash, default_bind().unwrap()).unwrap();
         assert!(!gammity_config::has_errors(&gammity_config::validate(
             &config
         )));

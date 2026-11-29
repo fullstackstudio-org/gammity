@@ -76,6 +76,62 @@ for `x86_64` and one for `aarch64`, with the dashboard embedded. Each release ha
 runtime dependencies besides a Linux kernel; `ffmpeg` is only needed for previews. The release signing public key
 is [`packaging/minisign.pub`](../packaging/minisign.pub) (key id `1E578F6EED39E21A`).
 
+The quickest way is the installer: it downloads the latest release for your architecture, checks it against
+`SHA256SUMS` (and the minisign signature when `minisign` is installed), installs the binary in
+`/usr/local/bin` and, after asking (default yes), runs `gammity service install`. Running it again upgrades
+the binary and restarts the service; the config is kept. The script is
+[`packaging/install.sh`](../packaging/install.sh).
+
+```sh
+curl -fsSL https://gammity.com/install.sh | sh
+# options: --version X.Y.Z, --service / --no-service, --listen ADDR, --bin PATH
+curl -fsSL https://gammity.com/install.sh | sh -s -- --no-service
+```
+
+To do it by hand, download and verify the archive for your architecture (archive, `SHA256SUMS` and `SHA256SUMS.minisig` from the
+release page), unpack it, and let the binary install itself as a service:
+
+```sh
+minisign -Vm SHA256SUMS -P RWQa4jntbo9XHh4Q5HpBBLIaB3T06TXwkgE7TTxAstR0p7GMjqSIZy4U
+sha256sum -c --ignore-missing SHA256SUMS
+tar xzf gammity-<version>-x86_64-linux-musl.tar.gz
+cd gammity-<version>-x86_64-linux-musl
+
+sudo ./gammity service install
+```
+
+`gammity service install` (Linux, as root) does these steps, each reported on one line; running it again is safe
+and reports "already ..." for what is done:
+
+1. copies the running binary to `/usr/local/bin/gammity` (atomically, mode 0755);
+2. creates the system user `gammity` (home `/var/lib/gammity`, no login shell) when it is missing;
+3. creates `/etc/gammity` (owner `gammity`, mode 0750);
+4. when `/etc/gammity/gammity.json` does not exist: writes a starter config with a listener on `0.0.0.0:8000`
+   (API, dashboard and playback) and the user `admin`, and prints the generated password **once**. An existing
+   config is validated and left untouched;
+5. writes `/etc/systemd/system/gammity.service` (the unit below). A different existing unit is kept unless you
+   pass `--force`, which saves it as `gammity.service.bak` first;
+6. writes `/etc/sysctl.d/90-gammity.conf` with the larger socket buffer limits (see below) and applies it;
+7. `systemctl daemon-reload`, `enable` and `restart` (so a re-run picks up a new binary), waits until the unit is
+   active, and prints the dashboard URL and `journalctl -u gammity -f`.
+
+```sh
+sudo gammity service install --listen 127.0.0.1:8000     # only reachable from this host (behind a proxy)
+sudo gammity service install --config /srv/gammity/main.json --user tv --bin /opt/gammity/gammity
+sudo gammity service install --no-start --no-sysctl      # prepare only
+sudo gammity service install --yes                       # no confirmation (scripts, one-line installers)
+gammity service status                                   # enabled/active and the ExecStart line; exit 0 when active, 3 when not
+sudo gammity service uninstall                           # stop, disable and remove the unit; config and data stay
+sudo gammity service uninstall --purge                   # also remove config, /var/lib/gammity, /var/log/gammity, sysctl file, binary and user
+```
+
+`--listen` only applies when a new config is created. Without systemd the command fails after step 4 (binary,
+user and config are in place). `--purge` asks for confirmation on a terminal; pass `--yes` to skip it.
+
+### Manual install
+
+The same result by hand:
+
 ```sh
 # Download the archive for your architecture, SHA256SUMS and SHA256SUMS.minisig from the release page, then:
 minisign -Vm SHA256SUMS -P RWQa4jntbo9XHh4Q5HpBBLIaB3T06TXwkgE7TTxAstR0p7GMjqSIZy4U
