@@ -5456,6 +5456,33 @@
       ],
       "type": "object"
     },
+    "OutputEncryption": {
+      "description": "The segment encryption of an output, in the stream detail.",
+      "properties": {
+        "key_period": {
+          "description": "The key period new segments use now (`floor(now / rotate_s)`; 0 with one key).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "method": {
+          "description": "The method: `aes-128`.",
+          "type": "string"
+        },
+        "rotate_s": {
+          "description": "Seconds per key (0: one key).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "method",
+        "rotate_s",
+        "key_period"
+      ],
+      "type": "object"
+    },
     "OutputInfo": {
       "description": "One output of a stream, in the stream detail.",
       "properties": {
@@ -5470,6 +5497,17 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "encryption": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OutputEncryption"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Segment encryption of an HLS output with `encryption` (never any key material)."
         },
         "failures": {
           "description": "Times the output task failed.",

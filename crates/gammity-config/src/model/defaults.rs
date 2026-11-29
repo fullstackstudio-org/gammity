@@ -135,6 +135,7 @@ default_value!(udp_ts_size: u16 = 188);
 default_value!(segment_s: u32 = 4);
 default_value!(segmented_idle_s: u32 = 120);
 default_value!(hls_window: u32 = 5);
+default_value!(hls_rotate_s: u32 = 3600);
 default_value!(preview_interval_s: u32 = 30);
 default_value!(preview_cache_s: u32 = 10);
 default_value!(preview_width: u32 = 480);

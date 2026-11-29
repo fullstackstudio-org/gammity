@@ -1637,12 +1637,24 @@ export interface OcrInfo {
   status: string;
 }
 
+/** The segment encryption of an output, in the stream detail. */
+export interface OutputEncryption {
+  /** The key period new segments use now (`floor(now / rotate_s)`; 0 with one key). */
+  key_period: number;
+  /** The method: `aes-128`. */
+  method: string;
+  /** Seconds per key (0: one key). */
+  rotate_s: number;
+}
+
 /** One output of a stream, in the stream detail. */
 export interface OutputInfo {
   /** Bytes taken from the stream bus. */
   bytes: number;
   /** Chunks missed because the output lagged. */
   dropped_chunks: number;
+  /** Segment encryption of an HLS output with `encryption` (never any key material). */
+  encryption?: OutputEncryption | null;
   /** Times the output task failed. */
   failures: number;
   /** Output id. */

@@ -45,6 +45,11 @@
       <span class="k">Viewers</span>
       {#if sessionsHref && output.sessions > 0}<a href={sessionsHref}>{int(output.sessions)}</a>{:else}{int(output.sessions)}{/if}
     </span>
+    {#if output.encryption}
+      <span class="fact num" title={output.encryption.rotate_s > 0 ? `A new key every ${int(output.encryption.rotate_s)} s` : 'One key'}>
+        <span class="k">Encryption</span> {output.encryption.method}, key {output.encryption.key_period}
+      </span>
+    {/if}
     {#if output.reason}<span class="bad reason" title={output.reason}>{output.reason}</span>{/if}
   </div>
 {/if}

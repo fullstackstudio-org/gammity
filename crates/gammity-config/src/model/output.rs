@@ -589,6 +589,47 @@ pub struct HlsOutput {
     #[schemars(transform = d::segmented_idle_s::schema)]
     #[schemars(range(min = 1))]
     pub idle_s: u32,
+    /// AES-128 encryption of the segments, with the key served at `{path}/key/{period}.key`
+    /// after the same access check as a segment. Stops casual copying, not a determined
+    /// client; serve the play listener over HTTPS. Default: off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encryption: Option<HlsEncryption>,
+}
+
+/// AES-128 encryption of an HLS output (AD-25): whole segments (TS, or the fMP4 media
+/// segments; init and WebVTT segments stay clear), AES-128-CBC with the media sequence
+/// number as IV. The keys are derived from the secret in `<data_dir>/keys/hls.key`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HlsEncryption {
+    /// The method: `aes-128`.
+    pub method: HlsEncryptionMethod,
+    /// A new key every `rotate_s` seconds (the period of a segment is its start time divided
+    /// by `rotate_s`); 0 keeps one key forever. Default: 3600.
+    #[serde(
+        default = "d::hls_rotate_s::get",
+        skip_serializing_if = "d::hls_rotate_s::is"
+    )]
+    #[schemars(transform = d::hls_rotate_s::schema)]
+    pub rotate_s: u32,
+}
+
+/// Encryption method of an HLS output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum HlsEncryptionMethod {
+    /// AES-128-CBC with PKCS#7 padding over whole segments (`#EXT-X-KEY:METHOD=AES-128`).
+    #[serde(rename = "aes-128")]
+    Aes128,
+}
+
+impl HlsEncryptionMethod {
+    /// The name in the configuration and the status (`aes-128`).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Aes128 => "aes-128",
+        }
+    }
 }
 
 /// How an HLS output marks SCTE-35 ad breaks in its media playlists.

@@ -1349,10 +1349,31 @@ impl Validator {
                 );
             }
             self.output(&obase, &s.id, output);
+            if let Output::Hls(o) = output
+                && o.encryption.is_some()
+            {
+                self.hls_encryption(c, &format!("{obase}.encryption"));
+            }
         }
 
         if let Some(play) = &s.play {
             self.play_policy(&format!("{base}.play"), play);
+        }
+    }
+
+    /// An HLS output with `encryption` (AD-25, AD-27). When HLS gets `low_latency`, the two
+    /// on one output are an error (partial segments cannot be encrypted whole).
+    fn hls_encryption(&mut self, c: &Config, path: &str) {
+        let tls_play = c
+            .http
+            .listeners
+            .iter()
+            .any(|l| l.tls.is_some() && l.roles.contains(&ListenerRole::Play));
+        if !tls_play {
+            self.warn(
+                path,
+                "no HTTPS listener has the play role: the AES-128 keys travel in clear text",
+            );
         }
     }
 

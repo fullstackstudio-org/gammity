@@ -1544,3 +1544,44 @@ fn rtmp_server_settings_are_checked() {
         "conflicts with http.listeners[0]",
     );
 }
+
+#[test]
+fn hls_encryption_warns_without_an_https_play_listener() {
+    let mut c = base();
+    c["streams"][0]["outputs"] = json!([
+        { "type": "hls", "id": "h", "encryption": { "method": "aes-128", "rotate_s": 10 } }
+    ]);
+    assert_valid(&c);
+    assert_warning(&c, "streams[0].outputs[0].encryption", "HTTPS");
+    // An HTTPS listener with the play role silences it.
+    c["http"]["listeners"] = json!([
+        { "bind": "127.0.0.1:8000", "roles": ["api", "ui"] },
+        { "bind": "127.0.0.1:8443", "roles": ["play"],
+          "tls": { "cert": "/etc/ssl/a.pem", "key": "/etc/ssl/a.key" } }
+    ]);
+    assert!(
+        !warnings(&c)
+            .iter()
+            .any(|w| w.path == "streams[0].outputs[0].encryption"),
+        "{}",
+        support::render(&warnings(&c))
+    );
+    // 0 (one key) is allowed.
+    c["streams"][0]["outputs"][0]["encryption"] = json!({ "method": "aes-128", "rotate_s": 0 });
+    assert_valid(&c);
+}
+
+#[test]
+fn hls_encryption_method_must_be_known() {
+    let mut c = base();
+    c["streams"][0]["outputs"] = json!([
+        { "type": "hls", "id": "h", "encryption": { "method": "sample-aes" } }
+    ]);
+    assert!(gammity_config::parse_value(&c).is_err());
+    c["streams"][0]["outputs"][0]["encryption"] = json!({ "method": "aes-128" });
+    let parsed = gammity_config::parse_value(&c).unwrap();
+    let gammity_config::model::Output::Hls(o) = &parsed.streams[0].outputs[0] else {
+        panic!("hls output");
+    };
+    assert_eq!(o.encryption.as_ref().unwrap().rotate_s, 3600, "default");
+}

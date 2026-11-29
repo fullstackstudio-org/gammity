@@ -211,6 +211,9 @@ pub struct CmafSegment {
     pub duration_90k: u64,
     /// Wall-clock time that corresponds to timeline 0 (`availabilityStartTime`).
     pub availability_start: SystemTime,
+    /// The HLS key period when the media segments were encrypted by an encrypting
+    /// [`CmafStore`] (the fragments then hold the ciphertext; init segments stay clear).
+    pub key_period: Option<u64>,
 }
 
 impl CmafSegment {
@@ -936,6 +939,7 @@ impl Packager {
             start_90k,
             duration_90k,
             availability_start,
+            key_period: None,
         })
     }
 

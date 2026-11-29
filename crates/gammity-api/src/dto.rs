@@ -941,6 +941,20 @@ pub struct OutputInfo {
     pub failures: u64,
     /// Client sessions on this output.
     pub sessions: u32,
+    /// Segment encryption of an HLS output with `encryption` (never any key material).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub encryption: Option<OutputEncryption>,
+}
+
+/// The segment encryption of an output, in the stream detail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OutputEncryption {
+    /// The method: `aes-128`.
+    pub method: String,
+    /// Seconds per key (0: one key).
+    pub rotate_s: u32,
+    /// The key period new segments use now (`floor(now / rotate_s)`; 0 with one key).
+    pub key_period: u64,
 }
 
 /// Datapath counters of a stream.

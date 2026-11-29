@@ -2,7 +2,10 @@
 //! running HLS outputs (base `/hls/{id}` by default); with `container: "fmp4"` also the
 //! media playlists `{base}/{name}.m3u8` and the CMAF files `{base}/{track}/init.mp4` and
 //! `{base}/{track}/{sequence}.m4s`. With the subtitle format `srt`, `{base}/sub0.srt` is the
-//! SRT download of a subtitle track (`text/plain`, never cached).
+//! SRT download of a subtitle track (`text/plain`, never cached). An output with
+//! `encryption` also answers `{base}/key/{period}.key`: the 16 key bytes
+//! (`application/octet-stream`, `no-store`), after the same access check as a segment, so a
+//! refused client gets the same status for the key as for a segment.
 //!
 //! Every request (playlist and segments) goes through the same access gate as HTTP-TS
 //! (`SessionRegistry::access`, protocol `hls`); a play token signs the stream id, so the
@@ -137,6 +140,7 @@ pub(super) async fn serve(
         HlsReply::Mp4(data) => mp4_response(data, "video/mp4", head),
         HlsReply::WebVtt(text) => mp4_response(Bytes::from(text), "text/vtt; charset=utf-8", head),
         HlsReply::Srt(text) => srt_response(text, head),
+        HlsReply::Key(key) => key_response(key.as_bytes(), head),
         HlsReply::Unsupported(reason) => unsupported(&reason),
         HlsReply::NotReady { retry_after_s } => {
             let mut r = (StatusCode::SERVICE_UNAVAILABLE, "stream is starting\n").into_response();
@@ -247,6 +251,24 @@ pub(super) fn mp4_response(data: Bytes, content_type: &'static str, head: bool) 
         HeaderValue::from_static(SEGMENT_CACHE),
     );
     h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    r
+}
+
+/// An AES-128 key: 16 bytes that no cache may keep.
+fn key_response(key: &[u8; 16], head: bool) -> Response {
+    let body = if head {
+        Body::empty()
+    } else {
+        Body::from(Bytes::copy_from_slice(key))
+    };
+    let mut r = Response::new(body);
+    let h = r.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(key.len()));
     r
 }
 

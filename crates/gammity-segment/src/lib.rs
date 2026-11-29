@@ -16,12 +16,16 @@
 //! - [`subtitles`]: teletext and CEA-608 subtitles as WebVTT segments (HLS) and WebVTT in
 //!   fMP4 (DASH), cut along the media segments.
 //!
-//! No I/O and no disk: segments are zero-copy slices (`Bytes`) of the stream bus chunks.
+//! - [`crypto`]: HLS AES-128 segment encryption with derived, rotating keys (AD-25, AD-26).
+//!
+//! No I/O and no disk (except loading or creating the HLS key secret, see
+//! [`crypto::KeyDeriver::load_or_create`]): segments are zero-copy slices (`Bytes`) of the stream bus chunks.
 //! The CMAF packager remuxes the same [`Segment`]s (same cut points, same discontinuity
 //! flags), so DASH and HLS segments line up.
 #![forbid(unsafe_code)]
 
 pub mod cmaf;
+pub mod crypto;
 pub mod cutter;
 pub mod demux;
 pub mod grab;
@@ -39,6 +43,7 @@ pub mod testing;
 pub use cmaf::{
     CmafSegment, CmafStore, CmafStoreConfig, Packaged, Packager, PackagerConfig, PackagerResume,
 };
+pub use crypto::{HlsKey, KeyDeriver, SegmentCipher};
 pub use cutter::{Cutter, CutterConfig, PTS_HZ, Segment};
 pub use grab::KeyframeGrabber;
 pub use psi::{ProgramInfo, PsiTracker};

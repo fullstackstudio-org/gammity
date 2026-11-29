@@ -734,6 +734,7 @@ impl StatsHub {
                     dropped_chunks: stats.map_or(0, |s| s.dropped_chunks),
                     failures: stats.map_or(0, |s| s.failures),
                     sessions: count(sessions.iter().filter(|s| s.output == oid).count()),
+                    encryption: output_encryption(output, SystemTime::now()),
                 }
             })
             .collect();
@@ -902,6 +903,24 @@ fn empty_system() -> SystemStats {
         out_bps: 0,
         update: None,
     }
+}
+
+/// The encryption of an HLS output with `encryption`, with the key period in force at
+/// `now`.
+fn output_encryption(
+    output: &gammity_config::model::Output,
+    now: SystemTime,
+) -> Option<crate::dto::OutputEncryption> {
+    let gammity_config::model::Output::Hls(o) = output else {
+        return None;
+    };
+    let e = o.encryption.as_ref()?;
+    let now_s = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    Some(crate::dto::OutputEncryption {
+        method: e.method.as_str().to_owned(),
+        rotate_s: e.rotate_s,
+        key_period: gammity_segment::crypto::period_of(now_s, e.rotate_s),
+    })
 }
 
 /// Builds the table row of one configured stream and its total continuity error count.

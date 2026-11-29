@@ -105,6 +105,24 @@ enum Entry {
     Closed { last_seen: Instant },
 }
 
+/// What [`ClientSessions::touch_existing`] found.
+#[derive(Debug)]
+pub(crate) enum KnownClient {
+    /// A live session (now marked as seen).
+    Live(Arc<Session>),
+    /// Closed by an administrator.
+    Closed,
+    /// No session yet.
+    Unknown,
+}
+
+fn client_key(client: &SegmentClient) -> ClientKey {
+    match &client.token {
+        Some(token) if !token.is_empty() => ClientKey::Token(token.clone()),
+        _ => ClientKey::Address(client.remote.map(|a| a.ip()), client.user_agent.clone()),
+    }
+}
+
 /// The sessions of the clients of one segmented output. A client is known by its `token`
 /// query parameter, else by its address plus `User-Agent`; its session opens at the first
 /// request and ends after three segment durations without one.
@@ -158,10 +176,7 @@ impl ClientSessions {
     /// Finds or opens the session of `client` and marks it as seen. `None` when the session
     /// was closed by an administrator.
     pub(crate) fn touch(&self, client: SegmentClient) -> Option<Arc<Session>> {
-        let key = match &client.token {
-            Some(token) if !token.is_empty() => ClientKey::Token(token.clone()),
-            _ => ClientKey::Address(client.remote.map(|a| a.ip()), client.user_agent.clone()),
-        };
+        let key = client_key(&client);
         let now = Instant::now();
         let admission = client.admission.clone();
         let mut clients = self.lock();
@@ -209,6 +224,29 @@ impl ClientSessions {
             },
         );
         Some(session)
+    }
+
+    /// Marks the session of `client` as seen, if it has one; never opens a session (a key
+    /// request belongs to the session its playlist and segments opened).
+    pub(crate) fn touch_existing(&self, client: &SegmentClient) -> KnownClient {
+        let key = client_key(client);
+        let now = Instant::now();
+        let mut clients = self.lock();
+        match clients.get_mut(&key) {
+            Some(Entry::Live { guard, last_seen }) => {
+                if guard.session().is_closed() {
+                    clients.insert(key, Entry::Closed { last_seen: now });
+                    return KnownClient::Closed;
+                }
+                *last_seen = now;
+                KnownClient::Live(Arc::clone(guard.session()))
+            }
+            Some(Entry::Closed { last_seen }) => {
+                *last_seen = now;
+                KnownClient::Closed
+            }
+            None => KnownClient::Unknown,
+        }
     }
 
     /// Counts `len` bytes sent to `session` (and to the output).

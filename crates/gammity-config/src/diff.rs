@@ -781,6 +781,21 @@ mod tests {
     }
 
     #[test]
+    fn hls_encryption_change_only_reconciles_outputs() {
+        let plain = r#", "outputs": [{ "type": "hls", "id": "h" }]"#;
+        let encrypted = r#", "outputs": [{ "type": "hls", "id": "h",
+            "encryption": { "method": "aes-128", "rotate_s": 10 } }]"#;
+        let rotated = r#", "outputs": [{ "type": "hls", "id": "h",
+            "encryption": { "method": "aes-128", "rotate_s": 60 } }]"#;
+        let a = config(&stream("a", plain), "");
+        let b = config(&stream("a", encrypted), "");
+        let c = config(&stream("a", rotated), "");
+        for (x, y) in [(&a, &b), (&b, &c), (&b, &a)] {
+            assert_eq!(diff(x, y).stream("a"), Some(StreamChange::ReconcileOutputs));
+        }
+    }
+
+    #[test]
     fn input_or_processing_changes_restart() {
         let a = config(&stream("a", OUT_UDP), "");
         let b = config(

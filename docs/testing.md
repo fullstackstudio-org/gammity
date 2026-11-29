@@ -219,6 +219,23 @@ H.264, the multivariant and media playlists of `container: "fmp4"`). `crates/gam
 serves both over HTTP and runs ffprobe on the MPD (H.264 + AAC and HEVC + AC-3 + E-AC-3; the first audio and
 video timestamps must be close) and on the HLS-fMP4 playlist.
 
+### HLS AES-128 encryption
+
+`crates/gammity-segment/src/crypto.rs` has known-answer tests for the key derivation (values computed independently
+with Python's `hmac`) and for AES-128-CBC (NIST SP 800-38A F.2.1), `store.rs` and `cmaf/store.rs` check that only
+ciphertext is kept, and `hls_playlist.rs` checks the key tags (at the start, at every rotation inside the window,
+`METHOD=NONE` around a later `#EXT-X-MAP`, an explicit IV after a skipped sequence number) next to golden
+playlists without encryption. `hls_tests.rs` decrypts TS and fMP4 segments with the served key (the init segment
+stays clear) and covers on-demand restarts. `crates/gammity-api/tests/play_hls.rs` serves an encrypted output over
+HTTP behind a token: the key is refused without admission with the same status as a segment, a period outside the
+window is a 404, the key has `no-store`, counts towards the playlist's session without opening one, and a served
+segment decrypts into transport stream (ffprobe plays the playlist when it is installed).
+
+On the VM, with an output `{ "type": "hls", "id": "x", "segment_s": 2, "encryption": { "method": "aes-128",
+"rotate_s": 10 } }` (TS and `container: "fmp4"`) behind a token policy,
+`ffmpeg -i "http://127.0.0.1:<port>/hls/<stream>/index.m3u8?token=..." -t 20 -c copy out.ts` must record 20 seconds
+across at least one key rotation, and the same command without the token must fail on the key request.
+
 ### HLS input (`crates/gammity-input/tests/hls.rs`, `crates/gammity/tests/hls_loop.rs`)
 
 `hls.rs` runs the HLS input against a small local HTTP server (hand-written responses) that serves
@@ -375,6 +392,17 @@ Deviations found on a specific box go in this section, with the box model and fi
 6. The viewer appears in the dashboard's session list with protocol `hls`, the browser's user agent and
    growing bytes; after closing the tab it disappears within three segment durations. Closing the session
    from the dashboard makes the player stop with HTTP 403 errors.
+
+### Encrypted HLS in hls.js
+
+1. Give the HLS output `"encryption": { "method": "aes-128", "rotate_s": 60 }` and serve the play listener over
+   HTTPS (a browser page on HTTPS cannot load HTTP media anyway).
+2. `curl -s https://<host>/hls/<stream>/index.m3u8?token=...` shows `#EXT-X-KEY:METHOD=AES-128,URI="key/<period>.key?token=..."`;
+   `curl -i` on that key URL gives `200`, 16 bytes, `Cache-Control: no-store`; without the token it gives the same
+   `401`/`403` as a segment.
+3. Play the playlist URL with the token in the hls.js demo page: playback starts as without encryption, and keeps
+   going over a key change (watch the hls.js log for a new key request every minute, without errors).
+4. Remove the token from the URL: hls.js reports a key load error and plays nothing.
 
 ### DASH in dash.js and Shaka Player
 

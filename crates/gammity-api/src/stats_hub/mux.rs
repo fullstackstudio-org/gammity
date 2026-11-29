@@ -504,6 +504,7 @@ impl StatsHub {
                     dropped_chunks: stats.map_or(0, |s| s.dropped_chunks),
                     failures: stats.map_or(0, |s| s.failures),
                     sessions: count(sessions.iter().filter(|s| s.output == oid).count()),
+                    encryption: None,
                 }
             })
             .collect();

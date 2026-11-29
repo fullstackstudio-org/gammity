@@ -54,8 +54,8 @@ pub use dash::{
     DashClient, DashEndpoint, DashFactory, DashRegistry, DashReply, DashResource, MANIFEST_NAME,
 };
 pub use hls::{
-    HlsAdmission, HlsClient, HlsEndpoint, HlsFactory, HlsRegistry, HlsReply, HlsResource,
-    PLAYLIST_NAME,
+    HlsAdmission, HlsClient, HlsEndpoint, HlsFactory, HlsKeys, HlsRegistry, HlsReply, HlsResource,
+    KEY_DIR, PLAYLIST_NAME,
 };
 pub use http_ts::{
     ClientRequest, ClientStream, HttpTsFactory, PlayEndpoint, PlayRegistry, PlayRegistryError,

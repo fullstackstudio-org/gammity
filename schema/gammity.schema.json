@@ -2842,6 +2842,37 @@
         }
       ]
     },
+    "HlsEncryption": {
+      "additionalProperties": false,
+      "description": "AES-128 encryption of an HLS output (AD-25): whole segments (TS, or the fMP4 media\nsegments; init and WebVTT segments stay clear), AES-128-CBC with the media sequence\nnumber as IV. The keys are derived from the secret in `<data_dir>/keys/hls.key`.",
+      "properties": {
+        "method": {
+          "$ref": "#/$defs/HlsEncryptionMethod",
+          "description": "The method: `aes-128`."
+        },
+        "rotate_s": {
+          "default": 3600,
+          "description": "A new key every `rotate_s` seconds (the period of a segment is its start time divided\nby `rotate_s`); 0 keeps one key forever. Default: 3600.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "method"
+      ],
+      "type": "object"
+    },
+    "HlsEncryptionMethod": {
+      "description": "Encryption method of an HLS output.",
+      "oneOf": [
+        {
+          "const": "aes-128",
+          "description": "AES-128-CBC with PKCS#7 padding over whole segments (`#EXT-X-KEY:METHOD=AES-128`).",
+          "type": "string"
+        }
+      ]
+    },
     "HlsIndex": {
       "additionalProperties": false,
       "description": "Pick a variant by its position in the master playlist.",
@@ -5171,6 +5202,17 @@
               "default": true,
               "description": "Disabled outputs are not started.",
               "type": "boolean"
+            },
+            "encryption": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HlsEncryption"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "AES-128 encryption of the segments, with the key served at `{path}/key/{period}.key`\nafter the same access check as a segment. Stops casual copying, not a determined\nclient; serve the play listener over HTTPS. Default: off."
             },
             "id": {
               "description": "Output id, unique within the stream.",

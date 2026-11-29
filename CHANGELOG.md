@@ -7,6 +7,18 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Added
+
+- AES-128 encryption of HLS outputs: `"encryption": { "method": "aes-128", "rotate_s": 3600 }` on an `hls` output
+  encrypts every TS segment, or every fMP4 media segment, once when it is made (AES-128-CBC, PKCS#7, the media
+  sequence number as IV) and keeps only the ciphertext; init and WebVTT segments stay clear. Keys rotate by time
+  (`rotate_s`, 0 for one key) and are derived with HMAC-SHA256 from one secret per installation,
+  `<data_dir>/keys/hls.key` (created on first use, mode 0600). The playlists name `key/{period}.key` with the
+  client's token; the key endpoint answers 16 bytes (`no-store`) after the same access check as a segment, only for
+  periods the window uses, and counts towards the client's session. The output status shows `encryption` and the
+  current key period; the validation warns when no HTTPS listener has the `play` role. It stops casual copying, not
+  a determined viewer (no DRM). Works with `on_demand`. See docs/hls.md.
+
 ## [0.2.0] - 2026-11-29
 
 ### Added

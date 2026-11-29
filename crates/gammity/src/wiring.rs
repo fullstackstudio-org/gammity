@@ -155,6 +155,22 @@ pub fn stream_settings(boot: &Settings, current: &Settings) -> StreamSettings {
     }
 }
 
+/// Directory of the HLS key secret below the data directory (`<data_dir>/keys/hls.key`).
+pub const HLS_KEY_DIR: &str = "keys";
+
+/// Points the HLS key source of `play` at `<data_dir>/keys` of `config` (loaded from
+/// `config_path`). The secret itself is read, or created, when the first HLS output with
+/// `encryption` is built (AD-26); a changed `settings.data_dir` takes effect for outputs built
+/// afterwards.
+pub fn configure_hls_keys(
+    play: &PlayRegistry,
+    config: &gammity_config::model::Config,
+    config_path: &std::path::Path,
+) {
+    play.hls_keys()
+        .set_dir(gammity_api::data_dir(config, config_path).join(HLS_KEY_DIR));
+}
+
 /// Wraps the factory of `output` in BISS scrambling when the output has `scramble` (only
 /// `udp` and `srt` outputs can). A key that cannot be used makes the output unusable: it must
 /// never send in clear by mistake.

@@ -80,6 +80,8 @@ struct Running {
 impl Running {
     async fn start(output: serde_json::Value) -> Self {
         let play = PlayRegistry::default();
+        play.hls_keys()
+            .set_deriver(Arc::new(KeyDeriver::from_secret(TEST_SECRET)));
         let factory = HlsFactory::new("s1", &cfg(output), play.clone()).unwrap();
         let bus = StreamBusTx::new(1 << 16);
         let cancel = CancellationToken::new();
@@ -1083,5 +1085,228 @@ async fn on_demand_request_that_times_out_waiting_gets_not_ready() {
         ep.serve(HlsResource::Playlist, client("10.0.0.1", "a"), false),
         HlsReply::NotReady { retry_after_s: 1 }
     );
+    out.stop().await;
+}
+
+/// The secret of the test outputs' key deriver.
+const TEST_SECRET: [u8; 32] = [5; 32];
+
+fn test_key(period: u64) -> gammity_segment::HlsKey {
+    KeyDeriver::from_secret(TEST_SECRET).key("s1", "hls", period)
+}
+
+#[test]
+fn key_resources_parse() {
+    assert_eq!(
+        HlsResource::parse_nested("key", "176430000.key"),
+        Some(HlsResource::Key(176_430_000))
+    );
+    assert_eq!(HlsResource::parse_nested("key", "x.key"), None);
+    assert_eq!(HlsResource::parse_nested("key", "1.ts"), None);
+    let reg = PlayRegistry::default();
+    reg.hls_keys()
+        .set_deriver(Arc::new(KeyDeriver::from_secret(TEST_SECRET)));
+    let f = HlsFactory::new("tv1", &cfg(serde_json::json!({})), reg).unwrap();
+    assert_eq!(f.base(), "/hls/tv1");
+}
+
+#[test]
+fn encryption_needs_a_key_source() {
+    let enc = serde_json::json!({ "encryption": { "method": "aes-128" } });
+    let err = HlsFactory::new("tv1", &cfg(enc.clone()), PlayRegistry::default()).unwrap_err();
+    assert!(err.to_string().contains("HLS encryption"), "{err}");
+    let reg = PlayRegistry::default();
+    reg.hls_keys()
+        .set_deriver(Arc::new(KeyDeriver::from_secret(TEST_SECRET)));
+    assert!(HlsFactory::new("tv1", &cfg(enc), reg).is_ok());
+}
+
+/// The key URI and period of the first `#EXT-X-KEY` tag of a playlist.
+fn first_key(playlist: &str) -> (String, u64) {
+    let uri = playlist
+        .lines()
+        .find_map(|l| l.strip_prefix("#EXT-X-KEY:METHOD=AES-128,URI=\""))
+        .and_then(|l| l.split('"').next())
+        .unwrap_or_else(|| panic!("no key tag: {playlist}"))
+        .to_owned();
+    let period = uri
+        .strip_prefix("key/")
+        .and_then(|u| u.split('.').next())
+        .unwrap()
+        .parse()
+        .unwrap();
+    (uri, period)
+}
+
+#[tokio::test]
+async fn encrypted_ts_segments_decrypt_with_the_served_key() {
+    use gammity_segment::crypto::{decrypt_segment, sequence_iv};
+    let out = Running::start(serde_json::json!({
+        "segment_s": 1, "window": 3, "encryption": { "method": "aes-128", "rotate_s": 0 }
+    }))
+    .await;
+    let ep = out.endpoint();
+    assert_eq!(ep.cipher().unwrap().rotate_s(), 0);
+    let mut synth = Synth::video(25, 25);
+    out.send(&synth.frames(25 * 6)).await;
+    out.wait_segments(4).await;
+    let a = || client("10.0.0.1", "a");
+    let HlsReply::Playlist(text) = ep.serve(HlsResource::Playlist, a(), false) else {
+        panic!("no playlist");
+    };
+    let (uri, period) = first_key(&text);
+    assert_eq!(uri, "key/0.key");
+    assert_eq!(period, 0, "rotate_s 0: one key");
+    // The key resource goes through the registry like every other file.
+    let (_, resource) = out.play.hls().lookup("/hls/s1/key/0.key").unwrap();
+    let HlsReply::Key(key) = ep.serve(resource, a(), false) else {
+        panic!("no key");
+    };
+    assert_eq!(key, test_key(0));
+    assert_eq!(
+        format!("{:?}", HlsReply::Key(key.clone())),
+        "Key(HlsKey(..))"
+    );
+    assert_eq!(
+        ep.serve(HlsResource::Key(1), a(), false),
+        HlsReply::NotFound,
+        "no kept segment uses period 1"
+    );
+    let latest = ep.store().latest().unwrap().sequence;
+    let HlsReply::Segment { parts, len } = ep.serve(HlsResource::Segment(latest), a(), false)
+    else {
+        panic!("no segment");
+    };
+    let data: Vec<u8> = parts.concat();
+    assert_eq!(data.len(), len);
+    let clear = decrypt_segment(key.as_bytes(), &sequence_iv(latest), &data).unwrap();
+    assert_eq!(clear.len() % 188, 0);
+    assert!(clear.chunks(188).all(|p| p[0] == 0x47));
+    out.stop().await;
+}
+
+#[tokio::test]
+async fn unencrypted_output_has_no_keys() {
+    let out = Running::start(serde_json::json!({ "segment_s": 1, "window": 3 })).await;
+    let ep = out.endpoint();
+    let mut synth = Synth::video(25, 25);
+    out.send(&synth.frames(25 * 6)).await;
+    out.wait_segments(4).await;
+    let HlsReply::Playlist(text) = ep.serve(HlsResource::Playlist, client("10.0.0.1", "a"), false)
+    else {
+        panic!("no playlist");
+    };
+    assert!(!text.contains("#EXT-X-KEY"), "{text}");
+    assert_eq!(
+        ep.serve(HlsResource::Key(0), client("10.0.0.1", "a"), false),
+        HlsReply::NotFound
+    );
+    assert!(ep.store().segments().iter().all(|s| s.key_period.is_none()));
+    out.stop().await;
+}
+
+#[tokio::test]
+async fn encrypted_fmp4_keeps_init_clear_and_encrypts_media_segments() {
+    use gammity_segment::crypto::{decrypt_segment, sequence_iv};
+    use gammity_segment::mp4check::{check_fragment, check_init};
+    let out = Running::start(serde_json::json!({
+        "segment_s": 1, "window": 3, "container": "fmp4",
+        "encryption": { "method": "aes-128", "rotate_s": 3600 }
+    }))
+    .await;
+    let ep = out.endpoint();
+    let data = crate::testing::read_fixture("hevc_ac3_spts.ts");
+    for _ in 0..4 {
+        out.send(&data).await;
+    }
+    let store = ep.cmaf_store().unwrap().clone();
+    assert!(wait_until(Duration::from_secs(5), || store.len() >= 4).await);
+    let a = || client("10.0.0.1", "a");
+    let HlsReply::Playlist(media) =
+        ep.serve(HlsResource::MediaPlaylist("video".into()), a(), false)
+    else {
+        panic!("no media playlist");
+    };
+    let map_at = media.find("#EXT-X-MAP:").unwrap();
+    let key_at = media.find("#EXT-X-KEY:METHOD=AES-128").unwrap();
+    assert!(map_at < key_at, "the first init segment is clear: {media}");
+    let (_, period) = first_key(&media);
+    let HlsReply::Key(key) = ep.serve(HlsResource::Key(period), a(), false) else {
+        panic!("no key for period {period}");
+    };
+    let map = media
+        .lines()
+        .find_map(|l| l.strip_prefix("#EXT-X-MAP:URI=\""))
+        .and_then(|l| l.strip_suffix('"'))
+        .unwrap();
+    let (_, r) = out.play.hls().lookup(&format!("/hls/s1/{map}")).unwrap();
+    let HlsReply::Mp4(init) = ep.serve(r, a(), false) else {
+        panic!("no init");
+    };
+    assert_eq!(check_init(&init).unwrap().sample_entry, "hvc1", "clear");
+    // A media segment of the last key period in the playlist.
+    let uri = media.lines().rfind(|l| l.ends_with(".m4s")).unwrap();
+    let last_key = media
+        .lines()
+        .filter_map(|l| l.strip_prefix("#EXT-X-KEY:METHOD=AES-128,URI=\"key/"))
+        .next_back()
+        .and_then(|l| l.split('.').next())
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
+    let key = if last_key == period {
+        key
+    } else {
+        test_key(last_key)
+    };
+    let sequence: u64 = uri
+        .rsplit('/')
+        .next()
+        .and_then(|n| n.strip_suffix(".m4s"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let (_, r) = out.play.hls().lookup(&format!("/hls/s1/{uri}")).unwrap();
+    let HlsReply::Mp4(seg) = ep.serve(r, a(), false) else {
+        panic!("no segment");
+    };
+    assert!(
+        check_fragment(&seg).is_err(),
+        "ciphertext is not an MP4 fragment"
+    );
+    let clear = decrypt_segment(key.as_bytes(), &sequence_iv(sequence), &seg).unwrap();
+    check_fragment(&clear).unwrap();
+    out.stop().await;
+}
+
+#[tokio::test]
+async fn encrypted_on_demand_output_restarts_with_keys() {
+    let out = Running::start(serde_json::json!({
+        "segment_s": 1, "window": 3, "on_demand": true, "idle_s": 1,
+        "encryption": { "method": "aes-128", "rotate_s": 10 }
+    }))
+    .await;
+    let ep = out.endpoint();
+    let mut synth = Synth::video(25, 25);
+    for _ in 0..2 {
+        let feed = feed_video(&out, &mut synth, 8);
+        let ((), ()) = tokio::join!(ep.demand(&HlsResource::Playlist), feed);
+        let HlsReply::Playlist(text) =
+            ep.serve(HlsResource::Playlist, client("10.0.0.1", "a"), false)
+        else {
+            panic!("no playlist");
+        };
+        let (_, period) = first_key(&text);
+        assert!(matches!(
+            ep.serve(HlsResource::Key(period), client("10.0.0.1", "a"), false),
+            HlsReply::Key(_)
+        ));
+        // Idle: the segments, and with them the periods in use, are gone.
+        assert!(wait_until(Duration::from_secs(6), || ep.store().is_empty()).await);
+        assert_eq!(
+            ep.serve(HlsResource::Key(period), client("10.0.0.1", "a"), false),
+            HlsReply::NotFound
+        );
+    }
     out.stop().await;
 }

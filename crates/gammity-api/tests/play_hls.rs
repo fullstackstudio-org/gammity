@@ -242,3 +242,145 @@ async fn hls_playlist_and_segments_over_http() {
     let _ = server.await;
     sup.shutdown().await;
 }
+
+/// An encrypted HLS output (AES-128, one key) behind the token gate: the playlist names the
+/// key, the key endpoint answers only admitted clients and only for periods in use, and a
+/// served segment decrypts with the served key into transport stream.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn encrypted_hls_serves_keys_after_admission() {
+    use gammity_segment::KeyDeriver;
+    use gammity_segment::crypto::{decrypt_segment, sequence_iv};
+
+    let sessions = SessionRegistry::new();
+    sessions.access().set(Arc::new(TokenOnly));
+    let play = PlayRegistry::new(sessions.clone());
+    let deriver = Arc::new(KeyDeriver::from_secret([9; 32]));
+    play.hls_keys().set_deriver(Arc::clone(&deriver));
+    let cfg: HlsOutput = serde_json::from_value(serde_json::json!({
+        "id": "hls", "segment_s": 1, "window": 3,
+        "encryption": { "method": "aes-128", "rotate_s": 0 }
+    }))
+    .unwrap();
+    let spec = OutputSpec {
+        id: OutputId::new("hls"),
+        fingerprint: 1,
+        factory: Arc::new(HlsFactory::new("s1", &cfg, play.clone()).unwrap()),
+    };
+    let source = MockSourceFactory::new("mock://hls-aes");
+    let mut sup = Supervisor::new(
+        SourceRegistry::new(TaskTracker::new()),
+        SupervisorConfig::default(),
+    );
+    let state = PlayState::new(play.clone(), sup.view());
+    sup.apply(ApplyPlan::Add(stream_spec("s1", &source, vec![spec])))
+        .await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let cancel = CancellationToken::new();
+    let server = {
+        let cancel = cancel.clone();
+        let app = router_with_play(Some(state.clone()));
+        tokio::spawn(async move {
+            let _ = serve_router(listener, cancel, app).await;
+        })
+    };
+    assert!(wait_until(WAIT, || play.hls().endpoint("/hls/s1").is_some()).await);
+    let feeder = spawn_feeder(source.clone(), read_fixture("h264_aac_spts.ts"), 500);
+    let endpoint = play.hls().endpoint("/hls/s1").unwrap();
+    assert!(wait_until(WAIT, || endpoint.store().len() >= 3).await);
+    let hls_sessions = || {
+        sessions
+            .snapshots()
+            .into_iter()
+            .filter(|s| s.protocol == SessionProtocol::Hls)
+            .collect::<Vec<_>>()
+    };
+
+    // A key request never opens a session of its own.
+    let r = request(addr, "GET", "/hls/s1/key/0.key?token=good").await;
+    assert_eq!(r.status, 200);
+    assert!(hls_sessions().is_empty(), "no session from a key request");
+
+    let r = request(addr, "GET", "/hls/s1/index.m3u8?token=good").await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    let text = r.text();
+    assert!(
+        text.contains("#EXT-X-KEY:METHOD=AES-128,URI=\"key/0.key?token=good\"\n"),
+        "{text}"
+    );
+    assert_eq!(text.matches("#EXT-X-KEY").count(), 1, "one key: {text}");
+    assert!(!text.contains("IV="), "{text}");
+
+    // Without admission the key is refused exactly like a segment.
+    let uri = text.lines().rfind(|l| !l.starts_with('#')).unwrap();
+    let bare = uri.split('?').next().unwrap();
+    let segment_refused = request(addr, "GET", &format!("/hls/s1/{bare}")).await;
+    let key_refused = request(addr, "GET", "/hls/s1/key/0.key").await;
+    assert_eq!(segment_refused.status, 401);
+    assert_eq!(key_refused.status, segment_refused.status);
+    assert!(key_refused.text().contains("token required"));
+    // A period no kept segment uses is a 404; so is a malformed name.
+    let r = request(addr, "GET", "/hls/s1/key/7.key?token=good").await;
+    assert_eq!(r.status, 404);
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+    assert_eq!(
+        request(addr, "GET", "/hls/s1/key/x.key?token=good")
+            .await
+            .status,
+        404
+    );
+
+    // The key: 16 bytes, never cached, the derived key of period 0.
+    let before = hls_sessions()[0].bytes_sent;
+    let r = request(addr, "GET", "/hls/s1/key/0.key?token=good").await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+    assert_eq!(r.header("content-type"), Some("application/octet-stream"));
+    assert_eq!(r.header("content-length"), Some("16"));
+    let key: [u8; 16] = r.body.as_slice().try_into().unwrap();
+    assert_eq!(&key, deriver.key("s1", "hls", 0).as_bytes());
+    let after = hls_sessions();
+    assert_eq!(
+        after.len(),
+        1,
+        "the key counts towards the playlist's session"
+    );
+    assert_eq!(after[0].bytes_sent, before + 16);
+
+    // A served segment decrypts (IV = its sequence number) into the transport stream.
+    let sequence: u64 = bare.trim_end_matches(".ts").parse().unwrap();
+    let r = request(addr, "GET", &format!("/hls/s1/{uri}")).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.body.len() % 16, 0, "ciphertext");
+    let clear = decrypt_segment(&key, &sequence_iv(sequence), &r.body).expect("decrypts");
+    assert_eq!(clear.len() % 188, 0);
+    assert!(clear.chunks(188).all(|p| p[0] == 0x47), "TS sync bytes");
+    assert_eq!(
+        ((u16::from(clear[1]) & 0x1F) << 8) | u16::from(clear[2]),
+        0,
+        "PAT first"
+    );
+    // The wrong IV breaks the padding check or the first packet.
+    let wrong = decrypt_segment(&key, &sequence_iv(sequence + 1), &r.body);
+    assert!(wrong.is_none_or(|w| w[..188] != clear[..188]));
+
+    sessions
+        .access()
+        .set(Arc::new(gammity_core::access::AllowAll));
+    if ffprobe_available() {
+        let url = format!("http://{addr}/hls/s1/index.m3u8");
+        let codecs = probe_codecs(url, Duration::from_secs(20)).await;
+        assert_eq!(
+            codecs,
+            Some(vec!["aac".to_owned(), "h264".to_owned()]),
+            "ffprobe decrypts the encrypted HLS playlist"
+        );
+    } else {
+        eprintln!("SKIPPED: ffprobe is not available");
+    }
+
+    feeder.abort();
+    cancel.cancel();
+    let _ = server.await;
+    sup.shutdown().await;
+}

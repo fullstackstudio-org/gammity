@@ -3,13 +3,20 @@
 //! Like the TS [`SegmentStore`](crate::SegmentStore) it keeps `window + margin` segments:
 //! the manifest lists the newest `window`, the older ones stay fetchable for a while. A
 //! period (and its init segments) lives as long as one of its segments is kept.
+//!
+//! A store made with [`CmafStore::encrypted`] (HLS with AES-128, AD-25) encrypts the media
+//! segment of every track once, when it is pushed, and keeps only the ciphertext; the init
+//! segments stay clear.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::time::{Duration, UNIX_EPOCH};
 
 use bytes::Bytes;
 
 use super::{CmafSegment, Period};
+use crate::crypto::SegmentCipher;
+use crate::cutter::PTS_HZ;
 use crate::store::DEFAULT_MARGIN;
 
 /// Settings of a [`CmafStore`].
@@ -47,6 +54,7 @@ struct Inner {
 pub struct CmafStore {
     cfg: CmafStoreConfig,
     inner: RwLock<Inner>,
+    cipher: Option<Arc<SegmentCipher>>,
 }
 
 impl CmafStore {
@@ -55,7 +63,22 @@ impl CmafStore {
         Self {
             cfg,
             inner: RwLock::new(Inner::default()),
+            cipher: None,
         }
+    }
+
+    /// An empty store that encrypts the media segments pushed with `cipher` (AES-128-CBC,
+    /// the IV is the sequence number) and keeps only the ciphertext.
+    pub fn encrypted(cfg: CmafStoreConfig, cipher: Arc<SegmentCipher>) -> Self {
+        Self {
+            cipher: Some(cipher),
+            ..Self::new(cfg)
+        }
+    }
+
+    /// The cipher of an encrypting store.
+    pub fn cipher(&self) -> Option<&Arc<SegmentCipher>> {
+        self.cipher.as_ref()
     }
 
     /// The settings.
@@ -73,7 +96,21 @@ impl CmafStore {
 
     /// Adds a segment (sequence numbers must increase) and drops the oldest beyond the
     /// capacity.
-    pub fn push(&self, segment: CmafSegment) {
+    pub fn push(&self, mut segment: CmafSegment) {
+        if let Some(cipher) = &self.cipher {
+            if self.stale(segment.sequence) {
+                return;
+            }
+            // Encrypted outside the lock: readers are not blocked meanwhile.
+            let start = segment.availability_start
+                + Duration::from_micros(segment.start_90k.saturating_mul(1_000_000) / PTS_HZ);
+            let start_s = start.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let period = cipher.period_at(start_s);
+            for f in &mut segment.fragments {
+                f.data = cipher.encrypt(period, segment.sequence, std::slice::from_ref(&f.data));
+            }
+            segment.key_period = Some(period);
+        }
         let mut inner = self.write();
         if inner
             .segments
@@ -89,6 +126,21 @@ impl CmafStore {
                 inner.memory -= old.memory();
             }
         }
+    }
+
+    fn stale(&self, sequence: u64) -> bool {
+        self.read()
+            .segments
+            .back()
+            .is_some_and(|last| last.sequence >= sequence)
+    }
+
+    /// Whether a kept segment uses the key of `period` (always false without encryption).
+    pub fn has_key_period(&self, period: u64) -> bool {
+        self.read()
+            .segments
+            .iter()
+            .any(|s| s.key_period == Some(period))
     }
 
     /// The segment with this sequence number, while it is kept.

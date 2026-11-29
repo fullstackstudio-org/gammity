@@ -157,6 +157,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     let mut events = store.subscribe();
     let config = store.config();
     play.set_trusted_proxies(config.http.trusted_proxies.clone());
+    crate::wiring::configure_hls_keys(engine.play(), &config, store.path());
     engine.apply(Arc::clone(&config)).await;
     epg::apply(&epg, &config);
     epg::apply_eit(&mut eit, &engine, &config);
@@ -266,6 +267,7 @@ async fn apply_config(
     config: &Arc<Config>,
 ) {
     gammity_ocr::service::set_auto(config.settings.subtitles.ocr);
+    crate::wiring::configure_hls_keys(engine.play(), config, store.path());
     let diff = engine.apply(Arc::clone(config)).await;
     epg::apply(epg, config);
     epg::apply_eit(eit, engine, config);

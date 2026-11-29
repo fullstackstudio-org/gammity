@@ -253,6 +253,8 @@ The setting applies on a config reload.
 - The session cookie of the dashboard gets the `Secure` flag on a TLS listener (behind a TLS-terminating proxy
   the same happens when the proxy is in `http.trusted_proxies` and sends `X-Forwarded-Proto: https`).
 - Changing a listener's `tls` section rebinds that listener. Replacing the files does not need that.
+- HLS outputs with `encryption` hand out their AES-128 keys on the play listeners: give those listeners `tls`
+  (see [hls.md](hls.md#aes-128-encryption)); the config validation warns otherwise.
 
 ## Prometheus metrics: `GET /metrics`
 
@@ -338,6 +340,8 @@ An on-demand stream does not use its inputs while nobody watches. Its outputs an
   a stream that was idle stays idle.
 
 ## On-demand HLS and DASH outputs
+
+(The HLS output as a whole, including AES-128 encryption, is described in [hls.md](hls.md).)
 
 An `hls` or `dash` output normally cuts the stream into segments all the time and keeps `window` segments (plus a
 margin of two) in memory, whether or not anybody plays them. With many channels and `window: 12` that is the bulk

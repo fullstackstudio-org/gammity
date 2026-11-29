@@ -31,6 +31,7 @@ gammity-srt-sys = { path = "crates/gammity-srt-sys", version = "0.2.0" }
 gammity-ts = { path = "crates/gammity-ts", version = "0.2.0" }
 
 # External crates
+aes = "0.9.4"
 anyhow = "1.0.105"
 argon2 = { version = "0.6.0", features = ["alloc", "getrandom"] }
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
@@ -43,8 +44,10 @@ blake2 = "0.11.0"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query", "ws"] }
 bytes = "1.12.2"
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
+cbc = { version = "0.2.1", features = ["alloc"] }
 cc = "1.12.0"
 clap = { version = "4.6.10", features = ["derive"] }
+hmac = "0.13.0"
 http-body-util = "0.1.5"
 jiff = { version = "1.0.3", default-features = false, features = ["std", "tzdb-bundle-always"] }
 libc = "0.2.191"

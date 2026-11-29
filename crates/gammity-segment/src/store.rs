@@ -7,14 +7,19 @@
 //!
 //! Readers (HTTP handlers) take a short read lock and clone `Arc`s; the writer (the output
 //! task) takes the write lock once per finished segment.
+//!
+//! A store made with [`SegmentStore::encrypted`] encrypts every segment once, on the output
+//! task, before it enters the window (AES-128, AD-25): it keeps only the ciphertext, so
+//! memory and per-request work stay what they are without encryption.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 
-use crate::cutter::Segment;
+use crate::crypto::SegmentCipher;
+use crate::cutter::{PTS_HZ, Segment};
 
 /// Extra segments kept behind the playlist window.
 pub const DEFAULT_MARGIN: usize = 2;
@@ -60,6 +65,9 @@ pub struct StoredSegment {
     pub segment: Segment,
     /// When it was added.
     pub added: Instant,
+    /// The key period of an encrypted segment (its data is then the ciphertext); `None` when
+    /// the store does not encrypt.
+    pub key_period: Option<u64>,
 }
 
 impl StoredSegment {
@@ -105,6 +113,7 @@ struct Inner {
 pub struct SegmentStore {
     cfg: StoreConfig,
     inner: RwLock<Inner>,
+    cipher: Option<Arc<SegmentCipher>>,
 }
 
 impl SegmentStore {
@@ -120,7 +129,24 @@ impl SegmentStore {
                 pending_discontinuity: false,
             }),
             cfg,
+            cipher: None,
         }
+    }
+
+    /// An empty store that encrypts every segment pushed with `cipher` (AES-128-CBC, the IV
+    /// is the sequence number) and keeps only the ciphertext.
+    #[must_use]
+    pub fn encrypted(cfg: StoreConfig, cipher: Arc<SegmentCipher>) -> Self {
+        Self {
+            cipher: Some(cipher),
+            ..Self::new(cfg)
+        }
+    }
+
+    /// The cipher of an encrypting store.
+    #[must_use]
+    pub fn cipher(&self) -> Option<&Arc<SegmentCipher>> {
+        self.cipher.as_ref()
     }
 
     /// The settings.
@@ -138,13 +164,41 @@ impl SegmentStore {
     }
 
     /// Adds a finished segment and drops the oldest beyond the capacity. Returns its sequence
-    /// number.
-    pub fn push(&self, mut segment: Segment) -> u64 {
+    /// number. An encrypting store encrypts it first (see [`Self::push_at`]).
+    pub fn push(&self, segment: Segment) -> u64 {
+        self.push_at(segment, SystemTime::now())
+    }
+
+    /// [`Self::push`] for a segment that finished at `now`: an encrypting store uses the key
+    /// period of its start (`now` minus its duration). The store has a single writer (the
+    /// output task), so the sequence number read before the encryption is the one the
+    /// segment gets; readers are not blocked while it is encrypted.
+    pub fn push_at(&self, mut segment: Segment, now: SystemTime) -> u64 {
+        let mut key_period = None;
+        let mut expected = None;
+        if let Some(cipher) = &self.cipher {
+            let sequence = self.read().next_sequence;
+            expected = Some(sequence);
+            let end_ms = now
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+            let start_s = end_ms.saturating_sub(segment.duration_90k * 1000 / PTS_HZ) / 1000;
+            let period = cipher.period_at(start_s);
+            let data = cipher.encrypt(period, sequence, &segment.parts);
+            // The clear data (slices of the stream bus chunks) is released here.
+            segment.len = data.len();
+            segment.parts = vec![data];
+            key_period = Some(period);
+        }
         let mut inner = self.write();
         if std::mem::take(&mut inner.pending_discontinuity) {
             segment.discontinuity = true;
         }
         let sequence = inner.next_sequence;
+        debug_assert!(
+            expected.is_none_or(|e| e == sequence),
+            "a SegmentStore has a single writer"
+        );
         inner.next_sequence += 1;
         if segment.discontinuity {
             inner.discontinuities += 1;
@@ -154,6 +208,7 @@ impl SegmentStore {
             discontinuities: inner.discontinuities,
             segment,
             added: Instant::now(),
+            key_period,
         });
         inner.memory += stored.memory();
         inner.segments.push_back(stored);
@@ -217,6 +272,16 @@ impl SegmentStore {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.read().segments.is_empty()
+    }
+
+    /// Whether a kept segment (playlist window or margin) uses the key of `period`. Always
+    /// false for a store that does not encrypt.
+    #[must_use]
+    pub fn has_key_period(&self, period: u64) -> bool {
+        self.read()
+            .segments
+            .iter()
+            .any(|s| s.key_period == Some(period))
     }
 
     /// Approximate memory held by the kept segments (data plus bookkeeping).
@@ -301,5 +366,45 @@ mod tests {
             store.push(seg(1000, false));
         }
         assert_eq!(store.memory(), one * 3);
+    }
+
+    #[test]
+    fn encrypted_store_keeps_only_ciphertext_with_rotating_periods() {
+        use crate::crypto::{KeyDeriver, SegmentCipher, encrypt_segment, sequence_iv};
+        use std::time::Duration;
+
+        let cipher = Arc::new(SegmentCipher::new(
+            Arc::new(KeyDeriver::from_secret([7; 32])),
+            "tv1",
+            "hls",
+            10,
+        ));
+        let store = SegmentStore::encrypted(StoreConfig::new(3, 100), Arc::clone(&cipher));
+        let t0 = UNIX_EPOCH + Duration::from_secs(1_764_300_004);
+        let clear = seg(188 * 7, false); // 4 s long: starts at ...000, period 176430000
+        let parts = clear.parts.clone();
+        store.push_at(clear, t0);
+        store.push_at(seg(188, false), t0 + Duration::from_secs(8)); // starts at ...008
+        store.push_at(seg(188, false), t0 + Duration::from_secs(12)); // starts at ...012
+        let all = store.segments();
+        let periods: Vec<_> = all.iter().map(|s| s.key_period).collect();
+        assert_eq!(
+            periods,
+            vec![Some(176_430_000), Some(176_430_000), Some(176_430_001)]
+        );
+        let first = &all[0];
+        assert_eq!(first.parts().len(), 1);
+        assert_eq!(first.len(), 1328, "PKCS#7 pads 1316 bytes to 83 blocks");
+        assert_eq!(
+            first.parts()[0],
+            encrypt_segment(&cipher.key(176_430_000), &sequence_iv(100), &parts)
+        );
+        assert!(store.has_key_period(176_430_001));
+        assert!(!store.has_key_period(176_430_002));
+        // A store without a cipher never encrypts.
+        let plain = SegmentStore::new(StoreConfig::new(3, 0));
+        plain.push(seg(188, false));
+        assert_eq!(plain.latest().unwrap().key_period, None);
+        assert_eq!(plain.latest().unwrap().len(), 188);
     }
 }

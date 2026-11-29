@@ -777,6 +777,20 @@ export type HlsAdMarkers = "none" | "daterange" | "cue" | "both";
 /** Segment container of an HLS output. */
 export type HlsContainer = "ts" | "fmp4";
 
+/** AES-128 encryption of an HLS output (AD-25): whole segments (TS, or the fMP4 media
+ * segments; init and WebVTT segments stay clear), AES-128-CBC with the media sequence
+ * number as IV. The keys are derived from the secret in `<data_dir>/keys/hls.key`. */
+export interface HlsEncryption {
+  /** The method: `aes-128`. */
+  method: HlsEncryptionMethod;
+  /** A new key every `rotate_s` seconds (the period of a segment is its start time divided
+   * by `rotate_s`); 0 keeps one key forever. Default: 3600. */
+  rotate_s?: number;
+}
+
+/** Encryption method of an HLS output. */
+export type HlsEncryptionMethod = "aes-128";
+
 /** Pick a variant by its position in the master playlist. */
 export interface HlsIndex {
   /** Zero-based index in the master playlist. */
@@ -1436,6 +1450,10 @@ export type Output = {
   container?: HlsContainer;
   /** Disabled outputs are not started. */
   enabled?: boolean;
+  /** AES-128 encryption of the segments, with the key served at `{path}/key/{period}.key`
+   * after the same access check as a segment. Stops casual copying, not a determined
+   * client; serve the play listener over HTTPS. Default: off. */
+  encryption?: HlsEncryption | null;
   /** Output id, unique within the stream. */
   id: string;
   /** With `on_demand`: seconds without a request after which the segmenter stops.

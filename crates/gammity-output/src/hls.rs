@@ -54,9 +54,19 @@
 //! starts it again; the media sequence keeps increasing and the first new segment carries
 //! an `#EXT-X-DISCONTINUITY` (fMP4: a new period with its own `#EXT-X-MAP`), so a player
 //! that kept polling resynchronises.
+//!
+//! With `encryption: { "method": "aes-128" }` (AD-25..27) every TS segment, or every fMP4
+//! media segment, is encrypted with AES-128-CBC once, on the output task, when it enters
+//! the store; only the ciphertext is kept. Init segments and WebVTT segments stay clear.
+//! The playlists name the key as `key/{period}.key` (plus the client's query string), and
+//! `{base}/key/{period}.key` answers the 16 key bytes, after the same access check as a
+//! segment, for the periods of the segments the store keeps (else 404). Keys are derived
+//! from the installation secret ([`HlsKeys`]); a key request counts towards the client's
+//! session but never opens one.
 
 use std::collections::HashMap;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -68,17 +78,17 @@ use gammity_core::{
 };
 use gammity_segment::subtitles::{Selection, SubtitlePipeline, SubtitleStore, webvtt};
 use gammity_segment::{
-    CmafStore, CmafStoreConfig, Cutter, CutterConfig, Segment, SegmentStore, StoreConfig,
-    hls_playlist,
+    CmafStore, CmafStoreConfig, Cutter, CutterConfig, HlsKey, KeyDeriver, Segment, SegmentCipher,
+    SegmentStore, StoreConfig, hls_playlist,
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::ad_markers::{AdMarkers, SharedTimeline, hls_style};
 use crate::segmented::{
-    ClientSessions, CmafPipeline, CmafResume, DemandGate, SegmentAdmission, SegmentClient,
-    SubtitleOffer, base_path, first_sequence, parse_sequence, ready_segments, srt_download,
-    subtitle_pipeline, subtitle_selection, subtitle_store, ts_window, valid_subtitle_name,
-    valid_track_key,
+    ClientSessions, CmafPipeline, CmafResume, DemandGate, KnownClient, SegmentAdmission,
+    SegmentClient, SubtitleOffer, base_path, first_sequence, parse_sequence, ready_segments,
+    srt_download, subtitle_pipeline, subtitle_selection, subtitle_store, ts_window,
+    valid_subtitle_name, valid_track_key,
 };
 use crate::{OutputBuildError, PlayRegistry};
 use gammity_segment::scte35::HlsMarkers;
@@ -93,6 +103,67 @@ pub const PLAYLIST_NAME: &str = "index.m3u8";
 pub const MIN_SEGMENTS: usize = 2;
 /// How often idle sessions are looked for.
 const SWEEP_INTERVAL: Duration = Duration::from_secs(1);
+/// Path element of the keys below the base path (`{base}/key/{period}.key`).
+pub const KEY_DIR: &str = "key";
+
+/// Where encrypted HLS outputs get their key deriver: the secret in `<data_dir>/keys/hls.key`,
+/// loaded (or created) the first time an output with `encryption` is built. Cheap to clone;
+/// clones share state.
+#[derive(Debug, Clone, Default)]
+pub struct HlsKeys {
+    inner: Arc<Mutex<KeysState>>,
+}
+
+#[derive(Debug, Default)]
+struct KeysState {
+    dir: Option<PathBuf>,
+    deriver: Option<Arc<KeyDeriver>>,
+}
+
+impl HlsKeys {
+    fn lock(&self) -> std::sync::MutexGuard<'_, KeysState> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Sets the key directory (`<data_dir>/keys`). A new directory forgets the loaded secret.
+    pub fn set_dir(&self, dir: PathBuf) {
+        let mut state = self.lock();
+        if state.dir.as_ref() != Some(&dir) {
+            state.dir = Some(dir);
+            state.deriver = None;
+        }
+    }
+
+    /// Uses this deriver instead of a secret on disk (tests).
+    pub fn set_deriver(&self, deriver: Arc<KeyDeriver>) {
+        self.lock().deriver = Some(deriver);
+    }
+
+    /// The deriver, loading or creating the secret on first use.
+    ///
+    /// # Errors
+    ///
+    /// No key directory is set, or the secret cannot be read or created.
+    pub fn deriver(&self) -> Result<Arc<KeyDeriver>, String> {
+        let mut state = self.lock();
+        if let Some(d) = &state.deriver {
+            return Ok(Arc::clone(d));
+        }
+        let dir = state
+            .dir
+            .clone()
+            .ok_or_else(|| "no data directory for the HLS key secret".to_owned())?;
+        let deriver = Arc::new(KeyDeriver::load_or_create(&dir).map_err(|e| {
+            format!(
+                "cannot load or create the HLS key secret {}: {e}",
+                KeyDeriver::secret_path(&dir).display()
+            )
+        })?);
+        tracing::info!(path = %KeyDeriver::secret_path(&dir).display(), "HLS key secret ready");
+        state.deriver = Some(Arc::clone(&deriver));
+        Ok(deriver)
+    }
+}
 
 /// What a client asks for below the base path.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,6 +184,8 @@ pub enum HlsResource {
     Init(String),
     /// `{track}/{sequence}.m4s` (fMP4).
     Fragment(String, u64),
+    /// `key/{period}.key`: the AES-128 key of a period (outputs with `encryption`).
+    Key(u64),
 }
 
 impl HlsResource {
@@ -155,6 +228,9 @@ impl HlsResource {
     /// `{track}/{sequence}.m4s`).
     #[must_use]
     pub fn parse_nested(track: &str, name: &str) -> Option<Self> {
+        if track == KEY_DIR {
+            return parse_sequence(name, ".key").map(Self::Key);
+        }
         if !valid_track_key(track) {
             return None;
         }
@@ -192,6 +268,8 @@ pub enum HlsReply {
     WebVtt(String),
     /// An SRT file.
     Srt(String),
+    /// The 16 bytes of an AES-128 key (never shown by `Debug`).
+    Key(HlsKey),
     /// Fewer than [`MIN_SEGMENTS`] segments exist yet; retry after this many seconds.
     NotReady {
         /// Seconds to wait.
@@ -229,6 +307,8 @@ pub struct HlsEndpoint {
     ads: Option<(HlsMarkers, SharedTimeline)>,
     /// Present for an on-demand output.
     gate: Option<Arc<DemandGate>>,
+    /// Present for an output with `encryption`.
+    cipher: Option<Arc<SegmentCipher>>,
 }
 
 impl HlsEndpoint {
@@ -270,6 +350,11 @@ impl HlsEndpoint {
     /// Number of client sessions (live or refused).
     pub fn client_count(&self) -> usize {
         self.clients.len()
+    }
+
+    /// The cipher of an output with `encryption`.
+    pub fn cipher(&self) -> Option<&Arc<SegmentCipher>> {
+        self.cipher.as_ref()
     }
 
     /// Whether the output runs on demand (see the module documentation).
@@ -323,6 +408,9 @@ impl HlsEndpoint {
         if let Some(gate) = &self.gate {
             gate.touch();
         }
+        if let HlsResource::Key(period) = resource {
+            return self.serve_key(period, &client, head);
+        }
         let reply = match &self.fmp4 {
             None => self.serve_ts(&resource, &client),
             Some(fmp4) => self.serve_fmp4(fmp4, resource, &client),
@@ -351,6 +439,30 @@ impl HlsEndpoint {
             }
         }
         reply
+    }
+
+    /// The key of `period`, if a kept segment uses it. Counts towards the client's session
+    /// (16 bytes) without opening one.
+    fn serve_key(&self, period: u64, client: &HlsClient, head: bool) -> HlsReply {
+        let Some(cipher) = &self.cipher else {
+            return HlsReply::NotFound;
+        };
+        let used = match &self.fmp4 {
+            None => self.store.has_key_period(period),
+            Some(fmp4) => fmp4.store.has_key_period(period),
+        };
+        if !used {
+            return HlsReply::NotFound;
+        }
+        let key = cipher.key(period);
+        match self.clients.touch_existing(client) {
+            KnownClient::Closed => return HlsReply::SessionClosed,
+            KnownClient::Live(session) if !head => {
+                self.clients.sent(&session, key.as_bytes().len());
+            }
+            KnownClient::Live(_) | KnownClient::Unknown => {}
+        }
+        HlsReply::Key(key)
     }
 
     /// The subtitle tracks listed as renditions (empty when off, without the `webvtt`
@@ -496,7 +608,8 @@ impl HlsEndpoint {
             HlsResource::Segment(_)
             | HlsResource::TsMedia
             | HlsResource::WebVtt(..)
-            | HlsResource::Srt(_) => HlsReply::NotFound,
+            | HlsResource::Srt(_)
+            | HlsResource::Key(_) => HlsReply::NotFound,
         }
     }
 
@@ -615,10 +728,12 @@ pub struct HlsFactory {
     split_at_cues: bool,
     on_demand: bool,
     idle_s: u32,
+    cipher: Option<Arc<SegmentCipher>>,
 }
 
 impl HlsFactory {
-    /// Validates the output configuration of stream `stream_id` and builds the factory.
+    /// Validates the output configuration of stream `stream_id` and builds the factory. An
+    /// output with `encryption` loads (or creates) the key secret of `registry` here.
     pub fn new(
         stream_id: &str,
         cfg: &HlsOutput,
@@ -630,6 +745,18 @@ impl HlsFactory {
                 "segment_s and window must be at least 1".into(),
             ));
         }
+        let cipher = match &cfg.encryption {
+            Some(e) => {
+                let deriver = registry
+                    .hls_keys()
+                    .deriver()
+                    .map_err(|e| OutputBuildError::Invalid(format!("HLS encryption: {e}")))?;
+                Some(Arc::new(SegmentCipher::new(
+                    deriver, stream_id, &cfg.id, e.rotate_s,
+                )))
+            }
+            None => None,
+        };
         Ok(Self {
             stream: StreamId::new(stream_id),
             output: OutputId::new(&cfg.id),
@@ -644,6 +771,7 @@ impl HlsFactory {
             split_at_cues: cfg.split_at_cues,
             on_demand: cfg.on_demand,
             idle_s: cfg.idle_s,
+            cipher,
         })
     }
 
@@ -753,13 +881,22 @@ impl Output for HlsTask {
             stats,
             ..
         } = ctx;
-        let store = Arc::new(SegmentStore::new(StoreConfig::new(
-            f.window,
-            first_sequence(),
-        )));
-        let fmp4 = (f.container == HlsContainer::Fmp4).then(|| Fmp4 {
-            store: Arc::new(CmafStore::new(CmafStoreConfig::new(f.window))),
-            unsupported: Arc::new(RwLock::new(None)),
+        let store_cfg = StoreConfig::new(f.window, first_sequence());
+        let store = Arc::new(match &f.cipher {
+            Some(c) if f.container == HlsContainer::Ts => {
+                SegmentStore::encrypted(store_cfg, Arc::clone(c))
+            }
+            _ => SegmentStore::new(store_cfg),
+        });
+        let fmp4 = (f.container == HlsContainer::Fmp4).then(|| {
+            let cfg = CmafStoreConfig::new(f.window);
+            Fmp4 {
+                store: Arc::new(match &f.cipher {
+                    Some(c) => CmafStore::encrypted(cfg, Arc::clone(c)),
+                    None => CmafStore::new(cfg),
+                }),
+                unsupported: Arc::new(RwLock::new(None)),
+            }
         });
         let sub_store = subtitle_store(f.subtitles.as_ref(), f.window);
         let ad_timeline = (f.ad_markers != HlsMarkers::None || f.split_at_cues)
@@ -784,6 +921,7 @@ impl Output for HlsTask {
             cancel: cancel.clone(),
             ads: shared,
             gate: gate.clone(),
+            cipher: f.cipher.clone(),
             clients: ClientSessions::new(
                 f.stream.clone(),
                 f.output.clone(),

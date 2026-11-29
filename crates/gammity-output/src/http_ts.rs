@@ -30,7 +30,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::OutputBuildError;
 use crate::dash::DashRegistry;
-use crate::hls::HlsRegistry;
+use crate::hls::{HlsKeys, HlsRegistry};
 use crate::preview::PreviewRegistry;
 
 /// Default per-client queue, in KiB (`client_buffer_kb`).
@@ -342,6 +342,7 @@ pub enum PlayRegistryError {
 pub struct PlayRegistry {
     endpoints: Arc<RwLock<HashMap<String, Arc<PlayEndpoint>>>>,
     hls: HlsRegistry,
+    hls_keys: HlsKeys,
     dash: DashRegistry,
     previews: PreviewRegistry,
     sessions: SessionRegistry,
@@ -353,6 +354,7 @@ impl PlayRegistry {
         Self {
             endpoints: Arc::default(),
             hls: HlsRegistry::default(),
+            hls_keys: HlsKeys::default(),
             dash: DashRegistry::default(),
             previews: PreviewRegistry::default(),
             sessions,
@@ -362,6 +364,11 @@ impl PlayRegistry {
     /// The base paths of the running HLS outputs.
     pub fn hls(&self) -> &HlsRegistry {
         &self.hls
+    }
+
+    /// Where the HLS outputs with `encryption` get their keys from.
+    pub fn hls_keys(&self) -> &HlsKeys {
+        &self.hls_keys
     }
 
     /// The base paths of the running DASH outputs.
