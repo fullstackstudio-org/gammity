@@ -105,6 +105,12 @@
             <list.default view={router.adapterView === 'devices' ? 'devices' : 'list'} />
           {/await}
         {/if}
+      {:else if router.path === '/transcoders'}
+        {#await import('./pages/Transcoders.svelte')}
+          <div class="loading" aria-busy="true">Loading the transcoders.</div>
+        {:then page}
+          <page.default />
+        {/await}
       {:else if router.path === '/sessions'}
         <Sessions />
       {:else if router.path === '/epg'}

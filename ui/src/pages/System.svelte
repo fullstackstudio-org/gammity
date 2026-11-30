@@ -7,6 +7,7 @@
   import { live } from '../lib/live.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
   import Sparkline from '../lib/components/Sparkline.svelte';
+  import GpuPanel from '../lib/components/transcode/GpuPanel.svelte';
 
   let info = $state<SystemInfo | null>(null);
   let failure = $state<string | null>(null);
@@ -120,6 +121,8 @@
       </dl>
     </div>
   </div>
+
+  <GpuPanel />
 
   <div class="panel scroll">
     <div class="panel-head">Network</div>

@@ -96,6 +96,8 @@ export const api = {
   get: async <T>(path: string) => (await request<T>('GET', path)).data,
   post: async <T>(path: string, body?: unknown) => (await request<T>('POST', path, body)).data,
   delete: async <T>(path: string) => (await request<T>('DELETE', path)).data,
+  /** A PUT that is not a config change (no revision): a runtime change such as a burned-in text. */
+  put: async <T>(path: string, body?: unknown) => (await request<T>('PUT', path, body)).data,
   /** GET that also returns the revision of the running config. */
   read: <T>(path: string) => request<T>('GET', path),
   /**
@@ -107,6 +109,9 @@ export const api = {
   /** A POST whose body is raw data (an imported configuration), not JSON. */
   raw: async <T>(path: string, data: Blob, type: string) =>
     (await request<T>('POST', path, undefined, undefined, { data, type })).data,
+  /** A PUT whose body is raw data (a logo file). */
+  putRaw: async <T>(path: string, data: Blob, type: string) =>
+    (await request<T>('PUT', path, undefined, undefined, { data, type })).data,
   /** A config change whose body is a file (a stream picture). */
   upload: <T>(path: string, revision: string, data: Blob, type: string) =>
     request<T>('POST', path, undefined, revision, { data, type }),

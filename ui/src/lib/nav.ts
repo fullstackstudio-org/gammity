@@ -18,7 +18,7 @@ export interface RailItem {
 }
 
 export const RAIL: RailItem[] = [
-  { key: 'streams', label: 'Streams', icon: 'streams', href: '#/streams', paths: ['/streams', '/multiplexes'] },
+  { key: 'streams', label: 'Streams', icon: 'streams', href: '#/streams', paths: ['/streams', '/multiplexes', '/transcoders'] },
   { key: 'statistics', label: 'Statistics', icon: 'chart', href: '#/overview', paths: ['/overview', '/sessions'] },
   { key: 'config', label: 'Config', icon: 'gear', href: '#/settings', paths: ['/settings'] },
   { key: 'adapters', label: 'DVB adapters', icon: 'adapter', href: '#/adapters', paths: ['/adapters'] },
@@ -45,6 +45,7 @@ export function streamsTabs(path: string): NavTab[] {
   return [
     { key: 'streams', label: 'Streams', href: '#/streams', active: path === '/streams' },
     { key: 'multiplexes', label: 'Multiplexes', href: '#/multiplexes', active: path === '/multiplexes' },
+    { key: 'transcoders', label: 'Transcoders', href: '#/transcoders', active: path === '/transcoders' },
     { key: 'adapters', label: 'DVB adapters', href: '#/adapters', active: false },
   ];
 }
