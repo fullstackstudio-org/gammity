@@ -132,6 +132,7 @@
       shape.kind === 'enum' ||
       shape.kind === 'pid' ||
       shape.kind === 'rtp' ||
+      shape.kind === 'unicable_position' ||
       shape.kind === 'hls_variant' ||
       shape.kind === 'map' ||
       (shape.kind === 'array' && !!itemShape && ['secret', 'string', 'pid', 'enum'].includes(itemShape.kind)),
@@ -215,6 +216,12 @@
   function rtpChange(e: Event) {
     const v = (e.currentTarget as HTMLSelectElement).value;
     value = v === 'true' ? true : v === 'false' ? false : v === 'auto' ? undefined : v;
+  }
+
+  /** The Unicable position: "a", "b" or a number from 1 to 64. */
+  function positionChange(e: Event) {
+    const v = (e.currentTarget as HTMLSelectElement).value;
+    value = v === '' ? undefined : v === 'a' || v === 'b' ? v : Number(v);
   }
 
   /** `subtitles` of a TS output is `{ insert }`; other keys stay, and an empty object is dropped. */
@@ -484,6 +491,19 @@
       <option value="auto" selected={value === undefined || value === 'auto'}>Detect automatically</option>
       <option value="true" selected={value === true}>Always RTP</option>
       <option value="false" selected={value === false}>Never RTP</option>
+    </select>
+    {@render message()}
+  </div>
+{:else if shape.kind === 'unicable_position'}
+  <div class="f">
+    {@render caption()}
+    <select id={uid} class="field" disabled={off} aria-describedby={describedby} onchange={positionChange}>
+      <option value="" selected={value === undefined || value === null}>Choose a position</option>
+      <option value="a" selected={value === 'a'}>A (version 1)</option>
+      <option value="b" selected={value === 'b'}>B (version 1)</option>
+      {#each Array.from({ length: 64 }, (_, i) => i + 1) as n (n)}
+        <option value={String(n)} selected={value === n}>{n}</option>
+      {/each}
     </select>
     {@render message()}
   </div>

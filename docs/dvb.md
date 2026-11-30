@@ -29,8 +29,11 @@ Everything is configured in the config file or in the dashboard (Adapters); the 
 | `dvbt2` | DVB-T2 | As DVB-T, plus `plp_id` to pick a physical layer pipe. |
 | `dvbc` | DVB-C | Cable. `symbol_rate`, `modulation`, and `annex` (`a`, the default, `b` or `c`). |
 
+LNB, DiSEqC and Unicable settings only apply to the satellite systems; the other systems reject them. T2-MI is not
+supported.
+
 LNB and DiSEqC settings only apply to the satellite systems; the other systems reject them. Unicable (EN 50494)
-and T2-MI are not supported. A SAT>IP server as a frontend is described under [SAT>IP](#satip).
+is not supported. T2-MI feeds are handled with the `t2mi` setting (see [T2-MI](#t2-mi)). A SAT>IP server as a frontend is described under [SAT>IP](#satip).
 
 ## Configuration
 
@@ -62,6 +65,54 @@ band), `on` or `off`.
 (`uncommitted_first` by default), `tone_burst` (`a` or `b`) is the older mini-DiSEqC, `repeats` (0 to 3) repeats
 each command, and `raw` lists hex strings of 3 to 6 bytes (such as `"E0 10 38 F0"`) that are sent as given instead of
 the computed commands. Raw commands reach your switches exactly as written, so check them before you use them.
+
+### Unicable (single cable)
+
+Unicable I (EN 50494) and Unicable II / JESS (EN 50607) put several tuners on one cable. The tuner does not tune to
+the transponder: it sends a channel change command to the outdoor unit (ODU), which moves the transponder to the
+tuner's own *user band*, and the tuner then tunes to the centre frequency of that band. Configure the section
+`lnb.unicable` with the numbers from the installation manual of the LNB or multiswitch:
+
+```json
+{
+  "id": "sat1",
+  "tune": { "system": "dvbs2", "frequency_mhz": 11778, "polarization": "v", "symbol_rate": 27500 },
+  "lnb": {
+    "unicable": { "version": 1, "scr": 2, "frequency_mhz": 1420, "position": "a" }
+  }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `version` | `1` for EN 50494 (8 user bands, 2 positions), `2` for EN 50607 (32 user bands, 64 positions). |
+| `scr` | The user band number given to this tuner, counted from 1 (1-8, or 1-32 for version 2). Each tuner on the cable needs its own. |
+| `frequency_mhz` | The centre frequency of that user band in MHz. |
+| `position` | The satellite position: `"a"` or `"b"` (version 1; 1 and 2 also work), 1-64 for version 2. |
+| `pin` | The PIN of the user band, 0-255, when the ODU is protected with one. |
+
+The transponder is still configured as the real downlink (`tune.frequency_mhz`, `polarization`, `symbol_rate`); the LNB
+local oscillators of `lnb` (universal by default) give the intermediate frequency that goes into the command. Unicable
+cannot be combined with `diseqc`, `lnb.voltage` or `lnb.tone`: gammity sets the voltage and the tone itself.
+
+On every tune (and every retune and every step of a scan) gammity sends: tone off, 18 V, a pause of 15 ms, the channel
+change command, a pause of 50 ms, 13 V, then tunes to the user band frequency with the tone off. The commands are
+
+- version 1: `E0 10 5A d1 d2` (with a PIN `E0 10 5C d1 d2 pin`), `d1` = user band (3 bits) | position | polarisation
+  (1 = horizontal) | band (1 = high) | the two top bits of the tuning word, `d2` = the low 8 bits, and the tuning
+  word is `round((intermediate frequency + user band frequency) / 4 MHz) - 350`;
+- version 2: `70 d1 d2 d3` (with a PIN `71 d1 d2 d3 pin`), `d1` = user band (5 bits) | the top 3 bits of the tuning
+  word, `d2` = the low 8 bits, `d3` = position (6 bits) | polarisation | band, and the tuning word is the
+  intermediate frequency in MHz minus 100.
+
+Several tuners share the cable, and two of them can send at the same moment. When a tune does not lock within two
+seconds, gammity sends the command again after a random delay of 50 to 500 ms, up to five times, before the normal
+lock timeout, backoff and restart handling starts. The adapter page shows the version, the user band (SCR), its
+frequency and the last command that was sent (`status.unicable` in the API).
+
+An intermediate frequency of 2148-2150 MHz does not fit the version 2 tuning word (it stops at 2147) and is refused.
+Unicable has only been tested against the standards' formulas and on the fake backend: it is **untested on
+hardware**. The checklist in [testing.md](testing.md#unicable-on-real-hardware) lists what to try.
 
 ### DVB-T2 with a PLP
 
@@ -123,7 +174,7 @@ the rest out to let the frontend detect them. Use `plp_id` for a multiplex with 
 | `device_path` | none | Stable sysfs path of the card (see "Hardware notes"). When set, it decides `adapter` at start-up. |
 | `type` | `linux` | `linux` (a frontend of the Linux DVB API) or `ci` (an external CI card fed by a multiplex, see [cas.md](cas.md#external-ci-card-type-ci)). |
 | `tune` | required (`linux`) | What to tune to, keyed by `system`. Not allowed on `ci` adapters. |
-| `lnb`, `diseqc` | universal LNB, none | Satellite systems only. |
+| `lnb`, `diseqc` | universal LNB, none | Satellite systems only. `lnb.unicable` is for a single-cable LNB or multiswitch (see "Unicable"). |
 | `pid_filter` | `auto` | See below. |
 | `max_filters` | `64` | Most PID filters to open before falling back to the whole stream. |
 | `lock_timeout_s` | `10` | Seconds to wait for lock after a tune before the adapter counts as not locked. |
@@ -132,9 +183,73 @@ the rest out to let the frontend detect them. Use `plp_id` for a multiplex with 
 | `dvr_buffer_kb` | `4096` | Size of the kernel buffer of the DVR device. |
 | `descramble` | none | Default descrambling of the adapter's `dvb` inputs (`biss`, `biss_e`, `ci`); see [cas.md](cas.md). |
 | `ci` | none | The CAM in the CI slot (`device`, `max_services`, `ca_delay_s`); without it `/dev/dvb/adapterN/caM` is never opened. See [cas.md](cas.md#dvb-ci). |
+| `t2mi` | none | Take the inner stream of one PLP out of a T2-MI feed, `{ "pid", "plp" }`; see [T2-MI](#t2-mi). Not allowed on `ci` adapters. |
 | `multiplex`, `bitrate_mbps` | none | `ci` adapters only: the multiplex written through the card and the most the card takes. |
 
 Two adapters cannot use the same frontend or the same `device_path`; the config is refused and the message names the other entry.
+
+## T2-MI
+
+A DVB-T2 multiplex is sometimes delivered as a T2-MI feed (ETSI TS 102 773): the baseband frames of the
+multiplex travel inside an ordinary transport stream, on one PID of it, and the transport stream you want is the
+one inside a PLP. gammity takes it out itself. `t2mi` on an adapter or on a `udp`, `http`, `srt` or `file`
+input makes the source publish the inner transport stream of one PLP instead of the outer one.
+
+```json
+{
+  "adapters": [
+    { "id": "t2mi", "tune": { "system": "dvbs2", "frequency_mhz": 11778, "polarization": "h", "symbol_rate": 30000 },
+      "t2mi": { "pid": 4096, "plp": 0 } }
+  ],
+  "streams": [
+    { "id": "from-ip",
+      "inputs": [{ "id": "feed", "type": "udp", "address": "239.255.0.1", "port": 1234,
+                   "t2mi": { "pid": 4096, "plp": 0 } }],
+      "outputs": [{ "id": "ts", "type": "http_ts" }] }
+  ]
+}
+```
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `t2mi.pid` | required | PID of the outer transport stream that carries the T2-MI packets, 32 to 8190. |
+| `t2mi.plp` | `0` | PLP to extract, 0 to 255. |
+
+What you get:
+
+- Normal mode (CRC-8 in the sync byte position) and high efficiency mode, with or without ISSY and null packet
+  deletion (deleted null packets are put back), and user packets that are split over two baseband frames.
+  Other T2-MI packet types (L1, timestamps, ...) are counted and skipped.
+- The inner stream is what the source puts on the bus: an `http_ts` output, the analyzer, the PSI and the program
+  selection (`pnr`) all see the inner services. The packets are cut in chunks of at most 7 packets as for every
+  other source. A source without `t2mi` is not touched.
+- On an adapter the hardware filter passes only the PAT and the `t2mi.pid` (or everything with `pid_filter: "off"`
+  while a stream reads it): the subscribers' programs are inside the inner stream and cannot be filtered by the
+  card. The service list of the adapter, a `current` scan and the SI monitor read the inner stream. The outer
+  PMT is not read: the PID is configured, not discovered.
+- Two inputs with the same address but another `t2mi` are two sources; the same address with the same `t2mi`
+  shares one source.
+- A changed `t2mi` on an adapter retunes it (the tables of the inner stream replace those of the outer one); on an
+  input it restarts the stream.
+- `file` inputs are paced on the PCR of the inner stream.
+- A scan (`nit` or `list`) of an adapter with `t2mi` reads every transponder it visits as T2-MI on the same PID;
+  scan such an adapter with `current` or with a list of T2-MI transponders only.
+
+The status (adapter page, input panel of the stream page, `GET /adapters/{id}`, the stream detail) shows the
+PLPs seen in the feed with their frame counts, the T2-MI packets that passed their CRC-32, CRC errors, gaps in
+the T2-MI packet counter (with the packets lost), dropped outer packets and baseband frames, and the inner packets
+delivered. When the selected PLP is not among the PLPs seen, the setting is wrong; when the PID carries no T2-MI
+packets at all, the panel says so.
+
+**Untested on real feeds and hardware.** No T2-MI feed or T2-MI capable hardware was available when this was
+written. The decapsulator is built from ETSI TS 102 773 and EN 302 755 and tested with a synthetic encapsulator
+(round trips in both modes, several PLPs, split packets, corrupted and lost packets), and the high efficiency
+mode without ISSY and null packet deletion is cross-checked against TSDuck (`scripts/t2mi-crosscheck.sh`, see
+[testing.md](testing.md)). The width of the ISSY field and the CRC-8 chaining across deleted null packets follow
+a reading of the standard that no independent decoder confirmed. The adapter path (Linux DVB device) is exercised
+with the fake backend only. Before relying on it, try it against your own feed: if `crc_errors` stays 0, the
+PLP list matches your multiplex and the inner stream shows its services without continuity errors, it works for
+that feed; if not, please report the feed's settings (never the stream itself).
 
 ## PID filter modes
 
@@ -302,8 +417,10 @@ How the pieces map:
   lost (the connection closes, the keepalive gets `454`) the adapter restarts with the usual backoff and sets the
   session up again with the same tuning and PIDs. A refused tune (`404`, `503`, ...) shows as the adapter state
   `error` with the server's status and reason, and the adapter keeps trying.
-- **Not applicable**: `lnb`, `diseqc` and `device_path` are ignored (the server drives the LNB and the switches; there
-  is no Unicable either), and validation says so with a warning. `ci` is not allowed (a CAM in the server is out of
+- **Not applicable**: `lnb`, `diseqc` and `device_path` are ignored (the server drives the LNB, the switches and
+  Unicable: `lnb.unicable` is part of `lnb` and is ignored with the same warning, and none of the LNB or Unicable
+  arithmetic is validated), and validation says so with a warning. `t2mi` works as on any adapter: it is applied to
+  the stream received from the server. `ci` is not allowed (a CAM in the server is out of
   reach). `descramble` with a softcam works as for any adapter.
 
 ## Troubleshooting

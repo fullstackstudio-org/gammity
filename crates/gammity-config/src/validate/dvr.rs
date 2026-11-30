@@ -73,6 +73,7 @@ impl Validator {
         if let Some(n) = s.max_size_gb {
             self.min("settings.dvr.max_size_gb", n, 1);
         }
+        self.range("settings.dvr.max_exports", s.max_exports.into(), 1, 64);
 
         for (i, stream) in c.streams.iter().enumerate() {
             let Some(dvr) = &stream.dvr else { continue };

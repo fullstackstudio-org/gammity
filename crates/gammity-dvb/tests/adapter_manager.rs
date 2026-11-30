@@ -660,3 +660,54 @@ async fn removing_an_adapter_ends_its_source() {
     drop(sub);
     registry.shutdown().await;
 }
+
+/// Unicable: the ODU ignores the first two commands (collisions on the shared cable); the
+/// adapter repeats the whole sequence after a random delay and locks on the third. The
+/// status shows the user band and the last command.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unicable_repeats_the_command_after_a_collision_and_reports_it() {
+    let adapter: Adapter = serde_json::from_value(serde_json::json!({
+        "id": "u1",
+        "adapter": 0,
+        "tune": { "system": "dvbs2", "frequency_mhz": 10744, "polarization": "h",
+                  "symbol_rate": 27500 },
+        "lnb": { "unicable": { "version": 1, "scr": 1, "frequency_mhz": 1210, "position": "a" } }
+    }))
+    .unwrap();
+    let mut device = DeviceScript::new(0, 0).with_transponder(transponder(10744.0, mpts(40_000)));
+    device.unicable_collisions = 2;
+    let backend = FakeBackend::new(Scenario {
+        cams: Vec::new(),
+        devices: vec![device],
+    });
+    let manager = AdapterManager::new(Arc::new(backend.clone()), options());
+    manager.start_all(&[adapter]).unwrap();
+
+    wait_until("lock after the collisions", Duration::from_secs(5), || {
+        state(&manager, "u1") == AdapterState::Locked
+    })
+    .await;
+
+    let commands: Vec<Vec<u8>> = backend
+        .sec_log()
+        .into_iter()
+        .filter_map(|(_, step)| match step {
+            SecStep::Command(c) => Some(c.as_bytes().to_vec()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(commands, vec![vec![0xE0, 0x10, 0x5A, 0x08, 0xC9]; 3]);
+    let status = manager.status("u1").unwrap().borrow().clone();
+    let unicable = status.unicable.expect("unicable status");
+    assert_eq!((unicable.version, unicable.scr), (1, 1));
+    assert!((unicable.user_band_mhz - 1210.0).abs() < 1e-9);
+    assert_eq!(unicable.last_command.as_deref(), Some("E0 10 5A 08 C9"));
+    // The frontend tuned to the user band, not to the transponder.
+    let tunes = backend.tune_log();
+    assert!(!tunes.is_empty());
+    assert!(
+        tunes
+            .iter()
+            .all(|t| t.frequency() == Some(1_210_000) && t.transponder_khz == 10_744_000)
+    );
+}

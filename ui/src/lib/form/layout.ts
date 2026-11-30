@@ -5,13 +5,13 @@
 import type { SchemaModel, Node } from '../schema';
 
 export const PRIMARY: Record<string, string[]> = {
-  'Input:udp': ['id', 'address', 'port', 'source', 'interface', 'priority', 'pnr', 'rtp', 'descramble'],
-  'Input:http': ['id', 'url', 'priority', 'pnr', 'timeout_s', 'descramble'],
+  'Input:udp': ['id', 'address', 'port', 'source', 'interface', 'priority', 'pnr', 'rtp', 'descramble', 't2mi'],
+  'Input:http': ['id', 'url', 'priority', 'pnr', 'timeout_s', 'descramble', 't2mi'],
   'Input:hls': ['id', 'url', 'variant', 'priority', 'pnr', 'descramble'],
-  'Input:srt': ['id', 'mode', 'host', 'port', 'passphrase', 'streamid', 'latency_ms', 'priority', 'pnr', 'descramble'],
+  'Input:srt': ['id', 'mode', 'host', 'port', 'passphrase', 'streamid', 'latency_ms', 'priority', 'pnr', 'descramble', 't2mi'],
   'Input:rtsp': ['id', 'url', 'transport', 'tracks', 'username', 'password', 'priority', 'timeout_s', 'descramble'],
   'Input:rtmp': ['id', 'mode', 'url', 'name', 'key', 'publish', 'priority', 'timeout_s'],
-  'Input:file': ['id', 'path', 'loop', 'pace', 'priority', 'pnr', 'descramble'],
+  'Input:file': ['id', 'path', 'loop', 'pace', 'priority', 'pnr', 'descramble', 't2mi'],
   'Input:dvb': ['id', 'adapter', 'pnr', 'priority', 'timeout_s', 'descramble'],
   // What an adapter tunes to: the settings an operator knows from the transponder list first.
   'Tune:dvbs': ['frequency_mhz', 'polarization', 'symbol_rate', 'fec'],
@@ -21,10 +21,17 @@ export const PRIMARY: Record<string, string[]> = {
   'Tune:dvbc': ['frequency_mhz', 'symbol_rate', 'modulation', 'annex', 'fec'],
   'Output:udp': ['id', 'address', 'port', 'interface', 'ttl', 'rtp', 'cbr_kbps', 'subtitles'],
   'Output:http_ts': ['id', 'path', 'max_clients', 'subtitles'],
-  'Output:hls': ['id', 'path', 'segment_s', 'window', 'container', 'low_latency', 'subtitles', 'encryption'],
+  'Output:hls': ['id', 'path', 'segment_s', 'window', 'container', 'low_latency', 'subtitles', 'encryption', 'push'],
   HlsEncryption: ['method', 'rotate_s'],
   HlsLowLatency: ['part_ms'],
-  'Output:dash': ['id', 'path', 'segment_s', 'window', 'subtitles'],
+  'Output:dash': ['id', 'path', 'segment_s', 'window', 'subtitles', 'push'],
+  'Output:icecast': ['id', 'path', 'name', 'genre', 'language', 'max_clients'],
+  // HTTP push of an HLS or DASH output, and the TS push output.
+  HttpPush: ['url', 'method', 'auth', 'headers', 'delete_old', 'timeout_s', 'retries', 'queue'],
+  'Output:http_push': ['id', 'url', 'method', 'auth', 'headers', 'timeout_s', 'reconnect_s'],
+  'PushAuth:basic': ['username', 'password'],
+  'PushAuth:bearer': ['token'],
+  'PushAuth:sigv4': ['region', 'service', 'access_key', 'secret_key', 'session_token'],
   'Output:srt': ['id', 'mode', 'host', 'port', 'passphrase', 'streamid', 'latency_ms', 'max_clients', 'subtitles'],
   'Output:rtmp': ['id', 'url', 'key', 'reconnect_s'],
   'Output:preview': ['id', 'mode', 'path', 'interval_s', 'width'],
@@ -73,7 +80,7 @@ export const PRIMARY: Record<string, string[]> = {
 /** Types offered when adding an input or output (the reserved ones stay out of the menu). */
 export const OFFERED: Record<string, string[]> = {
   Input: ['udp', 'http', 'hls', 'srt', 'rtsp', 'rtmp', 'file', 'dvb'],
-  Output: ['udp', 'http_ts', 'hls', 'dash', 'srt', 'rtmp', 'preview', 'modulator'],
+  Output: ['udp', 'http_ts', 'hls', 'dash', 'icecast', 'srt', 'rtmp', 'http_push', 'preview', 'modulator'],
 };
 
 export const TYPE_LABEL: Record<string, string> = {
@@ -93,6 +100,8 @@ export const TYPE_LABEL: Record<string, string> = {
   stream: 'Another stream (reserved)',
   http_ts: 'HTTP-TS',
   dash: 'DASH',
+  http_push: 'HTTP push (TS)',
+  icecast: 'Internet radio (Icecast)',
   preview: 'Preview',
   modulator: 'DVB modulator (experimental)',
   biss: 'BISS mode 1',

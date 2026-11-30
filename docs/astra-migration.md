@@ -29,11 +29,13 @@ configuration, and both restart only the stream that changed. Differences in pri
 | `users` | `users` (dashboard and API logins, argon2id hashes) and `api_tokens` | `gammity hash-password`, `gammity token create` |
 | `make_stream` | `streams[]` | one object per stream with `inputs`, `backup`, `processing`, `outputs` |
 | `dvb_tune` | `adapters[]` | an adapter stays tuned without streams; streams use `{ "type": "dvb", "adapter": "<id>", "pnr": ... }` ([dvb.md](dvb.md)); a SAT>IP tuner is an adapter of `type: "satip"` that is set up by hand ([dvb.md](dvb.md#satip), untested on hardware) |
+| `dvb_tune` with `unicable`, `uni_*` | `adapters[].lnb.unicable` (EN 50494 and EN 50607; untested on hardware; see [dvb.md](dvb.md#unicable-single-cable)) |
 | `softcam` | `softcam[]` (newcamd) | used by `descramble: { "type": "cam", "cams": [...] }` ([cas.md](cas.md)) |
 | `cas` (Simulcrypt) | `cas` | see [cas.md](cas.md) for the state of ECMG/EMMG support |
 | `categories` | `streams[].category` | `group-title` in the M3U playlist; also a filter of the mosaic |
 | `servers` | `ui.servers` | other gammity instances in one dashboard ([operations.md](operations.md#several-servers-in-one-dashboard)) |
-| MPTS streams | `multiplexes[]` | services refer to `streams[].id` ([multiplex.md](multiplex.md)) |
+| MPTS streams with several services | `multiplexes[]` | services refer to `streams[].id` ([multiplex.md](multiplex.md)); `gammity import astra` does not convert these |
+| MPTS entries with one service | a stream | converted by `gammity import astra` (see [below](#mpts-entries-with-an-eit-helper)) |
 
 ### Input addresses and their options
 
@@ -56,6 +58,7 @@ canonical form and win over URL options.
 | SRT `#latency=`, `#passphrase=`, `#streamid=`, `#packetfilter=`, `#statsout=` | `latency_ms`, `passphrase`, `streamid`, `packetfilter`, `statsout_s` | |
 | `file://` | `{ "type": "file", "path": ..., "loop": true }` | paced on the PCR, continuous counters at the wrap |
 | `dvb://<adapter>` | `{ "type": "dvb", "adapter": "<id>" }` | |
+| T2-MI (`make_t2mi_decap`, `t2mi://`, `#t2mi_pid=`) | `t2mi: { "pid", "plp" }` on the adapter or on a `udp`, `http`, `srt` or `file` input | gammity decapsulates inside the source ([dvb.md](dvb.md#t2-mi)); the importer converts `#t2mi_pid=` and `#plp=` on network and file inputs and points at the setting for the rest. Untested on real feeds |
 | RTSP | `{ "type": "rtsp", ... }` | when the RTSP input is part of your build; see the input reference |
 | Image to Stream | `{ "type": "image", "path": ..., "text": "No signal" }` | rendered once by ffmpeg, then looped on a continuous clock ([operations.md](operations.md#no-signal-slate-the-image-input)) |
 
@@ -79,6 +82,7 @@ canonical form and win over URL options.
 | PID filter, remap | `processing.drop_pids`, `keep_pids`, `pid_map`, `pid_layout` |
 | CBR with null packets | `outputs[].cbr_kbps` on UDP outputs; `multiplexes[].bitrate_kbps` for an MPTS |
 | EPG export | `epg.exports` (XMLTV) and EIT generated from XMLTV per stream ([epg.md](epg.md)) |
+| eit-stream `[tdt-tot]` (country, offset) | `processing.psi.tdt: "generate"` plus `processing.psi.tot`, for example `{ "country": "NLD", "offset": "auto", "timezone": "Europe/Amsterdam" }`, or a fixed `"offset": "+01:00"`; gammity also sends the next daylight saving change ([epg.md](epg.md#tdttot)) |
 
 ### Outputs
 
@@ -105,6 +109,28 @@ canonical form and win over URL options.
 | users with packages | static backends with `packages`, or the HTTP backend |
 | `trusted_proxies` | `http.trusted_proxies` |
 | login rate limit | `auth.login_rate_limit` |
+
+### MPTS entries with an EIT helper
+
+A common Astra pattern is one `mpts` entry per channel with a single service in `sdt`. `input[0]` is the
+channel (for example an SRT caller), `input[1]` is a loopback UDP feed (`udp://lo@...`) with the EIT, written by an
+external helper process that reads a guide and sends it to Astra, and the output is UDP multicast on a named
+interface. `gammity import astra` converts such an entry into one stream: PNR, TSID, ONID, service name, a
+generated TDT, the SRT input with its latency and the UDP output with its `interface`. The loopback EIT feed is
+not converted; it is reported as "EIT feed not converted".
+
+You do not need the helper in gammity. Point an EPG source at the guide the helper read and tie the stream to a
+channel of it ([epg.md](epg.md)):
+
+```json
+"epg": { "sources": [ { "id": "guide", "url": "https://epg.example.net/guide.xml.gz" } ] },
+"streams": [ { "id": "3663", "epg": { "source": "guide", "channel": "channel-one.example" } } ]
+```
+
+The stream then sends an EIT generated from that channel, replacing the one from the input. Stop the helper once
+the stream is switched over. The TOT (`country`, `offset`) is converted to a fixed `processing.psi.tot` offset;
+switch it to `"offset": "auto"` with a `timezone` if receivers must follow daylight saving. `ua=` on the SRT input
+is not converted.
 
 ## API commands
 

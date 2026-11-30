@@ -5,7 +5,8 @@
 //! secret as the placeholder [`REDACTED`] (`"***"`):
 //!
 //! - the values of the keys in [`SECRET_KEYS`] (`passphrase`, `token_secret`, `password`,
-//!   `password_hash`, `token`, `token_hash`, `des_key`, `key`, `bot_token`), and every element
+//!   `password_hash`, `token`, `token_hash`, `des_key`, `key`, `bot_token`, `secret`,
+//!   `previous_secret`), and every element
 //!   of a list under such a key (`token_deny`); a `tls` object holds no secrets (its `key` is
 //!   a file path),
 //! - the `url` of a Slack exporter as a whole (the path of an incoming webhook is its secret),
@@ -51,6 +52,12 @@ pub const SECRET_KEYS: &[&str] = &[
     "token_deny",
     "key",
     "bot_token",
+    "secret",
+    "previous_secret",
+    // AWS SigV4 credentials of an HTTP push (`access_key` is not a key id of the config).
+    "access_key",
+    "secret_key",
+    "session_token",
 ];
 
 /// Keys whose object value holds no secret even where its fields share a name with

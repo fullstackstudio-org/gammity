@@ -16,6 +16,7 @@ async-trait.workspace = true
 bytes.workspace = true
 gammity-core.workspace = true
 gammity-segment.workspace = true
+gammity-ts.workspace = true
 crc32fast.workspace = true
 rustix.workspace = true
 serde.workspace = true
@@ -23,13 +24,14 @@ serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "rt", "time", "macros"] }
+tokio-util.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
 gammity-core = { workspace = true, features = ["test-util"] }
 gammity-segment = { workspace = true, features = ["test-util"] }
-tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "time", "macros"] }
+tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "time", "macros", "test-util"] }
 tokio-util.workspace = true
 
 [lints]

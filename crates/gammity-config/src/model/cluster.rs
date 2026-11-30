@@ -1,0 +1,238 @@
+//! The cluster (`cluster`): the nodes this gammity works with, how it authenticates them and
+//! how it watches them (AD-44 membership, AD-45, AD-46, AD-47).
+//!
+//! Without a `cluster` section gammity behaves exactly as a single server. With one, it polls
+//! every other node once a second over listeners with the `cluster` role, signs every
+//! node-to-node request with keys derived from `secret`, and keeps a view of the state of each
+//! node.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::defaults::is_false;
+use crate::secret::Secret;
+
+/// Generates `get()` / `is()` / `schema()` for one defaulted field, like `defaults.rs`.
+macro_rules! default_value {
+    ($name:ident: $ty:ty = $val:expr) => {
+        mod $name {
+            pub(super) fn get() -> $ty {
+                $val
+            }
+
+            pub(super) fn is(v: &$ty) -> bool {
+                *v == $val
+            }
+
+            pub(super) fn schema(schema: &mut schemars::Schema) {
+                schema.insert("default".to_owned(), serde_json::json!($val));
+            }
+        }
+    };
+}
+
+default_value!(dead_after_ms: u32 = 4000);
+default_value!(lease_ms: u32 = 3000);
+
+/// Most nodes in one cluster.
+pub const MAX_CLUSTER_NODES: usize = 64;
+
+/// The cluster this node belongs to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Cluster {
+    /// The id of this node; it must be one of `nodes[].id`. Changing it needs a restart.
+    pub id: String,
+    /// The shared cluster secret (`${env:NAME}` recommended). Every node-to-node request is
+    /// signed with keys derived from it; it never travels over the network. Whoever holds it
+    /// has full access to the cluster, so treat it like a root credential. At least 32
+    /// characters. Changing it needs a restart.
+    pub secret: Secret,
+    /// The secret before a rotation: requests signed with it are still accepted (and are
+    /// answered with the current one), so nodes can be switched one by one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_secret: Option<Secret>,
+    /// Mutual TLS for the cluster listeners and the cluster client: listeners with the
+    /// `cluster` role present `cert` and require a client certificate that chains to `ca`;
+    /// the client presents the same certificate and verifies peers against `ca`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls: Option<ClusterTls>,
+    /// Allow `http://` node URLs without `tls`. Node-to-node traffic is then readable on the
+    /// network (requests stay signed): only for a private network.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub allow_plaintext: bool,
+    /// A node that has not answered for this long is `down`. Default: 4000.
+    #[serde(
+        default = "dead_after_ms::get",
+        skip_serializing_if = "dead_after_ms::is"
+    )]
+    #[schemars(transform = dead_after_ms::schema)]
+    #[schemars(range(min = 1000, max = 600_000))]
+    pub dead_after_ms: u32,
+    /// Length of a controller lease (used by the controller election). Default: 3000.
+    #[serde(default = "lease_ms::get", skip_serializing_if = "lease_ms::is")]
+    #[schemars(transform = lease_ms::schema)]
+    #[schemars(range(min = 1000, max = 60_000))]
+    pub lease_ms: u32,
+    /// Every node of the cluster, this one included (at most 64).
+    pub nodes: Vec<ClusterNode>,
+    /// Sets of nodes that share work for some roles. A role in a group must be held by every
+    /// member.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<ClusterGroup>,
+}
+
+impl Cluster {
+    /// The entry of this node in `nodes`.
+    #[must_use]
+    pub fn own(&self) -> Option<&ClusterNode> {
+        self.node(&self.id)
+    }
+
+    /// The node `id`.
+    #[must_use]
+    pub fn node(&self, id: &str) -> Option<&ClusterNode> {
+        self.nodes.iter().find(|n| n.id == id)
+    }
+
+    /// The ids of the groups `node` is a member of.
+    #[must_use]
+    pub fn groups_of(&self, node: &str) -> Vec<String> {
+        self.groups
+            .iter()
+            .filter(|g| g.nodes.iter().any(|n| n == node))
+            .map(|g| g.id.clone())
+            .collect()
+    }
+
+    /// The parts that only take effect after a restart of gammity: the node's identity, the
+    /// secrets and the TLS material.
+    #[must_use]
+    pub fn identity_eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.secret == other.secret
+            && self.previous_secret == other.previous_secret
+            && self.tls == other.tls
+    }
+}
+
+/// Mutual TLS material for the cluster (PEM files).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClusterTls {
+    /// The CA (PEM) that every node certificate must chain to.
+    pub ca: String,
+    /// This node's certificate chain (PEM).
+    pub cert: String,
+    /// This node's private key (PEM file path).
+    pub key: String,
+}
+
+/// What a node may do (AD-47). Roles are composable; a small setup gives one node all of
+/// them.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ClusterRole {
+    /// May be elected controller (1, 3 or 5 nodes have it).
+    Controller,
+    /// Receives sources: tuners, CAM, IP, RTMP, SRT.
+    Ingest,
+    /// Runs transcoders.
+    Transcode,
+    /// Records archives.
+    Dvr,
+    /// Keeps processed streams available for other nodes.
+    Origin,
+    /// Packages and serves streams to viewers.
+    Deliver,
+    /// Redirects viewers to a delivery node (`/lb/`).
+    Balancer,
+}
+
+impl ClusterRole {
+    /// The name in the config.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Controller => "controller",
+            Self::Ingest => "ingest",
+            Self::Transcode => "transcode",
+            Self::Dvr => "dvr",
+            Self::Origin => "origin",
+            Self::Deliver => "deliver",
+            Self::Balancer => "balancer",
+        }
+    }
+}
+
+/// One node of the cluster.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClusterNode {
+    /// Node id, unique in the cluster (letters, digits, `-`, `_`, `.`).
+    pub id: String,
+    /// Base URL of the node's cluster listener, for example `https://10.0.0.11:8443`.
+    pub url: String,
+    /// Base URL viewers use to reach the node (redirects of the balancer and of catch-up);
+    /// default: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play_url: Option<String>,
+    /// What the node may do.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<ClusterRole>,
+    /// Location label (a site or a data centre), for placement and the balancer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
+    /// Declared limits per resource; what is not declared is probed or unlimited.
+    #[serde(default, skip_serializing_if = "super::defaults::is_default")]
+    pub capacity: NodeCapacity,
+}
+
+impl ClusterNode {
+    /// Whether the node has `role`.
+    #[must_use]
+    pub fn has_role(&self, role: ClusterRole) -> bool {
+        self.roles.contains(&role)
+    }
+}
+
+/// Declared capacity of a node (AD-47). Every field is optional.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeCapacity {
+    /// CPU cores available to gammity (default: the cores of the machine).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.1))]
+    pub cpu: Option<f64>,
+    /// Incoming bandwidth, Mbit/s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub mbps_in: Option<u32>,
+    /// Outgoing bandwidth, Mbit/s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub mbps_out: Option<u32>,
+    /// Viewer sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub sessions: Option<u32>,
+    /// Archive space, GB (default: the free space of the archive filesystem).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub dvr_gb: Option<u32>,
+}
+
+/// A named set of nodes that share work for some roles.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClusterGroup {
+    /// Group id, unique among the groups.
+    pub id: String,
+    /// The member nodes, by id.
+    pub nodes: Vec<String>,
+    /// The roles the group shares; every member must hold each of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<ClusterRole>,
+}

@@ -1,0 +1,313 @@
+//! Cluster types (task 15.1): the status document a node answers on `GET /cluster/v1/status`
+//! (AD-46), its stream catalogue and DVR range table, and the view of the cluster that
+//! `GET /api/v1/cluster*` shows. No secret or key ever appears here.
+//!
+//! The node-to-node documents are read leniently (unknown fields are ignored and missing ones
+//! take their default), so nodes of a newer minor protocol version can talk to older ones.
+
+use gammity_config::model::ClusterRole;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// State of a node as seen from this node (AD-46).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeState {
+    /// Answers its status polls.
+    Up,
+    /// Missed two polls in a row.
+    Suspect,
+    /// Has not answered for `cluster.dead_after_ms` (or was never reached).
+    #[default]
+    Down,
+    /// Answers, but is moving its work away.
+    Draining,
+    /// Answers with another major protocol version.
+    Incompatible,
+    /// Refuses this node's signature, or signs with another secret.
+    Unauthorized,
+}
+
+impl NodeState {
+    /// The name in the API and in metrics.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Up => "up",
+            Self::Suspect => "suspect",
+            Self::Down => "down",
+            Self::Draining => "draining",
+            Self::Incompatible => "incompatible",
+            Self::Unauthorized => "unauthorized",
+        }
+    }
+}
+
+/// The status document of a node (`GET /cluster/v1/status`), polled by every other node once
+/// a second. Small by design: the catalogue and the DVR ranges are fetched separately and
+/// only when their generation changed.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct NodeStatus {
+    /// Cluster protocol version, `major.minor`; another major version is `incompatible`.
+    pub protocol: String,
+    /// gammity version.
+    pub version: String,
+    /// Node id.
+    pub node: String,
+    /// The node's clock (Unix milliseconds) when it answered; gives the clock skew.
+    pub now_ms: u64,
+    /// Seconds since the node started.
+    pub uptime_s: u64,
+    /// Roles of the node (from its config).
+    pub roles: Vec<ClusterRole>,
+    /// Groups the node is a member of.
+    pub groups: Vec<String>,
+    /// Location label.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
+    /// Whether the node is moving its work away.
+    pub draining: bool,
+    /// The controller term and who the node believes is controller.
+    pub controller: ControllerInfo,
+    /// Current load.
+    pub load: NodeLoad,
+    /// Capacity per resource: declared in the config or probed.
+    pub capacity: NodeResources,
+    /// Usage per resource.
+    pub usage: NodeResources,
+    /// The jobs the node runs, with their generation.
+    pub jobs: Vec<JobReport>,
+    /// Revision of the node's config.
+    pub config_revision: String,
+    /// Generation of the stream catalogue; it changes when the catalogue does.
+    pub catalogue_gen: u64,
+    /// Generation of the DVR range table.
+    pub dvr_gen: u64,
+}
+
+/// Controller state as one node sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct ControllerInfo {
+    /// Highest term the node has seen (0: none yet).
+    pub term: u64,
+    /// The node the node believes is controller.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
+
+/// Load of a node.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct NodeLoad {
+    /// CPU use of gammity, percent of the whole machine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_percent: Option<f32>,
+    /// CPU use of the whole machine, percent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_cpu_percent: Option<f32>,
+    /// Bitrate received by the active inputs, Mbit/s.
+    pub mbps_in: f64,
+    /// Bitrate sent to viewers, Mbit/s.
+    pub mbps_out: f64,
+    /// Viewer sessions.
+    pub sessions: u32,
+    /// Enabled streams.
+    pub streams: u32,
+    /// Streams on air.
+    pub streams_onair: u32,
+}
+
+/// An amount per resource (AD-47), as capacity or as usage. Absent values are unknown or
+/// unlimited.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct NodeResources {
+    /// CPU cores.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<f64>,
+    /// Incoming bandwidth, Mbit/s.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mbps_in: Option<f64>,
+    /// Outgoing bandwidth, Mbit/s.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mbps_out: Option<f64>,
+    /// Viewer sessions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sessions: Option<u32>,
+    /// Archive space, GB (capacity: the declared limit or the free space; usage: the space
+    /// the archive takes).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dvr_gb: Option<f64>,
+    /// Tuners by adapter id (capacity: the node's enabled adapters; usage: those that
+    /// enabled streams use).
+    pub tuners: Vec<String>,
+    /// GPUs (filled by the GPU manager where it runs).
+    pub gpus: Vec<GpuReport>,
+}
+
+/// Sessions and memory of one GPU.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct GpuReport {
+    /// Index of the GPU on the node.
+    pub index: u32,
+    /// Model name.
+    pub name: String,
+    /// Encoder/decoder sessions.
+    pub sessions: u32,
+    /// Memory in bytes.
+    pub memory_bytes: u64,
+}
+
+/// A job a node runs (filled by the scheduler packages).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct JobReport {
+    /// Job id (`ingest:<stream>`, `transcode:<id>`, `dvr:<stream>#<n>`).
+    pub id: String,
+    /// Generation of the assignment the node runs.
+    pub generation: u64,
+    /// State of the job.
+    pub state: String,
+}
+
+/// The stream catalogue of a node (`GET /cluster/v1/catalogue`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Catalogue {
+    /// Generation of this catalogue.
+    pub generation: u64,
+    /// The node's streams.
+    pub streams: Vec<CatalogueEntry>,
+}
+
+/// One stream of a catalogue.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct CatalogueEntry {
+    /// Stream id.
+    pub id: String,
+    /// Stage of the stream on that node (`local` for a stream from the node's own config).
+    pub stage: String,
+    /// Display name.
+    pub name: String,
+    /// Category.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// Packages.
+    pub packages: Vec<String>,
+    /// State (`onair`, `idle`, `error`, ...).
+    pub state: String,
+    /// Whether the stream is on air.
+    pub on_air: bool,
+    /// Bitrate when the catalogue was made, bit/s.
+    pub bitrate_bps: u64,
+    /// Whether the node records the stream.
+    pub has_dvr: bool,
+}
+
+/// The DVR range table of a node (`GET /cluster/v1/dvr/ranges`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct DvrRanges {
+    /// Generation of this table.
+    pub generation: u64,
+    /// Recorded ranges per stream.
+    pub streams: Vec<DvrStreamRanges>,
+}
+
+/// The recorded ranges of one stream.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct DvrStreamRanges {
+    /// Stream id.
+    pub stream: String,
+    /// `[start_ms, end_ms]` pairs, oldest first.
+    pub ranges: Vec<(u64, u64)>,
+}
+
+/// Answer of `GET /api/v1/cluster`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ClusterOverview {
+    /// Whether this node has a `cluster` section.
+    pub enabled: bool,
+    /// This node's id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// Cluster protocol version of this node.
+    pub protocol: String,
+    /// Nodes per state.
+    pub states: Vec<StateCount>,
+    /// The groups from the config.
+    pub groups: Vec<ClusterGroupView>,
+    /// Every node, this one first.
+    pub nodes: Vec<ClusterNodeView>,
+}
+
+/// How many nodes are in one state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StateCount {
+    /// The state.
+    pub state: NodeState,
+    /// Number of nodes.
+    pub count: u32,
+}
+
+/// A group of the cluster.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClusterGroupView {
+    /// Group id.
+    pub id: String,
+    /// Member nodes.
+    pub nodes: Vec<String>,
+    /// Shared roles.
+    pub roles: Vec<ClusterRole>,
+}
+
+/// One node as this node sees it (`GET /api/v1/cluster/nodes`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ClusterNodeView {
+    /// Node id.
+    pub id: String,
+    /// Whether this is the node answering.
+    #[serde(rename = "self")]
+    pub is_self: bool,
+    /// Cluster URL (from the config).
+    pub url: String,
+    /// Play URL (from the config).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play_url: Option<String>,
+    /// Roles (from the config).
+    pub roles: Vec<ClusterRole>,
+    /// Groups the node is a member of (from the config).
+    pub groups: Vec<String>,
+    /// Location label (from the config).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
+    /// State.
+    pub state: NodeState,
+    /// Unix milliseconds since when the node is in this state.
+    pub state_since_ms: u64,
+    /// Milliseconds since the last answer; absent when never reached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen_ms_ago: Option<u64>,
+    /// Round trip of the last status poll, milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rtt_ms: Option<f64>,
+    /// Estimated clock difference (node minus this node), milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock_skew_ms: Option<i64>,
+    /// The clock skew is above 5 s.
+    pub clock_warning: bool,
+    /// Why the last poll failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Streams in the last catalogue fetched from the node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalogue_streams: Option<u32>,
+    /// The last status document of the node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<NodeStatus>,
+}

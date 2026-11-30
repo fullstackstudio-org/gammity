@@ -42,6 +42,7 @@ use gammity_ts::{Pat, Pmt};
 
 use crate::analyzer::{AnalyzerHandle, AnalyzerStage};
 use crate::stream::{PacketStage, Pipeline, PipelineFactory, StageCtx, StreamId};
+use crate::time_offset::TotSpec;
 
 pub use ca::{CaMode, CaPlan, CaSelect, EcmStream, EmmStream, is_scrambled_program};
 pub use carousel::{Carousel, CarouselError, PsiCarousel, PsiVersionStore, TableKey, TablePart};
@@ -115,15 +116,14 @@ pub enum TdtPolicy {
     Pass,
     /// Remove them.
     Drop,
-    /// Remove them and send a TDT from the system clock every [`TDT_INTERVAL`]. No TOT is
-    /// generated: the config has no time zone or country for its `local_time_offset`
-    /// descriptor (AD-12 does not define one), and a TOT without one adds nothing to the TDT.
+    /// Remove them and send a TDT from the system clock every [`TDT_INTERVAL`], plus a TOT
+    /// when [`SiTables::tot`] is set.
     Generate,
 }
 
 /// SI tables of the input besides PAT/PMT/SDT (`processing.psi.{nit,eit,cat,tdt}`). SDT other,
 /// BAT and EIT other are always dropped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SiTables {
     /// NIT (PID 0x10, forwarded unchanged).
     pub nit: SiPolicy,
@@ -133,6 +133,8 @@ pub struct SiTables {
     pub cat: SiPolicy,
     /// TDT/TOT (PID 0x14).
     pub tdt: TdtPolicy,
+    /// The TOT sent next to a generated TDT (only with [`TdtPolicy::Generate`]).
+    pub tot: Option<TotSpec>,
 }
 
 impl Default for SiTables {
@@ -143,6 +145,7 @@ impl Default for SiTables {
             eit: EitPolicy::Pass,
             cat: SiPolicy::Drop,
             tdt: TdtPolicy::Pass,
+            tot: None,
         }
     }
 }

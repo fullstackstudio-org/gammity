@@ -136,6 +136,14 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         engine.runtime(),
         Some(engine.adapters()),
     );
+    // The radio outputs title their stream with the programme on air in the EPG.
+    engine
+        .play()
+        .icecast()
+        .set_titles(Arc::new(epg::RadioTitles::new(
+            store.clone(),
+            epg.store().clone(),
+        )));
     // The play listeners also serve the XMLTV exports with `http: true` (`/epg/{id}.xml`).
     let play = gammity_api::PlayState::new(engine.play().clone(), engine.view())
         .with_auth(api.auth().clone())
@@ -150,6 +158,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         .with_cas(engine.cas().clone())
         .with_rtmp(engine.rtmp().clone())
         .with_dvr(engine.dvr().clone());
+    api.hub().set_pushes(engine.play().pushes().clone());
     let mut eit = epg::EitGenerators::new(epg.store().clone(), &tracker, &cancel);
     api.start();
     crate::update_check::spawn(
@@ -159,6 +168,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         cancel.child_token(),
     );
     let mut listeners = Listeners::new(play.clone(), Some(api.clone()));
+    let cluster = start_cluster(&store, &api, &mut listeners, &cancel)?;
     let mut monitoring =
         gammity_api::monitoring::MonitoringManager::new(api.clone(), cancel.child_token());
 
@@ -210,6 +220,11 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
                     // per request).
                     api.auth().prune();
                     apply_config(&store, &mut engine, &mut listeners, &epg, &mut eit, &config).await;
+                    if cluster.as_ref().is_some_and(gammity_api::cluster::ClusterService::restart_pending) {
+                        tracing::warn!(
+                            "the cluster identity (cluster.id, secret, previous_secret, tls or the section itself) changed: it takes effect after a restart of gammity"
+                        );
+                    }
                     monitoring.apply(&config.monitoring.exporters);
                     if config.logging != applied_logging {
                         log.apply(&config.logging);
@@ -258,6 +273,34 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         tracing::warn!(tasks = tracker.len(), "tasks still running at shutdown");
     }
     Ok(())
+}
+
+/// Joins the cluster of the boot config, if it has one (AD-44..AD-47): derives the keys,
+/// starts the heartbeat, and makes the listeners with the `cluster` role serve
+/// `/cluster/v1/` (with mutual TLS under `cluster.tls`). The cluster identity is fixed until
+/// the next restart.
+fn start_cluster(
+    store: &ConfigStore,
+    api: &gammity_api::ApiState,
+    listeners: &mut Listeners,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<Option<gammity_api::cluster::ClusterService>> {
+    let config = store.config();
+    let Some(cluster) = &config.cluster else {
+        return Ok(None);
+    };
+    let service = gammity_api::cluster::ClusterService::new(store, cluster)
+        .map_err(|e| anyhow::anyhow!("cannot join the cluster: {e}"))?;
+    api.set_cluster(service.clone());
+    listeners.set_cluster_tls(cluster.tls.clone());
+    service.spawn(api, cancel.child_token());
+    tracing::info!(
+        node = %cluster.id,
+        nodes = cluster.nodes.len(),
+        mtls = cluster.tls.is_some(),
+        "cluster member"
+    );
+    Ok(Some(service))
 }
 
 /// The next wake request, or pending forever when there is no receiver.

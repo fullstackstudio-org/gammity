@@ -1,0 +1,128 @@
+//! The local stream catalogue a node offers its peers (`GET /cluster/v1/catalogue`, AD-46),
+//! with a generation counter that only moves when something a peer cares about changed:
+//! the set of streams, their names, categories and packages, and whether they are on air.
+//! Bitrates change every second and do not move the generation; the catalogue carries the
+//! bitrate of the moment it was made.
+
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
+
+use crate::dto::{Catalogue, CatalogueEntry, StreamRow, StreamState};
+
+/// The stage name of a stream from the node's own config.
+pub const LOCAL_STAGE: &str = "local";
+
+fn state_name(state: StreamState) -> &'static str {
+    match state {
+        StreamState::Onair => "onair",
+        StreamState::Error => "error",
+        StreamState::Off => "off",
+        StreamState::Starting => "starting",
+        StreamState::Idle => "idle",
+    }
+}
+
+/// The catalogue entries of `rows` (packages come from the config through `packages`).
+#[must_use]
+pub fn entries(rows: &[StreamRow], packages: impl Fn(&str) -> Vec<String>) -> Vec<CatalogueEntry> {
+    rows.iter()
+        .filter(|r| r.enabled)
+        .map(|r| CatalogueEntry {
+            id: r.id.clone(),
+            stage: LOCAL_STAGE.to_owned(),
+            name: r.name.clone(),
+            category: r.category.clone(),
+            packages: packages(&r.id),
+            state: state_name(r.status).to_owned(),
+            on_air: r.status == StreamState::Onair,
+            bitrate_bps: r.bitrate_bps,
+            has_dvr: false,
+        })
+        .collect()
+}
+
+fn fingerprint(entries: &[CatalogueEntry]) -> u64 {
+    let mut h = DefaultHasher::new();
+    for e in entries {
+        e.id.hash(&mut h);
+        e.stage.hash(&mut h);
+        e.name.hash(&mut h);
+        e.category.hash(&mut h);
+        e.packages.hash(&mut h);
+        e.state.hash(&mut h);
+        e.on_air.hash(&mut h);
+        e.has_dvr.hash(&mut h);
+    }
+    h.finish()
+}
+
+/// The current catalogue and its generation.
+#[derive(Debug, Clone, Default)]
+pub struct CatalogueState {
+    fingerprint: Option<u64>,
+    current: Arc<Catalogue>,
+}
+
+impl CatalogueState {
+    /// Takes `entries` as the new content; the generation moves when it differs in
+    /// something other than bitrates. Returns the generation.
+    pub fn update(&mut self, entries: Vec<CatalogueEntry>) -> u64 {
+        let print = fingerprint(&entries);
+        let generation = if self.fingerprint == Some(print) {
+            self.current.generation
+        } else {
+            self.current.generation + 1
+        };
+        self.fingerprint = Some(print);
+        self.current = Arc::new(Catalogue {
+            generation,
+            streams: entries,
+        });
+        generation
+    }
+
+    /// The catalogue to serve.
+    #[must_use]
+    pub fn current(&self) -> Arc<Catalogue> {
+        Arc::clone(&self.current)
+    }
+
+    /// The current generation (0 before the first update).
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.current.generation
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: &str, on_air: bool, bitrate: u64) -> CatalogueEntry {
+        CatalogueEntry {
+            id: id.into(),
+            stage: LOCAL_STAGE.into(),
+            name: id.into(),
+            state: if on_air { "onair" } else { "error" }.into(),
+            on_air,
+            bitrate_bps: bitrate,
+            ..CatalogueEntry::default()
+        }
+    }
+
+    #[test]
+    fn the_generation_moves_only_on_relevant_changes() {
+        let mut s = CatalogueState::default();
+        assert_eq!(s.generation(), 0);
+        assert_eq!(s.update(vec![entry("a", true, 1000)]), 1);
+        assert_eq!(s.update(vec![entry("a", true, 2000)]), 1, "bitrate only");
+        assert_eq!(s.current().streams[0].bitrate_bps, 2000);
+        assert_eq!(s.update(vec![entry("a", false, 0)]), 2, "off air");
+        assert_eq!(
+            s.update(vec![entry("a", false, 0), entry("b", true, 5)]),
+            3,
+            "new stream"
+        );
+        assert_eq!(s.update(vec![entry("b", true, 5)]), 4, "removed stream");
+    }
+}

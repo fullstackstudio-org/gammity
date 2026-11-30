@@ -86,6 +86,7 @@ pub struct FileFactory {
     looped: bool,
     key: SourceKey,
     stats: Arc<FileStats>,
+    t2mi: Option<(gammity_config::model::T2mi, Arc<gammity_core::T2miSlot>)>,
 }
 
 impl FileFactory {
@@ -97,17 +98,22 @@ impl FileFactory {
         let FilePace::Pcr = input.pace;
         let path = std::path::absolute(&input.path)
             .map_err(|e| InputError::Invalid(format!("invalid path: {e}")))?;
-        let key = format!(
+        let mut key = format!(
             "file://{}{}",
             path.display(),
             if input.looped { "" } else { "?loop=off" }
         );
+        if let Some(t2mi) = &input.t2mi {
+            key.push(if input.looped { '?' } else { '&' });
+            key.push_str(&format!("t2mi={}", t2mi.key()));
+        }
         Ok(Self {
             path,
             looped: input.looped,
             // A local path and the loop flag: nothing secret.
             key: SourceKey::public(key),
             stats: Arc::new(FileStats::default()),
+            t2mi: input.t2mi.map(|t| (t, gammity_core::T2miSlot::new())),
         })
     }
 
@@ -132,7 +138,15 @@ impl SourceFactory for FileFactory {
             last_pcr: None,
             pcr_pid: None,
             looping: LoopFixer::new(),
+            t2mi: self
+                .t2mi
+                .as_ref()
+                .map(|(t, slot)| gammity_core::T2miStage::new(t.pid, t.plp, Arc::clone(slot))),
         }))
+    }
+
+    fn t2mi_slot(&self) -> Option<Arc<gammity_core::T2miSlot>> {
+        self.t2mi.as_ref().map(|(_, slot)| Arc::clone(slot))
     }
 }
 
@@ -148,6 +162,9 @@ struct FileSource {
     pcr_pid: Option<u16>,
     /// Per-pass rewriting of continuity counters and PCR discontinuity flags.
     looping: LoopFixer,
+    /// Decapsulates T2-MI before pacing and publishing, so the pacing follows the PCR of the
+    /// inner stream; `None` without a `t2mi` setting.
+    t2mi: Option<gammity_core::T2miStage>,
 }
 
 /// Number of distinct PIDs (13 bits).
@@ -293,6 +310,9 @@ impl FileSource {
     async fn play(&mut self, mut file: File, ctx: &SourceCtx) -> Result<bool, SourceError> {
         self.last_pcr = None;
         self.pcr_pid = None;
+        if let Some(stage) = &mut self.t2mi {
+            stage.reset();
+        }
         let mut aligner = TsAligner::new();
         let mut aligner_sync = AlignerSync::default();
         let mut raw = BytesMut::with_capacity(SLAB_SIZE);
@@ -332,7 +352,11 @@ impl FileSource {
             if read == 0 {
                 eof = true;
             } else {
-                aligner.push(&raw, |run| pending.extend_from_slice(run.packets()));
+                let t2mi = &mut self.t2mi;
+                aligner.push(&raw, |run| match t2mi {
+                    Some(stage) => pending.extend_from_slice(stage.decap(run.packets())),
+                    None => pending.extend_from_slice(run.packets()),
+                });
                 aligner_sync.sync(&aligner, &self.stats.align);
             }
         }

@@ -83,6 +83,15 @@ pub struct Timing {
     pub stable_lock: Duration,
     /// Failed tunes in a row before the adapter is restarted.
     pub max_failed_tunes: u32,
+    /// Unicable: how often a tune without lock is repeated, after a random delay, before
+    /// it counts as failed (0: not a Unicable adapter). Another tuner may have sent its
+    /// command at the same moment on the shared cable.
+    pub unicable_retries: u32,
+    /// Unicable: how long to wait for lock before such a repeat (at most `lock_timeout`).
+    pub unicable_window: Duration,
+    /// Unicable: the unit the random delay of 50..500 ms is scaled with (one second in
+    /// production).
+    pub unicable_unit: Duration,
 }
 
 impl Timing {
@@ -101,6 +110,13 @@ impl Timing {
             no_device_backoff: [5, 10, 20, 40, 60].map(secs).to_vec(),
             stable_lock: secs(60),
             max_failed_tunes: 3,
+            unicable_retries: if adapter.lnb.as_ref().is_some_and(|l| l.unicable.is_some()) {
+                crate::unicable::RETRIES
+            } else {
+                0
+            },
+            unicable_window: secs(2),
+            unicable_unit: unit,
         }
     }
 }
@@ -215,6 +231,10 @@ pub struct Machine {
     failed_tunes: u32,
     backoff_level: usize,
     no_device_level: usize,
+    /// Unicable repeats of the current tune so far.
+    unicable_tries: u32,
+    /// State of the generator for the Unicable retry delay.
+    rng: u64,
     /// Whether the last open failed because the device was missing (no restart counted for
     /// each further attempt).
     missing: bool,
@@ -243,12 +263,20 @@ impl Machine {
             failed_tunes: 0,
             backoff_level: 0,
             no_device_level: 0,
+            unicable_tries: 0,
+            rng: 0x2545_F491_4F6C_DD1D,
             missing: false,
             retunes: 0,
             restarts: 0,
             changed: true,
             events: Vec::new(),
         }
+    }
+
+    /// Seeds the generator of the Unicable retry delay (tests use a fixed seed; the adapter
+    /// uses the clock, so two tuners on one cable do not retry in step).
+    pub fn seed(&mut self, seed: u64) {
+        self.rng = seed;
     }
 
     /// The timers.
@@ -405,9 +433,19 @@ impl Machine {
     pub fn on_status(&mut self, now: Duration, lock: bool) {
         match self.phase {
             Phase::Tuning => {
+                let waited = now.saturating_sub(self.tune_started);
                 if lock {
                     self.locked(now);
-                } else if now.saturating_sub(self.tune_started) >= self.timing.lock_timeout {
+                } else if self.unicable_tries < self.timing.unicable_retries
+                    && waited >= self.timing.unicable_window.min(self.timing.lock_timeout)
+                {
+                    // No lock on a shared cable: our command may have collided with another
+                    // tuner's. Send it again after a random delay (not a failed tune yet).
+                    self.unicable_tries += 1;
+                    self.phase = Phase::Backoff;
+                    self.deadline = now
+                        + crate::unicable::retry_delay(&mut self.rng, self.timing.unicable_unit);
+                } else if waited >= self.timing.lock_timeout {
                     self.failed_tunes += 1;
                     self.set_state(AdapterState::NoLock, Some("no lock".to_owned()));
                     if self.failed_tunes >= self.timing.max_failed_tunes {
@@ -459,6 +497,7 @@ impl Machine {
         self.lock_since = Some(now);
         self.lost_since = None;
         self.failed_tunes = 0;
+        self.unicable_tries = 0;
         self.next_poll = now + self.timing.locked_poll;
         self.event(MachineEvent::Lock);
         self.set_state(AdapterState::Locked, None);
@@ -545,6 +584,7 @@ impl Machine {
     pub fn retune(&mut self, _now: Duration, reason: &str) {
         self.backoff_level = 0;
         self.failed_tunes = 0;
+        self.unicable_tries = 0;
         if !self.opened {
             // The next open tunes with the new settings anyway.
             return;
@@ -602,6 +642,9 @@ mod tests {
             no_device_backoff: [50, 100, 200, 400, 600].map(ms).to_vec(),
             stable_lock: ms(600),
             max_failed_tunes: 3,
+            unicable_retries: 0,
+            unicable_window: ms(30),
+            unicable_unit: ms(1000),
         }
     }
 
@@ -883,5 +926,79 @@ mod tests {
         m.on_open_failed(ms(40), &Failure::DeviceGone);
         m.restart(ms(41), "requested");
         assert_eq!(m.next(ms(41)), Action::Open);
+    }
+
+    /// A Unicable machine: repeats after 30 ms without lock, delays in units of 1 ms * 1000/1000.
+    fn unicable_machine(seed: u64) -> Machine {
+        let mut m = Machine::new(
+            Timing {
+                unicable_retries: 5,
+                lock_timeout: ms(2000),
+                unicable_unit: ms(1000),
+                ..timing()
+            },
+            ms(0),
+        );
+        m.seed(seed);
+        m
+    }
+
+    #[test]
+    fn unicable_repeats_the_tune_after_a_random_delay_without_counting_a_failure() {
+        let mut delays = Vec::new();
+        for _ in 0..2 {
+            let mut m = unicable_machine(7);
+            let mut t = open_and_tune(&mut m, ms(0));
+            let mut run = Vec::new();
+            for _ in 0..5 {
+                // The window passes without lock.
+                t += ms(30);
+                m.on_status(t, false);
+                assert_eq!(m.state(), AdapterState::Tuning, "no failure yet");
+                let Action::Wait(until) = m.next(t) else {
+                    panic!("a delay is expected");
+                };
+                let delay = until - t;
+                assert!((ms(50)..=ms(500)).contains(&delay), "{delay:?}");
+                run.push(delay);
+                t = until;
+                assert_eq!(m.next(t), Action::Tune { first_tune: false });
+                m.on_retune_started();
+                m.on_tuned(t);
+            }
+            assert_eq!(m.retunes(), 5);
+            // The sixth try gets the full lock timeout, then the normal failure handling.
+            t += ms(30);
+            m.on_status(t, false);
+            assert_eq!(m.state(), AdapterState::Tuning);
+            m.on_status(t + ms(2000), false);
+            assert_eq!(m.state(), AdapterState::NoLock);
+            delays.push(run);
+        }
+        assert_eq!(delays[0], delays[1], "the same seed gives the same delays");
+        assert!(delays[0].windows(2).any(|w| w[0] != w[1]), "and they vary");
+    }
+
+    #[test]
+    fn unicable_lock_resets_the_repeat_count_and_other_adapters_never_repeat() {
+        let mut m = unicable_machine(1);
+        let mut t = open_and_tune(&mut m, ms(0));
+        t += ms(30);
+        m.on_status(t, false);
+        let Action::Wait(until) = m.next(t) else {
+            panic!("a delay is expected");
+        };
+        t = until;
+        m.on_retune_started();
+        m.on_tuned(t);
+        m.on_status(t + ms(5), true);
+        assert_eq!(m.state(), AdapterState::Locked);
+        assert_eq!(m.unicable_tries, 0);
+
+        // Without Unicable the window means nothing: no lock within 30 ms just keeps polling.
+        let mut plain = Machine::new(timing(), ms(0));
+        let t = open_and_tune(&mut plain, ms(0));
+        plain.on_status(t + ms(30), false);
+        assert_eq!(plain.next(t + ms(30)), Action::Wait(t + ms(40)));
     }
 }

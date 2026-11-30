@@ -981,6 +981,28 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "t2mi": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/T2miInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The T2-MI decapsulation, for adapters with a `t2mi` setting."
+        },
+        "unicable": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdapterUnicable"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Unicable setup, for adapters behind a Unicable LNB or multiswitch."
         }
       },
       "required": [
@@ -993,6 +1015,43 @@
         "retunes",
         "restarts",
         "dvr_overflows"
+      ],
+      "type": "object"
+    },
+    "AdapterUnicable": {
+      "description": "What an adapter behind a Unicable LNB or multiswitch is doing.",
+      "properties": {
+        "last_command": {
+          "description": "The last channel change command sent, as hex bytes; `null` before the first one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scr": {
+          "description": "The user band (SCR) number, from 1.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "user_band_mhz": {
+          "description": "The user band frequency in MHz, where the frontend tunes.",
+          "format": "double",
+          "type": "number"
+        },
+        "version": {
+          "description": "1 (EN 50494) or 2 (EN 50607).",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "scr",
+        "user_band_mhz"
       ],
       "type": "object"
     },
@@ -1682,6 +1741,193 @@
       ],
       "type": "object"
     },
+    "BulkSubscribersAction": {
+      "description": "What `POST /subscribers/bulk` does.",
+      "oneOf": [
+        {
+          "const": "create",
+          "description": "Create `count` subscribers named `prefix` plus a number.",
+          "type": "string"
+        },
+        {
+          "const": "extend",
+          "description": "Push the expiry of subscribers that expire by `days` days (from the later of the\nexpiry and now); subscribers without an expiry are skipped.",
+          "type": "string"
+        },
+        {
+          "const": "set_expiry",
+          "description": "Set (or, with `null`, remove) the expiry.",
+          "type": "string"
+        },
+        {
+          "const": "enable",
+          "description": "Switch on.",
+          "type": "string"
+        },
+        {
+          "const": "disable",
+          "description": "Switch off.",
+          "type": "string"
+        },
+        {
+          "const": "add_package",
+          "description": "Add the package `package`.",
+          "type": "string"
+        },
+        {
+          "const": "remove_package",
+          "description": "Remove the package `package`.",
+          "type": "string"
+        },
+        {
+          "const": "delete",
+          "description": "Delete.",
+          "type": "string"
+        }
+      ]
+    },
+    "BulkSubscribersRequest": {
+      "additionalProperties": false,
+      "description": "Body of `POST /subscribers/bulk`: one action on up to 10,000 subscribers, applied as one\nbatch (all of them or none). Every action but `create` selects its subscribers with `ids`\nor `filter` (not both).",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/BulkSubscribersAction",
+          "description": "What to do."
+        },
+        "count": {
+          "description": "`create`: how many (1 to 10,000).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "days": {
+          "description": "`extend`: days to add (1 to 36,500).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "expires_at": {
+          "description": "`set_expiry`: Unix seconds, or `null` for never.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "filter": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SubscriberFilter"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The subscribers by filter."
+        },
+        "ids": {
+          "description": "The subscribers by id.",
+          "items": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "package": {
+          "description": "`add_package` and `remove_package`: the package name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prefix": {
+          "description": "`create`: the username prefix; the names are the prefix plus a number.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "start": {
+          "description": "`create`: the first number; default 1. The numbers are padded with zeros to the width\nof the last one.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "template": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CreateSubscriberRequest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`create`: the other fields of every new subscriber (no username; a password given\nhere is shared, otherwise each one gets its own)."
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    "BulkSubscribersResult": {
+      "description": "Answer of `POST /subscribers/bulk`.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/BulkSubscribersAction",
+          "description": "The action done."
+        },
+        "count": {
+          "description": "Subscribers created, changed or deleted.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ids": {
+          "description": "The ids of the subscribers that were changed or deleted, or created.",
+          "items": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "items": {
+          "description": "`create` only: the new subscribers with their credentials.",
+          "items": {
+            "$ref": "#/$defs/SubscriberView"
+          },
+          "type": "array"
+        },
+        "skipped": {
+          "description": "Selected subscribers that needed no change (already enabled, package already held,\nno expiry to extend, ...).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "action",
+        "count",
+        "skipped",
+        "ids"
+      ],
+      "type": "object"
+    },
     "BulkWrite": {
       "description": "Data of a successful bulk change of the config (streams, multiplexes, adapters, users).",
       "properties": {
@@ -2201,6 +2447,246 @@
         }
       ]
     },
+    "ClusterGroupView": {
+      "description": "A group of the cluster.",
+      "properties": {
+        "id": {
+          "description": "Group id.",
+          "type": "string"
+        },
+        "nodes": {
+          "description": "Member nodes.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "roles": {
+          "description": "Shared roles.",
+          "items": {
+            "$ref": "#/$defs/ClusterRole"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "nodes",
+        "roles"
+      ],
+      "type": "object"
+    },
+    "ClusterNodeView": {
+      "description": "One node as this node sees it (`GET /api/v1/cluster/nodes`).",
+      "properties": {
+        "catalogue_streams": {
+          "description": "Streams in the last catalogue fetched from the node.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "clock_skew_ms": {
+          "description": "Estimated clock difference (node minus this node), milliseconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "clock_warning": {
+          "description": "The clock skew is above 5 s.",
+          "type": "boolean"
+        },
+        "error": {
+          "description": "Why the last poll failed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "groups": {
+          "description": "Groups the node is a member of (from the config).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "Node id.",
+          "type": "string"
+        },
+        "last_seen_ms_ago": {
+          "description": "Milliseconds since the last answer; absent when never reached.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "play_url": {
+          "description": "Play URL (from the config).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "roles": {
+          "description": "Roles (from the config).",
+          "items": {
+            "$ref": "#/$defs/ClusterRole"
+          },
+          "type": "array"
+        },
+        "rtt_ms": {
+          "description": "Round trip of the last status poll, milliseconds.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "self": {
+          "description": "Whether this is the node answering.",
+          "type": "boolean"
+        },
+        "state": {
+          "$ref": "#/$defs/NodeState",
+          "description": "State."
+        },
+        "state_since_ms": {
+          "description": "Unix milliseconds since when the node is in this state.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The last status document of the node."
+        },
+        "url": {
+          "description": "Cluster URL (from the config).",
+          "type": "string"
+        },
+        "zone": {
+          "description": "Location label (from the config).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "self",
+        "url",
+        "roles",
+        "groups",
+        "state",
+        "state_since_ms",
+        "clock_warning"
+      ],
+      "type": "object"
+    },
+    "ClusterOverview": {
+      "description": "Answer of `GET /api/v1/cluster`.",
+      "properties": {
+        "enabled": {
+          "description": "Whether this node has a `cluster` section.",
+          "type": "boolean"
+        },
+        "groups": {
+          "description": "The groups from the config.",
+          "items": {
+            "$ref": "#/$defs/ClusterGroupView"
+          },
+          "type": "array"
+        },
+        "node": {
+          "description": "This node's id.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nodes": {
+          "description": "Every node, this one first.",
+          "items": {
+            "$ref": "#/$defs/ClusterNodeView"
+          },
+          "type": "array"
+        },
+        "protocol": {
+          "description": "Cluster protocol version of this node.",
+          "type": "string"
+        },
+        "states": {
+          "description": "Nodes per state.",
+          "items": {
+            "$ref": "#/$defs/StateCount"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "enabled",
+        "protocol",
+        "states",
+        "groups",
+        "nodes"
+      ],
+      "type": "object"
+    },
+    "ClusterRole": {
+      "description": "What a node may do (AD-47). Roles are composable; a small setup gives one node all of\nthem.",
+      "oneOf": [
+        {
+          "const": "controller",
+          "description": "May be elected controller (1, 3 or 5 nodes have it).",
+          "type": "string"
+        },
+        {
+          "const": "ingest",
+          "description": "Receives sources: tuners, CAM, IP, RTMP, SRT.",
+          "type": "string"
+        },
+        {
+          "const": "transcode",
+          "description": "Runs transcoders.",
+          "type": "string"
+        },
+        {
+          "const": "dvr",
+          "description": "Records archives.",
+          "type": "string"
+        },
+        {
+          "const": "origin",
+          "description": "Keeps processed streams available for other nodes.",
+          "type": "string"
+        },
+        {
+          "const": "deliver",
+          "description": "Packages and serves streams to viewers.",
+          "type": "string"
+        },
+        {
+          "const": "balancer",
+          "description": "Redirects viewers to a delivery node (`/lb/`).",
+          "type": "string"
+        }
+      ]
+    },
     "CodecEntry": {
       "description": "One line of `ffmpeg -encoders` or `-decoders`.",
       "properties": {
@@ -2641,6 +3127,142 @@
         "restart_required",
         "warnings"
       ],
+      "type": "object"
+    },
+    "ControllerInfo": {
+      "description": "Controller state as one node sees it.",
+      "properties": {
+        "id": {
+          "description": "The node the node believes is controller.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "term": {
+          "default": 0,
+          "description": "Highest term the node has seen (0: none yet).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "CountryRules": {
+      "additionalProperties": false,
+      "description": "Country rules of a policy or a package, by ISO 3166-1 alpha-2 code in upper case. A\nclient whose country is in `deny` is refused (wins); when `allow` is not empty the client's\ncountry must be in it. A client with an unknown country follows `unknown` alone.",
+      "properties": {
+        "allow": {
+          "description": "Countries that may play. Empty means every country (subject to `deny`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "deny": {
+          "description": "Countries that may never play. Wins over `allow`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "unknown": {
+          "$ref": "#/$defs/UnknownCountry",
+          "default": "allow",
+          "description": "What to do with a client whose country is unknown. Default: admit."
+        }
+      },
+      "type": "object"
+    },
+    "CreateSubscriberRequest": {
+      "additionalProperties": false,
+      "description": "Body of `POST /subscribers`. Every field is optional: a missing username (10 characters)\nand password (12 characters) are generated from an alphabet without look-alike characters.",
+      "properties": {
+        "allowed_ips": {
+          "description": "CIDR networks; default empty (any address).",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "allowed_user_agents": {
+          "description": "Substrings of the user agent; default empty (any).",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "Default `true`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "expires_at": {
+          "description": "Unix seconds after which the subscriber is refused. Default: never.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_connections": {
+          "description": "Default 1; 0 = unlimited.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "notes": {
+          "description": "Free text.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "packages": {
+          "description": "Package names; default empty.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "password": {
+          "description": "Default: generated.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "trial": {
+          "description": "A trial line. Without `expires_at` it expires `subscribers.trial_hours` from now.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "username": {
+          "description": "Default: generated.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "CreateUserRequest": {
@@ -3300,12 +3922,32 @@
     "DvrUrlSet": {
       "description": "One set of catch-up URLs (paths with the token query, relative to a play listener).",
       "properties": {
+        "clip": {
+          "description": "Clip download of the range (`archive-{from}-{duration}.ts`): the whole range as one\nfile, unpaced.",
+          "type": "string"
+        },
         "event": {
           "description": "Growing playlist from the start of the range to the live edge\n(`index-{from}-now.m3u8`).",
           "type": "string"
         },
+        "thumbnail": {
+          "description": "JPEG of the keyframe at the start of the range (`{from}-preview.jpg`).",
+          "type": "string"
+        },
+        "thumbnail_mp4": {
+          "description": "The same keyframe as a one-frame MP4 (`{from}-preview.mp4`).",
+          "type": "string"
+        },
+        "thumbnails": {
+          "description": "WebVTT thumbnail track of the range (`thumbnails-{from}-{duration}.vtt`), for players\nwith a scrub bar.",
+          "type": "string"
+        },
         "timeshift": {
           "description": "Sliding playlist delayed by `delay_s` (`timeshift_rel-{delay}.m3u8`).",
+          "type": "string"
+        },
+        "timeshift_ts": {
+          "description": "Continuous HTTP-TS stream delayed by `delay_s`, paced at real time\n(`timeshift_rel-{delay}.ts`).",
           "type": "string"
         },
         "vod": {
@@ -3316,7 +3958,12 @@
       "required": [
         "vod",
         "event",
-        "timeshift"
+        "timeshift",
+        "clip",
+        "timeshift_ts",
+        "thumbnail",
+        "thumbnail_mp4",
+        "thumbnails"
       ],
       "type": "object"
     },
@@ -5127,6 +5774,38 @@
       ],
       "type": "object"
     },
+    "GpuReport": {
+      "description": "Sessions and memory of one GPU.",
+      "properties": {
+        "index": {
+          "default": 0,
+          "description": "Index of the GPU on the node.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "memory_bytes": {
+          "default": 0,
+          "description": "Memory in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "default": "",
+          "description": "Model name.",
+          "type": "string"
+        },
+        "sessions": {
+          "default": 0,
+          "description": "Encoder/decoder sessions.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "GpuVendor": {
       "description": "GPU vendor.",
       "oneOf": [
@@ -5550,6 +6229,17 @@
           "description": "Data arrives on this input.",
           "type": "boolean"
         },
+        "t2mi": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/T2miInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "T2-MI decapsulation of this input, when it has `t2mi`."
+        },
         "target": {
           "description": "Address, URL (without credentials) or path.",
           "type": [
@@ -5586,6 +6276,29 @@
         "id",
         "kind"
       ],
+      "type": "object"
+    },
+    "JobReport": {
+      "description": "A job a node runs (filled by the scheduler packages).",
+      "properties": {
+        "generation": {
+          "default": 0,
+          "description": "Generation of the assignment the node runs.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "default": "",
+          "description": "Job id (`ingest:<stream>`, `transcode:<id>`, `dvr:<stream>#<n>`).",
+          "type": "string"
+        },
+        "state": {
+          "default": "",
+          "description": "State of the job.",
+          "type": "string"
+        }
+      },
       "type": "object"
     },
     "KeyStateInfo": {
@@ -6821,6 +7534,283 @@
       ],
       "type": "object"
     },
+    "NodeLoad": {
+      "description": "Load of a node.",
+      "properties": {
+        "cpu_percent": {
+          "description": "CPU use of gammity, percent of the whole machine.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "host_cpu_percent": {
+          "description": "CPU use of the whole machine, percent.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "mbps_in": {
+          "default": 0.0,
+          "description": "Bitrate received by the active inputs, Mbit/s.",
+          "format": "double",
+          "type": "number"
+        },
+        "mbps_out": {
+          "default": 0.0,
+          "description": "Bitrate sent to viewers, Mbit/s.",
+          "format": "double",
+          "type": "number"
+        },
+        "sessions": {
+          "default": 0,
+          "description": "Viewer sessions.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "streams": {
+          "default": 0,
+          "description": "Enabled streams.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "streams_onair": {
+          "default": 0,
+          "description": "Streams on air.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "NodeResources": {
+      "description": "An amount per resource (AD-47), as capacity or as usage. Absent values are unknown or\nunlimited.",
+      "properties": {
+        "cpu": {
+          "description": "CPU cores.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "dvr_gb": {
+          "description": "Archive space, GB (capacity: the declared limit or the free space; usage: the space\nthe archive takes).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gpus": {
+          "default": [],
+          "description": "GPUs (filled by the GPU manager where it runs).",
+          "items": {
+            "$ref": "#/$defs/GpuReport"
+          },
+          "type": "array"
+        },
+        "mbps_in": {
+          "description": "Incoming bandwidth, Mbit/s.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "mbps_out": {
+          "description": "Outgoing bandwidth, Mbit/s.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "sessions": {
+          "description": "Viewer sessions.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tuners": {
+          "default": [],
+          "description": "Tuners by adapter id (capacity: the node's enabled adapters; usage: those that\nenabled streams use).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "NodeState": {
+      "description": "State of a node as seen from this node (AD-46).",
+      "oneOf": [
+        {
+          "const": "up",
+          "description": "Answers its status polls.",
+          "type": "string"
+        },
+        {
+          "const": "suspect",
+          "description": "Missed two polls in a row.",
+          "type": "string"
+        },
+        {
+          "const": "down",
+          "description": "Has not answered for `cluster.dead_after_ms` (or was never reached).",
+          "type": "string"
+        },
+        {
+          "const": "draining",
+          "description": "Answers, but is moving its work away.",
+          "type": "string"
+        },
+        {
+          "const": "incompatible",
+          "description": "Answers with another major protocol version.",
+          "type": "string"
+        },
+        {
+          "const": "unauthorized",
+          "description": "Refuses this node's signature, or signs with another secret.",
+          "type": "string"
+        }
+      ]
+    },
+    "NodeStatus": {
+      "description": "The status document of a node (`GET /cluster/v1/status`), polled by every other node once\na second. Small by design: the catalogue and the DVR ranges are fetched separately and\nonly when their generation changed.",
+      "properties": {
+        "capacity": {
+          "$ref": "#/$defs/NodeResources",
+          "default": {
+            "gpus": [],
+            "tuners": []
+          },
+          "description": "Capacity per resource: declared in the config or probed."
+        },
+        "catalogue_gen": {
+          "default": 0,
+          "description": "Generation of the stream catalogue; it changes when the catalogue does.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "config_revision": {
+          "default": "",
+          "description": "Revision of the node's config.",
+          "type": "string"
+        },
+        "controller": {
+          "$ref": "#/$defs/ControllerInfo",
+          "default": {
+            "term": 0
+          },
+          "description": "The controller term and who the node believes is controller."
+        },
+        "draining": {
+          "default": false,
+          "description": "Whether the node is moving its work away.",
+          "type": "boolean"
+        },
+        "dvr_gen": {
+          "default": 0,
+          "description": "Generation of the DVR range table.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "groups": {
+          "default": [],
+          "description": "Groups the node is a member of.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "jobs": {
+          "default": [],
+          "description": "The jobs the node runs, with their generation.",
+          "items": {
+            "$ref": "#/$defs/JobReport"
+          },
+          "type": "array"
+        },
+        "load": {
+          "$ref": "#/$defs/NodeLoad",
+          "default": {
+            "mbps_in": 0.0,
+            "mbps_out": 0.0,
+            "sessions": 0,
+            "streams": 0,
+            "streams_onair": 0
+          },
+          "description": "Current load."
+        },
+        "node": {
+          "default": "",
+          "description": "Node id.",
+          "type": "string"
+        },
+        "now_ms": {
+          "default": 0,
+          "description": "The node's clock (Unix milliseconds) when it answered; gives the clock skew.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "protocol": {
+          "default": "",
+          "description": "Cluster protocol version, `major.minor`; another major version is `incompatible`.",
+          "type": "string"
+        },
+        "roles": {
+          "default": [],
+          "description": "Roles of the node (from its config).",
+          "items": {
+            "$ref": "#/$defs/ClusterRole"
+          },
+          "type": "array"
+        },
+        "uptime_s": {
+          "default": 0,
+          "description": "Seconds since the node started.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "usage": {
+          "$ref": "#/$defs/NodeResources",
+          "default": {
+            "gpus": [],
+            "tuners": []
+          },
+          "description": "Usage per resource."
+        },
+        "version": {
+          "default": "",
+          "description": "gammity version.",
+          "type": "string"
+        },
+        "zone": {
+          "description": "Location label.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "OcrInfo": {
       "description": "OCR of a DVB subtitle track.",
       "properties": {
@@ -6958,6 +7948,17 @@
           ],
           "description": "Low-latency HLS figures of a running HLS output with `low_latency`."
         },
+        "push": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OutputPush"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The state of the HTTP push of an `http_push` output or of an HLS or DASH output with\n`push` (never a URL or a credential)."
+        },
         "reason": {
           "description": "Why it failed or could not start.",
           "type": [
@@ -7016,6 +8017,95 @@
       ],
       "type": "object"
     },
+    "OutputPush": {
+      "description": "The state of an HTTP push, in the stream detail.",
+      "properties": {
+        "bytes": {
+          "description": "Bytes sent.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "deleted": {
+          "description": "Files deleted from the destination.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dropped": {
+          "description": "Uploads dropped because the destination was too slow (queue full).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "description": "Requests that failed for good, after their retries.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lag_ms": {
+          "description": "Milliseconds the latest finished upload waited and took.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_error": {
+          "description": "The last failure, without URLs or credentials.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_failure_ms": {
+          "description": "Unix time in milliseconds of the last failure.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "last_success_ms": {
+          "description": "Unix time in milliseconds of the last successful request.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "queued": {
+          "description": "Requests waiting (HLS and DASH) or chunks waiting for the connection (`http_push`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "retried": {
+          "description": "Attempts repeated after a failure.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "uploaded": {
+          "description": "Files uploaded (HLS and DASH).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "uploaded",
+        "failed",
+        "dropped",
+        "retried",
+        "deleted",
+        "bytes",
+        "queued",
+        "lag_ms"
+      ],
+      "type": "object"
+    },
     "OutputState": {
       "description": "State of an output.",
       "oneOf": [
@@ -7060,6 +8150,80 @@
           "type": "string"
         }
       ]
+    },
+    "PackageInfo": {
+      "description": "One package of `GET /packages`.",
+      "properties": {
+        "countries": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CountryRules"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Country rules of a declared package that has any."
+        },
+        "declared": {
+          "description": "Whether `packages[]` declares it; otherwise the name is only used by streams or\nsubscribers.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "The package name `streams[].packages` and the subscribers use.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Display name of a declared package.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "streams": {
+          "description": "The streams that list the package in `streams[].packages`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "subscribers": {
+          "description": "Subscribers that list the package.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "declared",
+        "streams",
+        "subscribers"
+      ],
+      "type": "object"
+    },
+    "PackageList": {
+      "description": "Answer of `GET /packages`.",
+      "properties": {
+        "packages": {
+          "description": "Declared packages and names used by streams or subscribers, sorted by id.",
+          "items": {
+            "$ref": "#/$defs/PackageInfo"
+          },
+          "type": "array"
+        },
+        "wildcard_subscribers": {
+          "description": "Subscribers that hold `\"*\"` (every stream).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "packages",
+        "wildcard_subscribers"
+      ],
+      "type": "object"
     },
     "PatInfo": {
       "description": "The PAT.",
@@ -10988,6 +12152,26 @@
       ],
       "type": "object"
     },
+    "StateCount": {
+      "description": "How many nodes are in one state.",
+      "properties": {
+        "count": {
+          "description": "Number of nodes.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/NodeState",
+          "description": "The state."
+        }
+      },
+      "required": [
+        "state",
+        "count"
+      ],
+      "type": "object"
+    },
     "StreamCounters": {
       "description": "Datapath counters of a stream.",
       "properties": {
@@ -11783,6 +12967,322 @@
       ],
       "type": "object"
     },
+    "SubscriberCounts": {
+      "description": "Number of subscribers per state.",
+      "properties": {
+        "active": {
+          "description": "Enabled, not expired, not a trial.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "disabled": {
+          "description": "Switched off.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "expired": {
+          "description": "Enabled and past `expires_at`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "Every subscriber.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "trial": {
+          "description": "Enabled, not expired, a trial.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "active",
+        "expired",
+        "disabled",
+        "trial"
+      ],
+      "type": "object"
+    },
+    "SubscriberDeleted": {
+      "description": "Answer of `DELETE /subscribers/{id}`.",
+      "properties": {
+        "id": {
+          "description": "The removed subscriber's id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "username": {
+          "description": "Its username.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "username"
+      ],
+      "type": "object"
+    },
+    "SubscriberFilter": {
+      "additionalProperties": false,
+      "description": "A selection of subscribers by the same filters as `GET /subscribers`.",
+      "properties": {
+        "package": {
+          "description": "Holds exactly this package.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "search": {
+          "description": "Substring of the username or the notes (case-insensitive).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SubscriberState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "In this state."
+        }
+      },
+      "type": "object"
+    },
+    "SubscriberImportResult": {
+      "description": "Answer of `POST /subscribers/import`.",
+      "properties": {
+        "created": {
+          "description": "Lines that created a subscriber.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "replaced": {
+          "description": "Lines that replaced an existing subscriber (`mode=replace`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skipped": {
+          "description": "Lines whose username exists already (`mode=skip`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "created",
+        "replaced",
+        "skipped"
+      ],
+      "type": "object"
+    },
+    "SubscriberKicked": {
+      "description": "Answer of `POST /subscribers/{id}/kick`.",
+      "properties": {
+        "closed": {
+          "description": "Sessions closed; the client may connect again.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "closed"
+      ],
+      "type": "object"
+    },
+    "SubscriberList": {
+      "description": "Answer of `GET /subscribers`.",
+      "properties": {
+        "counts": {
+          "$ref": "#/$defs/SubscriberCounts",
+          "description": "Subscribers per state over the whole store, whatever the filters are."
+        },
+        "items": {
+          "description": "This page.",
+          "items": {
+            "$ref": "#/$defs/SubscriberView"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "description": "Pass this as `cursor` (with the same `sort` and `order`) to get the next page; absent\non the last page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "total": {
+          "description": "Subscribers that match the filters (all pages).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "items",
+        "total",
+        "counts"
+      ],
+      "type": "object"
+    },
+    "SubscriberState": {
+      "description": "The state of a subscriber at a moment, in the order the checks apply.",
+      "oneOf": [
+        {
+          "const": "active",
+          "description": "Enabled, not expired, not a trial.",
+          "type": "string"
+        },
+        {
+          "const": "expired",
+          "description": "Enabled and past `expires_at`.",
+          "type": "string"
+        },
+        {
+          "const": "disabled",
+          "description": "Switched off.",
+          "type": "string"
+        },
+        {
+          "const": "trial",
+          "description": "Enabled, not expired, a trial.",
+          "type": "string"
+        }
+      ]
+    },
+    "SubscriberView": {
+      "description": "One subscriber as the API shows it: the stored record plus what is derived from it.",
+      "properties": {
+        "active_connections": {
+          "description": "Connection slots held right now (reserved or confirmed).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "allowed_ips": {
+          "description": "Client networks the subscriber may connect from (CIDR); empty = any.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "allowed_user_agents": {
+          "description": "Case-insensitive substrings of which the user agent must contain one; empty = any.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "created_at": {
+          "description": "Unix seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "enabled": {
+          "description": "A disabled subscriber is refused.",
+          "type": "boolean"
+        },
+        "expires_at": {
+          "description": "Unix seconds after which the subscriber is refused; absent = never expires.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Allocated by the store, never reused.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_seen": {
+          "description": "Unix seconds of the last admission, since gammity started or the last compaction.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_connections": {
+          "description": "Most distinct client sessions at the same time; 0 = unlimited.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "notes": {
+          "description": "Free text.",
+          "type": "string"
+        },
+        "packages": {
+          "description": "Package names; `\"*\"` = every stream.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "password": {
+          "description": "The password. Absent for the `observer` role.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/SubscriberState",
+          "description": "`active`, `expired`, `disabled` or `trial` right now."
+        },
+        "trial": {
+          "description": "A trial line.",
+          "type": "boolean"
+        },
+        "updated_at": {
+          "description": "Unix seconds of the last change.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "username": {
+          "description": "Unique; 1 to 64 of `A-Z a-z 0-9 . _ @ -`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "username",
+        "enabled",
+        "trial",
+        "max_connections",
+        "allowed_ips",
+        "allowed_user_agents",
+        "packages",
+        "notes",
+        "created_at",
+        "updated_at",
+        "state",
+        "active_connections"
+      ],
+      "type": "object"
+    },
     "SubtitleKind": {
       "description": "What a detected subtitle track is.",
       "oneOf": [
@@ -12325,6 +13825,124 @@
       ],
       "type": "object"
     },
+    "T2miInfo": {
+      "description": "The T2-MI decapsulation of a source (an adapter or a udp, http, srt or file input with a\n`t2mi` setting): the counters since the source started and the PLPs seen in the feed.\nUntested on real feeds.",
+      "properties": {
+        "bad_frames": {
+          "description": "Baseband frames dropped for a header error or an unsupported format.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "count_gaps": {
+          "description": "Times the T2-MI packet counter did not continue.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "crc_errors": {
+          "description": "T2-MI packets whose CRC-32 failed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "frames": {
+          "description": "Baseband frames of the selected PLP that were decoded.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "inner_packets": {
+          "description": "Inner transport stream packets delivered.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lost_packets": {
+          "description": "T2-MI packets lost, as the packet counter jumps tell.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pid": {
+          "description": "The PID of the outer stream that carries the T2-MI packets.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "plp": {
+          "description": "The PLP that is extracted.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "plps": {
+          "description": "The PLPs seen in baseband frames, sorted by id. When `plp` is not among them, the\nsetting is wrong.",
+          "items": {
+            "$ref": "#/$defs/T2miPlp"
+          },
+          "type": "array"
+        },
+        "t2mi_packets": {
+          "description": "T2-MI packets that passed the CRC-32.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ts_errors": {
+          "description": "Packets of the T2-MI PID dropped (continuity jump, transport error).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ts_packets": {
+          "description": "Packets of the T2-MI PID received.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pid",
+        "plp",
+        "plps",
+        "ts_packets",
+        "ts_errors",
+        "t2mi_packets",
+        "crc_errors",
+        "count_gaps",
+        "lost_packets",
+        "frames",
+        "bad_frames",
+        "inner_packets"
+      ],
+      "type": "object"
+    },
+    "T2miPlp": {
+      "description": "A PLP seen in a T2-MI feed.",
+      "properties": {
+        "frames": {
+          "description": "Baseband frames seen.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "plp": {
+          "description": "PLP id.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "plp",
+        "frames"
+      ],
+      "type": "object"
+    },
     "TerrModulation": {
       "description": "Modulation of a terrestrial channel.",
       "oneOf": [
@@ -12714,6 +14332,21 @@
       ],
       "type": "object"
     },
+    "UnknownCountry": {
+      "description": "What happens to a client whose country is not known: a private or loopback address, an\naddress the GeoIP database does not list, or no GeoIP database at all.",
+      "oneOf": [
+        {
+          "const": "allow",
+          "description": "Admit the client.",
+          "type": "string"
+        },
+        {
+          "const": "deny",
+          "description": "Refuse the client.",
+          "type": "string"
+        }
+      ]
+    },
     "UpdateNotice": {
       "description": "A newer gammity release than the running one (the dashboard's \"update available\" notice).",
       "properties": {
@@ -12788,6 +14421,96 @@
         "update_available",
         "command"
       ],
+      "type": "object"
+    },
+    "UpdateSubscriberRequest": {
+      "additionalProperties": false,
+      "description": "Body of `PUT /subscribers/{id}`: the fields present are changed, the others stay.",
+      "properties": {
+        "allowed_ips": {
+          "description": "New address rules (CIDR); empty = any.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "allowed_user_agents": {
+          "description": "New user-agent rules; empty = any.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "Switch on or off.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "expires_at": {
+          "description": "New expiry in Unix seconds; `null` removes it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_connections": {
+          "description": "New connection limit; 0 = unlimited.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "notes": {
+          "description": "New notes.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "packages": {
+          "description": "New packages.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "password": {
+          "description": "New password.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "trial": {
+          "description": "Mark or unmark as trial.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "username": {
+          "description": "New username (must stay unique); the subscriber's running sessions close.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "UpdateUserRequest": {
@@ -12997,6 +14720,12 @@
     "bulk_sessions": {
       "$ref": "#/$defs/BulkSessionsResult"
     },
+    "bulk_subscribers": {
+      "$ref": "#/$defs/BulkSubscribersRequest"
+    },
+    "bulk_subscribers_result": {
+      "$ref": "#/$defs/BulkSubscribersResult"
+    },
     "bulk_write": {
       "$ref": "#/$defs/BulkWrite"
     },
@@ -13015,6 +14744,9 @@
     "client_message": {
       "$ref": "#/$defs/ClientMessage"
     },
+    "cluster": {
+      "$ref": "#/$defs/ClusterOverview"
+    },
     "config_status": {
       "$ref": "#/$defs/ConfigStatus"
     },
@@ -13029,6 +14761,9 @@
     },
     "config_view": {
       "$ref": "#/$defs/ConfigView"
+    },
+    "create_subscriber": {
+      "$ref": "#/$defs/CreateSubscriberRequest"
     },
     "create_user": {
       "$ref": "#/$defs/CreateUserRequest"
@@ -13098,6 +14833,9 @@
     },
     "mux_write": {
       "$ref": "#/$defs/MuxWrite"
+    },
+    "package_list": {
+      "$ref": "#/$defs/PackageList"
     },
     "pids": {
       "$ref": "#/$defs/PidsResponse"
@@ -13174,6 +14912,21 @@
     "stream_write": {
       "$ref": "#/$defs/StreamWrite"
     },
+    "subscriber": {
+      "$ref": "#/$defs/SubscriberView"
+    },
+    "subscriber_deleted": {
+      "$ref": "#/$defs/SubscriberDeleted"
+    },
+    "subscriber_import": {
+      "$ref": "#/$defs/SubscriberImportResult"
+    },
+    "subscriber_kicked": {
+      "$ref": "#/$defs/SubscriberKicked"
+    },
+    "subscriber_list": {
+      "$ref": "#/$defs/SubscriberList"
+    },
     "system": {
       "$ref": "#/$defs/SystemInfo"
     },
@@ -13185,6 +14938,9 @@
     },
     "update_status": {
       "$ref": "#/$defs/UpdateStatus"
+    },
+    "update_subscriber": {
+      "$ref": "#/$defs/UpdateSubscriberRequest"
     },
     "update_user": {
       "$ref": "#/$defs/UpdateUserRequest"
@@ -13263,6 +15019,16 @@
     "scramble_info",
     "session_records",
     "audit_records",
+    "subscriber",
+    "subscriber_list",
+    "create_subscriber",
+    "update_subscriber",
+    "subscriber_deleted",
+    "subscriber_kicked",
+    "bulk_subscribers",
+    "bulk_subscribers_result",
+    "subscriber_import",
+    "package_list",
     "config_versions",
     "config_version_content",
     "config_version_diff",
@@ -13279,7 +15045,8 @@
     "monitoring_status",
     "exporter_test",
     "geoip",
-    "transcoding_capabilities"
+    "transcoding_capabilities",
+    "cluster"
   ],
   "title": "gammity API",
   "type": "object"

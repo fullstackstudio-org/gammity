@@ -1,0 +1,32 @@
+{
+  "$schema": "../schema/gammity.schema.json",
+  "version": 1,
+  "http": {
+    "listeners": [
+      { "bind": "127.0.0.1:8000", "roles": ["api", "ui"] },
+      { "bind": "0.0.0.0:8100", "roles": ["play"] },
+      { "bind": "10.0.0.11:8443", "roles": ["cluster"] }
+    ]
+  },
+  "cluster": {
+    "id": "ingest-1",
+    "secret": "${env:GAMMITY_CLUSTER_SECRET}",
+    "allow_plaintext": true,
+    "nodes": [
+      { "id": "ingest-1", "url": "http://10.0.0.11:8443", "roles": ["controller", "ingest"], "zone": "ams" },
+      { "id": "gpu-1", "url": "http://10.0.0.21:8443", "roles": ["controller", "transcode"] },
+      {
+        "id": "edge-1",
+        "url": "http://10.0.0.31:8443",
+        "play_url": "https://edge1.example.net",
+        "roles": ["controller", "deliver", "dvr"],
+        "capacity": { "mbps_out": 8000, "sessions": 20000 }
+      }
+    ],
+    "groups": [
+      { "id": "ingest", "nodes": ["ingest-1"], "roles": ["ingest"] },
+      { "id": "gpu", "nodes": ["gpu-1"], "roles": ["transcode"] },
+      { "id": "edge", "nodes": ["edge-1"], "roles": ["deliver", "dvr"] }
+    ]
+  }
+}

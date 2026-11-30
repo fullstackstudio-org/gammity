@@ -48,7 +48,7 @@ use std::time::{Duration, Instant};
 
 use gammity_config::model::{Config, OnLimit};
 use gammity_core::access::{AccessProtocol, AccessRequest, Decision, REASON_ACCESS_REVOKED};
-use gammity_core::session::{SessionEnd, SessionId};
+use gammity_core::session::{REASON_ADMIN, SessionEnd, SessionId};
 use gammity_core::{Session, SessionObserver, SessionRegistry};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
@@ -197,8 +197,36 @@ impl SubscriberAccess {
         }));
     }
 
-    fn store(&self) -> Option<Arc<SubscriberStore>> {
+    /// The open subscriber store, if `subscribers.enabled` is on and the backend is attached.
+    #[must_use]
+    pub fn store(&self) -> Option<Arc<SubscriberStore>> {
         self.inner.slot.get().and_then(SubscriberSlot::get)
+    }
+
+    /// The sessions of subscriber `id` that hold a connection slot right now.
+    #[must_use]
+    pub fn session_ids(&self, id: u64) -> Vec<SessionId> {
+        let mut ids: Vec<SessionId> = self
+            .lock()
+            .tracked
+            .iter()
+            .filter(|(_, t)| t.subscriber == id)
+            .map(|(sid, _)| *sid)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// Closes every session of subscriber `id` (reason `closed_by_admin`); the client may
+    /// connect again. Returns how many sessions were closed.
+    pub fn kick_subscriber(&self, id: u64) -> usize {
+        let Some(sessions) = self.inner.sessions.get() else {
+            return 0;
+        };
+        self.session_ids(id)
+            .into_iter()
+            .filter(|sid| sessions.close(*sid, REASON_ADMIN))
+            .count()
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {

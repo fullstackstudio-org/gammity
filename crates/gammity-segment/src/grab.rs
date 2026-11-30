@@ -24,6 +24,30 @@ use crate::psi::{ProgramInfo, PsiTracker};
 /// output (frame threading, reordering) still has enough to emit the first picture.
 pub const PICTURES: u32 = 4;
 
+/// Bytes fed to the grabber at a time by [`first_fragment`] (whole TS packets).
+const FEED_CHUNK: usize = 348 * TS_PACKET_SIZE;
+
+/// The first keyframe fragment of `ts` (PAT/PMT, then the video of the first keyframe and the
+/// pictures after it), or `None` when `ts` holds no keyframe with its parameter sets or
+/// no PAT/PMT before it. Used for pictures of archived segments: only the start of `ts` is
+/// scanned, so the cost does not depend on the length of the segment.
+#[must_use]
+pub fn first_fragment(ts: &Bytes, max_bytes: usize) -> Option<Vec<Bytes>> {
+    let mut grabber = KeyframeGrabber::new(max_bytes);
+    let whole = ts.len() / TS_PACKET_SIZE * TS_PACKET_SIZE;
+    let mut at = 0;
+    while at < whole {
+        let end = (at + FEED_CHUNK).min(whole);
+        grabber.push(&ts.slice(at..end));
+        if grabber.latest.is_some() {
+            break;
+        }
+        at = end;
+    }
+    grabber.flush();
+    grabber.fragment(std::time::Duration::MAX)
+}
+
 /// A fragment being collected.
 #[derive(Debug)]
 struct Capture {
@@ -99,6 +123,12 @@ impl KeyframeGrabber {
         for raw in data.as_chunks::<TS_PACKET_SIZE>().0 {
             self.packet(raw);
         }
+    }
+
+    /// Publishes the fragment being collected as it is (fewer than [`PICTURES`] pictures are
+    /// fine: the data ended, as at the end of an archived segment).
+    pub fn flush(&mut self) {
+        self.finish();
     }
 
     /// The input has a gap (the bus dropped chunks): what was being collected is unusable.
@@ -299,5 +329,38 @@ mod tests {
         feed(&mut g, &synth.frames(100));
         assert!(g.fragment(Duration::from_secs(60)).is_none());
         assert_eq!(g.buffered_bytes(), 0);
+    }
+
+    #[test]
+    fn first_fragment_is_the_first_keyframe_of_a_segment() {
+        let mut synth = Synth::video(25, 25);
+        let data = Bytes::from(synth.frames(80));
+        let f = first_fragment(&data, 1 << 20).expect("fragment");
+        assert_eq!(starts(&f, VIDEO_PID), PICTURES as usize);
+        // The first keyframe, not the later ones: the grabber stopped after the first.
+        assert!(f[1].len() < data.len() / 4);
+    }
+
+    #[test]
+    fn first_fragment_of_a_short_segment_is_flushed() {
+        let mut synth = Synth::video(25, 25);
+        // A keyframe and one more picture: fewer than PICTURES.
+        let data = Bytes::from(synth.frames(2));
+        let f = first_fragment(&data, 1 << 20).expect("fragment");
+        assert_eq!(starts(&f, VIDEO_PID), 2);
+    }
+
+    #[test]
+    fn first_fragment_needs_a_keyframe() {
+        let mut synth = Synth::video(25, 25);
+        let all = synth.frames(40);
+        // Drop everything up to the second keyframe's predecessor: the stream then starts
+        // with delta pictures and PSI is missing too.
+        let data = Bytes::from(all[188 * 2..188 * 3].to_vec());
+        assert!(first_fragment(&data, 1 << 20).is_none());
+        assert!(first_fragment(&Bytes::new(), 1 << 20).is_none());
+        assert!(first_fragment(&Bytes::from(vec![0u8; 100]), 1 << 20).is_none());
+        let mut radio = Synth::radio(25);
+        assert!(first_fragment(&Bytes::from(radio.frames(50)), 1 << 20).is_none());
     }
 }

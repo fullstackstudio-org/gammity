@@ -5,8 +5,9 @@ use std::collections::HashMap;
 use super::{ID_RULE, Validator, mhz, valid_id};
 use crate::model::{
     Adapter, AdapterType, Config, Diseqc, DvbInput, DvbcTune, Dvbs2Tune, DvbsTune, Dvbt2Tune,
-    DvbtTune, Fec, GuardInterval, IF_MAX_MHZ, IF_MIN_MHZ, Lnb, LnbType, LnbVoltage, PLS_CODE_MAX,
-    PidFilterMode, PlsMode, TerrModulation, TransmissionMode, Tune, parse_hex_command,
+    DvbtTune, Fec, GuardInterval, IF_MAX_MHZ, IF_MIN_MHZ, Lnb, LnbTone, LnbType, LnbVoltage,
+    PLS_CODE_MAX, PidFilterMode, PlsMode, T2MI_PID_MAX, T2MI_PID_MIN, T2mi, TerrModulation,
+    TransmissionMode, Tune, Unicable, UnicableLetter, UnicablePosition, parse_hex_command,
 };
 
 impl Validator {
@@ -27,6 +28,19 @@ impl Validator {
                 ),
             ),
             Some(_) => {}
+        }
+    }
+
+    /// `t2mi` of an adapter or a network or file input: the PID must be usable for T2-MI.
+    pub(super) fn t2mi(&mut self, base: &str, t: &T2mi) {
+        if !t.pid_in_range() {
+            self.error(
+                &format!("{base}.pid"),
+                format!(
+                    "must be between {T2MI_PID_MIN} and {T2MI_PID_MAX} (got {})",
+                    t.pid
+                ),
+            );
         }
     }
 
@@ -149,6 +163,16 @@ impl Validator {
             );
         }
 
+        if let Some(t) = &a.t2mi {
+            self.t2mi(&format!("{base}.t2mi"), t);
+            if a.kind == AdapterType::Ci {
+                self.error(
+                    &format!("{base}.t2mi"),
+                    "is not allowed on a ci adapter (it reads a multiplex, not a transponder)",
+                );
+            }
+        }
+
         let tbase = format!("{base}.tune");
         match (&a.tune, a.kind) {
             (Some(_), AdapterType::Ci) => {
@@ -174,14 +198,18 @@ impl Validator {
                 if present {
                     self.warn(
                         &format!("{base}.{name}"),
-                        "is ignored on a satip adapter: the SAT>IP server controls the LNB and \
-                         the switches (use satip.source to pick the satellite position)",
+                        "is ignored on a satip adapter: the SAT>IP server controls the LNB, \
+                         Unicable and the switches (use satip.source to pick the satellite \
+                         position)",
                     );
                 }
             }
         } else if a.is_satellite() {
             let lnb = a.lnb_or_default();
             self.lnb(&format!("{base}.lnb"), &lnb);
+            if let Some(u) = &lnb.unicable {
+                self.unicable(&format!("{base}.lnb"), u, &lnb, a.diseqc.is_some());
+            }
             if let Some(d) = &a.diseqc {
                 self.diseqc(&format!("{base}.diseqc"), d, lnb.voltage);
             }
@@ -401,6 +429,10 @@ impl Validator {
             );
             return;
         }
+        // The server of a SAT>IP adapter does the LNB arithmetic itself.
+        if a.kind == AdapterType::Satip {
+            return;
+        }
         // A `single` LNB without lof1 is reported at the LNB; nothing to compute here.
         let Some(bands) = a.lnb_or_default().bands() else {
             return;
@@ -418,6 +450,25 @@ impl Validator {
                     if choice.high_band { "high" } else { "low" },
                 ),
             );
+        } else if let Some(u) = a.lnb.as_ref().and_then(|l| l.unicable.as_ref())
+            && u.frequency_mhz.is_finite()
+        {
+            // The tuning word must fit its field: 10 bits (version 1) or 11 bits (version 2).
+            let fits = if u.version == 2 {
+                (choice.if_mhz.round() - 100.0) <= 2047.0
+            } else {
+                let t = ((choice.if_mhz + u.frequency_mhz) / 4.0).round() - 350.0;
+                (0.0..=1023.0).contains(&t)
+            };
+            if !fits {
+                self.error(
+                    &format!("{base}.frequency_mhz"),
+                    format!(
+                        "intermediate frequency {} MHz does not fit the Unicable tuning word",
+                        mhz(choice.if_mhz)
+                    ),
+                );
+            }
         }
     }
 
@@ -556,6 +607,54 @@ impl Validator {
                     );
                 }
             }
+        }
+    }
+
+    /// `lnb.unicable`: ranges per version, and the exclusions (the sequencer owns voltage and
+    /// tone, and DiSEqC switches cannot sit behind the single cable).
+    fn unicable(&mut self, lnb_base: &str, u: &Unicable, lnb: &Lnb, has_diseqc: bool) {
+        let base = format!("{lnb_base}.unicable");
+        self.range(&format!("{base}.version"), u.version.into(), 1, 2);
+        let (max_scr, max_pos) = match u.version {
+            2 => (32, 64),
+            _ => (8, 2),
+        };
+        self.range(&format!("{base}.scr"), u.scr.into(), 1, max_scr);
+        match u.position {
+            UnicablePosition::Number(n) => {
+                self.range(&format!("{base}.position"), n.into(), 1, max_pos);
+            }
+            UnicablePosition::Letter(UnicableLetter::A | UnicableLetter::B) => {}
+        }
+        if !u.frequency_mhz.is_finite()
+            || u.frequency_mhz < IF_MIN_MHZ
+            || u.frequency_mhz > IF_MAX_MHZ
+        {
+            self.error(
+                &format!("{base}.frequency_mhz"),
+                format!(
+                    "the user band frequency must be {IF_MIN_MHZ:.0}-{IF_MAX_MHZ:.0} MHz (got {} MHz)",
+                    mhz(u.frequency_mhz)
+                ),
+            );
+        }
+        if has_diseqc {
+            self.error(
+                &base,
+                "cannot be combined with diseqc: Unicable has its own command",
+            );
+        }
+        if lnb.voltage != LnbVoltage::Auto {
+            self.error(
+                &format!("{lnb_base}.voltage"),
+                "cannot be combined with unicable: the Unicable sequence sets the voltage",
+            );
+        }
+        if lnb.tone != LnbTone::Auto {
+            self.error(
+                &format!("{lnb_base}.tone"),
+                "cannot be combined with unicable: the tone is off on a Unicable cable",
+            );
         }
     }
 

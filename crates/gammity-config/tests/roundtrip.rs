@@ -49,6 +49,17 @@ fn rtmp_example_loads() {
 }
 
 #[test]
+fn push_example_loads() {
+    let loaded = load_file(example("push.json")).unwrap();
+    let outputs = &loaded.config.streams[0].outputs;
+    assert!(matches!(&outputs[1], Output::Hls(o) if o.push.is_some()));
+    assert!(matches!(&outputs[2], Output::Dash(o) if o.push.is_some()));
+    assert!(matches!(&outputs[3], Output::HttpPush(_)));
+    // Only the unset environment variables produce a warning.
+    assert!(loaded.warnings.iter().all(|w| !w.is_error()));
+}
+
+#[test]
 fn minimal_example_loads() {
     load_file(example("minimal.json")).unwrap();
 }

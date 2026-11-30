@@ -634,7 +634,7 @@ fn outputs_are_limited_and_checked() {
     ]);
     assert_valid(&c);
 
-    for kind in ["hls", "dash", "preview"] {
+    for kind in ["hls", "dash", "icecast", "preview"] {
         let mut c = mux_base();
         m(&mut c, 0)["outputs"] = json!([{ "id": "x", "type": kind }]);
         assert_error(

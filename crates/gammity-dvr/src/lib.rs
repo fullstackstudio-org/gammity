@@ -21,6 +21,8 @@
 //!   space) and the free-space provider.
 //! - [`recorder`]: [`DvrRecorder`], the stream output that feeds an archive (needs the
 //!   stream bus, so it is the one module that depends on `gammity-core` and `gammity-segment`).
+//! - [`timeshift`]: the paced timeshift feed and the unpaced export feed of an archive over
+//!   a bounded channel (HTTP-TS catch-up).
 //! - [`manager`]: [`DvrManager`], the I/O thread pool, the bounded queue per archive and the
 //!   archive states.
 //!
@@ -42,6 +44,7 @@ pub mod recover;
 pub mod retention;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
+pub mod timeshift;
 pub mod writer;
 
 #[cfg(test)]
@@ -58,6 +61,7 @@ pub use recorder::{
     DvrHandle, DvrRecorder, DvrRecorderFactory, RecorderConfig, SystemWall, WallClock,
 };
 pub use retention::{FreeSpace, RetentionConfig, StatvfsFreeSpace};
+pub use timeshift::{End, FeedOptions, SegmentSource, run_export, run_timeshift};
 pub use writer::ArchiveWriter;
 
 /// The output id of the recorder of a stream, reserved in the config (`dvr`).

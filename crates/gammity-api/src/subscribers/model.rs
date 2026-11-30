@@ -8,6 +8,7 @@
 use std::{fmt, net::IpAddr};
 
 use gammity_config::{Issue, model::Cidr};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Longest username in bytes.
@@ -68,7 +69,7 @@ pub struct Subscriber {
 }
 
 /// The state of a subscriber at a moment, in the order the checks apply.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SubscriberState {
     /// Enabled, not expired, not a trial.

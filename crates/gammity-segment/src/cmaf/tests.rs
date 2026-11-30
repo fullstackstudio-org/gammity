@@ -12,8 +12,10 @@ use bytes::Bytes;
 use gammity_ts::pes::encode_timestamp;
 
 use super::*;
-use crate::mp4check::{check_fragment, check_init, check_length_prefixed};
-use crate::{Cutter, CutterConfig};
+use crate::mp4check::{
+    FragmentInfo, check_chunked, check_fragment, check_init, check_length_prefixed,
+};
+use crate::{Cut, Cutter, CutterConfig};
 
 fn fixture(name: &str) -> Vec<u8> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -30,6 +32,9 @@ struct Looper {
     period_90k: u64,
     start_90k: u64,
     cc: HashMap<u16, u8>,
+    /// From this pass on, the H.264 SPS gets this `level_idc` (another decoder
+    /// configuration, the timestamps go on).
+    sps_level: Option<(u64, u8)>,
 }
 
 impl Looper {
@@ -39,6 +44,7 @@ impl Looper {
             period_90k,
             start_90k,
             cc: HashMap::new(),
+            sps_level: None,
         }
     }
 
@@ -94,6 +100,17 @@ impl Looper {
                         pes[14..19].copy_from_slice(&encode_timestamp(1, dts));
                     }
                 }
+            }
+        }
+        if let Some((from, level)) = self.sps_level
+            && n >= from
+        {
+            // `00 00 01 67 profile constraints level`: the SPS sits whole in one packet.
+            let mut at = 0;
+            while let Some(i) = out[at..].windows(4).position(|w| w == [0, 0, 1, 0x67]) {
+                let level_at = at + i + 6;
+                out[level_at] = level;
+                at = level_at;
             }
         }
         out
@@ -161,6 +178,12 @@ fn segments(results: Vec<Packaged>) -> Vec<CmafSegment> {
 
 /// Validates every init and media segment and the timeline of every track.
 fn validate(segs: &[CmafSegment]) {
+    validate_with(segs, false);
+}
+
+/// [`validate`]; `chunked`: the segments are made of CMAF chunks (low latency), whose
+/// `mfhd` numbers count chunks rather than segments.
+fn validate_with(segs: &[CmafSegment], chunked: bool) {
     assert!(!segs.is_empty());
     let mut checked_inits = std::collections::HashSet::new();
     let mut ends: HashMap<String, (u64, u32, u64)> = HashMap::new();
@@ -179,9 +202,17 @@ fn validate(segs: &[CmafSegment]) {
                     }
                 );
             }
-            let info =
-                check_fragment(&f.data).unwrap_or_else(|e| panic!("{} {}: {e}", t.key, s.sequence));
-            assert_eq!(u64::from(info.sequence), s.sequence & 0xFFFF_FFFF);
+            let chunks =
+                check_chunked(&f.data).unwrap_or_else(|e| panic!("{} {}: {e}", t.key, s.sequence));
+            if chunked {
+                assert!(u64::from(chunks[0].sequence) >= s.sequence & 0xFFFF_FFFF);
+            } else {
+                // A one-piece segment is exactly what `check_fragment` accepts.
+                assert_eq!(chunks.len(), 1);
+                check_fragment(&f.data).unwrap();
+                assert_eq!(u64::from(chunks[0].sequence), s.sequence & 0xFFFF_FFFF);
+            }
+            let info = merged(&chunks);
             assert_eq!(info.base_time, f.base_time);
             assert_eq!(info.duration(), f.duration);
             assert_eq!(info.durations.len(), f.samples as usize);
@@ -202,10 +233,14 @@ fn validate(segs: &[CmafSegment]) {
                 );
                 // Every sample is a sequence of complete NAL units.
                 let boxes = crate::mp4check::parse_boxes(&f.data, 0).unwrap();
-                let mdat = boxes.iter().find(|b| b.kind == "mdat").unwrap();
+                let payload: Vec<u8> = boxes
+                    .iter()
+                    .filter(|b| b.kind == "mdat")
+                    .flat_map(|b| b.payload.iter().copied())
+                    .collect();
                 let mut at = 0;
                 for size in &info.sizes {
-                    check_length_prefixed(&mdat.payload[at..at + *size as usize]).unwrap();
+                    check_length_prefixed(&payload[at..at + *size as usize]).unwrap();
                     at += *size as usize;
                 }
             }
@@ -234,6 +269,18 @@ fn validate(segs: &[CmafSegment]) {
             ends.insert(t.name.clone(), (f.end(), t.timescale, s.period.id));
         }
     }
+}
+
+/// The chunks of a segment as one fragment (the samples one after the other).
+fn merged(chunks: &[FragmentInfo]) -> FragmentInfo {
+    let mut all = chunks[0].clone();
+    for c in &chunks[1..] {
+        all.durations.extend(&c.durations);
+        all.sizes.extend(&c.sizes);
+        all.flags.extend(&c.flags);
+        all.cts.extend(&c.cts);
+    }
+    all
 }
 
 const PASS_90K: u64 = 50 * 3600; // the fixtures are 50 pictures at 25 Hz
@@ -565,4 +612,458 @@ fn dump_for_inspection() {
             std::fs::write(format!("{dir}/{label}_{}.mp4", t.name), file).unwrap();
         }
     }
+}
+
+// --- Low latency: CMAF chunks per part (AD-28) ---
+
+/// What a low-latency run produced: the segments and the parts, in order.
+struct LlRun {
+    segments: Vec<CmafSegment>,
+    parts: Vec<CmafPart>,
+    /// Per part: the cutter's part (index, duration, independent).
+    cut: Vec<(u32, u64, bool)>,
+}
+
+/// [`run_timed`] with parts of `part_ms`: the cutter reports parts and the packager makes
+/// chunks of them ([`Packager::push_part`], [`Packager::finish_segment`]).
+fn run_ll(mut looper: Looper, passes: u64, target_s: u64, part_ms: u64, pass_secs: f64) -> LlRun {
+    let target = Duration::from_secs(target_s);
+    let mut cutter =
+        Cutter::new(CutterConfig::new(target).with_part(Duration::from_millis(part_ms)));
+    let mut packager = Packager::new(PackagerConfig { target });
+    let start = Instant::now();
+    let wall = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let mut run = LlRun {
+        segments: Vec::new(),
+        parts: Vec::new(),
+        cut: Vec::new(),
+    };
+    let mut cuts = Vec::new();
+    let mut sequence = 1000;
+    let mut elapsed = 0.0;
+    for n in 0..passes {
+        let data = looper.pass(n);
+        let chunks = data.len().div_ceil(1316);
+        for chunk in data.chunks(1316) {
+            elapsed += pass_secs / chunks as f64;
+            let offset = Duration::from_secs_f64(elapsed);
+            cutter.push_cuts(&Bytes::copy_from_slice(chunk), start + offset, &mut cuts);
+            for cut in cuts.drain(..) {
+                match cut {
+                    Cut::Part(part) => {
+                        let r = packager.push_part(&part, sequence, wall + offset);
+                        if let Some(tail) = r.tail {
+                            assert_eq!(tail.sequence, sequence);
+                            let v = tail.chunks[0].as_ref().unwrap();
+                            run.cut.push((tail.index, v.duration, v.independent));
+                            run.parts.push(tail);
+                        }
+                        if let Some(closed) = r.closed {
+                            assert_eq!(closed.sequence, sequence);
+                            run.segments.push(closed);
+                            sequence += 1;
+                        }
+                        if let PartOutcome::Part(p) = r.outcome {
+                            assert_eq!(p.sequence, sequence);
+                            run.cut
+                                .push((part.index, part.duration_90k, part.independent));
+                            run.parts.push(p);
+                        }
+                    }
+                    Cut::Segment(_) => {
+                        if let Packaged::Segment(s) =
+                            packager.finish_segment(sequence, wall + offset)
+                        {
+                            run.segments.push(s);
+                        }
+                        sequence += 1;
+                    }
+                }
+            }
+        }
+    }
+    run
+}
+
+/// The chunks of segment `sequence`, per track of its period.
+fn chunks_of(run: &LlRun, s: &CmafSegment) -> Vec<Vec<TrackChunk>> {
+    let mut out = vec![Vec::new(); s.period.tracks.len()];
+    for p in run.parts.iter().filter(|p| p.sequence == s.sequence) {
+        assert!(Arc::ptr_eq(&p.period, &s.period));
+        for (list, c) in out.iter_mut().zip(&p.chunks) {
+            list.extend(c.clone());
+        }
+    }
+    out
+}
+
+/// Every segment of a low-latency run is its chunks one after the other, every chunk is a
+/// valid CMAF chunk, and the chunk metadata matches the boxes.
+fn validate_ll(run: &LlRun) {
+    validate_with(&run.segments, true);
+    let complete: Vec<&CmafSegment> = run
+        .segments
+        .iter()
+        .filter(|s| {
+            run.parts
+                .iter()
+                .any(|p| p.sequence == s.sequence && p.index == 0)
+        })
+        .collect();
+    assert!(
+        complete.len() + 1 >= run.segments.len(),
+        "segments without parts"
+    );
+    for s in complete {
+        let per_track = chunks_of(run, s);
+        for ((t, f), chunks) in s.period.tracks.iter().zip(&s.fragments).zip(&per_track) {
+            let what = format!("{} {}", t.key, s.sequence);
+            assert!(!chunks.is_empty(), "{what}: no chunk");
+            let joined: Vec<u8> = chunks.iter().flat_map(|c| c.data.iter().copied()).collect();
+            assert_eq!(joined, f.data.as_ref(), "{what}: segment != its chunks");
+            let infos = check_chunked(&f.data).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(infos.len(), chunks.len(), "{what}");
+            for (k, (c, info)) in chunks.iter().zip(&infos).enumerate() {
+                assert_eq!(c.index as usize, k, "{what}");
+                let kind = &c.data[4..8];
+                assert_eq!(
+                    kind,
+                    if k == 0 { b"styp" } else { b"moof" },
+                    "{what} chunk {k}"
+                );
+                assert_eq!(c.base_time, info.base_time, "{what} chunk {k}");
+                assert_eq!(c.duration, info.duration(), "{what} chunk {k}");
+                assert_eq!(c.samples as usize, info.durations.len());
+                assert_eq!(
+                    c.independent,
+                    info.flags[0] == boxes::FLAGS_SYNC,
+                    "{what} chunk {k}"
+                );
+                // Every chunk alone is a valid fragment.
+                check_fragment(&c.data).unwrap_or_else(|e| panic!("{what} chunk {k}: {e}"));
+            }
+        }
+    }
+}
+
+#[test]
+fn low_latency_chunks_concatenate_to_valid_segments() {
+    for name in ["h264_aac_spts.ts", "hevc_ac3_spts.ts"] {
+        let run = run_ll(Looper::new(fixture(name), PASS_90K, 0), 8, 2, 500, 2.0);
+        assert!(
+            run.segments.len() >= 6,
+            "{name}: {} segments",
+            run.segments.len()
+        );
+        validate_ll(&run);
+        // 2 s segments of 0.52 s parts (13 pictures, the first frame at or after 500 ms):
+        // four parts, the last one shorter.
+        let video: Vec<usize> = run
+            .segments
+            .iter()
+            .skip(1)
+            .map(|s| chunks_of(&run, s)[0].len())
+            .collect();
+        assert!(video.iter().all(|n| *n == 4), "{name}: {video:?}");
+        // The video chunk of a part lasts what the cutter measured.
+        for (p, (_, duration_90k, independent)) in run.parts.iter().zip(&run.cut) {
+            if let Some(v) = &p.chunks[0] {
+                assert_eq!(v.duration, *duration_90k, "{name}: part {}", p.index);
+                // Parts that start with a keyframe start with a sync sample.
+                if *independent {
+                    assert!(v.independent);
+                }
+            }
+        }
+        // The first part of every segment is independent (the segment starts at a keyframe).
+        assert!(
+            run.parts
+                .iter()
+                .filter(|p| p.index == 0)
+                .all(|p| p.chunks[0].as_ref().is_some_and(|c| c.independent))
+        );
+    }
+}
+
+#[test]
+fn low_latency_video_samples_are_those_of_plain_segments() {
+    // The same input without parts: the same cut points, the same video samples with the
+    // same durations; only the boxes around them differ.
+    let looper = || Looper::new(fixture("hevc_ac3_spts.ts"), PASS_90K, 0);
+    let plain = segments(run_timed(looper(), 6, 2, 2.0));
+    let ll = run_ll(looper(), 6, 2, 500, 2.0);
+    let plain_video: Vec<(u64, FragmentInfo)> = plain
+        .iter()
+        .map(|s| {
+            (
+                s.fragments[0].base_time,
+                check_fragment(&s.fragments[0].data).unwrap(),
+            )
+        })
+        .collect();
+    let ll_video: Vec<(u64, FragmentInfo)> = ll
+        .segments
+        .iter()
+        .map(|s| {
+            (
+                s.fragments[0].base_time,
+                merged(&check_chunked(&s.fragments[0].data).unwrap()),
+            )
+        })
+        .collect();
+    assert_eq!(plain_video.len(), ll_video.len());
+    for ((pb, p), (lb, l)) in plain_video.iter().zip(&ll_video) {
+        assert_eq!(pb, lb);
+        assert_eq!(p.durations, l.durations);
+        assert_eq!(p.sizes, l.sizes);
+        assert_eq!(p.flags, l.flags);
+        assert_eq!(p.cts, l.cts);
+    }
+}
+
+#[test]
+fn low_latency_audio_parts_line_up_with_the_video_parts() {
+    let run = run_ll(
+        Looper::new(fixture("h264_aac_spts.ts"), PASS_90K, 0),
+        8,
+        2,
+        500,
+        2.0,
+    );
+    let period = &run.segments[0].period;
+    let audio_ts = u64::from(period.tracks[1].timescale);
+    let frame = 1024 * 90_000 / audio_ts; // an AAC frame in 90 kHz ticks
+    let mut checked = 0;
+    for p in run.parts.iter().skip(2) {
+        let (Some(v), Some(a)) = (&p.chunks[0], &p.chunks[1]) else {
+            continue;
+        };
+        // An audio chunk ends within one frame of where its video part ends: frames that
+        // start before the end are in it, later ones wait.
+        let v_end = v.base_time + v.duration;
+        let a_end = (a.base_time + a.duration) * 90_000 / audio_ts;
+        assert!(
+            a_end.abs_diff(v_end) <= frame,
+            "part {}.{}: video ends {v_end}, audio {a_end}",
+            p.sequence,
+            p.index
+        );
+        checked += 1;
+    }
+    assert!(checked >= 20, "{checked}");
+}
+
+#[test]
+fn low_latency_mfhd_sequence_numbers_increase_over_segments() {
+    let run = run_ll(
+        Looper::new(fixture("h264_aac_spts.ts"), PASS_90K, 0),
+        6,
+        2,
+        500,
+        2.0,
+    );
+    for track in 0..2 {
+        let numbers: Vec<u32> = run
+            .parts
+            .iter()
+            .filter_map(|p| p.chunks[track].as_ref())
+            .map(|c| check_fragment(&c.data).unwrap().sequence)
+            .collect();
+        assert!(numbers.windows(2).all(|w| w[1] > w[0]), "{numbers:?}");
+    }
+}
+
+#[test]
+fn low_latency_codec_change_closes_the_segment_and_starts_a_period() {
+    // The SPS changes at the keyframe of 4 s, in the middle of the segment from 3 s to 6 s:
+    // that segment is closed early and the part with the new configuration starts the next
+    // segment in a new period. The timeline goes on.
+    let mut looper = Looper::new(fixture("h264_aac_spts.ts"), PASS_90K, 0);
+    looper.sps_level = Some((2, 0x0c));
+    let run = run_ll(looper, 6, 3, 500, 2.0);
+    validate_ll(&run);
+    let mut periods: Vec<&Arc<Period>> = Vec::new();
+    for s in &run.segments {
+        if periods.last().is_none_or(|p| !Arc::ptr_eq(p, &s.period)) {
+            periods.push(&s.period);
+        }
+    }
+    assert_eq!(periods.len(), 2, "{periods:?}");
+    assert!(
+        periods[0].tracks[0].codecs.ends_with("0b"),
+        "{}",
+        periods[0].tracks[0].codecs
+    );
+    assert!(
+        periods[1].tracks[0].codecs.ends_with("0c"),
+        "{}",
+        periods[1].tracks[0].codecs
+    );
+    let closed = run
+        .segments
+        .iter()
+        .rev()
+        .find(|s| Arc::ptr_eq(&s.period, periods[0]))
+        .unwrap();
+    let next = run
+        .segments
+        .iter()
+        .find(|s| Arc::ptr_eq(&s.period, periods[1]))
+        .unwrap();
+    assert_eq!(next.sequence, closed.sequence + 1, "numbered on");
+    // Closed at the keyframe of 4 s exactly, within a part: its last part is the pictures
+    // of that part before the keyframe, and the new segment starts with the keyframe
+    // (`validate` checks every video segment starts with a sync sample).
+    assert_eq!(closed.duration_90k, 90_000, "from 3 s to 4 s");
+    let tail = run
+        .parts
+        .iter()
+        .rfind(|p| p.sequence == closed.sequence)
+        .unwrap();
+    assert!(!tail.chunks[0].as_ref().unwrap().independent);
+    // In a store the closed segment keeps its parts, the tail included.
+    let store = CmafStore::new(CmafStoreConfig::new(5));
+    for s in run
+        .segments
+        .iter()
+        .take_while(|s| s.sequence <= closed.sequence)
+    {
+        for p in run.parts.iter().filter(|p| p.sequence == s.sequence) {
+            assert!(store.push_part(p.clone()));
+        }
+        store.push(s.clone());
+    }
+    let parts = run
+        .parts
+        .iter()
+        .filter(|p| p.sequence == closed.sequence)
+        .count();
+    assert_eq!(
+        store.live_edge("video").latest_parts,
+        Some(u32::try_from(parts).unwrap())
+    );
+    assert_eq!(
+        next.start_90k,
+        closed.start_90k + closed.duration_90k,
+        "the timeline goes on"
+    );
+    assert_eq!(periods[1].id, next.sequence);
+    // The new segment's parts are numbered from 0 and start with `styp`.
+    let first = run
+        .parts
+        .iter()
+        .find(|p| p.sequence == next.sequence)
+        .unwrap();
+    assert_eq!(first.index, 0);
+    assert_eq!(&first.chunks[0].as_ref().unwrap().data[4..8], b"styp");
+}
+
+#[test]
+fn chunks_of_complete_segments_become_slices_of_them() {
+    let run = run_ll(
+        Looper::new(fixture("h264_aac_spts.ts"), PASS_90K, 0),
+        6,
+        2,
+        500,
+        2.0,
+    );
+    let store = CmafStore::new(CmafStoreConfig::new(3));
+    let wall = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let mut generation = store.generation();
+    let mut parts = run.parts.iter().peekable();
+    for s in &run.segments {
+        while let Some(p) = parts.next_if(|p| p.sequence == s.sequence) {
+            assert!(store.push_part_at(p.clone(), wall));
+            assert!(
+                store.generation() > generation,
+                "a part moves the generation"
+            );
+            generation = store.generation();
+            // The open segment's chunks are served while it is open.
+            let edge = store.live_edge("video");
+            assert_eq!(edge.open_sequence, s.sequence);
+            let key = &s.period.tracks[0].key;
+            if let Some(c) = &p.chunks[0] {
+                let got = store.part(key, s.sequence, c.index).unwrap();
+                assert_eq!(got.data, c.data);
+            }
+        }
+        let open_parts = store.live_edge("video").open_parts;
+        store.push_at(s.clone(), wall);
+        let edge = store.live_edge("video");
+        assert_eq!(edge.latest, Some(s.sequence));
+        assert_eq!(edge.open_parts, 0);
+        assert_eq!(edge.open_sequence, s.sequence + 1);
+        if open_parts > 0 {
+            assert_eq!(edge.latest_parts, Some(open_parts));
+        }
+    }
+    let window = store.part_window();
+    assert_eq!(window.complete.len(), crate::PART_SEGMENTS);
+    for parts in &window.complete {
+        let segment = store.get(parts.sequence).unwrap();
+        for (chunks, fragment) in parts.tracks.iter().zip(&segment.fragments) {
+            let range = fragment.data.as_ptr() as usize
+                ..fragment.data.as_ptr() as usize + fragment.data.len();
+            for c in chunks {
+                assert!(
+                    range.contains(&(c.data.as_ptr() as usize)),
+                    "{}: chunk {} is not a slice of the segment",
+                    parts.sequence,
+                    c.index
+                );
+            }
+        }
+    }
+    // Only the newest three complete segments keep parts.
+    let oldest = window.complete[0].sequence;
+    assert!(
+        store
+            .part(&run.segments[0].period.tracks[0].key, oldest - 1, 0)
+            .is_none()
+    );
+    // Chunks of different tracks are counted per track.
+    let audio = store.live_edge("audio0");
+    assert_eq!(audio.latest, Some(run.segments.last().unwrap().sequence));
+    assert!(audio.latest_parts.is_some());
+    // Program times follow on (never ahead of the arrival, which is the same instant here).
+    assert_eq!(window.program_times.len(), window.segments.len());
+    store.clear();
+    assert!(store.part_window().complete.is_empty());
+    assert!(store.generation() > generation);
+}
+
+#[test]
+fn encrypting_store_and_parts_out_of_order_keep_no_parts() {
+    use crate::crypto::{KeyDeriver, SegmentCipher};
+    let run = run_ll(
+        Looper::new(fixture("h264_aac_spts.ts"), PASS_90K, 0),
+        3,
+        2,
+        500,
+        2.0,
+    );
+    let cipher = Arc::new(SegmentCipher::new(
+        Arc::new(KeyDeriver::from_secret([7; 32])),
+        "s",
+        "hls",
+        0,
+    ));
+    let encrypted = CmafStore::encrypted(CmafStoreConfig::new(3), cipher);
+    assert!(!encrypted.push_part(run.parts[0].clone()));
+    assert_eq!(encrypted.generation(), 0);
+    // A part that skips one leaves its segment without parts.
+    let store = CmafStore::new(CmafStoreConfig::new(3));
+    let s = &run.segments[1];
+    let parts: Vec<&CmafPart> = run
+        .parts
+        .iter()
+        .filter(|p| p.sequence == s.sequence)
+        .collect();
+    assert!(store.push_part(parts[0].clone()));
+    assert!(!store.push_part(parts[2].clone()));
+    assert!(!store.push_part(parts[3].clone()), "still broken");
+    store.push(s.clone());
+    assert!(store.part_window().complete.is_empty());
+    assert_eq!(store.live_edge("video").latest_parts, None);
 }

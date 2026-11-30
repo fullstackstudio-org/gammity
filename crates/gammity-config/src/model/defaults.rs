@@ -134,6 +134,7 @@ default_value!(dvr_segment_s: u32 = 6);
 default_value!(dvr_min_free_gb: u32 = 5);
 default_value!(dvr_max_clip_h: u32 = 6);
 default_value!(dvr_max_event_h: u32 = 6);
+default_value!(dvr_max_exports: u32 = 4);
 
 // softcam
 default_value!(softcam_timeout_s: u32 = 8);
@@ -154,6 +155,11 @@ default_value!(segment_s: u32 = 4);
 default_value!(segmented_idle_s: u32 = 120);
 default_value!(hls_window: u32 = 5);
 default_value!(hls_rotate_s: u32 = 3600);
+default_value!(push_timeout_s: u32 = 10);
+default_value!(push_retries: u32 = 3);
+default_value!(push_queue: u32 = 64);
+default_value!(push_sigv4_service: String = "s3".to_owned());
+default_value!(http_push_method: crate::model::PushMethod = crate::model::PushMethod::Post);
 default_value!(hls_part_ms: u32 = 500);
 default_value!(preview_interval_s: u32 = 30);
 default_value!(preview_cache_s: u32 = 10);

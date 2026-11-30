@@ -4,6 +4,7 @@
 mod adapter;
 mod auth;
 mod cas;
+mod cluster;
 mod defaults;
 mod dvr;
 mod epg;
@@ -14,11 +15,13 @@ mod net;
 mod output;
 mod packages;
 mod pid;
+mod push;
 mod quality;
 mod rtmp;
 mod settings;
 mod stream;
 mod subscribers;
+mod t2mi;
 mod transcode;
 mod ui;
 
@@ -30,7 +33,8 @@ pub use adapter::{
     DiseqcOrder, DvbcTune, Dvbs2Tune, DvbsTune, Dvbt2Tune, DvbtTune, Fec, GuardInterval, Hierarchy,
     IF_MAX_MHZ, IF_MIN_MHZ, Lnb, LnbBands, LnbTone, LnbType, LnbVoltage, PLS_CODE_MAX,
     PidFilterMode, Pilot, Pls, PlsMode, Polarization, Rolloff, SatModulation, Satip,
-    SatipTransport, TerrModulation, ToneBurst, TransmissionMode, Tune, parse_hex_command,
+    SatipTransport, TerrModulation, ToneBurst, TransmissionMode, Tune, Unicable, UnicableLetter,
+    UnicablePosition, parse_hex_command,
 };
 pub use auth::{
     ApiToken, Auth, AuthBackend, AuthFormat, AuthMethod, AuthOnError, CountryRules,
@@ -42,6 +46,9 @@ pub use cas::{
     CasFail, CiDescramble, Descramble, Ecmg, Emmg, EmmgProtocol, OnMissingKey, OutputScramble,
     Scramble, ScrambleAlgorithm, ScrambleCas, ScramblePids, Softcam, SoftcamType, SuperCasId,
     hex_bytes,
+};
+pub use cluster::{
+    Cluster, ClusterGroup, ClusterNode, ClusterRole, ClusterTls, MAX_CLUSTER_NODES, NodeCapacity,
 };
 pub use dvr::{DvrOnFull, DvrSettings, StreamDvr};
 pub use epg::{
@@ -67,13 +74,15 @@ pub use multiplex::{
 pub use net::{Cidr, RtpMode};
 pub use output::{
     DashAdMarkers, DashOutput, HlsAdMarkers, HlsContainer, HlsEncryption, HlsEncryptionMethod,
-    HlsLowLatency, HlsOutput, HttpTsOutput, ModulatorBackendKind, ModulatorModulation,
-    ModulatorOutput, ModulatorStandard, Output, PreviewMode, PreviewOutput, RtmpOutput, SrtOutput,
-    SubtitleConfig, SubtitleFormat, SubtitleInsert, SubtitleMode, SubtitleTrack, SubtitleTracks,
-    Subtitles, TsSubtitles, UdpOutput, check_packetfilter, parse_hhmm,
+    HlsLowLatency, HlsOutput, HttpTsOutput, IcecastOutput, ModulatorBackendKind,
+    ModulatorModulation, ModulatorOutput, ModulatorStandard, Output, PreviewMode, PreviewOutput,
+    RtmpOutput, SrtOutput, SubtitleConfig, SubtitleFormat, SubtitleInsert, SubtitleMode,
+    SubtitleTrack, SubtitleTracks, Subtitles, TsSubtitles, UdpOutput, check_packetfilter,
+    parse_hhmm,
 };
 pub use packages::Package;
 pub use pid::{CODEC_NAMES, MAX_PID, PidSelector};
+pub use push::{HttpPush, HttpPushOutput, PushAuth, PushMethod};
 pub use quality::{
     AudioCheck, BlackCheck, EffectiveQuality, FreezeCheck, LoudnessCheck, QualityDefaults,
     SilenceCheck, StreamQuality, VideoCheck, defaults as quality_defaults,
@@ -87,10 +96,12 @@ pub use settings::{
 pub use stream::{
     Backup, BackupMode, EffectiveFailover, FailOn, Failover, Languages, OnAllFailed, OnDemand,
     PassDrop, PidLayout, PidMapEntry, Processing, Psi, PsiMode, Scte35, ServiceInfo, Stream,
-    TdtMode, Timestamps, default_initial_delay_s, default_no_data_after_ms,
+    StreamTot, TdtMode, Timestamps, default_initial_delay_s, default_no_data_after_ms,
+    parse_fixed_offset,
 };
 
 pub use subscribers::{OnLimit, SubscribersConfig};
+pub use t2mi::{T2MI_PID_MAX, T2MI_PID_MIN, T2mi};
 pub use transcode::{
     AudioCodec, AudioLoudness, AudioProfile, AudioTrack, Burn, BurnBox, BurnKind, ChannelLayout,
     CopyMarker, Crop, DecodeMode, Deinterlace, DeinterlaceRate, Fps, GpuLimit, HwKind, Interlace,
@@ -182,6 +193,10 @@ pub struct Config {
     /// Reusable transcoder settings that `transcoders[].profile` points at.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transcode_profiles: Vec<TranscodeProfile>,
+    /// The cluster this node belongs to (AD-44..AD-47). Without it gammity is a single
+    /// server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster: Option<Cluster>,
 }
 
 impl Default for Config {
@@ -208,6 +223,7 @@ impl Default for Config {
             rtmp: RtmpConfig::default(),
             transcoders: Vec::new(),
             transcode_profiles: Vec::new(),
+            cluster: None,
         }
     }
 }

@@ -119,6 +119,73 @@ impl Conv {
         }
     }
 
+    /// Astra's `unicable`, `uni_scr`, `uni_frequency`, `uni_mode`, `uni_pos` and `uni_pin` as
+    /// `lnb.unicable`. `unicable` may also be written `scr:frequency`. `None` when the adapter
+    /// does not use Unicable, or when it cannot be converted (reported).
+    fn unicable<'a>(
+        &mut self,
+        path: &str,
+        get: impl Fn(&str) -> Option<&'a Value>,
+    ) -> Option<Value> {
+        let flag = get("unicable");
+        let off = flag.and_then(as_bool) == Some(false) && get("uni_scr").is_none();
+        if (flag.is_none() && get("uni_scr").is_none()) || off {
+            return None;
+        }
+        let text = flag
+            .and_then(as_text)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let mode = get("uni_mode")
+            .and_then(as_text)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let version: u8 = if [&text, &mode]
+            .iter()
+            .any(|t| *t == "2" || t.contains("50607") || t.contains("jess"))
+        {
+            2
+        } else {
+            1
+        };
+        let mut scr = get("uni_scr").and_then(as_u64);
+        let mut frequency = get("uni_frequency").and_then(as_f64);
+        if let Some((a, b)) = text.split_once(':') {
+            scr = scr.or_else(|| a.trim().parse().ok());
+            frequency = frequency.or_else(|| b.trim().replace(',', ".").parse().ok());
+        }
+        let (Some(scr), Some(frequency)) = (scr, frequency) else {
+            self.report
+                .unsupported(path, "Unicable without `uni_scr` and `uni_frequency`")
+                .hint("set `lnb.unicable` by hand (version, scr, frequency_mhz, position)");
+            return None;
+        };
+        let position = match get("uni_pos").and_then(as_text) {
+            Some(p) if p.eq_ignore_ascii_case("b") => json!("b"),
+            Some(p) => p
+                .trim()
+                .parse::<u64>()
+                .map_or_else(|_| json!("a"), |n| json!(n)),
+            None => json!("a"),
+        };
+        let mut unicable = json!({
+            "version": version,
+            "scr": scr,
+            "frequency_mhz": frequency,
+            "position": position,
+        });
+        if let Some(pin) = get("uni_pin").and_then(as_u64) {
+            unicable["pin"] = json!(pin);
+        }
+        self.report.warn(
+            path,
+            format!(
+                "Unicable converted as version {version}, user band {scr} at {frequency} MHz:                  gammity counts user bands from 1; check the number against the installation"
+            ),
+        );
+        Some(unicable)
+    }
+
     fn adapter_object(&mut self, entry: &Entry, source_id: &str) -> Result<Value, String> {
         let path = entry.path.as_str();
         if let Some(v) = entry.get("virtual").and_then(as_text) {
@@ -129,9 +196,6 @@ impl Conv {
         }
         if entry.get("satip").is_some() || entry.get("mac").is_some() {
             return Err("network tuners are not converted: add a SAT>IP server as an adapter of type `satip` by hand (see docs/dvb.md); MAC address tuners are not supported".to_owned());
-        }
-        if entry.get("unicable").is_some() || entry.get("uni_scr").is_some() {
-            return Err("Unicable (EN 50494/50607) is not supported by gammity".to_owned());
         }
         let kind = entry
             .get("type")
@@ -340,10 +404,26 @@ impl Conv {
                     "LNB sharing: the LNB voltage is switched off; another receiver must power the LNB and select the band",
                 );
             }
+            let unicable = self.unicable(path, |k| get(k));
+            if let Some(unicable) = &unicable {
+                // Unicable owns voltage, tone and the switch commands.
+                let tone = lnb.remove("tone").is_some();
+                let voltage = lnb.remove("voltage").is_some();
+                if tone || voltage {
+                    self.report.warn(
+                        path,
+                        "tone and LNB sharing do not apply with Unicable; left out",
+                    );
+                }
+                lnb.insert("unicable".into(), unicable.clone());
+            }
             if !lnb.is_empty() {
                 out.insert("lnb".into(), Value::Object(lnb));
             }
-            if let Some(port) = get("diseqc").and_then(as_u64).filter(|p| *p > 0) {
+            if unicable.is_some() && get("diseqc").is_some() {
+                self.report
+                    .warn(path, "diseqc does not apply with Unicable; left out");
+            } else if let Some(port) = get("diseqc").and_then(as_u64).filter(|p| *p > 0) {
                 let mode = get("diseqc_mode")
                     .and_then(as_text)
                     .unwrap_or_else(|| "1.0".to_owned())

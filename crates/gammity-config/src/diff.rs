@@ -116,7 +116,7 @@ pub enum AdapterChange {
     /// the adapter, which starts, stops or reconfigures its CAM.
     Live,
     /// The tuning or its monitoring changed (`tune`, `lnb`, `diseqc`, `lock_timeout_s`,
-    /// `relock_grace_s`, `no_data_restart_s`): retune in place. Streams do not restart; they
+    /// `relock_grace_s`, `no_data_restart_s`, `t2mi`): retune in place. Streams do not restart; they
     /// see new PSI or `no_data`.
     Retune,
     /// The device handling changed (`type`, `adapter`, `frontend`, `device_path`, `pid_filter`,
@@ -185,6 +185,9 @@ pub enum Section {
     /// `transcoders` and `transcode_profiles`; the changed lists are named in
     /// [`SectionDiff::fields`].
     Transcoders,
+    /// `cluster`: the node's identity, secrets and TLS need a restart; nodes, groups and the
+    /// timings are live (AD-44..AD-47).
+    Cluster,
     /// `subscribers`.
     Subscribers,
 }
@@ -208,6 +211,7 @@ impl Section {
             Self::Cas => "cas",
             Self::Rtmp => "rtmp",
             Self::Transcoders => "transcoders",
+            Self::Cluster => "cluster",
             Self::Subscribers => "subscribers",
         }
     }
@@ -437,6 +441,7 @@ pub fn adapter_change(old: &Adapter, new: &Adapter) -> Option<AdapterChange> {
         || old.lock_timeout_s != new.lock_timeout_s
         || old.relock_grace_s != new.relock_grace_s
         || old.no_data_restart_s != new.no_data_restart_s
+        || old.t2mi != new.t2mi
     {
         Some(AdapterChange::Retune)
     } else {
@@ -571,6 +576,7 @@ fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
             fields: transcoding,
         });
     }
+    cluster_sections(old, new, &mut out);
     let cams = softcam_fields(old, new);
     if !cams.is_empty() {
         out.push(SectionDiff {
@@ -599,6 +605,59 @@ fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
         });
     }
     out
+}
+
+/// The changes of `cluster`. Its presence, the node's id, the secrets and the TLS material
+/// need a restart of gammity; everything else is read live by the cluster service.
+fn cluster_sections(old: &Config, new: &Config, out: &mut Vec<SectionDiff>) {
+    let (process, live): (Vec<String>, Vec<String>) = match (&old.cluster, &new.cluster) {
+        (None, None) => return,
+        (Some(o), Some(n)) => {
+            let mut process = Vec::new();
+            let mut live = Vec::new();
+            let mut field = |changed: bool, name: &str, restart: bool| {
+                if changed {
+                    let path = format!("cluster.{name}");
+                    if restart {
+                        process.push(path);
+                    } else {
+                        live.push(path);
+                    }
+                }
+            };
+            field(o.id != n.id, "id", true);
+            field(o.secret != n.secret, "secret", true);
+            field(
+                o.previous_secret != n.previous_secret,
+                "previous_secret",
+                true,
+            );
+            field(o.tls != n.tls, "tls", true);
+            field(
+                o.allow_plaintext != n.allow_plaintext,
+                "allow_plaintext",
+                false,
+            );
+            field(o.dead_after_ms != n.dead_after_ms, "dead_after_ms", false);
+            field(o.lease_ms != n.lease_ms, "lease_ms", false);
+            field(o.nodes != n.nodes, "nodes", false);
+            field(o.groups != n.groups, "groups", false);
+            (process, live)
+        }
+        _ => (vec!["cluster".to_owned()], Vec::new()),
+    };
+    for (action, fields) in [
+        (SectionAction::ProcessRestartRequired, process),
+        (SectionAction::Live, live),
+    ] {
+        if !fields.is_empty() {
+            out.push(SectionDiff {
+                section: Section::Cluster,
+                action,
+                fields,
+            });
+        }
+    }
 }
 
 /// The CA systems that were added, removed or changed, as `cas[<id>]` (removed ones first,
@@ -678,13 +737,15 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
         &mut process,
     );
     // The DVR manager is built once at start (directory, threads, disk limits).
-    // `flussonic_urls` is read on every request.
+    // `flussonic_urls` and `max_exports` are read on every request.
     field(
         crate::model::DvrSettings {
             flussonic_urls: true,
+            max_exports: 0,
             ..old.dvr.clone()
         } != crate::model::DvrSettings {
             flussonic_urls: true,
+            max_exports: 0,
             ..new.dvr.clone()
         },
         "dvr",
@@ -693,6 +754,11 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
     field(
         old.dvr.flussonic_urls != new.dvr.flussonic_urls,
         "dvr.flussonic_urls",
+        &mut live,
+    );
+    field(
+        old.dvr.max_exports != new.dvr.max_exports,
+        "dvr.max_exports",
         &mut live,
     );
     field(old.flush_ms != new.flush_ms, "flush_ms", &mut streams);

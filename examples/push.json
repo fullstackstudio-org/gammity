@@ -1,0 +1,56 @@
+{
+  "$schema": "../schema/gammity.schema.json",
+  "version": 1,
+  "http": {
+    "listeners": [
+      { "bind": "127.0.0.1:8000" },
+      { "bind": "0.0.0.0:8080", "roles": ["play"] }
+    ]
+  },
+  "streams": [
+    {
+      "id": "news",
+      "name": "News",
+      "inputs": [
+        { "type": "udp", "id": "feed", "address": "239.1.1.1", "port": 5000 }
+      ],
+      "outputs": [
+        { "type": "http_ts", "id": "http" },
+        {
+          "type": "hls",
+          "id": "cdn-hls",
+          "segment_s": 4,
+          "window": 6,
+          "push": {
+            "url": "https://origin.example.net/live/news",
+            "headers": { "X-Api-Key": "${env:ORIGIN_API_KEY}" },
+            "auth": { "type": "bearer", "token": "${env:ORIGIN_TOKEN}" },
+            "delete_old": true
+          }
+        },
+        {
+          "type": "dash",
+          "id": "bucket-dash",
+          "push": {
+            "url": "https://bucket.s3.eu-west-1.amazonaws.com/live/news",
+            "auth": {
+              "type": "sigv4",
+              "region": "eu-west-1",
+              "access_key": "${env:S3_ACCESS_KEY}",
+              "secret_key": "${env:S3_SECRET_KEY}"
+            },
+            "delete_old": true,
+            "retries": 5
+          }
+        },
+        {
+          "type": "http_push",
+          "id": "ingest",
+          "url": "https://ingest.example.net/in/news",
+          "method": "POST",
+          "auth": { "type": "basic", "username": "gammity", "password": "${env:INGEST_PASSWORD}" }
+        }
+      ]
+    }
+  ]
+}
