@@ -193,7 +193,7 @@ Outside `/api/v1`:
 | Path | Purpose |
 |---|---|
 | `GET /metrics` | Prometheus text format; same login rules as the API (any dashboard role or API token; localhost while no users exist). On a listener with only the `play` role it is served without login when `http.metrics_public` is true. See [operations.md](operations.md) |
-| `/link/v1/...` | the gammity link, on listeners with the `link` role only: signed requests of `link.peers` and nothing else (no session, API token or play token); 404 while `link.peers` is empty. See [link.md](link.md) |
+| `/link/v1/...` | the gammity link, on listeners with the `link` role only: signed requests of `link.peers` and nothing else (no session, API token or play token); 404 while `link.peers` is empty; routes `hello`, `streams/{id}` (descriptor), `streams/{id}/ts`, `catalogue`, `watch`. See [link.md](link.md) |
 | `GET /playlist.m3u8`, `/playlist.m3u` | M3U playlist of the streams the requester may play, on listeners with the `play` role when `http.playlist.enabled` is true. See [operations.md](operations.md) |
 
 Stream rows also carry `category` and `image`: where the dashboard loads the stream picture from (the configured

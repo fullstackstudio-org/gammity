@@ -21,10 +21,15 @@
 //! Keys are resolved when the config changes and never leave this module: not in answers,
 //! logs, errors or the audit log.
 
+pub mod catalogue;
+pub mod descriptor;
+pub mod facts;
+pub mod generation;
 pub mod grants;
 pub mod guard;
 pub mod serve_ts;
 pub mod sessions;
+pub mod watch;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -59,7 +64,7 @@ pub const PREFIX: &str = "/link/v1";
 pub const PROTOCOL: u32 = 1;
 
 /// Features this publisher speaks (`hello.features`); a subscriber ignores unknown names.
-pub const FEATURES: &[&str] = &["ts_http"];
+pub const FEATURES: &[&str] = &["ts_http", "descriptor", "catalogue", "watch"];
 
 /// Reason of a session closed by an operator.
 pub const REASON_CLOSED_BY_OPERATOR: &str = "closed_by_operator";
@@ -120,6 +125,11 @@ struct Inner {
     refusals: [AtomicU64; REFUSAL_REASONS.len()],
     limiter: guard::RateLimiter,
     events: guard::EventLimiter,
+    generations: generation::Generations,
+    collector: tokio::sync::Mutex<facts::Collector>,
+    waits: watch::Waits,
+    /// Unix seconds of the start of this run (salt of the guide revision).
+    boot_s: u64,
 }
 
 /// The link publisher of this server. Cheap to clone; clones share state.
@@ -187,6 +197,8 @@ fn ring_state(config: &Config, lookup: &dyn Fn(&str) -> Option<String>) -> RingS
 fn route_policy(method: &Method, path: &str) -> RoutePolicy {
     if method == Method::GET && path.starts_with("/streams/") && path.ends_with("/ts") {
         RoutePolicy::STREAM
+    } else if method == Method::GET && path == "/watch" {
+        RoutePolicy::LONG_POLL
     } else {
         RoutePolicy::by_method(method)
     }
@@ -238,6 +250,12 @@ impl LinkPublisher {
                 refusals: Default::default(),
                 limiter: guard::RateLimiter::default(),
                 events: guard::EventLimiter::default(),
+                generations: generation::Generations::new(generation::clock_base()),
+                collector: tokio::sync::Mutex::default(),
+                waits: watch::Waits::default(),
+                boot_s: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs()),
             }),
         }
     }
@@ -481,6 +499,9 @@ pub fn peer_router(api: ApiState) -> Router {
     let routes: Router<ApiState> = Router::new()
         .route("/hello", get(hello))
         .route("/streams/{id}/ts", get(serve_ts::serve))
+        .route("/streams/{id}", get(catalogue::describe))
+        .route("/catalogue", get(catalogue::catalogue))
+        .route("/watch", get(watch::watch))
         .fallback(|| async { not_found() })
         .layer(middleware::from_fn_with_state(api.clone(), guard::limit))
         .layer(middleware::from_fn_with_state(api.clone(), guard::guard));
@@ -515,6 +536,27 @@ impl LinkPublisher {
     /// The runtime (streams, on-demand state).
     pub(crate) fn runtime(&self) -> &RuntimeRegistry {
         &self.inner.runtime
+    }
+
+    /// The facts, generations and change cursor of the streams on offer.
+    #[must_use]
+    pub fn generations(&self) -> &generation::Generations {
+        &self.inner.generations
+    }
+
+    /// The generation of the descriptor of stream `id` (0 while unknown), for the cluster
+    /// catalogue.
+    #[must_use]
+    pub fn generation_of(&self, id: &str) -> u64 {
+        self.inner.generations.generation_of(id)
+    }
+
+    /// Makes sure the grants of the registry are those of `config` (a request after a config
+    /// change must not see the grants of the one before it).
+    pub(crate) fn ensure_current(&self, config: &Arc<Config>) {
+        if !self.inner.generations.is_current(config) {
+            self.inner.generations.sync(config);
+        }
     }
 }
 

@@ -4,9 +4,10 @@ The gammity link is a signed, read-only server-to-server protocol under `/link/v
 *publisher*) offers streams; another gammity (the *subscriber*) pulls them. It works without a cluster: origin and
 edge, a backup site, or handing channels to another operator.
 
-This version ships the **publisher side**: peers, grants, `hello` and the transport stream over HTTP. The subscriber
-(the `gammity` input), the stream descriptor with metadata, EPG, preview and catch-up, and SRT as a transport follow
-in later versions. Until then any client that speaks the signing scheme below can pull.
+This version ships the **publisher side**: peers, grants, `hello`, the transport stream over HTTP, the stream
+descriptor, the catalogue and the watch. The subscriber (the `gammity` input), the EPG, preview and catch-up routes
+and SRT as a transport follow in later versions. Until then any client that speaks the signing scheme below can
+pull and follow.
 
 The subscriber always opens the connection, so it may sit behind NAT; the publisher never needs an address or a
 credential of the subscriber. Nothing under `/link/v1/` changes state on the publisher, except that a pull starts an
@@ -131,7 +132,10 @@ refused.
 
 | Route | Answer |
 |---|---|
-| `GET /link/v1/hello` | `{ protocol: 1, version, id, instance, time_ms, features: ["ts_http"], share }`: the protocol, the gammity version, the link id, the instance id, the publisher's clock (for the subscriber's clock-skew warning), what this publisher speaks (unknown names are ignored) and the peer's own `share`. |
+| `GET /link/v1/hello` | `{ protocol: 1, version, id, instance, time_ms, features: ["ts_http", "descriptor", "catalogue", "watch"], share }`: the protocol, the gammity version, the link id, the instance id, the publisher's clock (for the subscriber's clock-skew warning), what this publisher speaks (unknown names are ignored) and the peer's own `share`. |
+| `GET /link/v1/streams/{id}` | The descriptor of the stream for this peer, see below. `ETag` and `If-None-Match` work; `304` is signed like any answer. |
+| `GET /link/v1/catalogue?cursor=&limit=` | The streams the peer may see, ordered by id, see below. |
+| `GET /link/v1/watch?cursor=&wait=` | A long-poll for changes, see below. |
 | `GET /link/v1/streams/{id}/ts` | The outgoing TS of the stream (`video/mp2t`), starting with the current PAT/PMT, straight from the stream's bus. The publisher never waits for the peer: a peer that falls behind 3 times within 10 s or stays stalled for 5 s is dropped (`slow_consumer`), like an HTTP-TS viewer. An on-demand stream is started by the first pull (the answer waits until it is on air, at most 10 s) and stays up while any pull runs. `403 not_shared` when the peer's share lacks `ts`, `429 max_streams`, `503 unavailable` (with `Retry-After`) when the stream does not run. |
 
 Refusals:
@@ -168,3 +172,104 @@ cluster signature. A link key is accepted nowhere else: not on `/api/v1`, not as
 - The alert event `link_peer_refused` (opt-in, at most one per peer and minute; an unknown id is reported as
   `unknown`, never as the text the request claimed), see [alerts.md](alerts.md).
 - Keys never appear in answers, logs, errors or the audit log (`GET /config` shows `***`).
+
+## What a peer learns: the descriptor
+
+`GET /link/v1/streams/{id}` answers one JSON document of at most 64 KiB. It is a **whitelist**: the publisher copies
+named fields of the stream's config and runtime state into it, it never serialises the config. A block is present
+only when the stream has the facility *and* the peer's effective share covers it; "absent" means "not available to
+you".
+
+```json
+{ "v": 1, "generation": 418, "instance": "9f0c...", "via": ["9f0c..."],
+  "stream": { "id": "ch1", "name": "Channel 1", "category": "tv", "tags": ["hd"], "tvg_id": "ch1.example",
+              "logo_url": "https://cdn.example.net/ch1.png" },
+  "state": { "on_air": true, "on_demand": false, "since": 1764490000, "bitrate_kbps": 8120 },
+  "service": { "pnr": 1, "name": "Channel 1", "provider": "example", "tsid": 1, "onid": 1, "scrambled": false,
+               "tracks": [ { "kind": "video", "codec": "h264" }, { "kind": "audio", "codec": "aac", "language": "nld" } ] },
+  "hints": { "max_bitrate_kbps": 9000, "keyframe_interval_ms": 4000, "start_s": 0, "timeout_s": 10,
+             "srt_latency_ms": 200, "segment_s": 6 },
+  "transports": [ { "type": "http_ts", "path": "/link/v1/streams/ch1/ts" } ],
+  "epg": { "revision": "a1b2c3", "channel": "ch1", "language": "nld", "charset": "utf-8", "days": 7,
+           "eit_in_ts": true, "tot_in_ts": true },
+  "preview": { "interval_s": 10, "width": 320, "path": "/link/v1/streams/ch1/preview.jpg" },
+  "dvr": { "state": "recording", "ranges_generation": 77, "ranges": [[1764300000, 1764490012]],
+           "retention_h": 168, "segment_s": 6, "thumbnails": false, "mirror": false,
+           "base": "/link/v1/streams/ch1/dvr/" } }
+```
+
+- `stream` holds only the `id` without the `meta` share. `logo_url` is the stream's `logo` (which must be an
+  `http(s)` URL) and is only sent as such. `packages` (names) are only sent with the `packages` and `meta` shares.
+- `state` is always there (a subscriber needs `on_air` to fail over). `since` and `bitrate_kbps` are the value of
+  the moment and do not move the generation.
+- `service`, `hints` and `transports` come with the `ts` share. The service is the first program of the stream's
+  PAT/PMT with the name and provider of its SDT entry; track codecs are lower-case ids (`h264`, `hevc`, `aac`,
+  `ac3`...). Picture size and frame rate are not measured and are left out.
+- `hints` are timing facts a consumer may use where its own config leaves the value unset: `max_bitrate_kbps` is the
+  highest bitrate seen since the stream came on air, rounded up to 250 kbit/s (it only moves when a new step is
+  reached); `keyframe_interval_ms` is the segment target of the stream's first HLS output (its cutter cuts at the
+  first keyframe after it) and is absent without an HLS output; `start_s` is 10 for an on-demand stream (the longest
+  a first pull waits for it), else 0; `timeout_s` is a suggested no-data timeout; `segment_s` is the archive's
+  segment length, else the HLS segment target.
+- `transports` offers `http_ts`; SRT is not offered until the SRT listener exists.
+- `epg`: `eit_in_ts` is true when the stream is configured to carry EIT or the analyzer saw present/following EIT
+  for the service, `tot_in_ts` when it saw a TOT or TDT; `revision` changes when the programmes of the stream's
+  channel change.
+- `dvr.ranges` are Unix seconds, oldest first, at most 256 (older ones are merged across the smallest gaps).
+  `mirror` says whether the peer may copy the raw archive (share `dvr_mirror`).
+- `via` lists the instance ids the stream passed through, the publisher's own last. A subscriber refuses a stream
+  whose `via` contains its own id.
+
+**Generations.** Every stream has a generation that moves when anything in its descriptor moves, except
+`state.bitrate_kbps` and `state.since`. Changes of the recorded ranges move it at most once per 10 s. One generation
+serves every peer: for a peer with a narrower share a bump can be one it does not see in the document, which only
+costs a refetch. The generation is computed once a second off the request path from the state the publisher
+already has; a request collects nothing. The `ETag` of a descriptor is its generation and the peer's share of the
+stream, so a changed share is a new tag.
+
+**Never in any link answer:** input URLs and addresses, headers, credentials, play and API tokens or their secrets,
+play policies and backends, CAS and softcam data, the HLS key secret and any content key, DRM settings, file system
+paths, other peers, listener addresses, and the ids, names or package names of streams outside the grant. The tests
+plant a marker in each of these places of a config and scan every answer, for every peer and share, for it.
+
+## The catalogue
+
+`GET /link/v1/catalogue?cursor=&limit=` lists the streams the peer may see, ordered by id, at most 500 per page
+(`limit`, default 500). Pass the `next` of a page as `cursor` to get the next one. The answer is gzip-compressed when
+the request has `Accept-Encoding: gzip` (the signature then covers the compressed bytes, as sent).
+
+```json
+{ "catalogue_generation": 12, "cursor": 1764490000123456, "epg_revision": "6a1f.3",
+  "streams": [ { "id": "ch1", "generation": 418, "on_air": true, "name": "Channel 1", "category": "tv",
+                 "tags": ["hd"], "epg": true, "preview": false, "dvr": true } ],
+  "next": "ch1" }
+```
+
+`name`, `category` and `tags` come with the `meta` share, `packages` with `meta` and `packages`; `epg`, `preview` and
+`dvr` say what the peer may read. `catalogue_generation` is per peer: it moves when anything in that peer's
+catalogue moved (a stream appeared, left the grant, changed). `cursor` is where `watch` continues: take the one of
+the first page, everything that changes while the pages are read is told again by the watch.
+
+## Following changes: the watch
+
+`GET /link/v1/watch?cursor=<n>&wait=25` answers at once when something the peer may see changed after cursor `n`,
+else after `wait` seconds (default 25, at most 30):
+
+```json
+{ "cursor": 1764490000123470, "streams": [ { "id": "ch1", "generation": 419 }, { "id": "old", "removed": true } ],
+  "catalogue_generation": 13, "epg_revision": "6a1f.3" }
+```
+
+- One entry per changed stream, with the newest state. A stream that left the peer's grant (or was disabled or
+  deleted) is `removed`; a peer is never told about streams outside its grant, not even that they changed.
+- At most 500 entries; `"more": true` means ask again at once with the new `cursor`.
+- `"reset": true` means the cursor is older than the 4,096 changes the publisher remembers, or from another run (the
+  cursors start at `unix seconds << 20` at each start of the server, and an absent cursor counts as 0): read the
+  catalogue again and continue from its cursor.
+- An optional `epg=<revision>` parameter ends the wait too when the guide revision differs.
+- At most 4 waits run per peer (`429 busy` with `Retry-After: 1` beyond that), and a wait holds none of the 64
+  request slots of the endpoint while it waits.
+
+Why a long-poll and not a WebSocket: every request is signed and replay-checked individually, the answer is bound to
+the request, it passes every proxy, and a lost answer costs nothing because the cursor is sent again. A subscriber
+runs one watch per upstream, not one per stream.

@@ -6160,6 +6160,401 @@
         }
       ]
     },
+    "LinkCatalogueEntry": {
+      "description": "One stream of the catalogue.",
+      "properties": {
+        "category": {
+          "description": "Category (with the `meta` share).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dvr": {
+          "default": false,
+          "description": "The peer may read the archive.",
+          "type": "boolean"
+        },
+        "epg": {
+          "default": false,
+          "description": "The peer may read the guide of the stream.",
+          "type": "boolean"
+        },
+        "generation": {
+          "default": 0,
+          "description": "Generation of its descriptor.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "default": "",
+          "description": "Stream id.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Name (with the `meta` share).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on_air": {
+          "default": false,
+          "description": "On air now.",
+          "type": "boolean"
+        },
+        "packages": {
+          "description": "Package names (with the `packages` share).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "preview": {
+          "default": false,
+          "description": "The peer may read the preview picture.",
+          "type": "boolean"
+        },
+        "tags": {
+          "description": "Tags (with the `meta` share).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "LinkCataloguePage": {
+      "description": "Answer of `GET /link/v1/catalogue`: one page of the streams a peer may see.",
+      "properties": {
+        "catalogue_generation": {
+          "default": 0,
+          "description": "Moves when the peer's catalogue changed in any way.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cursor": {
+          "default": 0,
+          "description": "The cursor to start `GET /link/v1/watch` from (take the one of the first page).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "epg_revision": {
+          "default": "",
+          "description": "Revision of the publisher's guide data.",
+          "type": "string"
+        },
+        "next": {
+          "description": "Pass as `cursor` to get the next page; absent on the last one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "streams": {
+          "default": [],
+          "description": "The entries of this page, ordered by id.",
+          "items": {
+            "$ref": "#/$defs/LinkCatalogueEntry"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "LinkDescriptor": {
+      "description": "Answer of `GET /link/v1/streams/{id}`: everything a peer may know about one stream, at\nmost 64 KiB. A block is absent when the stream does not have the facility or the peer's\nshare does not cover it.",
+      "properties": {
+        "dvr": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkDvrBlock"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The archive."
+        },
+        "epg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkEpgBlock"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The programme guide of the stream."
+        },
+        "generation": {
+          "default": 0,
+          "description": "Moves on every change of anything in the document except `state.bitrate_kbps` and\n`state.since`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hints": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkHints"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Timing facts for a consumer (with the `ts` share)."
+        },
+        "instance": {
+          "default": "",
+          "description": "Instance id of the publisher.",
+          "type": "string"
+        },
+        "preview": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkPreviewBlock"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The preview picture."
+        },
+        "service": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkService"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The service in the transport stream (with the `ts` share)."
+        },
+        "state": {
+          "$ref": "#/$defs/LinkStateBlock",
+          "default": {
+            "bitrate_kbps": 0,
+            "on_air": false,
+            "on_demand": false
+          },
+          "description": "What the stream is doing now."
+        },
+        "stream": {
+          "$ref": "#/$defs/LinkStreamMeta",
+          "default": {
+            "id": ""
+          },
+          "description": "Identity and metadata (without the `meta` share: the id only)."
+        },
+        "transports": {
+          "default": [],
+          "description": "Where the transport stream can be pulled (with the `ts` share).",
+          "items": {
+            "$ref": "#/$defs/LinkTransportOffer"
+          },
+          "type": "array"
+        },
+        "v": {
+          "default": 0,
+          "description": "Descriptor format version (1).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "via": {
+          "default": [],
+          "description": "Instance ids the stream passed through, the publisher's own last.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "LinkDvrBlock": {
+      "description": "The archive of a stream.",
+      "properties": {
+        "base": {
+          "default": "",
+          "description": "Path prefix of the catch-up and archive routes.",
+          "type": "string"
+        },
+        "mirror": {
+          "default": false,
+          "description": "The peer may copy the raw archive (`dvr_mirror` share).",
+          "type": "boolean"
+        },
+        "ranges": {
+          "default": [],
+          "description": "Recorded ranges as `[start, end]` Unix seconds, oldest first, at most 256 (older ones\nare merged across small gaps).",
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "ranges_generation": {
+          "default": 0,
+          "description": "Moves (at most once per 10 s) when the recorded ranges change.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "retention_h": {
+          "description": "Retention in hours, when set.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "segment_s": {
+          "default": 0,
+          "description": "Segment length in seconds.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "default": "",
+          "description": "`recording`, `paused`, `disk_full`, `error`, `starting` or `disabled`.",
+          "type": "string"
+        },
+        "thumbnails": {
+          "default": false,
+          "description": "Thumbnails are recorded.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "LinkEpgBlock": {
+      "description": "The programme guide of a stream: the channel id in `epg.xml.gz` is the stream id.",
+      "properties": {
+        "channel": {
+          "default": "",
+          "description": "Channel id in the publisher's XMLTV document.",
+          "type": "string"
+        },
+        "charset": {
+          "description": "Character set of the generated EIT.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "days": {
+          "default": 0,
+          "description": "Days of schedule the publisher offers.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "eit_in_ts": {
+          "default": false,
+          "description": "The pulled transport stream already carries EIT for the service.",
+          "type": "boolean"
+        },
+        "language": {
+          "default": "",
+          "description": "Language of the guide.",
+          "type": "string"
+        },
+        "revision": {
+          "default": "",
+          "description": "Changes when the programmes of the channel change.",
+          "type": "string"
+        },
+        "tot_in_ts": {
+          "default": false,
+          "description": "The pulled transport stream carries TOT/TDT.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "LinkHints": {
+      "description": "Timing facts a consumer needs. Applied by the subscriber only where its own config leaves\nthe value unset.",
+      "properties": {
+        "cbr": {
+          "description": "The stream is constant bitrate, when known.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "keyframe_interval_ms": {
+          "description": "The segment target of the stream's first HLS output (its cutter cuts at the first\nkeyframe after it); absent without one.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_bitrate_kbps": {
+          "description": "The highest bitrate seen since the stream came on air, rounded up to 250 kbit/s.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "segment_s": {
+          "description": "Segment length of the archive (or of the HLS output), in seconds.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "srt_latency_ms": {
+          "default": 0,
+          "description": "SRT latency the publisher offers, in milliseconds.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start_s": {
+          "default": 0,
+          "description": "Seconds an on-demand stream may need to come up (0 for a stream that always runs).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "timeout_s": {
+          "default": 0,
+          "description": "Suggested seconds without data before a pull is given up.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "LinkOverview": {
       "description": "Answer of `GET /link`.",
       "properties": {
@@ -6283,6 +6678,31 @@
       ],
       "type": "object"
     },
+    "LinkPreviewBlock": {
+      "description": "The preview picture of a stream.",
+      "properties": {
+        "interval_s": {
+          "default": 0,
+          "description": "Seconds between pictures.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "default": "",
+          "description": "Path under the link base URL.",
+          "type": "string"
+        },
+        "width": {
+          "default": 0,
+          "description": "Picture width in pixels.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "LinkRefusalCount": {
       "description": "Refused requests of one reason.",
       "properties": {
@@ -6301,6 +6721,69 @@
         "reason",
         "count"
       ],
+      "type": "object"
+    },
+    "LinkService": {
+      "description": "The service in the transport stream.",
+      "properties": {
+        "name": {
+          "description": "Service name from the SDT.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "onid": {
+          "description": "Original network id.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pnr": {
+          "description": "Program number.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "provider": {
+          "description": "Service provider from the SDT.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scrambled": {
+          "default": false,
+          "description": "The service is scrambled.",
+          "type": "boolean"
+        },
+        "tracks": {
+          "default": [],
+          "description": "Video, audio and subtitle tracks (at most 32).",
+          "items": {
+            "$ref": "#/$defs/LinkTrack"
+          },
+          "type": "array"
+        },
+        "tsid": {
+          "description": "Transport stream id.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "LinkSessionView": {
@@ -6352,6 +6835,257 @@
         "bytes",
         "since_ms"
       ],
+      "type": "object"
+    },
+    "LinkStateBlock": {
+      "description": "What a stream is doing now.",
+      "properties": {
+        "bitrate_kbps": {
+          "default": 0,
+          "description": "Bitrate of the moment, kbit/s (volatile).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "on_air": {
+          "default": false,
+          "description": "The stream is on air.",
+          "type": "boolean"
+        },
+        "on_demand": {
+          "default": false,
+          "description": "The stream runs only while someone pulls it.",
+          "type": "boolean"
+        },
+        "since": {
+          "description": "Unix seconds since when it has been on air without a break (volatile).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "stage": {
+          "description": "The processing stage that produces the stream, when the publisher is a cluster stage.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "LinkStreamMeta": {
+      "description": "Identity and metadata of a stream.",
+      "properties": {
+        "category": {
+          "description": "Category.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "description": "Description.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "default": "",
+          "description": "Stream id on the publisher.",
+          "type": "string"
+        },
+        "logo_url": {
+          "description": "Logo, only as an absolute `http(s)` URL (a file path never travels).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Display name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "packages": {
+          "description": "Package names, only with the `packages` share.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tags": {
+          "description": "Tags.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tvg_id": {
+          "description": "Guide id for playlists.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "LinkTrack": {
+      "description": "One track of the service.",
+      "properties": {
+        "codec": {
+          "default": "",
+          "description": "Codec, lower case (`h264`, `hevc`, `aac`, ...).",
+          "type": "string"
+        },
+        "fps": {
+          "description": "Frames per second, when known.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "height": {
+          "description": "Picture height, when known.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "kind": {
+          "default": "",
+          "description": "`video`, `audio`, `subtitle` or `teletext`.",
+          "type": "string"
+        },
+        "language": {
+          "description": "ISO 639 language.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "width": {
+          "description": "Picture width, when known.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "LinkTransportOffer": {
+      "description": "One way to pull the transport stream.",
+      "properties": {
+        "latency_ms": {
+          "description": "SRT latency in milliseconds (`srt`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Path under the link base URL (`http_ts`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "UDP port of the SRT listener (`srt`).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "type": {
+          "default": "",
+          "description": "`http_ts` or `srt`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "LinkWatchAnswer": {
+      "description": "Answer of `GET /link/v1/watch`.",
+      "properties": {
+        "catalogue_generation": {
+          "default": 0,
+          "description": "Moves when the peer's catalogue changed in any way.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cursor": {
+          "default": 0,
+          "description": "Resend as `cursor` next time.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "epg_revision": {
+          "default": "",
+          "description": "Revision of the publisher's guide data.",
+          "type": "string"
+        },
+        "more": {
+          "description": "There are more changes: ask again at once with the new cursor.",
+          "type": "boolean"
+        },
+        "reset": {
+          "description": "The cursor is older than the publisher remembers (or from another run): read the\ncatalogue again.",
+          "type": "boolean"
+        },
+        "streams": {
+          "default": [],
+          "description": "Streams that changed after the cursor (the newest state of each).",
+          "items": {
+            "$ref": "#/$defs/LinkWatchEntry"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "LinkWatchEntry": {
+      "description": "One changed stream of a watch answer.",
+      "properties": {
+        "generation": {
+          "description": "The new generation of its descriptor (absent when `removed`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "default": "",
+          "description": "Stream id.",
+          "type": "string"
+        },
+        "removed": {
+          "description": "The stream left the peer's grant or is gone.",
+          "type": "boolean"
+        }
+      },
       "type": "object"
     },
     "LogBatch": {
@@ -14631,6 +15365,15 @@
     "link": {
       "$ref": "#/$defs/LinkOverview"
     },
+    "link_catalogue": {
+      "$ref": "#/$defs/LinkCataloguePage"
+    },
+    "link_descriptor": {
+      "$ref": "#/$defs/LinkDescriptor"
+    },
+    "link_watch": {
+      "$ref": "#/$defs/LinkWatchAnswer"
+    },
     "log_line": {
       "$ref": "#/$defs/LogLine"
     },
@@ -14852,7 +15595,10 @@
     "geoip",
     "transcoding_capabilities",
     "cluster",
-    "link"
+    "link",
+    "link_descriptor",
+    "link_catalogue",
+    "link_watch"
   ],
   "title": "gammity API",
   "type": "object"

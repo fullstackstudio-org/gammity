@@ -34,6 +34,12 @@ impl ShareSet {
         Self(shares.iter().fold(0, |acc, s| acc | Self::bit(*s)))
     }
 
+    /// The set as bits, for entity tags.
+    #[must_use]
+    pub fn bits(self) -> u8 {
+        self.0
+    }
+
     /// Every share.
     #[must_use]
     pub fn all() -> Self {

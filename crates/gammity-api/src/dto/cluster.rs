@@ -206,6 +206,9 @@ pub struct CatalogueEntry {
     pub bitrate_bps: u64,
     /// Whether the node records the stream.
     pub has_dvr: bool,
+    /// Generation of the stream's link descriptor (AD-72): a node that sees it move fetches
+    /// the descriptor, so cluster nodes need no watch loop.
+    pub link_generation: u64,
 }
 
 /// The DVR range table of a node (`GET /cluster/v1/dvr/ranges`).

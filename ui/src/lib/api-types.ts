@@ -1893,6 +1893,134 @@ export interface JobReport {
 /** Trust in the key of the packets last seen scrambled. */
 export type KeyStateInfo = "missing" | "unverified" | "provisional" | "verified" | "bad";
 
+/** One stream of the catalogue. */
+export interface LinkCatalogueEntry {
+  /** Category (with the `meta` share). */
+  category?: string | null;
+  /** The peer may read the archive. */
+  dvr?: boolean;
+  /** The peer may read the guide of the stream. */
+  epg?: boolean;
+  /** Generation of its descriptor. */
+  generation?: number;
+  /** Stream id. */
+  id?: string;
+  /** Name (with the `meta` share). */
+  name?: string | null;
+  /** On air now. */
+  on_air?: boolean;
+  /** Package names (with the `packages` share). */
+  packages?: string[];
+  /** The peer may read the preview picture. */
+  preview?: boolean;
+  /** Tags (with the `meta` share). */
+  tags?: string[];
+}
+
+/** Answer of `GET /link/v1/catalogue`: one page of the streams a peer may see. */
+export interface LinkCataloguePage {
+  /** Moves when the peer's catalogue changed in any way. */
+  catalogue_generation?: number;
+  /** The cursor to start `GET /link/v1/watch` from (take the one of the first page). */
+  cursor?: number;
+  /** Revision of the publisher's guide data. */
+  epg_revision?: string;
+  /** Pass as `cursor` to get the next page; absent on the last one. */
+  next?: string | null;
+  /** The entries of this page, ordered by id. */
+  streams?: LinkCatalogueEntry[];
+}
+
+/** Answer of `GET /link/v1/streams/{id}`: everything a peer may know about one stream, at
+ * most 64 KiB. A block is absent when the stream does not have the facility or the peer's
+ * share does not cover it. */
+export interface LinkDescriptor {
+  /** The archive. */
+  dvr?: LinkDvrBlock | null;
+  /** The programme guide of the stream. */
+  epg?: LinkEpgBlock | null;
+  /** Moves on every change of anything in the document except `state.bitrate_kbps` and
+   * `state.since`. */
+  generation?: number;
+  /** Timing facts for a consumer (with the `ts` share). */
+  hints?: LinkHints | null;
+  /** Instance id of the publisher. */
+  instance?: string;
+  /** The preview picture. */
+  preview?: LinkPreviewBlock | null;
+  /** The service in the transport stream (with the `ts` share). */
+  service?: LinkService | null;
+  /** What the stream is doing now. */
+  state?: LinkStateBlock;
+  /** Identity and metadata (without the `meta` share: the id only). */
+  stream?: LinkStreamMeta;
+  /** Where the transport stream can be pulled (with the `ts` share). */
+  transports?: LinkTransportOffer[];
+  /** Descriptor format version (1). */
+  v?: number;
+  /** Instance ids the stream passed through, the publisher's own last. */
+  via?: string[];
+}
+
+/** The archive of a stream. */
+export interface LinkDvrBlock {
+  /** Path prefix of the catch-up and archive routes. */
+  base?: string;
+  /** The peer may copy the raw archive (`dvr_mirror` share). */
+  mirror?: boolean;
+  /** Recorded ranges as `[start, end]` Unix seconds, oldest first, at most 256 (older ones
+   * are merged across small gaps). */
+  ranges?: [number, number][];
+  /** Moves (at most once per 10 s) when the recorded ranges change. */
+  ranges_generation?: number;
+  /** Retention in hours, when set. */
+  retention_h?: number | null;
+  /** Segment length in seconds. */
+  segment_s?: number;
+  /** `recording`, `paused`, `disk_full`, `error`, `starting` or `disabled`. */
+  state?: string;
+  /** Thumbnails are recorded. */
+  thumbnails?: boolean;
+}
+
+/** The programme guide of a stream: the channel id in `epg.xml.gz` is the stream id. */
+export interface LinkEpgBlock {
+  /** Channel id in the publisher's XMLTV document. */
+  channel?: string;
+  /** Character set of the generated EIT. */
+  charset?: string | null;
+  /** Days of schedule the publisher offers. */
+  days?: number;
+  /** The pulled transport stream already carries EIT for the service. */
+  eit_in_ts?: boolean;
+  /** Language of the guide. */
+  language?: string;
+  /** Changes when the programmes of the channel change. */
+  revision?: string;
+  /** The pulled transport stream carries TOT/TDT. */
+  tot_in_ts?: boolean;
+}
+
+/** Timing facts a consumer needs. Applied by the subscriber only where its own config leaves
+ * the value unset. */
+export interface LinkHints {
+  /** The stream is constant bitrate, when known. */
+  cbr?: boolean | null;
+  /** The segment target of the stream's first HLS output (its cutter cuts at the first
+   * keyframe after it); absent without one. */
+  keyframe_interval_ms?: number | null;
+  /** The highest bitrate seen since the stream came on air, rounded up to 250 kbit/s. */
+  max_bitrate_kbps?: number | null;
+  /** Segment length of the archive (or of the HLS output), in seconds. */
+  segment_s?: number | null;
+  /** SRT latency the publisher offers, in milliseconds. */
+  srt_latency_ms?: number;
+  /** Seconds an on-demand stream may need to come up (0 for a stream that always runs). */
+  start_s?: number;
+  /** Suggested seconds without data before a pull is given up. */
+  timeout_s?: number;
+}
+
 /** Answer of `GET /link`. */
 export interface LinkOverview {
   /** The link id peers sign their requests to (`link.id`, else `cluster.id`, else the
@@ -1936,6 +2064,16 @@ export interface LinkPeerView {
   usable: boolean;
 }
 
+/** The preview picture of a stream. */
+export interface LinkPreviewBlock {
+  /** Seconds between pictures. */
+  interval_s?: number;
+  /** Path under the link base URL. */
+  path?: string;
+  /** Picture width in pixels. */
+  width?: number;
+}
+
 /** Refused requests of one reason. */
 export interface LinkRefusalCount {
   /** Refusals since the start. */
@@ -1943,6 +2081,24 @@ export interface LinkRefusalCount {
   /** `unknown_peer`, `bad_signature`, `address`, `stale`, `replay`, `malformed`, `busy`,
    * `rate_limited` or `max_streams`. */
   reason: string;
+}
+
+/** The service in the transport stream. */
+export interface LinkService {
+  /** Service name from the SDT. */
+  name?: string | null;
+  /** Original network id. */
+  onid?: number | null;
+  /** Program number. */
+  pnr?: number | null;
+  /** Service provider from the SDT. */
+  provider?: string | null;
+  /** The service is scrambled. */
+  scrambled?: boolean;
+  /** Video, audio and subtitle tracks (at most 32). */
+  tracks?: LinkTrack[];
+  /** Transport stream id. */
+  tsid?: number | null;
 }
 
 /** One running pull of a peer. */
@@ -1961,6 +2117,95 @@ export interface LinkSessionView {
   stream: string;
   /** `http` (HTTP-TS) or `srt`. */
   transport: string;
+}
+
+/** What a stream is doing now. */
+export interface LinkStateBlock {
+  /** Bitrate of the moment, kbit/s (volatile). */
+  bitrate_kbps?: number;
+  /** The stream is on air. */
+  on_air?: boolean;
+  /** The stream runs only while someone pulls it. */
+  on_demand?: boolean;
+  /** Unix seconds since when it has been on air without a break (volatile). */
+  since?: number | null;
+  /** The processing stage that produces the stream, when the publisher is a cluster stage. */
+  stage?: string | null;
+}
+
+/** Identity and metadata of a stream. */
+export interface LinkStreamMeta {
+  /** Category. */
+  category?: string | null;
+  /** Description. */
+  description?: string | null;
+  /** Stream id on the publisher. */
+  id?: string;
+  /** Logo, only as an absolute `http(s)` URL (a file path never travels). */
+  logo_url?: string | null;
+  /** Display name. */
+  name?: string | null;
+  /** Package names, only with the `packages` share. */
+  packages?: string[];
+  /** Tags. */
+  tags?: string[];
+  /** Guide id for playlists. */
+  tvg_id?: string | null;
+}
+
+/** One track of the service. */
+export interface LinkTrack {
+  /** Codec, lower case (`h264`, `hevc`, `aac`, ...). */
+  codec?: string;
+  /** Frames per second, when known. */
+  fps?: number | null;
+  /** Picture height, when known. */
+  height?: number | null;
+  /** `video`, `audio`, `subtitle` or `teletext`. */
+  kind?: string;
+  /** ISO 639 language. */
+  language?: string | null;
+  /** Picture width, when known. */
+  width?: number | null;
+}
+
+/** One way to pull the transport stream. */
+export interface LinkTransportOffer {
+  /** SRT latency in milliseconds (`srt`). */
+  latency_ms?: number | null;
+  /** Path under the link base URL (`http_ts`). */
+  path?: string | null;
+  /** UDP port of the SRT listener (`srt`). */
+  port?: number | null;
+  /** `http_ts` or `srt`. */
+  type?: string;
+}
+
+/** Answer of `GET /link/v1/watch`. */
+export interface LinkWatchAnswer {
+  /** Moves when the peer's catalogue changed in any way. */
+  catalogue_generation?: number;
+  /** Resend as `cursor` next time. */
+  cursor?: number;
+  /** Revision of the publisher's guide data. */
+  epg_revision?: string;
+  /** There are more changes: ask again at once with the new cursor. */
+  more?: boolean;
+  /** The cursor is older than the publisher remembers (or from another run): read the
+   * catalogue again. */
+  reset?: boolean;
+  /** Streams that changed after the cursor (the newest state of each). */
+  streams?: LinkWatchEntry[];
+}
+
+/** One changed stream of a watch answer. */
+export interface LinkWatchEntry {
+  /** The new generation of its descriptor (absent when `removed`). */
+  generation?: number | null;
+  /** Stream id. */
+  id?: string;
+  /** The stream left the peer's grant or is gone. */
+  removed?: boolean;
 }
 
 /** A batch of log lines (`log`). */
