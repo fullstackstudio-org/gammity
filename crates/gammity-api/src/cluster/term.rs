@@ -6,6 +6,12 @@
 //! term this node granted (to itself or to another candidate), whom it granted it to and the
 //! lease length of that grant. It is written and synced (file and directory) before a grant
 //! is answered, so a restarted node never grants the same term twice.
+//!
+//! One process owns the file: it holds an exclusive lock on `term.lock` next to it for as
+//! long as it runs (the record itself is replaced by renaming, so a lock on it would not
+//! survive the first write). A second process with the same data directory, for instance one
+//! started by mistake with the same node id, finds the lock taken and takes no part in the
+//! election instead of sharing the record.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
@@ -50,6 +56,35 @@ impl TermFile {
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Takes the exclusive lock of the term file (`term.lock` in the same directory, created
+    /// when missing) and returns its handle; the lock lasts while the handle lives. Fails when
+    /// another process (or another handle in this one) holds it.
+    pub fn lock(&self) -> io::Result<File> {
+        let dir = self
+            .path
+            .parent()
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("term.lock");
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(file),
+            Err(fs::TryLockError::WouldBlock) => Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                format!(
+                    "{} is locked by another process: two gammity processes share this data directory",
+                    path.display()
+                ),
+            )),
+            Err(fs::TryLockError::Error(e)) => Err(e),
+        }
     }
 
     /// Reads the record; a missing file is the empty record. A file that cannot be read or
@@ -189,6 +224,22 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names.len(), 1, "{names:?}");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn only_one_handle_holds_the_lock() {
+        let d = dir("lock");
+        let file = TermFile::in_data_dir(&d);
+        let held = file.lock().unwrap();
+        let e = file.lock().unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
+        assert!(e.to_string().contains("another process"), "{e}");
+        // Writes go on while the lock is held, and it is free again once released.
+        file.store(&TermRecord::default()).unwrap();
+        drop(held);
+        let again = file.lock().unwrap();
+        drop(again);
         let _ = fs::remove_dir_all(&d);
     }
 

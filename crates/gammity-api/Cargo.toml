@@ -34,6 +34,7 @@ gammity-transcode.workspace = true
 gammity-ts.workspace = true
 gammity-update.workspace = true
 getrandom.workspace = true
+rustix = { workspace = true, features = ["time"] }
 lettre.workspace = true
 maxminddb.workspace = true
 reqwest.workspace = true

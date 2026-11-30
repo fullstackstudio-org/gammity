@@ -919,6 +919,10 @@ export interface ConfigView {
 export interface ControllerInfo {
   /** The node the node believes is controller. */
   id?: string | null;
+  /** The node's `cluster.lease_ms`: the longest validity it counts on as controller. A
+   * candidate that restarts without its term file waits until this has run out on every
+   * other candidate (unknown: 60000). */
+  lease_ms?: number | null;
   /** How long, as far as the node knows, the controller's lease still runs (on the
    * controller itself: its own validity), milliseconds. */
   lease_remaining_ms?: number | null;
@@ -943,6 +947,9 @@ export interface ControllerView {
   lease_remaining_ms?: number | null;
   /** How many candidates make a majority. */
   majority: number;
+  /** While the node started without a usable term file (missing, or repaired by hand): how
+   * long it still neither grants nor stands, milliseconds. */
+  quarantine_remaining_ms?: number | null;
   /** This node's role in the election. */
   role: ElectionRole;
   /** Whether that is this node. */

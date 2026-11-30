@@ -1,17 +1,22 @@
 //! The driver of the controller election (task 15.2): runs the pure state machine of
 //! [`super::election`] on this node.
 //!
-//! - Every [`TICK`] it feeds the machine the local monotonic time and the hints of the
-//!   heartbeat view (whether a majority of candidates answers, whether some node claims to be
-//!   controller), persists what the machine asks to persist, and sends its asks and releases
+//! - Every [`TICK`] it feeds the machine the time of the election clock ([`super::clock`]:
+//!   `CLOCK_BOOTTIME` on Linux, so it keeps running through a suspend) and the hints of the
+//!   heartbeat view (whether a majority of candidates answers, whether an answering node names
+//!   a controller whose lease it reported still runs), narrows the quarantine of a node that
+//!   started without a usable term file with the `lease_ms` the other candidates publish,
+//!   persists what the machine asks to persist, and sends its asks and releases
 //!   over the signed peer transport: `POST /cluster/v1/election/request`, `.../renew` and
 //!   `.../release`, each answer signed by the voter and bound to the request.
 //! - The routes hand incoming asks to the machine and persist a grant
 //!   (`<data_dir>/cluster/term.json`, synced) *before* the answer leaves. The machine is
 //!   behind one async mutex that is held across that write, so a grant and the record of it
-//!   can never be reordered with another message.
-//! - It publishes what this node knows: whether it is controller and until when (an
-//!   [`Instant`], so the check is exact between ticks), whom it follows, the highest
+//!   can never be reordered with another message. The machine is copied before an ask; when
+//!   the write fails the copy is put back, so a grant that is not on disk leaves no trace.
+//! - One process owns the term file: it holds `term.lock` next to it (see [`TermFile::lock`]).
+//! - It publishes what this node knows: whether it is controller and until when (a time of
+//!   the election clock, so the check is exact between ticks), whom it follows, the highest
 //!   controller term it has seen (the [`TermFence`] that refuses orders of a stale
 //!   controller), the `cluster_controller_changed` event and the log line of every change.
 //!
@@ -27,8 +32,10 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, MutexGuard};
 use tokio_util::sync::CancellationToken;
 
+use super::clock;
 use super::election::{
-    self, Answer, Ask, AskKind, Effect, Election, Hints, Refusal, Release, RoleKind, Settings,
+    self, Answer, Ask, AskKind, Effect, Election, Hints, PeerHint, Refusal, Release, RoleKind,
+    Settings,
 };
 use super::term::{StaleTerm, TermFence, TermFile, TermRecord};
 use super::view::ClusterView;
@@ -91,19 +98,6 @@ impl From<&Answer> for AnswerBody {
     }
 }
 
-fn parse_refusal(text: &str) -> Option<Refusal> {
-    [
-        Refusal::NotCandidate,
-        Refusal::CandidatesDiffer,
-        Refusal::StaleTerm,
-        Refusal::TermTaken,
-        Refusal::Leased,
-        Refusal::Storage,
-    ]
-    .into_iter()
-    .find(|r| r.as_str() == text)
-}
-
 impl From<AnswerBody> for Answer {
     fn from(b: AnswerBody) -> Self {
         Self {
@@ -111,7 +105,7 @@ impl From<AnswerBody> for Answer {
             term: b.term,
             round: b.round,
             holder: b.holder,
-            reason: b.reason.as_deref().and_then(parse_refusal),
+            reason: b.reason.as_deref().and_then(Refusal::parse),
         }
     }
 }
@@ -130,14 +124,14 @@ pub fn settings_of(cluster: &Cluster) -> Settings {
     )
 }
 
-/// The controller as this node knows it.
+/// The controller as this node knows it; times on the election clock of [`Controller::now`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Belief {
     id: Option<String>,
     term: u64,
-    until: Option<Instant>,
+    until: Option<u64>,
     is_self: bool,
-    since: Option<Instant>,
+    since: Option<u64>,
 }
 
 /// What the driver publishes for the status, the API and the metrics.
@@ -147,25 +141,30 @@ struct Published {
     role: ElectionRole,
     settings: Settings,
     record: TermRecord,
+    /// The end of the quarantine (election clock), while it runs.
+    quarantine_until: Option<u64>,
     /// The controller id last reported as an event, and since when there has been none.
     reported: Option<String>,
-    none_since: Option<Instant>,
+    none_since: Option<u64>,
 }
 
-/// This node's own term while it is controller: term, end of validity, since when. Set
-/// while the machine is locked, before any release of that machine leaves, so it is never
-/// later than the machine itself.
-type Live = Option<(u64, Instant, Instant)>;
+/// This node's own term while it is controller: term, end of validity, since when (election
+/// clock). Set while the machine is locked, before any release of that machine leaves, so it
+/// is never later than the machine itself.
+type Live = Option<(u64, u64, u64)>;
 
 #[derive(Debug)]
 struct Inner {
     machine: Mutex<Option<Election>>,
     live: RwLock<Live>,
     file: TermFile,
-    epoch: Instant,
+    /// The election clock at the start; [`Controller::now`] counts from it.
+    base: u64,
     fence: TermFence,
     published: RwLock<Published>,
     error: Option<String>,
+    /// The exclusive lock of the term file, held for the life of the process.
+    _lock: Option<std::fs::File>,
 }
 
 /// The election of this node. Cheap to clone.
@@ -185,22 +184,31 @@ fn seed() -> u64 {
 
 impl Controller {
     /// The election of `cluster` with the term file under `data_dir`. A term file that
-    /// cannot be read disables the election on this node (it could otherwise grant a term
-    /// twice); the reason is logged and shown.
+    /// cannot be read, or that another process holds locked, disables the election on this
+    /// node (it could otherwise grant a term twice); the reason is logged and shown.
     #[must_use]
     pub fn new(cluster: &Cluster, data_dir: &std::path::Path) -> Self {
         let file = TermFile::in_data_dir(data_dir);
         let settings = settings_of(cluster);
-        let epoch = Instant::now();
-        let (machine, record, error) = match file.load() {
-            Ok(record) => (
-                Some(Election::new(settings.clone(), record.clone(), 0, seed())),
-                record,
-                None,
-            ),
+        let base = clock::now_ms();
+        let (lock, loaded) = match file.lock() {
+            Ok(lock) => (Some(lock), file.load()),
+            Err(e) => (None, Err(e)),
+        };
+        let (machine, record, error) = match loaded {
+            Ok(record) => {
+                let machine = Election::new(settings.clone(), record.clone(), 0, seed());
+                if settings.is_candidate() && machine.quarantine_until(0).is_some() {
+                    tracing::warn!(
+                        path = %file.path().display(),
+                        "the election term file is missing or names no candidate (a first start, a lost data directory or a repaired file); this node neither grants nor stands until 1.1 x the longest lease_ms of the other candidates has passed"
+                    );
+                }
+                (Some(machine), record, None)
+            }
             Err(e) => {
                 let message = format!(
-                    "cannot read the election term file {}: {e}; this node takes no part in the controller election until it is repaired or removed",
+                    "cannot use the election term file {}: {e}; this node takes no part in the controller election until this is fixed",
                     file.path().display()
                 );
                 tracing::error!("{message}");
@@ -220,27 +228,26 @@ impl Controller {
                 machine: Mutex::new(machine),
                 live: RwLock::new(None),
                 file,
-                epoch,
+                base,
                 fence,
                 published: RwLock::new(Published {
                     belief: Belief::default(),
                     role,
                     settings,
                     record,
+                    quarantine_until: None,
                     reported: None,
-                    none_since: Some(epoch),
+                    none_since: Some(0),
                 }),
                 error,
+                _lock: lock,
             }),
         }
     }
 
+    /// Milliseconds of the election clock since this controller was made.
     fn now(&self) -> u64 {
-        u64::try_from(self.inner.epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
-    }
-
-    fn instant(&self, ms: u64) -> Instant {
-        self.inner.epoch + Duration::from_millis(ms)
+        clock::now_ms().saturating_sub(self.inner.base)
     }
 
     /// Records whether the machine makes this node controller now; called with the machine
@@ -249,7 +256,7 @@ impl Controller {
         let live = machine.and_then(|m| {
             let (term, until) = m.controller_until(now)?;
             let since = m.snapshot(now).controller_since.unwrap_or(now);
-            Some((term, self.instant(until), self.instant(since)))
+            Some((term, until, since))
         });
         *self
             .inner
@@ -273,7 +280,7 @@ impl Controller {
             .read()
             .unwrap_or_else(PoisonError::into_inner);
         match live {
-            Some((term, until, since)) if Instant::now() < until => {
+            Some((term, until, since)) if self.now() < until => {
                 p.belief = Belief {
                     id: Some(p.settings.id.clone()),
                     term,
@@ -292,8 +299,8 @@ impl Controller {
     #[must_use]
     pub fn controller_term(&self) -> Option<u64> {
         let p = self.published();
-        (p.belief.is_self && p.belief.until.is_some_and(|u| Instant::now() < u))
-            .then_some(p.belief.term)
+        let now = self.now();
+        (p.belief.is_self && p.belief.until.is_some_and(|u| now < u)).then_some(p.belief.term)
     }
 
     /// The highest controller term seen.
@@ -312,7 +319,7 @@ impl Controller {
     #[must_use]
     pub fn info(&self) -> ControllerInfo {
         let p = self.published();
-        let now = Instant::now();
+        let now = self.now();
         let live = p.belief.until.is_none_or(|u| now < u);
         ControllerInfo {
             term: self.inner.fence.highest(),
@@ -321,7 +328,8 @@ impl Controller {
                 .belief
                 .until
                 .filter(|_| live)
-                .map(|u| ms(u.saturating_duration_since(now))),
+                .map(|u| u.saturating_sub(now)),
+            lease_ms: Some(p.settings.lease_ms),
         }
     }
 
@@ -329,14 +337,14 @@ impl Controller {
     #[must_use]
     pub fn view(&self) -> ControllerView {
         let p = self.published();
-        let now = Instant::now();
+        let now = self.now();
         let wall = now_ms();
         let live = p.belief.until.is_none_or(|u| now < u);
         let remaining = p
             .belief
             .until
             .filter(|_| live)
-            .map(|u| ms(u.saturating_duration_since(now)));
+            .map(|u| u.saturating_sub(now));
         let is_self = p.belief.is_self && live && p.belief.id.is_some();
         ControllerView {
             id: p.belief.id.clone().filter(|_| live),
@@ -355,13 +363,14 @@ impl Controller {
                 .belief
                 .since
                 .filter(|_| is_self)
-                .map(|s| wall.saturating_sub(ms(now.saturating_duration_since(s)))),
+                .map(|s| wall.saturating_sub(now.saturating_sub(s))),
             candidates: p.settings.candidates.clone(),
             majority: u32::try_from(election::majority(p.settings.candidates.len()))
                 .unwrap_or(u32::MAX),
             lease_ms: u32::try_from(p.settings.lease_ms).unwrap_or(u32::MAX),
             voted_term: p.record.term,
             voted_for: p.record.granted_to,
+            quarantine_remaining_ms: p.quarantine_until.filter(|&u| now < u).map(|u| u - now),
             error: self.inner.error.clone(),
         }
     }
@@ -377,8 +386,13 @@ impl Controller {
         let mut out = Vec::new();
         for effect in effects {
             match effect {
-                Effect::Persist(record) => {
-                    if let Err(e) = self.persist(record).await {
+                Effect::Persist(record) => match self.persist(record.clone()).await {
+                    Ok(()) => {
+                        if let Some(m) = machine.as_mut() {
+                            m.persisted(&record);
+                        }
+                    }
+                    Err(e) => {
                         tracing::error!(
                             path = %self.inner.file.path().display(),
                             "cannot write the election term file, not standing: {e}"
@@ -389,7 +403,7 @@ impl Controller {
                         out.retain(|e| matches!(e, Effect::Release { .. }));
                         return out;
                     }
-                }
+                },
                 other => out.push(other),
             }
         }
@@ -427,18 +441,26 @@ impl Controller {
             lease_ms: body.lease_ms,
             candidates: body.candidates,
         };
+        // The state before the ask: put back when the grant cannot be written, so nothing of
+        // it (the record, the lease, a longer lease) lives on in memory only.
+        let before = m.clone();
         let (answer, persist) = m.on_ask(now, &ask);
-        let voted = m.record().term;
-        self.sync_live(Some(m), now);
-        if let Some(record) = persist
-            && let Err(e) = self.persist(record).await
-        {
-            tracing::error!(
-                path = %self.inner.file.path().display(),
-                "cannot write the election term file, refusing the grant: {e}"
-            );
-            return (&Answer::refused(voted, ask.round, Refusal::Storage, None)).into();
+        if let Some(record) = persist {
+            match self.persist(record.clone()).await {
+                Ok(()) => m.persisted(&record),
+                Err(e) => {
+                    tracing::error!(
+                        path = %self.inner.file.path().display(),
+                        "cannot write the election term file, refusing the grant: {e}"
+                    );
+                    *m = before;
+                    let voted = m.record().term;
+                    self.sync_live(Some(m), now);
+                    return (&Answer::refused(voted, ask.round, Refusal::Storage, None)).into();
+                }
+            }
         }
+        self.sync_live(Some(m), now);
         if answer.granted && kind == AskKind::Renew {
             // Only an established controller renews.
             self.inner.fence.observe(ask.term);
@@ -476,12 +498,18 @@ impl Controller {
         let settings = settings_of(&cluster);
         let view = service.view();
         let hints = hints(&settings, &view);
+        let bound = election::quarantine_bound(&settings, |id| {
+            view.peer(id)?.status.as_ref()?.controller.lease_ms
+        });
+        let fence = self.inner.fence.highest();
         let sends = {
             let mut machine = self.inner.machine.lock().await;
             let now = self.now();
             let effects = match machine.as_mut() {
                 Some(m) => {
                     let mut fx = m.reconfigure(now, settings.clone());
+                    m.narrow_quarantine(bound);
+                    m.observe_term(fence);
                     fx.extend(m.tick(now, hints));
                     fx
                 }
@@ -574,24 +602,28 @@ impl Controller {
 
     /// Publishes what this node knows and reports changes.
     async fn publish(&self, settings: &Settings, view: &ClusterView, api: &ApiState) {
-        let (snapshot, record) = {
+        let (snapshot, record, quarantine_until) = {
             let machine = self.inner.machine.lock().await;
             let now = self.now();
             match machine.as_ref() {
-                Some(m) => (Some(m.snapshot(now)), m.record().clone()),
-                None => (None, TermRecord::default()),
+                Some(m) => (
+                    Some(m.snapshot(now)),
+                    m.record().clone(),
+                    m.quarantine_until(now),
+                ),
+                None => (None, TermRecord::default(), None),
             }
         };
         let first_hand = snapshot.as_ref().and_then(|s| {
             s.controller.as_ref().map(|(id, term, until)| Belief {
                 id: Some(id.clone()),
                 term: *term,
-                until: Some(self.instant(*until)),
+                until: Some(*until),
                 is_self: *id == settings.id,
-                since: s.controller_since.map(|t| self.instant(t)),
+                since: s.controller_since,
             })
         });
-        let claimed = claimed_controller(view, self.inner.fence.highest());
+        let claimed = claimed_controller(view, self.inner.fence.highest(), self.now());
         let belief = first_hand.or(claimed).unwrap_or_default();
         if belief.id.is_some() {
             self.inner.fence.observe(belief.term);
@@ -609,12 +641,13 @@ impl Controller {
                 .published
                 .write()
                 .unwrap_or_else(PoisonError::into_inner);
-            let now = Instant::now();
+            let now = self.now();
             let changed_term = belief.id.is_some() && belief.term != p.belief.term;
             p.belief = belief.clone();
             p.role = role;
             p.settings = settings.clone();
             p.record = record;
+            p.quarantine_until = quarantine_until;
             match &belief.id {
                 Some(id) => {
                     p.none_since = None;
@@ -629,8 +662,7 @@ impl Controller {
                     let since = *p.none_since.get_or_insert(now);
                     // A handover passes through "none" for a moment; only a lasting gap of a
                     // lease is reported.
-                    let lasting = now.saturating_duration_since(since)
-                        >= Duration::from_millis(settings.lease_ms);
+                    let lasting = now.saturating_sub(since) >= settings.lease_ms;
                     if lasting && p.reported.is_some() {
                         Some((None, p.reported.take()))
                     } else {
@@ -645,37 +677,40 @@ impl Controller {
     }
 }
 
-fn ms(d: Duration) -> u64 {
-    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
-}
-
 /// The hints of the heartbeat for the machine.
 fn hints(settings: &Settings, view: &ClusterView) -> Hints {
-    // Reachable: its last poll answered (a node that just lost the others must not stand
-    // while its view still says `up`).
-    let answering = |p: &super::view::PeerView| {
-        matches!(p.state, NodeState::Up | NodeState::Draining) && p.missed == 0
-    };
-    let reachable = settings
-        .candidates
-        .iter()
-        .filter(|c| **c == settings.id || view.peer(c).is_some_and(answering))
-        .count();
-    let controller_seen = view.peers().any(|(id, p)| {
-        p.state == NodeState::Up
-            && p.status
-                .as_ref()
-                .is_some_and(|s| s.controller.id.as_deref() == Some(id.as_str()))
-    });
-    Hints {
-        majority_reachable: reachable >= election::majority(settings.candidates.len()),
-        controller_seen,
-    }
+    hints_at(settings, view, Instant::now())
+}
+
+/// The hints at `now`: a peer answers when its last poll did; the controller it names counts
+/// while the lease it reported runs from that poll (a dead controller stops counting when
+/// its own validity ends, not when its peers mark it down seconds later).
+fn hints_at(settings: &Settings, view: &ClusterView, now: Instant) -> Hints {
+    Hints::from_peers(
+        settings,
+        view.peers().map(|(id, p)| {
+            let answering = matches!(p.state, NodeState::Up | NodeState::Draining) && p.missed == 0;
+            let names = p.status.as_ref().and_then(|s| {
+                let valid = match (s.controller.lease_remaining_ms, p.last_ok) {
+                    (Some(r), Some(at)) => now < at + Duration::from_millis(r),
+                    _ => false,
+                };
+                s.controller.id.as_deref().filter(|_| valid)
+            });
+            PeerHint {
+                id: id.as_str(),
+                answering,
+                names,
+            }
+        }),
+    )
 }
 
 /// The controller as the heartbeat shows it: a node that answers and claims to be controller
-/// itself, with a term not below `fence`; the highest term wins.
-fn claimed_controller(view: &ClusterView, fence: u64) -> Option<Belief> {
+/// itself, with a term not below `fence`; the highest term wins. `now` is the election clock,
+/// the end of its lease is converted to it.
+fn claimed_controller(view: &ClusterView, fence: u64, now: u64) -> Option<Belief> {
+    let instant = Instant::now();
     view.peers()
         .filter(|(_, p)| p.state == NodeState::Up)
         .filter_map(|(id, p)| {
@@ -696,7 +731,16 @@ fn claimed_controller(view: &ClusterView, fence: u64) -> Option<Belief> {
             id: Some(id),
             term,
             until: match (remaining, seen) {
-                (Some(r), Some(at)) => Some(at + Duration::from_millis(r)),
+                (Some(r), Some(at)) => Some(
+                    now.saturating_add(
+                        u64::try_from(
+                            (at + Duration::from_millis(r))
+                                .saturating_duration_since(instant)
+                                .as_millis(),
+                        )
+                        .unwrap_or(u64::MAX),
+                    ),
+                ),
                 _ => None,
             },
             is_self: false,
@@ -746,6 +790,172 @@ fn report(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::dto::NodeStatus;
+
+    fn cluster(id: &str) -> Cluster {
+        let node = |n: &str| serde_json::json!({ "id": n, "url": "http://127.0.0.1:9", "roles": ["controller"] });
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "secret": "test-secret-0123456789abcdef-0123",
+            "allow_plaintext": true,
+            "nodes": [node("n0"), node("n1"), node("n2")],
+        }))
+        .unwrap()
+    }
+
+    fn data_dir(tag: &str) -> std::path::PathBuf {
+        let d =
+            std::env::temp_dir().join(format!("gammity-controller-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn ask(term: u64) -> AskBody {
+        AskBody {
+            term,
+            round: 1,
+            lease_ms: 3000,
+            candidates: vec!["n0".into(), "n1".into(), "n2".into()],
+        }
+    }
+
+    /// Makes every write of the term file fail: its temporary file is a directory.
+    fn break_disk(dir: &std::path::Path) -> std::path::PathBuf {
+        let blocker = dir
+            .join("cluster")
+            .join(format!("term.json.{}.tmp", std::process::id()));
+        std::fs::create_dir_all(&blocker).unwrap();
+        blocker
+    }
+
+    fn on_disk(dir: &std::path::Path) -> TermRecord {
+        TermFile::in_data_dir(dir).load().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_grant_that_cannot_be_written_is_rolled_back() {
+        let dir = data_dir("rollback");
+        let stood = TermRecord {
+            term: 1,
+            granted_to: Some("n0".into()),
+            lease_ms: 3000,
+        };
+        TermFile::in_data_dir(&dir).store(&stood).unwrap();
+        let c = Controller::new(&cluster("n0"), &dir);
+        let blocker = break_disk(&dir);
+        let a = c.on_ask(AskKind::Request, "n1", ask(2)).await;
+        assert!(!a.granted);
+        assert_eq!(a.reason.as_deref(), Some("storage"));
+        assert_eq!(a.term, 1);
+        {
+            let m = c.inner.machine.lock().await;
+            let m = m.as_ref().unwrap();
+            assert_eq!(m.record(), &stood, "the unwritten grant stayed in memory");
+            assert!(m.snapshot(c.now()).controller.is_none());
+        }
+        // Before the fix the voter kept (2, n1) and granted n1's renewals from memory only;
+        // now a renewal needs the disk as well.
+        let a = c.on_ask(AskKind::Renew, "n1", ask(2)).await;
+        assert_eq!(a.reason.as_deref(), Some("storage"), "{a:?}");
+        assert_eq!(on_disk(&dir), stood);
+        std::fs::remove_dir(&blocker).unwrap();
+        let a = c.on_ask(AskKind::Renew, "n1", ask(2)).await;
+        assert!(a.granted, "{a:?}");
+        let written = on_disk(&dir);
+        assert_eq!(
+            (written.term, written.granted_to.as_deref()),
+            (2, Some("n1"))
+        );
+        // A longer lease of the same term is written before it is granted, too.
+        break_disk(&dir);
+        let mut long = ask(2);
+        long.lease_ms = 9000;
+        let a = c.on_ask(AskKind::Renew, "n1", long.clone()).await;
+        assert_eq!(a.reason.as_deref(), Some("storage"), "{a:?}");
+        std::fs::remove_dir(&blocker).unwrap();
+        assert!(c.on_ask(AskKind::Renew, "n1", long).await.granted);
+        assert_eq!(on_disk(&dir).lease_ms, 9000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_node_without_a_term_file_is_in_quarantine() {
+        let dir = data_dir("quarantine");
+        let c = Controller::new(&cluster("n0"), &dir);
+        let a = c.on_ask(AskKind::Request, "n1", ask(5)).await;
+        assert_eq!(a.reason.as_deref(), Some("quarantine"), "{a:?}");
+        {
+            let m = c.inner.machine.lock().await;
+            let until = m.as_ref().unwrap().quarantine_until(c.now()).unwrap();
+            // Nothing heard from the others yet: the longest lease of all counts.
+            assert!(until >= 60_000, "{until}");
+        }
+        assert!(!TermFile::in_data_dir(&dir).path().exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_second_process_on_the_same_data_dir_is_disabled() {
+        let dir = data_dir("lock");
+        let first = Controller::new(&cluster("n0"), &dir);
+        assert!(first.view().error.is_none());
+        let second = Controller::new(&cluster("n0"), &dir);
+        let view = second.view();
+        assert_eq!(view.role, ElectionRole::Disabled);
+        assert!(
+            view.error.as_deref().unwrap().contains("another process"),
+            "{view:?}"
+        );
+        drop(second);
+        drop(first);
+        let third = Controller::new(&cluster("n0"), &dir);
+        assert!(third.view().error.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn status(controller: Option<&str>, remaining: Option<u64>) -> NodeStatus {
+        NodeStatus {
+            protocol: super::super::view::PROTOCOL.to_owned(),
+            controller: ControllerInfo {
+                term: 3,
+                id: controller.map(str::to_owned),
+                lease_remaining_ms: remaining,
+                lease_ms: Some(1000),
+            },
+            ..NodeStatus::default()
+        }
+    }
+
+    #[test]
+    fn a_dead_controller_stops_blocking_when_its_lease_ends() {
+        // Before the fix any self-claim of a peer still `up` blocked standing; the harness
+        // marks a node down only after dead_after_ms, so a dead controller blocked the
+        // election for ~3 s past its death.
+        let s = settings_of(&cluster("n0"));
+        let t0 = Instant::now();
+        let mut view = ClusterView::new();
+        view.set_peers(["n1", "n2"], t0);
+        view.record_ok("n1", status(Some("n1"), Some(900)), Duration::ZERO, 0, t0);
+        view.record_ok("n2", status(Some("n1"), Some(1000)), Duration::ZERO, 0, t0);
+        let h = hints_at(&s, &view, t0 + Duration::from_millis(500));
+        assert!(h.majority_reachable && h.controller_seen);
+        // n1 dies: its last claim ran until t0 + 900 ms, n2's first-hand lease until 1000 ms.
+        let h = hints_at(&s, &view, t0 + Duration::from_millis(950));
+        assert!(h.controller_seen, "n2 still holds n1's lease");
+        let h = hints_at(&s, &view, t0 + Duration::from_millis(1000));
+        assert!(!h.controller_seen, "{h:?}");
+        // A missed poll ends a peer's say at once.
+        view.record_failure(
+            "n2",
+            super::super::view::PollFailure::Unreachable("refused".into()),
+            Duration::from_secs(4),
+            t0 + Duration::from_millis(100),
+        );
+        let h = hints_at(&s, &view, t0 + Duration::from_millis(200));
+        assert!(h.controller_seen, "n1 itself still answers");
+        assert!(h.majority_reachable);
+    }
 
     #[test]
     fn answers_survive_the_wire() {

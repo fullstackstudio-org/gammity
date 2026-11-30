@@ -2919,6 +2919,15 @@
             "null"
           ]
         },
+        "lease_ms": {
+          "description": "The node's `cluster.lease_ms`: the longest validity it counts on as controller. A\ncandidate that restarts without its term file waits until this has run out on every\nother candidate (unknown: 60000).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "lease_remaining_ms": {
           "description": "How long, as far as the node knows, the controller's lease still runs (on the\ncontroller itself: its own validity), milliseconds.",
           "format": "uint64",
@@ -2991,6 +3000,15 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "quarantine_remaining_ms": {
+          "description": "While the node started without a usable term file (missing, or repaired by hand): how\nlong it still neither grants nor stands, milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "role": {
           "$ref": "#/$defs/ElectionRole",

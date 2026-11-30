@@ -34,6 +34,13 @@ macro_rules! default_value {
 default_value!(dead_after_ms: u32 = 4000);
 default_value!(lease_ms: u32 = 3000);
 
+/// Shortest allowed `cluster.lease_ms`.
+pub const MIN_LEASE_MS: u32 = 1000;
+
+/// Longest allowed `cluster.lease_ms`. The controller election also refuses asks that carry
+/// a longer lease, and bounds what a node that lost its term file may have granted by it.
+pub const MAX_LEASE_MS: u32 = 60_000;
+
 /// Most nodes in one cluster.
 pub const MAX_CLUSTER_NODES: usize = 64;
 

@@ -99,6 +99,11 @@ pub struct ControllerInfo {
     /// controller itself: its own validity), milliseconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lease_remaining_ms: Option<u64>,
+    /// The node's `cluster.lease_ms`: the longest validity it counts on as controller. A
+    /// candidate that restarts without its term file waits until this has run out on every
+    /// other candidate (unknown: 60000).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lease_ms: Option<u64>,
 }
 
 /// Load of a node.
@@ -307,6 +312,10 @@ pub struct ControllerView {
     /// The candidate it granted that term to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voted_for: Option<String>,
+    /// While the node started without a usable term file (missing, or repaired by hand): how
+    /// long it still neither grants nor stands, milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quarantine_remaining_ms: Option<u64>,
     /// Why the node cannot take part, for `disabled`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,

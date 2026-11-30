@@ -212,6 +212,100 @@ fn a_killed_controller_is_replaced_and_rejoins_as_follower() {
 }
 
 #[test]
+fn a_killed_controller_is_replaced_within_three_short_leases() {
+    // lease_ms 1000: the survivors may stand once the dead controller's own validity (as
+    // its last status reported it) and their leases for it have run out. Before the fix a
+    // self-claim counted until the node was marked down (dead_after_ms, the default 4 s
+    // here, plus a poll), so a new controller came only after ~4.5 s.
+    let short = json!({ "lease_ms": 1000 });
+    let options = Options {
+        cluster_extra: (0..3).map(|i| (i, short.clone())).collect(),
+        dead_after_ms: Some(4000),
+        ..Options::default()
+    };
+    let mut cluster = TestCluster::start("kill1s", 3, &options);
+    let all = [0, 1, 2];
+    cluster.wait_until("a controller", Duration::from_secs(10), |c| {
+        agreed(c, &all).is_some()
+    });
+    // Let the heartbeat settle on it, then kill it.
+    std::thread::sleep(Duration::from_millis(1500));
+    let old = agreed(&cluster, &all).unwrap();
+    let old_i = index(&old);
+    assert_eq!(controller(&cluster, old_i)["lease_ms"], 1000);
+    let rest: Vec<usize> = all.iter().copied().filter(|&i| i != old_i).collect();
+    let killed = Instant::now();
+    cluster.stop(old_i);
+    loop {
+        let elected = rest
+            .iter()
+            .any(|&i| controller(&cluster, i)["self"] == true);
+        if elected {
+            break;
+        }
+        assert!(
+            killed.elapsed() < Duration::from_secs(3),
+            "no new controller within 3 x lease_ms after the controller died"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let took = killed.elapsed();
+    eprintln!("a new controller {took:?} after the kill");
+    cluster.wait_until("the others agree", Duration::from_secs(3), |c| {
+        agreed(c, &rest).is_some_and(|id| id != old)
+    });
+    never_two(&cluster, &rest, Duration::from_secs(2));
+}
+
+#[test]
+fn a_node_that_lost_its_term_file_waits_before_it_votes() {
+    let mut cluster = TestCluster::start("wipe", 3, &Options::default());
+    let all = [0, 1, 2];
+    cluster.wait_until("a controller", Duration::from_secs(10), |c| {
+        agreed(c, &all).is_some()
+    });
+    let ctl = index(&agreed(&cluster, &all).unwrap());
+    let voter = (ctl + 1) % 3;
+    // The voter loses its data directory and comes back at once.
+    cluster.stop(voter);
+    std::fs::remove_dir_all(cluster.nodes[voter].dir.join("data/cluster")).unwrap();
+    cluster.restart(voter);
+    let started = Instant::now();
+    cluster.wait_until("the voter answers", Duration::from_secs(10), |c| {
+        !controller(c, voter).is_null()
+    });
+    let view = controller(&cluster, voter);
+    let remaining = view["quarantine_remaining_ms"].as_u64();
+    assert!(
+        remaining.is_some(),
+        "no quarantine after a lost term file: {view}"
+    );
+    // It refuses to vote while the quarantine runs.
+    let candidates = json!(["n0", "n1", "n2"]);
+    let other = (ctl + 2) % 3;
+    let (_, a) = signed_post(
+        &cluster,
+        &format!("n{other}"),
+        voter,
+        "/cluster/v1/election/request",
+        &json!({ "term": 1000, "round": 1, "lease_ms": 3000, "candidates": candidates }),
+    );
+    if remaining.is_some_and(|r| r > 500) {
+        assert_eq!(a["reason"], "quarantine", "{a}");
+    }
+    // Once it has heard every other candidate's lease_ms (3000), it waits 1.1 x that, then
+    // follows the controller again (which never lost office).
+    cluster.wait_until("the quarantine ends", Duration::from_secs(10), |c| {
+        controller(c, voter)["quarantine_remaining_ms"].is_null()
+    });
+    eprintln!("quarantine over {:?} after the restart", started.elapsed());
+    cluster.wait_until("all agree", Duration::from_secs(10), |c| {
+        agreed(c, &all).is_some()
+    });
+    never_two(&cluster, &all, Duration::from_secs(2));
+}
+
+#[test]
 fn the_minority_has_no_controller_and_the_partition_heals() {
     let cluster = TestCluster::start("minority", 3, &Options::default());
     let all = [0, 1, 2];
