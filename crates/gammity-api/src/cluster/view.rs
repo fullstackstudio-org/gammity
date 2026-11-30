@@ -40,6 +40,9 @@ pub enum PollFailure {
     /// The peer's answer carries no valid signature: it uses another secret, or someone else
     /// answers at its address.
     BadResponseSignature,
+    /// The peer verified our request but is over its request quota (a signed `busy`): it is
+    /// alive and shares our key, so it never becomes `down` or `unauthorized` for this.
+    Busy,
     /// The peer did not answer (connection, timeout, server error, garbage).
     Unreachable(String),
 }
@@ -222,6 +225,18 @@ impl ClusterView {
                 );
                 peer.set_state(NodeState::Unauthorized, now);
             }
+            PollFailure::Busy => {
+                peer.missed = peer.missed.saturating_add(1);
+                peer.error = Some("the node is busy (too many requests from this node)".to_owned());
+                let state = match peer.state {
+                    NodeState::Up | NodeState::Draining if peer.missed < SUSPECT_AFTER_MISSES => {
+                        peer.state
+                    }
+                    NodeState::Up | NodeState::Draining | NodeState::Down => NodeState::Suspect,
+                    other => other,
+                };
+                peer.set_state(state, now);
+            }
             PollFailure::Unreachable(reason) => {
                 peer.missed = peer.missed.saturating_add(1);
                 peer.error = Some(reason);
@@ -365,6 +380,23 @@ mod tests {
         assert_eq!(v.peer("b").unwrap().state, NodeState::Unauthorized);
         v.record_failure("c", PollFailure::BadResponseSignature, DEAD, t0);
         assert_eq!(v.peer("c").unwrap().state, NodeState::Unauthorized);
+    }
+
+    #[test]
+    fn a_busy_node_is_at_worst_suspect() {
+        let t0 = Instant::now();
+        let mut v = view(t0);
+        v.record_ok("b", status(1), Duration::ZERO, 0, t0);
+        v.record_failure("b", PollFailure::Busy, DEAD, t0);
+        assert_eq!(v.peer("b").unwrap().state, NodeState::Up);
+        // Long after the last answer it is still not down: it answers, signed, that it is busy.
+        let later = t0 + DEAD * 3;
+        for _ in 0..5 {
+            v.record_failure("b", PollFailure::Busy, DEAD, later);
+        }
+        let b = v.peer("b").unwrap();
+        assert_eq!(b.state, NodeState::Suspect);
+        assert!(b.error.as_deref().unwrap().contains("busy"));
     }
 
     #[test]

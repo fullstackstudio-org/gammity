@@ -888,6 +888,7 @@ dependencies = [
  "ring",
  "rust-embed",
  "rustls",
+ "rustls-webpki",
  "schemars",
  "serde",
  "serde_json",

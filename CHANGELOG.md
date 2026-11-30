@@ -33,15 +33,23 @@ All notable changes to gammity are documented in this file. The format is based 
   `onCuePoint` data message (name `scte35`, splice time in seconds on the timeline of the frames, `cue` out/in/other,
   event id, planned duration, the section in base64). See docs/rtmp.md and docs/scte35.md.
 - Cluster foundation: nodes that know, authenticate and watch each other. A new `cluster` section names this node
-  (`id`), the shared `secret` (and `previous_secret` during a rotation), every node of the cluster (`nodes[]`: `id`,
+  (`id`), the shared `secret` (and `next_secret` and `previous_secret` during a three-step rotation), every node of the cluster (`nodes[]`: `id`,
   `url`, `play_url`, `roles`, `zone`, declared `capacity`), `groups[]`, optional mutual TLS (`tls { ca, cert, key }`),
   `allow_plaintext` and the timings `dead_after_ms` and `lease_ms`. Validation checks unique ids, that this node is
   listed, that every group member holds the group's roles, 1, 3 or 5 controllers, at most 64 nodes, and https or an
   explicit `allow_plaintext`. Nodes talk over listeners with the new `cluster` role under `/cluster/v1/`: every
   request and every answer is signed with HMAC-SHA256 under keys derived from the secret (HKDF), with a 30 s time
-  window and a nonce cache against replays; the secret never travels and never appears in logs, the API or the audit
-  log; cluster routes accept nothing but cluster signatures and API routes never accept them. Payloads with secrets
-  can be sealed with ChaCha20-Poly1305. Every node polls the others once a second and keeps their state (`up`,
+  window and a per-sender nonce cache against replays; a request names the node it is for, so it is useless at any
+  other node, and every answer is signed with the key that verified its request, so nodes keep talking during a
+  rotation; the secret never travels and never appears in logs, the API or the audit log; cluster routes accept
+  nothing but cluster signatures and API routes never accept them. The signing code is the shared peer transport the
+  gammity link will use too, with the protocol label in the key derivation and the signed strings, so a signature of
+  one protocol is never valid in the other. A cluster listener checks the signature headers before it reads the
+  body, accepts no body on its read routes, handles at most 64 peer requests at once and, when it serves only the
+  cluster role, at most 256 connections; a sender over its nonce quota gets a signed `busy`. A secret from
+  `${env:NAME}` shorter than 16 bytes stops gammity at start. With mutual TLS the client certificate is reloaded when
+  renewed (a certificate of another CA is refused) and must name the node id as a DNS name. Payloads with secrets
+  can be sealed with ChaCha20-Poly1305, bound to their kind and generation. Every node polls the others once a second and keeps their state (`up`,
   `suspect`, `down`, `draining`, `incompatible`, `unauthorized`), round trip and clock skew, and fetches their stream
   catalogue only when it changed. `GET /api/v1/cluster`, `GET /api/v1/cluster/nodes[/{id}]`, the metrics
   `gammity_cluster_node_up`, `gammity_cluster_rtt_seconds` and `gammity_cluster_clock_skew_seconds`, and `gammity

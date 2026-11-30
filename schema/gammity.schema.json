@@ -1696,6 +1696,17 @@
           "minimum": 1000,
           "type": "integer"
         },
+        "next_secret": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The secret of a coming rotation: requests signed with it are already accepted (and are\nanswered with it), while this node still signs with `secret`. Step 1 of a rotation, on\nevery node before any node signs with the new secret. Changing it needs a restart."
+        },
         "nodes": {
           "description": "Every node of the cluster, this one included (at most 64).",
           "items": {
@@ -1712,7 +1723,7 @@
               "type": "null"
             }
           ],
-          "description": "The secret before a rotation: requests signed with it are still accepted (and are\nanswered with the current one), so nodes can be switched one by one."
+          "description": "The secret before a rotation: requests signed with it are still accepted (and are\nanswered with it), so nodes can be switched one by one. Step 2 of a rotation: the new\nsecret becomes `secret`, the old one moves here. Changing it needs a restart."
         },
         "secret": {
           "$ref": "#/$defs/Secret",
