@@ -77,7 +77,26 @@ pub struct FetchedDescriptor {
     pub etag: Option<String>,
 }
 
-/// A transport stream being pulled.
+/// The guide document of an upstream, being read.
+pub struct EpgDocument {
+    /// Its `ETag`, for the next conditional request.
+    pub etag: Option<String>,
+    /// Its size, when the answer says it.
+    pub length: Option<u64>,
+    /// The (gzip-compressed XMLTV) body; the answer head was verified before this exists.
+    pub body: Box<dyn TsFeed>,
+}
+
+impl fmt::Debug for EpgDocument {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EpgDocument")
+            .field("etag", &self.etag)
+            .field("length", &self.length)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A transport stream (or another long body) being pulled.
 #[async_trait]
 pub trait TsFeed: Send {
     /// The next chunk of the stream; `Ok(None)` when the publisher ended it.
@@ -106,6 +125,15 @@ pub trait UpstreamApi: Send + Sync + fmt::Debug {
 
     /// `GET /link/v1/watch`: waits up to `wait` for a change after `cursor`.
     async fn watch(&self, cursor: u64, wait: Duration) -> Result<LinkWatchAnswer, FetchError>;
+
+    /// `GET /link/v1/epg.xml.gz`, conditional on `etag`; `Ok(None)` is a `304`. Waits at most
+    /// `head` for the answer to start, and fails a read after `idle` without data.
+    async fn open_epg(
+        &self,
+        etag: Option<&str>,
+        head: Duration,
+        idle: Duration,
+    ) -> Result<Option<EpgDocument>, FetchError>;
 
     /// `GET /link/v1/streams/{id}`, conditional on `etag`; `Ok(None)` is a `304`.
     async fn descriptor(
@@ -325,6 +353,29 @@ impl UpstreamApi for HttpUpstreamApi {
         let call = self.call(&path, 0, head);
         let stream = self.client.get_stream(&call, idle).await?;
         Ok(Box::new(stream))
+    }
+
+    async fn open_epg(
+        &self,
+        etag: Option<&str>,
+        head: Duration,
+        idle: Duration,
+    ) -> Result<Option<EpgDocument>, FetchError> {
+        let path = format!("{PREFIX}/epg.xml.gz");
+        let call = self.call(&path, 0, head);
+        let stream = match etag {
+            Some(tag) => {
+                self.client
+                    .get_stream_if_none_match(&call, idle, tag)
+                    .await?
+            }
+            None => Some(self.client.get_stream(&call, idle).await?),
+        };
+        Ok(stream.map(|s| EpgDocument {
+            etag: s.etag.clone(),
+            length: s.length,
+            body: Box::new(s),
+        }))
     }
 }
 

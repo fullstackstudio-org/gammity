@@ -16,6 +16,11 @@ EIT replaces the EIT of the input (`processing.psi.eit` is ignored for such a st
 
 `channel` is the channel id in the source after the source's and the global `id_map`.
 
+A section with `present_following` and `schedule` both `false` generates nothing: it only points the stream at a
+guide channel (the API, exports and playlists use it) and the EIT of the input passes through unchanged (a stream
+that mirrors the guide of a gammity upstream gets such a section when the upstream's transport stream already carries
+EIT, see [link.md](link.md#the-guide-the-epg-of-a-linked-stream)).
+
 ### What is sent
 
 All tables are actual tables on PID 0x12, with the outgoing `service_id`, `transport_stream_id` and
@@ -218,6 +223,13 @@ or `adapter <id>`) and an `eit` object: the input read (for an adapter its sourc
 held, sections stored, malformed and dropped, and the time of the last new section. A stream that does not run,
 an input that cannot be used, an adapter that does not run, or no EIT at all within 30 s of tapping is reported
 as the source's error; data collected before stays served.
+
+## Sources of the gammity link
+
+Sources with an id that starts with `_link_` are not configured: the effective config derives one per gammity
+upstream whose guide a stream mirrors (`link` names the upstream, `url` is only what it is shown as). They are
+loaded like XMLTV sources, but through the signed gammity link, see [link.md](link.md#the-guide-the-epg-of-a-linked-stream).
+A file that sets `link` or an id starting with `_` is refused.
 
 ## XMLTV exports
 

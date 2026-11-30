@@ -2988,6 +2988,13 @@
             "null"
           ]
         },
+        "link": {
+          "description": "Derived sources only: the id of the `link.upstreams` entry whose guide this source\nmirrors. The document is fetched over the signed gammity link instead of through\n`url` (which then only says where it comes from). Never written in a config file: the\nderivation of the effective config sets it, and a file that sets it is refused.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "path": {
           "description": "Local XMLTV file. Mutually exclusive with `url`. XMLTV only.",
           "type": [

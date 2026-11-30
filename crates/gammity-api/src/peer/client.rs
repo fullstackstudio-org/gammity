@@ -173,6 +173,10 @@ struct Sent {
 pub struct PeerStream {
     /// HTTP status (2xx).
     pub status: u16,
+    /// The `ETag` of the answer (signed with it).
+    pub etag: Option<String>,
+    /// The size of the body, when the answer says it.
+    pub length: Option<u64>,
     response: reqwest::Response,
     idle: Duration,
 }
@@ -526,15 +530,60 @@ impl PeerClient {
         call: &Call<'_>,
         idle: Duration,
     ) -> Result<PeerStream, FetchError> {
+        self.stream_head(call, idle, Extra::default())
+            .await?
+            .ok_or_else(|| FetchError::Unreachable("unexpected HTTP 304".to_owned()))
+    }
+
+    /// [`PeerClient::get_stream`] with `If-None-Match: etag`: `Ok(None)` when the peer answers
+    /// `304 Not Modified` (signed like the stream it would have been, over the literal
+    /// `streaming`, with the `ETag` in the signature).
+    pub async fn get_stream_if_none_match(
+        &self,
+        call: &Call<'_>,
+        idle: Duration,
+        etag: &str,
+    ) -> Result<Option<PeerStream>, FetchError> {
+        self.stream_head(
+            call,
+            idle,
+            Extra {
+                if_none_match: Some(etag),
+                ..Extra::default()
+            },
+        )
+        .await
+    }
+
+    async fn stream_head(
+        &self,
+        call: &Call<'_>,
+        idle: Duration,
+        extra: Extra<'_>,
+    ) -> Result<Option<PeerStream>, FetchError> {
         let head = async {
             let Sent {
                 mut response,
                 nonce,
                 ..
-            } = self.send(call, Extra::default()).await?;
+            } = self.send(call, extra).await?;
             let status = response.status().as_u16();
             if status == 401 {
                 return Err(FetchError::Refused(refusal_code(&mut response).await));
+            }
+            if status == 304 && extra.if_none_match.is_some() {
+                // The route is a streaming one: even this answer is signed over `streaming`.
+                return if self.signed_by_peer(
+                    call,
+                    &response,
+                    &nonce,
+                    status,
+                    ResponseBody::Streaming,
+                ) {
+                    Ok(None)
+                } else {
+                    Err(FetchError::BadSignature)
+                };
             }
             let streaming = (200..300).contains(&status);
             let body = if streaming {
@@ -558,11 +607,13 @@ impl PeerClient {
             if !self.signed_by_peer(call, &response, &nonce, status, body) {
                 return Err(FetchError::BadSignature);
             }
-            Ok(PeerStream {
+            Ok(Some(PeerStream {
                 status,
+                etag: header(&response, "etag").map(str::to_owned),
+                length: response.content_length(),
                 response,
                 idle,
-            })
+            }))
         };
         tokio::time::timeout(call.timeout, head)
             .await

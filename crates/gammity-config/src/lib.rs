@@ -26,7 +26,8 @@ pub use diff::{
     SectionDiff, ServiceChange, ServiceDiff, StreamChange, StreamDiff, diff,
 };
 pub use effective::{
-    DerivedPart, DerivedStream, Effective, Markers, MetaFill, Origin, Overlay, Part, PartMarker,
+    DerivedEpgSource, DerivedPart, DerivedStream, Effective, Markers, MetaFill, Origin, Overlay,
+    Part, PartMarker,
 };
 pub use history::{ConfigHistory, NewVersion, Version, VersionSource, VersionSummary, data_dir};
 pub use load::{ConfigError, Loaded, load_file, load_str, load_value, parse_str, parse_value};

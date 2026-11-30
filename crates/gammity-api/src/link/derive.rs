@@ -15,8 +15,14 @@
 //!   configured stream with the same id wins (the merge warns);
 //! - the **metadata** of the upstream for configured streams with a `gammity` input whose
 //!   `mirror.meta` is on: the fields the stream leaves unset;
-//! - whatever the [`PartDeriver`]s of `extra` add: the extension point of the mirrored
-//!   facilities (EPG, preview, catch-up) and of the cluster's assignments.
+//! - the **guide** of the upstream (task 15L.6): for every stream with an enabled `gammity`
+//!   input whose `mirror.epg` is on, whose upstream descriptor has an `epg` block and that has
+//!   no `epg` section of its own, an `epg` section pointing at the derived EPG source
+//!   `_link_<upstream>` (one per upstream that at least one stream needs, see
+//!   [`epg_source_id`]). The section generates no EIT when the transport stream already
+//!   carries it (`eit_in_ts`), so the EIT is never generated twice;
+//! - whatever the [`PartDeriver`]s of `extra` add: the extension point of the other mirrored
+//!   facilities (preview, catch-up) and of the cluster's assignments.
 //!
 //! [`Deriver`] runs it: at once when the config file changed (the run loop calls
 //! [`Deriver::refresh_now`] before it applies), and when the link state moved, debounced to
@@ -30,9 +36,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gammity_config::model::{
-    Config, GammityInput, Input, LinkMirror, LinkSelector, Stream, inline_upstream_id,
+    Config, EpgCharset, EpgSource, GammityInput, Input, LinkMirror, LinkSelector, Stream,
+    StreamEpg, inline_upstream_id,
 };
-use gammity_config::{ConfigStore, DerivedPart, DerivedStream, MetaFill, Origin, Overlay, Part};
+use gammity_config::{
+    ConfigStore, DerivedEpgSource, DerivedPart, DerivedStream, MetaFill, Origin, Overlay, Part,
+};
 use tokio::sync::watch;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -50,6 +59,8 @@ pub const DERIVED_INPUT: &str = "link";
 pub struct UpstreamSnapshot {
     /// `hello` worked and the watch runs.
     pub up: bool,
+    /// The upstream's `https://host[:port]`.
+    pub url: String,
     /// The catalogue (only while a mirror rule names the upstream), including the streams
     /// that left it less than the grace period ago.
     pub catalogue: Option<Vec<LinkCatalogueEntry>>,
@@ -127,6 +138,7 @@ pub fn derive(file: &Config, link: &LinkSnapshot, extra: &DeriveExtra) -> Overla
     if is_active(file) {
         mirror_streams(file, link, &mut overlay);
         meta_parts(file, link, &mut overlay);
+        epg_parts(file, link, &mut overlay);
     }
     for d in &extra.parts {
         overlay.parts.extend(d.derive(file, link));
@@ -319,6 +331,157 @@ fn meta_parts(file: &Config, link: &LinkSnapshot, overlay: &mut Overlay) {
             origin: Origin::link(format!("metadata of {shown}"), vec![provider.clone()], None),
         });
     }
+}
+
+// ---- the guide ------------------------------------------------------------------------
+
+/// How long a derived guide source waits before it asks the upstream again when nothing told
+/// it to (the upstream's watch tells it sooner).
+const EPG_REFRESH_S: u32 = 3600;
+
+/// The id of the derived EPG source that mirrors the guide of upstream `upstream`. It starts
+/// with `_`, which no configured source id may, so it never clashes with one. The anonymous
+/// upstream of an inline `gammity` input (`@stream/input`) gets `_link_inline.stream.input`.
+#[must_use]
+pub fn epg_source_id(upstream: &str) -> String {
+    match upstream.strip_prefix('@') {
+        Some(inline) => format!("_link_inline.{}", inline.replace('/', ".")),
+        None => format!("_link_{upstream}"),
+    }
+}
+
+/// The character set a descriptor names (`utf-8`, `iso-8859-1`, `iso-6937`).
+#[must_use]
+pub fn epg_charset(name: &str) -> Option<EpgCharset> {
+    match name {
+        "utf-8" => Some(EpgCharset::Utf8),
+        "iso-8859-1" => Some(EpgCharset::Iso8859_1),
+        "iso-6937" => Some(EpgCharset::Iso6937),
+        _ => None,
+    }
+}
+
+/// The guide one `gammity` input mirrors.
+struct MirroredEpg {
+    /// The upstream that provides it (the first provider with a guide for the stream).
+    upstream: String,
+    /// The section for the stream.
+    epg: StreamEpg,
+}
+
+/// The `epg` section a stream `own` with the `gammity` input `g` gets from its upstream, when
+/// the upstream says it has a guide for the stream. `tvg` is the guide id the stream has
+/// itself (`tvg_id`).
+fn mirrored_epg(
+    g: &GammityInput,
+    own: &str,
+    tvg: Option<&str>,
+    link: &LinkSnapshot,
+) -> Option<MirroredEpg> {
+    if !g.enabled || !g.mirror.epg {
+        return None;
+    }
+    let at = g.upstream_stream(own);
+    let (upstream, descriptor, block) = g.providers(own).into_iter().find_map(|p| {
+        let descriptor = link.upstreams.get(&p)?.descriptors.get(at)?;
+        let block = descriptor.epg.as_ref().filter(|b| !b.channel.is_empty())?;
+        Some((p, descriptor, block))
+    })?;
+    // The id the stream has in the playlist (`tvg-id`): its own, the upstream's (with
+    // `mirror.meta`), else its id. The export writes the channel under it.
+    let tvg = tvg
+        .or(if g.mirror.meta {
+            descriptor.stream.tvg_id.as_deref()
+        } else {
+            None
+        })
+        .unwrap_or(own);
+    // A transport stream that carries EIT already is passed on: generating our own would send
+    // two tables for the service.
+    let off = block.eit_in_ts.then_some(false);
+    Some(MirroredEpg {
+        epg: StreamEpg {
+            source: epg_source_id(&upstream),
+            channel: block.channel.clone(),
+            xmltv_id: (tvg != block.channel).then(|| tvg.to_owned()),
+            language: Some(block.language.clone()).filter(|l| !l.is_empty()),
+            present_following: off,
+            schedule: off,
+            schedule_days: Some(block.days).filter(|d| (1..=14).contains(d)),
+            charset: block.charset.as_deref().and_then(epg_charset),
+            max_bitrate_kbps: None,
+        },
+        upstream,
+    })
+}
+
+/// The derived EPG source of `upstream` (`None` only for a URL that cannot be a source).
+fn epg_source(upstream: &str, url: &str) -> Option<EpgSource> {
+    serde_json::from_value(serde_json::json!({
+        "id": epg_source_id(upstream),
+        "type": "xmltv",
+        "url": format!("{}{}/epg.xml.gz", url.trim_end_matches('/'), super::PREFIX),
+        "link": upstream,
+        "refresh_s": EPG_REFRESH_S,
+    }))
+    .ok()
+}
+
+/// The guide of the upstreams for the streams that mirror it, and the sources that carry it.
+fn epg_parts(file: &Config, link: &LinkSnapshot, overlay: &mut Overlay) {
+    // The upstreams at least one stream needs, by source id.
+    let mut needed: BTreeMap<String, String> = BTreeMap::new();
+    let mut parts = Vec::new();
+    for stream in file.streams.iter().filter(|s| s.enabled && s.epg.is_none()) {
+        let Some(m) = stream.inputs.iter().find_map(|i| match i {
+            Input::Gammity(g) => mirrored_epg(g, &stream.id, stream.tvg_id.as_deref(), link),
+            _ => None,
+        }) else {
+            continue;
+        };
+        needed.insert(m.epg.source.clone(), m.upstream.clone());
+        parts.push(DerivedPart {
+            stream: stream.id.clone(),
+            origin: epg_origin(&m.upstream),
+            part: Part::Epg(m.epg),
+        });
+    }
+    // The streams of the mirror rules carry their section themselves.
+    for derived in &mut overlay.streams {
+        let stream = &mut derived.stream;
+        let Some(m) = stream.inputs.iter().find_map(|i| match i {
+            Input::Gammity(g) => mirrored_epg(g, &stream.id, stream.tvg_id.as_deref(), link),
+            _ => None,
+        }) else {
+            continue;
+        };
+        needed.insert(m.epg.source.clone(), m.upstream.clone());
+        stream.epg = Some(m.epg);
+    }
+    overlay.parts.extend(parts);
+    for (id, upstream) in needed {
+        let url = link
+            .upstreams
+            .get(&upstream)
+            .map(|u| u.url.as_str())
+            .unwrap_or_default();
+        if let Some(source) = epg_source(&upstream, url) {
+            debug_assert_eq!(source.id, id);
+            overlay.epg_sources.push(DerivedEpgSource {
+                source,
+                origin: epg_origin(&upstream),
+            });
+        }
+    }
+}
+
+fn epg_origin(upstream: &str) -> Origin {
+    let shown = if upstream.starts_with('@') {
+        "the inline upstream".to_owned()
+    } else {
+        format!("upstream \"{upstream}\"")
+    };
+    Origin::link(format!("guide of {shown}"), vec![upstream.to_owned()], None)
 }
 
 // ---- the task -------------------------------------------------------------------------
@@ -547,6 +710,9 @@ pub fn streams_per_rule(markers: &gammity_config::Markers) -> HashMap<String, us
     out
 }
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod epg_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;

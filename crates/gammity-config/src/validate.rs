@@ -947,6 +947,12 @@ impl Validator {
                     format!("id {:?} also appears in epg.sources[{first}]", s.id),
                 );
             }
+            if s.link.is_some() {
+                self.error(
+                    &format!("{base}.link"),
+                    "is set by the gammity link for the guide of an upstream and cannot be configured",
+                );
+            }
             match s.kind {
                 EpgSourceType::Xmltv => self.xmltv_source(&base, s),
                 EpgSourceType::Eit => self.eit_source(c, &base, s),

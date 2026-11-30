@@ -163,6 +163,12 @@ pub struct EpgSource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 14))]
     pub days: Option<u32>,
+    /// Derived sources only: the id of the `link.upstreams` entry whose guide this source
+    /// mirrors. The document is fetched over the signed gammity link instead of through
+    /// `url` (which then only says where it comes from). Never written in a config file: the
+    /// derivation of the effective config sets it, and a file that sets it is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 /// One XMLTV export, written to a file and/or served over HTTP (not supported yet).
@@ -291,6 +297,18 @@ pub struct StreamEpg {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub max_bitrate_kbps: Option<u32>,
+}
+
+impl StreamEpg {
+    /// Whether the stream generates EIT of its own from this section. A section that sets both
+    /// `present_following` and `schedule` to `false` generates nothing: it only points the
+    /// stream at a guide channel (the API, exports and playlists use it) and the EIT of the
+    /// input passes through. This is what a stream that mirrors the guide of a gammity
+    /// upstream gets when the transport stream it pulls already carries EIT.
+    #[must_use]
+    pub fn generates_eit(&self) -> bool {
+        !(self.present_following == Some(false) && self.schedule == Some(false))
+    }
 }
 
 /// The EPG settings of a stream with all defaults applied.
