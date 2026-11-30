@@ -212,6 +212,12 @@ pub struct DvrUrlSet {
     pub event: String,
     /// Sliding playlist delayed by `delay_s` (`timeshift_rel-{delay}.m3u8`).
     pub timeshift: String,
+    /// Clip download of the range (`archive-{from}-{duration}.ts`): the whole range as one
+    /// file, unpaced.
+    pub clip: String,
+    /// Continuous HTTP-TS stream delayed by `delay_s`, paced at real time
+    /// (`timeshift_rel-{delay}.ts`).
+    pub timeshift_ts: String,
 }
 
 /// Answer of `POST /streams/{id}/dvr/urls`.

@@ -134,6 +134,7 @@ default_value!(dvr_segment_s: u32 = 6);
 default_value!(dvr_min_free_gb: u32 = 5);
 default_value!(dvr_max_clip_h: u32 = 6);
 default_value!(dvr_max_event_h: u32 = 6);
+default_value!(dvr_max_exports: u32 = 4);
 
 // softcam
 default_value!(softcam_timeout_s: u32 = 8);

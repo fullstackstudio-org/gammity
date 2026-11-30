@@ -1,5 +1,6 @@
-//! DVR catch-up over HLS (task 10.3) with a real server on a loopback port: a synthetic
-//! archive (gaps, a flagged discontinuity) -> the play router -> raw HTTP requests.
+//! DVR catch-up over HLS (task 10.3) and over HTTP-TS (task 10.4) with a real server on a
+//! loopback port: a synthetic archive (gaps, a flagged discontinuity) -> the play router ->
+//! raw HTTP requests.
 
 #![allow(clippy::unwrap_used, clippy::needless_pass_by_value)]
 
@@ -7,14 +8,16 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use async_trait::async_trait;
 use gammity_api::auth::PolicyDecider;
 use gammity_api::auth::sign_play_token;
 use gammity_api::{PlayState, router_with_play, serve_router};
 use gammity_config::ConfigStore;
+use gammity_core::access::{AccessDecider, AccessRequest, Decision};
 use gammity_core::{
     SessionProtocol, SessionRegistry, SourceRegistry, Supervisor, SupervisorConfig, TaskTracker,
 };
-use gammity_dvr::testing::{TempDir, segment};
+use gammity_dvr::testing::{TempDir, pattern, segment};
 use gammity_dvr::{DvrConfig, DvrHandle, DvrManager, PushOutcome, RetentionConfig};
 use gammity_output::PlayRegistry;
 use gammity_segment::KeyDeriver;
@@ -50,9 +53,13 @@ async fn get(addr: SocketAddr, path: &str) -> Reply {
 }
 
 async fn get_as(addr: SocketAddr, path: &str, agent: &str) -> Reply {
+    request(addr, "GET", path, agent).await
+}
+
+async fn request(addr: SocketAddr, method: &str, path: &str, agent: &str) -> Reply {
     let mut s = TcpStream::connect(addr).await.unwrap();
     let req = format!(
-        "GET {path} HTTP/1.1\r\nHost: test\r\nUser-Agent: {agent}\r\nConnection: close\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: test\r\nUser-Agent: {agent}\r\nConnection: close\r\n\r\n"
     );
     s.write_all(req.as_bytes()).await.unwrap();
     let mut raw = Vec::new();
@@ -82,6 +89,7 @@ fn now_ms() -> i64 {
 
 const CONFIG: &str = r#"{
   "version": 1,
+  "settings": { "dvr": { "max_exports": 2 } },
   "streams": [
     { "id": "news", "dvr": { "retention_h": 1, "max_clip_h": 1, "max_event_h": 1 },
       "inputs": [{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5000 }] },
@@ -98,6 +106,8 @@ const CONFIG: &str = r#"{
       "inputs": [{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5003 }] },
     { "id": "enc", "dvr": { "retention_h": 1, "encryption": { "method": "aes-128", "rotate_s": 600 } },
       "inputs": [{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5004 }] },
+    { "id": "big", "dvr": { "retention_h": 1 },
+      "inputs": [{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5006 }] },
     { "id": "plain",
       "inputs": [{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5005 }] }
   ]
@@ -144,6 +154,10 @@ fn record(manager: &DvrManager, name: &str, t0: i64) -> i64 {
 }
 
 async fn fixture(tag: &str) -> Fixture {
+    fixture_with(tag, None).await
+}
+
+async fn fixture_with(tag: &str, decider: Option<Arc<dyn AccessDecider>>) -> Fixture {
     let tmp = TempDir::new(tag);
     let config_path = tmp.path().join("gammity.json");
     std::fs::write(&config_path, CONFIG).unwrap();
@@ -164,7 +178,7 @@ async fn fixture(tag: &str) -> Fixture {
     let sessions = SessionRegistry::new();
     sessions
         .access()
-        .set(Arc::new(PolicyDecider::new(store.clone())));
+        .set(decider.unwrap_or_else(|| Arc::new(PolicyDecider::new(store.clone()))));
     let play = PlayRegistry::new(sessions.clone());
     let deriver = Arc::new(KeyDeriver::from_secret([7; 32]));
     play.hls_keys().set_deriver(Arc::clone(&deriver));
@@ -522,4 +536,468 @@ async fn encrypted_archive_round_trip() {
             .status,
         404
     );
+}
+
+// --- HTTP-TS: clip exports, timeshift streams and the status file (task 10.4) --------------
+
+/// The bytes of the synthetic segment `i` of `record`.
+fn segment_bytes(i: u64) -> Vec<u8> {
+    pattern(1880 + (i as usize % 3) * 188, i)
+}
+
+/// Opens a streaming request and reads until the response head is complete. Returns the
+/// socket, the head and the body bytes that came with it.
+async fn open_stream(addr: SocketAddr, path: &str) -> (TcpStream, String, Vec<u8>) {
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    let req = format!("GET {path} HTTP/1.1\r\nHost: test\r\nUser-Agent: stream/1.0\r\n\r\n");
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let n = tokio::time::timeout(WAIT, s.read(&mut buf))
+            .await
+            .expect("response head")
+            .unwrap();
+        assert!(n > 0, "closed before the head");
+        raw.extend_from_slice(&buf[..n]);
+        if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&raw[..end]).into_owned();
+            return (s, head, raw[end + 4..].to_vec());
+        }
+    }
+}
+
+/// Reads from a chunked stream until `want` payload bytes are in (chunk framing removed).
+async fn read_chunked(s: &mut TcpStream, mut raw: Vec<u8>, want: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        // Parse as many complete chunks as `raw` holds.
+        while let Some(eol) = raw.windows(2).position(|w| w == b"\r\n") {
+            let size =
+                usize::from_str_radix(std::str::from_utf8(&raw[..eol]).unwrap(), 16).unwrap();
+            if raw.len() < eol + 2 + size + 2 {
+                break;
+            }
+            out.extend_from_slice(&raw[eol + 2..eol + 2 + size]);
+            raw.drain(..eol + 2 + size + 2);
+        }
+        if out.len() >= want {
+            return out;
+        }
+        let n = tokio::time::timeout(WAIT, s.read(&mut buf))
+            .await
+            .expect("stream data")
+            .unwrap();
+        assert!(n > 0, "stream closed after {} bytes", out.len());
+        raw.extend_from_slice(&buf[..n]);
+    }
+}
+
+/// The payload of a complete chunked body.
+fn dechunk(mut raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    loop {
+        let eol = raw.windows(2).position(|w| w == b"\r\n").unwrap();
+        let size = usize::from_str_radix(std::str::from_utf8(&raw[..eol]).unwrap(), 16).unwrap();
+        if size == 0 {
+            return out;
+        }
+        out.extend_from_slice(&raw[eol + 2..eol + 2 + size]);
+        raw = &raw[eol + 2 + size + 2..];
+    }
+}
+
+async fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
+    let t = std::time::Instant::now();
+    while !f() {
+        assert!(t.elapsed() < Duration::from_secs(12), "timed out: {what}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_clip_export_is_an_exact_download_with_head_and_the_alias() {
+    let f = fixture("dvr-export").await;
+    let from_s = f.t0 / 1000;
+    let path = format!("/dvr/news/archive-{from_s}-60.ts");
+
+    // HEAD: the headers of the download, no body, no session.
+    let h = request(f.addr, "HEAD", &path, "head/1").await;
+    assert_eq!(h.status, 200, "{}", h.head);
+    assert!(h.body.is_empty());
+    assert!(f.sessions.snapshots().is_empty(), "a HEAD opens no session");
+
+    // Ten segments are exactly [t0, t0 + 60 s).
+    let want: Vec<u8> = (0..10).flat_map(segment_bytes).collect();
+    let r = get(f.addr, &path).await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!(r.header("content-type"), Some("video/mp2t"));
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+    assert_eq!(
+        r.header("content-disposition"),
+        Some(format!("attachment; filename=\"news-{from_s}-60.ts\"").as_str())
+    );
+    assert_eq!(
+        r.header("content-length"),
+        Some(want.len().to_string().as_str())
+    );
+    assert_eq!(r.body, want, "exactly the archived bytes");
+    assert_eq!(h.header("content-length"), r.header("content-length"));
+    assert_eq!(
+        h.header("content-disposition"),
+        r.header("content-disposition")
+    );
+
+    // The Flussonic alias is the same download.
+    let alias = get(f.addr, &format!("/news/archive-{from_s}-60.ts")).await;
+    assert_eq!(alias.body, want);
+    assert_eq!(
+        get(f.addr, &format!("/dvr/plain/archive-{from_s}-60.ts"))
+            .await
+            .status,
+        404
+    );
+
+    // A range that starts inside a segment snaps outward; the export is still complete.
+    let r = get(f.addr, &format!("/dvr/news/archive-{}-30.ts", from_s + 3)).await;
+    let want: Vec<u8> = (0..6).flat_map(segment_bytes).collect();
+    assert_eq!(r.body, want);
+    assert_eq!(
+        r.header("content-length"),
+        Some(want.len().to_string().as_str())
+    );
+
+    // Across the hole the length is unknown (a marker may be inserted), the data are there.
+    let r = get(f.addr, &format!("/dvr/news/archive-{}-70.ts", from_s + 114)).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.header("content-length"), None, "{}", r.head);
+    assert_eq!(r.header("transfer-encoding"), Some("chunked"));
+    let body = dechunk(&r.body);
+    let (first, last) = (segment_bytes(19), segment_bytes(20));
+    assert!(body.starts_with(&first) && body.ends_with(&last));
+    assert!(body.len() <= first.len() + last.len() + 188);
+    // A range that reaches past the live edge has no length either.
+    let r = get(
+        f.addr,
+        &format!("/dvr/news/archive-{}-300.ts", f.after_hole / 1000 + 100),
+    )
+    .await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.header("content-length"), None);
+
+    // Limits, empty ranges and methods.
+    assert_eq!(
+        get(f.addr, &format!("/dvr/news/archive-{from_s}-3601.ts"))
+            .await
+            .status,
+        400
+    );
+    assert_eq!(
+        get(
+            f.addr,
+            &format!("/dvr/news/archive-{}-60.ts", from_s - 7200)
+        )
+        .await
+        .status,
+        404
+    );
+    assert_eq!(request(f.addr, "POST", &path, "post/1").await.status, 405);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_timeshift_stream_sends_the_first_segment_at_once_and_then_waits() {
+    let f = fixture("dvr-timeshift").await;
+    // Starts in the last segment before the hole (6 s long): at once, then paced.
+    let from_s = f.t0 / 1000 + 114;
+    let (mut s, head, rest) =
+        open_stream(f.addr, &format!("/dvr/news/timeshift_abs-{from_s}.ts")).await;
+    let status: u16 = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+    assert_eq!(status, 200, "{head}");
+    let lower = head.to_ascii_lowercase();
+    assert!(lower.contains("content-type: video/mp2t"), "{head}");
+    assert!(lower.contains("transfer-encoding: chunked"), "{head}");
+    assert!(!lower.contains("content-length"), "{head}");
+    let seg = segment_bytes(19);
+    let t = std::time::Instant::now();
+    let got = read_chunked(&mut s, rest, seg.len()).await;
+    assert_eq!(got, seg);
+    assert!(
+        t.elapsed() < Duration::from_secs(3),
+        "the first segment comes at once"
+    );
+
+    // One HTTP-TS session with output dvr, counting what was sent.
+    let list: Vec<_> = f
+        .sessions
+        .snapshots()
+        .into_iter()
+        .filter(|x| x.stream.as_str() == "news")
+        .collect();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].output.as_str(), "dvr");
+    assert_eq!(list[0].protocol, SessionProtocol::HttpTs);
+    let session = f.sessions.get(list[0].id).unwrap();
+    wait_until("bytes counted", || {
+        session.bytes_sent.get() >= seg.len() as u64
+    })
+    .await;
+
+    // Nothing more for a while: the next segment is due after the 6 s of the first.
+    let mut buf = [0u8; 4096];
+    let more = tokio::time::timeout(Duration::from_secs(3), s.read(&mut buf)).await;
+    assert!(more.is_err(), "the next segment is not due yet");
+
+    // The client leaves: the session ends.
+    drop(s);
+    wait_until("the session ends", || f.sessions.snapshots().is_empty()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relative_timeshift_starts_at_the_live_edge_and_head_probes() {
+    let f = fixture("dvr-timeshift-rel").await;
+    // The newest segment ended about 10 s ago: a delay of 5 s is past the end of the archive.
+    let head = request(f.addr, "HEAD", "/dvr/news/timeshift_rel-5.ts", "head/1").await;
+    assert_eq!(head.status, 200, "{}", head.head);
+    assert_eq!(head.header("content-type"), Some("video/mp2t"));
+    assert!(head.body.is_empty());
+    assert!(f.sessions.snapshots().is_empty());
+
+    let (mut s, head, rest) = open_stream(f.addr, "/dvr/news/timeshift_rel-5.ts").await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    // The newest recorded segment (index 45).
+    let newest = segment_bytes(45);
+    let got = read_chunked(&mut s, rest, newest.len()).await;
+    assert_eq!(got, newest);
+    drop(s);
+
+    // Before the oldest data, within `max_event_h`: the stream starts at the oldest segment.
+    let (s, head, rest) = open_stream(
+        f.addr,
+        &format!("/dvr/news/timeshift_abs-{}.ts", f.t0 / 1000 - 1000),
+    )
+    .await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    let mut s = s;
+    let got = read_chunked(&mut s, rest, segment_bytes(0).len()).await;
+    assert_eq!(got, segment_bytes(0));
+    drop(s);
+    // Older than `max_event_h`: refused.
+    let before = f.t0 / 1000 - 7200;
+    assert_eq!(
+        get(f.addr, &format!("/dvr/news/timeshift_abs-{before}.ts"))
+            .await
+            .status,
+        400,
+        "older than max_event_h"
+    );
+    // The Flussonic alias.
+    let (s, head, _) = open_stream(f.addr, "/news/timeshift_rel-5.ts").await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    drop(s);
+    wait_until("sessions end", || f.sessions.snapshots().is_empty()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ts_forms_use_the_dvr_policy_with_protocol_http_ts() {
+    let f = fixture("dvr-ts-access").await;
+    let from_s = f.t0 / 1000;
+    let expires = u64::try_from(now_ms() / 1000 + 600).unwrap();
+    for file in [
+        format!("archive-{from_s}-60.ts"),
+        format!("timeshift_abs-{from_s}.ts"),
+        "timeshift_rel-60.ts".to_owned(),
+        "recording_status.json".to_owned(),
+    ] {
+        // Refused before anything about the archive is shown, also on HEAD.
+        let r = get(f.addr, &format!("/dvr/locked/{file}")).await;
+        assert_eq!(r.status, 401, "{file}: {}", r.text());
+        let r = request(f.addr, "HEAD", &format!("/dvr/locked/{file}"), "h/1").await;
+        assert_eq!(r.status, 401, "{file}");
+        assert_eq!(get(f.addr, &format!("/dvr/tok/{file}")).await.status, 401);
+        // `dvr.play` overrides the stricter stream policy.
+        let r = request(f.addr, "HEAD", &format!("/dvr/open/{file}"), "h/1").await;
+        assert_eq!(r.status, 200, "{file}");
+    }
+    let token = sign_play_token(SECRET.as_bytes(), "locked", expires, None);
+    let q = format!("?token={token}&expires={expires}");
+    let r = get(f.addr, &format!("/dvr/locked/archive-{from_s}-60.ts{q}")).await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!(
+        r.body.len(),
+        (0..10).map(|i| segment_bytes(i).len()).sum::<usize>()
+    );
+    // A token of another stream does not open it.
+    let other = sign_play_token(SECRET.as_bytes(), "tok", expires, None);
+    let r = get(
+        f.addr,
+        &format!("/dvr/locked/archive-{from_s}-60.ts?token={other}&expires={expires}"),
+    )
+    .await;
+    assert_eq!(r.status, 401);
+    // Without `dvr.play` the stream's policy applies.
+    let r = get(
+        f.addr,
+        &format!("/dvr/tok/archive-{from_s}-60.ts?token={other}&expires={expires}"),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.text());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn recording_status_lists_the_merged_ranges_and_the_state() {
+    let f = fixture("dvr-status").await;
+    let r = get(f.addr, "/dvr/news/recording_status.json").await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!(r.header("content-type"), Some("application/json"));
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+    let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(v["stream"], "news");
+    assert_eq!(v["state"], "recording");
+    let ranges = v["ranges"].as_array().unwrap();
+    // The hole splits the archive in two ranges (the flagged discontinuity does not).
+    assert_eq!(ranges.len(), 2, "{v}");
+    assert_eq!(ranges[0]["from"], f.t0 / 1000);
+    assert_eq!(ranges[0]["duration"], 120);
+    assert_eq!(ranges[1]["from"], f.after_hole / 1000);
+    assert_eq!(ranges[1]["duration"], 26 * 6);
+    // The alias, HEAD, and a stream without an archive.
+    let alias = get(f.addr, "/news/recording_status.json").await;
+    assert_eq!(alias.body, r.body);
+    let h = request(f.addr, "HEAD", "/dvr/news/recording_status.json", "h/1").await;
+    assert_eq!(h.status, 200);
+    assert_eq!(
+        h.header("content-length"),
+        Some(r.body.len().to_string().as_str())
+    );
+    assert!(h.body.is_empty());
+    assert_eq!(
+        get(f.addr, "/dvr/plain/recording_status.json").await.status,
+        404
+    );
+    // An archive that has no data yet: no ranges.
+    let r = get(f.addr, "/dvr/big/recording_status.json").await;
+    assert_eq!(r.status, 200);
+    let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(v["ranges"].as_array().unwrap().len(), 0);
+    assert_eq!(v["state"], "none");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn exports_are_limited_and_a_client_that_does_not_read_is_dropped() {
+    let f = fixture("dvr-export-limit").await;
+    // Three 12 MB segments, far more than the socket buffers hold.
+    let h = f
+        .manager
+        .open_archive("big", RetentionConfig::default())
+        .unwrap();
+    let start = (now_ms() - 60_000) / 1000 * 1000;
+    for i in 0..3u64 {
+        let t = start + i as i64 * 6000;
+        assert_eq!(
+            h.push(segment(12 * 1024 * 1024, 100 + i, 6000), t),
+            PushOutcome::Queued
+        );
+    }
+    h.flush().unwrap();
+    let path = format!("/dvr/big/archive-{}-18.ts", start / 1000);
+
+    // Two exports whose clients read nothing take both places (`max_exports` is 2).
+    let (c1, head, _) = open_stream(f.addr, &path).await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    let (c2, _, _) = open_stream(f.addr, &path).await;
+    wait_until("two sessions", || f.sessions.snapshots().len() == 2).await;
+    let from_s = f.t0 / 1000;
+    let r = get(f.addr, &format!("/dvr/news/archive-{from_s}-60.ts")).await;
+    assert_eq!(r.status, 429, "{}", r.text());
+    assert_eq!(r.header("retry-after"), Some("5"));
+    // A timeshift stream is not an export: the limit does not apply to it.
+    let (c3, head, _) = open_stream(f.addr, "/dvr/news/timeshift_rel-5.ts").await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    drop(c3);
+
+    // After the stall limit (5 s) the stuck clients are closed as slow consumers and their
+    // places are free again.
+    let t = std::time::Instant::now();
+    wait_until("the stuck exports end", || {
+        f.sessions
+            .snapshots()
+            .iter()
+            .all(|s| s.stream.as_str() != "big")
+    })
+    .await;
+    assert!(t.elapsed() >= Duration::from_secs(2), "{:?}", t.elapsed());
+    let r = get(f.addr, &format!("/dvr/news/archive-{from_s}-60.ts")).await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    drop((c1, c2));
+}
+
+/// Admits everybody with a session limit and re-checks; `revoke` turns the next re-check into
+/// a refusal.
+#[derive(Debug)]
+struct Supervised {
+    max: Option<Duration>,
+    recheck: Option<Duration>,
+    revoke: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[async_trait]
+impl AccessDecider for Supervised {
+    async fn decide(&self, request: &AccessRequest) -> Decision {
+        if request.recheck && self.revoke.load(std::sync::atomic::Ordering::SeqCst) {
+            return Decision::forbidden("revoked");
+        }
+        let mut d = Decision::allow(None);
+        d.max_duration = self.max;
+        d.recheck = self.recheck;
+        d
+    }
+}
+
+/// True when the peer has closed the connection (or reset it) within `within`.
+async fn closed_within(s: &mut TcpStream, within: Duration) -> bool {
+    let mut buf = [0u8; 65536];
+    let t = std::time::Instant::now();
+    while t.elapsed() < within {
+        match tokio::time::timeout(within - t.elapsed(), s.read(&mut buf)).await {
+            Ok(Ok(0) | Err(_)) => return true,
+            Ok(Ok(_)) => {}
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn timeshift_sessions_end_at_max_duration() {
+    let decider = Supervised {
+        max: Some(Duration::from_millis(800)),
+        recheck: None,
+        revoke: Arc::default(),
+    };
+    let f = fixture_with("dvr-ts-max", Some(Arc::new(decider))).await;
+    let (mut s, head, _) = open_stream(f.addr, "/dvr/news/timeshift_rel-5.ts").await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert_eq!(f.sessions.snapshots().len(), 1);
+    assert!(closed_within(&mut s, Duration::from_secs(5)).await);
+    wait_until("the session ends", || f.sessions.snapshots().is_empty()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn timeshift_sessions_are_rechecked_and_closed_when_revoked() {
+    let revoke = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let decider = Supervised {
+        max: None,
+        recheck: Some(Duration::from_millis(200)),
+        revoke: Arc::clone(&revoke),
+    };
+    let f = fixture_with("dvr-ts-recheck", Some(Arc::new(decider))).await;
+    let (mut s, head, _) = open_stream(f.addr, "/dvr/news/timeshift_rel-5.ts").await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    // Still admitted at the re-checks.
+    assert!(!closed_within(&mut s, Duration::from_millis(900)).await);
+    assert_eq!(f.sessions.snapshots().len(), 1);
+    revoke.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(closed_within(&mut s, Duration::from_secs(5)).await);
+    wait_until("the session ends", || f.sessions.snapshots().is_empty()).await;
 }

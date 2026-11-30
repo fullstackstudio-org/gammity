@@ -196,6 +196,22 @@ pub(super) async fn admit(
     output: &OutputId,
     protocol: AccessProtocol,
 ) -> Result<SegmentClient, Box<Response>> {
+    admit_probe(state, uri, headers, peer, stream, output, protocol, false).await
+}
+
+/// [`admit`] for a request that may only be asking whether the client could play (an HTTP
+/// `HEAD`): `probe` keeps a connection-counting decider from reserving a slot.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn admit_probe(
+    state: &PlayState,
+    uri: &Uri,
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+    stream: &StreamId,
+    output: &OutputId,
+    protocol: AccessProtocol,
+    probe: bool,
+) -> Result<SegmentClient, Box<Response>> {
     let remote = forwarded_client(peer, headers, &state.trusted_proxies.load());
     let ip = remote.map(|a| a.ip().to_canonical());
     let user_agent = headers
@@ -213,6 +229,7 @@ pub(super) async fn admit(
         .and_then(|v| v.to_str().ok())
         .map(|h| h.chars().take(MAX_USER_AGENT).collect());
     access.token.clone_from(&token);
+    access.probe = probe;
     access.user = state
         .auth
         .as_ref()

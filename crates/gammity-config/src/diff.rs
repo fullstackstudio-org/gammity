@@ -677,13 +677,15 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
         &mut process,
     );
     // The DVR manager is built once at start (directory, threads, disk limits).
-    // `flussonic_urls` is read on every request.
+    // `flussonic_urls` and `max_exports` are read on every request.
     field(
         crate::model::DvrSettings {
             flussonic_urls: true,
+            max_exports: 0,
             ..old.dvr.clone()
         } != crate::model::DvrSettings {
             flussonic_urls: true,
+            max_exports: 0,
             ..new.dvr.clone()
         },
         "dvr",
@@ -692,6 +694,11 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
     field(
         old.dvr.flussonic_urls != new.dvr.flussonic_urls,
         "dvr.flussonic_urls",
+        &mut live,
+    );
+    field(
+        old.dvr.max_exports != new.dvr.max_exports,
+        "dvr.max_exports",
         &mut live,
     );
     field(old.flush_ms != new.flush_ms, "flush_ms", &mut streams);

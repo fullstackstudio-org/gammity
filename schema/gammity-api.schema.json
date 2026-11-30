@@ -3276,12 +3276,20 @@
     "DvrUrlSet": {
       "description": "One set of catch-up URLs (paths with the token query, relative to a play listener).",
       "properties": {
+        "clip": {
+          "description": "Clip download of the range (`archive-{from}-{duration}.ts`): the whole range as one\nfile, unpaced.",
+          "type": "string"
+        },
         "event": {
           "description": "Growing playlist from the start of the range to the live edge\n(`index-{from}-now.m3u8`).",
           "type": "string"
         },
         "timeshift": {
           "description": "Sliding playlist delayed by `delay_s` (`timeshift_rel-{delay}.m3u8`).",
+          "type": "string"
+        },
+        "timeshift_ts": {
+          "description": "Continuous HTTP-TS stream delayed by `delay_s`, paced at real time\n(`timeshift_rel-{delay}.ts`).",
           "type": "string"
         },
         "vod": {
@@ -3292,7 +3300,9 @@
       "required": [
         "vod",
         "event",
-        "timeshift"
+        "timeshift",
+        "clip",
+        "timeshift_ts"
       ],
       "type": "object"
     },

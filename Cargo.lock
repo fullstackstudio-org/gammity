@@ -996,6 +996,7 @@ dependencies = [
  "crc32fast",
  "gammity-core",
  "gammity-segment",
+ "gammity-ts",
  "proptest",
  "rustix",
  "serde",

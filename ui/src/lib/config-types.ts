@@ -659,6 +659,10 @@ export interface DvrSettings {
    * at least 2 and at most 8. Sealing an extent hashes it with SHA-256, which limits two
    * threads to roughly 165 MB/s on a CPU without SHA extensions. */
   io_threads?: number | null;
+  /** Most clip exports (`archive-{from}-{duration}.ts`) that run at the same time, over all
+   * streams; one more is answered with 429. Timeshift streams (`timeshift_*.ts`) are not
+   * counted: they are paced at real time. Takes effect at once (no restart). */
+  max_exports?: number;
   /** All archives together stay below this many GB (the oldest extents go first). Default:
    * no limit besides `min_free_gb`. */
   max_size_gb?: number | null;

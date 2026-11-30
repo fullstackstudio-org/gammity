@@ -210,3 +210,21 @@ fn flussonic_urls_change_live() {
         vec!["settings.dvr"]
     );
 }
+
+#[test]
+fn max_exports_is_validated_and_changes_live() {
+    use gammity_config::diff::restart_required;
+    let a = load_str(r#"{ "version": 1 }"#).unwrap().config;
+    assert_eq!(a.settings.dvr.max_exports, 4);
+    let b = load_str(r#"{ "version": 1, "settings": { "dvr": { "max_exports": 9 } } }"#)
+        .unwrap()
+        .config;
+    assert_eq!(b.settings.dvr.max_exports, 9);
+    assert!(restart_required(&a.settings, &b.settings).is_empty());
+    // The default stays out of the file.
+    let plain = serde_json::to_value(&a.settings.dvr).unwrap();
+    assert!(plain.get("max_exports").is_none());
+    let mut c = base();
+    c["settings"] = json!({ "dvr": { "max_exports": 0 } });
+    assert_error(&c, "settings.dvr.max_exports", "between 1 and 64");
+}

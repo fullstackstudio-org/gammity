@@ -131,6 +131,13 @@ pub struct DvrSettings {
     #[serde(skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub flussonic_urls: bool,
+    /// Most clip exports (`archive-{from}-{duration}.ts`) that run at the same time, over all
+    /// streams; one more is answered with 429. Timeshift streams (`timeshift_*.ts`) are not
+    /// counted: they are paced at real time. Takes effect at once (no restart).
+    #[serde(skip_serializing_if = "d::dvr_max_exports::is")]
+    #[schemars(transform = d::dvr_max_exports::schema)]
+    #[schemars(range(min = 1, max = 64))]
+    pub max_exports: u32,
 }
 
 impl Default for DvrSettings {
@@ -142,6 +149,7 @@ impl Default for DvrSettings {
             max_size_gb: None,
             on_full: DvrOnFull::default(),
             flussonic_urls: true,
+            max_exports: d::dvr_max_exports::get(),
         }
     }
 }

@@ -1030,11 +1030,17 @@ export interface DvrStatus {
 
 /** One set of catch-up URLs (paths with the token query, relative to a play listener). */
 export interface DvrUrlSet {
+  /** Clip download of the range (`archive-{from}-{duration}.ts`): the whole range as one
+   * file, unpaced. */
+  clip: string;
   /** Growing playlist from the start of the range to the live edge
    * (`index-{from}-now.m3u8`). */
   event: string;
   /** Sliding playlist delayed by `delay_s` (`timeshift_rel-{delay}.m3u8`). */
   timeshift: string;
+  /** Continuous HTTP-TS stream delayed by `delay_s`, paced at real time
+   * (`timeshift_rel-{delay}.ts`). */
+  timeshift_ts: string;
   /** VOD playlist of the range (`index-{from}-{duration}.m3u8`). */
   vod: string;
 }

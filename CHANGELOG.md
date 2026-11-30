@@ -9,6 +9,15 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- DVR timeshift and clip export over HTTP-TS: `timeshift_abs-{from}.ts` and `timeshift_rel-{seconds}.ts` below
+  `/dvr/{stream}/` (and the Flussonic alias) stream the archive as plain MPEG-TS at real time, the first segment at
+  once and then one per segment duration, following the recording at the live edge and marking gaps with a packet with
+  `discontinuity_indicator`; `archive-{from}-{duration}.ts` downloads a range unpaced with `Content-Disposition`
+  and, when the range is complete, `Content-Length`. `settings.dvr.max_exports` (default 4) limits concurrent
+  exports (429). Streams and exports are sessions with protocol `http_ts` and output `dvr` with `max_duration` and
+  re-checks, `HEAD` is supported, a client that does not read is closed as a slow consumer, and each request reads one
+  segment at a time. `recording_status.json` lists the state and the recorded ranges. `POST /streams/{id}/dvr/urls`
+  also returns `clip` and `timeshift_ts` addresses and the dashboard offers *Download clip*. See docs/dvr.md.
 - DVR catch-up over HLS: the archive of a stream plays at `/dvr/{stream}/` as a VOD playlist
   (`index-{from}-{duration}.m3u8`, `archive-...`), a growing EVENT playlist (`index-{from}-now.m3u8`,
   `timeshift_abs-{from}.m3u8`) and a sliding timeshift playlist (`timeshift_rel-{seconds}.m3u8`), with the archived

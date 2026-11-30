@@ -2327,6 +2327,14 @@
             "null"
           ]
         },
+        "max_exports": {
+          "default": 4,
+          "description": "Most clip exports (`archive-{from}-{duration}.ts`) that run at the same time, over all\nstreams; one more is answered with 429. Timeshift streams (`timeshift_*.ts`) are not\ncounted: they are paced at real time. Takes effect at once (no restart).",
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
         "max_size_gb": {
           "description": "All archives together stay below this many GB (the oldest extents go first). Default:\nno limit besides `min_free_gb`.",
           "format": "uint32",
