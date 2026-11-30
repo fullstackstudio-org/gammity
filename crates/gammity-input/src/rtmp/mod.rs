@@ -32,6 +32,7 @@ use gammity_core::stats::Counter;
 use gammity_core::{
     Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus, StreamId, TsChunk,
 };
+use gammity_rtmp::session::CODE_PUBLISH_BAD_NAME;
 use gammity_rtmp::{ServerSession, SessionEvent};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::Instant;
@@ -40,7 +41,10 @@ pub use caller::{RtmpCallerFactory, RtmpCallerStats};
 pub use registry::{
     RtmpListenerStatus, RtmpNameInfo, RtmpPublisherInfo, RtmpRegistry, RtmpSnapshot,
 };
-pub use server::{RtmpServer, RtmpServerConfig, RtmpServerListener};
+pub use server::{
+    FAILED_PUBLISH_WINDOW, MAX_FAILED_PUBLISHES, RtmpServer, RtmpServerConfig, RtmpServerListener,
+    admission_slots,
+};
 /// The TLS acceptor type of RTMPS listeners.
 pub use tokio_rustls::TlsAcceptor;
 
@@ -275,6 +279,7 @@ async fn drive(mut p: Publisher, stall: Duration, stats: &RtmpStats, ctx: &Sourc
         // Events the session produced (also the ones buffered during admission).
         let mut got_media = false;
         let mut stopped = false;
+        let mut failed = None;
         while let Some(event) = p.session.poll_event() {
             match event {
                 SessionEvent::Media(m) => {
@@ -286,8 +291,22 @@ async fn drive(mut p: Publisher, stall: Duration, stats: &RtmpStats, ctx: &Sourc
                     }
                 }
                 SessionEvent::StreamEnded { .. } => stopped = true,
+                // One publish per connection: a second one is refused (left unanswered, the
+                // session would wait for a decision and stop reading).
+                SessionEvent::PublishRequest { stream_id, .. } => {
+                    if let Err(e) = p.session.reject_publish(
+                        stream_id,
+                        CODE_PUBLISH_BAD_NAME,
+                        "this connection is already publishing",
+                    ) {
+                        failed = Some(format!("protocol error: {e}"));
+                    }
+                }
                 _ => {}
             }
+        }
+        if let Some(reason) = failed {
+            break Ended::Lost(reason);
         }
         if got_media {
             deadline = Instant::now() + stall;

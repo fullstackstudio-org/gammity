@@ -36,6 +36,14 @@ fn input() -> RtmpInput {
 }
 
 async fn server(registry: &RtmpRegistry) -> (RtmpServer, SocketAddr) {
+    server_with(registry, 16, 8).await
+}
+
+async fn server_with(
+    registry: &RtmpRegistry,
+    max_connections: usize,
+    max_connections_per_ip: usize,
+) -> (RtmpServer, SocketAddr) {
     let server = RtmpServer::start(
         RtmpServerConfig {
             listeners: vec![RtmpServerListener {
@@ -43,8 +51,8 @@ async fn server(registry: &RtmpRegistry) -> (RtmpServer, SocketAddr) {
                 tls: None,
             }],
             app: "live".into(),
-            max_connections: 16,
-            max_connections_per_ip: 8,
+            max_connections,
+            max_connections_per_ip,
         },
         registry.clone(),
         AccessGate::default(),
@@ -288,7 +296,8 @@ async fn wrong_key_unknown_name_and_application_are_refused() {
     for (path, code) in [
         ("live/test?key=nope", "NetStream.Publish.Unauthorized"),
         ("live/test", "NetStream.Publish.Unauthorized"),
-        ("live/other?key=x", "NetStream.Publish.BadName"),
+        // An unknown name is refused like a wrong key, so names cannot be probed.
+        ("live/other?key=x", "NetStream.Publish.Unauthorized"),
         ("other/test?key=x", "NetConnection.Connect.Rejected"),
     ] {
         match connect(addr, path).await {
@@ -313,5 +322,217 @@ async fn a_silent_connection_is_dropped_after_the_admission_timeout() {
         .await
         .expect("closed by the server");
     assert!(matches!(read, Ok(0) | Err(_)));
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn repeated_failed_publishes_back_off() {
+    let rtmp = RtmpRegistry::default();
+    let sources = registry();
+    let _sub = subscribe(&sources, RtmpFactory::new("s1", &input(), &rtmp).unwrap());
+    wait_registered(&rtmp, "test").await;
+    let (server, addr) = server(&rtmp).await;
+    for i in 0..gammity_input::rtmp::MAX_FAILED_PUBLISHES {
+        let path = if i % 2 == 0 {
+            "live/test?key=guess".to_owned()
+        } else {
+            format!("live/nope{i}?key=x")
+        };
+        match connect(addr, &path).await {
+            Outcome::Rejected(code) => assert_eq!(code, "NetStream.Publish.Unauthorized"),
+            Outcome::Publishing(_) => panic!("{path} admitted"),
+        }
+    }
+    // The right key is refused too while the address backs off, the same way.
+    match connect(addr, &format!("live/test?key={KEY}")).await {
+        Outcome::Rejected(code) => assert_eq!(code, "NetStream.Publish.Unauthorized"),
+        Outcome::Publishing(_) => panic!("admitted during the backoff"),
+    }
+    assert_eq!(rtmp.publisher_count(), 0);
+    server.stop().await;
+}
+
+/// Whether the server closes `socket` (refused) rather than keeping it open (taken into
+/// admission).
+async fn closed_by_server(socket: &mut TcpStream) -> bool {
+    let mut buf = [0u8; 64];
+    matches!(
+        tokio::time::timeout(Duration::from_millis(500), socket.read(&mut buf)).await,
+        Ok(Ok(0) | Err(_))
+    )
+}
+
+/// Opens `want` connections that stay open; panics if one is refused.
+async fn hold(addr: SocketAddr, want: usize) -> Vec<TcpStream> {
+    let mut held = Vec::new();
+    for _ in 0..want {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        assert!(!closed_by_server(&mut s).await, "refused too early");
+        held.push(s);
+    }
+    held
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn connections_in_admission_do_not_lock_out_admitted_publishers() {
+    let rtmp = RtmpRegistry::default();
+    let sources = registry();
+    let _sub = subscribe(&sources, RtmpFactory::new("s1", &input(), &rtmp).unwrap());
+    wait_registered(&rtmp, "test").await;
+    // 4 connections, 2 of them in admission at most.
+    let (server, addr) = server_with(&rtmp, 4, 8).await;
+    let idle = hold(addr, 2).await;
+    let mut third = TcpStream::connect(addr).await.unwrap();
+    assert!(
+        closed_by_server(&mut third).await,
+        "a third connection in admission"
+    );
+    drop(idle);
+    // A publisher gets in once the idle connections are gone ...
+    let deadline = Instant::now() + TIMEOUT;
+    let publisher = loop {
+        match connect(addr, &format!("live/test?key={KEY}")).await {
+            Outcome::Publishing(p) => break p,
+            Outcome::Rejected(code) => {
+                assert!(Instant::now() < deadline, "never admitted: {code}");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    };
+    // ... and gives its admission slot back: two connections fit in admission next to it,
+    // a third does not.
+    let idle = hold(addr, 2).await;
+    let mut extra = TcpStream::connect(addr).await.unwrap();
+    assert!(closed_by_server(&mut extra).await, "admission is full");
+    assert_eq!(rtmp.publisher_count(), 1);
+    drop((idle, publisher));
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn connections_per_address_are_limited() {
+    let rtmp = RtmpRegistry::default();
+    let (server, addr) = server_with(&rtmp, 16, 2).await;
+    let held = hold(addr, 2).await;
+    let mut third = TcpStream::connect(addr).await.unwrap();
+    assert!(closed_by_server(&mut third).await, "per address");
+    drop(held);
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        if !closed_by_server(&mut s).await {
+            break;
+        }
+        assert!(Instant::now() < deadline, "slots never released");
+    }
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_publish_on_the_same_connection_is_refused() {
+    use gammity_rtmp::{ChunkWriter, Command, message_type};
+    let rtmp = RtmpRegistry::default();
+    let sources = registry();
+    let mut sub = subscribe(&sources, RtmpFactory::new("s1", &input(), &rtmp).unwrap());
+    wait_registered(&rtmp, "test").await;
+    let (server, addr) = server(&rtmp).await;
+    let Outcome::Publishing(publisher) = connect(addr, &format!("live/test?key={KEY}")).await
+    else {
+        panic!("publish refused");
+    };
+    let TestPublisher {
+        mut socket,
+        mut session,
+    } = *publisher;
+    // createStream and a publish on the new stream, written on chunk streams the session
+    // does not use (fresh headers) and small enough for one chunk.
+    let mut w = ChunkWriter::new();
+    let mut raw = Vec::new();
+    let create = Command::CreateStream {
+        transaction_id: 90.0,
+    };
+    w.write_parts(
+        10,
+        0,
+        message_type::COMMAND_AMF0,
+        0,
+        &create.encode(),
+        &mut raw,
+    )
+    .unwrap();
+    let publish = Command::Publish {
+        transaction_id: 91.0,
+        name: format!("test?key={KEY}"),
+        publish_type: "live".into(),
+    };
+    w.write_parts(
+        11,
+        0,
+        message_type::COMMAND_AMF0,
+        2,
+        &publish.encode(),
+        &mut raw,
+    )
+    .unwrap();
+    socket.write_all(&raw).await.unwrap();
+    // The server answers BadName on stream 2 ...
+    let mut buf = vec![0u8; 16 * 1024];
+    let code = tokio::time::timeout(TIMEOUT, async {
+        loop {
+            let n = socket.read(&mut buf).await.unwrap();
+            assert!(n > 0, "closed");
+            session.push(&buf[..n]).unwrap();
+            while let Some(ev) = session.poll_event() {
+                if let SessionEvent::Status {
+                    stream_id: 2,
+                    status,
+                } = ev
+                {
+                    return status.code;
+                }
+            }
+        }
+    })
+    .await
+    .expect("an answer to the second publish");
+    assert_eq!(code, "NetStream.Publish.BadName");
+    // ... and keeps serving the first publish (the client session counts itself failed
+    // after the error, so the media goes out through the plain writer, in small messages).
+    let mut raw = Vec::new();
+    let header = VideoPacket::SequenceStart {
+        codec: VideoCodec::Avc,
+        config: avcc(),
+    }
+    .to_vec(false)
+    .unwrap();
+    w.write_parts(12, 0, message_type::VIDEO, 1, &header, &mut raw)
+        .unwrap();
+    for i in 0..50u32 {
+        let key = i % 25 == 0;
+        let nal: Vec<u8> = if key {
+            vec![0x65, 1, 2, 3]
+        } else {
+            vec![0x41, 4, 5]
+        };
+        let frame = VideoPacket::CodedFrames {
+            codec: VideoCodec::Avc,
+            frame_type: if key {
+                VideoFrameType::Key
+            } else {
+                VideoFrameType::Inter
+            },
+            composition_time_ms: 0,
+            data: length_prefixed(&nal),
+        }
+        .to_vec(false)
+        .unwrap();
+        w.write_parts(12, i * 40, message_type::VIDEO, 1, &frame, &mut raw)
+            .unwrap();
+    }
+    socket.write_all(&raw).await.unwrap();
+    let (ts, _, _) = collect(&mut sub, 1 << 20, Duration::from_secs(4)).await;
+    assert!(!ts.is_empty(), "media after the refused second publish");
+    assert_eq!(rtmp.publisher_count(), 1);
+    drop(socket);
     server.stop().await;
 }

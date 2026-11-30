@@ -112,6 +112,34 @@ All notable changes to gammity are documented in this file. The format is based 
   with Delete and Save, and the Config section groups the settings in two-column cards. The dark theme and its toggle
   are gone, and the dashboard no longer loads the Barlow fonts. Old addresses keep working.
 
+### Fixed
+
+- RTMP push output: an input switch with a timestamp jump starts one new timeline for audio and video, keeping their
+  offset; folding the jump per track caused a lip-sync error.
+- RTMP ingest: a second `publish` on an admitted connection is refused instead of stalling the connection until the
+  media timeout.
+- RTMP ingest: a backlog of more than 5 s whose only keyframe is the oldest frame waiting is dropped (video waits for
+  the next keyframe) instead of dropping nothing and resetting the pacing on every frame.
+
+### Security
+
+- RTMP server: an unauthenticated client can no longer make gammity allocate gigabytes. Until a publish is admitted,
+  messages are limited to 64 KiB, partly received messages to 128 KiB and commands to 1024 AMF values (data messages
+  are not decoded); admitted publishers may send media up to 8 MiB and commands and `onMetaData` up to 1 MiB. The AMF
+  decoder has a value budget and never reserves memory from a count the peer announces, and the chunk reader grows a
+  partial message as its chunks arrive instead of reserving the announced length.
+- RTMP server: at most half of `max_connections` may be in admission, so connections that never publish cannot lock
+  reconnecting publishers out; `max_connections_per_ip` counts an IPv6 /64 (and an IPv4-mapped address as IPv4) as one
+  client.
+- RTMP server: 5 failed publishes (unknown name or wrong key) from one client network within a minute refuse it for
+  the rest of that minute; an unknown name and a wrong key get the same answer (`NetStream.Publish.Unauthorized`), so
+  names cannot be probed. Stream keys shorter than 16 characters get a validation warning.
+- RTMP: the stream key no longer shows in `Debug` output of RTMP URLs and client settings, nor in the
+  `NetStream.Publish.Start` description.
+- HLS encryption: the secret is written through a temporary file with a random name (a stale file of a crashed PID 1
+  in a container no longer fails the next start), and a secret or key directory open to other users is logged as a
+  warning.
+
 ## [0.2.0] - 2026-11-29
 
 ### Added

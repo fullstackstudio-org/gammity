@@ -32,6 +32,9 @@ pub enum RtmpError {
     /// AMF0 objects or arrays were nested deeper than the limit.
     #[error("AMF0 nesting too deep")]
     AmfTooDeep,
+    /// A message held more AMF0 values than the decoder's budget allows.
+    #[error("too many AMF0 values in one message")]
+    AmfTooManyValues,
     /// A command or data message did not have the expected shape.
     #[error("invalid command: {0}")]
     InvalidCommand(&'static str),

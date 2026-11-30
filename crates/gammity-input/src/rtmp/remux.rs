@@ -20,7 +20,9 @@
 //!   frame released): a publisher that sends faster than real time (ffmpeg without `-re`) is
 //!   not passed on in bursts. Once the frames waiting span more than [`MAX_BACKLOG`], the
 //!   queue drops everything before the newest video keyframe (the newest frame for
-//!   audio-only) and anchors again, so nothing is buffered without bound. After a stall of
+//!   audio-only) and anchors again, so nothing is buffered without bound. When that keyframe
+//!   is the oldest frame waiting (a GOP longer than the backlog), the whole queue goes and
+//!   video waits for the next keyframe. After a stall of
 //!   the publisher, frames that are late go out at once, but at most [`LATE_REANCHOR`] worth;
 //!   the pace is anchored again from there.
 //! - **Unsupported codecs** (MP3, VP6, AV1, ...) are reported once per connection and that
@@ -421,23 +423,31 @@ impl FlvRemux {
     }
 
     /// Drops the queue up to the newest video keyframe (or the newest frame without video).
+    ///
+    /// When that keyframe is the oldest frame waiting, keeping it would keep the whole
+    /// backlog (and drop nothing on every later frame): the queue is dropped entirely and
+    /// video waits for the next keyframe.
     fn drop_backlog(&mut self) {
         let keep_from = if self.video.is_some() {
             self.queue
                 .iter()
                 .rposition(|f| f.track == Track::Video && f.keyframe)
+                .filter(|&i| i > 0)
         } else {
             self.queue.len().checked_sub(1)
         };
         let keep_from = match keep_from {
             Some(i) => i,
             None => {
-                // No keyframe to start from: wait for the next one.
+                // No later keyframe to start from: wait for the next one.
                 self.waiting_for_keyframe = true;
                 self.queue.len()
             }
         };
         let dropped = self.queue.drain(..keep_from).count();
+        if dropped == 0 {
+            return;
+        }
         self.queue_bytes = self.queue.iter().map(|f| f.data.len()).sum();
         self.stats.dropped_frames.add(dropped as u64);
         self.anchor = None;
@@ -872,6 +882,28 @@ mod tests {
         );
         // Never more than the backlog limit waits.
         assert!(r.queued() <= 5 * 25 + 1, "{}", r.queued());
+    }
+
+    #[test]
+    fn a_gop_longer_than_the_backlog_is_dropped_whole() {
+        let t0 = Instant::now();
+        let stats = Arc::new(PublisherStats::default());
+        let mut r = FlvRemux::new(Arc::clone(&stats), t0);
+        // Video only, within the header wait: nothing is released, so the only keyframe of
+        // a 10 s GOP stays the oldest frame waiting.
+        r.media(MediaKind::Video, 0, &avc_header(), t0);
+        for i in 0..250u32 {
+            r.media(MediaKind::Video, i * 40, &avc_frame(i == 0, 0), t0);
+        }
+        // Once it spanned more than 5 s the backlog went whole (it used to drop nothing and
+        // re-anchor the pacing on every later frame); the rest waits for the next keyframe.
+        assert_eq!(stats.dropped_frames.get(), 127);
+        assert_eq!(r.queued(), 0);
+        // The next keyframe starts video again.
+        r.media(MediaKind::Video, 10_000, &avc_frame(true, 0), t0);
+        r.media(MediaKind::Video, 10_040, &avc_frame(false, 0), t0);
+        assert_eq!(r.queued(), 2);
+        assert_eq!(stats.keyframes.get(), 2);
     }
 
     #[test]

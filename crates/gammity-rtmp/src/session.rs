@@ -17,7 +17,7 @@ use std::collections::VecDeque;
 use bytes::Bytes;
 
 use crate::amf0::{Amf0Object, Amf0Value};
-use crate::chunk::{ChunkReader, ChunkWriter, Message};
+use crate::chunk::{ChunkLimits, ChunkReader, ChunkWriter, Message};
 use crate::command::{Command, DataMessage, Status};
 use crate::control::{BandwidthLimit, ControlMessage, UserControlEvent};
 use crate::error::RtmpError;
@@ -39,8 +39,31 @@ const CSID_VIDEO: u32 = 6;
 const DEFAULT_WINDOW: u32 = 2_500_000;
 /// Maximum number of message streams one connection may create on our server.
 const MAX_STREAMS: usize = 8;
-/// Maximum unparsed input a server session buffers while it waits for a caller decision.
-const MAX_BUFFER_WHILE_PENDING: usize = 2 * crate::MAX_MESSAGE_SIZE as usize;
+/// Largest message a server accepts before a publish was admitted (64 KiB): `connect`,
+/// `createStream` and `publish` of real encoders are a few hundred bytes.
+pub const PRE_PUBLISH_MAX_MESSAGE: u32 = 64 * 1024;
+/// Most announced bytes of partially received messages before a publish was admitted.
+pub const PRE_PUBLISH_MAX_PARTIAL: usize = 2 * PRE_PUBLISH_MAX_MESSAGE as usize;
+/// Most AMF0 values one command or data message may hold before a publish was admitted.
+pub const PRE_PUBLISH_MAX_AMF_VALUES: usize = 1024;
+/// Largest command or data message (`onMetaData`) of an admitted publisher (1 MiB). Media
+/// messages may be up to [`crate::MAX_MESSAGE_SIZE`].
+pub const MAX_COMMAND_MESSAGE: u32 = 1024 * 1024;
+/// Most AMF0 values one command or data message of an admitted publisher may hold.
+pub const MAX_AMF_VALUES: usize = crate::amf0::DEFAULT_MAX_VALUES;
+
+/// Chunk reader limits of a server session before a publish was admitted.
+const PRE_PUBLISH_LIMITS: ChunkLimits = ChunkLimits {
+    max_media_message: PRE_PUBLISH_MAX_MESSAGE,
+    max_other_message: PRE_PUBLISH_MAX_MESSAGE,
+    max_partial_bytes: PRE_PUBLISH_MAX_PARTIAL,
+};
+/// Chunk reader limits of a server session once a publish was admitted.
+const PUBLISHING_LIMITS: ChunkLimits = ChunkLimits {
+    max_media_message: crate::MAX_MESSAGE_SIZE,
+    max_other_message: MAX_COMMAND_MESSAGE,
+    max_partial_bytes: 2 * crate::MAX_MESSAGE_SIZE as usize,
+};
 
 /// `onStatus` code for a publish name that is unknown or already taken.
 pub const CODE_PUBLISH_BAD_NAME: &str = "NetStream.Publish.BadName";
@@ -281,11 +304,29 @@ impl Default for ServerConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum ServerStream {
     Created,
     PublishPending { name: String },
     Publishing { name: String },
+}
+
+impl std::fmt::Debug for ServerStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The publish name without its query: the query carries the stream key.
+        let shown = |name: &str| crate::url::split_stream_name(name).0.to_owned();
+        match self {
+            Self::Created => f.write_str("Created"),
+            Self::PublishPending { name } => f
+                .debug_struct("PublishPending")
+                .field("name", &shown(name))
+                .finish(),
+            Self::Publishing { name } => f
+                .debug_struct("Publishing")
+                .field("name", &shown(name))
+                .finish(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -305,25 +346,53 @@ pub struct ServerSession {
     connect: ConnectState,
     streams: Vec<(u32, ServerStream)>,
     next_stream_id: u32,
+    /// A publish was admitted: the peer gets the full message limits.
+    admitted: bool,
 }
 
 impl ServerSession {
     /// A new session waiting for the client's C0+C1.
+    ///
+    /// Until a publish is admitted ([`accept_publish`](Self::accept_publish)) the peer is
+    /// unauthenticated and held to small limits: messages up to [`PRE_PUBLISH_MAX_MESSAGE`],
+    /// [`PRE_PUBLISH_MAX_PARTIAL`] bytes partially received and [`PRE_PUBLISH_MAX_AMF_VALUES`]
+    /// values per command. Afterwards media may be up to [`crate::MAX_MESSAGE_SIZE`] and
+    /// commands and data up to [`MAX_COMMAND_MESSAGE`] with [`MAX_AMF_VALUES`] values.
     pub fn new(config: ServerConfig) -> Self {
+        let mut conn = Conn::new();
+        conn.reader.set_limits(PRE_PUBLISH_LIMITS);
         Self {
             handshake: ServerHandshake::new(config.epoch, config.seed),
             config,
-            conn: Conn::new(),
+            conn,
             connect: ConnectState::Waiting,
             streams: Vec::new(),
             next_stream_id: 1,
+            admitted: false,
         }
+    }
+
+    /// Most AMF0 values one command or data message may hold now.
+    fn amf_budget(&self) -> usize {
+        if self.admitted {
+            MAX_AMF_VALUES
+        } else {
+            PRE_PUBLISH_MAX_AMF_VALUES
+        }
+    }
+
+    /// Most unparsed input buffered while a caller decision is pending: two messages of the
+    /// current limit plus slack for the chunk headers.
+    fn max_buffer_while_pending(&self) -> usize {
+        let limits = self.conn.reader.limits();
+        2 * limits.max_media_message.max(limits.max_other_message) as usize + 64 * 1024
     }
 
     /// Feeds received bytes. Errors are protocol errors: close the connection.
     ///
     /// While a `ConnectRequest` or `PublishRequest` waits for an answer, later messages stay
-    /// buffered (up to 16 MiB) and are processed once the caller accepts or rejects.
+    /// buffered (about two messages' worth of the current limits) and are processed once the
+    /// caller accepts or rejects.
     pub fn push(&mut self, input: &[u8]) -> Result<(), RtmpError> {
         if self.handshake.is_done() {
             self.conn.reader.push(input);
@@ -352,7 +421,8 @@ impl ServerSession {
             };
             self.handle(&msg)?;
         }
-        if self.awaiting_decision() && self.conn.reader.buffered() > MAX_BUFFER_WHILE_PENDING {
+        if self.awaiting_decision() && self.conn.reader.buffered() > self.max_buffer_while_pending()
+        {
             return Err(RtmpError::ResourceLimit);
         }
         self.conn.acknowledge()
@@ -453,15 +523,21 @@ impl ServerSession {
             .send_control(&ControlMessage::UserControl(UserControlEvent::StreamBegin(
                 stream_id,
             )))?;
+        // The name without its query: the query carries the stream key.
+        let (shown, _) = crate::url::split_stream_name(&name);
         self.conn.send_command(
             stream_id,
             &Command::on_status(
                 "status",
                 "NetStream.Publish.Start",
-                &format!("{name} is now published."),
+                &format!("{shown} is now published."),
             ),
         )?;
         self.set_stream(stream_id, ServerStream::Publishing { name });
+        if !self.admitted {
+            self.admitted = true;
+            self.conn.reader.set_limits(PUBLISHING_LIMITS);
+        }
         self.process()
     }
 
@@ -518,13 +594,19 @@ impl ServerSession {
     fn handle(&mut self, msg: &Message) -> Result<(), RtmpError> {
         match msg.type_id {
             message_type::COMMAND_AMF0 | message_type::COMMAND_AMF3 => {
-                let cmd = Command::decode_message(msg.type_id, &msg.payload)?;
+                let cmd =
+                    Command::decode_message_bounded(msg.type_id, &msg.payload, self.amf_budget())?;
                 self.handle_command(msg.stream_id, cmd)
             }
             message_type::DATA_AMF0 | message_type::DATA_AMF3 => {
-                // Data messages are informational: a malformed one is ignored.
+                // Data messages are informational: a malformed one is ignored (and only
+                // decoded for a stream that publishes).
                 if self.is_publishing(msg.stream_id)
-                    && let Ok(data) = DataMessage::decode_message(msg.type_id, &msg.payload)
+                    && let Ok(data) = DataMessage::decode_message_bounded(
+                        msg.type_id,
+                        &msg.payload,
+                        self.amf_budget(),
+                    )
                     && let Some(value) = data.metadata()
                 {
                     self.conn.events.push_back(SessionEvent::Metadata {
@@ -713,7 +795,9 @@ pub enum ClientRole {
 }
 
 /// Settings for a [`ClientSession`].
-#[derive(Debug, Clone)]
+///
+/// Its `Debug` output redacts `stream` (which may be the stream key or carry one).
+#[derive(Clone)]
 pub struct ClientConfig {
     /// Play or publish.
     pub role: ClientRole,
@@ -733,6 +817,22 @@ pub struct ClientConfig {
     pub epoch: u32,
     /// Seed for the handshake random bytes.
     pub seed: u64,
+}
+
+impl std::fmt::Debug for ClientConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientConfig")
+            .field("role", &self.role)
+            .field("tc_url", &self.tc_url)
+            .field("app", &self.app)
+            .field("stream", &crate::url::Redacted)
+            .field("flash_ver", &self.flash_ver)
+            .field("chunk_size", &self.chunk_size)
+            .field("buffer_ms", &self.buffer_ms)
+            .field("epoch", &self.epoch)
+            .field("seed", &self.seed)
+            .finish()
+    }
 }
 
 impl ClientConfig {
