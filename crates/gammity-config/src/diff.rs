@@ -17,7 +17,8 @@
 //! - anything else (inputs, processing, on_demand, ...): [`StreamChange::Restart`];
 //! - new or newly enabled: [`StreamChange::Add`]; gone or disabled: [`StreamChange::Remove`].
 //!
-//! Global sections: `users`, `api_tokens`, `auth`, `logging`, `epg` and `monitoring` are applied live;
+//! Global sections: `users`, `api_tokens`, `auth`, `packages`, `logging`, `epg` and `monitoring` are applied
+//! live (so is `settings.geoip`: the database is read again);
 //! `http` rebinds listeners; `settings.flush_ms` restarts every running stream (it is a
 //! datapath tunable); `settings.failover` is applied live (the failover controllers of the
 //! running streams get the new values); `settings.threads` and the bus sizes need a process
@@ -154,6 +155,8 @@ pub enum Section {
     Http,
     /// `auth`.
     Auth,
+    /// `packages`.
+    Packages,
     /// `users`.
     Users,
     /// `api_tokens`.
@@ -182,6 +185,7 @@ impl Section {
             Self::Settings => "settings",
             Self::Http => "http",
             Self::Auth => "auth",
+            Self::Packages => "packages",
             Self::Users => "users",
             Self::ApiTokens => "api_tokens",
             Self::Logging => "logging",
@@ -503,6 +507,11 @@ fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
         SectionAction::RebindListeners,
     );
     whole(Section::Auth, old.auth != new.auth, SectionAction::Live);
+    whole(
+        Section::Packages,
+        old.packages != new.packages,
+        SectionAction::Live,
+    );
     whole(Section::Users, old.users != new.users, SectionAction::Live);
     whole(
         Section::ApiTokens,
@@ -661,6 +670,7 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
         &mut live,
     );
     field(old.sessions != new.sessions, "sessions", &mut live);
+    field(old.geoip != new.geoip, "geoip", &mut live);
     for (action, fields) in [
         (SectionAction::ProcessRestartRequired, process),
         (SectionAction::RestartStreams, streams),

@@ -189,6 +189,7 @@ mod tests {
             Level::Operate
         );
         assert_eq!(required(&Method::GET, "/rtmp"), Level::Read);
+        assert_eq!(required(&Method::GET, "/geoip"), Level::Read);
         assert_eq!(required(&Method::POST, "/bulk/sessions"), Level::Operate);
         assert_eq!(
             required(&Method::POST, "/bulk/streams/plan"),

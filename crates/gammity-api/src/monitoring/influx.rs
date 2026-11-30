@@ -373,6 +373,7 @@ mod tests {
             user: Some("ann smith".into()),
             packages: Vec::new(),
             ip: Some("203.0.113.9".into()),
+            country: None,
             user_agent: Some("VLC".into()),
             started_at: "2026-11-28T11:23:20.000Z".into(),
             ended_at: "2026-11-28T11:24:55.400Z".into(),

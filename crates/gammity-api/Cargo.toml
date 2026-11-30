@@ -30,6 +30,7 @@ gammity-input.workspace = true
 gammity-output.workspace = true
 gammity-ts.workspace = true
 getrandom.workspace = true
+maxminddb.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 rust-embed.workspace = true

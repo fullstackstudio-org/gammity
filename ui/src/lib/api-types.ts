@@ -1116,6 +1116,26 @@ export interface EsRow {
 /** Inner FEC / code rate. */
 export type Fec = "auto" | "none" | "1/2" | "1/3" | "1/4" | "2/3" | "2/5" | "3/4" | "3/5" | "4/5" | "5/6" | "7/8" | "8/9" | "9/10";
 
+/** Whether a GeoIP database is in use. */
+export type GeoIpState = "not_configured" | "loaded" | "failed";
+
+/** Answer of `GET /geoip`. */
+export interface GeoIpStatus {
+  /** When the database was built, RFC 3339 in UTC. */
+  build_date?: string | null;
+  /** The path of the database file, as resolved from `settings.geoip.database`. */
+  database?: string | null;
+  /** The type the database names itself, such as `GeoLite2-Country`. */
+  database_type?: string | null;
+  /** Why the last attempt to read the file failed. With `state` `loaded` the previous
+   * database keeps answering. */
+  error?: string | null;
+  /** When gammity read the file, RFC 3339 in UTC. */
+  loaded_at?: string | null;
+  /** Whether a database is in use. */
+  state: GeoIpState;
+}
+
 /** OFDM guard interval. */
 export type GuardInterval = "auto" | "1/32" | "1/16" | "1/8" | "1/4" | "1/128" | "19/128" | "19/256";
 
@@ -2566,6 +2586,9 @@ export interface SessionInfo {
   bitrate_bps: number;
   /** Bytes delivered. */
   bytes_sent: number;
+  /** Country of the client address (ISO 3166-1 alpha-2), from the GeoIP database; absent
+   * when it is unknown. */
+  country?: string | null;
   /** Chunks dropped. */
   dropped_chunks: number;
   /** Session id. */
@@ -2607,6 +2630,10 @@ export interface SessionParam {
 export interface SessionRecord {
   /** Bytes delivered to the client. */
   bytes: number;
+  /** Country of the client address (ISO 3166-1 alpha-2) from the GeoIP database when the
+   * session started; absent when unknown or without a database. Kept also when
+   * `settings.sessions.record_ip` is off. */
+  country?: string | null;
   /** Seconds between start and end. */
   duration_s: number;
   /** Why the session ended: `client_closed`, `stream_stopped`, `access_revoked`, `timeout`,
@@ -3008,6 +3035,9 @@ export interface SummaryRow {
   avg_watch_seconds: number;
   /** Bytes delivered. */
   bytes: number;
+  /** Country code (empty for sessions without a known country); present when grouped by
+   * `country`. */
+  country?: string | null;
   /** UTC day (`YYYY-MM-DD`) the sessions ended on; present when grouped by `day`. */
   day?: string | null;
   /** Package (empty for streams without one); present when grouped by `package`. */

@@ -192,6 +192,7 @@ pub fn build(end: &SessionEnd, info: &StreamInfo, record_ip: bool) -> SessionRec
             .map(|u| cut(u, MAX_USER)),
         packages: info.packages.clone(),
         ip: s.remote.map(|a| stored_ip(a.ip(), record_ip)),
+        country: s.country.clone(),
         user_agent: s
             .user_agent
             .as_deref()
@@ -258,6 +259,7 @@ mod tests {
                 stream: StreamId::new("news"),
                 output: OutputId::new("ts"),
                 remote: Some("203.0.113.77:5000".parse().unwrap()),
+                country: Some("NL".into()),
                 user_agent: Some("VLC/3.0".into()),
                 protocol: SessionProtocol::Hls,
                 peer_info: None,
@@ -289,6 +291,7 @@ mod tests {
         assert_eq!(r.user.as_deref(), Some("ann"));
         assert_eq!(r.packages, ["gold", "news"]);
         assert_eq!(r.ip.as_deref(), Some("203.0.113.77"));
+        assert_eq!(r.country.as_deref(), Some("NL"));
         assert_eq!(r.started_at, "2026-11-28T11:23:20.000Z");
         assert_eq!(r.ended_at, "2026-11-28T11:24:55.400Z");
         assert_eq!(r.duration_s, 95);
@@ -301,8 +304,24 @@ mod tests {
         let back: SessionRecord = serde_json::from_value(json).unwrap();
         assert_eq!(back, r);
 
+        // The country is kept when only the network of the address is.
         let masked = build(&end(), &info, false);
         assert_eq!(masked.ip.as_deref(), Some("203.0.113.0"));
+        assert_eq!(masked.country.as_deref(), Some("NL"));
+    }
+
+    #[test]
+    fn records_written_before_countries_existed_still_parse() {
+        let old = r#"{"id":"1-1","stream":"news","output":"ts","protocol":"hls",
+            "started_at":"2026-11-28T11:23:20.000Z","ended_at":"2026-11-28T11:24:55.400Z",
+            "duration_s":95,"bytes":1,"end_reason":"client_closed"}"#;
+        let r: SessionRecord = serde_json::from_str(old).unwrap();
+        assert_eq!(r.country, None);
+        // And a record with a country round-trips.
+        let with = build(&end(), &StreamInfo::default(), true);
+        let back: SessionRecord =
+            serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
+        assert_eq!(back.country.as_deref(), Some("NL"));
     }
 
     #[test]
@@ -311,9 +330,17 @@ mod tests {
         e.snapshot.remote = None;
         e.snapshot.user = None;
         e.snapshot.user_agent = None;
+        e.snapshot.country = None;
         let r = build(&e, &StreamInfo::default(), true);
         let json = serde_json::to_value(&r).unwrap();
-        for key in ["ip", "user", "user_agent", "stream_name", "packages"] {
+        for key in [
+            "ip",
+            "user",
+            "user_agent",
+            "stream_name",
+            "packages",
+            "country",
+        ] {
             assert!(json.get(key).is_none(), "{key}");
         }
     }

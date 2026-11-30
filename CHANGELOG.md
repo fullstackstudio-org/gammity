@@ -7,6 +7,24 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Added
+
+- GeoIP country rules. `settings.geoip.database` names a MaxMind-format database that you supply (GeoLite2 or DB-IP
+  Lite; gammity ships none and never downloads one). It is read into memory with the pure-Rust `maxminddb` crate and
+  read again when the file changes (checked every 10 minutes and on every config reload). A policy (`auth.play`,
+  `streams[].play`, `outputs[].play`, publishers too) gets `countries: { allow, deny, unknown }` with upper case
+  ISO 3166-1 alpha-2 codes, checked right after the address lists: `deny` wins, a non-empty `allow` must contain the
+  country, and `unknown` (`allow` by default) decides for private, loopback and unlisted addresses and when no database
+  is loaded. A refusal is a `403` with the reason `country_not_allowed`, and the policy's `promo` still applies.
+- A top-level `packages[]` list (`id`, `name`, `countries`) gives the packages of `streams[].packages` a display name and
+  country rules; a stream passes when its client satisfies at least one of its packages that define rules. Packages
+  still work as plain names without an entry.
+- The country of a client is recorded: in live sessions (`country` in the API and a Country column on the Sessions page),
+  in the session records (also when `record_ip` is off), in the CSV export (last column), and sent to HTTP backends as
+  the field `country` and to middleware backends as `X-Gammity-Country`. The statistics API filters by
+  `country=NL,BE` (`none` for unknown) and groups by `country`; the statistics tab shows a "By country" block.
+- `GET /api/v1/geoip`: the path, type, build date and state (loaded or failed) of the database.
+
 ## [0.2.0] - 2026-11-29
 
 ### Added

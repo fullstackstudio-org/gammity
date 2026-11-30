@@ -3744,6 +3744,74 @@
         }
       ]
     },
+    "GeoIpState": {
+      "description": "Whether a GeoIP database is in use.",
+      "oneOf": [
+        {
+          "const": "not_configured",
+          "description": "`settings.geoip.database` is not set: every client address has an unknown country.",
+          "type": "string"
+        },
+        {
+          "const": "loaded",
+          "description": "A database is loaded and answers.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "The configured database could not be read or parsed (see `error`); every client\naddress has an unknown country.",
+          "type": "string"
+        }
+      ]
+    },
+    "GeoIpStatus": {
+      "description": "Answer of `GET /geoip`.",
+      "properties": {
+        "build_date": {
+          "description": "When the database was built, RFC 3339 in UTC.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "database": {
+          "description": "The path of the database file, as resolved from `settings.geoip.database`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "database_type": {
+          "description": "The type the database names itself, such as `GeoLite2-Country`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "description": "Why the last attempt to read the file failed. With `state` `loaded` the previous\ndatabase keeps answering.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "loaded_at": {
+          "description": "When gammity read the file, RFC 3339 in UTC.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/GeoIpState",
+          "description": "Whether a database is in use."
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    },
     "GuardInterval": {
       "description": "OFDM guard interval.",
       "oneOf": [
@@ -8879,6 +8947,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "country": {
+          "description": "Country of the client address (ISO 3166-1 alpha-2), from the GeoIP database; absent\nwhen it is unknown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "dropped_chunks": {
           "description": "Chunks dropped.",
           "format": "uint64",
@@ -8998,6 +9073,13 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "country": {
+          "description": "Country of the client address (ISO 3166-1 alpha-2) from the GeoIP database when the\nsession started; absent when unknown or without a database. Kept also when\n`settings.sessions.record_ip` is off.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "duration_s": {
           "description": "Seconds between start and end.",
@@ -10258,6 +10340,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "country": {
+          "description": "Country code (empty for sessions without a known country); present when grouped by\n`country`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "day": {
           "description": "UTC day (`YYYY-MM-DD`) the sessions ended on; present when grouped by `day`.",
           "type": [
@@ -11378,6 +11467,9 @@
     "error": {
       "$ref": "#/$defs/ApiError"
     },
+    "geoip": {
+      "$ref": "#/$defs/GeoIpStatus"
+    },
     "history": {
       "$ref": "#/$defs/HistoryResponse"
     },
@@ -11569,7 +11661,8 @@
     "scte35_insert",
     "scte35_insert_result",
     "scte35",
-    "rtmp"
+    "rtmp",
+    "geoip"
   ],
   "title": "gammity API",
   "type": "object"

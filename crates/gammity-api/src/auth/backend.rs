@@ -480,6 +480,7 @@ impl HttpBackend {
             ("X-Real-Host", request.host.clone().unwrap_or_default()),
             ("X-Gammity-Protocol", field("protocol")),
             ("X-Gammity-Packages", field("packages")),
+            ("X-Gammity-Country", field("country")),
         ] {
             let clean: String = value
                 .chars()
@@ -662,6 +663,7 @@ pub fn request_fields_with(r: &AccessRequest, packages: &[String]) -> Vec<(Strin
             "ip".into(),
             r.ip.map(|ip| ip.to_string()).unwrap_or_default(),
         ),
+        ("country".into(), r.country.clone().unwrap_or_default()),
         ("ua".into(), r.user_agent.clone().unwrap_or_default()),
         (
             "token".into(),
@@ -1156,6 +1158,8 @@ mod tests {
         assert_eq!(field(s, "output"), Some("out"));
         assert_eq!(field(s, "protocol"), Some("http_ts"));
         assert_eq!(field(s, "ip"), Some("192.0.2.7"));
+        // No country without a GeoIP database; the field is still there.
+        assert_eq!(field(s, "country"), Some(""));
         assert_eq!(field(s, "ua"), Some("VLC/3.0"));
         assert_eq!(field(s, "token"), Some("good"));
         assert_eq!(field(s, "q_token"), Some("good"));

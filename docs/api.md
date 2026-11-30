@@ -71,7 +71,8 @@ tokens in `ui.servers` the lowest role that is enough.
 ## Stream access (`auth.play`)
 
 The policy of a client is the most specific of `outputs[].play` (HTTP-TS and SRT outputs), `streams[].play` and
-`auth.play`. `deny` always wins, a non-empty `allow` must contain the client, then `require`:
+`auth.play`. `deny` always wins, a non-empty `allow` must contain the client, the `countries` rules apply (GeoIP, see
+[auth-backend.md](auth-backend.md#countries)), then `require`:
 
 - `none`: everyone;
 - `user`: a dashboard session cookie or `Authorization: Bearer` API token (any role, also `stream`); 401 otherwise;
@@ -146,6 +147,7 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `GET /softcams` | every softcam of `softcam[]`: connection state, card CAID and providers, ECM numbers and response times, the inputs that use it (see [Conditional access](#conditional-access)) |
 | `POST /softcams/{id}/reconnect` | drop the connection(s) of a softcam and connect again (writes nothing; operator) |
 | `GET /rtmp` | the RTMP server: `running`, `app`, `listeners` (`bind`, `tls`, `bound`, `error`), `names` (publish names of the running listener inputs: `name`, `stream`, `input`, `key_required`, `publisher`) and `publishers` (`id`, `name`, `stream`, `input`, `remote`, `tls`, `user`, `started_ms`, `video_codec`, `audio_codec`, `bytes`, `video_frames`, `audio_frames`, `keyframes`, `dropped_frames`, `discontinuities`); stream keys never appear. See [rtmp.md](rtmp.md) |
+| `GET /geoip` | the GeoIP database of `settings.geoip` (every dashboard role): `state` (`not_configured`, `loaded` or `failed`), `database` (the resolved path), `database_type` (such as `GeoLite2-Country`), `build_date`, `loaded_at` and `error` (why the last read failed; with `loaded` the previous database keeps answering). It shows no client address or country. See [auth-backend.md](auth-backend.md#countries) |
 | `DELETE /rtmp/publishers/{id}` | disconnect an RTMP publisher (operator; writes nothing; it may reconnect); 404 `publisher_not_found` |
 | `GET /cas`, `GET /cas/{id}` | the Simulcrypt CA systems of `cas[]`: ECMG channel, EMMG listener with its EMM generators, the streams and multiplex services that use it (see [Conditional access](#conditional-access)) |
 | `POST /adapters/{id}/scan` | start a transponder scan (`202 { scan_id }`, admin only, writes nothing; see [Scans](#scans)) |
@@ -671,7 +673,7 @@ that keeps the queue full for 10 s (or whose socket accepts nothing for 15 s) is
 A session is one connected client: a viewer of an HTTP-TS output now, HLS, DASH and SRT callers later. Each
 `SessionInfo` has the stream and output, the `protocol` (`http_ts`, `hls`, `dash`, `srt`), the client `ip`
 (`remote` adds the port when it is known), the `user_agent` (HTTP) or `peer_info` (SRT stream id and peer version),
-the `user` (from the access decision), the request `query` parameters, `started_at_ms`, `age_s`, `bytes_sent` and
+the `user` (from the access decision), the `country` of the client address (ISO 3166-1 alpha-2, from the GeoIP database; absent when unknown), the request `query` parameters, `started_at_ms`, `age_s`, `bytes_sent` and
 `bitrate_bps` (the bytes of the last second, computed by the `StatsHub`).
 
 Subscribing to `sessions` sends a `sessions.snapshot` (`seq`, all sessions, oldest first). After that, once a second

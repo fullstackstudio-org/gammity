@@ -9,11 +9,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 mod cas;
+mod geoip;
 mod mux;
 mod rtmp;
 mod scte35;
 mod stats;
 pub use cas::*;
+pub use geoip::*;
 pub use mux::*;
 pub use rtmp::*;
 pub use scte35::*;
@@ -987,6 +989,10 @@ pub struct SessionInfo {
     /// Client IP address, after `trusted_proxies` handling.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub ip: Option<String>,
+    /// Country of the client address (ISO 3166-1 alpha-2), from the GeoIP database; absent
+    /// when it is unknown.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub country: Option<String>,
     /// Client `User-Agent` (HTTP protocols).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub user_agent: Option<String>,
@@ -2886,6 +2892,7 @@ struct ApiTypes {
     scte35_insert_result: Scte35InsertResult,
     scte35: Scte35Response,
     rtmp: RtmpOverview,
+    geoip: GeoIpStatus,
 }
 
 /// The JSON schema of all API types (REST data and WebSocket messages).
