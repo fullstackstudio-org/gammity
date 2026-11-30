@@ -76,6 +76,14 @@ All notable changes to gammity are documented in this file. The format is based 
   answers are `no-store`. Stream status: `low_latency` (part target and latency estimate) for running LL outputs,
   shown in the dashboard; the HLS output form has `low_latency`. The playlist renderer can write
   `EXT-X-RENDITION-REPORT` (TS outputs have no other media rendition, so they write none). See docs/hls.md.
+=======
+
+### Changed
+
+- Dashboard restyle with its own identity: a deep navy primary colour (rail, buttons, links, focus rings), a slimmer
+  rail with an inset active item, underline tabs, bordered inputs with modest radii, a segmented status pill and
+  hairline table rows. Cooler greys; status colours and layout are unchanged.
+>>>>>>> worktree-agent-a9368fa96a0f1db50
 
 ## [0.3.0] - 2026-11-30
 
