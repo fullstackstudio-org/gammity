@@ -3,6 +3,10 @@
 //! The reader keeps per-chunk-stream header state (formats 0..3, timestamp deltas, extended
 //! timestamps) and applies Set Chunk Size and Abort messages itself, because they change how
 //! the following bytes are framed. It returns those messages too, so a session can see them.
+//!
+//! The reader's memory is bounded by [`ChunkLimits`], which a session tightens before the
+//! peer is authenticated. A partial message grows as its chunks arrive: an announced length
+//! is checked against the limits but never reserved up front.
 
 use std::collections::HashMap;
 
@@ -15,11 +19,42 @@ use crate::{MAX_CHUNK_SIZE, MAX_MESSAGE_SIZE, PROTOCOL_CHUNK_SIZE, message_type}
 const EXTENDED_TIMESTAMP: u32 = 0x00ff_ffff;
 /// Maximum number of distinct chunk streams a peer may use on one connection.
 const MAX_CHUNK_STREAMS: usize = 1024;
-/// Maximum total announced length of messages that are partially received at once.
-const MAX_PARTIAL_BYTES: usize = 2 * MAX_MESSAGE_SIZE as usize;
 /// Lowest and highest chunk stream id (ids 0 and 1 are header escapes).
 const MIN_CSID: u32 = 2;
 const MAX_CSID: u32 = 65599;
+
+/// What a [`ChunkReader`] accepts; see [`ChunkReader::set_limits`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChunkLimits {
+    /// Largest audio or video message (at most [`MAX_MESSAGE_SIZE`]).
+    pub max_media_message: u32,
+    /// Largest message of any other type: commands, data, control (at most
+    /// [`MAX_MESSAGE_SIZE`]).
+    pub max_other_message: u32,
+    /// Most announced bytes of all messages that are partially received at once.
+    pub max_partial_bytes: usize,
+}
+
+impl Default for ChunkLimits {
+    /// [`MAX_MESSAGE_SIZE`] for every message, twice that partially received at once.
+    fn default() -> Self {
+        Self {
+            max_media_message: MAX_MESSAGE_SIZE,
+            max_other_message: MAX_MESSAGE_SIZE,
+            max_partial_bytes: 2 * MAX_MESSAGE_SIZE as usize,
+        }
+    }
+}
+
+impl ChunkLimits {
+    fn max_message(&self, type_id: u8) -> u32 {
+        let limit = match type_id {
+            message_type::AUDIO | message_type::VIDEO => self.max_media_message,
+            _ => self.max_other_message,
+        };
+        limit.min(MAX_MESSAGE_SIZE)
+    }
+}
 
 /// One complete RTMP message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,8 +96,10 @@ pub struct ChunkReader {
     pos: usize,
     chunk_size: u32,
     streams: HashMap<u32, InState>,
+    /// Announced length of the messages in progress.
     partial_bytes: usize,
     bytes_received: u64,
+    limits: ChunkLimits,
 }
 
 impl Default for ChunkReader {
@@ -81,7 +118,19 @@ impl ChunkReader {
             streams: HashMap::new(),
             partial_bytes: 0,
             bytes_received: 0,
+            limits: ChunkLimits::default(),
         }
+    }
+
+    /// The limits in effect.
+    pub fn limits(&self) -> ChunkLimits {
+        self.limits
+    }
+
+    /// Changes the limits. They apply to message headers read from now on; messages already
+    /// in progress complete under the limits they started with.
+    pub fn set_limits(&mut self, limits: ChunkLimits) {
+        self.limits = limits;
     }
 
     /// The chunk size currently used to read chunks.
@@ -135,9 +184,9 @@ impl ChunkReader {
             message_type::ABORT => {
                 let csid = read_u32(&msg.payload, "Abort")?;
                 if let Some(state) = self.streams.get_mut(&csid)
-                    && let Some(p) = state.partial.take()
+                    && state.partial.take().is_some()
                 {
-                    self.partial_bytes -= p.capacity().min(self.partial_bytes);
+                    self.partial_bytes -= (state.length as usize).min(self.partial_bytes);
                 }
             }
             _ => {}
@@ -239,7 +288,7 @@ impl ChunkReader {
             }
         }
 
-        if length > MAX_MESSAGE_SIZE {
+        if !continuation && length > self.limits.max_message(type_id) {
             return Err(RtmpError::MessageTooLarge(length));
         }
 
@@ -261,8 +310,9 @@ impl ChunkReader {
         self.pos += off + take;
         let state = self.streams.entry(csid).or_default();
         if !continuation {
-            if let Some(old) = state.partial.take() {
-                self.partial_bytes -= old.capacity().min(self.partial_bytes);
+            if state.partial.take().is_some() {
+                // `state.length` is still the abandoned message's length.
+                self.partial_bytes -= (state.length as usize).min(self.partial_bytes);
             }
             let timestamp = if fmt == 0 {
                 ts_field
@@ -276,12 +326,13 @@ impl ChunkReader {
             state.stream_id = stream_id;
             state.extended = extended;
             if length as usize > take {
-                if self.partial_bytes + length as usize > MAX_PARTIAL_BYTES {
+                if self.partial_bytes + length as usize > self.limits.max_partial_bytes {
                     return Err(RtmpError::ResourceLimit);
                 }
-                let mut payload = Vec::with_capacity(length as usize);
-                payload.extend_from_slice(&self.buf[data_start..data_start + take]);
-                self.partial_bytes += payload.capacity();
+                // Room for what arrived only: the announced length is a claim, the bytes
+                // have to come first.
+                let payload = self.buf[data_start..data_start + take].to_vec();
+                self.partial_bytes += length as usize;
                 state.partial = Some(payload);
                 return Ok(ChunkOutcome::Progress);
             }
@@ -298,12 +349,19 @@ impl ChunkReader {
         let Some(partial) = state.partial.as_mut() else {
             return Ok(ChunkOutcome::Progress);
         };
+        let length = state.length as usize;
+        let needed = partial.len() + take;
+        if needed > partial.capacity() {
+            // Grow geometrically (amortised copies) but never past the announced length.
+            let target = (partial.capacity() * 2).clamp(needed, length.max(needed));
+            partial.reserve_exact(target - partial.len());
+        }
         partial.extend_from_slice(&self.buf[data_start..data_start + take]);
-        if partial.len() < state.length as usize {
+        if partial.len() < length {
             return Ok(ChunkOutcome::Progress);
         }
         let payload = state.partial.take().unwrap_or_default();
-        self.partial_bytes -= payload.capacity().min(self.partial_bytes);
+        self.partial_bytes -= length.min(self.partial_bytes);
         Ok(ChunkOutcome::Message(Message {
             csid,
             timestamp: state.timestamp,
@@ -713,6 +771,62 @@ mod tests {
             r.next_message(),
             Err(RtmpError::MessageTooLarge(_))
         ));
+    }
+
+    #[test]
+    fn limits_apply_per_message_type() {
+        let mut r = ChunkReader::new();
+        r.set_limits(ChunkLimits {
+            max_media_message: 1000,
+            max_other_message: 100,
+            max_partial_bytes: 1500,
+        });
+        // A 200-byte command is too large, a 200-byte video message is fine.
+        r.push(&[0x03, 0, 0, 0, 0, 0, 200, 20, 0, 0, 0, 0]);
+        assert_eq!(r.next_message(), Err(RtmpError::MessageTooLarge(200)));
+        let mut w = ChunkWriter::new();
+        let mut out = Vec::new();
+        w.write(&msg(6, 0, 9, 1, &[1u8; 200]), &mut out)
+            .expect("write");
+        let mut r2 = ChunkReader::new();
+        r2.set_limits(r.limits());
+        r2.push(&out);
+        assert_eq!(
+            r2.next_message().expect("ok").expect("msg").payload.len(),
+            200
+        );
+        // Two partial 1000-byte messages exceed the partial budget.
+        let mut r3 = ChunkReader::new();
+        r3.set_limits(r.limits());
+        let mut bytes = vec![0x04, 0, 0, 0, 0, 0x03, 0xe8, 9, 1, 0, 0, 0];
+        bytes.extend_from_slice(&[0u8; 128]);
+        bytes.extend_from_slice(&[0x06, 0, 0, 0, 0, 0x03, 0xe8, 9, 1, 0, 0, 0]);
+        bytes.extend_from_slice(&[0u8; 128]);
+        r3.push(&bytes);
+        assert_eq!(r3.next_message(), Err(RtmpError::ResourceLimit));
+    }
+
+    #[test]
+    fn partial_messages_grow_as_chunks_arrive() {
+        // A header announcing 8 MiB with one 128-byte chunk reserves about that chunk only.
+        let mut bytes = vec![0x06, 0, 0, 0, 0x7f, 0xff, 0xff, 9, 1, 0, 0, 0];
+        bytes.extend_from_slice(&[0u8; 128]);
+        let mut r = ChunkReader::new();
+        r.push(&bytes);
+        assert_eq!(r.next_message(), Ok(None));
+        let cap = r.streams[&6].partial.as_ref().map_or(0, Vec::capacity);
+        assert!(cap < 1024, "{cap}");
+        // A complete message ends with exactly its length of capacity at most twice over.
+        let payload = vec![5u8; 10_000];
+        let mut w = ChunkWriter::new();
+        let mut out = Vec::new();
+        w.write(&msg(6, 0, 9, 1, &payload), &mut out)
+            .expect("write");
+        let mut r = ChunkReader::new();
+        r.push(&out);
+        let m = r.next_message().expect("ok").expect("msg");
+        assert_eq!(&m.payload[..], &payload[..]);
+        assert_eq!(r.partial_bytes, 0);
     }
 
     #[test]

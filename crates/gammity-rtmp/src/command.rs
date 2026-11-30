@@ -224,12 +224,22 @@ impl Command {
 
     /// Decodes a command from a message of type 20 or 17.
     pub fn decode_message(type_id: u8, payload: &[u8]) -> Result<Self, RtmpError> {
+        Self::decode_message_bounded(type_id, payload, amf0::DEFAULT_MAX_VALUES)
+    }
+
+    /// Decodes a command from a message of type 20 or 17, decoding at most `max_values` AMF0
+    /// values (see [`amf0::decode_all_bounded`]).
+    pub fn decode_message_bounded(
+        type_id: u8,
+        payload: &[u8],
+        max_values: usize,
+    ) -> Result<Self, RtmpError> {
         let body = match type_id {
             message_type::COMMAND_AMF0 => payload,
             message_type::COMMAND_AMF3 => strip_amf3_prefix(payload),
             _ => return Err(RtmpError::InvalidCommand("not a command message")),
         };
-        Self::decode(body)
+        Self::from_values(amf0::decode_all_bounded(body, max_values)?)
     }
 
     /// Decodes a command from an AMF0 body.
@@ -435,12 +445,22 @@ pub enum DataMessage {
 impl DataMessage {
     /// Decodes a data message from a message of type 18 or 15.
     pub fn decode_message(type_id: u8, payload: &[u8]) -> Result<Self, RtmpError> {
+        Self::decode_message_bounded(type_id, payload, amf0::DEFAULT_MAX_VALUES)
+    }
+
+    /// Decodes a data message from a message of type 18 or 15, decoding at most
+    /// `max_values` AMF0 values (see [`amf0::decode_all_bounded`]).
+    pub fn decode_message_bounded(
+        type_id: u8,
+        payload: &[u8],
+        max_values: usize,
+    ) -> Result<Self, RtmpError> {
         let body = match type_id {
             message_type::DATA_AMF0 => payload,
             message_type::DATA_AMF3 => strip_amf3_prefix(payload),
             _ => return Err(RtmpError::InvalidCommand("not a data message")),
         };
-        let mut it = amf0::decode_all(body)?.into_iter();
+        let mut it = amf0::decode_all_bounded(body, max_values)?.into_iter();
         let name = match it.next() {
             Some(Amf0Value::String(s)) => s,
             _ => return Err(RtmpError::InvalidCommand("missing data handler name")),

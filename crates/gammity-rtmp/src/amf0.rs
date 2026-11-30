@@ -2,13 +2,20 @@
 //!
 //! Supported types: number, boolean, string, object, null, undefined, ECMA array, strict array
 //! and long string. Strings decode lossily (invalid UTF-8 becomes U+FFFD) so odd encoders do not
-//! break a session. Nesting is limited to [`MAX_DEPTH`] levels and no collection preallocates
-//! more than the remaining input could hold.
+//! break a session. Nesting is limited to [`MAX_DEPTH`] levels, the number of values one call
+//! decodes is limited (a value budget, [`DEFAULT_MAX_VALUES`] unless the caller passes a smaller
+//! one) and no collection preallocates from a count the peer announced: one encoded byte (a
+//! null) can become a 32-byte value, so the budget, not the input size, bounds the memory.
 
 use crate::error::RtmpError;
 
 /// Maximum nesting depth of objects and arrays.
 pub const MAX_DEPTH: usize = 16;
+/// Most values (every scalar, object, array and property value counts) one decode call
+/// decodes unless the caller passes another budget.
+pub const DEFAULT_MAX_VALUES: usize = 16_384;
+/// Most elements a strict array reserves room for before they are parsed.
+const MAX_PREALLOC: usize = 64;
 
 const MARKER_NUMBER: u8 = 0x00;
 const MARKER_BOOLEAN: u8 = 0x01;
@@ -139,7 +146,7 @@ impl Amf0Value {
 
     /// Decodes one value from the front of `input`, returning it and the bytes consumed.
     pub fn decode(input: &[u8]) -> Result<(Self, usize), RtmpError> {
-        let mut r = Reader { buf: input, pos: 0 };
+        let mut r = Reader::new(input, DEFAULT_MAX_VALUES);
         let v = r.value(0)?;
         Ok((v, r.pos))
     }
@@ -159,9 +166,15 @@ pub fn encode_all(values: &[Amf0Value]) -> Vec<u8> {
     out
 }
 
-/// Decodes values back to back until `input` is exhausted.
+/// Decodes values back to back until `input` is exhausted, with the default value budget.
 pub fn decode_all(input: &[u8]) -> Result<Vec<Amf0Value>, RtmpError> {
-    let mut r = Reader { buf: input, pos: 0 };
+    decode_all_bounded(input, DEFAULT_MAX_VALUES)
+}
+
+/// Decodes values back to back until `input` is exhausted, decoding at most `max_values`
+/// values in total (nested ones included); more is [`RtmpError::AmfTooManyValues`].
+pub fn decode_all_bounded(input: &[u8], max_values: usize) -> Result<Vec<Amf0Value>, RtmpError> {
+    let mut r = Reader::new(input, max_values);
     let mut values = Vec::new();
     while r.pos < r.buf.len() {
         values.push(r.value(0)?);
@@ -183,9 +196,19 @@ fn encode_properties(o: &[(String, Amf0Value)], out: &mut Vec<u8>) {
 struct Reader<'a> {
     buf: &'a [u8],
     pos: usize,
+    /// Values that may still be decoded.
+    budget: usize,
 }
 
-impl Reader<'_> {
+impl<'a> Reader<'a> {
+    fn new(buf: &'a [u8], budget: usize) -> Self {
+        Self {
+            buf,
+            pos: 0,
+            budget,
+        }
+    }
+
     fn remaining(&self) -> usize {
         self.buf.len() - self.pos
     }
@@ -219,6 +242,10 @@ impl Reader<'_> {
     }
 
     fn value(&mut self, depth: usize) -> Result<Amf0Value, RtmpError> {
+        self.budget = self
+            .budget
+            .checked_sub(1)
+            .ok_or(RtmpError::AmfTooManyValues)?;
         let marker = self.u8()?;
         Ok(match marker {
             MARKER_NUMBER => {
@@ -251,8 +278,14 @@ impl Reader<'_> {
             MARKER_STRICT_ARRAY => {
                 Self::check_depth(depth)?;
                 let count = self.u32()? as usize;
-                // Every element takes at least one byte: never reserve more than that.
-                let mut items = Vec::with_capacity(count.min(self.remaining()));
+                // The count is the peer's claim: reserve only a little, grow as elements parse
+                // (each one spends the budget, which bounds the growth).
+                let mut items = Vec::with_capacity(
+                    count
+                        .min(self.remaining())
+                        .min(self.budget)
+                        .min(MAX_PREALLOC),
+                );
                 for _ in 0..count {
                     items.push(self.value(depth + 1)?);
                 }
@@ -380,6 +413,41 @@ mod tests {
     fn huge_strict_array_count_does_not_allocate() {
         let bytes = [MARKER_STRICT_ARRAY, 0xff, 0xff, 0xff, 0xff, MARKER_NULL];
         assert!(Amf0Value::decode(&bytes).is_err());
+    }
+
+    #[test]
+    fn value_budget_is_enforced() {
+        // A null bomb: every byte is a value.
+        let bytes = vec![MARKER_NULL; 2000];
+        assert_eq!(
+            decode_all_bounded(&bytes, 1000),
+            Err(RtmpError::AmfTooManyValues)
+        );
+        assert_eq!(decode_all_bounded(&bytes, 2000).map(|v| v.len()), Ok(2000));
+        // Nested values count too: an object with empty-key properties.
+        let mut obj = vec![MARKER_OBJECT];
+        for _ in 0..600 {
+            obj.extend_from_slice(&[0, 0, MARKER_NULL]);
+        }
+        obj.extend_from_slice(&[0, 0, MARKER_OBJECT_END]);
+        assert_eq!(
+            decode_all_bounded(&obj, 600),
+            Err(RtmpError::AmfTooManyValues)
+        );
+        assert!(decode_all_bounded(&obj, 601).is_ok());
+    }
+
+    #[test]
+    fn nested_huge_strict_arrays_reserve_little() {
+        let mut bytes = Vec::new();
+        for _ in 0..MAX_DEPTH {
+            bytes.extend_from_slice(&[MARKER_STRICT_ARRAY, 0xff, 0xff, 0xff, 0xff]);
+        }
+        bytes.extend(std::iter::repeat_n(MARKER_NULL, 4096));
+        assert_eq!(
+            decode_all_bounded(&bytes, 1024),
+            Err(RtmpError::AmfTooManyValues)
+        );
     }
 
     #[test]

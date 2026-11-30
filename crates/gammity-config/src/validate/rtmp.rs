@@ -7,6 +7,8 @@ use crate::model::{Config, Input, PlayPolicy, RtmpInput, RtmpMode, RtmpOutput};
 
 /// Longest publish name.
 const MAX_NAME: usize = 128;
+/// RTMP stream keys shorter than this get a validation warning.
+const MIN_GOOD_KEY_LEN: usize = 16;
 
 /// What is wrong with an RTMP URL (`rtmp[s]://host[:port]/app[/stream][?query]`), if anything.
 ///
@@ -166,6 +168,17 @@ impl Validator {
                 self.error(
                     &format!("{base}.key"),
                     "must be 1 to 256 characters without control characters",
+                );
+            } else if key
+                .literal()
+                .is_some_and(|k| k.chars().count() < MIN_GOOD_KEY_LEN)
+            {
+                self.warn(
+                    &format!("{base}.key"),
+                    format!(
+                        "is shorter than {MIN_GOOD_KEY_LEN} characters: a short key can be \
+                         guessed; use a long random one"
+                    ),
                 );
             }
         }

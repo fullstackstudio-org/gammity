@@ -18,8 +18,11 @@
 //!   it is dropped. The first tags are `onMetaData`, the sequence headers and the keyframe.
 //! - **Time**: the decode time stamps (33 bits, 90 kHz) are unwrapped per track onto one
 //!   timeline in milliseconds that starts at zero. A step of more than 10 s forward or 1 s
-//!   back (an input switch) is replaced by one frame, so the time never stops or runs
-//!   backwards; every track's time stamps never decrease, which is all RTMP asks.
+//!   back on either track (an input switch) starts a new timeline for both tracks: it goes
+//!   on one frame after the end of the old one, with the jumped time stamp as its origin, so
+//!   the offset between audio and video of the new input is kept (lip sync). Late frames of
+//!   the old timeline (the other track has not switched yet) stay on the old one. Every
+//!   track's time stamps never decrease, which is all RTMP asks.
 //! - **Unsupported codecs**: video other than H.264/H.265 and audio other than AAC (MPEG-2,
 //!   MP2, AC-3, ...) make [`Converter::readiness`] return [`Readiness::Unsupported`]; nothing
 //!   is converted until the PMT changes.
@@ -158,6 +161,9 @@ struct Clock {
     base: i64,
     /// Per track (0 video, 1 audio): the last raw time stamp and its place on the timeline.
     tracks: [Option<(u64, i64)>; 2],
+    /// Per track: where it was on the previous timeline, for its late frames after the
+    /// other track started a new one.
+    previous: [Option<(u64, i64)>; 2],
     /// The largest place handed out.
     end: i64,
     /// Last millisecond value handed out per track.
@@ -174,6 +180,11 @@ fn signed33(delta: u64) -> i64 {
     }
 }
 
+/// Whether a step between two time stamps is media time, not a jump.
+fn is_step(step: i64) -> bool {
+    (JUMP_BACK..=JUMP_FORWARD).contains(&step)
+}
+
 impl Clock {
     /// Starts a timeline whose zero is `raw`, continuing after what was sent before.
     fn start(&mut self, raw: u64) {
@@ -184,23 +195,53 @@ impl Clock {
             0
         };
         self.tracks = [None, None];
+        self.previous = [None, None];
+    }
+
+    /// Starts a new timeline for both tracks at `raw` (a jump of one of them), keeping
+    /// where each track was on the old one for its late frames.
+    fn rebase(&mut self, raw: u64) {
+        let tracks = self.tracks;
+        self.start(raw);
+        self.previous = tracks;
     }
 
     /// The place of `raw` of track `t` on the timeline (90 kHz).
     fn place(&mut self, t: usize, raw: u64) -> i64 {
         let raw = raw & MASK_33;
         let ext = match self.tracks[t] {
-            None => self.base + signed33(raw.wrapping_sub(self.origin)),
-            Some((last_raw, last_ext)) => {
-                let mut step = signed33(raw.wrapping_sub(last_raw));
-                if !(JUMP_BACK..=JUMP_FORWARD).contains(&step) {
-                    self.jumps += 1;
-                    step = JUMP_FILL;
+            None => {
+                let from_origin = signed33(raw.wrapping_sub(self.origin));
+                match self.previous[t] {
+                    // Not on the new timeline but close to where the track was on the old
+                    // one: a late frame from before the switch.
+                    Some((last_raw, last_ext))
+                        if !is_step(from_origin)
+                            && is_step(signed33(raw.wrapping_sub(last_raw))) =>
+                    {
+                        let ext = last_ext + signed33(raw.wrapping_sub(last_raw));
+                        self.previous[t] = Some((raw, ext));
+                        self.end = self.end.max(ext);
+                        return ext;
+                    }
+                    _ => self.base + from_origin,
                 }
-                last_ext + step
+            }
+            Some((last_raw, last_ext)) => {
+                let step = signed33(raw.wrapping_sub(last_raw));
+                if is_step(step) {
+                    last_ext + step
+                } else {
+                    // An input switch: a new timeline for both tracks from this time stamp,
+                    // so the other track keeps its offset to this one.
+                    self.jumps += 1;
+                    self.rebase(raw);
+                    self.base
+                }
             }
         };
         self.tracks[t] = Some((raw, ext));
+        self.previous[t] = None;
         self.end = self.end.max(ext);
         ext
     }
@@ -772,5 +813,43 @@ mod tests {
         assert_eq!(clock.jumps, 1);
         assert_eq!(clock.ms(0, 90_000), 1000);
         assert_eq!(clock.ms(0, 45_000), 1000, "never back");
+    }
+
+    #[test]
+    fn an_input_switch_keeps_the_offset_between_audio_and_video() {
+        let mut clock = Clock::default();
+        // The first input: audio 20 ms (1800 ticks) after video, 40 ms frames.
+        let (v0, a0) = (1_000_000u64, 1_001_800u64);
+        clock.start(v0);
+        for i in 0..50 {
+            assert_eq!(clock.place(0, v0 + i * 3600), (i * 3600) as i64);
+            assert_eq!(clock.place(1, a0 + i * 3600), (i * 3600 + 1800) as i64);
+        }
+        let end = clock.end;
+        // The second input starts an hour later with audio 100 ms (9000 ticks) after video.
+        // Video switches first; one late audio frame of the old input follows, then the
+        // audio of the new input.
+        let (v1, a1) = (v0 + 90_000 * 3600, v0 + 90_000 * 3600 + 9000);
+        let v_new = clock.place(0, v1);
+        assert_eq!(v_new, end + JUMP_FILL);
+        let late = clock.place(1, a0 + 50 * 3600);
+        assert_eq!(
+            late,
+            50 * 3600 + 1800,
+            "a late frame stays on the old timeline"
+        );
+        let mut prev = (v_new, 0);
+        for i in 0..50 {
+            let v = clock.place(0, v1 + i * 3600);
+            let a = clock.place(1, a1 + i * 3600);
+            assert_eq!(a - v, 9000, "frame {i}: the new offset is kept");
+            assert!(v >= prev.0 && a >= prev.1);
+            prev = (v, a);
+        }
+        assert_eq!(clock.jumps, 1, "one switch, not one per track");
+        // In milliseconds too.
+        let v = clock.place(0, v1 + 50 * 3600);
+        let a = clock.place(1, a1 + 50 * 3600);
+        assert_eq!(i64::from(clock.ms(1, a)) - i64::from(clock.ms(0, v)), 100);
     }
 }

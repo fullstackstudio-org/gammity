@@ -2,22 +2,28 @@
 //! (AD-23).
 //!
 //! The server is an unauthenticated TCP surface until `publish`, so it is bounded:
-//! at most `max_connections` connections, at most `max_connections_per_ip` per client
-//! address, [`ADMISSION_TIMEOUT`] to finish the (TLS and RTMP) handshake, `connect` and
-//! `publish`, and the message and chunk size limits of `gammity-rtmp`.
+//! at most `max_connections` connections, of which at most half (see [`admission_slots`])
+//! may still be in admission (so connections that never publish cannot take the slots of
+//! admitted publishers), at most `max_connections_per_ip` per client network (an IPv4
+//! address, an IPv6 /64), [`ADMISSION_TIMEOUT`] to finish the (TLS and RTMP) handshake,
+//! `connect` and `publish`, and the pre-publish message limits of `gammity-rtmp`'s
+//! [`ServerSession`].
 //!
 //! Admission of a `publish`, first refusal wins:
 //!
 //! 1. the application of `connect` must be `rtmp.app`;
-//! 2. the publish name (the stream name without its query) must be registered by a running
-//!    listener input ([`RtmpRegistry`]), else `NetStream.Publish.BadName`;
-//! 3. the input's `key` (when set) must equal the `key` query parameter, compared in
-//!    constant time, else `NetStream.Publish.Unauthorized`;
-//! 4. the publish policy decides through the [`AccessGate`] with protocol `rtmp_publish`
+//! 2. a client network with [`MAX_FAILED_PUBLISHES`] failed publishes (unknown name or wrong
+//!    key) within [`FAILED_PUBLISH_WINDOW`] is refused at once until the window ends;
+//! 3. the publish name (the stream name without its query) must be registered by a running
+//!    listener input ([`RtmpRegistry`]), and
+//! 4. the input's `key` (when set) must equal the `key` query parameter, compared in
+//!    constant time. Refusals 2 to 4 look the same to the client
+//!    (`NetStream.Publish.Unauthorized`, one description), so names cannot be probed;
+//! 5. the publish policy decides through the [`AccessGate`] with protocol `rtmp_publish`
 //!    (the request's output is the input id, its query the stream name's query without
 //!    `key`, its token the `token` parameter): a 401 refusal is
 //!    `NetStream.Publish.Unauthorized`, a 403 refusal [`CODE_PUBLISH_FORBIDDEN`];
-//! 5. one publisher per name: a second one gets `NetStream.Publish.BadName` while the first
+//! 6. one publisher per name: a second one gets `NetStream.Publish.BadName` while the first
 //!    is connected.
 //!
 //! An admitted publisher is handed to the source of its input, which serves it from then on;
@@ -25,9 +31,9 @@
 //! the server disconnects the publishers that came in through it.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gammity_core::access::{AccessGate, AccessProtocol, AccessRequest, DenyKind, supervise_with};
 use gammity_core::{OutputId, TaskTracker};
@@ -55,6 +61,36 @@ const ADMISSION_BUF: usize = 16 * 1024;
 const MAX_QUERY_PARAMS: usize = 32;
 /// Longest publish name shown in a log line.
 const MAX_SHOWN_NAME: usize = 64;
+/// Failed publishes (unknown name, wrong key) of one client network that start a backoff.
+pub const MAX_FAILED_PUBLISHES: u32 = 5;
+/// The window the failed publishes are counted in; a network that reached the limit is
+/// refused until the window that started with its first failure ends.
+pub const FAILED_PUBLISH_WINDOW: Duration = Duration::from_secs(60);
+/// Most client networks the failure counter tracks at once.
+const MAX_TRACKED_NETWORKS: usize = 16 * 1024;
+/// What every refused name or key is told (the same for both, so names cannot be probed).
+const REFUSED_DESCRIPTION: &str = "invalid stream name or key";
+/// Compared against the key sent for an unknown name, so both refusals take the same path.
+const DUMMY_KEY: &[u8] = b"gammity-dummy-stream-key-for-timing";
+
+/// The slots of a server's `max_connections` that connections in admission may hold: half,
+/// at least one. The rest can only be held by admitted publishers.
+#[must_use]
+pub fn admission_slots(max_connections: usize) -> usize {
+    (max_connections.max(1) / 2).max(1)
+}
+
+/// The network a client address belongs to for the per-address limits: an IPv4 address
+/// (IPv4-mapped IPv6 included) or the /64 of an IPv6 address (one subscriber line).
+fn network_of(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => {
+            let bits = u128::from(v6) & !((1u128 << 64) - 1);
+            IpAddr::V6(Ipv6Addr::from(bits))
+        }
+        v4 => v4,
+    }
+}
 
 /// One listener of the server.
 #[derive(Clone)]
@@ -90,14 +126,29 @@ pub struct RtmpServerConfig {
 /// Connection limits shared by every listener of a server.
 #[derive(Debug)]
 struct Limits {
+    /// Every connection.
     global: Arc<Semaphore>,
+    /// Connections that have not been admitted yet.
+    admission: Arc<Semaphore>,
+    /// Connections per client network ([`network_of`]).
     per_ip: Mutex<HashMap<IpAddr, usize>>,
     max_per_ip: usize,
 }
 
 impl Limits {
+    fn new(max_connections: usize, max_per_ip: usize) -> Self {
+        let max_connections = max_connections.max(1);
+        Self {
+            global: Arc::new(Semaphore::new(max_connections)),
+            admission: Arc::new(Semaphore::new(admission_slots(max_connections))),
+            per_ip: Mutex::new(HashMap::new()),
+            max_per_ip: max_per_ip.max(1),
+        }
+    }
+
     fn acquire(self: &Arc<Self>, ip: IpAddr) -> Option<ConnPermit> {
-        let ip = ip.to_canonical();
+        let ip = network_of(ip);
+        let admission = Arc::clone(&self.admission).try_acquire_owned().ok()?;
         let global = Arc::clone(&self.global).try_acquire_owned().ok()?;
         let mut per_ip = self.per_ip.lock().unwrap_or_else(PoisonError::into_inner);
         let count = per_ip.entry(ip).or_insert(0);
@@ -107,6 +158,7 @@ impl Limits {
         *count += 1;
         Some(ConnPermit {
             _global: global,
+            admission: Some(admission),
             limits: Arc::clone(self),
             ip,
         })
@@ -117,8 +169,86 @@ impl Limits {
 #[derive(Debug)]
 pub(crate) struct ConnPermit {
     _global: OwnedSemaphorePermit,
+    /// Held until the connection is admitted.
+    admission: Option<OwnedSemaphorePermit>,
     limits: Arc<Limits>,
     ip: IpAddr,
+}
+
+impl ConnPermit {
+    /// The connection was admitted: it gives its admission slot back.
+    pub(crate) fn admitted(mut self) -> Self {
+        self.admission = None;
+        self
+    }
+}
+
+/// Failed publishes per client network ([`network_of`]); see [`MAX_FAILED_PUBLISHES`].
+#[derive(Debug, Default)]
+pub(crate) struct FailedPublishes {
+    networks: Mutex<HashMap<IpAddr, Strikes>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Strikes {
+    /// Start of the window: the first failure.
+    since: Instant,
+    failures: u32,
+    /// Publishes refused because of the backoff.
+    refused: u64,
+}
+
+impl FailedPublishes {
+    /// Whether `ip` is backing off now; counts the refusal when it is.
+    pub(crate) fn blocked(&self, ip: IpAddr, now: Instant) -> bool {
+        let mut networks = self.networks.lock().unwrap_or_else(PoisonError::into_inner);
+        match networks.get_mut(&network_of(ip)) {
+            Some(s)
+                if s.failures >= MAX_FAILED_PUBLISHES
+                    && now.saturating_duration_since(s.since) < FAILED_PUBLISH_WINDOW =>
+            {
+                s.refused += 1;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Publishes of `ip`'s network refused by the backoff in its current window.
+    #[cfg(test)]
+    fn refused(&self, ip: IpAddr) -> u64 {
+        let networks = self.networks.lock().unwrap_or_else(PoisonError::into_inner);
+        networks.get(&network_of(ip)).map_or(0, |s| s.refused)
+    }
+
+    /// Counts a failed publish of `ip`; true when it starts the backoff.
+    pub(crate) fn fail(&self, ip: IpAddr, now: Instant) -> bool {
+        let net = network_of(ip);
+        let mut networks = self.networks.lock().unwrap_or_else(PoisonError::into_inner);
+        if networks.len() >= MAX_TRACKED_NETWORKS && !networks.contains_key(&net) {
+            networks.retain(|_, s| now.saturating_duration_since(s.since) < FAILED_PUBLISH_WINDOW);
+            if networks.len() >= MAX_TRACKED_NETWORKS
+                && let Some(oldest) = networks
+                    .iter()
+                    .min_by_key(|(_, s)| s.since)
+                    .map(|(k, _)| *k)
+            {
+                // A flood from more networks than tracked: the oldest window gives way.
+                networks.remove(&oldest);
+            }
+        }
+        let fresh = Strikes {
+            since: now,
+            failures: 0,
+            refused: 0,
+        };
+        let strikes = networks.entry(net).or_insert(fresh);
+        if now.saturating_duration_since(strikes.since) >= FAILED_PUBLISH_WINDOW {
+            *strikes = fresh;
+        }
+        strikes.failures = strikes.failures.saturating_add(1);
+        strikes.failures == MAX_FAILED_PUBLISHES
+    }
 }
 
 impl Drop for ConnPermit {
@@ -144,6 +274,7 @@ struct Shared {
     registry: RtmpRegistry,
     gate: AccessGate,
     cancel: CancellationToken,
+    failures: FailedPublishes,
 }
 
 /// The running RTMP server; see the module docs.
@@ -161,16 +292,16 @@ impl RtmpServer {
     pub async fn start(config: RtmpServerConfig, registry: RtmpRegistry, gate: AccessGate) -> Self {
         let cancel = CancellationToken::new();
         let tracker = TaskTracker::new();
-        let limits = Arc::new(Limits {
-            global: Arc::new(Semaphore::new(config.max_connections.max(1))),
-            per_ip: Mutex::new(HashMap::new()),
-            max_per_ip: config.max_connections_per_ip.max(1),
-        });
+        let limits = Arc::new(Limits::new(
+            config.max_connections,
+            config.max_connections_per_ip,
+        ));
         let shared = Arc::new(Shared {
             app: config.app.clone(),
             registry: registry.clone(),
             gate,
             cancel: cancel.clone(),
+            failures: FailedPublishes::default(),
         });
         let mut statuses = Vec::new();
         for listener in config.listeners {
@@ -343,6 +474,7 @@ async fn admit(
                         &shared.registry,
                         &shared.gate,
                         &shared.cancel,
+                        &shared.failures,
                         peer,
                         secure,
                         &name,
@@ -360,7 +492,7 @@ async fn admit(
                                     io,
                                     session,
                                     slot,
-                                    _permit: permit,
+                                    _permit: permit.admitted(),
                                 })
                                 .map_err(|_| {
                                     tracing::info!(
@@ -374,7 +506,7 @@ async fn admit(
                                 .reject_publish(stream_id, refusal.code, &refusal.description)
                                 .map_err(|e| e.to_string())?;
                             flush(&mut io, &mut session).await?;
-                            if refusal.code != CODE_PUBLISH_BAD_NAME || refusal.busy {
+                            if refusal.notable {
                                 tracing::info!("RTMP client {peer}: {}", refusal.log);
                             }
                             return Err(refusal.log);
@@ -423,8 +555,8 @@ pub(crate) struct Refusal {
     pub(crate) description: String,
     /// What the log says (no key, no query).
     pub(crate) log: String,
-    /// The name is taken by another publisher (worth an info line, unlike an unknown name).
-    pub(crate) busy: bool,
+    /// Worth an info line (unlike an unknown name, which scanners produce all day).
+    pub(crate) notable: bool,
 }
 
 impl Refusal {
@@ -433,7 +565,15 @@ impl Refusal {
             code,
             description: description.into(),
             log,
-            busy: false,
+            notable: true,
+        }
+    }
+
+    /// A refused name or key: what the client sees does not say which.
+    fn name_or_key(log: String, notable: bool) -> Self {
+        Self {
+            notable,
+            ..Self::new(CODE_PUBLISH_UNAUTHORIZED, REFUSED_DESCRIPTION, log)
         }
     }
 }
@@ -443,6 +583,7 @@ pub(crate) async fn decide(
     registry: &RtmpRegistry,
     gate: &AccessGate,
     cancel: &CancellationToken,
+    failures: &FailedPublishes,
     peer: SocketAddr,
     tls: bool,
     raw_name: &str,
@@ -450,14 +591,36 @@ pub(crate) async fn decide(
     let (name, query) = split_stream_name(raw_name);
     let name = name.trim_matches('/');
     let shown_name = shown(name);
-    let Some(target) = registry.lookup(name) else {
-        return Err(Refusal::new(
-            CODE_PUBLISH_BAD_NAME,
-            "unknown stream name",
-            format!("publish to unknown name {shown_name} refused"),
+    let now = Instant::now();
+    if failures.blocked(peer.ip(), now) {
+        return Err(Refusal::name_or_key(
+            format!("publish to {shown_name} refused: too many failed publishes, backing off"),
+            false,
         ));
+    }
+    // Counts a failed publish; the one that starts a backoff is worth an info line.
+    let fail = |log: String, notable: bool| {
+        if failures.fail(peer.ip(), now) {
+            tracing::info!(
+                "RTMP client {peer}: {MAX_FAILED_PUBLISHES} failed publishes, refusing its network for up to {} s",
+                FAILED_PUBLISH_WINDOW.as_secs()
+            );
+        }
+        Refusal::name_or_key(log, notable)
     };
     let pairs = query_pairs(query.unwrap_or(""));
+    let sent_key = pairs
+        .iter()
+        .find(|(k, _)| k == "key")
+        .map(|(_, v)| v.as_str());
+    let Some(target) = registry.lookup(name) else {
+        // The same work as a key comparison, so the answer comes as fast as for a wrong key.
+        let _ = key_matches(sent_key, DUMMY_KEY);
+        return Err(fail(
+            format!("publish to unknown name {shown_name} refused"),
+            false,
+        ));
+    };
     if let Some(secret) = &target.key {
         let Ok(expected) = secret.resolve() else {
             tracing::warn!(
@@ -465,28 +628,15 @@ pub(crate) async fn decide(
                 input = %target.input,
                 "the RTMP stream key cannot be resolved; refusing publishers"
             );
-            return Err(Refusal::new(
-                CODE_PUBLISH_UNAUTHORIZED,
-                "stream key not configured",
+            return Err(Refusal::name_or_key(
                 format!("publish to {shown_name} refused: the stream key cannot be resolved"),
+                true,
             ));
         };
-        // The key as sent and percent-decoded: an encoder may or may not encode a `+` or
-        // `/` of the key.
-        let matches = pairs
-            .iter()
-            .find(|(k, _)| k == "key")
-            .is_some_and(|(_, raw)| {
-                let decoded = percent_decode(raw);
-                let as_sent = ct_eq(raw.as_bytes(), expected.as_bytes());
-                let as_decoded = ct_eq(decoded.as_bytes(), expected.as_bytes());
-                as_sent | as_decoded
-            });
-        if !matches {
-            return Err(Refusal::new(
-                CODE_PUBLISH_UNAUTHORIZED,
-                "invalid stream key",
+        if !key_matches(sent_key, expected.as_bytes()) {
+            return Err(fail(
                 format!("publish to {shown_name} refused: wrong or missing stream key"),
+                true,
             ));
         }
     }
@@ -523,18 +673,21 @@ pub(crate) async fn decide(
         .claim(name, &target, new, cancel)
         .map_err(|e| match e {
             ClaimError::Busy => Refusal {
-                busy: true,
+                notable: true,
                 ..Refusal::new(
                     CODE_PUBLISH_BAD_NAME,
                     "another publisher is connected",
                     format!("publish to {shown_name} refused: another publisher is connected"),
                 )
             },
-            ClaimError::Unknown => Refusal::new(
-                CODE_PUBLISH_BAD_NAME,
-                "unknown stream name",
-                format!("publish to {shown_name} refused: the input stopped"),
-            ),
+            ClaimError::Unknown => Refusal {
+                notable: false,
+                ..Refusal::new(
+                    CODE_PUBLISH_BAD_NAME,
+                    "unknown stream name",
+                    format!("publish to {shown_name} refused: the input stopped"),
+                )
+            },
         })?;
     supervise_with(
         gate,
@@ -544,6 +697,16 @@ pub(crate) async fn decide(
         slot.closer(),
     );
     Ok(Admitted { slot, handoff })
+}
+
+/// Whether the raw `key` parameter matches `expected`, as sent or percent-decoded (an encoder
+/// may or may not encode a `+` or `/` of the key). Both comparisons run in constant time.
+fn key_matches(sent: Option<&str>, expected: &[u8]) -> bool {
+    let raw = sent.unwrap_or("");
+    let decoded = percent_decode(raw);
+    let as_sent = ct_eq(raw.as_bytes(), expected);
+    let as_decoded = ct_eq(decoded.as_bytes(), expected);
+    sent.is_some() & (as_sent | as_decoded)
 }
 
 /// The raw (percent-encoded) parameters of a query.
@@ -631,18 +794,33 @@ mod tests {
         let refuse = |name: &'static str| {
             let (registry, gate, cancel) = (registry.clone(), gate.clone(), cancel.clone());
             async move {
-                match decide(&registry, &gate, &cancel, peer(), false, name).await {
+                match decide(
+                    &registry,
+                    &gate,
+                    &cancel,
+                    &FailedPublishes::default(),
+                    peer(),
+                    false,
+                    name,
+                )
+                .await
+                {
                     Ok(_) => panic!("{name} admitted"),
                     Err(r) => r,
                 }
             }
         };
-        let r = refuse("nope?key=k3y-secret").await;
-        assert_eq!(r.code, CODE_PUBLISH_BAD_NAME);
-        let r = refuse("ch1").await;
-        assert_eq!(r.code, CODE_PUBLISH_UNAUTHORIZED);
+        // An unknown name, a missing key and a wrong key look the same to the client.
+        let unknown = refuse("nope?key=k3y-secret").await;
+        let missing = refuse("ch1").await;
         let r = refuse("ch1?key=bad-guess").await;
-        assert_eq!(r.code, CODE_PUBLISH_UNAUTHORIZED);
+        for refusal in [&unknown, &missing, &r] {
+            assert_eq!(refusal.code, CODE_PUBLISH_UNAUTHORIZED);
+            assert_eq!(refusal.description, REFUSED_DESCRIPTION);
+        }
+        // The log tells them apart; an unknown name is not worth an info line.
+        assert!(unknown.log.contains("unknown name") && !unknown.notable);
+        assert!(r.log.contains("wrong or missing stream key") && r.notable);
         // Neither key appears in the log text.
         assert!(
             !r.log.contains("bad-guess") && !r.log.contains("k3y"),
@@ -652,7 +830,16 @@ mod tests {
         // Percent-encoded keys are decoded; a literal `+` works as sent.
         let (registry, _guard) = registry_with(Some("a b+c"));
         for sent in ["ch1?key=a%20b%2Bc", "ch1?key=a b+c"] {
-            let admitted = decide(&registry, &gate, &cancel, peer(), false, sent).await;
+            let admitted = decide(
+                &registry,
+                &gate,
+                &cancel,
+                &FailedPublishes::default(),
+                peer(),
+                false,
+                sent,
+            )
+            .await;
             assert!(admitted.is_ok(), "{sent}");
         }
     }
@@ -662,19 +849,44 @@ mod tests {
         let (registry, _guard) = registry_with(Some("k"));
         let (gate, _) = Fixed::gate(Decision::allow(Some("studio".into())));
         let cancel = CancellationToken::new();
-        let first = decide(&registry, &gate, &cancel, peer(), false, "ch1?key=k")
-            .await
-            .unwrap();
+        let first = decide(
+            &registry,
+            &gate,
+            &cancel,
+            &FailedPublishes::default(),
+            peer(),
+            false,
+            "ch1?key=k",
+        )
+        .await
+        .unwrap();
         assert_eq!(first.slot.info().user.as_deref(), Some("studio"));
         assert_eq!(registry.publisher_count(), 1);
-        let second = decide(&registry, &gate, &cancel, peer(), false, "ch1?key=k").await;
+        let second = decide(
+            &registry,
+            &gate,
+            &cancel,
+            &FailedPublishes::default(),
+            peer(),
+            false,
+            "ch1?key=k",
+        )
+        .await;
         assert_eq!(second.err().unwrap().code, CODE_PUBLISH_BAD_NAME);
         drop(first);
         assert_eq!(registry.publisher_count(), 0);
         assert!(
-            decide(&registry, &gate, &cancel, peer(), false, "ch1?key=k")
-                .await
-                .is_ok()
+            decide(
+                &registry,
+                &gate,
+                &cancel,
+                &FailedPublishes::default(),
+                peer(),
+                false,
+                "ch1?key=k"
+            )
+            .await
+            .is_ok()
         );
     }
 
@@ -687,6 +899,7 @@ mod tests {
             &registry,
             &gate,
             &cancel,
+            &FailedPublishes::default(),
             peer(),
             false,
             "ch1?key=k&token=t0k&user=ann",
@@ -709,10 +922,18 @@ mod tests {
         assert_eq!(request.ip, Some("192.0.2.7".parse().unwrap()));
 
         let (gate, _) = Fixed::gate(Decision::forbidden("address not allowed"));
-        let r = decide(&registry, &gate, &cancel, peer(), false, "ch1?key=k")
-            .await
-            .err()
-            .unwrap();
+        let r = decide(
+            &registry,
+            &gate,
+            &cancel,
+            &FailedPublishes::default(),
+            peer(),
+            false,
+            "ch1?key=k",
+        )
+        .await
+        .err()
+        .unwrap();
         assert_eq!(r.code, CODE_PUBLISH_FORBIDDEN);
     }
 
@@ -721,18 +942,34 @@ mod tests {
         let (registry, _guard) = registry_with(Some("k"));
         let (gate, _) = Fixed::gate(Decision::allow(None));
         let cancel = CancellationToken::new();
-        let a = decide(&registry, &gate, &cancel, peer(), false, "ch1?key=k")
-            .await
-            .unwrap();
+        let a = decide(
+            &registry,
+            &gate,
+            &cancel,
+            &FailedPublishes::default(),
+            peer(),
+            false,
+            "ch1?key=k",
+        )
+        .await
+        .unwrap();
         let id = a.slot.info().id;
         assert!(registry.disconnect(id, "closed_by_admin"));
         assert!(a.slot.cancelled().is_cancelled());
         assert_eq!(a.slot.reason(), Some("closed_by_admin"));
         assert!(!registry.disconnect(id + 100, "x"));
         drop(a);
-        let b = decide(&registry, &gate, &cancel, peer(), false, "ch1?key=k")
-            .await
-            .unwrap();
+        let b = decide(
+            &registry,
+            &gate,
+            &cancel,
+            &FailedPublishes::default(),
+            peer(),
+            false,
+            "ch1?key=k",
+        )
+        .await
+        .unwrap();
         cancel.cancel();
         assert!(b.slot.cancelled().is_cancelled());
     }
@@ -744,9 +981,17 @@ mod tests {
         allow.recheck = Some(Duration::from_millis(20));
         let (gate, fixed) = Fixed::gate(allow);
         let cancel = CancellationToken::new();
-        let a = decide(&registry, &gate, &cancel, peer(), false, "ch1?key=k")
-            .await
-            .unwrap();
+        let a = decide(
+            &registry,
+            &gate,
+            &cancel,
+            &FailedPublishes::default(),
+            peer(),
+            false,
+            "ch1?key=k",
+        )
+        .await
+        .unwrap();
         // The policy changes its mind.
         gate.set(Arc::new(Fixed(
             Decision::forbidden("revoked"),
@@ -775,19 +1020,129 @@ mod tests {
 
     #[tokio::test]
     async fn per_address_and_global_limits() {
-        let limits = Arc::new(Limits {
-            global: Arc::new(Semaphore::new(3)),
-            per_ip: Mutex::new(HashMap::new()),
-            max_per_ip: 2,
-        });
+        // 6 connections, 3 of them in admission at most, 2 per network.
+        let limits = Arc::new(Limits::new(6, 2));
         let a: IpAddr = "192.0.2.1".parse().unwrap();
         let b: IpAddr = "192.0.2.2".parse().unwrap();
+        let c: IpAddr = "192.0.2.3".parse().unwrap();
         let p1 = limits.acquire(a).unwrap();
         let _p2 = limits.acquire(a).unwrap();
         assert!(limits.acquire(a).is_none(), "per address");
         let _p3 = limits.acquire(b).unwrap();
-        assert!(limits.acquire(b).is_none(), "global");
+        assert!(limits.acquire(c).is_none(), "admission slots");
         drop(p1);
         assert!(limits.acquire(a).is_some());
+    }
+
+    #[tokio::test]
+    async fn connections_in_admission_cannot_take_the_slots_of_admitted_publishers() {
+        let limits = Arc::new(Limits::new(4, 4));
+        assert_eq!(admission_slots(4), 2);
+        let ip = |i: u8| IpAddr::from([198, 51, 100, i]);
+        // Two publishers were admitted: their admission slots are free again.
+        let admitted: Vec<ConnPermit> = (1..=2)
+            .map(|i| limits.acquire(ip(i)).unwrap().admitted())
+            .collect();
+        // An attacker holds every admission slot ...
+        let held: Vec<ConnPermit> = (10..12).map(|i| limits.acquire(ip(i)).unwrap()).collect();
+        assert!(limits.acquire(ip(20)).is_none());
+        // ... and a publisher that dropped reconnects once the attacker's slots time out.
+        drop(admitted);
+        drop(held);
+        let back = limits.acquire(ip(1)).unwrap().admitted();
+        assert!(limits.acquire(ip(2)).is_some());
+        drop(back);
+    }
+
+    #[test]
+    fn ipv6_clients_are_grouped_by_their_64() {
+        let a: IpAddr = "2001:db8:1:2:aaaa::1".parse().unwrap();
+        let b: IpAddr = "2001:db8:1:2:ffff:1:2:3".parse().unwrap();
+        let other: IpAddr = "2001:db8:1:3::1".parse().unwrap();
+        assert_eq!(network_of(a), network_of(b));
+        assert_ne!(network_of(a), network_of(other));
+        assert_eq!(network_of(a), "2001:db8:1:2::".parse::<IpAddr>().unwrap());
+        // IPv4-mapped IPv6 counts as the IPv4 address.
+        let mapped: IpAddr = "::ffff:192.0.2.9".parse().unwrap();
+        assert_eq!(network_of(mapped), "192.0.2.9".parse::<IpAddr>().unwrap());
+        let limits = Arc::new(Limits::new(64, 2));
+        let _p1 = limits.acquire(a).unwrap();
+        let _p2 = limits.acquire(b).unwrap();
+        assert!(
+            limits
+                .acquire("2001:db8:1:2::77".parse().unwrap())
+                .is_none()
+        );
+        assert!(limits.acquire(other).is_some());
+    }
+
+    #[tokio::test]
+    async fn failed_publishes_start_a_backoff() {
+        let (registry, _guard) = registry_with(Some("the-right-key-0123"));
+        let (gate, _) = Fixed::gate(Decision::allow(None));
+        let cancel = CancellationToken::new();
+        let failures = FailedPublishes::default();
+        let attacker: SocketAddr = "203.0.113.5:4000".parse().unwrap();
+        // Same /32 network, another port: counted together.
+        let attacker2: SocketAddr = "203.0.113.5:4001".parse().unwrap();
+        for i in 0..MAX_FAILED_PUBLISHES {
+            let who = if i % 2 == 0 { attacker } else { attacker2 };
+            // Wrong keys and unknown names both count.
+            let name = if i % 2 == 0 {
+                "ch1?key=guess"
+            } else {
+                "other?key=x"
+            };
+            let r = decide(&registry, &gate, &cancel, &failures, who, false, name).await;
+            assert_eq!(r.err().unwrap().code, CODE_PUBLISH_UNAUTHORIZED);
+        }
+        // Now even the right key is refused, the same way, without being checked.
+        let r = decide(
+            &registry,
+            &gate,
+            &cancel,
+            &failures,
+            attacker,
+            false,
+            "ch1?key=the-right-key-0123",
+        )
+        .await
+        .err()
+        .unwrap();
+        assert_eq!(r.code, CODE_PUBLISH_UNAUTHORIZED);
+        assert_eq!(r.description, REFUSED_DESCRIPTION);
+        assert!(r.log.contains("backing off"), "{}", r.log);
+        assert_eq!(failures.refused(attacker.ip()), 1);
+        // Another network is not affected.
+        assert!(
+            decide(
+                &registry,
+                &gate,
+                &cancel,
+                &failures,
+                peer(),
+                false,
+                "ch1?key=the-right-key-0123"
+            )
+            .await
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn the_backoff_ends_with_its_window() {
+        let failures = FailedPublishes::default();
+        let ip: IpAddr = "203.0.113.9".parse().unwrap();
+        let t0 = Instant::now();
+        for i in 0..MAX_FAILED_PUBLISHES {
+            assert!(!failures.blocked(ip, t0));
+            assert_eq!(failures.fail(ip, t0), i + 1 == MAX_FAILED_PUBLISHES);
+        }
+        assert!(failures.blocked(ip, t0 + Duration::from_secs(59)));
+        let later = t0 + FAILED_PUBLISH_WINDOW;
+        assert!(!failures.blocked(ip, later));
+        // A new window starts from scratch.
+        assert!(!failures.fail(ip, later));
+        assert!(!failures.blocked(ip, later));
     }
 }

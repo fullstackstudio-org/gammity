@@ -12,7 +12,10 @@ pub const DEFAULT_PORT: u16 = 1935;
 pub const DEFAULT_TLS_PORT: u16 = 443;
 
 /// A parsed RTMP URL.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Its `Debug` output redacts the stream name: for many services (YouTube, Twitch) the
+/// stream name is the stream key, and a query may carry a key or token.
+#[derive(Clone, PartialEq, Eq)]
 pub struct RtmpUrl {
     /// Whether the scheme is `rtmps`.
     pub tls: bool,
@@ -24,6 +27,27 @@ pub struct RtmpUrl {
     pub app: String,
     /// Stream name including its query, if the URL has one.
     pub stream: Option<String>,
+}
+
+impl std::fmt::Debug for RtmpUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RtmpUrl")
+            .field("tls", &self.tls)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("app", &self.app)
+            .field("stream", &self.stream.as_ref().map(|_| Redacted))
+            .finish()
+    }
+}
+
+/// Stands in for a secret in `Debug` output.
+pub(crate) struct Redacted;
+
+impl std::fmt::Debug for Redacted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
 }
 
 impl RtmpUrl {

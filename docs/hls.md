@@ -52,14 +52,22 @@ More about HLS elsewhere:
   64-bit big-endian number. Restarts, reloads and a second server with the same secret give the same keys. Back the
   file up with the config; deleting it changes every key (players then fetch the new ones with the next playlist).
   A file that is not exactly 32 bytes long is an error: the output does not start rather than rotate every key by
-  accident.
+  accident. A secret file that the group or others may read (or a key directory they may enter) is logged as a
+  warning at start; gammity does not change the modes. The secret is written to a temporary file with a random name
+  and linked into place, so a crash while creating it leaves no short secret and does not block the next start.
+- **Key material in memory.** The secret and the derived keys are overwritten with zeros when gammity drops them.
+  This is best effort: copies the compiler, the allocator, the TLS stack or the operating system make (moved values,
+  socket buffers, swap, core dumps) are not covered. Protect the host, disable core dumps and use encrypted swap if
+  that matters.
 - **The key endpoint is a play resource.** The playlists name `key/{period}.key` with the client's query string
   (its token) appended. `{base}/key/{period}.key` runs the same access check as a segment request (a refused
   client gets the same status, `401`/`403` or the promo redirect, for the key as for a segment), then answers the
   16 bytes with `Content-Type: application/octet-stream` and `Cache-Control: no-store`, but only for the periods of
   the segments the output keeps (the playlist window plus its margin of two); any other period is a `404`. A key
-  request counts towards the client's session (and its bytes) and never opens a session of its own. A session
-  closed by an administrator gets `403` for the key too.
+  request counts towards the client's session (and its bytes) and never opens a session of its own: a key request
+  from a client without a session (a CDN or caching proxy that fetches keys separately from the segments, or a
+  client whose session expired) is answered after the access check but not counted anywhere. A session closed by an
+  administrator gets `403` for the key too.
 - **Status.** The output in `GET /api/v1/streams/{id}/status` has
   `"encryption": { "method": "aes-128", "rotate_s": 3600, "key_period": 490083 }` (the period new segments use now);
   the dashboard shows it next to the output's state. No key material appears in the API, the logs, `Debug`

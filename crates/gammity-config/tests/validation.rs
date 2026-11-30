@@ -1475,6 +1475,22 @@ fn rtmp_listener_inputs_need_the_rtmp_server() {
 }
 
 #[test]
+fn short_rtmp_stream_keys_get_a_warning() {
+    let c = rtmp_config(json!({ "type": "rtmp", "id": "r", "mode": "listener", "key": "k1" }));
+    assert_warning(&c, "streams[0].inputs[0].key", "shorter than 16");
+    let c = rtmp_config(
+        json!({ "type": "rtmp", "id": "r", "mode": "listener", "key": "a-long-random-key-0123" }),
+    );
+    assert!(
+        warnings(&c)
+            .iter()
+            .all(|w| w.path != "streams[0].inputs[0].key"),
+        "{:?}",
+        warnings(&c)
+    );
+}
+
+#[test]
 fn rtmp_listener_inputs_need_a_key_or_a_restricting_policy() {
     let open = json!({ "type": "rtmp", "id": "r", "mode": "listener" });
     let c = rtmp_config(open.clone());

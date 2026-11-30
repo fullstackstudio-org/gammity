@@ -47,8 +47,8 @@ ffmpeg -re -i in.mp4 -c:v libx265 -c:a aac -f flv 'rtmp://gammity.example/live/s
 |---|---|---|
 | `listeners` | none | `{ "bind": "0.0.0.0:1935", "tls": { "cert": "...", "key": "..." } }` entries. Without a listener the server is off. With `tls` the listener speaks RTMPS (rustls; the certificate files are reloaded when they change, like the HTTP listeners'). |
 | `app` | `live` | The application in the URL: `rtmp://host/<app>/<name>`. Another application is refused (`NetConnection.Connect.Rejected`). |
-| `max_connections` | 256 | Most connections at the same time over all listeners, publishing or not yet. |
-| `max_connections_per_ip` | 16 | Most connections at the same time from one client address. |
+| `max_connections` | 256 | Most connections at the same time over all listeners, publishing or not yet. At most half of them (128 by default) may still be in admission (handshake, `connect`, `publish`); the other half can only be held by admitted publishers, so connections that never publish cannot lock reconnecting publishers out of those slots. |
+| `max_connections_per_ip` | 16 | Most connections at the same time from one client network: an IPv4 address (IPv4-mapped IPv6 included) or an IPv6 /64. |
 
 A changed `rtmp` section restarts only the RTMP server: connected publishers are disconnected and reconnect (OBS
 does this by itself), the streams keep running. `GET /rtmp` shows the listeners and whether they are bound.
@@ -62,7 +62,7 @@ network.
 |---|---|---|
 | `mode` | (required) | `listener`: wait for a publisher on the RTMP server. `caller`: pull from a server, see below. |
 | `name` | the stream id | The publish name, the last part of the URL. Letters, digits, `.`, `_` and `-`; unique over all RTMP listener inputs (disabled ones included). |
-| `key` | none | The stream key the publisher must send as `?key=`. A secret (`${env:NAME}` allowed, redacted in the API, never logged), compared in constant time. A new key restarts the input and disconnects its publisher. |
+| `key` | none | The stream key the publisher must send as `?key=`. A secret (`${env:NAME}` allowed, redacted in the API, never logged), compared in constant time. A new key restarts the input and disconnects its publisher. A key shorter than 16 characters gets a validation warning: use a long random one. |
 | `publish` | `auth.publish` | The access policy for publishers of this input. Only `allow`, `deny` and `backend` apply. |
 | `priority`, `timeout_s` | | As for every input. `timeout_s` (default 5) is how long a connected publisher may send no media before it is dropped. |
 
@@ -75,21 +75,34 @@ publish is a stream event (`rtmp_publish_start`, `rtmp_publish_end`) with the pu
 ## Admission
 
 The server is an unauthenticated TCP surface until `publish`, so every connection must finish the (TLS and RTMP)
-handshake, `connect` and `publish` within 10 seconds, messages are limited to 8 MiB and chunks to 64 KiB, and the
-connection limits above apply. A `publish` is then checked in this order; the first refusal wins:
+handshake, `connect` and `publish` within 10 seconds and the connection limits above apply. Until a publish is
+admitted, a client is held to small limits: messages of at most 64 KiB, at most 128 KiB of partly received messages,
+at most 1024 AMF values per command, and data messages are not decoded. A partly received message only takes the
+memory of the bytes that arrived, whatever length it announces. An admitted publisher may send media messages of up
+to 8 MiB and commands and data (`onMetaData`) of up to 1 MiB with 16384 AMF values; chunks are at most 64 KiB. A
+client that exceeds a limit is disconnected with a protocol error.
 
-1. the name must be registered by a running listener input, else `NetStream.Publish.BadName`;
-2. the input's `key`, when set, must match the `key` parameter, else `NetStream.Publish.Unauthorized`;
-3. the publish policy decides with protocol `rtmp_publish` (see [auth-backend.md](auth-backend.md#rtmp-publishers)):
+A `publish` is then checked in this order; the first refusal wins:
+
+1. a client network (IPv4 address or IPv6 /64) with 5 failed publishes (an unknown name or a wrong or missing key)
+   within a minute is refused at once, even with the right key, until that minute is over;
+2. the name must be registered by a running listener input, and
+3. the input's `key`, when set, must match the `key` parameter. Refusals 1 to 3 all answer
+   `NetStream.Publish.Unauthorized` with the same description, so a client cannot find out which names exist; the
+   log says which it was;
+4. the publish policy decides with protocol `rtmp_publish` (see [auth-backend.md](auth-backend.md#rtmp-publishers)):
    `token`, `user` and `password` (and every other parameter, except `key`) come from the query of the stream key.
    A 401 refusal answers `NetStream.Publish.Unauthorized`, a 403 refusal `NetStream.Publish.Forbidden`;
-4. one publisher per name: a second one gets `NetStream.Publish.BadName` while the first is connected.
+5. one publisher per name: a second one gets `NetStream.Publish.BadName` while the first is connected. A second
+   `publish` on the connection of an admitted publisher gets `NetStream.Publish.BadName` too; the first publish goes
+   on.
 
 Re-checks (`recheck_s`) and `max_duration_s` of the backend apply to a running publish: a refusal disconnects the
 publisher. An operator can disconnect a publisher with `DELETE /rtmp/publishers/{id}` (it may reconnect; change or
 remove the key to keep it out).
 
-Logs show the publish name without its query; the key and the other parameters never appear in a log line.
+Logs show the publish name without its query; the key and the other parameters never appear in a log line, and the
+`NetStream.Publish.Start` description sent back names the stream without its query.
 
 ## What happens to the media
 
@@ -164,7 +177,9 @@ What is sent:
   first frame sent is the first keyframe after the connection was made (at most one GOP of the stream is skipped; audio
   before it is dropped). Time stamps start at zero for every connection. Frames carry their composition time.
 - An input switch that changes the codec configuration (another encoder, a new SPS) sends new sequence headers in
-  front of the next keyframe; a timestamp jump of the new input is folded away, so the time stamps never go back.
+  front of the next keyframe; a timestamp jump of the new input (more than 10 s forward or 1 s back on either track)
+  starts a new timeline for audio and video together, one frame after the old one, so the time stamps never go back
+  and the audio/video offset of the new input is kept (no lip-sync error at YouTube or Twitch).
 - MPEG-2 and MPEG-4 part 2 video and MP2, AC-3, E-AC-3 and DTS audio cannot be carried: the output status is
   `unsupported_codec` with the reason, nothing connects (an open connection is closed), and the output sends again as
   soon as the stream has H.264/H.265 and AAC (or one of them alone). The rest of the stream is not affected.

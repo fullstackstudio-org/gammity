@@ -102,7 +102,9 @@ impl KeyDeriver {
 
     /// Loads the secret from `<dir>/hls.key`, or creates it (32 random bytes, mode 0600,
     /// the directory mode 0700) when the file does not exist yet. A file of another length
-    /// is an error: rotating every key by accident would break every player.
+    /// is an error: rotating every key by accident would break every player. A secret file
+    /// that the group or others may read, or a key directory they may enter, is logged as
+    /// a warning (the modes are not changed: the operator may have reasons).
     ///
     /// # Errors
     ///
@@ -111,19 +113,25 @@ impl KeyDeriver {
     pub fn load_or_create(dir: &Path) -> io::Result<Self> {
         let path = Self::secret_path(dir);
         match read_secret(&path) {
-            Ok(secret) => return Ok(Self { secret }),
+            Ok(secret) => {
+                warn_if_exposed(dir, &path);
+                return Ok(Self { secret });
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
         create_dir(dir)?;
+        warn_if_exposed(dir, &path);
         let mut secret = [0u8; SECRET_LEN];
         getrandom::fill(&mut secret)
             .map_err(|e| io::Error::other(format!("random source failed: {e}")))?;
         // Write a temporary file, then link it into place: a crash never leaves a short
         // secret behind, and a concurrent creator wins cleanly (we then read its secret).
-        let tmp = dir.join(format!("{SECRET_FILE}.{}.tmp", std::process::id()));
-        let written = write_private(&tmp, &secret).and_then(|()| std::fs::hard_link(&tmp, &path));
-        let _ = std::fs::remove_file(&tmp);
+        let written = write_temporary(dir, &secret).and_then(|tmp| {
+            let linked = std::fs::hard_link(&tmp, &path);
+            let _ = std::fs::remove_file(&tmp);
+            linked
+        });
         match written {
             Ok(()) => Ok(Self { secret }),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
@@ -196,6 +204,76 @@ fn read_secret(path: &Path) -> io::Result<[u8; SECRET_LEN]> {
     });
     buf.zeroize();
     result
+}
+
+/// Attempts at a temporary file name before giving up.
+const TEMP_ATTEMPTS: usize = 8;
+
+/// Writes `data` to a new private file with a random name in `dir` and returns its path.
+///
+/// The name is random, not the process id: in a container every start is PID 1, so a file
+/// left behind by a crash would collide with the next start's. A name that exists (left
+/// behind, or a concurrent creator) is skipped for another one.
+fn write_temporary(dir: &Path, data: &[u8]) -> io::Result<PathBuf> {
+    for _ in 0..TEMP_ATTEMPTS {
+        let mut suffix = [0u8; 8];
+        getrandom::fill(&mut suffix)
+            .map_err(|e| io::Error::other(format!("random source failed: {e}")))?;
+        let suffix: String = suffix.iter().map(|b| format!("{b:02x}")).collect();
+        let tmp = dir.join(format!("{SECRET_FILE}.{suffix}.tmp"));
+        match write_private(&tmp, data) {
+            Ok(()) => return Ok(tmp),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e);
+            }
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!("no free temporary file name in {}", dir.display()),
+    ))
+}
+
+/// Logs a warning when the key directory or the secret is open to the group or others.
+fn warn_if_exposed(dir: &Path, secret: &Path) {
+    for warning in exposure(dir, secret) {
+        tracing::warn!("{warning}");
+    }
+}
+
+/// What is wrong with the modes of the key directory and the secret, if anything.
+#[cfg(unix)]
+fn exposure(dir: &Path, secret: &Path) -> Vec<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &Path| {
+        std::fs::metadata(p)
+            .ok()
+            .map(|m| m.permissions().mode() & 0o777)
+            .filter(|m| m & 0o077 != 0)
+    };
+    let mut warnings = Vec::new();
+    if let Some(m) = mode(dir) {
+        warnings.push(format!(
+            "the HLS key directory {} has mode {m:03o}: other users can reach the key \
+             secret; chmod 700 it",
+            dir.display()
+        ));
+    }
+    if let Some(m) = mode(secret) {
+        warnings.push(format!(
+            "the HLS key secret {} has mode {m:03o}: other users can read every HLS key; \
+             chmod 600 it",
+            secret.display()
+        ));
+    }
+    warnings
+}
+
+#[cfg(not(unix))]
+fn exposure(_dir: &Path, _secret: &Path) -> Vec<String> {
+    Vec::new()
 }
 
 #[cfg(unix)]
@@ -415,6 +493,53 @@ mod tests {
         assert!(!text.to_lowercase().contains("ab, "), "{text}");
         assert!(!text.contains("171"), "{text}");
         assert!(text.contains("KeyDeriver(..)") && text.contains("HlsKey(..)"));
+    }
+
+    #[test]
+    fn a_stale_temporary_file_does_not_break_the_start() {
+        let dir = std::env::temp_dir().join(format!(
+            "gammity-hls-stale-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // What the old naming left behind after a crash of PID 1 in a container.
+        let stale = dir.join(format!("{SECRET_FILE}.{}.tmp", std::process::id()));
+        std::fs::write(&stale, b"partial").unwrap();
+        let deriver = KeyDeriver::load_or_create(&dir).unwrap();
+        let again = KeyDeriver::load_or_create(&dir).unwrap();
+        assert_eq!(deriver.key("s", "o", 1), again.key("s", "o", 1));
+        // Only the secret and the stale file are there: our temporary file is gone.
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        let mut expected = vec![
+            SECRET_FILE.to_owned(),
+            stale.file_name().unwrap().to_string_lossy().into_owned(),
+        ];
+        expected.sort();
+        assert_eq!(names, expected);
+        // A directory other users may enter is reported (the modes are left alone).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let secret = KeyDeriver::secret_path(&dir);
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(exposure(&dir, &secret).is_empty());
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let warnings = exposure(&dir, &secret);
+            assert_eq!(warnings.len(), 2, "{warnings:?}");
+            assert!(warnings[0].contains("755") && warnings[1].contains("644"));
+        }
+        // Temporary names are random and never reused.
+        let a = write_temporary(&dir, b"x").unwrap();
+        let b = write_temporary(&dir, b"x").unwrap();
+        assert_ne!(a, b);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
