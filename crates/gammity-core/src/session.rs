@@ -691,8 +691,11 @@ impl SessionGuard {
 
 impl Drop for SessionGuard {
     fn drop(&mut self) {
-        self.inner.lock().remove(&self.session.id);
+        // Report before leaving the registry: an empty registry then means every ended
+        // session has already been handed to the observer, so a reader that waits for the
+        // registry to drain and then flushes the record writer cannot miss a record.
         self.inner.report(&self.session);
+        self.inner.lock().remove(&self.session.id);
         tracing::info!(
             session = %self.session.id,
             stream = %self.session.stream,
