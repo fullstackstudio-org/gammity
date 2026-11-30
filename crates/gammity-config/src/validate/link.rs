@@ -6,8 +6,8 @@ use std::collections::{HashMap, HashSet};
 
 use super::{ID_RULE, Validator, valid_id};
 use crate::model::{
-    Config, LinkOutput, LinkShare, LinkStreams, ListenerRole, MAX_LINK_PEERS, MIN_LINK_KEY_LEN,
-    Output,
+    Config, GammityInput, LinkOutput, LinkPull, LinkShare, LinkStreams, LinkUpstream, ListenerRole,
+    MAX_LINK_PEERS, MAX_LINK_UPSTREAMS, MIN_LINK_KEY_LEN, Output,
 };
 use crate::secret::Secret;
 
@@ -101,6 +101,7 @@ impl Validator {
             }
         }
         self.link_outputs(c);
+        self.link_upstreams(c);
     }
 
     /// A link key: a valid reference, and a literal of at least [`MIN_LINK_KEY_LEN`]
@@ -145,6 +146,200 @@ impl Validator {
             self.error(
                 &format!("{base}.transports"),
                 "must name at least one transport",
+            );
+        }
+    }
+
+    /// Remembers the upstream ids, for the `from` of `gammity` inputs (before the streams are
+    /// checked).
+    pub(super) fn link_upstream_index(&mut self, c: &Config) {
+        self.link_upstreams = c
+            .link
+            .upstreams
+            .iter()
+            .map(|u| (u.id.clone(), u.enabled))
+            .collect();
+    }
+
+    /// `link.upstreams`: unique ids, a URL without user info, path or query that is `https`
+    /// (or explicitly plain), and keys that are long enough.
+    fn link_upstreams(&mut self, c: &Config) {
+        if c.link.upstreams.len() > MAX_LINK_UPSTREAMS {
+            self.error(
+                "link.upstreams",
+                format!(
+                    "at most {MAX_LINK_UPSTREAMS} upstreams (got {})",
+                    c.link.upstreams.len()
+                ),
+            );
+        }
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        for (i, u) in c.link.upstreams.iter().enumerate() {
+            let base = format!("link.upstreams[{i}]");
+            if !valid_id(&u.id) {
+                self.error(&format!("{base}.id"), ID_RULE);
+            } else if let Some(first) = seen.insert(&u.id, i) {
+                self.error(
+                    &format!("{base}.id"),
+                    format!(
+                        "upstream id {:?} also appears in link.upstreams[{first}]",
+                        u.id
+                    ),
+                );
+            }
+            self.upstream_fields(&base, u);
+        }
+    }
+
+    /// The checks every upstream has, whether it is an entry of `link.upstreams` or the
+    /// inline form of a `gammity` input.
+    fn upstream_fields(&mut self, base: &str, u: &LinkUpstream) {
+        self.link_url(&format!("{base}.url"), &u.url, u.allow_plaintext);
+        if !valid_id(&u.peer) {
+            self.error(
+                &format!("{base}.peer"),
+                format!("the peer id of this server at the other one: {ID_RULE}"),
+            );
+        }
+        if let Some(publisher) = &u.publisher
+            && !valid_id(publisher)
+        {
+            self.error(&format!("{base}.publisher"), ID_RULE);
+        }
+        self.link_key(&format!("{base}.key"), &u.key);
+        if let Some(previous) = &u.previous_key {
+            self.link_key(&format!("{base}.previous_key"), previous);
+        }
+        if u.transport == LinkPull::Srt {
+            self.error(
+                &format!("{base}.transport"),
+                "the SRT transport of the link comes with a later version; use \"auto\" or \"http\"",
+            );
+        }
+        if let Some(ca) = &u.ca
+            && ca.trim().is_empty()
+        {
+            self.error(&format!("{base}.ca"), "must be the path of a PEM file");
+        }
+    }
+
+    /// The base URL of an upstream: `https://host[:port]`, nothing else (`http://` only with
+    /// `allow_plaintext`).
+    fn link_url(&mut self, path: &str, url: &str, allow_plaintext: bool) {
+        let (secure, rest) = if let Some(rest) = url.strip_prefix("https://") {
+            (true, rest)
+        } else if let Some(rest) = url.strip_prefix("http://") {
+            (false, rest)
+        } else {
+            self.error(
+                path,
+                "must be an https:// URL, for example https://hq.example.net:8443",
+            );
+            return;
+        };
+        let authority = rest.trim_end_matches('/');
+        if authority.is_empty()
+            || authority.contains(['/', '?', '#', '@'])
+            || url.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            self.error(
+                path,
+                "must be just the scheme, host and optional port: no user info, path or query",
+            );
+        } else if !secure && !allow_plaintext {
+            self.error(
+                path,
+                "plain http:// is refused: use https://, or set allow_plaintext for a private network",
+            );
+        }
+    }
+
+    /// A `gammity` input: `from` (existing upstreams) or the inline upstream, not both.
+    pub(super) fn gammity_input(&mut self, base: &str, i: &GammityInput) {
+        let inline_field = i.peer.is_some()
+            || i.key.is_some()
+            || i.previous_key.is_some()
+            || i.publisher.is_some()
+            || i.allow_plaintext
+            || i.ca.is_some();
+        if i.is_inline() {
+            if !i.from.is_empty() {
+                self.error(
+                    &format!("{base}.from"),
+                    "give either from (named upstreams) or url (an inline upstream), not both",
+                );
+            }
+            if i.peer.is_none() {
+                self.error(
+                    &format!("{base}.peer"),
+                    "the inline form needs the peer id of this server at the other one",
+                );
+            }
+            if i.key.is_none() {
+                self.error(&format!("{base}.key"), "the inline form needs the key");
+            }
+            if let Some(upstream) = i.inline_upstream("x") {
+                // The same checks as an entry of `link.upstreams` (the id is made up).
+                if i.peer.is_some() && i.key.is_some() {
+                    self.upstream_fields(base, &upstream);
+                } else {
+                    self.link_url(
+                        &format!("{base}.url"),
+                        &upstream.url,
+                        upstream.allow_plaintext,
+                    );
+                }
+            }
+        } else {
+            if i.from.is_empty() {
+                self.error(
+                    &format!("{base}.from"),
+                    "name at least one upstream (link.upstreams[].id), or give an inline url",
+                );
+            }
+            if inline_field {
+                self.error(
+                    &format!("{base}.url"),
+                    "peer, key, previous_key, publisher, allow_plaintext and ca belong to the inline form: set url too, or use from",
+                );
+            }
+            if i.transport == LinkPull::Srt {
+                self.error(
+                    &format!("{base}.transport"),
+                    "the SRT transport of the link comes with a later version; use \"auto\" or \"http\"",
+                );
+            }
+        }
+        let mut named: HashSet<&str> = HashSet::new();
+        for (k, id) in i.from.iter().enumerate() {
+            let path = format!("{base}.from[{k}]");
+            if !named.insert(id) {
+                self.warn(&path, format!("upstream {id:?} is listed twice"));
+                continue;
+            }
+            match self.link_upstreams.iter().find(|(u, _)| u == id) {
+                None => {
+                    let ids: Vec<&str> = self.link_upstreams.iter().map(|u| u.0.as_str()).collect();
+                    let message =
+                        super::unknown_reference(id, "an upstream", "link.upstreams", &ids);
+                    self.error(&path, message);
+                }
+                Some((_, false)) => self.warn(
+                    &path,
+                    format!("upstream {id:?} is disabled: it is never pulled from"),
+                ),
+                Some(_) => {}
+            }
+        }
+        if let Some(stream) = &i.stream
+            && !valid_id(stream)
+        {
+            self.error(&format!("{base}.stream"), ID_RULE);
+        }
+        if i.latency_ms.is_some() {
+            self.warn(
+                &format!("{base}.latency_ms"),
+                "only the SRT transport uses a latency, and that comes with a later version: ignored",
             );
         }
     }
@@ -309,6 +504,164 @@ mod tests {
             .join("../../examples/link-origin.json");
         let loaded = crate::load_file(path).unwrap();
         assert_eq!(loaded.config.link.peers.len(), 2);
+        assert!(
+            loaded.warnings.iter().all(|w| !w.is_error()),
+            "{:?}",
+            loaded.warnings
+        );
+    }
+
+    fn pulling(upstreams: &str, input: &str) -> Vec<Issue> {
+        issues(&format!(
+            r#"{{ "version": 1, "http": {{ "listeners": [{{ "bind": "127.0.0.1:8000" }}] }}, "link": {{ "upstreams": {upstreams} }},
+                "streams": [{{ "id": "ch1", "inputs": [{input}] }}] }}"#
+        ))
+    }
+
+    fn upstream(extra: &str) -> String {
+        format!(
+            r#"{{ "id": "hq", "url": "https://hq.example.net:8443", "peer": "edge", "key": "{KEY}" {extra} }}"#
+        )
+    }
+
+    #[test]
+    fn a_good_subscriber_is_clean() {
+        let found = pulling(
+            &format!(
+                "[{}]",
+                upstream(
+                    r#", "publisher": "origin", "previous_key": "k2k2k2k2k2k2k2k2k2k2k2k2k2k2k2k2k2""#
+                )
+            ),
+            r#"{ "type": "gammity", "id": "g", "from": ["hq"], "stream": "news" }"#,
+        );
+        assert!(found.is_empty(), "{found:?}");
+        let found = pulling(
+            "[]",
+            &format!(
+                r#"{{ "type": "gammity", "id": "g", "url": "https://other.example.net", "peer": "edge", "key": "{KEY}" }}"#
+            ),
+        );
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn upstream_urls_and_keys_are_checked() {
+        let bad = |extra: &str| {
+            let u =
+                format!(r#"[{{ "id": "hq", "url": "{extra}", "peer": "edge", "key": "{KEY}" }}]"#);
+            pulling(&u, r#"{ "type": "file", "id": "f", "path": "/x.ts" }"#)
+        };
+        for url in [
+            "http://hq.example.net",
+            "ftp://hq.example.net",
+            "https://user:pw@hq.example.net",
+            "https://hq.example.net/path",
+            "https://hq.example.net?x=1",
+            "https://",
+            "hq.example.net",
+        ] {
+            let found = bad(url);
+            assert!(
+                at(&found, "link.upstreams[0].url")[0].is_error(),
+                "{url}: {found:?}"
+            );
+        }
+        assert!(bad("https://hq.example.net:8443/").is_empty());
+        let found = pulling(
+            &format!(
+                "[{}]",
+                upstream(r#", "allow_plaintext": true"#).replace("https", "http")
+            ),
+            r#"{ "type": "file", "id": "f", "path": "/x.ts" }"#,
+        );
+        assert!(found.is_empty(), "{found:?}");
+        // Keys, ids, the transport.
+        let found = pulling(
+            &format!(
+                r#"[{}, {}, {{ "id": "Bad", "url": "https://x.example.net", "peer": "Bad Peer", "key": "short", "transport": "srt" }}]"#,
+                upstream(""),
+                upstream("")
+            ),
+            r#"{ "type": "file", "id": "f", "path": "/x.ts" }"#,
+        );
+        assert!(
+            at(&found, "link.upstreams[1].id")[0].is_error(),
+            "{found:?}"
+        );
+        for path in [
+            "link.upstreams[2].id",
+            "link.upstreams[2].peer",
+            "link.upstreams[2].key",
+            "link.upstreams[2].transport",
+        ] {
+            assert!(at(&found, path)[0].is_error(), "{path}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn a_gammity_input_needs_exactly_one_way_to_name_its_upstream() {
+        let ups = format!("[{}]", upstream(""));
+        // Neither.
+        let found = pulling(&ups, r#"{ "type": "gammity", "id": "g" }"#);
+        assert!(
+            at(&found, "streams[0].inputs[0].from")[0].is_error(),
+            "{found:?}"
+        );
+        // Both.
+        let found = pulling(
+            &ups,
+            &format!(
+                r#"{{ "type": "gammity", "id": "g", "from": ["hq"], "url": "https://o.example.net", "peer": "e", "key": "{KEY}" }}"#
+            ),
+        );
+        assert!(
+            at(&found, "streams[0].inputs[0].from")[0].is_error(),
+            "{found:?}"
+        );
+        // An unknown upstream, a disabled one, a duplicate.
+        let found = pulling(
+            &format!(
+                r#"[{}, {}]"#,
+                upstream(""),
+                upstream(r#", "enabled": false"#).replace(r#""hq""#, r#""off""#)
+            ),
+            r#"{ "type": "gammity", "id": "g", "from": ["ghost", "off", "hq", "hq"] }"#,
+        );
+        assert!(
+            at(&found, "streams[0].inputs[0].from[0]")[0].is_error(),
+            "{found:?}"
+        );
+        assert!(!at(&found, "streams[0].inputs[0].from[1]")[0].is_error());
+        assert!(!at(&found, "streams[0].inputs[0].from[3]")[0].is_error());
+        // The inline form needs peer and key, and a url that passes the same checks.
+        let found = pulling(
+            "[]",
+            r#"{ "type": "gammity", "id": "g", "url": "https://user@o.example.net" }"#,
+        );
+        for path in ["peer", "key", "url"] {
+            assert!(
+                at(&found, &format!("streams[0].inputs[0].{path}"))[0].is_error(),
+                "{path}: {found:?}"
+            );
+        }
+        // Inline fields without the inline url.
+        let found = pulling(
+            &ups,
+            r#"{ "type": "gammity", "id": "g", "from": ["hq"], "peer": "e" }"#,
+        );
+        assert!(
+            at(&found, "streams[0].inputs[0].url")[0].is_error(),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn the_edge_example_loads_without_errors() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/link-edge.json");
+        let loaded = crate::load_file(path).unwrap();
+        assert_eq!(loaded.config.link.upstreams.len(), 2);
         assert!(
             loaded.warnings.iter().all(|w| !w.is_error()),
             "{:?}",

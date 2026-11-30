@@ -417,7 +417,9 @@ fn render_link(api: &ApiState, out: &mut String) {
     let config = api.config().config();
     let link = api.link();
     let refusals = link.refusals();
-    if config.link.peers.is_empty() && refusals.iter().all(|(_, n)| *n == 0) {
+    let (upstreams, _) = link.state().overview();
+    if config.link.peers.is_empty() && refusals.iter().all(|(_, n)| *n == 0) && upstreams.is_empty()
+    {
         return;
     }
     let mut sessions = gauge(
@@ -448,7 +450,28 @@ fn render_link(api: &ApiState, out: &mut String) {
     for (reason, n) in refusals {
         refused.add(&[("reason", reason)], n);
     }
-    for family in [&sessions, &bytes, &refused] {
+    let mut up = gauge(
+        "gammity_link_upstream_up",
+        "Whether a link upstream answers (1: up).",
+    );
+    let mut skew = gauge(
+        "gammity_link_upstream_clock_skew_seconds",
+        "Clock difference of a link upstream (upstream minus this server).",
+    );
+    let mut fetches = counter(
+        "gammity_link_upstream_descriptor_fetches_total",
+        "Descriptor requests made to a link upstream since the start.",
+    );
+    for u in &upstreams {
+        let labels = [("upstream", u.id.as_str())];
+        up.add(&labels, flag(u.state == "up"));
+        if let Some(ms) = u.clock_skew_ms {
+            #[allow(clippy::cast_precision_loss)]
+            skew.add(&labels, ms as f64 / 1000.0);
+        }
+        fetches.add(&labels, u.descriptor_fetches);
+    }
+    for family in [&sessions, &bytes, &refused, &up, &skew, &fetches] {
         family.render(out);
     }
 }

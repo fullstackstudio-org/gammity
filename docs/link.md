@@ -4,10 +4,12 @@ The gammity link is a signed, read-only server-to-server protocol under `/link/v
 *publisher*) offers streams; another gammity (the *subscriber*) pulls them. It works without a cluster: origin and
 edge, a backup site, or handing channels to another operator.
 
-This version ships the **publisher side**: peers, grants, `hello`, the transport stream over HTTP, the stream
-descriptor, the catalogue and the watch. The subscriber (the `gammity` input), the EPG, preview and catch-up routes
-and SRT as a transport follow in later versions. Until then any client that speaks the signing scheme below can
-pull and follow.
+This version ships the **publisher side** (peers, grants, `hello`, the transport stream over HTTP, the stream
+descriptor, the catalogue and the watch) and the **subscriber side** as a plain transport stream source: the
+`link.upstreams` and the `gammity` input, with failover between upstreams and loop detection (see
+[Pulling a stream](#pulling-a-stream-the-gammity-input)). The facilities that follow the stream (guide, preview,
+catch-up), the stream and server mirror rules and SRT as a transport follow in later versions. Any client that speaks
+the signing scheme below can pull and follow as well.
 
 The subscriber always opens the connection, so it may sit behind NAT; the publisher never needs an address or a
 credential of the subscriber. Nothing under `/link/v1/` changes state on the publisher, except that a pull starts an
@@ -59,7 +61,7 @@ Set `link.id` explicitly (letters a-z, digits, `_`, `-`) so the subscribers' con
 value.
 
 The subscriber knows the link id from its own config before its first request: the upstream entry names the
-publisher (`link.upstreams[].publisher`, by default the upstream's own `id`; that part ships with the subscriber).
+publisher (`link.upstreams[].publisher`, by default the upstream's own `id`).
 So there is no bootstrap call: `hello` is signed and checked exactly like every other request, and nothing is ever
 answered to a request without a valid signature for this publisher. A wrong link id on the subscriber looks like a
 wrong key (`401 unauthorized`); `hello` then helps nothing, check the key, the peer id, the link id and the clocks.
@@ -273,3 +275,122 @@ else after `wait` seconds (default 25, at most 30):
 Why a long-poll and not a WebSocket: every request is signed and replay-checked individually, the answer is bound to
 the request, it passes every proxy, and a lost answer costs nothing because the cursor is sent again. A subscriber
 runs one watch per upstream, not one per stream.
+
+## Pulling a stream: the `gammity` input
+
+A server that wants a stream of another gammity names the other one as an **upstream** and puts a `gammity` input on
+the stream. A complete example is `examples/link-edge.json`.
+
+```json
+{
+  "link": {
+    "upstreams": [
+      { "id": "origin-ams", "url": "https://origin-ams.example.net:8443", "peer": "edge-1",
+        "key": "${env:GAMMITY_LINK_KEY_ORIGIN_AMS}" },
+      { "id": "origin-fra", "url": "https://origin-fra.example.net:8443", "peer": "edge-1",
+        "key": "${env:GAMMITY_LINK_KEY_ORIGIN_FRA}" }
+    ]
+  },
+  "streams": [
+    { "id": "ch1",
+      "inputs": [
+        { "type": "gammity", "id": "main", "from": ["origin-ams", "origin-fra"] },
+        { "type": "udp", "id": "backup", "address": "239.255.1.1", "port": 1234 }
+      ] }
+  ]
+}
+```
+
+The input is an ordinary source: its transport stream goes through the stream's analyzer, processing and outputs, and
+the stream's `backup` rules and the other inputs (of any type) work on top of it unchanged. The viewers of this
+server get this server's own outputs, policies and sessions; the publisher only sees one pull.
+
+### Upstreams (`link.upstreams[]`)
+
+| Field | Default | Meaning |
+|---|---|---|
+| `id` | required | Unique (a-z, 0-9, `_`, `-`); `gammity` inputs name it in `from`. |
+| `url` | required | `https://host[:port]` of the other server's link listener: no user info, path or query. `http://` needs `allow_plaintext`. |
+| `peer` | required | The id this server has at the other one: the `id` of its entry in the other server's `link.peers`. Sent as `X-Gammity-Node`. |
+| `key` | required | The key of that peer entry, at least 32 characters (`${env:NAME}` recommended). |
+| `previous_key` | none | The key before a rotation. When the current key is refused, `hello` is tried once with this one, so either side can be switched first. |
+| `publisher` | the upstream's `id` | The link id of the other server (its `link.id`): the audience of every signature. |
+| `transport` | `auto` | `auto` or `http` (HTTP-TS). `srt` is refused until the SRT transport exists. |
+| `allow_plaintext` | false | Allow `http://`. Requests and answers stay signed, but the streams are readable on the path. |
+| `ca` | system roots | A PEM file with the CA certificates that sign the other server's certificate: only these are trusted for this upstream. |
+| `enabled` | true | A disabled upstream is not contacted. |
+
+Every enabled upstream is contacted, whether an input uses it or not, so its state shows in `GET /api/v1/link`. A
+changed entry restarts the task of that upstream and the streams that pull from it; a removed or disabled one stops.
+
+### The input (`type: "gammity"`)
+
+| Field | Default | Meaning |
+|---|---|---|
+| `from` | | The upstream ids that provide the stream, best first. Exactly one of `from` and the inline `url`. |
+| `url`, `peer`, `key`, `previous_key`, `publisher`, `allow_plaintext`, `ca` | | The **inline form**: the one upstream written in the input (an anonymous upstream `@<stream>/<input>`), for a link that only one stream uses. Same meaning as in the table above; `publisher` defaults to `inline`. |
+| `stream` | the stream's own id | The id of the stream at the upstream. |
+| `timeout_s` | what the upstream suggests, else 10 | Seconds without data before the provider counts as failed. A hint from an upstream (`hints.timeout_s`) is never applied below `hints.start_s` + 5, which gives an on-demand stream time to start. |
+| `transport` | `auto` | As for upstreams. |
+| `mirror` | all on, `dvr: "proxy"` | Which facilities of the stream to take over (meta, guide, preview, catch-up). Accepted now; they take effect with later versions. Changing it never restarts the stream. |
+| `pnr`, `priority`, `enabled` | | As for every input. |
+
+The inline `key` is a secret like every other key: `GET /config`, the history and the audit log show `***`.
+
+### Providers, failover and loops
+
+`from` lists the **providers** of the stream. The input pulls from one, `GET /link/v1/streams/{id}/ts`, and:
+
+- stays with it while data flows;
+- moves to the next provider after `timeout_s` without data, when the connection ends or fails, when the provider
+  withdraws the stream (the watch says `removed`: the stream left the grant, was disabled or deleted), and when its
+  descriptor says *off air* while another provider is on air;
+- never goes back to a higher-ranked provider while the current one works. A provider is only left when it fails, so a
+  flapping primary cannot make the stream flap. After a failure the provider is not tried again for 1 s, then 2 s, 4 s
+  ... up to 30 s (reset by a connection that delivered data);
+- skips providers that are down, unauthorized, incompatible, that do not have the stream, or whose stream is off air
+  (unless the stream is on demand: the first pull starts it);
+- starts nothing by itself when no provider qualifies: the input shows why (`GET /api/v1/link`) and waits for a
+  change.
+
+The order is the order in `from`; a provider that is ready always comes before one that is not.
+
+**Loops.** The descriptor of every stream lists the instance ids it passed through (`via`), the publisher's own last.
+A provider whose stream already passed through this server (its own instance id is in `via`), or through more than 8
+servers, is never pulled from. When nothing else can be pulled, the input fails with `link_loop` and says so in its
+status. A loop costs no requests: it is looked at again whenever a descriptor changes. When this server republishes a
+stream whose input on air is a `gammity` input, the `via` it received is the start of the `via` it offers, so a chain
+`A -> B -> C` is told from the end back to the start.
+
+### What an upstream is doing
+
+Per upstream, the state is `connecting`, `up`, `unauthorized`, `incompatible` or `down`, with the last error:
+
+- `unauthorized`: the key, the peer id, the link id (`publisher`) or the clocks are wrong; the publisher refuses all
+  of those in the same way, and an answer that the publisher did not sign is treated the same.
+- `incompatible`: the publisher speaks another link protocol version.
+- A clock more than 10 s off shows a hint (`GET /api/v1/link`: `clock_skew_ms` and `hint`); signatures are refused
+  beyond 30 s. Run NTP on both.
+
+An upstream is contacted with `hello`, then one **watch** long-poll for all its streams (never one per stream), and a
+descriptor is fetched (conditionally, at most 8 at a time) only for the streams that inputs pull from it. After any
+failure the task starts again with `hello` behind a pause of 1 s doubling to 30 s with some jitter, so a dead upstream
+costs one request per step; a connection that stayed up for 30 s starts the pause again at 1 s.
+
+`GET /api/v1/link` gains `upstreams[]` (state, error, clock skew, the publisher's version and instance, what it lets
+this server read, the streams pulled from it with generation, on-air flag, name and `via`) and `inputs[]` (per
+`gammity` input: state, reason, the provider in use, transport, the descriptor generation when the pull started,
+`via`, reconnects, bytes, and every provider in `from` with its state: `ready`, `standby`, `pending`, `down`,
+`unauthorized`, `incompatible`, `missing` or `loop`). Nothing in it holds a key.
+
+`GET /api/v1/link/upstreams/{id}/catalogue` (observer) lists the streams the upstream offers this server, at most 5000,
+cached for 5 s: the data behind a stream picker.
+
+Metrics: `gammity_link_upstream_up{upstream}`, `gammity_link_upstream_clock_skew_seconds{upstream}` and
+`gammity_link_upstream_descriptor_fetches_total{upstream}`.
+
+### Limits of this version
+
+The input pulls the transport stream over HTTP only; the guide, preview and catch-up of the stream, the
+`link.mirrors` rules and the SRT transport follow. The `mirror` and `latency_ms` settings are accepted and do nothing
+yet (`latency_ms` only means something for SRT).

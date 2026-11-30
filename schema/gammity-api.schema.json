@@ -6807,6 +6807,92 @@
       },
       "type": "object"
     },
+    "LinkInputView": {
+      "description": "One `gammity` input of a stream.",
+      "properties": {
+        "bytes": {
+          "description": "Bytes received.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "generation": {
+          "description": "The generation of the descriptor of the stream at the provider when the pull started.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "input": {
+          "description": "The input id.",
+          "type": "string"
+        },
+        "provider": {
+          "description": "The upstream it pulls from now.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "providers": {
+          "description": "The providers in `from`, best first, with what each is worth now.",
+          "items": {
+            "$ref": "#/$defs/LinkProviderView"
+          },
+          "type": "array"
+        },
+        "reason": {
+          "description": "Why it failed, or what it waits for.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reconnects": {
+          "description": "Times the pull ended and was started again (at the same or the next provider).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "description": "`idle`, `connecting`, `running` or `failed`.",
+          "type": "string"
+        },
+        "stream": {
+          "description": "The stream it belongs to.",
+          "type": "string"
+        },
+        "transport": {
+          "description": "How it pulls: `http`.",
+          "type": "string"
+        },
+        "upstream_stream": {
+          "description": "The id of the stream at the upstream.",
+          "type": "string"
+        },
+        "via": {
+          "description": "The servers the stream passed through, the provider's own last.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "stream",
+        "input",
+        "upstream_stream",
+        "state",
+        "transport",
+        "via",
+        "reconnects",
+        "bytes",
+        "providers"
+      ],
+      "type": "object"
+    },
     "LinkOverview": {
       "description": "Answer of `GET /link`.",
       "properties": {
@@ -6816,6 +6902,14 @@
             "string",
             "null"
           ]
+        },
+        "inputs": {
+          "default": [],
+          "description": "The `gammity` inputs of the running streams.",
+          "items": {
+            "$ref": "#/$defs/LinkInputView"
+          },
+          "type": "array"
         },
         "instance": {
           "description": "The instance id of this server (`cluster.id` or `<data_dir>/link/instance.json`);\n`None` until the publisher first needed it.",
@@ -6852,6 +6946,14 @@
           "description": "The running pulls of every peer.",
           "items": {
             "$ref": "#/$defs/LinkSessionView"
+          },
+          "type": "array"
+        },
+        "upstreams": {
+          "default": [],
+          "description": "The servers this one pulls from (`link.upstreams`, and the inline form of `gammity`\ninputs), with their state.",
+          "items": {
+            "$ref": "#/$defs/LinkUpstreamView"
           },
           "type": "array"
         }
@@ -6953,6 +7055,31 @@
           "type": "integer"
         }
       },
+      "type": "object"
+    },
+    "LinkProviderView": {
+      "description": "One provider of a `gammity` input.",
+      "properties": {
+        "error": {
+          "description": "The last error, for `down`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The upstream id.",
+          "type": "string"
+        },
+        "state": {
+          "description": "`ready`, `standby`, `pending`, `down`, `unauthorized`, `incompatible`, `missing` or\n`loop`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "state"
+      ],
       "type": "object"
     },
     "LinkRefusalCount": {
@@ -7273,6 +7400,180 @@
           "type": "string"
         }
       },
+      "type": "object"
+    },
+    "LinkUpstreamCatalogue": {
+      "description": "Answer of `GET /link/upstreams/{id}/catalogue`: the streams an upstream offers this\nserver, for the stream picker of the dashboard.",
+      "properties": {
+        "streams": {
+          "description": "The streams (at most 5000).",
+          "items": {
+            "$ref": "#/$defs/LinkCatalogueEntry"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "description": "The upstream has more streams than listed.",
+          "type": "boolean"
+        },
+        "upstream": {
+          "description": "The upstream id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "upstream",
+        "streams",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "LinkUpstreamStream": {
+      "description": "One stream pulled from an upstream, as the cached descriptor shows it.",
+      "properties": {
+        "generation": {
+          "description": "Generation of the descriptor.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The id of the stream at the upstream.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The name at the upstream (with the `meta` share).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on_air": {
+          "description": "On air at the upstream.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "`present`, `absent` (the upstream does not have it for this server) or `pending`.",
+          "type": "string"
+        },
+        "via": {
+          "description": "The servers the stream passed through, the upstream's own last.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "state",
+        "via"
+      ],
+      "type": "object"
+    },
+    "LinkUpstreamView": {
+      "description": "One upstream as `GET /link` shows it (never its key).",
+      "properties": {
+        "clock_skew_ms": {
+          "description": "The upstream's clock minus this server's, in milliseconds (from `hello`).",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "descriptor_fetches": {
+          "description": "Descriptor requests since the start.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "error": {
+          "description": "The last error, when the state is not `up`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hint": {
+          "description": "A hint when the clocks differ enough to endanger the signatures.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Upstream id (`@<stream>/<input>` for the inline form of a `gammity` input).",
+          "type": "string"
+        },
+        "instance": {
+          "description": "The instance id of the upstream.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "peer": {
+          "description": "The id this server has at the upstream.",
+          "type": "string"
+        },
+        "publisher": {
+          "description": "The link id requests are signed to.",
+          "type": "string"
+        },
+        "share": {
+          "description": "What the upstream lets this server read.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "since_ms": {
+          "description": "Since when the state holds, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "description": "`connecting`, `up`, `unauthorized`, `incompatible` or `down`.",
+          "type": "string"
+        },
+        "streams": {
+          "description": "The streams the `gammity` inputs pull from this upstream, with what is known of them.",
+          "items": {
+            "$ref": "#/$defs/LinkUpstreamStream"
+          },
+          "type": "array"
+        },
+        "url": {
+          "description": "The base URL of its link listener.",
+          "type": "string"
+        },
+        "version": {
+          "description": "The gammity version of the upstream.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "url",
+        "peer",
+        "publisher",
+        "state",
+        "since_ms",
+        "share",
+        "descriptor_fetches",
+        "streams"
+      ],
       "type": "object"
     },
     "LinkWatchAnswer": {
@@ -15719,6 +16020,9 @@
     "link_descriptor": {
       "$ref": "#/$defs/LinkDescriptor"
     },
+    "link_upstream_catalogue": {
+      "$ref": "#/$defs/LinkUpstreamCatalogue"
+    },
     "link_watch": {
       "$ref": "#/$defs/LinkWatchAnswer"
     },
@@ -15946,7 +16250,8 @@
     "link",
     "link_descriptor",
     "link_catalogue",
-    "link_watch"
+    "link_watch",
+    "link_upstream_catalogue"
   ],
   "title": "gammity API",
   "type": "object"

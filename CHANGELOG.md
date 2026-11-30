@@ -86,6 +86,25 @@ All notable changes to gammity are documented in this file. The format is based 
   page, gzip when asked) and `GET /link/v1/watch?cursor=&wait=` is a long-poll (at most 30 s, 4 per peer) that returns
   the streams that changed, or that left the peer's grant, within a second. The cluster catalogue carries the
   descriptor generation per stream (`link_generation`). See docs/link.md.
+- Gammity link, subscriber side: a new input type `gammity` pulls a stream of another gammity over the link as a
+  plain transport stream source. `link.upstreams[]` (`id`, `url`, `peer`, `key`, `previous_key`, `publisher`,
+  `transport`, `allow_plaintext`, `ca`, `enabled`) says where the other server is and with which key (`https://`
+  unless `allow_plaintext`; a private CA via `ca`); a `gammity` input names its upstreams in `from` (best first) or
+  carries one inline (`url`, `peer`, `key`), and can pull a stream with another id (`stream`). Each upstream is
+  contacted with `hello` and then one watch long-poll for all its streams, and only the descriptors of the streams
+  that inputs pull are fetched and kept current, so a rename or an on-air change at the origin shows up within a
+  few seconds. A failing upstream costs one request per back-off step (1 s doubling to 30 s). The input stays with
+  a provider while data flows and moves on after `timeout_s` without data (default: what the upstream suggests,
+  at least its start time plus 5 s), when the connection ends, when the provider withdraws the stream or goes off air
+  while another is on air; it does not return to a higher-ranked provider while the current one works. A stream that
+  already passed through this server (or through more than 8) is refused as `link_loop`; a server republishing a
+  stream it pulls passes the `via` list on. A wrong key shows as upstream state `unauthorized` and lets a backup
+  input take over; clocks that are far apart show a hint. `GET /api/v1/link` lists the upstreams and the `gammity`
+  inputs (provider, generation, reconnects, the state of every provider), `GET /api/v1/link/upstreams/{id}/catalogue`
+  lists what an upstream offers, and `gammity_link_upstream_up`, `gammity_link_upstream_clock_skew_seconds` and
+  `gammity_link_upstream_descriptor_fetches_total` are new metrics. A changed upstream restarts the streams that pull
+  from it; the `mirror` setting restarts nothing. The guide, preview and catch-up of the stream, mirror rules and SRT
+  follow in later versions. See docs/link.md and `examples/link-edge.json`.
 - `GET /api/v1/packages` lists the packages that `packages[]` declares and the names `streams[].packages` use, with the
   streams of each (observer role). See docs/api.md.
 - SAT>IP client: an adapter of `type: "satip"` with a `satip` section (`host`, `port`, `source`, `fe`, `transport`

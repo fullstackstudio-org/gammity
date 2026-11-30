@@ -41,6 +41,8 @@ pub enum Input {
     Stream(StreamInput),
     /// One rendition of a transcoder (`transcoders[]`): the transcoded stream.
     Transcode(TranscodeInput),
+    /// A stream of another gammity, pulled over the signed gammity link (`link.upstreams`).
+    Gammity(GammityInput),
 }
 
 impl Input {
@@ -59,6 +61,7 @@ impl Input {
             Self::Image(i) => &i.id,
             Self::Stream(i) => &i.id,
             Self::Transcode(i) => &i.id,
+            Self::Gammity(i) => &i.id,
         }
     }
 
@@ -77,6 +80,7 @@ impl Input {
             Self::Image(_) => "image",
             Self::Stream(_) => "stream",
             Self::Transcode(_) => "transcode",
+            Self::Gammity(_) => "gammity",
         }
     }
 
@@ -95,6 +99,7 @@ impl Input {
             Self::Image(i) => i.enabled,
             Self::Stream(i) => i.enabled,
             Self::Transcode(i) => i.enabled,
+            Self::Gammity(i) => i.enabled,
         }
     }
 
@@ -113,6 +118,7 @@ impl Input {
             Self::Image(_) => None,
             Self::Stream(i) => i.pnr,
             Self::Transcode(i) => i.pnr,
+            Self::Gammity(i) => i.pnr,
         }
     }
 
@@ -132,6 +138,7 @@ impl Input {
             Self::Image(_) => None,
             Self::Stream(i) => i.descramble.as_ref(),
             Self::Transcode(_) => None,
+            Self::Gammity(_) => None,
         }
     }
 
@@ -162,6 +169,7 @@ impl Input {
             Self::Image(i) => i.priority,
             Self::Stream(i) => i.priority,
             Self::Transcode(i) => i.priority,
+            Self::Gammity(i) => i.priority,
         }
     }
 
@@ -180,6 +188,7 @@ impl Input {
             Self::Image(i) => i.timeout_s,
             Self::Stream(i) => i.timeout_s,
             Self::Transcode(i) => i.timeout_s,
+            Self::Gammity(i) => i.timeout_s,
         }
     }
 }
@@ -876,4 +885,174 @@ pub struct TranscodeInput {
     pub transcoder: String,
     /// Id of the rendition of that transcoder.
     pub rendition: String,
+}
+
+/// What happens to the catch-up archive of a stream that arrives over the gammity link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GammityDvrMirror {
+    /// Catch-up is relayed from the upstream (this server keeps no archive).
+    #[default]
+    Proxy,
+    /// A byte-identical copy of the upstream's archive is kept (needs the `dvr_mirror` share).
+    Mirror,
+    /// No catch-up from the upstream.
+    Off,
+}
+
+/// Which facilities of the upstream's stream this server takes over (AD-72 point 7). An
+/// explicit local setting of the stream always wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GammityMirror {
+    /// Fill name, description, category, tags, guide id and logo that the stream leaves
+    /// unset.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub meta: bool,
+    /// Take over the programme guide of the stream.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub epg: bool,
+    /// Take over the preview picture.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub preview: bool,
+    /// What to do with the catch-up archive. Default: `proxy`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<GammityDvrMirror>)]
+    pub dvr: GammityDvrMirror,
+}
+
+impl Default for GammityMirror {
+    fn default() -> Self {
+        Self {
+            meta: true,
+            epg: true,
+            preview: true,
+            dvr: GammityDvrMirror::Proxy,
+        }
+    }
+}
+
+/// A stream of another gammity, pulled over the signed gammity link (AD-72). Either names the
+/// upstreams in `from` (`link.upstreams[]`, tried in the given order, with failover), or is
+/// given the one upstream inline with `url`, `peer` and `key`. The facilities of the stream
+/// (guide, preview, catch-up) follow with a later version.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GammityInput {
+    /// Input id, unique within the stream.
+    pub id: String,
+    /// Disabled inputs are ignored.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// Program number to select from a multi-program source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 65535))]
+    pub pnr: Option<u16>,
+    /// Failover priority, 1 = highest. Default: the position in the stream's input list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub priority: Option<u32>,
+    /// Seconds without data before the provider counts as failed and the next one is used.
+    /// Default: what the upstream suggests (its `hints`), else 10.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub timeout_s: Option<u32>,
+    /// The upstreams (ids of `link.upstreams`) that provide the stream, best first. Exactly
+    /// one of `from` and the inline `url` is given.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub from: Vec<String>,
+    /// The id of the stream at the upstream. Default: the id of this stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<String>,
+    /// How the transport stream is pulled. Default: `auto`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<super::link::LinkPull>)]
+    pub transport: super::link::LinkPull,
+    /// SRT latency in milliseconds (only for the SRT transport, which comes with a later
+    /// version). Default: what the upstream offers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 20, max = 10_000))]
+    pub latency_ms: Option<u32>,
+    /// Which facilities of the stream to take over.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<GammityMirror>)]
+    pub mirror: GammityMirror,
+    /// Inline form: base URL of the other server's link listener, instead of `from`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Inline form: the id this server has at the other one (its `link.peers[].id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer: Option<String>,
+    /// Inline form: the key of that peer entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<Secret>,
+    /// Inline form: the key before a rotation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_key: Option<Secret>,
+    /// Inline form: the link id of the other server. Default: `inline`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<String>,
+    /// Inline form: allow an `http://` URL.
+    #[serde(default, skip_serializing_if = "d::is_false")]
+    pub allow_plaintext: bool,
+    /// Inline form: a PEM file with the CA certificates to trust for this upstream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca: Option<String>,
+}
+
+/// The id of the anonymous upstream of an inline `gammity` input: `@<stream>/<input>`. No
+/// configured id can look like this (ids start with a letter or digit).
+#[must_use]
+pub fn inline_upstream_id(stream: &str, input: &str) -> String {
+    format!("@{stream}/{input}")
+}
+
+impl GammityInput {
+    /// Whether the upstream is given inline (`url`) instead of by `from`.
+    #[must_use]
+    pub fn is_inline(&self) -> bool {
+        self.url.is_some()
+    }
+
+    /// The id of the stream at the upstream.
+    #[must_use]
+    pub fn upstream_stream<'a>(&'a self, own_stream: &'a str) -> &'a str {
+        self.stream.as_deref().unwrap_or(own_stream)
+    }
+
+    /// The upstream ids this input pulls from, best first: `from`, or the anonymous upstream
+    /// of the inline form.
+    #[must_use]
+    pub fn providers(&self, own_stream: &str) -> Vec<String> {
+        if self.is_inline() {
+            vec![inline_upstream_id(own_stream, &self.id)]
+        } else {
+            self.from.clone()
+        }
+    }
+
+    /// The anonymous upstream of the inline form, as an upstream entry.
+    #[must_use]
+    pub fn inline_upstream(&self, own_stream: &str) -> Option<super::link::LinkUpstream> {
+        Some(super::link::LinkUpstream {
+            id: inline_upstream_id(own_stream, &self.id),
+            url: self.url.clone()?,
+            peer: self.peer.clone().unwrap_or_default(),
+            key: self.key.clone().unwrap_or_else(|| Secret::new("")),
+            previous_key: self.previous_key.clone(),
+            publisher: Some(
+                self.publisher
+                    .clone()
+                    .unwrap_or_else(|| "inline".to_owned()),
+            ),
+            transport: self.transport,
+            allow_plaintext: self.allow_plaintext,
+            ca: self.ca.clone(),
+            enabled: true,
+        })
+    }
 }

@@ -4,6 +4,9 @@
 //! This module holds the publisher side: who may read what (`peers`). Without `peers` nothing
 //! under `/link/v1/` exists. A stream is offered by a `link` output (see
 //! [`super::LinkOutput`]) or by a peer whose `streams` is `"all"` or a selector.
+//!
+//! The subscriber side is `upstreams`: where the streams of another server are pulled from
+//! and with which key. A `gammity` input (see [`super::GammityInput`]) names them in `from`.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -45,6 +48,13 @@ pub const MIN_LINK_KEY_LEN: usize = 32;
 /// Most peers of one publisher.
 pub const MAX_LINK_PEERS: usize = 256;
 
+/// Most upstreams of one subscriber.
+pub const MAX_LINK_UPSTREAMS: usize = 64;
+
+/// Most servers a stream may pass through on its way over the link (the `via` list of the
+/// descriptor); a longer chain is refused as a loop.
+pub const MAX_LINK_HOPS: usize = 8;
+
 /// The gammity link of this server.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -60,6 +70,11 @@ pub struct Link {
     /// `/link/v1/` answers 404 on every listener). Served on listeners with the `link` role.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub peers: Vec<LinkPeer>,
+    /// The servers this one pulls streams from (`gammity` inputs name them in `from`). Every
+    /// enabled upstream is contacted (`hello`, then one long-poll for changes) even while no
+    /// input uses it, so its state shows in `GET /api/v1/link`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub upstreams: Vec<LinkUpstream>,
     /// UDP port of the SRT listener of the link (one listener for every peer). Not used yet:
     /// the SRT transport of the link comes with a later version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -71,6 +86,12 @@ impl Link {
     #[must_use]
     pub fn peer(&self, id: &str) -> Option<&LinkPeer> {
         self.peers.iter().find(|p| p.id == id)
+    }
+
+    /// The upstream `id`.
+    #[must_use]
+    pub fn upstream(&self, id: &str) -> Option<&LinkUpstream> {
+        self.upstreams.iter().find(|u| u.id == id)
     }
 
     /// Whether any peer is configured (the publisher exists at all).
@@ -126,6 +147,81 @@ impl LinkPeer {
     #[must_use]
     pub fn shares(&self, share: LinkShare) -> bool {
         self.share.contains(&share)
+    }
+}
+
+/// Which transport a subscriber pulls the transport stream over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkPull {
+    /// HTTP-TS today; the best offered transport once more exist.
+    #[default]
+    Auto,
+    /// HTTP-TS under `/link/v1/streams/{id}/ts`.
+    Http,
+    /// SRT (comes with a later version; not accepted yet).
+    Srt,
+}
+
+impl LinkPull {
+    /// The name in the config.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Http => "http",
+            Self::Srt => "srt",
+        }
+    }
+}
+
+/// One upstream: another gammity this server pulls streams from (AD-72 point 1). The other
+/// side must list this server as a peer (`link.peers[]`) with the same key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LinkUpstream {
+    /// Upstream id, unique among the upstreams (a-z, 0-9, `_`, `-`); `gammity` inputs name
+    /// it in `from`.
+    pub id: String,
+    /// Base URL of the other server's link listener: `https://host:port`, without user info,
+    /// path or query. `http://` needs `allow_plaintext`.
+    pub url: String,
+    /// The id this server has at the other one: the `id` of its entry in the other server's
+    /// `link.peers`. Sent as `X-Gammity-Node`.
+    pub peer: String,
+    /// The key of that peer entry (`${env:NAME}` recommended), at least 32 characters.
+    pub key: Secret,
+    /// The key before a rotation: tried once when the current key is refused, so either
+    /// side can be switched first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_key: Option<Secret>,
+    /// The link id of the other server (its `link.id`): what every request is signed to.
+    /// Default: the upstream's own `id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<String>,
+    /// How the transport stream is pulled. Default: `auto`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<LinkPull>)]
+    pub transport: LinkPull,
+    /// Allow an `http://` URL. Requests and answers are signed either way, but over plain
+    /// HTTP anyone on the path can read the streams.
+    #[serde(default, skip_serializing_if = "d::is_false")]
+    pub allow_plaintext: bool,
+    /// A PEM file with the CA certificates that sign the other server's certificate (for a
+    /// private CA); only these are trusted for this upstream. Default: the system roots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca: Option<String>,
+    /// A disabled upstream is not contacted.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+}
+
+impl LinkUpstream {
+    /// The link id requests are signed to: `publisher`, else the upstream's own id.
+    #[must_use]
+    pub fn audience(&self) -> &str {
+        self.publisher.as_deref().unwrap_or(&self.id)
     }
 }
 

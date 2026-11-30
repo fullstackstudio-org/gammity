@@ -3190,6 +3190,7 @@ struct ApiTypes {
     link_descriptor: LinkDescriptor,
     link_catalogue: LinkCataloguePage,
     link_watch: LinkWatchAnswer,
+    link_upstream_catalogue: LinkUpstreamCatalogue,
 }
 
 /// `GET /transcoding/capabilities`: the cached probe plus the live GPU table (task 13.6).

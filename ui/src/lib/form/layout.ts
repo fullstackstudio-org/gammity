@@ -13,6 +13,8 @@ export const PRIMARY: Record<string, string[]> = {
   'Input:rtmp': ['id', 'mode', 'url', 'name', 'key', 'publish', 'priority', 'timeout_s'],
   'Input:file': ['id', 'path', 'loop', 'pace', 'priority', 'pnr', 'descramble', 't2mi'],
   'Input:dvb': ['id', 'adapter', 'pnr', 'priority', 'timeout_s', 'descramble'],
+  // A stream of another gammity over the link: the upstreams that provide it first.
+  'Input:gammity': ['id', 'from', 'stream', 'priority', 'pnr', 'timeout_s', 'transport', 'mirror'],
   // What an adapter tunes to: the settings an operator knows from the transponder list first.
   'Tune:dvbs': ['frequency_mhz', 'polarization', 'symbol_rate', 'fec'],
   'Tune:dvbs2': ['frequency_mhz', 'polarization', 'symbol_rate', 'modulation', 'fec', 'stream_id'],
@@ -79,7 +81,7 @@ export const PRIMARY: Record<string, string[]> = {
 
 /** Types offered when adding an input or output (the reserved ones stay out of the menu). */
 export const OFFERED: Record<string, string[]> = {
-  Input: ['udp', 'http', 'hls', 'srt', 'rtsp', 'rtmp', 'file', 'dvb'],
+  Input: ['udp', 'http', 'hls', 'srt', 'rtsp', 'rtmp', 'file', 'dvb', 'gammity'],
   Output: ['udp', 'http_ts', 'hls', 'dash', 'icecast', 'srt', 'rtmp', 'http_push', 'preview', 'link', 'modulator'],
 };
 
@@ -92,6 +94,7 @@ export const TYPE_LABEL: Record<string, string> = {
   rtmp: 'RTMP',
   file: 'File',
   dvb: 'DVB adapter',
+  gammity: 'Another gammity (link)',
   dvbs: 'DVB-S (satellite)',
   dvbs2: 'DVB-S2 (satellite)',
   dvbt: 'DVB-T (terrestrial)',

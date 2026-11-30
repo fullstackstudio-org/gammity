@@ -85,7 +85,8 @@ fn schema_is_strict_and_complete() {
             "dvb",
             "image",
             "stream",
-            "transcode"
+            "transcode",
+            "gammity"
         ]
     );
     let output_types = type_consts(&schema["$defs"]["Output"]["oneOf"]);

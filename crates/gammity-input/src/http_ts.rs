@@ -154,12 +154,11 @@ impl SourceFactory for HttpFactory {
             base_delay: Duration::from_secs(u64::from(self.input.reconnect_delay_s))
                 .max(MIN_BACKOFF),
             stats: Arc::clone(&self.stats),
-            aligner: TsAligner::new(),
-            aligner_sync: AlignerSync::default(),
-            t2mi: self
-                .t2mi
-                .as_ref()
-                .map(|(t, slot)| gammity_core::T2miStage::new(t.pid, t.plp, Arc::clone(slot))),
+            reader: TsBodyReader::new(
+                self.t2mi
+                    .as_ref()
+                    .map(|(t, slot)| gammity_core::T2miStage::new(t.pid, t.plp, Arc::clone(slot))),
+            ),
         }))
     }
 
@@ -173,10 +172,7 @@ struct HttpSource {
     url: Url,
     base_delay: Duration,
     stats: Arc<HttpStats>,
-    aligner: TsAligner,
-    aligner_sync: AlignerSync,
-    /// Decapsulates T2-MI before publishing; `None` without a `t2mi` setting.
-    t2mi: Option<gammity_core::T2miStage>,
+    reader: TsBodyReader,
 }
 
 /// How one connection ended.
@@ -246,10 +242,7 @@ impl HttpSource {
         }
 
         self.stats.connections.inc();
-        self.aligner.reset();
-        if let Some(stage) = &mut self.t2mi {
-            stage.reset();
-        }
+        self.reader.reset();
         ctx.set_status(SourceStatus::Running);
         let mut got_data = false;
         loop {
@@ -262,15 +255,62 @@ impl HttpSource {
                 Ok(Some(bytes)) => {
                     got_data = true;
                     self.stats.bytes.add(bytes.len() as u64);
-                    self.feed(&bytes, ctx);
+                    self.reader.feed(&bytes, ctx, &self.stats.align);
                 }
                 Ok(None) => return lost("connection closed by server".into(), got_data),
                 Err(e) => return lost(e.without_url().to_string(), got_data),
             }
         }
     }
+}
 
-    fn feed(&mut self, bytes: &Bytes, ctx: &SourceCtx) {
+/// Turns the body of a transport stream download (one HTTP response, or a signed pull over
+/// the gammity link) into aligned chunks on the source bus: finds the packet lock, optionally
+/// takes the inner stream out of T2-MI, publishes zero-copy slices of the received bytes and
+/// keeps the alignment counters. One implementation for every source that reads a TS from a
+/// byte stream.
+pub struct TsBodyReader {
+    aligner: TsAligner,
+    aligner_sync: AlignerSync,
+    /// Decapsulates T2-MI before publishing; `None` without a `t2mi` setting.
+    t2mi: Option<gammity_core::T2miStage>,
+}
+
+impl std::fmt::Debug for TsBodyReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TsBodyReader")
+    }
+}
+
+impl Default for TsBodyReader {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl TsBodyReader {
+    /// A reader that publishes the stream as it is, or (with `t2mi`) the inner stream of a
+    /// T2-MI feed.
+    #[must_use]
+    pub fn new(t2mi: Option<gammity_core::T2miStage>) -> Self {
+        Self {
+            aligner: TsAligner::new(),
+            aligner_sync: AlignerSync::default(),
+            t2mi,
+        }
+    }
+
+    /// Forgets the packet lock and the T2-MI state: the next bytes start a new download.
+    pub fn reset(&mut self) {
+        self.aligner.reset();
+        if let Some(stage) = &mut self.t2mi {
+            stage.reset();
+        }
+    }
+
+    /// Aligns `bytes` and publishes the packets they complete on the bus of `ctx`; the
+    /// alignment counters go to `stats`.
+    pub fn feed(&mut self, bytes: &Bytes, ctx: &SourceCtx, stats: &AlignStats) {
         let now = std::time::Instant::now();
         let t2mi = &mut self.t2mi;
         self.aligner.push(bytes, |run| {
@@ -286,7 +326,7 @@ impl HttpSource {
             };
             ctx.publish(TsChunk::new_unchecked(data, now));
         });
-        self.aligner_sync.sync(&self.aligner, &self.stats.align);
+        self.aligner_sync.sync(&self.aligner, stats);
     }
 }
 

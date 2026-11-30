@@ -1,0 +1,381 @@
+//! The subscriber's side of one upstream (AD-72 points 5 and 6): the signed requests a
+//! server makes to the `/link/v1/` of another one.
+//!
+//! [`UpstreamApi`] is what the rest of the subscriber (the upstream tasks of
+//! [`super::state`] and the `gammity` input of [`super::source`]) talks to; the real
+//! implementation ([`HttpUpstreamApi`]) signs every request for the publisher's link id with
+//! the key of the upstream entry and checks every answer, over the shared peer client
+//! ([`crate::peer::client`]). A [`Connector`] builds one for an upstream entry (resolving its
+//! keys), so tests can put a fake upstream in its place and run on paused time.
+
+use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use axum::body::Bytes;
+use gammity_config::model::{LinkUpstream, MIN_LINK_KEY_LEN};
+use serde::Deserialize;
+
+use super::PREFIX;
+use crate::dto::{LinkCataloguePage, LinkDescriptor, LinkWatchAnswer};
+use crate::peer::auth::{LINK, SigningKeys};
+use crate::peer::client::{Call, FetchError, PeerClient, PeerStream};
+
+/// Largest `hello` answer.
+const HELLO_LIMIT: usize = 16 * 1024;
+/// Largest descriptor answer (the publisher builds at most 64 KiB).
+const DESCRIPTOR_LIMIT: usize = 128 * 1024;
+/// Largest catalogue page (500 entries).
+const CATALOGUE_LIMIT: usize = 4 * 1024 * 1024;
+/// Largest watch answer (500 entries).
+const WATCH_LIMIT: usize = 1024 * 1024;
+
+/// How long `hello` and a descriptor may take.
+const SMALL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a catalogue page may take.
+const CATALOGUE_TIMEOUT: Duration = Duration::from_secs(20);
+/// What a watch may take beyond the wait it asks for.
+const WATCH_SLACK: Duration = Duration::from_secs(10);
+
+/// The answer of `GET /link/v1/hello`; unknown fields are ignored.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Hello {
+    /// Version of the link protocol.
+    pub protocol: u32,
+    /// The gammity version of the publisher.
+    pub version: String,
+    /// The link id of the publisher.
+    pub id: String,
+    /// The instance id of the publisher.
+    pub instance: String,
+    /// The publisher's clock, Unix milliseconds.
+    pub time_ms: u64,
+    /// What the publisher speaks (unknown names are ignored).
+    pub features: Vec<String>,
+    /// What this peer may read.
+    pub share: Vec<String>,
+}
+
+/// A `hello` and what the exchange showed of the clocks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelloAnswer {
+    /// The publisher's answer.
+    pub hello: Hello,
+    /// The publisher's clock minus ours, in milliseconds (halfway through the request).
+    pub skew_ms: i64,
+}
+
+/// A descriptor and its entity tag.
+#[derive(Debug, Clone)]
+pub struct FetchedDescriptor {
+    /// The descriptor.
+    pub descriptor: LinkDescriptor,
+    /// Its `ETag`, for the next conditional request.
+    pub etag: Option<String>,
+}
+
+/// A transport stream being pulled.
+#[async_trait]
+pub trait TsFeed: Send {
+    /// The next chunk of the stream; `Ok(None)` when the publisher ended it.
+    async fn next_chunk(&mut self) -> Result<Option<Bytes>, FetchError>;
+}
+
+#[async_trait]
+impl TsFeed for PeerStream {
+    async fn next_chunk(&mut self) -> Result<Option<Bytes>, FetchError> {
+        PeerStream::next_chunk(self).await
+    }
+}
+
+/// Everything a subscriber asks of one upstream.
+#[async_trait]
+pub trait UpstreamApi: Send + Sync + fmt::Debug {
+    /// `GET /link/v1/hello`.
+    async fn hello(&self) -> Result<HelloAnswer, FetchError>;
+
+    /// One page of `GET /link/v1/catalogue`.
+    async fn catalogue(
+        &self,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<LinkCataloguePage, FetchError>;
+
+    /// `GET /link/v1/watch`: waits up to `wait` for a change after `cursor`.
+    async fn watch(&self, cursor: u64, wait: Duration) -> Result<LinkWatchAnswer, FetchError>;
+
+    /// `GET /link/v1/streams/{id}`, conditional on `etag`; `Ok(None)` is a `304`.
+    async fn descriptor(
+        &self,
+        stream: &str,
+        etag: Option<&str>,
+    ) -> Result<Option<FetchedDescriptor>, FetchError>;
+
+    /// `GET /link/v1/streams/{id}/ts`: waits at most `head` for the answer to start, and
+    /// fails a read after `idle` without data.
+    async fn open_ts(
+        &self,
+        stream: &str,
+        head: Duration,
+        idle: Duration,
+    ) -> Result<Box<dyn TsFeed>, FetchError>;
+}
+
+/// Builds the [`UpstreamApi`] of an upstream entry. Called at every (re)connect, so a changed
+/// environment variable behind a key is picked up then.
+pub trait Connector: Send + Sync + fmt::Debug {
+    /// The api for `upstream`; the error is a message for people (never a key).
+    fn connect(&self, upstream: &LinkUpstream) -> Result<Arc<dyn UpstreamApi>, String>;
+}
+
+/// Percent-encodes a stream id for a path segment (ids are plain in practice).
+fn segment(id: &str) -> String {
+    let mut out = String::with_capacity(id.len());
+    for b in id.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// The real upstream: signed requests over [`PeerClient`].
+pub struct HttpUpstreamApi {
+    client: PeerClient,
+    base_url: String,
+    audience: String,
+    keys: SigningKeys,
+    /// The key before a rotation, tried once when the current one is refused.
+    previous: Option<SigningKeys>,
+    /// The previous key is the one that works.
+    use_previous: AtomicBool,
+}
+
+impl fmt::Debug for HttpUpstreamApi {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HttpUpstreamApi")
+            .field("base_url", &self.base_url)
+            .field("audience", &self.audience)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Resolves a key of an upstream entry; the error names the path, never the value.
+fn resolve(
+    path: &str,
+    secret: &gammity_config::Secret,
+) -> Result<zeroize::Zeroizing<String>, String> {
+    let value = zeroize::Zeroizing::new(
+        secret
+            .resolve()
+            .map_err(|e| format!("{path}: {e}"))?
+            .into_owned(),
+    );
+    if value.len() < MIN_LINK_KEY_LEN {
+        return Err(format!(
+            "{path} is {} bytes long after resolving, at least {MIN_LINK_KEY_LEN} are needed",
+            value.len()
+        ));
+    }
+    Ok(value)
+}
+
+impl HttpUpstreamApi {
+    /// The api of `upstream`: resolves its keys and reads its CA file.
+    pub fn new(upstream: &LinkUpstream) -> Result<Self, String> {
+        let key = resolve("key", &upstream.key)?;
+        let previous = upstream
+            .previous_key
+            .as_ref()
+            .map(|k| resolve("previous_key", k))
+            .transpose()?;
+        let ca = upstream
+            .ca
+            .as_deref()
+            .map(|path| {
+                std::fs::read(path).map_err(|e| format!("cannot read the CA file {path:?}: {e}"))
+            })
+            .transpose()?;
+        let client = PeerClient::with_server_ca(LINK, &upstream.peer, None, ca.as_deref())?;
+        Ok(Self {
+            client,
+            base_url: upstream.url.trim_end_matches('/').to_owned(),
+            audience: upstream.audience().to_owned(),
+            keys: SigningKeys::single(LINK, key.as_bytes()),
+            previous: previous.map(|p| SigningKeys::single(LINK, p.as_bytes())),
+            use_previous: AtomicBool::new(false),
+        })
+    }
+
+    fn keys(&self) -> &SigningKeys {
+        match &self.previous {
+            Some(previous) if self.use_previous.load(Ordering::Relaxed) => previous,
+            _ => &self.keys,
+        }
+    }
+
+    fn call<'a>(&'a self, path: &'a str, limit: usize, timeout: Duration) -> Call<'a> {
+        Call {
+            keys: self.keys(),
+            peer: &self.audience,
+            base_url: &self.base_url,
+            path,
+            limit,
+            timeout,
+        }
+    }
+
+    async fn hello_with(&self) -> Result<HelloAnswer, FetchError> {
+        let path = format!("{PREFIX}/hello");
+        let (hello, fetched): (Hello, _) = self
+            .client
+            .get_json(&self.call(&path, HELLO_LIMIT, SMALL_TIMEOUT))
+            .await?;
+        let skew_ms = i64::try_from(hello.time_ms).unwrap_or(i64::MAX)
+            - i64::try_from(fetched.local_mid_ms).unwrap_or(i64::MAX);
+        Ok(HelloAnswer { hello, skew_ms })
+    }
+}
+
+#[async_trait]
+impl UpstreamApi for HttpUpstreamApi {
+    async fn hello(&self) -> Result<HelloAnswer, FetchError> {
+        self.use_previous.store(false, Ordering::Relaxed);
+        match self.hello_with().await {
+            Err(FetchError::Refused(code)) if self.previous.is_some() => {
+                self.use_previous.store(true, Ordering::Relaxed);
+                match self.hello_with().await {
+                    Ok(answer) => {
+                        tracing::warn!(
+                            "the link key was refused, but the previous key works: switch the \
+                             upstream's key to the new one on both sides to finish the rotation"
+                        );
+                        Ok(answer)
+                    }
+                    Err(_) => {
+                        self.use_previous.store(false, Ordering::Relaxed);
+                        Err(FetchError::Refused(code))
+                    }
+                }
+            }
+            other => other,
+        }
+    }
+
+    async fn catalogue(
+        &self,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<LinkCataloguePage, FetchError> {
+        let mut path = format!("{PREFIX}/catalogue?limit={limit}");
+        if let Some(cursor) = cursor {
+            path.push_str("&cursor=");
+            path.push_str(&segment(cursor));
+        }
+        let (page, _) = self
+            .client
+            .get_json(&self.call(&path, CATALOGUE_LIMIT, CATALOGUE_TIMEOUT))
+            .await?;
+        Ok(page)
+    }
+
+    async fn watch(&self, cursor: u64, wait: Duration) -> Result<LinkWatchAnswer, FetchError> {
+        let path = format!("{PREFIX}/watch?cursor={cursor}&wait={}", wait.as_secs());
+        let (answer, _) = self
+            .client
+            .get_json(&self.call(&path, WATCH_LIMIT, wait + WATCH_SLACK))
+            .await?;
+        Ok(answer)
+    }
+
+    async fn descriptor(
+        &self,
+        stream: &str,
+        etag: Option<&str>,
+    ) -> Result<Option<FetchedDescriptor>, FetchError> {
+        let path = format!("{PREFIX}/streams/{}", segment(stream));
+        let call = self.call(&path, DESCRIPTOR_LIMIT, SMALL_TIMEOUT);
+        let fetched = match etag {
+            Some(tag) => match self.client.get_if_none_match(&call, tag).await? {
+                Some(f) => f,
+                None => return Ok(None),
+            },
+            None => self.client.get(&call).await?,
+        };
+        let descriptor = serde_json::from_slice(&fetched.body)
+            .map_err(|e| FetchError::Unreachable(format!("invalid answer: {e}")))?;
+        Ok(Some(FetchedDescriptor {
+            descriptor,
+            etag: fetched.etag,
+        }))
+    }
+
+    async fn open_ts(
+        &self,
+        stream: &str,
+        head: Duration,
+        idle: Duration,
+    ) -> Result<Box<dyn TsFeed>, FetchError> {
+        let path = format!("{PREFIX}/streams/{}/ts", segment(stream));
+        let call = self.call(&path, 0, head);
+        let stream = self.client.get_stream(&call, idle).await?;
+        Ok(Box::new(stream))
+    }
+}
+
+/// The connector of a running server: [`HttpUpstreamApi`] for every upstream.
+#[derive(Debug, Default)]
+pub struct HttpConnector;
+
+impl Connector for HttpConnector {
+    fn connect(&self, upstream: &LinkUpstream) -> Result<Arc<dyn UpstreamApi>, String> {
+        Ok(Arc::new(HttpUpstreamApi::new(upstream)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stream_ids_are_encoded_for_a_path() {
+        assert_eq!(segment("ch1"), "ch1");
+        assert_eq!(segment("a b/c"), "a%20b%2Fc");
+        assert_eq!(segment("news-24_hd.v2"), "news-24_hd.v2");
+    }
+
+    #[test]
+    fn a_ca_file_that_is_missing_or_empty_is_refused() {
+        let mut upstream: LinkUpstream = serde_json::from_str(
+            r#"{ "id": "hq", "url": "https://hq.example.net", "peer": "edge",
+                 "key": "0123456789abcdef0123456789abcdef", "ca": "/nonexistent/ca.pem" }"#,
+        )
+        .unwrap();
+        let e = HttpUpstreamApi::new(&upstream).unwrap_err();
+        assert!(e.contains("cannot read the CA file"), "{e}");
+        let file = std::env::temp_dir().join(format!("gammity-link-ca-{}.pem", std::process::id()));
+        std::fs::write(&file, "not a certificate").unwrap();
+        upstream.ca = Some(file.display().to_string());
+        let e = HttpUpstreamApi::new(&upstream).unwrap_err();
+        assert!(e.contains("CA file"), "{e}");
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn a_short_or_missing_key_is_refused_without_naming_it() {
+        let upstream: LinkUpstream = serde_json::from_str(
+            r#"{ "id": "hq", "url": "https://hq.example.net", "peer": "edge", "key": "too-short-secret-key" }"#,
+        )
+        .unwrap();
+        let e = HttpUpstreamApi::new(&upstream).unwrap_err();
+        assert!(
+            e.contains("at least 32") && !e.contains("too-short-secret-key"),
+            "{e}"
+        );
+    }
+}

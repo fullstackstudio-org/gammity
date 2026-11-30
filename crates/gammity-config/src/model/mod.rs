@@ -57,13 +57,15 @@ pub use epg::{
     EpgServices, EpgSource, EpgSourceType, EpgTables, StreamEpg,
 };
 pub use input::{
-    DvbInput, FileInput, FilePace, HlsIndex, HlsInput, HlsMaxBandwidth, HlsVariant, HlsVariantName,
-    HttpInput, ImageAudioCodec, ImageInput, Input, RtmpInput, RtmpMode, RtspInput, RtspTracks,
-    RtspTransport, SrtInput, SrtMode, StreamInput, TranscodeInput, UdpInput,
+    DvbInput, FileInput, FilePace, GammityDvrMirror, GammityInput, GammityMirror, HlsIndex,
+    HlsInput, HlsMaxBandwidth, HlsVariant, HlsVariantName, HttpInput, ImageAudioCodec, ImageInput,
+    Input, RtmpInput, RtmpMode, RtspInput, RtspTracks, RtspTransport, SrtInput, SrtMode,
+    StreamInput, TranscodeInput, UdpInput, inline_upstream_id,
 };
 pub use link::{
-    Link, LinkOutput, LinkPeer, LinkSelector, LinkShare, LinkStreams, LinkStreamsKeyword,
-    LinkTransport, MAX_LINK_PEERS, MIN_LINK_KEY_LEN,
+    Link, LinkOutput, LinkPeer, LinkPull, LinkSelector, LinkShare, LinkStreams, LinkStreamsKeyword,
+    LinkTransport, LinkUpstream, MAX_LINK_HOPS, MAX_LINK_PEERS, MAX_LINK_UPSTREAMS,
+    MIN_LINK_KEY_LEN,
 };
 pub use monitoring::{
     AlertRouting, EmailExporter, EmailTls, Exporter, InfluxApi, InfluxExporter, Monitoring,

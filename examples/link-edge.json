@@ -1,0 +1,49 @@
+{
+  "$schema": "../schema/gammity.schema.json",
+  "version": 1,
+  "http": {
+    "listeners": [
+      { "bind": "127.0.0.1:8000", "roles": ["api", "ui"] },
+      { "bind": "0.0.0.0:8100", "roles": ["play"] }
+    ]
+  },
+  "link": {
+    "upstreams": [
+      {
+        "id": "origin-ams",
+        "url": "https://origin-ams.example.net:8443",
+        "peer": "edge-1",
+        "key": "${env:GAMMITY_LINK_KEY_ORIGIN_AMS}"
+      },
+      {
+        "id": "origin-fra",
+        "url": "https://origin-fra.example.net:8443",
+        "peer": "edge-1",
+        "key": "${env:GAMMITY_LINK_KEY_ORIGIN_FRA}"
+      }
+    ]
+  },
+  "streams": [
+    {
+      "id": "ch1",
+      "inputs": [
+        { "type": "gammity", "id": "main", "from": ["origin-ams", "origin-fra"] },
+        { "type": "udp", "id": "backup", "address": "239.255.1.1", "port": 1234 }
+      ],
+      "outputs": [{ "type": "hls", "id": "hls", "path": "/ch1" }]
+    },
+    {
+      "id": "news",
+      "inputs": [
+        {
+          "type": "gammity",
+          "id": "main",
+          "stream": "ch2",
+          "timeout_s": 8,
+          "from": ["origin-fra"]
+        }
+      ],
+      "outputs": [{ "type": "http_ts", "id": "http" }]
+    }
+  ]
+}
