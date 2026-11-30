@@ -90,6 +90,10 @@ store-success-output = false
 [profile.ci]
 inherits = "full"
 fail-fast = false
+# The transcode matrix encodes about 14 renditions in real time at once; a 4-vCPU hosted runner cannot keep
+# up and drops packets, which the matrix rightly reports. It runs in the full tier on a bigger Linux machine
+# (docs/testing.md) instead of in CI.
+default-filter = "all() - (package(gammity-e2e) & binary(=transcode_matrix))"
 failure-output = "immediate-final"
 final-status-level = "slow"
 

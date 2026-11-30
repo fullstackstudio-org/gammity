@@ -20,7 +20,7 @@ Every test runs in its own process, in parallel, and the profiles in `.config/ne
 | Affected | `cargo nextest run -p <crate> [-p <crate>]`, or `cargo nextest run -E 'rdeps(gammity-ts)'` | After touching one crate | The crate (or the crate plus everything that depends on it), still without the slow set. |
 | Full | `cargo nextest run --workspace --profile full` | Before a merge or a release | Everything, including the long e2e scenarios; known load-flaky tests get two retries; writes `target/nextest/full/junit.xml`. |
 
-CI runs the `ci` profile (the full tier without fail-fast) and runs the doctests separately, because nextest does
+CI runs the `ci` profile (the full tier without fail-fast, minus the transcode matrix, which needs more cores than a hosted runner has to encode in real time) and runs the doctests separately, because nextest does
 not run doctests:
 
 ```sh
