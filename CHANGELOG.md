@@ -19,7 +19,6 @@ All notable changes to gammity are documented in this file. The format is based 
   `max_event_h` bound the ranges, and `streams[].dvr.encryption` serves segments AES-128 encrypted with an explicit
   IV per segment and keys at `key/{period}.key`. `POST /streams/{id}/dvr/urls` builds (signed) catch-up URLs, and the
   DVR tab of a stream has *Play from archive*. See docs/dvr.md.
-
 - Subscriber store (first part of subscribers and Xtream): `"subscribers": { "enabled": true }` opens a store of
   subscriber accounts in `<data_dir>/subscribers/` (a snapshot plus an append log, files mode 0600, every change synced
   before it is acknowledged, an interrupted write is dropped on the next start). `on_limit`, `recheck_s` and
