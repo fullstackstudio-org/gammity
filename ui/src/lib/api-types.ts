@@ -1113,6 +1113,58 @@ export interface EsRow {
   stream_type: number;
 }
 
+/** What an alert exporter delivered since it started. */
+export interface ExporterDelivery {
+  /** Events dropped because the queue was full. */
+  dropped: number;
+  /** Events given up on after their retries. */
+  failed: number;
+  /** The last failed attempt. */
+  last_error?: ExporterError | null;
+  /** When the last delivery worked, RFC 3339. */
+  last_success?: string | null;
+  /** Events waiting for delivery. */
+  queued: number;
+  /** Events delivered. */
+  sent: number;
+  /** Events left out by `cooldown_s`. */
+  suppressed: number;
+}
+
+/** A failed delivery attempt. */
+export interface ExporterError {
+  /** When, RFC 3339. */
+  at: string;
+  /** What went wrong. */
+  message: string;
+}
+
+/** One exporter of `monitoring.exporters`. */
+export interface ExporterStatus {
+  /** Delivery counters; only the exporters that send events have them. */
+  delivery?: ExporterDelivery | null;
+  /** Whether the config enables it. */
+  enabled: boolean;
+  /** Why an enabled exporter does not run. */
+  error?: string | null;
+  /** Exporter id. */
+  id: string;
+  /** Whether it runs (an enabled exporter that cannot start does not). */
+  running: boolean;
+  /** The `type` of the exporter. */
+  type: string;
+}
+
+/** Answer of `POST /monitoring/exporters/{id}/test`. */
+export interface ExporterTestResult {
+  /** How long the attempt took, in milliseconds. */
+  duration_ms: number;
+  /** Why it did not. */
+  error?: string | null;
+  /** The receiver accepted the test message. */
+  ok: boolean;
+}
+
 /** Inner FEC / code rate. */
 export type Fec = "auto" | "none" | "1/2" | "1/3" | "1/4" | "2/3" | "2/5" | "3/4" | "3/5" | "4/5" | "5/6" | "7/8" | "8/9" | "9/10";
 
@@ -1314,6 +1366,12 @@ export interface MeInfo {
   /** User (or API token) name; `None` for the anonymous localhost administrator when no
    * users are configured. */
   user?: string | null;
+}
+
+/** Answer of `GET /monitoring`. */
+export interface MonitoringStatus {
+  /** The exporters of the config, in file order. */
+  exporters: ExporterStatus[];
 }
 
 /** Counters of the multiplexer. */

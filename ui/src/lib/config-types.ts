@@ -492,6 +492,9 @@ export interface Ecmg {
   timeout_s?: number;
 }
 
+/** How the connection to the mail server is secured. */
+export type EmailTls = "starttls" | "tls" | "none";
+
 /** Where gammity accepts the EMM generator (EMMG/PDG) of a CA system: ETSI TS 103 197
  * EMMG/PDG <=> MUX. The protocol has no authentication: keep it on a trusted network. */
 export interface Emmg {
@@ -661,13 +664,19 @@ export type Exporter = {
   /** User name (`v1` with authentication). */
   username?: string | null;
 } | {
+  /** `Content-Type` of the request body. Default: `application/json`. */
+  content_type?: string | null;
+  /** Minimum number of seconds between two events of the same kind for the same stream;
+   * events inside the window are dropped. Default: 0 (no limit). */
+  cooldown_s?: number;
   /** Disabled exporters do not run. */
   enabled?: boolean;
   /** Send `errors_high` when a stream's continuity errors over the last minute reach this
    * number. Without it `errors_high` is never sent. */
   errors_threshold?: number | null;
-  /** Events to send. Default: all of them, except `session_start` and `session_end`, which
-   * are only sent when listed here (they are one event per viewer). */
+  /** Events to send. Default: all of them, except `session_start`, `session_end`,
+   * `rtmp_publish_start` and `rtmp_publish_end`, which are only sent when listed here (they
+   * are one event per viewer or publisher). */
   events?: WebhookEvent[];
   /** Extra request headers (for example an `Authorization` header). */
   headers?: Record<string, Secret>;
@@ -679,11 +688,118 @@ export type Exporter = {
   /** How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)
    * before the event is dropped. Default: 5. */
   retries?: number;
+  /** Template of the request body, with `{{field}}` placeholders (`event`, `stream`,
+   * `stream_name`, `input`, `from`, `reason`, `value`, `time`, `host`, `version`, `url`).
+   * Without it the standard JSON object is posted. In a JSON `content_type` the values are
+   * escaped as JSON string contents. */
+  template?: string | null;
   /** Timeout of one request, in seconds. Default: 5. */
   timeout_s?: number;
   type: "webhook";
   /** URL that receives the events. */
   url: string;
+} | {
+  /** Minimum number of seconds between two events of the same kind for the same stream.
+   * Default: 0 (no limit). */
+  cooldown_s?: number;
+  /** Disabled exporters do not run. */
+  enabled?: boolean;
+  /** Send `errors_high` when a stream's continuity errors over the last minute reach this
+   * number. Without it `errors_high` is never sent. */
+  errors_threshold?: number | null;
+  /** Events to send; same rules as the webhook exporter. */
+  events?: WebhookEvent[];
+  /** Unique id. */
+  id: string;
+  /** Maximum number of events waiting for delivery; the oldest are dropped when the
+   * receiver is too slow. Default: 1000. */
+  queue?: number;
+  /** How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)
+   * before the event is dropped. Default: 5. */
+  retries?: number;
+  /** Template of the whole request body (a JSON document, for example
+   * `{"text": "{{stream}}: {{event}}"}`), with `{{field}}` placeholders. Without it
+   * `{"text": ...}` with a one-line description of the event is posted. */
+  template?: string | null;
+  /** Timeout of one request, in seconds. Default: 5. */
+  timeout_s?: number;
+  type: "slack";
+  /** The incoming webhook URL (`https://hooks.slack.com/services/...`); the whole URL is a
+   * secret. Mattermost incoming webhooks and Discord's `.../slack` endpoint work as well. */
+  url: Secret;
+} | {
+  /** The token of the bot (from @BotFather, like `123456:ABC-DEF...`). */
+  bot_token: Secret;
+  /** The chat that receives the messages: a numeric chat id (negative for groups and
+   * channels) or `@channelusername`. The bot must be a member of the chat. */
+  chat_id: string;
+  /** Minimum number of seconds between two events of the same kind for the same stream.
+   * Default: 0 (no limit). */
+  cooldown_s?: number;
+  /** Disabled exporters do not run. */
+  enabled?: boolean;
+  /** Send `errors_high` when a stream's continuity errors over the last minute reach this
+   * number. Without it `errors_high` is never sent. */
+  errors_threshold?: number | null;
+  /** Events to send; same rules as the webhook exporter. */
+  events?: WebhookEvent[];
+  /** Unique id. */
+  id: string;
+  /** Maximum number of events waiting for delivery; the oldest are dropped when Telegram
+   * is unreachable. Default: 1000. */
+  queue?: number;
+  /** How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)
+   * before the event is dropped. Default: 5. */
+  retries?: number;
+  /** Template of the message text (plain text), with `{{field}}` placeholders. Without it a
+   * one-line description of the event is sent. */
+  template?: string | null;
+  /** Timeout of one request, in seconds. Default: 5. */
+  timeout_s?: number;
+  type: "telegram";
+} | {
+  /** Minimum number of seconds between two events of the same kind for the same stream.
+   * Default: 0 (no limit). */
+  cooldown_s?: number;
+  /** Disabled exporters do not run. */
+  enabled?: boolean;
+  /** Send `errors_high` when a stream's continuity errors over the last minute reach this
+   * number. Without it `errors_high` is never sent. */
+  errors_threshold?: number | null;
+  /** Events to send; same rules as the webhook exporter. */
+  events?: WebhookEvent[];
+  /** Sender address, for example `gammity@example.com`. */
+  from: string;
+  /** The mail server (submission), for example `smtp.example.com`. */
+  host: string;
+  /** Unique id. */
+  id: string;
+  /** Password that goes with `username`. */
+  password?: Secret | null;
+  /** Port of the server. Default: 587 for `starttls`, 465 for `tls`, 25 for `none`. */
+  port?: number | null;
+  /** Maximum number of events waiting for delivery; the oldest are dropped when the mail
+   * server is unreachable. Default: 1000. */
+  queue?: number;
+  /** How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)
+   * before the message is dropped. Default: 5. */
+  retries?: number;
+  /** Template of the subject, with `{{field}}` placeholders; the first event of a message
+   * decides it. Default: `[gammity] {{event}}: {{stream}}`. */
+  subject?: string | null;
+  /** Template of the line each event adds to the body (plain text, `{{field}}`
+   * placeholders). Without it a one-line description of the event is used. */
+  template?: string | null;
+  /** Timeout of each step of the SMTP conversation, in seconds. Default: 5. */
+  timeout_s?: number;
+  /** How the connection is secured. Default: `starttls`. The certificate of the server is
+   * verified against the system's trusted roots. */
+  tls?: EmailTls;
+  /** Recipient addresses. */
+  to: string[];
+  type: "email";
+  /** User name for `AUTH PLAIN` or `AUTH LOGIN`. Without it no login is attempted. */
+  username?: string | null;
 } | {
   /** Address of the Zabbix server or proxy trapper, `host:port` (port 10051 when omitted). */
   address: string;
@@ -1224,6 +1340,10 @@ export type ModulatorStandard = "dvb_c" | "dvb_t";
 
 /** The `monitoring` section. */
 export interface Monitoring {
+  /** Base URL of this dashboard, for example `https://gammity.example.net`. It makes the
+   * `{{url}}` field of alert templates a link to the stream (`<base>/#/streams/<id>`);
+   * without it the field is empty. */
+  dashboard_url?: string | null;
   /** Exporters; each one runs independently and never blocks the stream datapath. */
   exporters?: Exporter[];
 }
@@ -2443,7 +2563,7 @@ export interface User {
 export type VideoCheck = "off" | "keyframes" | "full";
 
 /** An event a webhook can be told about. */
-export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range";
+export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end";
 
 /** Orbital position side. */
 export type WestEast = "west" | "east";

@@ -107,6 +107,7 @@ struct ApiInner {
     metrics: metrics::Metrics,
     session_stats: session_stats::SessionStats,
     rtmp: Option<gammity_input::rtmp::RtmpRegistry>,
+    monitoring: monitoring::Board,
 }
 
 /// Everything the API handlers read and control. Cheap to clone; clones share state.
@@ -148,6 +149,7 @@ impl ApiState {
                 metrics: metrics::Metrics::default(),
                 session_stats,
                 rtmp: None,
+                monitoring: monitoring::Board::default(),
             }),
         };
         (state, rx)
@@ -175,6 +177,7 @@ impl ApiState {
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
                 rtmp: inner.rtmp.clone(),
+                monitoring: inner.monitoring.clone(),
             }),
         }
     }
@@ -201,6 +204,7 @@ impl ApiState {
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
                 rtmp: inner.rtmp.clone(),
+                monitoring: inner.monitoring.clone(),
             }),
         }
     }
@@ -229,6 +233,7 @@ impl ApiState {
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
                 rtmp: inner.rtmp.clone(),
+                monitoring: inner.monitoring.clone(),
             }),
         }
     }
@@ -255,6 +260,7 @@ impl ApiState {
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
                 rtmp: inner.rtmp.clone(),
+                monitoring: inner.monitoring.clone(),
             }),
         }
     }
@@ -282,8 +288,15 @@ impl ApiState {
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
                 rtmp: Some(registry),
+                monitoring: inner.monitoring.clone(),
             }),
         }
+    }
+
+    /// The running monitoring exporters, for `GET /monitoring`.
+    #[must_use]
+    pub fn monitoring(&self) -> &monitoring::Board {
+        &self.inner.monitoring
     }
 
     /// The RTMP registry, when the API serves the RTMP routes.
@@ -325,6 +338,7 @@ impl ApiState {
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
                 rtmp: inner.rtmp.clone(),
+                monitoring: inner.monitoring.clone(),
             }),
         }
     }

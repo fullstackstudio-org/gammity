@@ -6,6 +6,7 @@
 //! owns the running config, reloads it and watches the file ([`store`], [`watch`]). It
 //! contains no network or stream runtime code: applying a diff is the runtime's job.
 
+pub mod alert_template;
 pub mod diff;
 pub mod load;
 pub mod model;

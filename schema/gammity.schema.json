@@ -1731,6 +1731,26 @@
       ],
       "type": "object"
     },
+    "EmailTls": {
+      "description": "How the connection to the mail server is secured.",
+      "oneOf": [
+        {
+          "const": "starttls",
+          "description": "Connect in clear text and upgrade with `STARTTLS` (port 587). The server must offer it.",
+          "type": "string"
+        },
+        {
+          "const": "tls",
+          "description": "TLS from the first byte (port 465).",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "No encryption: the mail and the password travel in clear text. Only for a trusted\nlocal relay.",
+          "type": "string"
+        }
+      ]
+    },
     "Emmg": {
       "additionalProperties": false,
       "description": "Where gammity accepts the EMM generator (EMMG/PDG) of a CA system: ETSI TS 103 197\nEMMG/PDG <=> MUX. The protocol has no authentication: keep it on a trusted network.",
@@ -2278,6 +2298,20 @@
           "additionalProperties": false,
           "description": "JSON events posted to a URL.",
           "properties": {
+            "content_type": {
+              "description": "`Content-Type` of the request body. Default: `application/json`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cooldown_s": {
+              "default": 0,
+              "description": "Minimum number of seconds between two events of the same kind for the same stream;\nevents inside the window are dropped. Default: 0 (no limit).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
             "enabled": {
               "default": true,
               "description": "Disabled exporters do not run.",
@@ -2293,7 +2327,7 @@
               ]
             },
             "events": {
-              "description": "Events to send. Default: all of them, except `session_start` and `session_end`, which\nare only sent when listed here (they are one event per viewer).",
+              "description": "Events to send. Default: all of them, except `session_start`, `session_end`,\n`rtmp_publish_start` and `rtmp_publish_end`, which are only sent when listed here (they\nare one event per viewer or publisher).",
               "items": {
                 "$ref": "#/$defs/WebhookEvent"
               },
@@ -2325,6 +2359,13 @@
               "minimum": 0,
               "type": "integer"
             },
+            "template": {
+              "description": "Template of the request body, with `{{field}}` placeholders (`event`, `stream`,\n`stream_name`, `input`, `from`, `reason`, `value`, `time`, `host`, `version`, `url`).\nWithout it the standard JSON object is posted. In a JSON `content_type` the values are\nescaped as JSON string contents.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "timeout_s": {
               "default": 5,
               "description": "Timeout of one request, in seconds. Default: 5.",
@@ -2345,6 +2386,307 @@
             "type",
             "id",
             "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Alerts as chat messages in a Slack channel (an incoming webhook; Mattermost and\nDiscord's Slack-compatible endpoint work as well).",
+          "properties": {
+            "cooldown_s": {
+              "default": 0,
+              "description": "Minimum number of seconds between two events of the same kind for the same stream.\nDefault: 0 (no limit).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled exporters do not run.",
+              "type": "boolean"
+            },
+            "errors_threshold": {
+              "description": "Send `errors_high` when a stream's continuity errors over the last minute reach this\nnumber. Without it `errors_high` is never sent.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "events": {
+              "description": "Events to send; same rules as the webhook exporter.",
+              "items": {
+                "$ref": "#/$defs/WebhookEvent"
+              },
+              "type": "array"
+            },
+            "id": {
+              "description": "Unique id.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "queue": {
+              "default": 1000,
+              "description": "Maximum number of events waiting for delivery; the oldest are dropped when the\nreceiver is too slow. Default: 1000.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "retries": {
+              "default": 5,
+              "description": "How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)\nbefore the event is dropped. Default: 5.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "template": {
+              "description": "Template of the whole request body (a JSON document, for example\n`{\"text\": \"{{stream}}: {{event}}\"}`), with `{{field}}` placeholders. Without it\n`{\"text\": ...}` with a one-line description of the event is posted.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "timeout_s": {
+              "default": 5,
+              "description": "Timeout of one request, in seconds. Default: 5.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": {
+              "const": "slack",
+              "type": "string"
+            },
+            "url": {
+              "$ref": "#/$defs/Secret",
+              "description": "The incoming webhook URL (`https://hooks.slack.com/services/...`); the whole URL is a\nsecret. Mattermost incoming webhooks and Discord's `.../slack` endpoint work as well."
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Alerts as messages from a Telegram bot.",
+          "properties": {
+            "bot_token": {
+              "$ref": "#/$defs/Secret",
+              "description": "The token of the bot (from @BotFather, like `123456:ABC-DEF...`)."
+            },
+            "chat_id": {
+              "description": "The chat that receives the messages: a numeric chat id (negative for groups and\nchannels) or `@channelusername`. The bot must be a member of the chat.",
+              "type": "string"
+            },
+            "cooldown_s": {
+              "default": 0,
+              "description": "Minimum number of seconds between two events of the same kind for the same stream.\nDefault: 0 (no limit).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled exporters do not run.",
+              "type": "boolean"
+            },
+            "errors_threshold": {
+              "description": "Send `errors_high` when a stream's continuity errors over the last minute reach this\nnumber. Without it `errors_high` is never sent.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "events": {
+              "description": "Events to send; same rules as the webhook exporter.",
+              "items": {
+                "$ref": "#/$defs/WebhookEvent"
+              },
+              "type": "array"
+            },
+            "id": {
+              "description": "Unique id.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "queue": {
+              "default": 1000,
+              "description": "Maximum number of events waiting for delivery; the oldest are dropped when Telegram\nis unreachable. Default: 1000.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "retries": {
+              "default": 5,
+              "description": "How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)\nbefore the event is dropped. Default: 5.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "template": {
+              "description": "Template of the message text (plain text), with `{{field}}` placeholders. Without it a\none-line description of the event is sent.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "timeout_s": {
+              "default": 5,
+              "description": "Timeout of one request, in seconds. Default: 5.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": {
+              "const": "telegram",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "bot_token",
+            "chat_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Alerts as e-mail over SMTP.",
+          "properties": {
+            "cooldown_s": {
+              "default": 0,
+              "description": "Minimum number of seconds between two events of the same kind for the same stream.\nDefault: 0 (no limit).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled exporters do not run.",
+              "type": "boolean"
+            },
+            "errors_threshold": {
+              "description": "Send `errors_high` when a stream's continuity errors over the last minute reach this\nnumber. Without it `errors_high` is never sent.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "events": {
+              "description": "Events to send; same rules as the webhook exporter.",
+              "items": {
+                "$ref": "#/$defs/WebhookEvent"
+              },
+              "type": "array"
+            },
+            "from": {
+              "description": "Sender address, for example `gammity@example.com`.",
+              "type": "string"
+            },
+            "host": {
+              "description": "The mail server (submission), for example `smtp.example.com`.",
+              "type": "string"
+            },
+            "id": {
+              "description": "Unique id.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "password": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Password that goes with `username`."
+            },
+            "port": {
+              "description": "Port of the server. Default: 587 for `starttls`, 465 for `tls`, 25 for `none`.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "queue": {
+              "default": 1000,
+              "description": "Maximum number of events waiting for delivery; the oldest are dropped when the mail\nserver is unreachable. Default: 1000.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "retries": {
+              "default": 5,
+              "description": "How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)\nbefore the message is dropped. Default: 5.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "subject": {
+              "description": "Template of the subject, with `{{field}}` placeholders; the first event of a message\ndecides it. Default: `[gammity] {{event}}: {{stream}}`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "template": {
+              "description": "Template of the line each event adds to the body (plain text, `{{field}}`\nplaceholders). Without it a one-line description of the event is used.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "timeout_s": {
+              "default": 5,
+              "description": "Timeout of each step of the SMTP conversation, in seconds. Default: 5.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "tls": {
+              "$ref": "#/$defs/EmailTls",
+              "default": "starttls",
+              "description": "How the connection is secured. Default: `starttls`. The certificate of the server is\nverified against the system's trusted roots."
+            },
+            "to": {
+              "description": "Recipient addresses.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "email",
+              "type": "string"
+            },
+            "username": {
+              "description": "User name for `AUTH PLAIN` or `AUTH LOGIN`. Without it no login is attempted.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "host",
+            "from",
+            "to"
           ],
           "type": "object"
         },
@@ -4476,6 +4818,13 @@
       "additionalProperties": false,
       "description": "The `monitoring` section.",
       "properties": {
+        "dashboard_url": {
+          "description": "Base URL of this dashboard, for example `https://gammity.example.net`. It makes the\n`{{url}}` field of alert templates a link to the stream (`<base>/#/streams/<id>`);\nwithout it the field is empty.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "exporters": {
           "description": "Exporters; each one runs independently and never blocks the stream datapath.",
           "items": {
@@ -8571,6 +8920,16 @@
         {
           "const": "loudness_in_range",
           "description": "The loudness of an audio track is back in the target range.",
+          "type": "string"
+        },
+        {
+          "const": "rtmp_publish_start",
+          "description": "An RTMP publisher started publishing to a listener input. Only sent when listed in\n`events`.",
+          "type": "string"
+        },
+        {
+          "const": "rtmp_publish_end",
+          "description": "The RTMP publisher of a listener input went away. Only sent when listed in `events`.",
           "type": "string"
         }
       ]

@@ -1,5 +1,6 @@
 //! Monitoring exporters against local test servers: InfluxDB line protocol (v2 and v1),
-//! webhooks with retry, and the Zabbix sender protocol.
+//! webhooks with retry, the Zabbix sender protocol, and the alert exporters (Slack, the test
+//! action and the exporter status). Nothing here talks to a real chat service.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -354,4 +355,191 @@ async fn exporters_follow_config_changes() {
         count,
         "a disabled exporter is silent"
     );
+}
+
+fn rtmp_event(kind: gammity_core::StreamEventKind, stream: &str) -> gammity_core::StreamEvent {
+    gammity_core::StreamEvent {
+        stream: gammity_core::StreamId::new(stream),
+        kind,
+        input: Some("cam".to_owned()),
+        from: None,
+        reason: "publisher connected".to_owned(),
+        at_ms: 1_795_865_696_789,
+        switch: None,
+    }
+}
+
+#[tokio::test]
+async fn rtmp_publish_events_are_opt_in() {
+    let (listed_port, listed) = http_server(|_| 200).await;
+    let (default_port, default) = http_server(|_| 200).await;
+    let text = format!(
+        r#"{{ "version": 1,
+            "monitoring": {{ "exporters": [
+              {{ "type": "webhook", "id": "listed", "url": "http://127.0.0.1:{listed_port}/",
+                 "events": ["rtmp_publish_start", "rtmp_publish_end"] }},
+              {{ "type": "webhook", "id": "everything", "url": "http://127.0.0.1:{default_port}/" }}
+            ] }},
+            "streams": [{}] }}"#,
+        streams()
+    );
+    let s = Server::start("rtmp-events", &text).await;
+    // The producer starts with the exporters; give the sinks a moment to subscribe.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    s.runtime.events().send(rtmp_event(
+        gammity_core::StreamEventKind::RtmpPublishStart,
+        "a",
+    ));
+    s.runtime.events().send(rtmp_event(
+        gammity_core::StreamEventKind::RtmpPublishEnd,
+        "a",
+    ));
+    let got = wait_for("both publish events", || {
+        let seen = listed.lock().unwrap();
+        (seen.len() >= 2).then(|| seen.clone())
+    })
+    .await;
+    let kinds: Vec<String> = got
+        .iter()
+        .map(|c| serde_json::from_slice::<Value>(&c.body).unwrap()["event"].to_string())
+        .collect();
+    assert_eq!(kinds, ["\"rtmp_publish_start\"", "\"rtmp_publish_end\""]);
+    let first: Value = serde_json::from_slice(&got[0].body).unwrap();
+    assert_eq!(first["stream"], "a");
+    assert_eq!(first["input"], "cam");
+    assert_eq!(first["reason"], "publisher connected");
+    // The exporter without an event list does not get them (it does get the other events,
+    // such as the stream coming on air).
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for c in default.lock().unwrap().iter() {
+        let event: Value = serde_json::from_slice(&c.body).unwrap();
+        assert!(
+            !event["event"].as_str().unwrap().starts_with("rtmp_"),
+            "{event}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn slack_gets_failover_events_with_the_stream_name() {
+    let (port, seen) = http_server(|_| 200).await;
+    let text = format!(
+        r#"{{ "version": 1,
+            "monitoring": {{ "dashboard_url": "https://gammity.example.net",
+              "exporters": [
+                {{ "type": "slack", "id": "chat", "url": "http://127.0.0.1:{port}/services/T0/B0/xyz",
+                   "events": ["input_switch"],
+                   "template": "{{\"text\": \"{{{{stream_name}}}}: {{{{event}}}} to {{{{input}}}} <{{{{url}}}}>\"}}" }}
+            ] }},
+            "streams": [
+              {{ "id": "fo", "name": "Failover One",
+                 "backup": {{ "down_after_s": 1, "initial_delay_s": 1, "start_delay_s": 1 }},
+                 "inputs": [
+                   {{ "type": "file", "id": "bad", "path": "/nonexistent/gammity-test.ts" }},
+                   {{ "type": "file", "id": "good", "path": "{}" }} ],
+                 "outputs": [{{ "type": "http_ts", "id": "http" }}] }} ] }}"#,
+        fixture("h264_aac_spts.ts")
+    );
+    let _s = Server::start("slack", &text).await;
+    let request = wait_for("the failover message", || {
+        seen.lock().unwrap().first().cloned()
+    })
+    .await;
+    assert_eq!(request.request_line, "POST /services/T0/B0/xyz HTTP/1.1");
+    let body: Value = serde_json::from_slice(&request.body).unwrap();
+    assert_eq!(
+        body["text"],
+        "Failover One: input_switch to good <https://gammity.example.net/#/streams/fo>"
+    );
+}
+
+#[tokio::test]
+async fn the_test_action_and_the_status_follow_the_exporters() {
+    let (port, seen) = http_server(|n| if n == 0 { 200 } else { 500 }).await;
+    let text = format!(
+        r#"{{ "version": 1,
+            "monitoring": {{ "exporters": [
+              {{ "type": "webhook", "id": "hook", "url": "http://127.0.0.1:{port}/in", "retries": 0,
+                 "events": ["input_down"] }},
+              {{ "type": "slack", "id": "chat", "enabled": false, "url": "http://127.0.0.1:{port}/s" }},
+              {{ "type": "zabbix", "id": "zbx", "address": "127.0.0.1:1", "host": "h" }}
+            ] }},
+            "streams": [{}] }}"#,
+        streams()
+    );
+    let s = Server::start("exporter-test", &text).await;
+    s.wait_until("a is on air", async |s| {
+        s.row("a").await["status"] == "onair"
+    })
+    .await;
+
+    // A working receiver: the test message is marked and nothing else is sent.
+    let reply = s
+        .call(
+            axum::http::Method::POST,
+            "/api/v1/monitoring/exporters/hook/test",
+            "127.0.0.1",
+            &[],
+        )
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.text);
+    assert_eq!(reply.json()["data"]["ok"], true);
+    let sent: Value = serde_json::from_slice(&seen.lock().unwrap()[0].body).unwrap();
+    assert_eq!(sent["event"], "test");
+    assert_eq!(sent["test"], true);
+
+    // A failing receiver is reported in the answer, in one attempt.
+    let reply = s
+        .call(
+            axum::http::Method::POST,
+            "/api/v1/monitoring/exporters/hook/test",
+            "127.0.0.1",
+            &[],
+        )
+        .await;
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.json()["data"]["ok"], false);
+    assert!(
+        reply.json()["data"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("500"),
+        "{}",
+        reply.text
+    );
+    assert_eq!(seen.lock().unwrap().len(), 2);
+
+    // Disabled exporters can be tested too; unknown ones and metric exporters cannot.
+    for (id, status) in [("chat", 200), ("nope", 404), ("zbx", 400)] {
+        let reply = s
+            .call(
+                axum::http::Method::POST,
+                &format!("/api/v1/monitoring/exporters/{id}/test"),
+                "127.0.0.1",
+                &[],
+            )
+            .await;
+        assert_eq!(reply.status, status, "{id}: {}", reply.text);
+    }
+
+    // The status lists every exporter; only the running alert exporter has counters.
+    let reply = s.get("/api/v1/monitoring").await;
+    let list = reply.json()["data"]["exporters"].clone();
+    let by_id = |id: &str| {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(by_id("hook")["running"], true);
+    assert_eq!(by_id("hook")["type"], "webhook");
+    assert!(by_id("hook")["delivery"]["queued"].is_u64());
+    assert_eq!(by_id("chat")["enabled"], false);
+    assert_eq!(by_id("chat")["running"], false);
+    assert_eq!(by_id("zbx")["running"], true);
+    assert!(by_id("zbx").get("delivery").is_none());
+    // No secrets or addresses in the status.
+    assert!(!reply.text.contains("127.0.0.1"), "{}", reply.text);
 }

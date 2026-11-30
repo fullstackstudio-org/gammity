@@ -52,7 +52,10 @@ export const PRIMARY: Record<string, string[]> = {
   'AuthBackend:smarty': ['id', 'url', 'query', 'headers', 'timeout_ms', 'on_error'],
   'AuthBackend:iptvportal': ['id', 'url', 'query', 'headers', 'timeout_ms', 'on_error'],
   'Exporter:influxdb': ['id', 'url', 'api', 'org', 'bucket', 'database', 'token', 'username', 'password', 'interval_s'],
-  'Exporter:webhook': ['id', 'url', 'events', 'headers', 'timeout_s'],
+  'Exporter:webhook': ['id', 'url', 'events', 'headers', 'template', 'content_type', 'cooldown_s', 'timeout_s'],
+  'Exporter:slack': ['id', 'url', 'events', 'template', 'cooldown_s'],
+  'Exporter:telegram': ['id', 'bot_token', 'chat_id', 'events', 'template', 'cooldown_s'],
+  'Exporter:email': ['id', 'host', 'port', 'tls', 'username', 'password', 'from', 'to', 'subject', 'events', 'cooldown_s'],
   'Exporter:zabbix': ['id', 'address', 'host', 'interval_s'],
   Softcam: ['id', 'name', 'type', 'host', 'port', 'user', 'password', 'des_key', 'caid', 'enabled'],
   Cas: ['id', 'name', 'super_cas_id', 'ecmg', 'emmg', 'fail', 'enabled'],
@@ -98,6 +101,9 @@ export const TYPE_LABEL: Record<string, string> = {
   iptvportal: 'IPTVPORTAL',
   influxdb: 'InfluxDB',
   webhook: 'Webhook',
+  slack: 'Slack (or Mattermost, Discord)',
+  telegram: 'Telegram',
+  email: 'E-mail (SMTP)',
   zabbix: 'Zabbix',
 };
 

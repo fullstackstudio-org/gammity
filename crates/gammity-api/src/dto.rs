@@ -9,11 +9,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 mod cas;
+mod monitoring;
 mod mux;
 mod rtmp;
 mod scte35;
 mod stats;
 pub use cas::*;
+pub use monitoring::*;
 pub use mux::*;
 pub use rtmp::*;
 pub use scte35::*;
@@ -2900,6 +2902,8 @@ struct ApiTypes {
     scte35_insert_result: Scte35InsertResult,
     scte35: Scte35Response,
     rtmp: RtmpOverview,
+    monitoring_status: MonitoringStatus,
+    exporter_test: ExporterTestResult,
 }
 
 /// The JSON schema of all API types (REST data and WebSocket messages).

@@ -1,27 +1,53 @@
-//! Monitoring export: `monitoring.exporters[]` push metrics (InfluxDB, Zabbix) and events
-//! (webhooks) to other systems.
+//! Monitoring export: `monitoring.exporters[]` push metrics (InfluxDB, Zabbix) and route
+//! alerts (webhook, Slack, Telegram, e-mail) to other systems.
 //!
 //! Every exporter is a task of its own that reads a [`crate::snapshot::Snapshot`] (a few
-//! atomics and `/proc` files) or the event bus, so it never touches the datapath. Their
+//! atomics and `/proc` files) or the alert bus, so it never touches the datapath. Their
 //! queues are bounded (a slow receiver costs events, not memory) and every network call has
 //! a timeout. The [`MonitoringManager`] follows the config: an exporter whose definition did
 //! not change keeps running across reloads; changed, removed and disabled ones stop, new and
 //! changed ones start.
+//!
+//! Alerts (AD-43) go through one pipeline: [`events`] turns what happens in the engine into
+//! [`AlertEvent`]s on an [`AlertBus`], [`sink`] is the runner every alert exporter shares
+//! (selection, cooldown, bounded queue, retries, statistics) and `webhook`, `slack`, `telegram`
+//! and `email` only deliver. [`template`] fills the `{{field}}` placeholders of their
+//! messages.
 
+mod email;
+pub mod events;
 mod influx;
+pub mod sink;
+mod slack;
+mod telegram;
+pub mod template;
 mod webhook;
 mod zabbix;
 
-use std::collections::HashMap;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(test)]
+mod email_tests;
+#[cfg(test)]
+mod log_tests;
+#[cfg(test)]
+mod pipeline_tests;
+#[cfg(test)]
+mod testing;
+#[cfg(test)]
+mod testing_smtp;
 
-use gammity_config::model::Exporter;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use gammity_config::model::{Exporter, WebhookEvent};
 use tokio_util::sync::CancellationToken;
 
 use crate::ApiState;
+use sink::{Context, Delivery, DeliveryError, SinkConfig, SinkStats};
 
+pub use events::{AlertBus, AlertEvent, AlertEvent as Event};
 pub use influx::line_protocol;
-pub use webhook::{Event, Queue};
+pub use sink::{Queue, SinkSnapshot};
 pub use zabbix::{items as zabbix_items, packet as zabbix_packet};
 
 /// `2026-11-28T12:34:56.789Z` for a moment in time.
@@ -100,9 +126,164 @@ impl FailureLog {
     }
 }
 
+/// What the status of an exporter is built from.
+#[derive(Debug, Clone, Default)]
+pub struct BoardEntry {
+    /// The counters of an alert exporter; `None` for the exporters that push metrics.
+    pub stats: Option<Arc<SinkStats>>,
+    /// Why the exporter did not start (an unresolvable secret, a bad template).
+    pub error: Option<String>,
+}
+
+/// The running exporters, for `GET /monitoring`. Cheap to clone; clones share the entries.
+#[derive(Debug, Clone, Default)]
+pub struct Board {
+    entries: Arc<Mutex<BTreeMap<String, BoardEntry>>>,
+}
+
+impl Board {
+    fn set(&self, id: &str, entry: BoardEntry) {
+        self.entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id.to_owned(), entry);
+    }
+
+    fn remove(&self, id: &str) {
+        self.entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(id);
+    }
+
+    /// The entry of a running exporter.
+    #[must_use]
+    pub fn get(&self, id: &str) -> Option<BoardEntry> {
+        self.entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .cloned()
+    }
+}
+
 struct Running {
     config: Exporter,
     cancel: CancellationToken,
+}
+
+/// The delivery of an alert exporter.
+#[derive(Debug)]
+pub(crate) enum Alert {
+    Webhook(webhook::Webhook),
+    Slack(slack::Slack),
+    Telegram(telegram::Telegram),
+    Email(email::Email),
+}
+
+impl Delivery for Alert {
+    async fn deliver(&self, batch: &[AlertEvent]) -> Result<(), DeliveryError> {
+        match self {
+            Self::Webhook(d) => d.deliver(batch).await,
+            Self::Slack(d) => d.deliver(batch).await,
+            Self::Telegram(d) => d.deliver(batch).await,
+            Self::Email(d) => d.deliver(batch).await,
+        }
+    }
+}
+
+impl Alert {
+    /// The sink settings and the delivery of an alert exporter; `None` for the exporters
+    /// that push metrics.
+    ///
+    /// # Errors
+    ///
+    /// Why the exporter cannot start: a secret that does not resolve, a bad template.
+    pub(crate) fn build(e: &Exporter, ctx: Context) -> Result<Option<(SinkConfig, Self)>, String> {
+        let Some(routing) = e.alerts() else {
+            return Ok(None);
+        };
+        let mut config = SinkConfig::new(e.id(), e.kind(), &routing);
+        let delivery = match e {
+            Exporter::Webhook(x) => Self::Webhook(webhook::Webhook::new(x, ctx)?),
+            Exporter::Slack(x) => Self::Slack(slack::Slack::new(x, ctx)?),
+            Exporter::Telegram(x) => Self::Telegram(telegram::Telegram::new(x, ctx)?),
+            Exporter::Email(x) => {
+                config = config.batching(email::COMBINE_WINDOW);
+                Self::Email(email::Email::new(x, ctx)?)
+            }
+            Exporter::Influxdb(_) | Exporter::Zabbix(_) => return Ok(None),
+        };
+        Ok(Some((config, delivery)))
+    }
+}
+
+/// What a test message to an exporter came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestOutcome {
+    /// The receiver accepted the message.
+    pub ok: bool,
+    /// Why it did not.
+    pub error: Option<String>,
+    /// How long it took, in milliseconds.
+    pub duration_ms: u64,
+}
+
+/// Why an exporter could not be tested.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TestError {
+    /// No exporter has this id.
+    Unknown,
+    /// The exporter type pushes metrics; there is no message to send.
+    NotAnAlert(&'static str),
+    /// The exporter cannot be set up (an unresolvable secret, a bad template).
+    Setup(String),
+}
+
+/// The context of the deliveries: the host name and the live config.
+fn context(api: &ApiState) -> Context {
+    let api = api.clone();
+    Context::new(crate::sys::hostname(), move || api.config().config())
+}
+
+/// Sends one clearly marked test message through the exporter `id` of the running config, in
+/// one attempt (no retries, nothing queued), and tells how it went.
+///
+/// # Errors
+///
+/// [`TestError`] when there is nothing to send a test message with.
+pub async fn test_exporter(api: &ApiState, id: &str) -> Result<TestOutcome, TestError> {
+    let config = api.config().config();
+    let exporter = config
+        .monitoring
+        .exporters
+        .iter()
+        .find(|e| e.id() == id)
+        .ok_or(TestError::Unknown)?;
+    let timeout = exporter.alerts().map(|r| u64::from(r.timeout_s));
+    let (_, delivery) = Alert::build(exporter, context(api))
+        .map_err(TestError::Setup)?
+        .ok_or_else(|| TestError::NotAnAlert(exporter.kind()))?;
+    Ok(deliver_test(&delivery, timeout.unwrap_or(5)).await)
+}
+
+/// Delivers a test message with `delivery` within `timeout_s` seconds (per network step).
+pub(crate) async fn deliver_test<D: Delivery>(delivery: &D, timeout_s: u64) -> TestOutcome {
+    let started = Instant::now();
+    let message = [AlertEvent::test_message()];
+    // The deliveries bound their own network steps; this is the net under all of them.
+    let budget = Duration::from_secs(timeout_s.max(1).saturating_mul(6));
+    let result = tokio::time::timeout(budget, delivery.deliver(&message)).await;
+    let error = match result {
+        Ok(Ok(())) => None,
+        Ok(Err(e)) => Some(e.message),
+        Err(_) => Some(format!("no answer within {} s", budget.as_secs())),
+    };
+    TestOutcome {
+        ok: error.is_none(),
+        error,
+        duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+    }
 }
 
 /// Starts, stops and replaces the exporters to match the config.
@@ -110,6 +291,9 @@ pub struct MonitoringManager {
     api: ApiState,
     cancel: CancellationToken,
     running: HashMap<String, Running>,
+    bus: AlertBus,
+    /// Ends the producer of alert events; set while an alert exporter runs.
+    producer: Option<CancellationToken>,
 }
 
 impl std::fmt::Debug for MonitoringManager {
@@ -128,6 +312,8 @@ impl MonitoringManager {
             api,
             cancel,
             running: HashMap::new(),
+            bus: AlertBus::new(),
+            producer: None,
         }
     }
 
@@ -146,11 +332,13 @@ impl MonitoringManager {
             .filter(|e| e.enabled())
             .map(|e| (e.id(), e))
             .collect();
+        let board = self.api.monitoring().clone();
         self.running.retain(|id, r| {
             let keep = wanted.get(id.as_str()).is_some_and(|w| **w == r.config);
             if !keep {
                 tracing::info!(exporter = %id, "stopping exporter");
                 r.cancel.cancel();
+                board.remove(id);
             }
             keep
         });
@@ -162,17 +350,21 @@ impl MonitoringManager {
             tracing::info!(exporter = e.id(), kind = e.kind(), "starting exporter");
             let api = self.api.clone();
             let token = cancel.clone();
-            match e.clone() {
+            let entry = match e.clone() {
                 Exporter::Influxdb(cfg) => {
                     tokio::spawn(influx::run(cfg, api, token));
-                }
-                Exporter::Webhook(cfg) => {
-                    tokio::spawn(webhook::run(cfg, api, token));
+                    BoardEntry::default()
                 }
                 Exporter::Zabbix(cfg) => {
                     tokio::spawn(zabbix::run(cfg, api, token));
+                    BoardEntry::default()
                 }
-            }
+                alert @ (Exporter::Webhook(_)
+                | Exporter::Slack(_)
+                | Exporter::Telegram(_)
+                | Exporter::Email(_)) => self.start_alert(&alert, token),
+            };
+            board.set(e.id(), entry);
             self.running.insert(
                 e.id().to_owned(),
                 Running {
@@ -181,12 +373,81 @@ impl MonitoringManager {
                 },
             );
         }
+        self.sync_producer(exporters);
+    }
+
+    /// Starts the sink of an alert exporter.
+    fn start_alert(&self, exporter: &Exporter, cancel: CancellationToken) -> BoardEntry {
+        let id = exporter.id().to_owned();
+        match Alert::build(exporter, context(&self.api)) {
+            Ok(Some((config, delivery))) => {
+                let stats = Arc::new(SinkStats::default());
+                tokio::spawn(sink::run(
+                    config,
+                    delivery,
+                    self.bus.subscribe(),
+                    Arc::clone(&stats),
+                    cancel,
+                ));
+                BoardEntry {
+                    stats: Some(stats),
+                    error: None,
+                }
+            }
+            Ok(None) => BoardEntry::default(),
+            Err(e) => {
+                tracing::error!(exporter = %id, "{e}; the exporter does not start");
+                BoardEntry {
+                    stats: None,
+                    error: Some(e),
+                }
+            }
+        }
+    }
+
+    /// Runs the event producer while an alert exporter is enabled, and tells it which
+    /// `errors_high` thresholds are asked for.
+    fn sync_producer(&mut self, exporters: &[Exporter]) {
+        let mut thresholds = BTreeSet::new();
+        let mut any = false;
+        for e in exporters.iter().filter(|e| e.enabled()) {
+            let Some(routing) = e.alerts() else {
+                continue;
+            };
+            any = true;
+            if let Some(t) = routing.errors_threshold
+                && routing.wants(WebhookEvent::ErrorsHigh)
+            {
+                thresholds.insert(t);
+            }
+        }
+        self.bus.set_thresholds(thresholds);
+        match (&self.producer, any) {
+            (None, true) => {
+                let token = self.cancel.child_token();
+                tokio::spawn(events::produce(
+                    self.api.clone(),
+                    self.bus.clone(),
+                    token.clone(),
+                ));
+                self.producer = Some(token);
+            }
+            (Some(token), false) => {
+                token.cancel();
+                self.producer = None;
+            }
+            _ => {}
+        }
     }
 
     /// Stops every exporter.
     pub fn shutdown(&mut self) {
-        for (_, r) in self.running.drain() {
+        for (id, r) in self.running.drain() {
             r.cancel.cancel();
+            self.api.monitoring().remove(&id);
+        }
+        if let Some(token) = self.producer.take() {
+            token.cancel();
         }
     }
 }

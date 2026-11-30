@@ -49,7 +49,8 @@ pub use input::{
     RtspTransport, SrtInput, SrtMode, StreamInput, UdpInput,
 };
 pub use monitoring::{
-    Exporter, InfluxApi, InfluxExporter, Monitoring, WebhookEvent, WebhookExporter, ZabbixExporter,
+    AlertRouting, EmailExporter, EmailTls, Exporter, InfluxApi, InfluxExporter, Monitoring,
+    SlackExporter, TelegramExporter, WebhookEvent, WebhookExporter, ZabbixExporter,
 };
 pub use multiplex::{
     CableDelivery, CableModulation as MuxCableModulation, CodeRate, Constellation, Delivery,

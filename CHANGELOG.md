@@ -27,6 +27,26 @@ All notable changes to gammity are documented in this file. The format is based 
   codecs, reconnects after a loss, and closes a server that does not take the data (a slow consumer) without holding up
   the stream. A stream with MPEG-2 video or MP2/AC-3 audio gives the output status `unsupported_codec`. Stream keys are
   secrets: masked in the API, never logged. See docs/rtmp.md.
+- Alert routing: one event pipeline with several sinks. New exporter types `slack` (an incoming webhook URL as a
+  secret; Mattermost and Discord's Slack-compatible endpoint work as well) and `telegram` (`bot_token` as a secret,
+  `chat_id`; Bot API `sendMessage`, a `429` answer is waited out as Telegram asks). The `webhook` exporter and the new ones share
+  `events`, `errors_threshold`, `timeout_s`, `retries`, `queue` and the new `cooldown_s` (minimum seconds between
+  two events of one kind for one stream) and `template`: text with `{{field}}` placeholders (`event`, `stream`,
+  `stream_name`, `input`, `from`, `reason`, `value`, `time`, `host`, `version`, `url`; values are JSON-escaped
+  where the body is JSON, an unknown field is a validation error). The webhook also gets `content_type`, and
+  `monitoring.dashboard_url` makes `{{url}}` a link to the stream. The events `rtmp_publish_start` and
+  `rtmp_publish_end` can be sent (only when listed in `events`). `POST /monitoring/exporters/{id}/test` sends a
+  clearly marked test message through one exporter and returns the delivery result, `GET /monitoring` shows what
+  each exporter delivered, and Settings, Monitoring has a status table with a *Send test* button. Webhook requests
+  are unchanged for existing configs. Secrets (the Slack URL, the bot token) are hidden in the API and the
+  dashboard and never logged or shown in error messages. See docs/alerts.md.
+- E-mail alerts: an exporter of type `email` submits plain-text mail to an SMTP server (`host`, `port`, `tls`:
+  `starttls` (default, port 587; a server without `STARTTLS` is an error, never a clear text fallback), `tls`
+  (implicit, 465) or `none` (flagged); `username` and `password` for `AUTH PLAIN` or `LOGIN`; `from`, `to[]`,
+  `subject` and `template`). Server certificates and names are verified. Events within 10 seconds are combined into
+  one message (the subject of the first, a line per event); messages have a `Date`, a `Message-ID`, UTF-8 encoded
+  headers and cannot be given extra headers by event text. It uses the `lettre` crate with rustls on the `ring`
+  provider (no OpenSSL, native-tls or aws-lc). See docs/alerts.md.
 
 ### Changed
 
