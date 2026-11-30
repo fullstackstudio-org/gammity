@@ -51,6 +51,12 @@
         <Overview />
       {:else if router.path === '/mosaic'}
         <Mosaic />
+      {:else if router.path === '/dev'}
+        {#if auth.canAdmin}
+          {#await import('./pages/DevComponents.svelte') then page}
+            <page.default />
+          {/await}
+        {/if}
       {:else if router.path === '/servers'}
         {#await import('./pages/Servers.svelte')}
           <div class="loading" aria-busy="true">Loading the servers.</div>

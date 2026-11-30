@@ -368,7 +368,16 @@
 {/snippet}
 
 {#snippet caption()}
-  <label for={uid}>{text}{#if required}<span class="req" title="Required" aria-label="(required)">*</span>{/if}</label>
+  <div class="cap">
+    <label for={uid}>{text}{#if required}<span class="req" title="Required" aria-label="(required)">*</span>{/if}</label>
+    {#if (shape.kind === 'integer' || shape.kind === 'number') && (shape.node.minimum !== undefined || shape.node.maximum !== undefined)}
+      <span class="range num" aria-hidden="true">
+        {#if shape.node.minimum !== undefined && shape.node.maximum !== undefined}{shape.node.minimum}&ndash;{shape.node.maximum}
+        {:else if shape.node.minimum !== undefined}min {shape.node.minimum}
+        {:else}max {shape.node.maximum}{/if}
+      </span>
+    {/if}
+  </div>
 {/snippet}
 
 {#snippet fields(wide: boolean)}
@@ -869,13 +878,13 @@
   .fgrid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-    gap: 14px 18px;
+    gap: var(--s-4) var(--s-5);
     align-items: start;
   }
   .fgrid.inline {
     display: flex;
     flex-wrap: wrap;
-    gap: 10px;
+    gap: var(--s-3);
     flex: 1;
   }
   .fgrid.inline :global(.f) {
@@ -885,7 +894,7 @@
   .f {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: var(--s-1);
     min-width: 0;
     margin: 0;
     padding: 0;
@@ -895,22 +904,33 @@
     grid-column: 1 / -1;
   }
   .f > label:not(.inl),
+  .cap > label,
   .group legend,
   .lt {
-    font-size: 13px;
+    font-size: var(--t-meta);
+    line-height: 18px;
     font-weight: 500;
-    color: var(--muted);
+    color: var(--ink-2);
     padding: 0;
+  }
+  .cap {
+    display: flex;
+    align-items: baseline;
+    gap: var(--s-1);
+  }
+  .range {
+    color: var(--ink-3);
+    font-weight: 400;
   }
   .f.check {
     justify-content: center;
-    min-height: 54px;
+    min-height: 36px;
   }
   .inl {
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    font-size: 14px;
+    font-size: var(--t-body);
     color: var(--ink);
     cursor: pointer;
   }
@@ -921,11 +941,37 @@
   .hint,
   .err {
     margin: 0;
-    font-size: 12px;
-    line-height: 1.35;
+    font-size: var(--t-meta);
+    line-height: 18px;
   }
+  /*
+    Help text of a single field shows while it has focus, as a floating note under it that takes no
+    room (a note in the flow moved the controls below it between mouse down and up and swallowed
+    clicks). Errors always show. The description of a list or group (.wide) stays as a quiet line.
+  */
   .hint {
-    color: var(--muted);
+    color: var(--ink-3);
+  }
+  .f:not(.wide) {
+    position: relative;
+  }
+  .f:not(.wide) > .hint {
+    display: none;
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    z-index: 6;
+    margin-top: 2px;
+    padding: 6px var(--s-2);
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: var(--r-control);
+    box-shadow: var(--shadow-float);
+    pointer-events: none;
+  }
+  .f:not(.wide):focus-within > .hint {
+    display: block;
   }
   .err {
     color: var(--alarm);
@@ -937,7 +983,7 @@
   }
   .pair {
     display: flex;
-    gap: 8px;
+    gap: var(--s-2);
   }
   .pair .num {
     width: 130px;
@@ -945,38 +991,42 @@
   .checks {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px 16px;
+    gap: 6px var(--s-4);
   }
+  /* A group of fields inside a form: a sub-heading and space, never a box in a box. */
   .fset {
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    padding: 10px 14px 14px;
-    gap: 12px;
+    border: 0;
+    padding: 0;
+    gap: var(--s-3);
   }
   .fset > legend {
-    padding: 0 6px;
-    font-size: 13.5px;
+    padding: 0;
+    margin-bottom: var(--s-2);
+    font-size: var(--t-body);
+    line-height: 20px;
     font-weight: 600;
+    color: var(--ink);
   }
   .more {
-    margin-top: 12px;
+    margin-top: var(--s-3);
   }
   .more summary {
     cursor: pointer;
-    font-size: 13px;
+    font-size: var(--t-meta);
     font-weight: 500;
-    color: var(--accent);
+    color: var(--navy);
     padding: 3px 0;
     width: fit-content;
   }
   .more .fgrid {
-    margin-top: 12px;
+    margin-top: var(--s-3);
   }
+  /* A list entry (an input, an output): until the drawer takes over, a quiet outline with a tone-step header. */
   .card {
     border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--surface);
-    margin-top: 8px;
+    border-radius: var(--r-panel);
+    background: var(--paper);
+    margin-top: var(--s-2);
   }
   .card.bad {
     border-color: color-mix(in srgb, var(--alarm) 60%, var(--line));
@@ -985,33 +1035,33 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 8px 12px;
-    padding: 8px 10px 8px 12px;
-    background: var(--surface-2);
+    gap: var(--s-2) var(--s-3);
+    padding: var(--s-2) 10px var(--s-2) var(--s-3);
+    background: var(--sunk);
     border-bottom: 1px solid var(--line);
-    border-radius: 8px 8px 0 0;
+    border-radius: var(--r-panel) var(--r-panel) 0 0;
   }
   .card > :global(.fgrid),
   .card > :global(.more) {
-    margin: 14px 14px 0;
+    margin: var(--s-4) var(--s-4) 0;
   }
   .card > :global(.more:last-child),
   .card > :global(.fgrid:last-child) {
-    margin-bottom: 14px;
+    margin-bottom: var(--s-4);
   }
   .card > :global(.fgrid + .more) {
-    margin-top: 12px;
+    margin-top: var(--s-3);
   }
   .entry {
-    padding: 9px 12px;
+    padding: 9px var(--s-3);
     border-bottom: 1px solid var(--line);
-    background: var(--surface);
+    background: var(--paper);
   }
   .f.plain {
     gap: 2px;
   }
   .pv {
-    font-size: 14px;
+    font-size: var(--t-body);
     color: var(--ink);
     overflow-wrap: anywhere;
     white-space: pre-line;
@@ -1021,28 +1071,36 @@
     place-items: center;
     width: 22px;
     height: 22px;
-    border-radius: 50%;
-    background: var(--ink);
-    color: var(--surface);
-    font-size: 12px;
+    border-radius: 4px;
+    background: var(--frame-bg);
+    color: var(--ink-2);
+    font-size: var(--t-meta);
     font-weight: 600;
   }
   .typesel {
     min-width: 200px;
     flex: 0 1 260px;
   }
+  /*
+    B1: in a column (the single union of a fieldset: Delivery system, Descramble type) the flex
+    basis of 260px is a height, not a width, and left a 260px gap under the closed select.
+  */
+  .f > .typesel {
+    flex: none;
+    min-width: 0;
+  }
   .sp {
     flex: 1;
   }
   .ctitle {
     font-weight: 600;
-    font-size: 14px;
+    font-size: var(--t-body);
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .badge {
-    font-size: 12px;
+    font-size: var(--t-meta);
     font-weight: 600;
     color: var(--alarm);
   }
@@ -1053,13 +1111,14 @@
     height: 30px;
     padding: 0;
     border: 1px solid transparent;
-    border-radius: 6px;
+    border-radius: var(--r-control);
     background: transparent;
-    color: var(--muted);
+    color: var(--ink-3);
     cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease;
   }
   .ib:hover:not(:disabled) {
-    background: var(--surface);
+    background: var(--paper);
     border-color: var(--line);
     color: var(--ink);
   }
@@ -1072,14 +1131,14 @@
   }
   .addrow {
     display: flex;
-    gap: 8px;
-    margin-top: 10px;
+    gap: var(--s-2);
+    margin-top: var(--s-3);
   }
   .rowitem {
     display: flex;
     align-items: flex-start;
-    gap: 8px;
-    margin-top: 8px;
+    gap: var(--s-2);
+    margin-top: var(--s-2);
   }
   .rowitem .keyf {
     width: 200px;

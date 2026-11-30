@@ -27,54 +27,55 @@
 <style>
   .tabs {
     display: flex;
-    gap: 4px;
+    gap: var(--s-1);
   }
   a {
     position: relative;
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    padding: 10px 12px 12px;
-    color: var(--muted);
-    font-size: 14.5px;
+    padding: 10px var(--s-3) 12px;
+    color: var(--ink-2);
+    font-size: var(--t-body);
     font-weight: 500;
     text-decoration: none;
     white-space: nowrap;
+    transition: color 120ms ease;
   }
   a:hover {
     color: var(--ink);
   }
   a.active {
-    color: var(--accent);
+    color: var(--navy);
     font-weight: 600;
   }
   a.active::after {
     content: '';
     position: absolute;
-    left: 12px;
-    right: 12px;
+    left: var(--s-3);
+    right: var(--s-3);
     bottom: 0;
-    height: 3px;
-    border-radius: 3px 3px 0 0;
-    background: var(--accent);
+    height: 2px;
+    background: var(--navy);
   }
   .dot {
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: var(--caution);
-  }
-  .n.bad {
-    background: var(--alarm);
-    color: var(--surface);
+    background: var(--warn);
   }
   .n {
-    font-size: 12px;
-    font-weight: 600;
+    font-size: var(--t-meta);
+    font-weight: 500;
     padding: 0 6px;
-    border-radius: 9px;
-    background: var(--accent-tint);
-    color: var(--accent);
+    border-radius: 4px;
+    background: var(--frame-bg);
+    color: var(--ink-2);
     line-height: 18px;
+  }
+  .n.bad {
+    background: var(--alarm-tint);
+    color: var(--alarm);
+    font-weight: 600;
   }
 </style>
