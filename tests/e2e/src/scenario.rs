@@ -45,6 +45,37 @@ pub async fn udp_to_http(fx: &str, t: &Transform) {
     verify(&cap, fx, t, &format!("udp->http {fx} {t:?}"));
 }
 
+/// UDP in -> HTTP-TS out, viewed by clients that join a stream that has been running for a
+/// while, at different moments. Every capture must be continuity-clean from its first byte:
+/// the cached PAT/PMT a joining client starts with must lead straight into the live ones.
+pub async fn udp_to_http_late_joiners(fx: &str, t: &Transform) {
+    let in_port = udp_port();
+    let mut g = Gammity::start(json!([stream(
+        "s1",
+        udp_input(in_port),
+        vec![http_output()],
+        t
+    )]));
+    let _tx = udp_sender(in_port, LoopingStream::fixture(fx));
+    // The first viewer waits for the stream to come up; the ones after it join mid-stream.
+    let first = play(&mut g, "s1", want_bytes(fx, t)).await;
+    verify(&first, fx, t, &format!("late join (first) {fx} {t:?}"));
+    for (n, pause_ms) in [0u64, 37, 113, 251, 400].into_iter().enumerate() {
+        tokio::time::sleep(std::time::Duration::from_millis(pause_ms)).await;
+        let cap = play(&mut g, "s1", want_bytes(fx, t)).await;
+        let what = format!("late join #{n} {fx} {t:?}");
+        let a = analyze(&cap.data);
+        // From the very first byte: no counter jump on any PID, PSI included.
+        assert!(
+            a.cc_errors.is_empty(),
+            "{what}: continuity errors per PID {:?} at packets {:?}",
+            a.cc_errors,
+            a.cc_error_at
+        );
+        verify(&cap, fx, t, &what);
+    }
+}
+
 /// HTTP-TS in (a local server) -> UDP out.
 pub async fn http_to_udp(fx: &str, t: &Transform) {
     let server = HttpTsServer::start(LoopingStream::fixture(fx)).await;

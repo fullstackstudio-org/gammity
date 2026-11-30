@@ -64,6 +64,11 @@ All notable changes to gammity are documented in this file. The format is based 
   `pts_adjustment` of the sections on the source's SCTE-35 PIDs (modulo 2^33, also for encrypted sections, over
   several packets and several to a packet) and recomputes the `CRC_32`. The cues are still not shifted by the encoding
   delay of the video.
+- A viewer that joined a running HTTP-TS output (and a transcoder fed from a stream) started with the cached PAT and
+  PMT carrying the continuity counters they had when they were last published, followed by the live packets of the
+  same PIDs: a counter jump on every PSI PID at join, counted as an error by analyzers and receivers. The stream now
+  records the counter the next PAT/PMT packet will carry and re-stamps the cached packets so they lead straight into
+  the live ones; a joined stream is continuity-clean from its first byte.
 
 ## [0.4.0] - 2026-11-30
 

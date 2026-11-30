@@ -61,6 +61,9 @@ scenarios! {
     udp_to_http_drop_audio: udp_to_http(MPEG2, drop_audio);
     udp_to_http_remap_video: udp_to_http(MPEG2, remap_video);
 
+    udp_to_http_late_joiners_plain: udp_to_http_late_joiners(H264, plain);
+    udp_to_http_late_joiners_remap_video: udp_to_http_late_joiners(MPEG2, remap_video);
+
     http_to_udp_plain: http_to_udp(HEVC, plain);
     http_to_udp_drop_audio: http_to_udp(HEVC, drop_audio);
     http_to_udp_remap_video: http_to_udp(HEVC, remap_video);
