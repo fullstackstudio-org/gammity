@@ -1,6 +1,7 @@
 //! The play router: serves the HTTP-TS outputs (`/play/{id}` by default), the HLS outputs
 //! (`/hls/{id}/index.m3u8` and `/hls/{id}/{n}.ts` by default, see [`hls`]), the DASH
-//! outputs (`/dash/{id}/manifest.mpd` by default, see [`dash`]) and DVR catch-up over HLS
+//! outputs (`/dash/{id}/manifest.mpd` by default, see [`dash`]), the Icecast radio
+//! outputs (`/radio/{id}` by default, see [`icecast`]) and DVR catch-up over HLS
 //! (`/dvr/{stream}/...`, see [`mod@dvr`]).
 //!
 //! HTTP-TS outputs register their URL path in a [`PlayRegistry`] while they run; this module
@@ -45,6 +46,8 @@ mod dvr;
 mod epg;
 #[path = "play_hls.rs"]
 mod hls;
+#[path = "play_icecast.rs"]
+mod icecast;
 #[path = "play_preview.rs"]
 mod preview;
 
@@ -163,6 +166,9 @@ pub(crate) async fn serve(
             return Some(response);
         }
         if let Some(response) = dash::serve(state, method, uri, headers, peer).await {
+            return Some(response);
+        }
+        if let Some(response) = icecast::serve(state, method, uri, headers, peer).await {
             return Some(response);
         }
         // Last: the Flussonic alias of the archive routes must never shadow another route.

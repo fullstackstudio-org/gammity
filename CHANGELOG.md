@@ -154,7 +154,6 @@ All notable changes to gammity are documented in this file. The format is based 
   follows an IANA `timezone` including the next daylight saving change; a fixed offset such as `+01:00` is sent as
   is. It needs `processing.psi.tdt: "generate"`. Receivers that take their local time from the TOT no longer show
   UTC after a migration from Astra's EIT helper (`[tdt-tot]`). See docs/epg.md and docs/astra-migration.md.
-=======
 - Unicable I (EN 50494) and Unicable II / JESS (EN 50607): `adapters[].lnb.unicable` (`version`, `scr`,
   `frequency_mhz` of the user band, `position`, optional `pin`) tunes through a single-cable LNB or multiswitch. The
   adapter sends the channel change command (18 V, command, 13 V), then tunes to the user band frequency with the
@@ -162,7 +161,16 @@ All notable changes to gammity are documented in this file. The format is based 
   50-500 ms delay (collisions on the shared cable) before the normal failure handling. The adapter status and
   dashboard show the version, user band, its frequency and the last command. The fake backend can simulate
   collisions (`unicable_collisions`). The Astra import converts `unicable` and `uni_*`. Untested on hardware.
->>>>>>> worktree-agent-af1ca021f464866d0
+=======
+- Internet radio output: `{ "type": "icecast" }` serves the audio of a stream (ADTS AAC as `audio/aac`, MPEG audio as
+  `audio/mpeg`, passed on without re-encoding) over HTTP with ICY headers (`icy-name`, `icy-genre`, `icy-br`) at
+  `/radio/<stream id>` and `/<stream id>/shoutcast`, for Icecast/SHOUTcast players. A client that sends
+  `Icy-MetaData: 1` gets `StreamTitle` metadata (the programme on air from the EPG, else the stream name); a new
+  listener gets a burst of two seconds for a fast start; `language` picks the audio track. Listeners go through the
+  access gate and are sessions with the protocol `icecast`; slow listeners are closed without holding up the
+  stream. AC-3, E-AC-3 and DTS audio gives the status `unsupported_codec` (use a transcoder profile). See
+  docs/operations.md.
+>>>>>>> worktree-agent-ae82c614bd424e1f2
 
 ## [0.3.0] - 2026-11-30
 

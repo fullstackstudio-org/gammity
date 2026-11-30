@@ -1936,6 +1936,26 @@ export type Output = {
   /** Number of segments in the manifest. */
   window?: number;
 } | {
+  /** Disabled outputs are not started. */
+  enabled?: boolean;
+  /** Genre sent as `icy-genre`. Default: none. */
+  genre?: string | null;
+  /** Output id, unique within the stream. */
+  id: string;
+  /** Audio language to serve (ISO 639-2, for example `nld`): the first audio track with
+   * this language that the output can carry. Default (or when no track has the
+   * language): the first audio track that can be carried. */
+  language?: string | null;
+  /** Maximum number of simultaneous listeners. Default: unlimited. */
+  max_clients?: number | null;
+  /** Station name sent as `icy-name`. Default: the name of the stream, else its id. */
+  name?: string | null;
+  /** URL path. Default: `/radio/{id}` with the stream id. */
+  path?: string | null;
+  /** Access policy for this output; replaces the stream's `play` and `auth.play`. */
+  play?: PlayPolicy | null;
+  type: "icecast";
+} | {
   /** Connection timeout in seconds. */
   connect_timeout_s?: number;
   /** Disabled outputs are not started. */

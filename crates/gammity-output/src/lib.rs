@@ -21,6 +21,9 @@
 //!   [`HlsRegistry`] of the [`PlayRegistry`] (playlist and segments are served by the play
 //!   router), with one session per HLS client; with `container: "fmp4"` the segments are
 //!   remuxed to CMAF like for DASH.
+//! - [`IcecastFactory`]: the audio of the stream as an internet radio station (ADTS AAC or
+//!   MPEG audio over HTTP with ICY headers and metadata); registers its path in the
+//!   [`IcecastRegistry`] of the [`PlayRegistry`], with one session per listener.
 //! - [`DashFactory`]: DASH with CMAF (fragmented MP4) segments remuxed from the stream and
 //!   kept in memory; registers its base path in the [`DashRegistry`] of the
 //!   [`PlayRegistry`], with one session per DASH client.
@@ -32,6 +35,7 @@ pub(crate) mod ad_markers;
 pub mod dash;
 pub mod hls;
 pub mod http_ts;
+pub mod icecast;
 pub mod modulator;
 #[allow(unsafe_code)] // Interface lookups (`getifaddrs`, `if_nametoindex`) need libc; see `net`.
 mod net;
@@ -63,6 +67,10 @@ pub use hls::{
 pub use http_ts::{
     ClientRequest, ClientStream, HttpTsFactory, PlayEndpoint, PlayRegistry, PlayRegistryError,
 };
+pub use icecast::{
+    AudioFormat, IcecastClient, IcecastEndpoint, IcecastError, IcecastFactory, IcecastHead,
+    IcecastRegistry, IcyInterleaver, TitleSource,
+};
 pub use modulator::ModulatorFactory;
 pub use preview::{
     FfmpegDecoder, PreviewDecoder, PreviewEndpoint, PreviewError, PreviewEvent, PreviewFactory,
@@ -89,7 +97,7 @@ pub enum OutputBuildError {
 /// Builds the output factory for one configured output of stream `stream_id`.
 ///
 /// Supports every output type: `udp` (including RTP), `http_ts`, `hls` (TS and fMP4), `dash`,
-/// `srt`, `rtmp`, `preview` and `modulator`. HTTP outputs register their path in `play`; SRT listener callers are
+/// `srt`, `rtmp`, `icecast`, `preview` and `modulator`. HTTP outputs register their path in `play`; SRT listener callers are
 /// recorded in the session registry of `play`. [`OutputBuildError::Unsupported`] is kept for
 /// options a build does not implement.
 pub fn factory_for(
@@ -129,6 +137,7 @@ pub fn factory_for_mux(
         Output::HttpTs(_) | Output::Srt(_) => factory_with_name(mux_id, name, output, play),
         Output::Hls(_) => Err(OutputBuildError::Unsupported("hls on a multiplex")),
         Output::Dash(_) => Err(OutputBuildError::Unsupported("dash on a multiplex")),
+        Output::Icecast(_) => Err(OutputBuildError::Unsupported("icecast on a multiplex")),
         Output::Preview(_) => Err(OutputBuildError::Unsupported("preview on a multiplex")),
         Output::Rtmp(_) => Err(OutputBuildError::Unsupported("rtmp on a multiplex")),
         Output::Modulator(_) => Err(OutputBuildError::Unsupported("modulator on a multiplex")),
@@ -171,6 +180,12 @@ fn plain_factory(
         Output::HttpTs(o) => Ok(Arc::new(HttpTsFactory::new(stream_id, o, play.clone())?)),
         Output::Hls(o) => Ok(Arc::new(HlsFactory::new(stream_id, o, play.clone())?)),
         Output::Dash(o) => Ok(Arc::new(DashFactory::new(stream_id, o, play.clone())?)),
+        Output::Icecast(o) => Ok(Arc::new(IcecastFactory::new(
+            stream_id,
+            stream_name,
+            o,
+            play.icecast().clone(),
+        )?)),
         Output::Preview(o) => Ok(Arc::new(PreviewFactory::new(
             stream_id,
             o,

@@ -1864,6 +1864,27 @@ impl Validator {
                     false,
                 );
             }
+            Output::Icecast(o) => {
+                if let Some(play) = &o.play {
+                    self.play_policy(&format!("{base}.play"), play);
+                }
+                if let Some(n) = o.max_clients {
+                    self.min(&format!("{base}.max_clients"), n, 1);
+                }
+                if let Some(lang) = &o.language
+                    && !(lang.len() == 3 && lang.bytes().all(|b| b.is_ascii_lowercase()))
+                {
+                    self.error(
+                        &format!("{base}.language"),
+                        "must be an ISO 639-2 code of three lowercase letters",
+                    );
+                }
+                for (field, value) in [("name", &o.name), ("genre", &o.genre)] {
+                    if value.as_deref().is_some_and(|v| v.contains(['\r', '\n'])) {
+                        self.error(&format!("{base}.{field}"), "must be a single line");
+                    }
+                }
+            }
             Output::Srt(o) => {
                 self.srt_output(base, o);
                 self.subtitle_inserts(

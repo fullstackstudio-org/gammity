@@ -109,6 +109,8 @@ pub enum SessionProtocol {
     Dash,
     /// SRT listener output.
     Srt,
+    /// Audio over HTTP with ICY metadata (Icecast/SHOUTcast listeners).
+    Icecast,
 }
 
 impl SessionProtocol {
@@ -120,6 +122,7 @@ impl SessionProtocol {
             Self::Hls => "hls",
             Self::Dash => "dash",
             Self::Srt => "srt",
+            Self::Icecast => "icecast",
         }
     }
 }
