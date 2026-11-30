@@ -1226,6 +1226,53 @@
       ],
       "type": "object"
     },
+    "Av1TsMux": {
+      "description": "Whether AV1 can be muxed into MPEG-TS (AD-64).",
+      "properties": {
+        "detail": {
+          "description": "Why it is unsupported or untested.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "encoder": {
+          "description": "The encoder that made the test frames.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/Av1TsStatus",
+          "description": "`supported`, `unsupported` or `untested` (no AV1 encoder to make test frames with)."
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    },
+    "Av1TsStatus": {
+      "description": "Outcome of the AV1-in-TS test.",
+      "oneOf": [
+        {
+          "const": "supported",
+          "description": "ffmpeg wrote a transport stream with AV1.",
+          "type": "string"
+        },
+        {
+          "const": "unsupported",
+          "description": "ffmpeg refused or wrote nothing.",
+          "type": "string"
+        },
+        {
+          "const": "untested",
+          "description": "No AV1 encoder is available to produce test frames.",
+          "type": "string"
+        }
+      ]
+    },
     "BackupInfo": {
       "description": "Failover state of a stream.",
       "properties": {
@@ -1506,6 +1553,86 @@
           "type": "string"
         }
       ]
+    },
+    "Capabilities": {
+      "description": "Everything the probe found.",
+      "properties": {
+        "av1_ts": {
+          "$ref": "#/$defs/Av1TsMux",
+          "description": "AV1 in MPEG-TS."
+        },
+        "decoders": {
+          "description": "Decoders, as `ffmpeg -decoders` lists them.",
+          "items": {
+            "$ref": "#/$defs/CodecEntry"
+          },
+          "type": "array"
+        },
+        "devices": {
+          "description": "GPUs.",
+          "items": {
+            "$ref": "#/$defs/GpuDevice"
+          },
+          "type": "array"
+        },
+        "encoders": {
+          "description": "Encoders, as `ffmpeg -encoders` lists them.",
+          "items": {
+            "$ref": "#/$defs/CodecEntry"
+          },
+          "type": "array"
+        },
+        "ffmpeg": {
+          "$ref": "#/$defs/FfmpegInfo",
+          "description": "ffmpeg."
+        },
+        "filters": {
+          "description": "Filter names, as `ffmpeg -filters` lists them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "hwaccels": {
+          "description": "Hardware acceleration methods, as `ffmpeg -hwaccels` lists them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "probed_at_ms": {
+          "description": "When the probe ran, in milliseconds since the Unix epoch.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tests": {
+          "description": "One test per device and encoder.",
+          "items": {
+            "$ref": "#/$defs/EncodeTest"
+          },
+          "type": "array"
+        },
+        "took_ms": {
+          "description": "How long it took.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "probed_at_ms",
+        "took_ms",
+        "ffmpeg",
+        "encoders",
+        "decoders",
+        "filters",
+        "hwaccels",
+        "devices",
+        "tests",
+        "av1_ts"
+      ],
+      "type": "object"
     },
     "CasSnapshot": {
       "description": "All softcams and CA systems (`cas.snapshot` after subscribing to `cas`, and `cas.update`\nonce per second while something changed).",
@@ -1850,6 +1977,54 @@
             "type"
           ],
           "type": "object"
+        }
+      ]
+    },
+    "CodecEntry": {
+      "description": "One line of `ffmpeg -encoders` or `-decoders`.",
+      "properties": {
+        "description": {
+          "description": "ffmpeg's description.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/CodecKind",
+          "description": "Video, audio or subtitle."
+        },
+        "name": {
+          "description": "Name as `-c:v` takes it, for example `libx264` or `h264_nvenc`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "description"
+      ],
+      "type": "object"
+    },
+    "CodecKind": {
+      "description": "Kind of an ffmpeg codec entry.",
+      "oneOf": [
+        {
+          "const": "video",
+          "description": "Video.",
+          "type": "string"
+        },
+        {
+          "const": "audio",
+          "description": "Audio.",
+          "type": "string"
+        },
+        {
+          "const": "subtitle",
+          "description": "Subtitles.",
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "Anything else (data, attachments).",
+          "type": "string"
         }
       ]
     },
@@ -2969,6 +3144,83 @@
       ],
       "type": "object"
     },
+    "EncodeTest": {
+      "description": "The result of one test graph: one encoder on one device.",
+      "properties": {
+        "codec": {
+          "description": "Codec: `h264`, `hevc`, `mpeg2` or `av1`.",
+          "type": "string"
+        },
+        "device": {
+          "description": "`cpu`, `nvidia:<index>` or a render node path.",
+          "type": "string"
+        },
+        "encoder": {
+          "description": "The ffmpeg encoder that was tested.",
+          "type": "string"
+        },
+        "error": {
+          "description": "What went wrong: the last line ffmpeg printed, or a timeout.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "family": {
+          "$ref": "#/$defs/EncoderFamily",
+          "description": "Hardware family."
+        },
+        "ok": {
+          "description": "Whether the encoder produced frames.",
+          "type": "boolean"
+        },
+        "took_ms": {
+          "description": "Time the test took, in milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "device",
+        "family",
+        "codec",
+        "encoder",
+        "ok",
+        "took_ms"
+      ],
+      "type": "object"
+    },
+    "EncoderFamily": {
+      "description": "Hardware family of an encoder test.",
+      "oneOf": [
+        {
+          "const": "software",
+          "description": "Software (`libx264` and friends).",
+          "type": "string"
+        },
+        {
+          "const": "nvenc",
+          "description": "NVIDIA NVENC.",
+          "type": "string"
+        },
+        {
+          "const": "qsv",
+          "description": "Intel Quick Sync.",
+          "type": "string"
+        },
+        {
+          "const": "vaapi",
+          "description": "VAAPI.",
+          "type": "string"
+        },
+        {
+          "const": "amf",
+          "description": "AMD AMF.",
+          "type": "string"
+        }
+      ]
+    },
     "EpgBrief": {
       "description": "A programme in short: what a channel list shows as now and next.",
       "properties": {
@@ -3896,6 +4148,33 @@
         }
       ]
     },
+    "FfmpegInfo": {
+      "description": "What was found about ffmpeg itself.",
+      "properties": {
+        "error": {
+          "description": "Why ffmpeg could not be probed (not found, not running); everything below is then empty.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "The executable that was probed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "description": "Its version, for example `8.0.1`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "GeoIpState": {
       "description": "Whether a GeoIP database is in use.",
       "oneOf": [
@@ -3963,6 +4242,100 @@
         "state"
       ],
       "type": "object"
+    },
+    "GpuDevice": {
+      "description": "A GPU the probe found.",
+      "properties": {
+        "driver": {
+          "description": "Kernel driver or driver version.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Stable id: `nvidia:<index>` or the render node path.",
+          "type": "string"
+        },
+        "index": {
+          "description": "NVIDIA device index.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "memory_mb": {
+          "description": "Video memory in MiB, where known.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Model name, where known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "note": {
+          "description": "Remarks, for example why no test ran.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "render_node": {
+          "description": "DRM render node, for example `/dev/dri/renderD128`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "description": "Where the entry comes from: `nvidia-smi` or `drm`.",
+          "type": "string"
+        },
+        "vendor": {
+          "$ref": "#/$defs/GpuVendor",
+          "description": "Vendor."
+        }
+      },
+      "required": [
+        "id",
+        "vendor",
+        "source"
+      ],
+      "type": "object"
+    },
+    "GpuVendor": {
+      "description": "GPU vendor.",
+      "oneOf": [
+        {
+          "const": "nvidia",
+          "description": "NVIDIA (NVENC, CUDA).",
+          "type": "string"
+        },
+        {
+          "const": "intel",
+          "description": "Intel (QSV, VAAPI).",
+          "type": "string"
+        },
+        {
+          "const": "amd",
+          "description": "AMD (VAAPI, AMF).",
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "Another or unknown vendor.",
+          "type": "string"
+        }
+      ]
     },
     "GuardInterval": {
       "description": "OFDM guard interval.",
@@ -11787,6 +12160,9 @@
     "system": {
       "$ref": "#/$defs/SystemInfo"
     },
+    "transcoding_capabilities": {
+      "$ref": "#/$defs/Capabilities"
+    },
     "ui_server": {
       "$ref": "#/$defs/UiServerInfo"
     },
@@ -11876,7 +12252,8 @@
     "rtmp",
     "monitoring_status",
     "exporter_test",
-    "geoip"
+    "geoip",
+    "transcoding_capabilities"
   ],
   "title": "gammity API",
   "type": "object"

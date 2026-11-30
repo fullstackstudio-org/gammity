@@ -2911,6 +2911,7 @@ struct ApiTypes {
     monitoring_status: MonitoringStatus,
     exporter_test: ExporterTestResult,
     geoip: GeoIpStatus,
+    transcoding_capabilities: gammity_transcode::Capabilities,
 }
 
 /// The JSON schema of all API types (REST data and WebSocket messages).

@@ -872,6 +872,7 @@ dependencies = [
  "gammity-ocr",
  "gammity-output",
  "gammity-segment",
+ "gammity-transcode",
  "gammity-ts",
  "getrandom 0.4.3",
  "http-body-util",
@@ -1154,6 +1155,19 @@ dependencies = [
  "cmake",
  "libc",
  "pkg-config",
+]
+
+[[package]]
+name = "gammity-transcode"
+version = "0.2.0"
+dependencies = [
+ "gammity-config",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

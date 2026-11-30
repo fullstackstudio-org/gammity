@@ -110,6 +110,7 @@ struct ApiInner {
     geoip: geoip::GeoIp,
     rtmp: Option<gammity_input::rtmp::RtmpRegistry>,
     monitoring: monitoring::Board,
+    transcode_probe: gammity_transcode::ProbeCache,
 }
 
 /// Everything the API handlers read and control. Cheap to clone; clones share state.
@@ -154,6 +155,7 @@ impl ApiState {
                 geoip,
                 rtmp: None,
                 monitoring: monitoring::Board::default(),
+                transcode_probe: gammity_transcode::ProbeCache::new(),
             }),
         };
         (state, rx)
@@ -183,6 +185,7 @@ impl ApiState {
                 geoip: inner.geoip.clone(),
                 rtmp: inner.rtmp.clone(),
                 monitoring: inner.monitoring.clone(),
+                transcode_probe: inner.transcode_probe.clone(),
             }),
         }
     }
@@ -211,6 +214,7 @@ impl ApiState {
                 geoip: inner.geoip.clone(),
                 rtmp: inner.rtmp.clone(),
                 monitoring: inner.monitoring.clone(),
+                transcode_probe: inner.transcode_probe.clone(),
             }),
         }
     }
@@ -241,6 +245,7 @@ impl ApiState {
                 geoip: inner.geoip.clone(),
                 rtmp: inner.rtmp.clone(),
                 monitoring: inner.monitoring.clone(),
+                transcode_probe: inner.transcode_probe.clone(),
             }),
         }
     }
@@ -269,6 +274,7 @@ impl ApiState {
                 geoip: inner.geoip.clone(),
                 rtmp: inner.rtmp.clone(),
                 monitoring: inner.monitoring.clone(),
+                transcode_probe: inner.transcode_probe.clone(),
             }),
         }
     }
@@ -298,6 +304,7 @@ impl ApiState {
                 geoip: inner.geoip.clone(),
                 rtmp: Some(registry),
                 monitoring: inner.monitoring.clone(),
+                transcode_probe: inner.transcode_probe.clone(),
             }),
         }
     }
@@ -349,6 +356,7 @@ impl ApiState {
                 geoip: inner.geoip.clone(),
                 rtmp: inner.rtmp.clone(),
                 monitoring: inner.monitoring.clone(),
+                transcode_probe: inner.transcode_probe.clone(),
             }),
         }
     }
@@ -414,6 +422,12 @@ impl ApiState {
     #[must_use]
     pub fn geoip(&self) -> &geoip::GeoIp {
         &self.inner.geoip
+    }
+
+    /// The cached capability probe of the transcoders (ffmpeg, encoders, GPUs).
+    #[must_use]
+    pub fn transcode_probe(&self) -> &gammity_transcode::ProbeCache {
+        &self.inner.transcode_probe
     }
 
     /// The statistics of finished client sessions (records, events, counters).

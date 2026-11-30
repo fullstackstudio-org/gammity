@@ -38,6 +38,8 @@ pub enum Input {
     Image(ImageInput),
     /// The output of another stream. Reserved for a later phase.
     Stream(StreamInput),
+    /// One rendition of a transcoder (`transcoders[]`): the transcoded stream.
+    Transcode(TranscodeInput),
 }
 
 impl Input {
@@ -55,6 +57,7 @@ impl Input {
             Self::Dvb(i) => &i.id,
             Self::Image(i) => &i.id,
             Self::Stream(i) => &i.id,
+            Self::Transcode(i) => &i.id,
         }
     }
 
@@ -72,6 +75,7 @@ impl Input {
             Self::Dvb(_) => "dvb",
             Self::Image(_) => "image",
             Self::Stream(_) => "stream",
+            Self::Transcode(_) => "transcode",
         }
     }
 
@@ -89,6 +93,7 @@ impl Input {
             Self::Dvb(i) => i.enabled,
             Self::Image(i) => i.enabled,
             Self::Stream(i) => i.enabled,
+            Self::Transcode(i) => i.enabled,
         }
     }
 
@@ -106,6 +111,7 @@ impl Input {
             Self::Dvb(i) => i.pnr,
             Self::Image(_) => None,
             Self::Stream(i) => i.pnr,
+            Self::Transcode(i) => i.pnr,
         }
     }
 
@@ -124,6 +130,7 @@ impl Input {
             Self::Dvb(i) => i.descramble.as_ref(),
             Self::Image(_) => None,
             Self::Stream(i) => i.descramble.as_ref(),
+            Self::Transcode(_) => None,
         }
     }
 
@@ -141,6 +148,7 @@ impl Input {
             Self::Dvb(i) => i.priority,
             Self::Image(i) => i.priority,
             Self::Stream(i) => i.priority,
+            Self::Transcode(i) => i.priority,
         }
     }
 
@@ -158,6 +166,7 @@ impl Input {
             Self::Dvb(i) => i.timeout_s,
             Self::Image(i) => i.timeout_s,
             Self::Stream(i) => i.timeout_s,
+            Self::Transcode(i) => i.timeout_s,
         }
     }
 }
@@ -809,4 +818,33 @@ pub struct StreamInput {
     /// or have the provider's permission for; see docs/cas.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub descramble: Option<Descramble>,
+}
+
+/// One rendition of a transcoder as an input (AD-35). The rendition becomes an ordinary stream:
+/// analyzer, failover, outputs and access work as for any other input.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TranscodeInput {
+    /// Input id, unique within the stream.
+    pub id: String,
+    /// Disabled inputs are ignored.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// Program number to select from a multi-program source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 65535))]
+    pub pnr: Option<u16>,
+    /// Failover priority, 1 = highest. Default: the position in the stream's input list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub priority: Option<u32>,
+    /// Seconds without data before the input counts as failed. Default: 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub timeout_s: Option<u32>,
+    /// Id of the transcoder (`transcoders[]`).
+    pub transcoder: String,
+    /// Id of the rendition of that transcoder.
+    pub rendition: String,
 }

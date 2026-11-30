@@ -375,6 +375,19 @@ export interface ApiError {
   message: string;
 }
 
+/** Whether AV1 can be muxed into MPEG-TS (AD-64). */
+export interface Av1TsMux {
+  /** Why it is unsupported or untested. */
+  detail?: string | null;
+  /** The encoder that made the test frames. */
+  encoder?: string | null;
+  /** `supported`, `unsupported` or `untested` (no AV1 encoder to make test frames with). */
+  status: Av1TsStatus;
+}
+
+/** Outcome of the AV1-in-TS test. */
+export type Av1TsStatus = "supported" | "unsupported" | "untested";
+
 /** Failover state of a stream. */
 export interface BackupInfo {
   /** The input the controller chose. */
@@ -458,6 +471,30 @@ export type CaBadge = "clear" | "descrambled" | "scrambled_out" | "key_problem";
 
 /** Modulation of a cable channel. */
 export type CableModulation = "auto" | "qam16" | "qam32" | "qam64" | "qam128" | "qam256";
+
+/** Everything the probe found. */
+export interface Capabilities {
+  /** AV1 in MPEG-TS. */
+  av1_ts: Av1TsMux;
+  /** Decoders, as `ffmpeg -decoders` lists them. */
+  decoders: CodecEntry[];
+  /** GPUs. */
+  devices: GpuDevice[];
+  /** Encoders, as `ffmpeg -encoders` lists them. */
+  encoders: CodecEntry[];
+  /** ffmpeg. */
+  ffmpeg: FfmpegInfo;
+  /** Filter names, as `ffmpeg -filters` lists them. */
+  filters: string[];
+  /** Hardware acceleration methods, as `ffmpeg -hwaccels` lists them. */
+  hwaccels: string[];
+  /** When the probe ran, in milliseconds since the Unix epoch. */
+  probed_at_ms: number;
+  /** One test per device and encoder. */
+  tests: EncodeTest[];
+  /** How long it took. */
+  took_ms: number;
+}
 
 /** All softcams and CA systems (`cas.snapshot` after subscribing to `cas`, and `cas.update`
  * once per second while something changed). */
@@ -561,6 +598,19 @@ export type ClientMessage = {
 } | {
   type: "ping";
 };
+
+/** One line of `ffmpeg -encoders` or `-decoders`. */
+export interface CodecEntry {
+  /** ffmpeg's description. */
+  description: string;
+  /** Video, audio or subtitle. */
+  kind: CodecKind;
+  /** Name as `-c:v` takes it, for example `libx264` or `h264_nvenc`. */
+  name: string;
+}
+
+/** Kind of an ffmpeg codec entry. */
+export type CodecKind = "video" | "audio" | "subtitle" | "other";
 
 /** A new config is running (`config.changed`). */
 export interface ConfigChanged {
@@ -895,6 +945,27 @@ export interface EmmgInfo {
   refused: number;
 }
 
+/** The result of one test graph: one encoder on one device. */
+export interface EncodeTest {
+  /** Codec: `h264`, `hevc`, `mpeg2` or `av1`. */
+  codec: string;
+  /** `cpu`, `nvidia:<index>` or a render node path. */
+  device: string;
+  /** The ffmpeg encoder that was tested. */
+  encoder: string;
+  /** What went wrong: the last line ffmpeg printed, or a timeout. */
+  error?: string | null;
+  /** Hardware family. */
+  family: EncoderFamily;
+  /** Whether the encoder produced frames. */
+  ok: boolean;
+  /** Time the test took, in milliseconds. */
+  took_ms: number;
+}
+
+/** Hardware family of an encoder test. */
+export type EncoderFamily = "software" | "nvenc" | "qsv" | "vaapi" | "amf";
+
 /** A programme in short: what a channel list shows as now and next. */
 export interface EpgBrief {
   /** RFC 3339 start time (UTC). */
@@ -1168,6 +1239,16 @@ export interface ExporterTestResult {
 /** Inner FEC / code rate. */
 export type Fec = "auto" | "none" | "1/2" | "1/3" | "1/4" | "2/3" | "2/5" | "3/4" | "3/5" | "4/5" | "5/6" | "7/8" | "8/9" | "9/10";
 
+/** What was found about ffmpeg itself. */
+export interface FfmpegInfo {
+  /** Why ffmpeg could not be probed (not found, not running); everything below is then empty. */
+  error?: string | null;
+  /** The executable that was probed. */
+  path?: string | null;
+  /** Its version, for example `8.0.1`. */
+  version?: string | null;
+}
+
 /** Whether a GeoIP database is in use. */
 export type GeoIpState = "not_configured" | "loaded" | "failed";
 
@@ -1187,6 +1268,31 @@ export interface GeoIpStatus {
   /** Whether a database is in use. */
   state: GeoIpState;
 }
+
+/** A GPU the probe found. */
+export interface GpuDevice {
+  /** Kernel driver or driver version. */
+  driver?: string | null;
+  /** Stable id: `nvidia:<index>` or the render node path. */
+  id: string;
+  /** NVIDIA device index. */
+  index?: number | null;
+  /** Video memory in MiB, where known. */
+  memory_mb?: number | null;
+  /** Model name, where known. */
+  name?: string | null;
+  /** Remarks, for example why no test ran. */
+  note?: string | null;
+  /** DRM render node, for example `/dev/dri/renderD128`. */
+  render_node?: string | null;
+  /** Where the entry comes from: `nvidia-smi` or `drm`. */
+  source: string;
+  /** Vendor. */
+  vendor: GpuVendor;
+}
+
+/** GPU vendor. */
+export type GpuVendor = "nvidia" | "intel" | "amd" | "other";
 
 /** OFDM guard interval. */
 export type GuardInterval = "auto" | "1/32" | "1/16" | "1/8" | "1/4" | "1/128" | "19/128" | "19/256";

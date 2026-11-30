@@ -26,6 +26,7 @@ gammity-rtmp = { path = "crates/gammity-rtmp", version = "0.2.0" }
 gammity-srt = { path = "crates/gammity-srt", version = "0.2.0" }
 gammity-segment = { path = "crates/gammity-segment", version = "0.2.0" }
 gammity-update = { path = "crates/gammity-update", version = "0.2.0" }
+gammity-transcode = { path = "crates/gammity-transcode", version = "0.2.0" }
 gammity-srt-sys = { path = "crates/gammity-srt-sys", version = "0.2.0" }
 
 gammity-ts = { path = "crates/gammity-ts", version = "0.2.0" }

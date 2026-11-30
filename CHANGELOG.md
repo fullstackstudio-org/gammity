@@ -9,6 +9,20 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Transcoding configuration and capability probe (the first part of the transcoder; the ffmpeg command builder and
+  process supervision follow, so a `transcode` input validates but delivers no data yet). New top-level
+  `transcoders[]` (one ffmpeg process per ladder: `source` stream, `renditions[]` with `video` as `"copy"` or an
+  encoder setup, `audio` and `audio_tracks[]`, `logo`, `burn[]`, `hw`, `device`, `deinterlace`, `crop`, `gop_s`,
+  `fps`, `on_full`, ...), reusable `transcode_profiles[]` that a transcoder names and overrides field by field,
+  `settings.transcoding` (`max_processes`, `nice`, per-GPU limits) and an input type `transcode` that makes a
+  rendition a stream. Validation covers ids, references, loops (a transcoder feeding on its own output), even
+  dimensions, rate-control and per-codec value ranges, 10-bit rules, files for logos and fonts inside `data_dir`,
+  and `encoder_options` keys and values (no option that writes files or changes inputs, outputs or filters).
+  `GET /api/v1/transcoding/capabilities` reports what this node's ffmpeg and GPUs can do: the version, encoders,
+  decoders, filters and hardware acceleration methods, the NVIDIA GPUs (`nvidia-smi`) and DRM render nodes, a short
+  test encode per device and encoder with a 5 s timeout, and whether AV1 can be muxed into MPEG-TS; it needs no GPU,
+  a failing device does not hide the others, and `POST .../refresh` probes again. Hardware paths are untested on
+  hardware. See docs/transcoding.md and examples/transcode.json.
 - AES-128 encryption of HLS outputs: `"encryption": { "method": "aes-128", "rotate_s": 3600 }` on an `hls` output
   encrypts every TS segment, or every fMP4 media segment, once when it is made (AES-128-CBC, PKCS#7, the media
   sequence number as IV) and keeps only the ciphertext; init and WebVTT segments stay clear. Keys rotate by time

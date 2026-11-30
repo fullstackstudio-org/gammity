@@ -17,6 +17,7 @@ mod quality;
 mod rtmp;
 mod settings;
 mod stream;
+mod transcode;
 mod ui;
 
 use schemars::JsonSchema;
@@ -47,7 +48,7 @@ pub use epg::{
 pub use input::{
     DvbInput, FileInput, FilePace, HlsIndex, HlsInput, HlsMaxBandwidth, HlsVariant, HlsVariantName,
     HttpInput, ImageAudioCodec, ImageInput, Input, RtmpInput, RtmpMode, RtspInput, RtspTracks,
-    RtspTransport, SrtInput, SrtMode, StreamInput, UdpInput,
+    RtspTransport, SrtInput, SrtMode, StreamInput, TranscodeInput, UdpInput,
 };
 pub use monitoring::{
     AlertRouting, EmailExporter, EmailTls, Exporter, InfluxApi, InfluxExporter, Monitoring,
@@ -86,6 +87,12 @@ pub use stream::{
     TdtMode, Timestamps, default_initial_delay_s, default_no_data_after_ms,
 };
 
+pub use transcode::{
+    AudioCodec, AudioLoudness, AudioProfile, AudioTrack, Burn, BurnBox, BurnKind, ChannelLayout,
+    CopyMarker, Crop, DecodeMode, Deinterlace, DeinterlaceRate, Fps, GpuLimit, HwKind, Interlace,
+    Logo, LogoWhen, Offset, OnFull, PassThrough, PixFmt, Position, RateControl, Rendition, Resize,
+    TranscodeProfile, Transcoder, TranscodingSettings, Video, VideoCodec, VideoEncode,
+};
 pub use ui::{UiConfig, UiServer};
 
 /// The schema version this build understands.
@@ -159,6 +166,13 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "defaults::is_default")]
     #[schemars(transform = defaults::default_schema::<RtmpConfig>)]
     pub rtmp: RtmpConfig,
+    /// Transcoders: one ffmpeg process each that turns a stream into a ladder of renditions
+    /// (inputs of type `transcode` make a rendition a stream).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transcoders: Vec<Transcoder>,
+    /// Reusable transcoder settings that `transcoders[].profile` points at.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transcode_profiles: Vec<TranscodeProfile>,
 }
 
 impl Default for Config {
@@ -182,6 +196,8 @@ impl Default for Config {
             multiplexes: Vec::new(),
             ui: UiConfig::default(),
             rtmp: RtmpConfig::default(),
+            transcoders: Vec::new(),
+            transcode_profiles: Vec::new(),
         }
     }
 }
@@ -226,6 +242,18 @@ impl Config {
     #[must_use]
     pub fn cas_system(&self, id: &str) -> Option<&Cas> {
         self.cas.iter().find(|c| c.id == id)
+    }
+
+    /// Find a transcoder by id.
+    #[must_use]
+    pub fn transcoder(&self, id: &str) -> Option<&Transcoder> {
+        self.transcoders.iter().find(|t| t.id == id)
+    }
+
+    /// Find a transcode profile by id.
+    #[must_use]
+    pub fn transcode_profile(&self, id: &str) -> Option<&TranscodeProfile> {
+        self.transcode_profiles.iter().find(|p| p.id == id)
     }
 
     /// Find a multiplex by id.
