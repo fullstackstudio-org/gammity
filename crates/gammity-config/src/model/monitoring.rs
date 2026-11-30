@@ -253,6 +253,10 @@ pub enum WebhookEvent {
     /// allowed, ...); at most one per peer and minute. The stream is empty, `input` names the
     /// peer (`unknown` for an id that is not configured). Only sent when listed in `events`.
     LinkPeerRefused,
+    /// The controller of the cluster changed: another node won the election, or there has
+    /// been no controller for a lease. The stream is empty, `input` names the new controller
+    /// (absent when there is none), `from` the previous one.
+    ClusterControllerChanged,
 }
 
 impl WebhookEvent {
@@ -285,6 +289,7 @@ impl WebhookEvent {
             Self::TranscoderUp => "transcoder_up",
             Self::TranscoderSlow => "transcoder_slow",
             Self::LinkPeerRefused => "link_peer_refused",
+            Self::ClusterControllerChanged => "cluster_controller_changed",
         }
     }
 
@@ -305,7 +310,7 @@ impl WebhookEvent {
     }
 
     /// Every event.
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::StreamOnair,
         Self::StreamOffair,
         Self::InputSwitch,
@@ -331,6 +336,7 @@ impl WebhookEvent {
         Self::TranscoderUp,
         Self::TranscoderSlow,
         Self::LinkPeerRefused,
+        Self::ClusterControllerChanged,
     ];
 }
 

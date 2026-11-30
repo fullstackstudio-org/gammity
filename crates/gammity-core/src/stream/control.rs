@@ -71,6 +71,9 @@ pub enum StreamEventKind {
     /// A peer of the gammity link was refused (the stream is empty; `input` names the
     /// configured peer or `unknown`, `reason` why and from which address).
     LinkPeerRefused,
+    /// The controller of the cluster changed (the stream is empty; `input` names the new
+    /// controller, absent when there is none, `from` the previous one).
+    ClusterControllerChanged,
 }
 
 impl StreamEventKind {
@@ -99,6 +102,7 @@ impl StreamEventKind {
             Self::TranscoderUp => "transcoder_up",
             Self::TranscoderSlow => "transcoder_slow",
             Self::LinkPeerRefused => "link_peer_refused",
+            Self::ClusterControllerChanged => "cluster_controller_changed",
         }
     }
 

@@ -2450,6 +2450,17 @@
     "ClusterOverview": {
       "description": "Answer of `GET /api/v1/cluster`.",
       "properties": {
+        "controller": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ControllerView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The controller election as this node sees it (task 15.2)."
+        },
         "enabled": {
           "description": "Whether this node has a `cluster` section.",
           "type": "boolean"
@@ -2988,6 +2999,15 @@
             "null"
           ]
         },
+        "lease_remaining_ms": {
+          "description": "How long, as far as the node knows, the controller's lease still runs (on the\ncontroller itself: its own validity), milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "term": {
           "default": 0,
           "description": "Highest term the node has seen (0: none yet).",
@@ -2996,6 +3016,108 @@
           "type": "integer"
         }
       },
+      "type": "object"
+    },
+    "ControllerView": {
+      "description": "`GET /api/v1/cluster/controller`: the controller election as this node sees it. Times are\nmeasured on this node; the expiry as a wall-clock time is an estimate for people.",
+      "properties": {
+        "candidates": {
+          "description": "The candidates (nodes with the `controller` role).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "error": {
+          "description": "Why the node cannot take part, for `disabled`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The controller this node knows of, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lease_expires_ms": {
+          "description": "When that lease ends on this node's clock (Unix milliseconds).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "lease_ms": {
+          "description": "`cluster.lease_ms`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lease_remaining_ms": {
+          "description": "How long the controller's lease still runs, as far as this node knows, milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "majority": {
+          "description": "How many candidates make a majority.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "role": {
+          "$ref": "#/$defs/ElectionRole",
+          "description": "This node's role in the election."
+        },
+        "self": {
+          "description": "Whether that is this node.",
+          "type": "boolean"
+        },
+        "since_ms": {
+          "description": "Since when this node is controller (Unix milliseconds).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "term": {
+          "description": "The highest controller term this node has seen; orders of a controller with a lower\nterm are refused.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "voted_for": {
+          "description": "The candidate it granted that term to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "voted_term": {
+          "description": "The term this node last granted (its term file).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "self",
+        "term",
+        "role",
+        "candidates",
+        "majority",
+        "lease_ms",
+        "voted_term"
+      ],
       "type": "object"
     },
     "CountryRules": {
@@ -4200,6 +4322,36 @@
         "version"
       ],
       "type": "object"
+    },
+    "ElectionRole": {
+      "description": "The role of a node in the controller election.",
+      "oneOf": [
+        {
+          "const": "controller",
+          "description": "The node is the controller.",
+          "type": "string"
+        },
+        {
+          "const": "candidate",
+          "description": "The node stands for a term right now.",
+          "type": "string"
+        },
+        {
+          "const": "follower",
+          "description": "A candidate that follows the controller (or waits for one).",
+          "type": "string"
+        },
+        {
+          "const": "observer",
+          "description": "Not a candidate (no `controller` role): it learns the controller from the others.",
+          "type": "string"
+        },
+        {
+          "const": "disabled",
+          "description": "The node cannot take part: its term file cannot be read.",
+          "type": "string"
+        }
+      ]
     },
     "EmmgClientDto": {
       "description": "An EMM generator connected to a CA system.",

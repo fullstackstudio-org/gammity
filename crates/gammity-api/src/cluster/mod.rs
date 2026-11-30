@@ -7,6 +7,8 @@
 //! - [`view`]: the [`view::ClusterView`] with the node states of AD-46.
 //! - [`status`]: this node's status document.
 //! - [`catalogue`]: this node's stream catalogue and its generation.
+//! - [`election`], [`term`] and [`controller`]: the controller election by lease (task 15.2,
+//!   AD-44): the pure state machine, the persisted term and the fence, and the driver.
 //!
 //! [`ClusterService`] ties them together: once a second it polls `GET /cluster/v1/status` of
 //! every other node and records the answers in the view; a second loop fetches the catalogue
@@ -20,17 +22,23 @@
 //! appear in logs, the API or the audit log.
 
 pub mod catalogue;
+pub mod controller;
+pub mod election;
+#[cfg(test)]
+mod election_sim;
 pub mod status;
+pub mod term;
 pub mod view;
 
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
-use axum::extract::{Request, State};
+use axum::body::Bytes;
+use axum::extract::{Extension, Request, State};
 use axum::http::{Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::future::join_all;
 use gammity_config::ConfigStore;
@@ -47,7 +55,7 @@ use crate::dto::{
 use crate::peer::auth::{CLUSTER, KeyRing, Secrets, SigningKeys, Verifier, now_ms};
 use crate::peer::client::{Call, FetchError, PeerClient};
 use crate::peer::seal::Sealer;
-use crate::peer::{PeerEndpoint, RoutePolicy, refuse};
+use crate::peer::{PeerEndpoint, PeerSender, RoutePolicy, refuse};
 use catalogue::CatalogueState;
 use view::{ClusterView, PROTOCOL, PollFailure};
 
@@ -89,6 +97,7 @@ struct Inner {
     local: RwLock<Local>,
     started: Instant,
     started_ms: u64,
+    controller: controller::Controller,
 }
 
 /// The cluster membership of this node. Cheap to clone; clones share state.
@@ -188,6 +197,8 @@ impl ClusterService {
             }),
             route_policy,
         );
+        let data_dir = gammity_config::history::data_dir(&store.config(), store.path());
+        let controller = controller::Controller::new(cluster, &data_dir);
         let mut view = ClusterView::new();
         let now = Instant::now();
         view.set_peers(
@@ -211,6 +222,7 @@ impl ClusterService {
                 local: RwLock::new(Local::default()),
                 started: now,
                 started_ms: now_ms(),
+                controller,
             }),
         })
     }
@@ -231,6 +243,13 @@ impl ClusterService {
     #[must_use]
     pub fn sealer(&self) -> &Sealer {
         &self.inner.sealer
+    }
+
+    /// The controller election of this node (task 15.2): whether this node is controller,
+    /// whom it follows, and the term fence for controller orders.
+    #[must_use]
+    pub fn controller(&self) -> &controller::Controller {
+        &self.inner.controller
     }
 
     /// The cluster HTTP client.
@@ -296,10 +315,17 @@ impl ClusterService {
         }
         let this = self.clone();
         let token = cancel.clone();
-        let api = api.clone();
-        tokio::spawn(async move { this.heartbeat_loop(&api, token).await });
+        let heartbeat_api = api.clone();
+        tokio::spawn(async move { this.heartbeat_loop(&heartbeat_api, token).await });
         let this = self.clone();
-        tokio::spawn(async move { this.fetch_loop(cancel).await });
+        let token = cancel.clone();
+        tokio::spawn(async move { this.fetch_loop(token).await });
+        let this = self.clone();
+        let api = api.clone();
+        tokio::spawn(async move {
+            let controller = this.inner.controller.clone();
+            controller.run(this, api, cancel).await;
+        });
     }
 
     async fn heartbeat_loop(&self, api: &ApiState, cancel: CancellationToken) {
@@ -365,6 +391,7 @@ impl ClusterService {
             .status)
             .clone();
         let mut status = status::stamp(base, now_ms(), self.inner.started.elapsed().as_secs());
+        status.controller = self.inner.controller.info();
         if status.node.is_empty() {
             // Polled before the first tick: identity at least.
             status.node.clone_from(&self.inner.own_id);
@@ -617,6 +644,7 @@ impl ClusterService {
                 })
                 .collect(),
             nodes,
+            controller: Some(self.inner.controller.view()),
         }
     }
 }
@@ -658,6 +686,9 @@ pub fn peer_router(api: ApiState) -> Router {
         .route("/status", get(peer_status))
         .route("/catalogue", get(peer_catalogue))
         .route("/dvr/ranges", get(peer_dvr))
+        .route("/election/request", post(election_request))
+        .route("/election/renew", post(election_renew))
+        .route("/election/release", post(election_release))
         .fallback(|| async { refuse(StatusCode::NOT_FOUND, "not_found", "unknown path") })
         .layer(middleware::from_fn_with_state(api.clone(), guard));
     Router::new().nest(PREFIX, routes.with_state(api))
@@ -705,6 +736,63 @@ async fn peer_dvr(State(api): State<ApiState>) -> Response {
         }
         None => refuse(StatusCode::NOT_FOUND, "not_found", "no cluster"),
     }
+}
+
+async fn election_ask(
+    api: &ApiState,
+    kind: election::AskKind,
+    sender: &str,
+    body: &[u8],
+) -> Response {
+    let Some(c) = api.cluster() else {
+        return refuse(StatusCode::NOT_FOUND, "not_found", "no cluster");
+    };
+    let Ok(body) = serde_json::from_slice::<controller::AskBody>(body) else {
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            "invalid election request",
+        );
+    };
+    json_answer(&c.inner.controller.on_ask(kind, sender, body).await)
+}
+
+/// `POST /cluster/v1/election/request`: a candidate stands for a term.
+async fn election_request(
+    State(api): State<ApiState>,
+    Extension(PeerSender(sender)): Extension<PeerSender>,
+    body: Bytes,
+) -> Response {
+    election_ask(&api, election::AskKind::Request, &sender, &body).await
+}
+
+/// `POST /cluster/v1/election/renew`: the controller renews its term.
+async fn election_renew(
+    State(api): State<ApiState>,
+    Extension(PeerSender(sender)): Extension<PeerSender>,
+    body: Bytes,
+) -> Response {
+    election_ask(&api, election::AskKind::Renew, &sender, &body).await
+}
+
+/// `POST /cluster/v1/election/release`: a candidate gives back a term.
+async fn election_release(
+    State(api): State<ApiState>,
+    Extension(PeerSender(sender)): Extension<PeerSender>,
+    body: Bytes,
+) -> Response {
+    let Some(c) = api.cluster() else {
+        return refuse(StatusCode::NOT_FOUND, "not_found", "no cluster");
+    };
+    let Ok(body) = serde_json::from_slice::<controller::ReleaseBody>(&body) else {
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            "invalid election release",
+        );
+    };
+    c.inner.controller.on_release(&sender, &body).await;
+    json_answer(&serde_json::json!({ "ok": true }))
 }
 
 /// Verifies the cluster signature of every request under [`PREFIX`] (before its body is

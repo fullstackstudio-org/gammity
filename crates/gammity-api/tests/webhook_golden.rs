@@ -57,7 +57,7 @@ fn sample(kind: WebhookEvent) -> Event {
         // Newer, opt-in event kinds; they are not part of the golden table.
         K::RtmpPublishStart | K::RtmpPublishEnd | K::DvrDiskFull | K::DvrRecording => {}
         K::TranscoderDown | K::TranscoderUp | K::TranscoderSlow => {}
-        K::LinkPeerRefused => {}
+        K::LinkPeerRefused | K::ClusterControllerChanged => {}
     }
     e
 }
@@ -158,6 +158,7 @@ fn the_golden_table_covers_every_original_event() {
                 | WebhookEvent::TranscoderUp
                 | WebhookEvent::TranscoderSlow
                 | WebhookEvent::LinkPeerRefused
+                | WebhookEvent::ClusterControllerChanged
         ) {
             continue;
         }

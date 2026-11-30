@@ -396,6 +396,7 @@ pub fn render(api: &ApiState) -> String {
     }
     if let Some(cluster) = api.cluster() {
         render_cluster(&cluster.view(), &mut out);
+        render_controller(&cluster.controller().view(), &mut out);
     }
     render_link(api, &mut out);
     if let Some(transcoders) = api.hub().transcoders() {
@@ -482,6 +483,28 @@ fn render_cluster(view: &crate::cluster::view::ClusterView, out: &mut String) {
         }
     }
     for family in [&up, &rtt, &skew] {
+        family.render(out);
+    }
+}
+
+/// Controller election families (task 15.2). Label `node`: the candidates of the config.
+fn render_controller(view: &crate::dto::ControllerView, out: &mut String) {
+    let mut controller = gauge(
+        "gammity_cluster_controller",
+        "1 for the candidate this node knows as the cluster controller, 0 for the others.",
+    );
+    let mut term = gauge(
+        "gammity_cluster_term",
+        "Highest controller term this node has seen.",
+    );
+    for id in &view.candidates {
+        controller.add(
+            &[("node", id.as_str())],
+            flag(view.id.as_deref() == Some(id.as_str())),
+        );
+    }
+    term.add(&[], view.term);
+    for family in [&controller, &term] {
         family.render(out);
     }
 }

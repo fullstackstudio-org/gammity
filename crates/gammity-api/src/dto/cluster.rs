@@ -95,6 +95,10 @@ pub struct ControllerInfo {
     /// The node the node believes is controller.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// How long, as far as the node knows, the controller's lease still runs (on the
+    /// controller itself: its own validity), milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lease_remaining_ms: Option<u64>,
 }
 
 /// Load of a node.
@@ -244,6 +248,65 @@ pub struct ClusterOverview {
     pub groups: Vec<ClusterGroupView>,
     /// Every node, this one first.
     pub nodes: Vec<ClusterNodeView>,
+    /// The controller election as this node sees it (task 15.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controller: Option<ControllerView>,
+}
+
+/// The role of a node in the controller election.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ElectionRole {
+    /// The node is the controller.
+    Controller,
+    /// The node stands for a term right now.
+    Candidate,
+    /// A candidate that follows the controller (or waits for one).
+    Follower,
+    /// Not a candidate (no `controller` role): it learns the controller from the others.
+    Observer,
+    /// The node cannot take part: its term file cannot be read.
+    Disabled,
+}
+
+/// `GET /api/v1/cluster/controller`: the controller election as this node sees it. Times are
+/// measured on this node; the expiry as a wall-clock time is an estimate for people.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ControllerView {
+    /// The controller this node knows of, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Whether that is this node.
+    #[serde(rename = "self")]
+    pub is_self: bool,
+    /// The highest controller term this node has seen; orders of a controller with a lower
+    /// term are refused.
+    pub term: u64,
+    /// This node's role in the election.
+    pub role: ElectionRole,
+    /// How long the controller's lease still runs, as far as this node knows, milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_remaining_ms: Option<u64>,
+    /// When that lease ends on this node's clock (Unix milliseconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_expires_ms: Option<u64>,
+    /// Since when this node is controller (Unix milliseconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<u64>,
+    /// The candidates (nodes with the `controller` role).
+    pub candidates: Vec<String>,
+    /// How many candidates make a majority.
+    pub majority: u32,
+    /// `cluster.lease_ms`.
+    pub lease_ms: u32,
+    /// The term this node last granted (its term file).
+    pub voted_term: u64,
+    /// The candidate it granted that term to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voted_for: Option<String>,
+    /// Why the node cannot take part, for `disabled`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// How many nodes are in one state.

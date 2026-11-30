@@ -7,9 +7,10 @@
 //! pose as a peer. With mutual TLS the client presents its certificate (reloaded when the
 //! files change, [`crate::tls::TlsClientCert`]) and accepts only peers that chain to the CA.
 //!
-//! Besides plain and JSON GETs there are conditional GETs (`If-None-Match`, `304`), ranged
-//! GETs (`Range`, `206`) and streams ([`PeerClient::get_stream`]). Both request headers are
-//! part of the request signature, and `ETag` and `Content-Range` part of the answer's. A
+//! Besides plain and JSON GETs (and JSON POSTs to control routes) there are conditional GETs
+//! (`If-None-Match`, `304`), ranged GETs (`Range`, `206`) and streams
+//! ([`PeerClient::get_stream`]). Both request headers are part of the request signature, and
+//! `ETag` and `Content-Range` part of the answer's. A
 //! stream's answer is signed over the literal `streaming` instead of its body; whether a path
 //! answers with a stream is decided by the caller per route, never by a header of the peer.
 //!
@@ -141,6 +142,9 @@ pub struct PeerClient {
 struct Extra<'a> {
     if_none_match: Option<&'a str>,
     range: Option<&'a str>,
+    /// A JSON body: the request is a `POST` (control routes, at most
+    /// [`super::CONTROL_BODY_LIMIT`] bytes).
+    body: Option<&'a [u8]>,
 }
 
 /// A request that was sent and whose answer head arrived.
@@ -229,7 +233,8 @@ impl PeerClient {
         false
     }
 
-    /// Signs and sends `GET call.path`, and waits for the head of the answer.
+    /// Signs and sends `GET call.path` (`POST` with a body), and waits for the head of the
+    /// answer.
     async fn send(&self, call: &Call<'_>, extra: Extra<'_>) -> Result<Sent, FetchError> {
         if call.keys.domain() != self.domain {
             return Err(FetchError::Unreachable(
@@ -241,15 +246,22 @@ impl PeerClient {
             tokio::time::sleep(call.timeout).await;
             return Err(FetchError::Unreachable("timed out (fault hook)".to_owned()));
         }
+        if extra
+            .body
+            .is_some_and(|b| b.len() > super::CONTROL_BODY_LIMIT)
+        {
+            return Err(FetchError::Unreachable("request body too large".to_owned()));
+        }
         let nonce = new_nonce().ok_or_else(|| FetchError::Unreachable("no randomness".into()))?;
         let started = Instant::now();
         let sent_ms = now_ms();
+        let method = if extra.body.is_some() { "POST" } else { "GET" };
         let signed = call.keys.sign_request(
             &self.own_id,
             &RequestFacts {
-                method: "GET",
+                method,
                 path_and_query: call.path,
-                body_hash: &body_hash(b""),
+                body_hash: &body_hash(extra.body.unwrap_or(b"")),
                 audience: call.peer,
                 range: extra.range.unwrap_or(""),
                 if_none_match: extra.if_none_match.unwrap_or(""),
@@ -275,10 +287,17 @@ impl PeerClient {
             put("if-none-match", v)?;
         }
         let url = format!("{}{}", call.base_url.trim_end_matches('/'), call.path);
-        let response = self
-            .http
-            .get(&url)
-            .headers(headers)
+        let request = match extra.body {
+            Some(body) => {
+                headers.insert(
+                    reqwest::header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/json"),
+                );
+                self.http.post(&url).headers(headers).body(body.to_vec())
+            }
+            None => self.http.get(&url).headers(headers),
+        };
+        let response = request
             .send()
             .await
             .map_err(|e| FetchError::Unreachable(describe(&e)))?;
@@ -385,6 +404,33 @@ impl PeerClient {
         Ok((value, fetched))
     }
 
+    /// A signed `POST` of `body` as JSON to a control route (at most
+    /// [`super::CONTROL_BODY_LIMIT`] bytes); the answer must be a 2xx signed by the peer and
+    /// is parsed as `T`.
+    pub async fn post_json<B: serde::Serialize, T: DeserializeOwned>(
+        &self,
+        call: &Call<'_>,
+        body: &B,
+    ) -> Result<(T, Fetched), FetchError> {
+        let bytes = serde_json::to_vec(body)
+            .map_err(|e| FetchError::Unreachable(format!("cannot encode the request: {e}")))?;
+        let fetched = self
+            .fetch(
+                call,
+                Extra {
+                    body: Some(&bytes),
+                    ..Extra::default()
+                },
+            )
+            .await?;
+        if fetched.status == 304 {
+            return Err(FetchError::Unreachable("unexpected HTTP 304".to_owned()));
+        }
+        let value = serde_json::from_slice(&fetched.body)
+            .map_err(|e| FetchError::Unreachable(format!("invalid answer: {e}")))?;
+        Ok((value, fetched))
+    }
+
     /// A conditional `GET` with `If-None-Match: etag`: `Ok(None)` when the peer answers
     /// `304 Not Modified`.
     pub async fn get_if_none_match(
@@ -398,6 +444,7 @@ impl PeerClient {
                 Extra {
                     if_none_match: Some(etag),
                     range: None,
+                    body: None,
                 },
             )
             .await?;
@@ -422,6 +469,7 @@ impl PeerClient {
                 Extra {
                     if_none_match: None,
                     range: Some(&range),
+                    body: None,
                 },
             )
             .await?;

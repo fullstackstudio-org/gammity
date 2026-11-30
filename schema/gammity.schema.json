@@ -12272,6 +12272,11 @@
           "const": "link_peer_refused",
           "description": "A peer of the gammity link was refused (unknown peer, bad signature, address not\nallowed, ...); at most one per peer and minute. The stream is empty, `input` names the\npeer (`unknown` for an id that is not configured). Only sent when listed in `events`.",
           "type": "string"
+        },
+        {
+          "const": "cluster_controller_changed",
+          "description": "The controller of the cluster changed: another node won the election, or there has\nbeen no controller for a lease. The stream is empty, `input` names the new controller\n(absent when there is none), `from` the previous one.",
+          "type": "string"
         }
       ]
     },

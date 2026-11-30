@@ -120,6 +120,21 @@ pub fn render(o: &ClusterOverview) -> String {
         o.node.as_deref().unwrap_or("?"),
         o.protocol
     );
+    if let Some(c) = &o.controller {
+        let _ = match &c.id {
+            Some(id) => writeln!(
+                out,
+                "controller {id}{} (term {}{})",
+                if c.is_self { " *" } else { "" },
+                c.term,
+                c.lease_remaining_ms.map_or_else(String::new, |ms| format!(
+                    ", lease {:.1}s",
+                    ms as f64 / 1000.0
+                ))
+            ),
+            None => writeln!(out, "controller none (term {})", c.term),
+        };
+    }
     let header = ["NODE", "STATE", "ROLES", "RTT", "SKEW", "SEEN", "DETAIL"];
     let rows: Vec<[String; 7]> = o
         .nodes

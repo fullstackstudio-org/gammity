@@ -209,6 +209,7 @@ pub fn router_with_api(
                         .delete(routes::image::delete),
                 )
                 .route("/cluster", get(routes::cluster::overview))
+                .route("/cluster/controller", get(routes::cluster::controller))
                 .route("/cluster/nodes", get(routes::cluster::nodes))
                 .route("/cluster/nodes/{id}", get(routes::cluster::node))
                 .route("/servers", get(routes::servers::list))

@@ -1,4 +1,5 @@
-//! `GET /cluster`, `GET /cluster/nodes` and `GET /cluster/nodes/{id}` (AD-58, task 15.1): the
+//! `GET /cluster`, `GET /cluster/controller`, `GET /cluster/nodes` and `GET /cluster/nodes/{id}`
+//! (AD-58, tasks 15.1 and 15.2): the
 //! cluster as this node sees it, aggregated on the server from its `ClusterView` (no
 //! browser-to-peer calls). Without a `cluster` section `GET /cluster` says `enabled: false`
 //! and the node list is empty. No secret or key appears in any answer.
@@ -23,9 +24,23 @@ pub(crate) async fn overview(State(api): State<ApiState>) -> Response {
             states: Vec::new(),
             groups: Vec::new(),
             nodes: Vec::new(),
+            controller: None,
         },
     };
     ok(&api, &overview)
+}
+
+/// `GET /cluster/controller`: the controller election as this node sees it (task 15.2).
+pub(crate) async fn controller(State(api): State<ApiState>) -> Response {
+    match api.cluster() {
+        Some(c) => ok(&api, &c.controller().view()),
+        None => fail(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "this node has no cluster section",
+            &[],
+        ),
+    }
 }
 
 /// `GET /cluster/nodes`.
