@@ -1374,8 +1374,8 @@ impl Validator {
     }
 
     /// `low_latency` of an HLS output (AD-28): the part length, its relation to the segment
-    /// length, and what it cannot be combined with yet (encryption, AD-25; the fMP4
-    /// container).
+    /// length, and what it cannot be combined with (encryption, AD-25). Both containers
+    /// have parts (fMP4: one CMAF chunk per part and track).
     fn hls_low_latency(&mut self, base: &str, o: &HlsOutput, ll: &HlsLowLatency) {
         let path = format!("{base}.low_latency.part_ms");
         let part_ms = u64::from(ll.part_ms);
@@ -1394,12 +1394,6 @@ impl Validator {
             self.error(
                 &format!("{base}.low_latency"),
                 "cannot be combined with encryption: parts are not encrypted; remove one of them",
-            );
-        }
-        if o.container != HlsContainer::Ts {
-            self.error(
-                &format!("{base}.low_latency"),
-                "needs container \"ts\": low latency with fMP4 segments is not available yet",
             );
         }
     }

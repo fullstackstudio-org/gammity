@@ -15,6 +15,7 @@ An `hls` output cuts the stream into segments in memory and serves a live playli
 | `sub0.m3u8`, `sub0/{sequence}.vtt`, `sub0.srt` | subtitles, see [subtitles.md](subtitles.md) |
 | `key/{period}.key` | the AES-128 key of a period, with `encryption` (below) |
 | `{sequence}.{part}.ts` | a part of a TS segment, with `low_latency` (below) |
+| `{track}/{sequence}.{part}.m4s` | a part (one CMAF chunk) of an fMP4 media segment, with `low_latency` (below) |
 
 Every request goes through the stream access policy (protocol `hls`, see [api.md](api.md#stream-access-authplay));
 the query string of the playlist (a `token`) is appended to every URI in it. Clients get one session per token,
@@ -89,8 +90,9 @@ More about HLS elsewhere:
 
 With `low_latency` every segment is also offered in parts (LL-HLS, the partial segments of RFC 8216bis), so a
 player can stay a few parts instead of a few segments behind the live edge. Present enables it; `part_ms`
-(default 500) is the part target, 200 to 2000 and at most half of `segment_s`. TS segments only for now
-(`container: "fmp4"` with `low_latency` is a validation error), and not together with `encryption`.
+(default 500) is the part target, 200 to 2000 and at most half of `segment_s`. Both containers have parts (TS
+below; fMP4 in [Low latency with fMP4 segments](#low-latency-with-fmp4-segments)), not together with
+`encryption`.
 
 - **Where parts end.** A part ends at the first video frame start (a PES start on the video PID) at or after
   `part_ms`, and always with its segment; radio streams end parts at audio frame starts. A part that starts with a
@@ -127,8 +129,9 @@ player can stay a few parts instead of a few segments behind the live edge. Pres
   after the last segment, followed by `EXT-X-PRELOAD-HINT` for the next part. Because a part ends at the first
   frame at or after `part_ms`, a part can be up to a frame longer than the target: `PART-TARGET` is the
   configured target or the longest listed part, whichever is longer (rounded up to the millisecond), and
-  `PART-HOLD-BACK` is three times that. `EXT-X-PROGRAM-DATE-TIME` is written before the first segment and after
-  every discontinuity. Every URI carries the client's query string (token), as usual.
+  `PART-HOLD-BACK` is three times that. `EXT-X-PROGRAM-DATE-TIME` is written before the first segment, after
+  every discontinuity and before every segment whose date does not follow on from the previous one (see
+  *Program date-time* below). Every URI carries the client's query string (token), as usual.
 - **Parts as resources.** `{base}/{sequence}.{part}.ts` serves a part with the same access check, session
   accounting and cache headers as a segment (`immutable`: a name never refers to other content). A part that does
   not exist, or no longer, is a `404`.
@@ -156,7 +159,15 @@ player can stay a few parts instead of a few segments behind the live edge. Pres
   playlist is `no-cache` like every playlist, parts are `immutable` like segments.
 - **Rendition reports.** `EXT-X-RENDITION-REPORT` describes the other media renditions of a multivariant
   playlist. An output with TS segments has a single media playlist (the subtitle renditions do not get rendition
-  reports), so its playlists carry none; LL with fMP4 (CMAF chunks, separate audio renditions) follows.
+  reports), so its playlists carry none; with fMP4 every track's playlist reports the other tracks (below).
+- **Program date-time.** A segment is dated from the moment its first part (or the segment) arrived, minus its
+  duration, and follows on exactly from the previous segment as long as that is at most a second earlier. The
+  date never runs ahead of the arrival: when the source's clock runs fast against the wall clock (its durations add
+  up to more than the time that passed), the next segment is dated from its arrival again instead of from the
+  chain, and the playlist writes its `EXT-X-PROGRAM-DATE-TIME`. Before, chaining alone let the newest part drift
+  up to a second ahead (about 300 ms on average measured with an ffmpeg `testsrc`). What remains is the drift
+  within the segment in progress, whose parts can only be counted from their durations (a part has no date of
+  its own): with that source about 80 ms at most over a 4 s segment, 15 to 25 ms on average.
 - **Latency.** A player that keeps `PART-HOLD-BACK` (three part targets) behind the live edge plays about four
   part targets behind the input: the hold-back plus the part in progress, so about 2 s with `part_ms: 500`. The
   stream status in the dashboard shows the part target the playlist announces and this estimate for every
@@ -164,6 +175,58 @@ player can stay a few parts instead of a few segments behind the live edge. Pres
 - **Players.** hls.js (`lowLatencyMode: true`, the default) and Apple's players use blocking reloads and preload
   hints; players without LL-HLS support (ffmpeg, older players) ignore the parts and play the segments as before.
   The dashboard form has `low_latency` with the part length next to the segment length.
+
+### Low latency with fMP4 segments
+
+```json
+{ "type": "hls", "id": "hls", "segment_s": 2, "container": "fmp4", "low_latency": { "part_ms": 500 } }
+```
+
+With `container: "fmp4"` every part is one CMAF chunk per track: a `moof` + `mdat` with the samples of the part
+(`tfdt`, sample durations and composition offsets as in a whole segment; the first sample of a video chunk that
+starts with a keyframe is a sync sample and the part `INDEPENDENT=YES`; audio parts are always independent).
+
+- **Chunks make the segment.** The first chunk of a track in a segment starts with `styp`, and the media
+  segment `{track}/{sequence}.m4s` is exactly the track's chunks one after the other: a valid fragmented MP4
+  segment of several fragments that every fMP4 player reads (the DASH output and outputs without `low_latency`
+  keep their one-fragment segments). Once a segment is complete its chunks are served as slices of it; only the
+  chunks of the segment in progress use memory of their own.
+- **Audio follows the video by time.** A video part holds the pictures the cutter put in it; the audio part of
+  the same index holds the audio frames that start before that video part ends on the timeline (frames that
+  arrive early wait for the next part, frames that arrive late go into the next one). Every track numbers its
+  own parts, so a track that has no frame in a part simply has one part fewer in that segment.
+- **Playlists.** `index.m3u8` stays the multivariant playlist; every track's media playlist (`video.m3u8`,
+  `audio0.m3u8`, ...) becomes a version 9 low-latency playlist with that track's parts
+  (`{track}/{sequence}.{part}.m4s`), its own `PART-TARGET` and `PART-HOLD-BACK`, `EXT-X-PRELOAD-HINT`,
+  `EXT-X-PROGRAM-DATE-TIME` (the date of the segment moved to where the track starts: audio frames rarely start
+  exactly with the picture) and an `EXT-X-RENDITION-REPORT` for each other track with its newest segment and part:
+
+  ```text
+  #EXTM3U
+  #EXT-X-VERSION:9
+  #EXT-X-TARGETDURATION:2
+  #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.560
+  #EXT-X-PART-INF:PART-TARGET=0.520
+  #EXT-X-MEDIA-SEQUENCE:1764300000
+  #EXT-X-DISCONTINUITY-SEQUENCE:0
+  #EXT-X-MAP:URI="video_1764299990/init.mp4"
+  #EXT-X-PROGRAM-DATE-TIME:2025-11-28T03:20:00.000Z
+  #EXTINF:2.000,
+  video_1764299990/1764300000.m4s
+  #EXT-X-PART:DURATION=0.520,URI="video_1764299990/1764300001.0.m4s",INDEPENDENT=YES
+  #EXT-X-PART:DURATION=0.520,URI="video_1764299990/1764300001.1.m4s"
+  ...
+  #EXT-X-PRELOAD-HINT:TYPE=PART,URI="video_1764299990/1764300002.1.m4s"
+  #EXT-X-RENDITION-REPORT:URI="audio0.m3u8",LAST-MSN=1764300002,LAST-PART=0
+  ```
+
+- **Blocking per track.** `_HLS_msn`/`_HLS_part` on a track's playlist wait for that track's segment and part,
+  and a request for a track's hinted part waits for that chunk; everything else (timeouts, `400`, `429`, cache
+  headers, sessions) is as for TS.
+- **New decoder configuration.** A new period (another encoder after an input switch, a new SPS) starts with a
+  new segment: when the configuration changes within a segment, the segment in progress is closed at the
+  keyframe where the new configuration starts (the pictures of that part before it are the closed segment's last
+  part), and the rest continues as the next segment, with its own `EXT-X-MAP` after `EXT-X-DISCONTINUITY`.
 
 ### Checking a low-latency output
 
@@ -174,7 +237,8 @@ player can stay a few parts instead of a few segments behind the live edge. Pres
   `new Hls({ lowLatencyMode: true }).loadSource('http://<host>:<port>/hls/<stream>/index.m3u8')`; once playing,
   `hls.latency` (seconds behind the live edge) should stay under 3 s on a LAN with `part_ms: 500`, and the network
   tab should show playlist requests with `_HLS_msn`/`_HLS_part` that each return after about one part.
-- `crates/gammity-e2e` `tests/ll_hls.rs` runs the automatic check (docs/testing.md).
+- `crates/gammity-e2e` `tests/ll_hls.rs` runs the automatic check for both containers (docs/testing.md); with fMP4
+  it also lets `ffprobe` and `ffmpeg -c copy` read the multivariant playlist as ordinary clients.
 
 ### What it protects, and what not
 

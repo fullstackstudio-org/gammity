@@ -22,7 +22,18 @@ All notable changes to gammity are documented in this file. The format is based 
   of the segment buffers (no copies); the parts of the open segment and of the newest three segments are kept.
   Segment boundaries, files and the playlists of outputs without `low_latency` do not change. The validation
   checks `part_ms` (200 to 2000, at most half of `segment_s`) and refuses `low_latency` together with
-  `encryption` or `container: "fmp4"`. Blocking playlist reloads follow. See docs/hls.md.
+  `encryption`. Blocking playlist reloads follow. See docs/hls.md.
+- Low-latency HLS with fMP4 segments: `low_latency` now also works with `container: "fmp4"`. Every part is one
+  CMAF chunk (`moof` + `mdat`) per track, served as `{track}/{sequence}.{part}.m4s`; the first chunk of a segment
+  starts with `styp` and the media segment is exactly its chunks one after the other, so players without LL-HLS
+  (and `ffmpeg -c copy`) read the segments as before. Audio parts end where the video parts end on the timeline.
+  Every track's media playlist is a version 9 low-latency playlist with its parts, a preload hint, blocking reloads
+  per track and an `EXT-X-RENDITION-REPORT` for the other tracks. A new decoder configuration within a segment
+  closes the segment at the keyframe where it starts. The DASH output and outputs without `low_latency` are
+  unchanged (their segments are byte for byte the same). See docs/hls.md.
+- LL-HLS program date-time: the dates of segments and parts no longer run ahead of the wall clock when the source's
+  clock runs fast (the newest part was dated about 300 ms in the future); a segment whose date had to be re-anchored
+  gets its own `EXT-X-PROGRAM-DATE-TIME`.
 - DVR recorder: a stream with `"dvr": { "retention_h": 168, "max_size_gb": 200 }` records its outgoing transport
   stream into an archive of immutable 10-minute files (`settings.dvr.dir`, default `<data_dir>/dvr`), written by a pool
   of I/O threads (`settings.dvr.io_threads`, default half the cores, 2 to 8) through a bounded queue per archive: a slow

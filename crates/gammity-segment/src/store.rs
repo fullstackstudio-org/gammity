@@ -33,8 +33,8 @@ use crate::cutter::{PTS_HZ, Part, Segment};
 /// Complete segments whose parts are kept (besides those of the open segment).
 pub const PART_SEGMENTS: usize = 3;
 
-/// A wall-clock start this far from the end of the previous segment is taken as is; closer
-/// starts follow on from the previous segment exactly (`EXT-X-PROGRAM-DATE-TIME`).
+/// A wall-clock start this far before the end of the previous segment is taken as is;
+/// closer starts follow on from the previous segment exactly (`EXT-X-PROGRAM-DATE-TIME`).
 const PROGRAM_TIME_SLACK: Duration = Duration::from_secs(1);
 
 fn duration_of(duration_90k: u64) -> Duration {
@@ -42,22 +42,30 @@ fn duration_of(duration_90k: u64) -> Duration {
 }
 
 /// The program time of something that ended at `end` after `duration_90k`: exactly the end
-/// of the previous segment (`follows`) when that is within [`PROGRAM_TIME_SLACK`] of the
-/// wall-clock estimate, else the estimate.
-fn program_time(end: SystemTime, duration_90k: u64, follows: Option<SystemTime>) -> SystemTime {
+/// of the previous segment (`follows`) when that is at most [`PROGRAM_TIME_SLACK`] before
+/// the wall-clock estimate, else the estimate.
+///
+/// The chain is never allowed to run ahead of the estimate: the estimate comes from the
+/// moment the data arrived, so a later start would date media after it was received. A
+/// source clock that runs fast against the wall clock (durations that add up to more than
+/// the time that passed) would otherwise push the chained times further ahead with every
+/// segment, until the slack is used up: with LL-HLS the newest part was dated about 300 ms
+/// in the future. Re-anchoring on the estimate whenever the chain gets ahead keeps the
+/// error within the arrival jitter, and only ever moves the dates back by that much.
+pub(crate) fn program_time(
+    end: SystemTime,
+    duration_90k: u64,
+    follows: Option<SystemTime>,
+) -> SystemTime {
     let wall = end.checked_sub(duration_of(duration_90k)).unwrap_or(end);
     match follows {
-        Some(chained) => {
-            let off = chained
-                .duration_since(wall)
-                .unwrap_or_else(|e| e.duration());
-            if off <= PROGRAM_TIME_SLACK {
-                chained
-            } else {
-                wall
-            }
+        Some(chained)
+            if chained <= wall
+                && wall.duration_since(chained).unwrap_or_default() <= PROGRAM_TIME_SLACK =>
+        {
+            chained
         }
-        None => wall,
+        _ => wall,
     }
 }
 
@@ -109,8 +117,8 @@ pub struct StoredSegment {
     /// the store does not encrypt.
     pub key_period: Option<u64>,
     /// Wall-clock time of the start of the segment: its end (when it was pushed) minus its
-    /// duration, or exactly the end of the previous segment when that is within a second
-    /// and no discontinuity lies between (`EXT-X-PROGRAM-DATE-TIME`).
+    /// duration, or exactly the end of the previous segment when that is up to a second
+    /// earlier (never later) and no discontinuity lies between (`EXT-X-PROGRAM-DATE-TIME`).
     pub program_time: SystemTime,
 }
 
@@ -952,6 +960,48 @@ mod tests {
             open.program_time.unwrap(),
             store.latest().unwrap().program_end()
         );
+    }
+
+    #[test]
+    fn program_time_never_runs_ahead_of_the_wall_clock() {
+        use std::time::Duration;
+        // A source whose clock runs 1 % fast against the wall clock: every 2 s segment (by
+        // its timestamps) arrives after 1.98 s. Chaining the durations alone would put the
+        // program time of the newest segment 20 ms further ahead with every segment.
+        let store = SegmentStore::new(StoreConfig::new(60, 0));
+        let t0 = UNIX_EPOCH + Duration::from_secs(1_764_300_000);
+        let mut end = t0;
+        for _ in 0..60 {
+            end += Duration::from_millis(1_980);
+            let mut s = seg(188, false);
+            s.duration_90k = 180_000;
+            store.push_at(s, end);
+            let latest = store.latest().unwrap();
+            // The segment ended (was pushed) at `end`: its program end may not be later.
+            assert!(
+                latest.program_end() <= end,
+                "segment {} ends {:?} after it arrived",
+                latest.sequence,
+                latest.program_end().duration_since(end).unwrap()
+            );
+        }
+        // The open segment's first part is dated the same way.
+        store.push_part_at(part(0, 1, 45_000), end + Duration::from_millis(480));
+        let open = store.open_segment().program_time.unwrap();
+        assert!(open + Duration::from_millis(500) <= end + Duration::from_millis(480));
+        // A source that runs slow stays chained exactly (no jumps), up to the slack.
+        let slow = SegmentStore::new(StoreConfig::new(5, 0));
+        let mut end = t0;
+        for _ in 0..5 {
+            end += Duration::from_millis(2_020);
+            let mut s = seg(188, false);
+            s.duration_90k = 180_000;
+            slow.push_at(s, end);
+        }
+        let all = slow.segments();
+        for w in all.windows(2) {
+            assert_eq!(w[1].program_time, w[0].program_end());
+        }
     }
 
     #[test]

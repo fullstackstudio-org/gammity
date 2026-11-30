@@ -3966,7 +3966,7 @@
     },
     "HlsLowLatency": {
       "additionalProperties": false,
-      "description": "Low-latency HLS of an output (AD-28): every segment is also offered as parts of about\n`part_ms` milliseconds (`{sequence}.{part}.ts`), listed with `EXT-X-PART` in a version 9\nplaylist, so a player can stay a few parts behind the live edge.",
+      "description": "Low-latency HLS of an output (AD-28): every segment is also offered as parts of about\n`part_ms` milliseconds (`{sequence}.{part}.ts`; fMP4: one CMAF chunk per track,\n`{track}/{sequence}.{part}.m4s`), listed with `EXT-X-PART` in a version 9 playlist, so a\nplayer can stay a few parts behind the live edge.",
       "properties": {
         "part_ms": {
           "default": 500,
@@ -6581,7 +6581,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Low-latency HLS (partial segments): present enables it. TS segments only for now;\ncannot be combined with `encryption`. Default: off."
+              "description": "Low-latency HLS (partial segments): present enables it, with TS and fMP4 segments;\ncannot be combined with `encryption`. Default: off."
             },
             "on_demand": {
               "description": "Run the segmenter only while someone watches: it starts at the first request for the\nplaylist or a segment (which waits for the first segments) and stops, freeing every\nsegment, after `idle_s` seconds without a request. For outputs that are played only\nnow and then. Default: off (the segmenter always runs).",

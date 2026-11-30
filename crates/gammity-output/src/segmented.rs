@@ -23,8 +23,8 @@ use gammity_segment::subtitles::{
     Window,
 };
 use gammity_segment::{
-    CmafSegment, CmafStore, Cutter, CutterConfig, Packaged, Packager, PackagerConfig,
-    PackagerResume, Segment,
+    CmafSegment, CmafStore, Cut, Cutter, CutterConfig, Packaged, Packager, PackagerConfig,
+    PackagerResume, PartOutcome, Segment,
 };
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -582,13 +582,20 @@ pub(crate) struct CmafResume {
 }
 
 /// Feeds the stream to a cutter and a CMAF packager and keeps the results in a store.
+///
+/// With a part target (LL-HLS, AD-28) the cutter also reports parts and the packager makes
+/// one CMAF chunk per part and track of them as they close; the segment is then the
+/// concatenation of its chunks (see [`Packager::push_part`]).
 #[derive(Debug)]
 pub(crate) struct CmafPipeline {
     cutter: Cutter,
     packager: Packager,
     store: Arc<CmafStore>,
+    /// Sequence number of the segment in progress.
     next_sequence: u64,
     finished: Vec<Segment>,
+    /// With a part target: what the cutter reports (parts and segments), in order.
+    cuts: Option<Vec<Cut>>,
     /// Why the program cannot be remuxed (shared with the endpoint).
     unsupported: Arc<RwLock<Option<String>>>,
     subtitles: Option<SubtitlePipeline>,
@@ -598,20 +605,27 @@ pub(crate) struct CmafPipeline {
 impl CmafPipeline {
     /// A pipeline for an output that starts (`CmafResume::default()`) or carries on after an
     /// on-demand stop: sequence numbers keep increasing, the manifest keeps its availability
-    /// start time and the first segment starts a new period.
+    /// start time and the first segment starts a new period. `part` is the part target of
+    /// an output with low latency.
     pub(crate) fn resume(
         segment_s: u32,
+        part: Option<Duration>,
         store: Arc<CmafStore>,
         unsupported: Arc<RwLock<Option<String>>>,
         resume: CmafResume,
     ) -> Self {
         let target = Duration::from_secs(u64::from(segment_s.max(1)));
+        let mut cutter_cfg = CutterConfig::new(target);
+        if let Some(part) = part {
+            cutter_cfg = cutter_cfg.with_part(part);
+        }
         Self {
-            cutter: Cutter::new(CutterConfig::new(target)),
+            cutter: Cutter::new(cutter_cfg),
             packager: Packager::new(PackagerConfig { target }).with_resume(resume.packager),
             store,
             next_sequence: first_sequence().max(resume.next_sequence),
             finished: Vec::new(),
+            cuts: part.map(|_| Vec::new()),
             unsupported,
             subtitles: None,
             ads: None,
@@ -643,35 +657,87 @@ impl CmafPipeline {
         if let Some(ads) = &mut self.ads {
             ads.push(data, &mut self.cutter);
         }
-        self.cutter.push(data, recv, &mut self.finished);
+        match self.cuts.as_mut() {
+            Some(cuts) => self.cutter.push_cuts(data, recv, cuts),
+            None => self.cutter.push(data, recv, &mut self.finished),
+        }
     }
 
     /// The bus dropped chunks.
     pub(crate) fn lagged(&mut self) {
-        self.cutter.discontinuity(&mut self.finished);
+        match self.cuts.as_mut() {
+            Some(cuts) => self.cutter.discontinuity_cuts(cuts),
+            None => self.cutter.discontinuity(&mut self.finished),
+        }
     }
 
-    /// Remuxes the finished segments and updates the status.
+    /// Remuxes the finished segments (and parts) and updates the status.
     pub(crate) fn drain(&mut self, status: &watch::Sender<OutputStatus>) {
-        for segment in std::mem::take(&mut self.finished) {
-            let sequence = self.next_sequence;
-            self.next_sequence += 1;
-            if let Some(ads) = &self.ads {
-                ads.on_segment(sequence, &segment);
-            }
-            let mut window = None;
-            match self.packager.push(&segment, sequence, SystemTime::now()) {
-                Packaged::Segment(s) => {
-                    self.set_unsupported(None, status);
-                    window = cmaf_window(&segment, &s);
-                    self.store.push(s);
+        if let Some(mut cuts) = self.cuts.take() {
+            for cut in cuts.drain(..) {
+                match cut {
+                    Cut::Part(part) => self.part(&part, status),
+                    Cut::Segment(segment) => self.segment(&segment, status),
                 }
-                Packaged::Unsupported(reason) => self.set_unsupported(Some(reason), status),
-                Packaged::Pending => {}
             }
-            if let Some(subs) = &mut self.subtitles {
-                subs.push(&segment, sequence, window);
+            self.cuts = Some(cuts);
+        }
+        for segment in std::mem::take(&mut self.finished) {
+            self.segment(&segment, status);
+        }
+    }
+
+    /// A part of the segment in progress (low latency): its chunks go into the store as it
+    /// closes.
+    fn part(&mut self, part: &gammity_segment::Part, status: &watch::Sender<OutputStatus>) {
+        let now = SystemTime::now();
+        let r = self.packager.push_part(part, self.next_sequence, now);
+        if let Some(tail) = r.tail {
+            self.store.push_part_at(tail, now);
+        }
+        if let Some(closed) = r.closed {
+            // A new period starts within the segment: the packager closed the segment in
+            // progress and the rest of the cutter's segment gets the next number.
+            self.set_unsupported(None, status);
+            self.store.push_at(closed, now);
+            self.next_sequence += 1;
+        }
+        match r.outcome {
+            PartOutcome::Part(p) => {
+                self.set_unsupported(None, status);
+                self.store.push_part_at(p, now);
             }
+            PartOutcome::Unsupported(reason) => self.set_unsupported(Some(reason), status),
+            PartOutcome::Pending => {}
+        }
+    }
+
+    /// A finished segment: remuxed (or, with parts, closed) and stored, with its ad markers
+    /// and subtitles.
+    fn segment(&mut self, segment: &Segment, status: &watch::Sender<OutputStatus>) {
+        let sequence = self.next_sequence;
+        self.next_sequence += 1;
+        if let Some(ads) = &self.ads {
+            ads.on_segment(sequence, segment);
+        }
+        let now = SystemTime::now();
+        let packaged = if self.cutter.config().part.is_some() {
+            self.packager.finish_segment(sequence, now)
+        } else {
+            self.packager.push(segment, sequence, now)
+        };
+        let mut window = None;
+        match packaged {
+            Packaged::Segment(s) => {
+                self.set_unsupported(None, status);
+                window = cmaf_window(segment, &s);
+                self.store.push_at(s, now);
+            }
+            Packaged::Unsupported(reason) => self.set_unsupported(Some(reason), status),
+            Packaged::Pending => {}
+        }
+        if let Some(subs) = &mut self.subtitles {
+            subs.push(segment, sequence, window);
         }
     }
 
