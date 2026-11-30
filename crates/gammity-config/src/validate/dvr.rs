@@ -1,0 +1,128 @@
+//! Validation of the DVR archives (`streams[].dvr`, `settings.dvr`, AD-16 to AD-18).
+
+use super::Validator;
+use crate::model::{Config, Stream};
+
+/// Directories below the data directory that the DVR directory must stay out of: they hold
+/// other state, and the archive janitor deletes whole directories.
+const STATE_DIRS: [&str; 3] = ["sessions", "audit", "config-history"];
+
+/// The path as lexical components: no `.`, no empty parts, no trailing slash.
+fn components(path: &str) -> Vec<&str> {
+    path.split('/')
+        .filter(|c| !c.is_empty() && *c != ".")
+        .collect()
+}
+
+/// The state directory (`sessions`, `audit` or `config-history`) of the data directory that
+/// `dir` lies in, if any. Compared lexically: `data_dir` defaults to `data` next to the config
+/// file.
+fn state_dir_of(dir: &str, data_dir: Option<&str>) -> Option<&'static str> {
+    let dir = components(dir);
+    let data = components(data_dir.unwrap_or("data"));
+    STATE_DIRS.iter().copied().find(|name| {
+        let mut wanted = data.clone();
+        wanted.push(name);
+        dir.len() >= wanted.len() && dir[..wanted.len()] == wanted[..]
+    })
+}
+
+impl Validator {
+    /// The output id `dvr` belongs to the recorder of the stream.
+    fn reserved_output_id(&mut self, stream_index: usize, stream: &Stream) {
+        for (j, output) in stream.outputs.iter().enumerate() {
+            if output.id() == "dvr" {
+                self.error(
+                    &format!("streams[{stream_index}].outputs[{j}].id"),
+                    "\"dvr\" is reserved for the DVR recorder of the stream",
+                );
+            }
+        }
+    }
+
+    pub(super) fn dvr(&mut self, c: &Config) {
+        let s = &c.settings.dvr;
+        if let Some(dir) = &s.dir {
+            if dir.is_empty() || dir.chars().any(char::is_control) {
+                self.error(
+                    "settings.dvr.dir",
+                    "must be a path without control characters",
+                );
+            } else {
+                // Relative and absolute spellings of the same place cannot be told apart
+                // here: the check covers the common case of both written the same way.
+                let abs_dir = dir.starts_with('/');
+                let abs_data = c
+                    .settings
+                    .data_dir
+                    .as_deref()
+                    .is_some_and(|d| d.starts_with('/'));
+                if abs_dir == abs_data
+                    && let Some(name) = state_dir_of(dir, c.settings.data_dir.as_deref())
+                {
+                    self.error(
+                        "settings.dvr.dir",
+                        format!("must not lie inside the {name}/ directory of the data directory"),
+                    );
+                }
+            }
+        }
+        if let Some(n) = s.io_threads {
+            self.range("settings.dvr.io_threads", n.into(), 1, 64);
+        }
+        if let Some(n) = s.max_size_gb {
+            self.min("settings.dvr.max_size_gb", n, 1);
+        }
+
+        for (i, stream) in c.streams.iter().enumerate() {
+            let Some(dvr) = &stream.dvr else { continue };
+            let base = format!("streams[{i}].dvr");
+            self.reserved_output_id(i, stream);
+            if let Some(n) = dvr.retention_h {
+                self.min(&format!("{base}.retention_h"), n, 1);
+            }
+            if let Some(n) = dvr.max_size_gb {
+                self.min(&format!("{base}.max_size_gb"), n, 1);
+            }
+            self.range(&format!("{base}.segment_s"), dvr.segment_s.into(), 1, 30);
+            if !dvr.enabled {
+                continue;
+            }
+            if dvr.retention_h.is_none() && dvr.max_size_gb.is_none() && s.max_size_gb.is_none() {
+                self.error(
+                    &base,
+                    "set retention_h or max_size_gb (or settings.dvr.max_size_gb): an archive \
+                     without a limit only stops growing when the disk is full",
+                );
+            }
+            if stream.on_demand.is_some() {
+                self.warn(
+                    &base,
+                    "the stream only runs while someone watches it, so the archive only has the \
+                     periods in which it was running",
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::state_dir_of;
+
+    #[test]
+    fn the_state_directories_are_found_below_the_data_directory() {
+        assert_eq!(state_dir_of("data/sessions", None), Some("sessions"));
+        assert_eq!(state_dir_of("./data/audit/x", None), Some("audit"));
+        assert_eq!(
+            state_dir_of("/var/lib/g/config-history", Some("/var/lib/g")),
+            Some("config-history")
+        );
+        assert_eq!(state_dir_of("data/dvr", None), None);
+        assert_eq!(state_dir_of("/var/lib/g/dvr", Some("/var/lib/g")), None);
+        assert_eq!(
+            state_dir_of("/var/lib/g/sessionsx", Some("/var/lib/g")),
+            None
+        );
+    }
+}

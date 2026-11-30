@@ -24,6 +24,9 @@
 //! running streams get the new values); `settings.threads` and the bus sizes need a process
 //! restart.
 //!
+//! A changed `dvr` section of a stream restarts only its recorder (an output with the reserved id
+//! `dvr`, [`StreamChange::ReconcileOutputs`]); `settings.dvr` needs a process restart.
+//!
 //! `rtmp` restarts only the RTMP server ([`SectionAction::RestartRtmpServer`]): connected
 //! publishers reconnect, streams keep running.
 //!
@@ -448,7 +451,7 @@ pub fn stream_change(old: &Stream, new: &Stream) -> StreamChange {
     }
     if datapath(old) != datapath(new) {
         StreamChange::Restart
-    } else if old.outputs != new.outputs {
+    } else if old.outputs != new.outputs || old.dvr != new.dvr {
         StreamChange::ReconcileOutputs
     } else {
         StreamChange::UpdateMeta
@@ -492,6 +495,8 @@ fn datapath(s: &Stream) -> Stream {
             max_bitrate_kbps: None,
         }),
         play: None,
+        // The recorder is an output of its own (id `dvr`): it restarts alone.
+        dvr: None,
         backup: crate::model::Backup::default(),
         quality: crate::model::StreamQuality::default(),
         outputs: Vec::new(),
@@ -671,6 +676,8 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
         "stream_bus_chunks",
         &mut process,
     );
+    // The DVR manager is built once at start (directory, threads, disk limits).
+    field(old.dvr != new.dvr, "dvr", &mut process);
     field(old.flush_ms != new.flush_ms, "flush_ms", &mut streams);
     field(
         old.udp_flush_ms != new.udp_flush_ms,
@@ -1057,5 +1064,48 @@ mod tests {
         assert_eq!(d.sections.len(), 1);
         assert_eq!(d.sections[0].section, Section::Subscribers);
         assert_eq!(d.sections[0].action, SectionAction::Live);
+    }
+
+    #[test]
+    fn a_dvr_change_reconciles_the_outputs_and_never_restarts_the_stream() {
+        let a = config(&stream("a", OUT_UDP), "");
+        let with = format!(r#"{OUT_UDP}, "dvr": {{ "retention_h": 24 }}"#);
+        let b = config(&stream("a", &with), "");
+        assert_eq!(
+            changes(&diff(&a, &b)),
+            vec![("a", StreamChange::ReconcileOutputs)]
+        );
+        let more = format!(r#"{OUT_UDP}, "dvr": {{ "retention_h": 48 }}"#);
+        let c = config(&stream("a", &more), "");
+        assert_eq!(
+            changes(&diff(&b, &c)),
+            vec![("a", StreamChange::ReconcileOutputs)]
+        );
+        let off = format!(r#"{OUT_UDP}, "dvr": {{ "enabled": false, "retention_h": 48 }}"#);
+        let d = config(&stream("a", &off), "");
+        assert_eq!(
+            changes(&diff(&c, &d)),
+            vec![("a", StreamChange::ReconcileOutputs)]
+        );
+        assert_eq!(
+            changes(&diff(&c, &c.clone())),
+            vec![("a", StreamChange::Unchanged)]
+        );
+    }
+
+    #[test]
+    fn settings_dvr_needs_a_process_restart() {
+        let a = config(&stream("a", OUT_UDP), "");
+        let b = config(
+            &stream("a", OUT_UDP),
+            r#""settings": { "dvr": { "min_free_gb": 20 } },"#,
+        );
+        let d = diff(&a, &b);
+        assert!(d.needs(SectionAction::ProcessRestartRequired));
+        assert_eq!(
+            restart_required(&a.settings, &b.settings),
+            vec!["settings.dvr"]
+        );
+        assert_eq!(changes(&d), vec![("a", StreamChange::Unchanged)]);
     }
 }

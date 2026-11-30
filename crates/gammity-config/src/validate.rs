@@ -24,6 +24,7 @@ use crate::{
 
 mod adapters;
 mod cas;
+mod dvr;
 mod modulator;
 mod monitoring;
 mod rtmp;
@@ -350,6 +351,7 @@ impl Validator {
         self.scrambles(c);
         self.rtmp(c);
         self.transcoding(c);
+        self.dvr(c);
     }
 
     fn settings(&mut self, c: &Config) {

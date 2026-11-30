@@ -376,7 +376,13 @@ async fn rename_with(
     };
     let reply_id = new.clone();
     let rename = (old != new).then(|| (old.clone(), new.clone()));
-    mutate::execute_with(
+    // The DVR archive moves with the stream: before the write (so the recorder that starts
+    // under the new id finds it), and back when the write fails.
+    let moved = match rename_archive(api, &mode, rename.as_ref()).await {
+        Ok(moved) => moved,
+        Err(response) => return response,
+    };
+    let response = mutate::execute_with(
         api,
         mode,
         move |config| {
@@ -430,7 +436,54 @@ async fn rename_with(
         },
         rename,
     )
-    .await
+    .await;
+    if let Some((from, to)) = moved
+        && !response.status().is_success()
+        && let Some(manager) = api.dvr().and_then(gammity_dvr::DvrHandle::get)
+        && let Err(e) = manager.rename_archive_async(&to, &from).await
+    {
+        tracing::error!(from = %to, to = %from, "moving the DVR archive back failed: {e}");
+    }
+    response
+}
+
+/// Moves the DVR archive of a renamed stream (`Ok(Some((old, new)))` when it moved). Only a
+/// real write moves it; an existing archive under the new name is a conflict.
+async fn rename_archive(
+    api: &ApiState,
+    mode: &Mode,
+    rename: Option<&(String, String)>,
+) -> Result<Option<(String, String)>, Response> {
+    let (Mode::Write(_), Some((old, new))) = (mode, rename) else {
+        return Ok(None);
+    };
+    let Some(manager) = api.dvr().and_then(gammity_dvr::DvrHandle::get) else {
+        return Ok(None);
+    };
+    let archives = manager.archives();
+    if !archives.contains(old) {
+        return Ok(None);
+    }
+    if archives.contains(new) {
+        return Err(fail(
+            StatusCode::CONFLICT,
+            "dvr_archive_exists",
+            &format!("a DVR archive named '{new}' exists already; delete it first"),
+            &[],
+        ));
+    }
+    match manager.rename_archive_async(old, new).await {
+        Ok(()) => Ok(Some((old.clone(), new.clone()))),
+        Err(e) => {
+            tracing::error!(from = %old, to = %new, "moving the DVR archive failed: {e}");
+            Err(fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "dvr_rename_failed",
+                "the DVR archive could not be moved to the new id",
+                &[],
+            ))
+        }
+    }
 }
 
 /// `POST /streams/{id}/plan?action=create|replace|patch|delete|rename`: the

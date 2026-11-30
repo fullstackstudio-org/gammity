@@ -68,6 +68,10 @@ pub struct Stream {
     /// EPG for this stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epg: Option<StreamEpg>,
+    /// DVR: record the outgoing transport stream of this stream into an archive. A change
+    /// restarts only the recorder. See `docs/dvr.md`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dvr: Option<super::dvr::StreamDvr>,
     /// Picture and audio quality monitoring (black, frozen picture, silence, loudness):
     /// overrides of `settings.quality`. Needs ffmpeg. A change restarts only the monitor,
     /// never the stream. See `docs/quality.md`.

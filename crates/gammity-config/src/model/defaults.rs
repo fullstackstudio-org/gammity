@@ -129,6 +129,10 @@ default_value!(image_height: u32 = 720);
 default_value!(image_fps: u32 = 25);
 default_value!(image_video_bitrate_kbps: u32 = 300);
 
+// dvr
+default_value!(dvr_segment_s: u32 = 6);
+default_value!(dvr_min_free_gb: u32 = 5);
+
 // softcam
 default_value!(softcam_timeout_s: u32 = 8);
 default_value!(softcam_ecm_timeout_ms: u32 = 3000);

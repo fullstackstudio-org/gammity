@@ -5,6 +5,7 @@ mod adapter;
 mod auth;
 mod cas;
 mod defaults;
+mod dvr;
 mod epg;
 mod input;
 mod monitoring;
@@ -42,6 +43,7 @@ pub use cas::{
     Scramble, ScrambleAlgorithm, ScrambleCas, ScramblePids, Softcam, SoftcamType, SuperCasId,
     hex_bytes,
 };
+pub use dvr::{DvrOnFull, DvrSettings, StreamDvr};
 pub use epg::{
     AllKeyword, EpgChannels, EpgCharset, EpgConfig, EpgDefaults, EpgExport, EpgResolved,
     EpgServices, EpgSource, EpgSourceType, EpgTables, StreamEpg,

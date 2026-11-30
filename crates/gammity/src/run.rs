@@ -106,6 +106,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     let tracker = TaskTracker::new();
     let backend = crate::dvb::backend_from_env().map_err(anyhow::Error::msg)?;
     let mut engine = Engine::with_backend(store.boot_settings(), tracker.clone(), backend);
+    engine.set_config_path(store.path());
     let cancel = tokio_util::sync::CancellationToken::new();
     let (api, mut commands) = gammity_api::ApiState::new(
         engine.runtime().clone(),
@@ -138,7 +139,8 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         .with_quality(engine.quality().clone())
         .with_adapters(engine.adapters().clone())
         .with_cas(engine.cas().clone())
-        .with_rtmp(engine.rtmp().clone());
+        .with_rtmp(engine.rtmp().clone())
+        .with_dvr(engine.dvr().clone());
     let mut eit = epg::EitGenerators::new(epg.store().clone(), &tracker, &cancel);
     api.start();
     crate::update_check::spawn(

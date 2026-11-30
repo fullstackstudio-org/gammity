@@ -15,6 +15,7 @@ pub mod cas;
 mod convert;
 pub mod cors;
 pub mod dto;
+pub mod dvr;
 mod epg_http;
 pub mod geoip;
 pub mod history;
@@ -112,6 +113,7 @@ struct ApiInner {
     geoip: geoip::GeoIp,
     audit: audit::AuditLog,
     rtmp: Option<gammity_input::rtmp::RtmpRegistry>,
+    dvr: Option<gammity_dvr::DvrHandle>,
     monitoring: monitoring::Board,
     transcode_probe: gammity_transcode::ProbeCache,
 }
@@ -159,6 +161,7 @@ impl ApiState {
                 geoip,
                 audit,
                 rtmp: None,
+                dvr: None,
                 monitoring: monitoring::Board::default(),
                 transcode_probe: gammity_transcode::ProbeCache::new(),
             }),
@@ -190,6 +193,7 @@ impl ApiState {
                 geoip: inner.geoip.clone(),
                 audit: inner.audit.clone(),
                 rtmp: inner.rtmp.clone(),
+                dvr: inner.dvr.clone(),
                 monitoring: inner.monitoring.clone(),
                 transcode_probe: inner.transcode_probe.clone(),
             }),
@@ -220,6 +224,7 @@ impl ApiState {
                 geoip: inner.geoip.clone(),
                 audit: inner.audit.clone(),
                 rtmp: inner.rtmp.clone(),
+                dvr: inner.dvr.clone(),
                 monitoring: inner.monitoring.clone(),
                 transcode_probe: inner.transcode_probe.clone(),
             }),
@@ -252,6 +257,7 @@ impl ApiState {
                 geoip: inner.geoip.clone(),
                 audit: inner.audit.clone(),
                 rtmp: inner.rtmp.clone(),
+                dvr: inner.dvr.clone(),
                 monitoring: inner.monitoring.clone(),
                 transcode_probe: inner.transcode_probe.clone(),
             }),
@@ -282,6 +288,7 @@ impl ApiState {
                 geoip: inner.geoip.clone(),
                 audit: inner.audit.clone(),
                 rtmp: inner.rtmp.clone(),
+                dvr: inner.dvr.clone(),
                 monitoring: inner.monitoring.clone(),
                 transcode_probe: inner.transcode_probe.clone(),
             }),
@@ -313,10 +320,51 @@ impl ApiState {
                 geoip: inner.geoip.clone(),
                 audit: inner.audit.clone(),
                 rtmp: Some(registry),
+                dvr: inner.dvr.clone(),
                 monitoring: inner.monitoring.clone(),
                 transcode_probe: inner.transcode_probe.clone(),
             }),
         }
+    }
+
+    /// The same state with `GET /dvr`, `GET` and `DELETE /streams/{id}/dvr`, the DVR block of the
+    /// stream rows and status and the DVR metrics served from the archive writer of `handle`
+    /// (the engine's).
+    #[must_use]
+    pub fn with_dvr(&self, handle: gammity_dvr::DvrHandle) -> Self {
+        let inner = &*self.inner;
+        inner.hub.set_dvr(handle.clone());
+        Self {
+            inner: Arc::new(ApiInner {
+                runtime: inner.runtime.clone(),
+                config: inner.config.clone(),
+                hub: inner.hub.clone(),
+                logs: inner.logs.clone(),
+                control: inner.control.clone(),
+                cancel: inner.cancel.clone(),
+                ws_limits: inner.ws_limits,
+                epg: inner.epg.clone(),
+                previews: inner.previews.clone(),
+                adapters: inner.adapters.clone(),
+                cas: inner.cas.clone(),
+                scte35: inner.scte35.clone(),
+                auth: inner.auth.clone(),
+                metrics: inner.metrics.clone(),
+                session_stats: inner.session_stats.clone(),
+                geoip: inner.geoip.clone(),
+                audit: inner.audit.clone(),
+                rtmp: inner.rtmp.clone(),
+                dvr: Some(handle),
+                monitoring: inner.monitoring.clone(),
+                transcode_probe: inner.transcode_probe.clone(),
+            }),
+        }
+    }
+
+    /// The DVR archive writer, when the API serves the DVR routes.
+    #[must_use]
+    pub fn dvr(&self) -> Option<&gammity_dvr::DvrHandle> {
+        self.inner.dvr.as_ref()
     }
 
     /// The running monitoring exporters, for `GET /monitoring`.
@@ -366,6 +414,7 @@ impl ApiState {
                 geoip: inner.geoip.clone(),
                 audit: inner.audit.clone(),
                 rtmp: inner.rtmp.clone(),
+                dvr: inner.dvr.clone(),
                 monitoring: inner.monitoring.clone(),
                 transcode_probe: inner.transcode_probe.clone(),
             }),

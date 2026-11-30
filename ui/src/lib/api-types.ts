@@ -947,6 +947,87 @@ export interface DescriptorInfo {
   tag: number;
 }
 
+/** One archive in `GET /dvr`. */
+export interface DvrArchiveEntry {
+  /** Bytes on disk. */
+  bytes: number;
+  /** The stream still has a `dvr` section; otherwise the archive is a leftover that
+   * retention removes in time. */
+  configured: boolean;
+  /** Segments lost since the archive was loaded. */
+  dropped_segments: number;
+  /** Start of the oldest recorded data, Unix milliseconds. */
+  from_ms?: number | null;
+  /** Seconds of recorded data. */
+  seconds: number;
+  /** State of the archive. */
+  state: DvrState;
+  /** Archive name (the id of the stream it belongs to). */
+  stream: string;
+  /** End of the newest recorded data, Unix milliseconds. */
+  to_ms?: number | null;
+}
+
+/** The archive of a stream in the stream table. */
+export interface DvrBadge {
+  /** Start of the oldest recorded data, Unix milliseconds; absent while the archive is
+   * empty. The depth of the archive is the time from here until now. */
+  from_ms?: number | null;
+  /** State of the archive. */
+  state: DvrState;
+}
+
+/** Answer of `DELETE /streams/{id}/dvr?before=`. */
+export interface DvrDeleted {
+  /** Bytes freed. */
+  bytes: number;
+  /** Extents deleted. */
+  extents: number;
+}
+
+/** Answer of `GET /dvr`. */
+export interface DvrOverview {
+  /** Every archive on disk, configured or not. */
+  archives: DvrArchiveEntry[];
+  /** Free space on the archive disk in bytes, as the last janitor run saw it. */
+  disk_free_bytes?: number | null;
+  /** Why the archive directory cannot be used, if it cannot. */
+  error?: string | null;
+  /** Free space that is kept (`settings.dvr.min_free_gb`) in bytes. */
+  min_free_bytes: number;
+  /** What happens when the disk is full (`delete_oldest` or `pause`). */
+  on_full: string;
+  /** The archive writer runs (it starts when a stream records or archives exist). */
+  running: boolean;
+  /** All archives together, in bytes. */
+  total_bytes: number;
+}
+
+/** One continuous recorded range. */
+export interface DvrRange {
+  /** Start, Unix milliseconds. */
+  from_ms: number;
+  /** End (exclusive), Unix milliseconds. */
+  to_ms: number;
+}
+
+/** State of the archive of a stream. */
+export type DvrState = "recording" | "disk_full" | "error" | "paused" | "disabled" | "starting";
+
+/** The archive of a stream in the stream status. */
+export interface DvrStatus {
+  /** Bytes on disk. */
+  bytes: number;
+  /** Segments lost because the writer could not keep up or the disk refused them. */
+  dropped_segments: number;
+  /** Start of the oldest recorded data, Unix milliseconds. */
+  from_ms?: number | null;
+  /** State of the archive. */
+  state: DvrState;
+  /** End of the newest recorded data, Unix milliseconds. */
+  to_ms?: number | null;
+}
+
 /** Channel parameters the ECMG gave in `channel_status`. */
 export interface EcmgChannelInfo {
   /** `CW_per_msg`. */
@@ -3146,6 +3227,43 @@ export interface StreamDetail {
   time_ms: number;
 }
 
+/** Answer of `GET /streams/{id}/dvr`. */
+export interface StreamDvrInfo {
+  /** Bytes on disk. */
+  bytes: number;
+  /** The stream has a `dvr` section in the config (otherwise this is the archive of a
+   * stream that is gone). */
+  configured: boolean;
+  /** Segments lost since the archive was loaded. */
+  dropped_segments: number;
+  /** `dvr.enabled` of the stream. */
+  enabled: boolean;
+  /** Number of extents (files of up to 10 minutes). */
+  extents: number;
+  /** Start of the oldest recorded data, Unix milliseconds. */
+  from_ms?: number | null;
+  /** Why the archive is in `error` or `disk_full`. */
+  last_error?: string | null;
+  /** Size limit in GB (`dvr.max_size_gb`). */
+  max_size_gb?: number | null;
+  /** Segments waiting to be written. */
+  queue_depth: number;
+  /** The recorded ranges, oldest first; a gap between two of them is time without data. */
+  ranges: DvrRange[];
+  /** Retention in hours (`dvr.retention_h`). */
+  retention_h?: number | null;
+  /** Seconds of recorded data (the ranges added up). */
+  seconds: number;
+  /** Target segment length in seconds (`dvr.segment_s`). */
+  segment_s?: number | null;
+  /** State of the archive. */
+  state: DvrState;
+  /** Stream id. */
+  stream: string;
+  /** End of the newest recorded data, Unix milliseconds. */
+  to_ms?: number | null;
+}
+
 /** An event of one stream (`stream.event`): input switches with their reason, inputs that go
  * down or come back, all inputs failed, manual selections, SCTE-35 cues. */
 export interface StreamEventInfo {
@@ -3227,6 +3345,8 @@ export interface StreamRow {
   cc_errors_1m: number;
   /** Free-form description from the config. */
   description?: string | null;
+  /** The DVR archive of the stream, when it records or has recorded. */
+  dvr?: DvrBadge | null;
   /** Whether the stream is enabled in the config. */
   enabled: boolean;
   /** Stream id. */
@@ -3283,6 +3403,8 @@ export interface StreamStatus {
   backup: BackupInfo;
   /** Datapath counters. */
   counters: StreamCounters;
+  /** The DVR archive of the stream, when it records or has recorded. */
+  dvr?: DvrStatus | null;
   /** All inputs, in config order (each carries its priority). */
   inputs: InputInfo[];
   /** Numbers and PSI of the outgoing transport stream. */

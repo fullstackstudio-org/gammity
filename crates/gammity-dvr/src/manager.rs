@@ -271,6 +271,8 @@ struct Inner {
     closing: AtomicBool,
     /// The I/O threads exit once their queue is empty (set after the final closes).
     shutdown: AtomicBool,
+    /// Free space seen by the last janitor run (`u64::MAX`: not known).
+    disk_free: AtomicU64,
     maint_stop: Mutex<bool>,
     maint_cv: Condvar,
 }
@@ -313,6 +315,7 @@ impl DvrManager {
             work_cv: Condvar::new(),
             closing: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
+            disk_free: AtomicU64::new(u64::MAX),
             maint_stop: Mutex::new(false),
             maint_cv: Condvar::new(),
         });
@@ -343,6 +346,22 @@ impl DvrManager {
     #[must_use]
     pub fn root(&self) -> &Path {
         &self.inner.cfg.root
+    }
+
+    /// The global limits (free space to keep, total size, behaviour when the disk is full).
+    #[must_use]
+    pub fn global(&self) -> GlobalRetention {
+        self.inner.cfg.global
+    }
+
+    /// Free space of the archive disk as the last janitor run saw it (`None` before the first
+    /// run, or when the disk cannot be read).
+    #[must_use]
+    pub fn disk_free_bytes(&self) -> Option<u64> {
+        match self.inner.disk_free.load(Ordering::Relaxed) {
+            u64::MAX => None,
+            n => Some(n),
+        }
     }
 
     /// Loads (and recovers) every archive directory under the root, so retention and readers
@@ -983,6 +1002,9 @@ fn janitor(inner: &Arc<Inner>) -> JanitorReport {
         inner.free.as_ref(),
         &inner.cfg.root,
     );
+    inner
+        .disk_free
+        .store(report.free_bytes.unwrap_or(u64::MAX), Ordering::Relaxed);
     for a in &list {
         let newly = {
             let mut st = lock(&a.status);

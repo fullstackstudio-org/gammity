@@ -61,6 +61,9 @@ pub struct WiringCtx<'a> {
     pub simulcrypt: Option<&'a gammity_cas::scramble::SimulcryptService>,
     /// `settings.ffmpeg_path`, for `image` inputs.
     pub ffmpeg: Option<&'a str>,
+    /// The DVR manager the recorders of streams with `dvr` write through (none in unit tests
+    /// of the wiring: such streams then get no recorder).
+    pub dvr: Option<&'a gammity_dvr::DvrHandle>,
 }
 
 /// Live handles of a stream, kept by the caller across restarts so counters do not reset on a
@@ -194,6 +197,15 @@ pub fn with_scramble(
 #[must_use]
 pub fn output_fingerprint(output: &Output) -> u64 {
     let json = serde_json::to_string(output).unwrap_or_default();
+    let mut h = DefaultHasher::new();
+    json.hash(&mut h);
+    h.finish()
+}
+
+/// Fingerprint of the `dvr` section: any change restarts the recorder (and only the recorder).
+#[must_use]
+pub fn dvr_fingerprint(dvr: &gammity_config::model::StreamDvr) -> u64 {
+    let json = serde_json::to_string(dvr).unwrap_or_default();
     let mut h = DefaultHasher::new();
     json.hash(&mut h);
     h.finish()
@@ -492,6 +504,25 @@ pub fn build_stream(
             Err(reason) => output_problems.push(OutputProblem {
                 id: OutputId::new(output.id()),
                 reason,
+            }),
+        }
+    }
+
+    // The recorder of the archive is an output of its own with the reserved id `dvr`.
+    if let Some(dvr) = stream.dvr.as_ref().filter(|d| d.enabled) {
+        match ctx.dvr {
+            Some(handle) => outputs.push(OutputSpec {
+                id: OutputId::new(crate::dvr::DVR_OUTPUT_ID),
+                fingerprint: dvr_fingerprint(dvr),
+                factory: Arc::new(gammity_dvr::DvrRecorderFactory::new(
+                    handle.clone(),
+                    crate::dvr::recorder_config(stream, dvr),
+                    analyzers.backup.events().clone(),
+                )),
+            }),
+            None => output_problems.push(OutputProblem {
+                id: OutputId::new(crate::dvr::DVR_OUTPUT_ID),
+                reason: "the DVR is not available".to_owned(),
             }),
         }
     }
@@ -854,6 +885,7 @@ mod tests {
             cam: None,
             simulcrypt: None,
             ffmpeg: None,
+            dvr: None,
         };
         let mut analyzers = StreamAnalyzers::default();
         let a = stream(
@@ -886,6 +918,7 @@ mod tests {
             cam: None,
             simulcrypt: None,
             ffmpeg: None,
+            dvr: None,
         };
         let s = stream(
             r#"{ "id": "a",
@@ -955,6 +988,7 @@ mod tests {
                 cam: None,
                 simulcrypt: None,
                 ffmpeg: None,
+                dvr: None,
             };
             let mut analyzers = StreamAnalyzers::default();
             let _ = build_stream(s, ctx, &mut analyzers);
@@ -1075,6 +1109,7 @@ mod tests {
             cam: None,
             simulcrypt: None,
             ffmpeg: None,
+            dvr: None,
         };
         let mut analyzers = StreamAnalyzers::default();
         let _ = build_stream(&over, ctx, &mut analyzers);

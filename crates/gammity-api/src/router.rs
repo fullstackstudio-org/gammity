@@ -145,6 +145,11 @@ pub fn router_with_api(
                         .patch(routes::streams::patch)
                         .delete(routes::streams::delete),
                 )
+                .route(
+                    "/streams/{id}/dvr",
+                    get(routes::dvr::get_stream).delete(routes::dvr::delete),
+                )
+                .route("/dvr", get(routes::dvr::get))
                 .route("/streams/{id}/plan", post(routes::streams::plan))
                 .route("/streams/{id}/rename", post(routes::streams::rename))
                 .route("/bulk/{entity}", post(routes::bulk::run))
