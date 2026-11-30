@@ -19,6 +19,14 @@ All notable changes to gammity are documented in this file. The format is based 
   `max_event_h` bound the ranges, and `streams[].dvr.encryption` serves segments AES-128 encrypted with an explicit
   IV per segment and keys at `key/{period}.key`. `POST /streams/{id}/dvr/urls` builds (signed) catch-up URLs, and the
   DVR tab of a stream has *Play from archive*. See docs/dvr.md.
+- Thumbnails from the DVR archive: `{unix}-preview.jpg` below `/dvr/{stream}/` (and the Flussonic alias `/{stream}/`)
+  is the JPEG of the nearest keyframe at or before the time, made with the existing preview decoder, and
+  `{unix}-preview.mp4` is the same keyframe wrapped as a one-frame MP4 without `ffmpeg` (H.264 and HEVC; other times
+  are redirected to the keyframe's own second, and `preview.mp4` to the newest keyframe). `thumbnails-{from}-{duration}.vtt`
+  is a WebVTT thumbnail track for the scrub bar of a player. Access is as for the playlists, a picture opens no session;
+  requests for one picture share a generation, finished pictures are cached (bounded), at most 16 are made at once
+  and decodes stay inside `settings.preview_concurrency`. `POST /streams/{id}/dvr/urls` also returns the
+  thumbnail addresses, and *Play from archive* in the dashboard shows the picture at the start time. See docs/dvr.md.
 - Subscriber store (first part of subscribers and Xtream): `"subscribers": { "enabled": true }` opens a store of
   subscriber accounts in `<data_dir>/subscribers/` (a snapshot plus an append log, files mode 0600, every change synced
   before it is acknowledged, an interrupted write is dropped on the next start). `on_limit`, `recheck_s` and

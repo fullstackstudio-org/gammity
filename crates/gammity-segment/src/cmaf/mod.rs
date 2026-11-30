@@ -37,6 +37,7 @@ pub mod h264;
 pub mod hevc;
 pub mod nal;
 pub mod store;
+pub mod thumb;
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};

@@ -197,7 +197,7 @@ list, statistics, `max_duration` and the backend's re-checks work as for live HL
 signed when the archive's policy has `require: "token"`. Body (all optional): `from` (Unix seconds or RFC 3339;
 default: the last `duration_s` of the recording), `duration_s` (default 3600), `delay_s` (default 60), `ip` (required
 with `token_bind_ip`), `ttl_s` (default: the policy's `token_ttl_s`). The answer has `urls` (`vod`, `event`,
-`timeshift`: paths below `/dvr/{id}/`), `flussonic` (the same at `/{id}/`, when enabled), `signed`, `expires` and
+`timeshift`, `thumbnail`, `thumbnail_mp4`, `thumbnails`: paths below `/dvr/{id}/`), `flussonic` (the same at `/{id}/`, when enabled), `signed`, `expires` and
 `requires_user`. The paths are relative to a play listener.
 
 ### Encryption
@@ -217,6 +217,36 @@ any time.
 
 As with live HLS, AES-128 with an authenticated key endpoint stops casual copying, not a determined client, and the key
 endpoint belongs on HTTPS (validation warns when no HTTPS listener has the `play` role).
+
+## Thumbnails
+
+The archive also answers pictures, for players with a scrub bar and for middleware that wants a still of a moment.
+The same play listeners and the same Flussonic alias as the playlists, below `/dvr/{stream}/` and `/{stream}/`:
+
+| File | Answer |
+|---|---|
+| `{unix}-preview.jpg` | JPEG of the nearest keyframe at or before `unix` (Unix seconds), 320 pixels wide. Made with the preview decoder (`ffmpeg`, `settings.ffmpeg_path`, as for the JPEG previews of live streams): without `ffmpeg` it is a 503 `preview_unavailable`. |
+| `{unix}-preview.mp4` | The same keyframe as a one-frame MP4 (`video/mp4`, H.264 and HEVC), at the size it was encoded. No `ffmpeg` is needed: the picture is wrapped, not decoded. A `unix` that is not the keyframe's own second is answered with a 302 to the one that is, so every keyframe has one address (the query string, a token, goes along). |
+| `preview.mp4` | A 302 to the `{unix}-preview.mp4` of the newest keyframe in the archive. |
+| `thumbnails-{from}-{duration}.vtt` | A WebVTT thumbnail track for the range (at most `max_clip_h` hours): one cue every 5 seconds, more when the range is long (at most 200 cues), only where something was recorded. Every cue points at the `{unix}-preview.jpg` of its time, with the query string of the request. There is no sprite sheet: the pictures are fetched one by one, and the browser cache keeps them. |
+
+The keyframe is the first one of the segment at the time. A segment that does not start with a keyframe (radio, or an
+encoder that missed it) uses the one before it, but never across a gap or a discontinuity: a time in a hole, before the
+archive or after its end is a 404. The newest segment may still be being recorded; a time up to two segment durations
+after the end of the archive counts as inside it. The pictures never change once the keyframe exists, so they carry an
+`ETag` and `Cache-Control: private, max-age=3600` and answer `If-None-Match` with 304.
+
+Access is as for the playlists: output id `dvr`, protocol `hls`, policy `streams[].dvr.play`, and a token in the query
+string. A picture opens no session. Limits: a client runs at most 8 archive requests at a time (shared with the
+playlists); at most 16 pictures are made at once in the process, more get a 503 with `Retry-After: 1`; requests for the
+same picture share one generation; the finished pictures are cached (at most 256 and 24 MiB, the oldest go first). Decodes
+share the limit of `settings.preview_concurrency` with the live previews, so a scrub bar cannot starve them.
+
+```sh
+# A picture of 12:00:05 UTC on 30 November 2026, and the one-frame MP4 of the same keyframe:
+curl -o still.jpg http://host:8000/dvr/news/1796040005-preview.jpg
+curl -L -o still.mp4 http://host:8000/dvr/news/1796040005-preview.mp4
+```
 
 ## API
 
@@ -249,6 +279,6 @@ On `/metrics`, labelled with `stream` (the archive name, which is the stream id,
 The stream table has a DVR column: the state of the recorder and how far back the archive reaches (`Archive from ...`),
 or muted *Archive disabled* for a stream without DVR. The DVR tab of a stream shows the state, the recorded ranges, size,
 dropped segments and limits, the recording settings as a form and, for operators, *Play from archive*: pick a start
-time, a length and a timeshift delay and get the catch-up, from-then-to-now and timeshift addresses (signed when the
-archive needs a token) to copy or open. Administrators also get *Delete before...* (the files that end before the
+time, a length and a timeshift delay and get the catch-up, from-then-to-now, timeshift and thumbnail addresses (signed
+when the archive needs a token) to copy or open, with the picture at the start time shown above them. Administrators also get *Delete before...* (the files that end before the
 chosen time; they go whole, so some minutes before the time may remain).

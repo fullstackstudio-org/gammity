@@ -80,6 +80,9 @@ fn url_set(dir: &str, from: i64, duration_s: u32, delay_s: u32, query: Option<&s
         vod: format!("{dir}index-{from}-{duration_s}.m3u8{q}"),
         event: format!("{dir}index-{from}-now.m3u8{q}"),
         timeshift: format!("{dir}timeshift_rel-{delay_s}.m3u8{q}"),
+        thumbnail: format!("{dir}{from}-preview.jpg{q}"),
+        thumbnail_mp4: format!("{dir}{from}-preview.mp4{q}"),
+        thumbnails: format!("{dir}thumbnails-{from}-{duration_s}.vtt{q}"),
     }
 }
 
@@ -238,5 +241,8 @@ mod tests {
         );
         let s = url_set("/news/", 1_796_040_000, 120, 60, None);
         assert_eq!(s.vod, "/news/index-1796040000-120.m3u8");
+        assert_eq!(s.thumbnail, "/news/1796040000-preview.jpg");
+        assert_eq!(s.thumbnail_mp4, "/news/1796040000-preview.mp4");
+        assert_eq!(s.thumbnails, "/news/thumbnails-1796040000-120.vtt");
     }
 }

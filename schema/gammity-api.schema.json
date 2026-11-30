@@ -3280,6 +3280,18 @@
           "description": "Growing playlist from the start of the range to the live edge\n(`index-{from}-now.m3u8`).",
           "type": "string"
         },
+        "thumbnail": {
+          "description": "JPEG of the keyframe at the start of the range (`{from}-preview.jpg`).",
+          "type": "string"
+        },
+        "thumbnail_mp4": {
+          "description": "The same keyframe as a one-frame MP4 (`{from}-preview.mp4`).",
+          "type": "string"
+        },
+        "thumbnails": {
+          "description": "WebVTT thumbnail track of the range (`thumbnails-{from}-{duration}.vtt`), for players\nwith a scrub bar.",
+          "type": "string"
+        },
         "timeshift": {
           "description": "Sliding playlist delayed by `delay_s` (`timeshift_rel-{delay}.m3u8`).",
           "type": "string"
@@ -3292,7 +3304,10 @@
       "required": [
         "vod",
         "event",
-        "timeshift"
+        "timeshift",
+        "thumbnail",
+        "thumbnail_mp4",
+        "thumbnails"
       ],
       "type": "object"
     },

@@ -554,6 +554,18 @@ fn shutdown_seals_and_a_new_manager_finds_the_archives() {
         r.read(&metas[3]).expect("read").expect("present").to_vec(),
         bytes(&segs[3])
     );
+    // A prefix is a whole-packet part of the segment from its start.
+    let whole = r.read(&metas[3]).expect("read").expect("present");
+    let head = r
+        .read_prefix(&metas[3], 188 * 3 + 50)
+        .expect("prefix")
+        .expect("present");
+    assert_eq!(head.len(), 188 * 3);
+    assert_eq!(&whole[..head.len()], &head[..]);
+    assert_eq!(
+        r.read_prefix(&metas[3], usize::MAX).expect("prefix"),
+        Some(whole)
+    );
     let st = m.stats("x").expect("stats");
     assert_eq!(st.state, ArchiveState::Recording);
     assert!(!st.recorder_attached);
