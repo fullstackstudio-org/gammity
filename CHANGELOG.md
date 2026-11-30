@@ -91,8 +91,13 @@ All notable changes to gammity are documented in this file. The format is based 
   PID, or an Irdeto ChID on it); an ECM already answered, with or without control words, in flight or waiting is not
   sent again while it is current; the channel that returns control words is kept and is the only one asked; a channel
   that fails while another may deliver is left alone for 60 s, otherwise it backs off 1, 2, 4 .. 10 s (reset by an
-  answer with control words). A timeout still fails over to the next softcam of `cams` after three in a row. A new
-  softcam setting `max_ecm_per_s` (default 10, 1..1000) caps the requests of one connection; requests beyond it wait.
+  answer with control words); the channel in charge gets one retry after a passing empty answer; only inputs on air
+  ask, and an ECM that timed out is retried for at most 30 s. Empty answers on unsubscribed channels are no softcam
+  failures (so two softcams that lack the same channels no longer bench each other), and only channels of a CAID a
+  softcam accepts count as alternatives. A timeout still fails over to the next softcam of `cams` after three in a
+  row; what the channels learned is kept per softcam. A new softcam setting `max_ecm_per_s` (default 50, 1..1000)
+  caps the requests of one connection; requests beyond it wait (new ECMs of working channels first), and a full
+  queue no longer pushes out older requests. A connection that is closed answers every request it holds.
   The softcam status, the input's descrambling status and the metrics
   (`gammity_softcam_ecm_not_sent_total{reason="deduped"|"suppressed"|"capped"}`) count the ECMs that were not sent;
   the input's status says why it has no control words (`not_found`, `timeout`, `connection_lost`, `rejected`,

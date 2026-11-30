@@ -89,9 +89,13 @@ Softcam keys:
 - `des_key`: the 14-byte key of the connection as 28 hex digits. There is no default key.
 - `caid`: use this CAID instead of the card's (also selects which ECMs are sent).
 - `timeout_s` (8): connect and login. `ecm_timeout_ms` (3000): one ECM request.
-- `max_ecm_per_s` (10, 1..1000): most ECM requests per second over one connection, across every input that uses it.
-  A safety cap for the card: requests beyond it wait (the newest ECM of a key slot replaces an older one that still
-  waits) and are counted as `capped`.
+- `max_ecm_per_s` (50, 1..1000): most ECM requests per second over one connection, across every input that uses it.
+  A safety cap for the card: requests beyond it wait and are counted as `capped`. The new ECM of a channel that
+  delivers goes before probes and retries; a newer ECM of the same channel replaces an older one that still waits;
+  a request that finds the queue full is asked again on the next tick. Size it at about twice the programs on the
+  connection divided by their crypto period in seconds (100 programs with 10 s periods: 20), and remember that a
+  start or a reconnect asks every program at once: below that the first keys come late, above it a fault can cost
+  the card more.
 - `reconnect_delay_s` (5): first wait before reconnecting; it doubles up to 60 s and resets after a good login.
 - `split_cam`: one connection per input instead of one shared connection.
 - `emm`: forward EMMs (off by default).
@@ -106,33 +110,46 @@ How it works:
 - One connection per softcam is shared by every stream that uses it (`split_cam` opens one per input). The client
   logs in (md5-crypt password, triple-DES framing), reads the card data (CAID, providers, unique address), and sends
   one ECM at a time; a newer ECM of the same ECM channel replaces an older one that still waits. Keepalives go out on
-  an idle connection.
+  an idle connection. When a connection is closed (a changed setting, shutdown), every request it still holds is
+  answered, so it is asked again on the new connection; a request without an answer for 60 s is given up all the
+  same.
 - Candidates are the CA descriptors (in PMT order) whose CAID is the input's `caid`, else the softcam's `caid`, else
   the card's. Each candidate is an **ECM channel**: an ECM PID, or for Irdeto (CAID `06xx`) one ChID on that PID
   (bytes 6..7 of the ECM, as OSCam reads them). Several Irdeto channels often share one PID, and a card is subscribed
-  to some of them only.
+  to some of them only. Other CA systems are tracked per PID (OSCam's sub ids for Seca, Viaccess, Videoguard and
+  DRE-Crypt are not read).
 - **An ECM is asked once.** The stage passes an ECM section when its content differs from the previous section on
   its PID. The service sends it when its content is new to its channel; an ECM that was already answered (with or
   without control words), is in flight, or waits, is not sent again while it is the current ECM of its channel. A
   new crypto period brings new ECM content (the table id flips between 0x80 and 0x81), which is asked right away, so
   the control words of the next period arrive before the parity changes.
-- **The channel that works is kept.** While one channel returns control words, only that channel is asked. Without
-  one, the channels are tried one at a time: those that returned control words before first, then in PMT order. A
-  channel that fails while another may still deliver is **demoted** for 60 s. When the channel in charge fails, the
-  demotions are lifted and the others are tried; a channel in charge whose ECMs stop changing for 60 s no longer
-  blocks them.
-- **Backoff.** A channel that fails when no other channel can help (or that returned control words within the last
-  minute) waits 1 s, 2 s, 4 s, 8 s, then 10 s between requests (about a crypto period); an answer with control words
-  resets it. An ECM answered without control words is never asked again while it is current; one that timed out is,
-  after the wait. "Failed" means an empty answer (OSCam: not found, unsubscribed channel, rejected group, no matching
-  reader; newcamd carries no reason text), a timeout (`ecm_timeout_ms`), or an ECM that could not be sent.
+- **The channel that works is kept.** While one channel returns control words, its new ECMs are asked first and
+  it stays in charge. The other channels are tried one at a time, and only when they need it: a channel seen for
+  the first time, or one whose wait is over (those that returned control words before first, then in PMT order). A
+  channel that fails while another channel a softcam accepts may still deliver is **demoted** for 60 s, so an
+  unsubscribed channel is asked about once a minute. A second channel that also returns control words is parked the
+  same way, so the source of the keys does not change. When the channel in charge fails, the demotions are lifted
+  and the others are tried; a channel in charge whose ECMs stop changing for 60 s no longer blocks them. Channels
+  of a CAID no connected softcam accepts are never alternatives.
+- **Backoff.** A channel that fails when no other channel can help (or the channel that was in charge) waits 1 s,
+  2 s, 4 s, 8 s, then 10 s between requests (about a crypto period); an answer with control words resets it. An ECM
+  answered without control words is never asked again while it is current, except once, after 1 s, when the
+  channel in charge delivered within the last minute (a passing hiccup of the card then costs no crypto period).
+  One that timed out is asked again after the wait, for at most 30 s after its content last changed. "Failed" means
+  an empty answer (OSCam: not found, unsubscribed channel, rejected group, no matching reader; newcamd carries no
+  reason text), a timeout (`ecm_timeout_ms`), or an ECM that could not be sent. An empty answer is remembered for
+  60 s per softcam, so another input with the same ECM does not ask it again.
+- **Only the input on air asks.** An input that leaves the air asks nothing more (also no retries); key slots that
+  leave the PMT are forgotten.
 - Answers are cached for 60 s per (CAID, ECM): two streams of the same service make one request per ECM, and a
   restarted stream or a returning input needs no new request.
-- Failover over `cams`: requests go to the first connected softcam whose CAID fits. After three failures in a row
-  (time-outs or empty answers), or when its connection drops, the next one takes over; an earlier one is used again
-  once it has been connected (and not failed) for 30 s. A request that timed out while another softcam can take over
-  is asked again at once (so the switch takes three ECM timeouts, not a backoff). A switch starts the channel history
-  again, since the other card may be subscribed to other channels. An ECM that could not be asked at all (no softcam
+- Failover over `cams`: requests go to the first connected softcam whose CAID fits. After three failures in a row,
+  or when its connection drops, the next one takes over; an earlier one is used again once it has been connected
+  (and not failed) for 30 s. Failures are time-outs, lost connections, and empty answers while no channel of the
+  key slot can deliver: an unsubscribed channel answering empty while another channel delivers is no failure of
+  the softcam. A request that timed out while another softcam can take over is asked again at once (so the switch
+  takes three ECM timeouts, not a backoff). What the channels learned is kept per softcam: after a switch the new
+  softcam starts from what it learned before (fresh, the first time), and a switch back restores the old state. An ECM that could not be asked at all (no softcam
   connected, or the connection dropped before the answer) is asked again within 250 ms once a softcam can take it;
   nothing reaches a card meanwhile.
 - **Logs.** One warning when an input loses its control words, with the kind of answer (for example `no control

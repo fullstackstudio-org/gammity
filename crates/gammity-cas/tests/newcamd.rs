@@ -81,6 +81,7 @@ fn job(id: u64, tag: u64, cw: &[u8; 16]) -> EcmJob {
     EcmJob {
         id,
         tag,
+        urgent: false,
         route: Route {
             sid: 0x0101,
             caid: 0x7F01,

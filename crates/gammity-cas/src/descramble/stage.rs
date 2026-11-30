@@ -310,6 +310,7 @@ impl DescrambleStage {
         if let Some(cfg) = self.active.and_then(|i| self.config(i)) {
             cfg.signal.set_scrambled(None);
             cfg.stats.set_state(DescrambleState::Off);
+            cfg.provider.on_deactivate();
         }
         self.active = None;
         self.plan = None;

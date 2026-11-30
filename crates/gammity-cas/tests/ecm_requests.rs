@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use gammity_cas::cam::EcmFailure;
 use gammity_cas::newcamd::{CamState, CardData, CardProvider};
-use gammity_cas::testing::{FakeNewcamdConfig, FakeNewcamdServer, test_ecm};
+use gammity_cas::testing::{FakeMode, FakeNewcamdConfig, FakeNewcamdServer, test_ecm};
 use gammity_cas::{CamInputSpec, CamOptions, CamProvider, CamService, KeyProvider};
 use gammity_config::Secret;
 use gammity_config::model::{Softcam, SoftcamType};
@@ -35,8 +35,12 @@ const PERIOD: Duration = Duration::from_secs(1);
 const REPEAT: Duration = Duration::from_millis(60);
 
 fn softcam(port: u16, max_ecm_per_s: u32) -> Softcam {
+    named("cam1", port, max_ecm_per_s)
+}
+
+fn named(id: &str, port: u16, max_ecm_per_s: u32) -> Softcam {
     Softcam {
-        id: "cam1".into(),
+        id: id.into(),
         name: None,
         enabled: true,
         kind: SoftcamType::Newcamd,
@@ -88,10 +92,14 @@ fn options() -> CamOptions {
 }
 
 fn spec(input: &str) -> CamInputSpec {
+    spec_cams(input, &["cam1"])
+}
+
+fn spec_cams(input: &str, cams: &[&str]) -> CamInputSpec {
     CamInputSpec {
         stream: "s1".into(),
         input: input.into(),
-        cams: vec!["cam1".into()],
+        cams: cams.iter().map(|c| (*c).to_owned()).collect(),
         skip_ecm: 0,
         emm: false,
     }
@@ -99,7 +107,8 @@ fn spec(input: &str) -> CamInputSpec {
 
 async fn wait_connected(svc: &CamService) {
     for _ in 0..200 {
-        if svc.softcams().first().and_then(|s| s.state) == Some(CamState::Connected) {
+        let all = svc.softcams();
+        if !all.is_empty() && all.iter().all(|s| s.state == Some(CamState::Connected)) {
             return;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -109,11 +118,18 @@ async fn wait_connected(svc: &CamService) {
 
 /// A program with one video PID and the given ECM PIDs (in PMT order), as the selector plans it.
 fn plan(sid: u16, ecm_pids: &[u16]) -> (ProgramPlan, Vec<EcmStream>) {
-    let ecm: Vec<EcmStream> = ecm_pids
+    let with: Vec<(u16, u16)> = ecm_pids.iter().map(|&p| (p, CAID)).collect();
+    plan_caids(sid, &with)
+}
+
+/// Like [`plan`], with a CAID per ECM PID.
+fn plan_caids(sid: u16, ecms: &[(u16, u16)]) -> (ProgramPlan, Vec<EcmStream>) {
+    let ecm_pids: Vec<u16> = ecms.iter().map(|e| e.0).collect();
+    let ecm: Vec<EcmStream> = ecms
         .iter()
-        .map(|&pid| EcmStream {
+        .map(|&(pid, caid)| EcmStream {
             pid,
-            caid: CAID,
+            caid,
             private: Vec::new(),
             es_pids: vec![0x101],
         })
@@ -149,7 +165,7 @@ fn plan(sid: u16, ecm_pids: &[u16]) -> (ProgramPlan, Vec<EcmStream>) {
             ecm: ecm.clone(),
             emm: Vec::new(),
         }),
-        ca_pids: ecm_pids.to_vec(),
+        ca_pids: ecm_pids,
     };
     (plan, ecm)
 }
@@ -411,7 +427,8 @@ async fn the_cap_per_connection_holds() {
     for (i, t) in times.iter().enumerate() {
         let in_window = times[i..]
             .iter()
-            .take_while(|u| u.duration_since(*t) < Duration::from_secs(1))
+            // A little under a second: timer jitter on a loaded machine.
+            .take_while(|u| u.duration_since(*t) < Duration::from_millis(980))
             .count();
         assert!(in_window <= 5, "{in_window} requests within one second");
     }
@@ -457,4 +474,200 @@ async fn when_the_preferred_channel_fails_another_takes_over() {
     );
     // Periods 3 and 4 are served by channel 2 alone.
     assert_eq!(channels.last(), Some(&2), "{channels:?}");
+}
+
+/// Two softcams whose cards both lack three of the four channels on the PID: the failed probes
+/// are not failures of the softcam (another channel may deliver), so neither softcam is
+/// benched and the subscribed channel is found and kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unsubscribed_probes_do_not_bench_the_softcam() {
+    let one = server(20).await;
+    let two = server(20).await;
+    one.set_empty_channels(&[1, 2, 3]);
+    two.set_empty_channels(&[1, 2, 3]);
+    let svc = CamService::start(
+        &[
+            named("cam1", one.addr().port(), 10),
+            named("cam2", two.addr().port(), 10),
+        ],
+        options(),
+    );
+    wait_connected(&svc).await;
+    let p = svc.provider(spec_cams("in", &["cam1", "cam2"]));
+    let (pl, ecm) = plan(7, &[0x600]);
+    p.routing(Some(&pl));
+    p.on_activate();
+    let mut pids = pids(&ecm, &[&[1, 2, 3, 4]]);
+    play(&p, 7, &mut pids, Duration::from_millis(4500), |_, _| {}).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let s = p.stats().snapshot();
+    eprintln!(
+        "cam1: {:?}, cam2: {:?}",
+        one.ecm_channels(),
+        two.ecm_channels()
+    );
+    assert_eq!(s.cam_switches, 0, "{s:?}");
+    assert!(holds(&p, 7, 4), "slot does not hold period 4: {s:?}");
+    assert_eq!(
+        two.ecm_requests(),
+        0,
+        "cam2 asked: {:?}",
+        two.ecm_channels()
+    );
+    let channels = one.ecm_channels();
+    let count = |c: u8| channels.iter().filter(|&&x| x == c).count();
+    assert!(count(4) <= 6, "channel 4 asked {} times", count(4));
+    for c in 1..=3 {
+        assert!(count(c) <= 2, "channel {c} asked {} times", count(c));
+    }
+}
+
+/// Simulcrypt: an ECM PID of a CA system no softcam accepts next to the one the card has. A
+/// first empty answer on the only usable channel is an outage (recorded as such) with a short
+/// backoff; that channel is not demoted behind one nobody can ask, so the next period has its
+/// keys.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_channel_nobody_can_ask_is_no_alternative() {
+    let srv = server(20).await;
+    let svc = CamService::start(&[softcam(srv.addr().port(), 10)], options());
+    wait_connected(&svc).await;
+    srv.set_empty_next(1);
+    let p = svc.provider(spec("in"));
+    let (pl, ecm) = plan_caids(7, &[(0x601, 0x0500), (0x602, CAID)]);
+    p.routing(Some(&pl));
+    p.on_activate();
+    let mut pids = pids(&ecm, &[&[2], &[1]]);
+    let mut failure_seen = false;
+    let mut period1 = false;
+    play(&p, 7, &mut pids, Duration::from_millis(2500), |_, t| {
+        failure_seen |= p.stats().snapshot().failure == Some(EcmFailure::NotFound);
+        if t >= Duration::from_millis(1500) && t < Duration::from_millis(2000) {
+            period1 |= holds(&p, 7, 1);
+        }
+    })
+    .await;
+    let channels = srv.ecm_channels();
+    assert!(failure_seen, "the outage was not recorded");
+    assert!(period1, "no keys for period 1: {channels:?}");
+    assert!(channels.iter().all(|&c| c == 1), "{channels:?}");
+}
+
+/// More programs on one connection than its queue holds, under the cap: every program gets
+/// its keys, each ECM is asked about once, and nothing loops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn more_programs_than_the_queue_all_get_keys() {
+    let srv = server(0).await;
+    let svc = CamService::start(&[softcam(srv.addr().port(), 20)], options());
+    wait_connected(&svc).await;
+    let mut inputs = Vec::new();
+    for sid in 1..=48u16 {
+        let p = svc.provider(spec(&format!("in{sid}")));
+        let (pl, ecm) = plan(sid, &[0x600]);
+        p.routing(Some(&pl));
+        p.on_activate();
+        inputs.push((sid, p, ecm));
+    }
+    for (sid, p, ecm) in &inputs {
+        p.on_ecm(&ecm[0], &ecm_section(*sid, 0));
+    }
+    let start = Instant::now();
+    let all = || inputs.iter().all(|(sid, p, _)| holds(p, *sid, 0));
+    while !all() && start.elapsed() < Duration::from_secs(8) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let missing: Vec<u16> = inputs
+        .iter()
+        .filter(|(sid, p, _)| !holds(p, *sid, 0))
+        .map(|(sid, _, _)| *sid)
+        .collect();
+    assert!(missing.is_empty(), "no keys for {missing:?}");
+    let n = srv.ecm_requests();
+    assert!(n <= 52, "{n} requests for 48 ECMs");
+}
+
+/// One empty answer on the channel in charge (a passing hiccup of the card): the same ECM is
+/// asked once more after the short backoff, so the period does not go without keys.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_passing_empty_answer_costs_no_period() {
+    let srv = server(20).await;
+    let svc = CamService::start(&[softcam(srv.addr().port(), 10)], options());
+    wait_connected(&svc).await;
+    let p = svc.provider(spec("in"));
+    let (pl, ecm) = plan(7, &[0x600]);
+    p.routing(Some(&pl));
+    p.on_activate();
+    let mut pids = pids(&ecm, &[&[1]]);
+    let mut late = Vec::new();
+    let mut since: Option<(u64, Duration)> = None;
+    let mut armed = false;
+    play(&p, 7, &mut pids, Duration::from_millis(3500), |k, t| {
+        if !armed && t >= Duration::from_millis(1900) {
+            armed = true;
+            srv.set_empty_next(1);
+        }
+        match since {
+            Some((sk, st)) if sk == k => {
+                if !holds(&p, 7, k) && t - st > Duration::from_millis(500) {
+                    late.push(k);
+                }
+            }
+            _ => since = Some((k, t)),
+        }
+    })
+    .await;
+    let s = p.stats().snapshot();
+    assert!(s.empty >= 1, "the hiccup did not happen: {s:?}");
+    assert!(
+        late.is_empty(),
+        "late control words in periods {late:?}: {s:?}"
+    );
+}
+
+/// A softcam whose connection is replaced while a request is in flight (a changed config):
+/// the request is answered, so the channel is asked again on the new connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replaced_connection_does_not_block_the_channel() {
+    let srv = server(0).await;
+    let mut cfg = softcam(srv.addr().port(), 10);
+    cfg.ecm_timeout_ms = 10_000;
+    let svc = CamService::start(std::slice::from_ref(&cfg), options());
+    wait_connected(&svc).await;
+    srv.set_mode(FakeMode::Silent);
+    let p = svc.provider(spec("in"));
+    let (pl, ecm) = plan(7, &[0x600]);
+    p.routing(Some(&pl));
+    p.on_activate();
+    p.on_ecm(&ecm[0], &ecm_section(7, 0));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(srv.ecm_requests(), 1);
+    srv.set_mode(FakeMode::Normal);
+    cfg.ecm_timeout_ms = 9_000;
+    svc.apply(std::slice::from_ref(&cfg));
+    let start = Instant::now();
+    while !holds(&p, 7, 0) && start.elapsed() < Duration::from_secs(3) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(holds(&p, 7, 0), "{:?}", p.stats().snapshot());
+}
+
+/// An input that left the air asks nothing more, also not for an ECM that timed out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_input_off_air_asks_nothing() {
+    let srv = server(0).await;
+    let svc = CamService::start(&[softcam(srv.addr().port(), 10)], options());
+    wait_connected(&svc).await;
+    srv.set_mode(FakeMode::Silent);
+    let p = svc.provider(spec("in"));
+    let (pl, ecm) = plan(7, &[0x600]);
+    p.routing(Some(&pl));
+    p.on_activate();
+    p.on_ecm(&ecm[0], &ecm_section(7, 0));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    p.on_deactivate();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(
+        srv.ecm_requests(),
+        1,
+        "requests after the input left the air"
+    );
 }

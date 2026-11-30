@@ -10,7 +10,14 @@
 //!
 //! A safety cap protects the card: at most `max_ecm_per_s` requests go out in any second
 //! (across reconnects). A job beyond the cap waits in the queue (where a newer job with the
-//! same tag still replaces it) and is counted as capped.
+//! same tag still replaces it) and is counted as capped. Urgent jobs (the new ECM of a key slot
+//! whose channel delivers) leave the queue before the others (probes, retries); within each
+//! kind the oldest goes first. A job that finds the queue full is answered
+//! [`EcmOutcome::Busy`] at once (an urgent one first displaces the newest non-urgent job);
+//! queued jobs are never pushed out by newer ones of other tags.
+//!
+//! When the task stops (the handle is dropped), every job it holds or that is still in its
+//! command queue is answered [`EcmOutcome::Down`].
 //!
 //! Control words, ECM and EMM content and the password never appear in logs.
 
@@ -55,7 +62,8 @@ pub struct ClientConfig {
     pub reconnect_delay: Duration,
     /// Keepalive interval of an idle connection.
     pub keepalive: Duration,
-    /// Most ECM requests sent in any second (0: no cap).
+    /// Most ECM requests sent in any second. The config allows 1..1000; 0 turns the cap off
+    /// (only tests of the client itself use that).
     pub max_ecm_per_s: u32,
 }
 
@@ -206,6 +214,8 @@ pub struct EcmJob {
     pub id: u64,
     /// A queued job with the same tag is replaced by a newer one.
     pub tag: u64,
+    /// Leaves the queue before non-urgent jobs (see the [module docs](self)).
+    pub urgent: bool,
     /// Service, CAID and provider.
     pub route: Route,
     /// The ECM section.
@@ -234,6 +244,8 @@ pub enum EcmOutcome {
     Down,
     /// A newer job with the same tag replaced it in the queue.
     Superseded,
+    /// Not taken: the queue was full (or an urgent job needed its place). Nothing was sent.
+    Busy,
     /// The section cannot be sent (too long, not an ECM).
     Rejected,
 }
@@ -246,6 +258,7 @@ impl std::fmt::Debug for EcmOutcome {
             Self::Timeout => "Timeout",
             Self::Down => "Down",
             Self::Superseded => "Superseded",
+            Self::Busy => "Busy",
             Self::Rejected => "Rejected",
         })
     }
@@ -447,12 +460,38 @@ impl Task {
             self.reply(old.id, EcmOutcome::Superseded, Duration::ZERO);
             return;
         }
-        if self.queue.len() >= QUEUE_LEN
-            && let Some((old, _)) = self.queue.pop_front()
-        {
-            self.reply(old.id, EcmOutcome::Superseded, Duration::ZERO);
+        if self.queue.len() >= QUEUE_LEN {
+            let newest_plain = job
+                .urgent
+                .then(|| self.queue.iter().rposition(|(j, _)| !j.urgent))
+                .flatten();
+            match newest_plain.and_then(|i| self.queue.remove(i)) {
+                Some((old, _)) => self.reply(old.id, EcmOutcome::Busy, Duration::ZERO),
+                None => {
+                    self.reply(job.id, EcmOutcome::Busy, Duration::ZERO);
+                    return;
+                }
+            }
         }
         self.queue.push_back((job, false));
+    }
+
+    /// The next job to send: the oldest urgent one, else the oldest.
+    fn next_index(&self) -> Option<usize> {
+        self.queue
+            .iter()
+            .position(|(j, _)| j.urgent)
+            .or((!self.queue.is_empty()).then_some(0))
+    }
+
+    /// Answers `Down` to every job still in the command queue (the task stops).
+    fn drain_commands(&mut self) {
+        self.rx.close();
+        while let Ok(cmd) = self.rx.try_recv() {
+            if let Cmd::Ecm(job) = cmd {
+                self.reply(job.id, EcmOutcome::Down, Duration::ZERO);
+            }
+        }
     }
 
     fn fail_queue(&mut self) {
@@ -500,6 +539,7 @@ impl Task {
             }
         }
         self.fail_queue();
+        self.drain_commands();
         self.set_state(CamState::Down, None, None);
     }
 
@@ -563,7 +603,8 @@ impl Task {
             if pending.is_none() && !self.queue.is_empty() {
                 cap_wake = self.cap_wait(Instant::now());
                 if cap_wake.is_some()
-                    && let Some((_, counted)) = self.queue.front_mut()
+                    && let Some(i) = self.next_index()
+                    && let Some((_, counted)) = self.queue.get_mut(i)
                     && !*counted
                 {
                     *counted = true;
@@ -572,7 +613,7 @@ impl Task {
             }
             if pending.is_none()
                 && cap_wake.is_none()
-                && let Some((job, _)) = self.queue.pop_front()
+                && let Some((job, _)) = self.next_index().and_then(|i| self.queue.remove(i))
             {
                 match session.send_ecm(job.route, &job.section) {
                     Ok(msg_id) => {

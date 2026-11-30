@@ -78,6 +78,7 @@ struct State {
     empty_channels: Mutex<Vec<u8>>,
     ecm_channels: Mutex<Vec<u8>>,
     ecm_times: Mutex<Vec<tokio::time::Instant>>,
+    empty_next: AtomicU64,
 }
 
 /// See the [module docs](self).
@@ -121,6 +122,7 @@ impl FakeNewcamdServer {
             empty_channels: Mutex::new(Vec::new()),
             ecm_channels: Mutex::new(Vec::new()),
             ecm_times: Mutex::new(Vec::new()),
+            empty_next: AtomicU64::new(0),
         });
         let cancel = CancellationToken::new();
         let (st, c) = (Arc::clone(&state), cancel.clone());
@@ -181,6 +183,11 @@ impl FakeNewcamdServer {
     /// Answers the ECMs of these channels empty (whatever the mode).
     pub fn set_empty_channels(&self, channels: &[u8]) {
         *lock(&self.state.empty_channels) = channels.to_vec();
+    }
+
+    /// Answers the next `n` ECM requests empty (a passing hiccup of the card).
+    pub fn set_empty_next(&self, n: u64) {
+        self.state.empty_next.store(n, Ordering::Relaxed);
     }
 
     /// Channel numbers of the test ECMs received, in order (0 for other ECMs).
@@ -300,7 +307,11 @@ async fn serve(mut stream: TcpStream, st: &State) -> Result<(), io::Error> {
                 section.extend_from_slice(&m.data);
                 let channel = test_ecm_channel(&section).unwrap_or(0);
                 lock(&st.ecm_channels).push(channel);
-                let mode = if lock(&st.empty_channels).contains(&channel) {
+                let hiccup = st
+                    .empty_next
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+                    .is_ok();
+                let mode = if hiccup || lock(&st.empty_channels).contains(&channel) {
                     FakeMode::Empty
                 } else {
                     mode
