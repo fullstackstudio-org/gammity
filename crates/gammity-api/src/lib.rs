@@ -12,6 +12,7 @@ mod adapters;
 pub mod audit;
 pub mod auth;
 pub mod cas;
+pub mod cluster;
 mod convert;
 pub mod cors;
 pub mod dto;
@@ -113,6 +114,7 @@ struct ApiInner {
     rtmp: Option<gammity_input::rtmp::RtmpRegistry>,
     monitoring: monitoring::Board,
     transcode_probe: gammity_transcode::ProbeCache,
+    cluster: Arc<std::sync::OnceLock<cluster::ClusterService>>,
 }
 
 /// Everything the API handlers read and control. Cheap to clone; clones share state.
@@ -160,6 +162,7 @@ impl ApiState {
                 rtmp: None,
                 monitoring: monitoring::Board::default(),
                 transcode_probe: gammity_transcode::ProbeCache::new(),
+                cluster: Arc::new(std::sync::OnceLock::new()),
             }),
         };
         (state, rx)
@@ -191,6 +194,7 @@ impl ApiState {
                 rtmp: inner.rtmp.clone(),
                 monitoring: inner.monitoring.clone(),
                 transcode_probe: inner.transcode_probe.clone(),
+                cluster: Arc::clone(&inner.cluster),
             }),
         }
     }
@@ -221,6 +225,7 @@ impl ApiState {
                 rtmp: inner.rtmp.clone(),
                 monitoring: inner.monitoring.clone(),
                 transcode_probe: inner.transcode_probe.clone(),
+                cluster: Arc::clone(&inner.cluster),
             }),
         }
     }
@@ -253,6 +258,7 @@ impl ApiState {
                 rtmp: inner.rtmp.clone(),
                 monitoring: inner.monitoring.clone(),
                 transcode_probe: inner.transcode_probe.clone(),
+                cluster: Arc::clone(&inner.cluster),
             }),
         }
     }
@@ -283,6 +289,7 @@ impl ApiState {
                 rtmp: inner.rtmp.clone(),
                 monitoring: inner.monitoring.clone(),
                 transcode_probe: inner.transcode_probe.clone(),
+                cluster: Arc::clone(&inner.cluster),
             }),
         }
     }
@@ -314,8 +321,21 @@ impl ApiState {
                 rtmp: Some(registry),
                 monitoring: inner.monitoring.clone(),
                 transcode_probe: inner.transcode_probe.clone(),
+                cluster: Arc::clone(&inner.cluster),
             }),
         }
+    }
+
+    /// Makes this node a cluster member: the `/cluster/v1/` routes, `GET /cluster*` and the
+    /// cluster metrics use `service`. Only the first call has an effect.
+    pub fn set_cluster(&self, service: cluster::ClusterService) {
+        let _ = self.inner.cluster.set(service);
+    }
+
+    /// The cluster membership, when the config has a `cluster` section.
+    #[must_use]
+    pub fn cluster(&self) -> Option<&cluster::ClusterService> {
+        self.inner.cluster.get()
     }
 
     /// The running monitoring exporters, for `GET /monitoring`.
@@ -367,6 +387,7 @@ impl ApiState {
                 rtmp: inner.rtmp.clone(),
                 monitoring: inner.monitoring.clone(),
                 transcode_probe: inner.transcode_probe.clone(),
+                cluster: Arc::clone(&inner.cluster),
             }),
         }
     }

@@ -24,6 +24,7 @@ use crate::{
 
 mod adapters;
 mod cas;
+mod cluster;
 mod modulator;
 mod monitoring;
 mod rtmp;
@@ -348,6 +349,7 @@ impl Validator {
         self.scrambles(c);
         self.rtmp(c);
         self.transcoding(c);
+        self.cluster(c);
     }
 
     fn settings(&mut self, c: &Config) {

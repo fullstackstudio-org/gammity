@@ -9,6 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 mod cas;
+mod cluster;
 mod geoip;
 mod monitoring;
 mod mux;
@@ -16,6 +17,7 @@ mod rtmp;
 mod scte35;
 mod stats;
 pub use cas::*;
+pub use cluster::*;
 pub use geoip::*;
 pub use monitoring::*;
 pub use mux::*;
@@ -3003,6 +3005,7 @@ struct ApiTypes {
     exporter_test: ExporterTestResult,
     geoip: GeoIpStatus,
     transcoding_capabilities: gammity_transcode::Capabilities,
+    cluster: ClusterOverview,
 }
 
 /// The JSON schema of all API types (REST data and WebSocket messages).

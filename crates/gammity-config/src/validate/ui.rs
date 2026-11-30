@@ -133,7 +133,7 @@ fn is_origin(value: &str) -> bool {
 }
 
 /// An origin, optionally followed by a single `/`.
-fn is_origin_like(value: &str) -> bool {
+pub(super) fn is_origin_like(value: &str) -> bool {
     is_origin(value.strip_suffix('/').unwrap_or(value))
 }
 

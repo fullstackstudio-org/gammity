@@ -144,6 +144,43 @@ impl TlsServer {
         })
     }
 
+    /// Loads the PEM files for a listener with the `cluster` role under `cluster.tls`: it
+    /// presents `cert` and demands a client certificate that chains to `ca` (mutual TLS,
+    /// AD-45). The certificate is reloaded like that of other listeners; the CA is read once.
+    pub fn load_mtls(
+        cert: impl Into<PathBuf>,
+        key: impl Into<PathBuf>,
+        ca: impl AsRef<Path>,
+    ) -> Result<Self, String> {
+        let mut server = Self::load(cert, key)?;
+        let ca = ca.as_ref();
+        let mut roots = rustls::RootCertStore::empty();
+        for cert in CertificateDer::pem_file_iter(ca)
+            .map_err(|e| format!("cannot read the cluster CA {}: {e}", ca.display()))?
+        {
+            let cert = cert.map_err(|e| format!("invalid cluster CA {}: {e}", ca.display()))?;
+            roots
+                .add(cert)
+                .map_err(|e| format!("unusable cluster CA {}: {e}", ca.display()))?;
+        }
+        if roots.is_empty() {
+            return Err(format!("{} holds no PEM certificate", ca.display()));
+        }
+        let provider = Arc::new(default_provider());
+        let verifier =
+            rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider)
+                .build()
+                .map_err(|e| format!("cannot use the cluster CA {}: {e}", ca.display()))?;
+        let mut config = ServerConfig::builder_with_provider(Arc::new(default_provider()))
+            .with_safe_default_protocol_versions()
+            .map_err(|e| format!("no usable TLS protocol version: {e}"))?
+            .with_client_cert_verifier(verifier)
+            .with_cert_resolver(Arc::clone(&server.resolver) as Arc<dyn ResolvesServerCert>);
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        server.config = Arc::new(config);
+        Ok(server)
+    }
+
     /// Looks at the files this often instead of every [`RELOAD_POLL`].
     #[must_use]
     pub fn with_reload_interval(mut self, poll: Duration) -> Self {

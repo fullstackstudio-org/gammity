@@ -1,0 +1,529 @@
+//! Validation of the cluster section (`cluster`, AD-44..AD-47): node and group ids, roles
+//! against groups, the number of controller candidates, transport security and the
+//! listeners with the `cluster` role.
+
+use std::collections::HashMap;
+
+use super::ui::is_origin_like;
+use super::{ID_RULE, Validator, valid_id};
+use crate::model::{Cluster, ClusterRole, Config, ListenerRole, MAX_CLUSTER_NODES};
+use crate::secret::Secret;
+
+/// A literal cluster secret shorter than this is refused.
+const MIN_SECRET_LEN: usize = 16;
+/// A literal cluster secret shorter than this gets a warning.
+const GOOD_SECRET_LEN: usize = 32;
+
+impl Validator {
+    pub(super) fn cluster(&mut self, c: &Config) {
+        let has_cluster_listener = c
+            .http
+            .listeners
+            .iter()
+            .any(|l| l.roles.contains(&ListenerRole::Cluster));
+        let Some(cluster) = &c.cluster else {
+            if has_cluster_listener {
+                self.warn(
+                    "http.listeners",
+                    "a listener has the cluster role but there is no cluster section: it serves nothing on /cluster/v1/",
+                );
+            }
+            return;
+        };
+        if !has_cluster_listener {
+            self.error(
+                "http.listeners",
+                "the cluster needs a listener with the cluster role: the other nodes poll /cluster/v1/ on it",
+            );
+        }
+        self.cluster_secrets(cluster);
+        self.cluster_nodes(cluster);
+        self.cluster_groups(cluster);
+        self.cluster_transport(c, cluster);
+        self.range(
+            "cluster.dead_after_ms",
+            cluster.dead_after_ms.into(),
+            1000,
+            600_000,
+        );
+        self.range("cluster.lease_ms", cluster.lease_ms.into(), 1000, 60_000);
+    }
+
+    fn cluster_secret(&mut self, path: &str, secret: &Secret) {
+        self.secret(path, secret);
+        if let Some(text) = secret.literal() {
+            let len = text.chars().count();
+            if len < MIN_SECRET_LEN {
+                self.error(
+                    path,
+                    format!(
+                        "must be at least {MIN_SECRET_LEN} characters (better {GOOD_SECRET_LEN} or more random characters)"
+                    ),
+                );
+            } else if len < GOOD_SECRET_LEN {
+                self.warn(
+                    path,
+                    format!("use at least {GOOD_SECRET_LEN} random characters"),
+                );
+            }
+        }
+    }
+
+    fn cluster_secrets(&mut self, cluster: &Cluster) {
+        self.cluster_secret("cluster.secret", &cluster.secret);
+        if let Some(previous) = &cluster.previous_secret {
+            self.cluster_secret("cluster.previous_secret", previous);
+            if previous.raw() == cluster.secret.raw() {
+                self.warn(
+                    "cluster.previous_secret",
+                    "is the same as cluster.secret: remove it when the rotation is done",
+                );
+            }
+        }
+    }
+
+    fn cluster_nodes(&mut self, cluster: &Cluster) {
+        if !valid_id(&cluster.id) {
+            self.error("cluster.id", ID_RULE);
+        } else if cluster.own().is_none() {
+            self.error(
+                "cluster.id",
+                format!(
+                    "{:?} is not in cluster.nodes: list this node there as well",
+                    cluster.id
+                ),
+            );
+        }
+        if cluster.nodes.is_empty() {
+            self.error("cluster.nodes", "must list at least this node");
+        } else if cluster.nodes.len() > MAX_CLUSTER_NODES {
+            self.error(
+                "cluster.nodes",
+                format!(
+                    "at most {MAX_CLUSTER_NODES} nodes (got {})",
+                    cluster.nodes.len()
+                ),
+            );
+        }
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        let mut urls: HashMap<String, usize> = HashMap::new();
+        for (i, node) in cluster.nodes.iter().enumerate() {
+            let base = format!("cluster.nodes[{i}]");
+            if !valid_id(&node.id) {
+                self.error(&format!("{base}.id"), ID_RULE);
+            } else if let Some(first) = seen.insert(&node.id, i) {
+                self.error(
+                    &format!("{base}.id"),
+                    format!("id {:?} also appears in cluster.nodes[{first}]", node.id),
+                );
+            }
+            if is_origin_like(&node.url) {
+                let key = node.url.trim_end_matches('/').to_ascii_lowercase();
+                if let Some(first) = urls.insert(key, i) {
+                    self.error(
+                        &format!("{base}.url"),
+                        format!("same URL as cluster.nodes[{first}]"),
+                    );
+                }
+            } else {
+                self.error(
+                    &format!("{base}.url"),
+                    "must be an http:// or https:// URL with a host and optional port, and no path, query or user info",
+                );
+            }
+            if let Some(play) = &node.play_url
+                && !(play.starts_with("http://") || play.starts_with("https://"))
+            {
+                self.error(
+                    &format!("{base}.play_url"),
+                    "must be an http:// or https:// URL",
+                );
+            }
+            for (k, role) in node.roles.iter().enumerate() {
+                if node.roles[..k].contains(role) {
+                    self.error(
+                        &format!("{base}.roles[{k}]"),
+                        format!("role {} is listed twice", role.as_str()),
+                    );
+                }
+            }
+            if let Some(zone) = &node.zone
+                && (zone.is_empty() || zone.len() > 64 || zone.chars().any(char::is_control))
+            {
+                self.error(
+                    &format!("{base}.zone"),
+                    "must be 1 to 64 characters of single-line text",
+                );
+            }
+            if let Some(cpu) = node.capacity.cpu
+                && (!cpu.is_finite() || cpu <= 0.0)
+            {
+                self.error(
+                    &format!("{base}.capacity.cpu"),
+                    "must be a positive number of cores",
+                );
+            }
+            for (name, value) in [
+                ("mbps_in", node.capacity.mbps_in),
+                ("mbps_out", node.capacity.mbps_out),
+                ("sessions", node.capacity.sessions),
+                ("dvr_gb", node.capacity.dvr_gb),
+            ] {
+                if value == Some(0) {
+                    self.error(
+                        &format!("{base}.capacity.{name}"),
+                        "must be at least 1 (leave it out for no limit)",
+                    );
+                }
+            }
+        }
+        let controllers = cluster
+            .nodes
+            .iter()
+            .filter(|n| n.has_role(ClusterRole::Controller))
+            .count();
+        match controllers {
+            0 => self.warn(
+                "cluster.nodes",
+                "no node has the controller role: placement and shared configuration need 1, 3 or 5 controllers",
+            ),
+            1 | 3 | 5 => {}
+            2 | 4 => self.error(
+                "cluster.nodes",
+                format!(
+                    "{controllers} nodes have the controller role: an even number cannot keep a majority after a partition; use {} or {}",
+                    controllers - 1,
+                    controllers + 1
+                ),
+            ),
+            n => self.error(
+                "cluster.nodes",
+                format!("{n} nodes have the controller role: use 1, 3 or 5"),
+            ),
+        }
+    }
+
+    fn cluster_groups(&mut self, cluster: &Cluster) {
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        for (i, group) in cluster.groups.iter().enumerate() {
+            let base = format!("cluster.groups[{i}]");
+            if !valid_id(&group.id) {
+                self.error(&format!("{base}.id"), ID_RULE);
+            } else if let Some(first) = seen.insert(&group.id, i) {
+                self.error(
+                    &format!("{base}.id"),
+                    format!("id {:?} also appears in cluster.groups[{first}]", group.id),
+                );
+            }
+            if group.nodes.is_empty() {
+                self.error(&format!("{base}.nodes"), "must name at least one node");
+            }
+            for (k, member) in group.nodes.iter().enumerate() {
+                let path = format!("{base}.nodes[{k}]");
+                if group.nodes[..k].contains(member) {
+                    self.error(&path, format!("node {member:?} is listed twice"));
+                    continue;
+                }
+                let Some(node) = cluster.node(member) else {
+                    let ids: Vec<&str> = cluster.nodes.iter().map(|n| n.id.as_str()).collect();
+                    self.error(
+                        &path,
+                        super::unknown_reference(member, "a cluster node", "cluster.nodes", &ids),
+                    );
+                    continue;
+                };
+                for role in &group.roles {
+                    if !node.has_role(*role) {
+                        self.error(
+                            &path,
+                            format!(
+                                "node {member:?} lacks the role {} that the group shares: add it to the node's roles",
+                                role.as_str()
+                            ),
+                        );
+                    }
+                }
+            }
+            for (k, role) in group.roles.iter().enumerate() {
+                if group.roles[..k].contains(role) {
+                    self.error(
+                        &format!("{base}.roles[{k}]"),
+                        format!("role {} is listed twice", role.as_str()),
+                    );
+                }
+            }
+        }
+    }
+
+    fn cluster_transport(&mut self, c: &Config, cluster: &Cluster) {
+        if let Some(tls) = &cluster.tls {
+            for (name, value) in [("ca", &tls.ca), ("cert", &tls.cert), ("key", &tls.key)] {
+                if value.trim().is_empty() {
+                    self.error(&format!("cluster.tls.{name}"), "must not be empty");
+                }
+            }
+            for (i, node) in cluster.nodes.iter().enumerate() {
+                if node.url.starts_with("http://") {
+                    self.error(
+                        &format!("cluster.nodes[{i}].url"),
+                        "cluster.tls is set: node URLs must be https://",
+                    );
+                }
+            }
+            for (i, l) in c.http.listeners.iter().enumerate() {
+                if !l.roles.contains(&ListenerRole::Cluster) {
+                    continue;
+                }
+                if l.roles.len() > 1 {
+                    self.error(
+                        &format!("http.listeners[{i}].roles"),
+                        "with cluster.tls a listener with the cluster role serves only that role (it demands client certificates)",
+                    );
+                }
+                if l.tls.is_some() {
+                    self.error(
+                        &format!("http.listeners[{i}].tls"),
+                        "with cluster.tls the cluster listener uses the certificate of cluster.tls: remove this one",
+                    );
+                }
+            }
+        } else if !cluster.allow_plaintext {
+            for (i, node) in cluster.nodes.iter().enumerate() {
+                if node.url.starts_with("http://") {
+                    self.error(
+                        &format!("cluster.nodes[{i}].url"),
+                        "plain http:// between nodes needs cluster.allow_plaintext: true (private networks only) or cluster.tls",
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Issue, load_str};
+
+    const SECRET: &str = "0123456789abcdef0123456789abcdef";
+
+    fn issues(cluster: &str, listeners: &str) -> Vec<Issue> {
+        let text = format!(
+            r#"{{ "version": 1, "http": {{ "listeners": {listeners} }}, "cluster": {cluster} }}"#
+        );
+        let value: serde_json::Value = serde_json::from_str(&text).expect("json");
+        let config: crate::Config = serde_json::from_value(value).expect("model");
+        crate::validate(&config)
+    }
+
+    const LISTENERS: &str = r#"[ { "bind": "127.0.0.1:18000" },
+        { "bind": "127.0.0.1:18001", "roles": ["cluster"] } ]"#;
+
+    fn three(extra: &str) -> String {
+        format!(
+            r#"{{ "id": "a", "secret": "{SECRET}", "allow_plaintext": true, {extra}
+                "nodes": [
+                  {{ "id": "a", "url": "http://127.0.0.1:18001", "roles": ["controller", "ingest"] }},
+                  {{ "id": "b", "url": "http://127.0.0.1:18011", "roles": ["controller"] }},
+                  {{ "id": "c", "url": "http://127.0.0.1:18021", "roles": ["controller", "deliver"] }}
+                ] }}"#
+        )
+    }
+
+    fn errors(list: &[Issue]) -> Vec<String> {
+        list.iter()
+            .filter(|i| i.is_error())
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn a_valid_cluster_has_no_errors() {
+        let list = issues(&three(""), LISTENERS);
+        assert!(errors(&list).is_empty(), "{list:?}");
+        assert!(
+            load_str(&format!(
+                r#"{{ "version": 1, "http": {{ "listeners": {LISTENERS} }}, "cluster": {} }}"#,
+                three("")
+            ))
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn own_id_must_be_listed_and_ids_unique() {
+        let text = format!(
+            r#"{{ "id": "x", "secret": "{SECRET}", "allow_plaintext": true,
+                "nodes": [ {{ "id": "a", "url": "http://h1:1" }}, {{ "id": "a", "url": "http://h2:1" }} ] }}"#
+        );
+        let e = errors(&issues(&text, LISTENERS));
+        assert!(e.iter().any(|m| m.starts_with("cluster.id:")), "{e:?}");
+        assert!(
+            e.iter().any(|m| m.starts_with("cluster.nodes[1].id:")),
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn controllers_must_be_one_three_or_five() {
+        let text = format!(
+            r#"{{ "id": "a", "secret": "{SECRET}", "allow_plaintext": true,
+                "nodes": [ {{ "id": "a", "url": "http://h1:1", "roles": ["controller"] }},
+                           {{ "id": "b", "url": "http://h2:1", "roles": ["controller"] }} ] }}"#
+        );
+        let e = errors(&issues(&text, LISTENERS));
+        assert!(e.iter().any(|m| m.contains("even number")), "{e:?}");
+    }
+
+    #[test]
+    fn group_roles_must_be_held_by_members_and_members_exist() {
+        let groups = r#""groups": [ { "id": "edge", "nodes": ["c", "zz"], "roles": ["deliver"] },
+                                    { "id": "in", "nodes": ["a", "b"], "roles": ["ingest"] } ],"#;
+        let e = errors(&issues(&three(groups), LISTENERS));
+        assert!(
+            e.iter()
+                .any(|m| m.starts_with("cluster.groups[0].nodes[1]")),
+            "{e:?}"
+        );
+        assert!(
+            e.iter()
+                .any(|m| m.starts_with("cluster.groups[1].nodes[1]") && m.contains("ingest")),
+            "{e:?}"
+        );
+        assert!(
+            !e.iter()
+                .any(|m| m.starts_with("cluster.groups[0].nodes[0]")),
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn plaintext_needs_an_explicit_opt_in() {
+        let text = three("").replace(r#""allow_plaintext": true,"#, "");
+        let e = errors(&issues(&text, LISTENERS));
+        assert_eq!(e.len(), 3, "{e:?}");
+        assert!(e[0].contains("allow_plaintext"), "{e:?}");
+        let https = text.replace("http://", "https://");
+        assert!(errors(&issues(&https, LISTENERS)).is_empty());
+    }
+
+    #[test]
+    fn tls_needs_https_and_a_dedicated_listener() {
+        let tls = r#""tls": { "ca": "ca.pem", "cert": "c.pem", "key": "k.pem" },"#;
+        let listeners = r#"[ { "bind": "127.0.0.1:18001", "roles": ["cluster", "api"] } ]"#;
+        let e = errors(&issues(&three(tls), listeners));
+        assert!(e.iter().any(|m| m.contains("must be https://")), "{e:?}");
+        assert!(
+            e.iter().any(|m| m.starts_with("http.listeners[0].roles")),
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn a_cluster_listener_is_required_and_secrets_are_checked() {
+        let short = three("").replace(SECRET, "short");
+        let e = errors(&issues(&short, r#"[ { "bind": "127.0.0.1:18000" } ]"#));
+        assert!(e.iter().any(|m| m.starts_with("http.listeners:")), "{e:?}");
+        assert!(e.iter().any(|m| m.starts_with("cluster.secret:")), "{e:?}");
+    }
+
+    #[test]
+    fn at_most_64_nodes() {
+        let nodes: Vec<String> = (0..65)
+            .map(|i| format!(r#"{{ "id": "n{i}", "url": "http://h{i}:1" }}"#))
+            .collect();
+        let text = format!(
+            r#"{{ "id": "n0", "secret": "{SECRET}", "allow_plaintext": true, "nodes": [{}] }}"#,
+            nodes.join(",")
+        );
+        let e = errors(&issues(&text, LISTENERS));
+        assert!(e.iter().any(|m| m.contains("at most 64")), "{e:?}");
+    }
+
+    #[test]
+    fn a_cluster_role_without_cluster_is_a_warning() {
+        let config: crate::Config = serde_json::from_str(&format!(
+            r#"{{ "version": 1, "http": {{ "listeners": {LISTENERS} }} }}"#
+        ))
+        .expect("model");
+        let list = crate::validate(&config);
+        assert!(errors(&list).is_empty());
+        assert!(
+            list.iter()
+                .any(|i| i.path == "http.listeners" && !i.is_error())
+        );
+    }
+
+    #[test]
+    fn the_example_config_is_valid() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/cluster.json");
+        let loaded = crate::load_file(&path).expect("example loads");
+        let e = errors(&crate::validate(&loaded.config));
+        assert!(e.is_empty(), "{e:?}");
+        let cluster = loaded.config.cluster.expect("cluster");
+        assert_eq!(cluster.groups_of("edge-1"), vec!["edge".to_owned()]);
+    }
+
+    #[test]
+    fn secrets_are_redacted_and_restored() {
+        let text = three("").replace(
+            r#""allow_plaintext": true,"#,
+            r#""allow_plaintext": true, "previous_secret": "old-secret-of-enough-length-0000","#,
+        );
+        let config: crate::Config = serde_json::from_str(&format!(
+            r#"{{ "version": 1, "http": {{ "listeners": {LISTENERS} }}, "cluster": {text} }}"#
+        ))
+        .expect("model");
+        let current = serde_json::to_value(&config).expect("json");
+        let mut shown = current.clone();
+        crate::redact::redact(&mut shown);
+        assert_eq!(shown["cluster"]["secret"], crate::redact::REDACTED);
+        assert_eq!(shown["cluster"]["previous_secret"], crate::redact::REDACTED);
+        assert!(!shown.to_string().contains(SECRET));
+        let issues = crate::redact::restore(&mut shown, &current, "");
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(shown, current);
+    }
+
+    #[test]
+    fn identity_changes_need_a_restart_and_the_rest_is_live() {
+        use crate::diff::{Section, SectionAction, diff};
+        let base: crate::Config = serde_json::from_str(&format!(
+            r#"{{ "version": 1, "http": {{ "listeners": {LISTENERS} }}, "cluster": {} }}"#,
+            three("")
+        ))
+        .expect("model");
+        let mut live = base.clone();
+        if let Some(c) = live.cluster.as_mut() {
+            c.dead_after_ms = 5000;
+            c.nodes[1].zone = Some("ams".into());
+        }
+        let d = diff(&base, &live);
+        let s: Vec<_> = d
+            .sections
+            .iter()
+            .filter(|s| s.section == Section::Cluster)
+            .collect();
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].action, SectionAction::Live);
+        assert_eq!(s[0].fields, vec!["cluster.dead_after_ms", "cluster.nodes"]);
+        let mut restart = base.clone();
+        if let Some(c) = restart.cluster.as_mut() {
+            c.secret = crate::Secret::new("another-secret-of-enough-length-1");
+        }
+        let d = diff(&base, &restart);
+        assert!(d.sections.iter().any(|s| s.section == Section::Cluster
+            && s.action == SectionAction::ProcessRestartRequired
+            && s.fields == ["cluster.secret"]));
+        let mut gone = base.clone();
+        gone.cluster = None;
+        let d = diff(&base, &gone);
+        assert!(
+            d.sections
+                .iter()
+                .any(|s| s.fields == ["cluster"]
+                    && s.action == SectionAction::ProcessRestartRequired)
+        );
+        assert!(diff(&base, &base).sections.is_empty());
+    }
+}

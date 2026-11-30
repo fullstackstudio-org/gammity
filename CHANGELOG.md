@@ -7,6 +7,23 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Added
+
+- Cluster foundation: nodes that know, authenticate and watch each other. A new `cluster` section names this node
+  (`id`), the shared `secret` (and `previous_secret` during a rotation), every node of the cluster (`nodes[]`: `id`,
+  `url`, `play_url`, `roles`, `zone`, declared `capacity`), `groups[]`, optional mutual TLS (`tls { ca, cert, key }`),
+  `allow_plaintext` and the timings `dead_after_ms` and `lease_ms`. Validation checks unique ids, that this node is
+  listed, that every group member holds the group's roles, 1, 3 or 5 controllers, at most 64 nodes, and https or an
+  explicit `allow_plaintext`. Nodes talk over listeners with the new `cluster` role under `/cluster/v1/`: every
+  request and every answer is signed with HMAC-SHA256 under keys derived from the secret (HKDF), with a 30 s time
+  window and a nonce cache against replays; the secret never travels and never appears in logs, the API or the audit
+  log; cluster routes accept nothing but cluster signatures and API routes never accept them. Payloads with secrets
+  can be sealed with ChaCha20-Poly1305. Every node polls the others once a second and keeps their state (`up`,
+  `suspect`, `down`, `draining`, `incompatible`, `unauthorized`), round trip and clock skew, and fetches their stream
+  catalogue only when it changed. `GET /api/v1/cluster`, `GET /api/v1/cluster/nodes[/{id}]`, the metrics
+  `gammity_cluster_node_up`, `gammity_cluster_rtt_seconds` and `gammity_cluster_clock_skew_seconds`, and `gammity
+  cluster status`. Without a `cluster` section nothing changes. See docs/cluster.md.
+
 ## [0.3.0] - 2026-11-30
 
 ### Added

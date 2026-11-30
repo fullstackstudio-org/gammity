@@ -2177,6 +2177,246 @@
         }
       ]
     },
+    "ClusterGroupView": {
+      "description": "A group of the cluster.",
+      "properties": {
+        "id": {
+          "description": "Group id.",
+          "type": "string"
+        },
+        "nodes": {
+          "description": "Member nodes.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "roles": {
+          "description": "Shared roles.",
+          "items": {
+            "$ref": "#/$defs/ClusterRole"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "nodes",
+        "roles"
+      ],
+      "type": "object"
+    },
+    "ClusterNodeView": {
+      "description": "One node as this node sees it (`GET /api/v1/cluster/nodes`).",
+      "properties": {
+        "catalogue_streams": {
+          "description": "Streams in the last catalogue fetched from the node.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "clock_skew_ms": {
+          "description": "Estimated clock difference (node minus this node), milliseconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "clock_warning": {
+          "description": "The clock skew is above 5 s.",
+          "type": "boolean"
+        },
+        "error": {
+          "description": "Why the last poll failed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "groups": {
+          "description": "Groups the node is a member of (from the config).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "Node id.",
+          "type": "string"
+        },
+        "last_seen_ms_ago": {
+          "description": "Milliseconds since the last answer; absent when never reached.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "play_url": {
+          "description": "Play URL (from the config).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "roles": {
+          "description": "Roles (from the config).",
+          "items": {
+            "$ref": "#/$defs/ClusterRole"
+          },
+          "type": "array"
+        },
+        "rtt_ms": {
+          "description": "Round trip of the last status poll, milliseconds.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "self": {
+          "description": "Whether this is the node answering.",
+          "type": "boolean"
+        },
+        "state": {
+          "$ref": "#/$defs/NodeState",
+          "description": "State."
+        },
+        "state_since_ms": {
+          "description": "Unix milliseconds since when the node is in this state.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The last status document of the node."
+        },
+        "url": {
+          "description": "Cluster URL (from the config).",
+          "type": "string"
+        },
+        "zone": {
+          "description": "Location label (from the config).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "self",
+        "url",
+        "roles",
+        "groups",
+        "state",
+        "state_since_ms",
+        "clock_warning"
+      ],
+      "type": "object"
+    },
+    "ClusterOverview": {
+      "description": "Answer of `GET /api/v1/cluster`.",
+      "properties": {
+        "enabled": {
+          "description": "Whether this node has a `cluster` section.",
+          "type": "boolean"
+        },
+        "groups": {
+          "description": "The groups from the config.",
+          "items": {
+            "$ref": "#/$defs/ClusterGroupView"
+          },
+          "type": "array"
+        },
+        "node": {
+          "description": "This node's id.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nodes": {
+          "description": "Every node, this one first.",
+          "items": {
+            "$ref": "#/$defs/ClusterNodeView"
+          },
+          "type": "array"
+        },
+        "protocol": {
+          "description": "Cluster protocol version of this node.",
+          "type": "string"
+        },
+        "states": {
+          "description": "Nodes per state.",
+          "items": {
+            "$ref": "#/$defs/StateCount"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "enabled",
+        "protocol",
+        "states",
+        "groups",
+        "nodes"
+      ],
+      "type": "object"
+    },
+    "ClusterRole": {
+      "description": "What a node may do (AD-47). Roles are composable; a small setup gives one node all of\nthem.",
+      "oneOf": [
+        {
+          "const": "controller",
+          "description": "May be elected controller (1, 3 or 5 nodes have it).",
+          "type": "string"
+        },
+        {
+          "const": "ingest",
+          "description": "Receives sources: tuners, CAM, IP, RTMP, SRT.",
+          "type": "string"
+        },
+        {
+          "const": "transcode",
+          "description": "Runs transcoders.",
+          "type": "string"
+        },
+        {
+          "const": "dvr",
+          "description": "Records archives.",
+          "type": "string"
+        },
+        {
+          "const": "origin",
+          "description": "Keeps processed streams available for other nodes.",
+          "type": "string"
+        },
+        {
+          "const": "deliver",
+          "description": "Packages and serves streams to viewers.",
+          "type": "string"
+        },
+        {
+          "const": "balancer",
+          "description": "Redirects viewers to a delivery node (`/lb/`).",
+          "type": "string"
+        }
+      ]
+    },
     "CodecEntry": {
       "description": "One line of `ffmpeg -encoders` or `-decoders`.",
       "properties": {
@@ -2617,6 +2857,26 @@
         "restart_required",
         "warnings"
       ],
+      "type": "object"
+    },
+    "ControllerInfo": {
+      "description": "Controller state as one node sees it.",
+      "properties": {
+        "id": {
+          "description": "The node the node believes is controller.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "term": {
+          "default": 0,
+          "description": "Highest term the node has seen (0: none yet).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
       "type": "object"
     },
     "CreateUserRequest": {
@@ -4703,6 +4963,38 @@
       ],
       "type": "object"
     },
+    "GpuReport": {
+      "description": "Sessions and memory of one GPU.",
+      "properties": {
+        "index": {
+          "default": 0,
+          "description": "Index of the GPU on the node.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "memory_bytes": {
+          "default": 0,
+          "description": "Memory in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "default": "",
+          "description": "Model name.",
+          "type": "string"
+        },
+        "sessions": {
+          "default": 0,
+          "description": "Encoder/decoder sessions.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "GpuVendor": {
       "description": "GPU vendor.",
       "oneOf": [
@@ -5162,6 +5454,29 @@
         "id",
         "kind"
       ],
+      "type": "object"
+    },
+    "JobReport": {
+      "description": "A job a node runs (filled by the scheduler packages).",
+      "properties": {
+        "generation": {
+          "default": 0,
+          "description": "Generation of the assignment the node runs.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "default": "",
+          "description": "Job id (`ingest:<stream>`, `transcode:<id>`, `dvr:<stream>#<n>`).",
+          "type": "string"
+        },
+        "state": {
+          "default": "",
+          "description": "State of the job.",
+          "type": "string"
+        }
+      },
       "type": "object"
     },
     "KeyStateInfo": {
@@ -6395,6 +6710,283 @@
         "original_network_id",
         "descriptors"
       ],
+      "type": "object"
+    },
+    "NodeLoad": {
+      "description": "Load of a node.",
+      "properties": {
+        "cpu_percent": {
+          "description": "CPU use of gammity, percent of the whole machine.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "host_cpu_percent": {
+          "description": "CPU use of the whole machine, percent.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "mbps_in": {
+          "default": 0.0,
+          "description": "Bitrate received by the active inputs, Mbit/s.",
+          "format": "double",
+          "type": "number"
+        },
+        "mbps_out": {
+          "default": 0.0,
+          "description": "Bitrate sent to viewers, Mbit/s.",
+          "format": "double",
+          "type": "number"
+        },
+        "sessions": {
+          "default": 0,
+          "description": "Viewer sessions.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "streams": {
+          "default": 0,
+          "description": "Enabled streams.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "streams_onair": {
+          "default": 0,
+          "description": "Streams on air.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "NodeResources": {
+      "description": "An amount per resource (AD-47), as capacity or as usage. Absent values are unknown or\nunlimited.",
+      "properties": {
+        "cpu": {
+          "description": "CPU cores.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "dvr_gb": {
+          "description": "Archive space, GB (capacity: the declared limit or the free space; usage: the space\nthe archive takes).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gpus": {
+          "default": [],
+          "description": "GPUs (filled by the GPU manager where it runs).",
+          "items": {
+            "$ref": "#/$defs/GpuReport"
+          },
+          "type": "array"
+        },
+        "mbps_in": {
+          "description": "Incoming bandwidth, Mbit/s.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "mbps_out": {
+          "description": "Outgoing bandwidth, Mbit/s.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "sessions": {
+          "description": "Viewer sessions.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tuners": {
+          "default": [],
+          "description": "Tuners by adapter id (capacity: the node's enabled adapters; usage: those that\nenabled streams use).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "NodeState": {
+      "description": "State of a node as seen from this node (AD-46).",
+      "oneOf": [
+        {
+          "const": "up",
+          "description": "Answers its status polls.",
+          "type": "string"
+        },
+        {
+          "const": "suspect",
+          "description": "Missed two polls in a row.",
+          "type": "string"
+        },
+        {
+          "const": "down",
+          "description": "Has not answered for `cluster.dead_after_ms` (or was never reached).",
+          "type": "string"
+        },
+        {
+          "const": "draining",
+          "description": "Answers, but is moving its work away.",
+          "type": "string"
+        },
+        {
+          "const": "incompatible",
+          "description": "Answers with another major protocol version.",
+          "type": "string"
+        },
+        {
+          "const": "unauthorized",
+          "description": "Refuses this node's signature, or signs with another secret.",
+          "type": "string"
+        }
+      ]
+    },
+    "NodeStatus": {
+      "description": "The status document of a node (`GET /cluster/v1/status`), polled by every other node once\na second. Small by design: the catalogue and the DVR ranges are fetched separately and\nonly when their generation changed.",
+      "properties": {
+        "capacity": {
+          "$ref": "#/$defs/NodeResources",
+          "default": {
+            "gpus": [],
+            "tuners": []
+          },
+          "description": "Capacity per resource: declared in the config or probed."
+        },
+        "catalogue_gen": {
+          "default": 0,
+          "description": "Generation of the stream catalogue; it changes when the catalogue does.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "config_revision": {
+          "default": "",
+          "description": "Revision of the node's config.",
+          "type": "string"
+        },
+        "controller": {
+          "$ref": "#/$defs/ControllerInfo",
+          "default": {
+            "term": 0
+          },
+          "description": "The controller term and who the node believes is controller."
+        },
+        "draining": {
+          "default": false,
+          "description": "Whether the node is moving its work away.",
+          "type": "boolean"
+        },
+        "dvr_gen": {
+          "default": 0,
+          "description": "Generation of the DVR range table.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "groups": {
+          "default": [],
+          "description": "Groups the node is a member of.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "jobs": {
+          "default": [],
+          "description": "The jobs the node runs, with their generation.",
+          "items": {
+            "$ref": "#/$defs/JobReport"
+          },
+          "type": "array"
+        },
+        "load": {
+          "$ref": "#/$defs/NodeLoad",
+          "default": {
+            "mbps_in": 0.0,
+            "mbps_out": 0.0,
+            "sessions": 0,
+            "streams": 0,
+            "streams_onair": 0
+          },
+          "description": "Current load."
+        },
+        "node": {
+          "default": "",
+          "description": "Node id.",
+          "type": "string"
+        },
+        "now_ms": {
+          "default": 0,
+          "description": "The node's clock (Unix milliseconds) when it answered; gives the clock skew.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "protocol": {
+          "default": "",
+          "description": "Cluster protocol version, `major.minor`; another major version is `incompatible`.",
+          "type": "string"
+        },
+        "roles": {
+          "default": [],
+          "description": "Roles of the node (from its config).",
+          "items": {
+            "$ref": "#/$defs/ClusterRole"
+          },
+          "type": "array"
+        },
+        "uptime_s": {
+          "default": 0,
+          "description": "Seconds since the node started.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "usage": {
+          "$ref": "#/$defs/NodeResources",
+          "default": {
+            "gpus": [],
+            "tuners": []
+          },
+          "description": "Usage per resource."
+        },
+        "version": {
+          "default": "",
+          "description": "gammity version.",
+          "type": "string"
+        },
+        "zone": {
+          "description": "Location label.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "OcrInfo": {
@@ -10531,6 +11123,26 @@
       ],
       "type": "object"
     },
+    "StateCount": {
+      "description": "How many nodes are in one state.",
+      "properties": {
+        "count": {
+          "description": "Number of nodes.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/NodeState",
+          "description": "The state."
+        }
+      },
+      "required": [
+        "state",
+        "count"
+      ],
+      "type": "object"
+    },
     "StreamCounters": {
       "description": "Datapath counters of a stream.",
       "properties": {
@@ -12416,6 +13028,9 @@
     "client_message": {
       "$ref": "#/$defs/ClientMessage"
     },
+    "cluster": {
+      "$ref": "#/$defs/ClusterOverview"
+    },
     "config_status": {
       "$ref": "#/$defs/ConfigStatus"
     },
@@ -12660,7 +13275,8 @@
     "monitoring_status",
     "exporter_test",
     "geoip",
-    "transcoding_capabilities"
+    "transcoding_capabilities",
+    "cluster"
   ],
   "title": "gammity API",
   "type": "object"

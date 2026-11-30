@@ -394,7 +394,45 @@ pub fn render(api: &ApiState) -> String {
     if let Some(rtmp) = api.rtmp() {
         render_rtmp(&rtmp.snapshot(), &mut out);
     }
+    if let Some(cluster) = api.cluster() {
+        render_cluster(&cluster.view(), &mut out);
+    }
     out
+}
+
+/// Cluster families (AD-46). Label: `node`, the ids of `cluster.nodes` (bounded by the
+/// config); this node itself is not listed.
+fn render_cluster(view: &crate::cluster::view::ClusterView, out: &mut String) {
+    let mut up = gauge(
+        "gammity_cluster_node_up",
+        "Whether a cluster node answers its status polls (1: up or draining).",
+    );
+    let mut rtt = gauge(
+        "gammity_cluster_rtt_seconds",
+        "Round trip of the last status poll of a cluster node.",
+    );
+    let mut skew = gauge(
+        "gammity_cluster_clock_skew_seconds",
+        "Estimated clock difference of a cluster node (node minus this node).",
+    );
+    for (id, peer) in view.peers() {
+        let labels = [("node", id.as_str())];
+        let answering = matches!(
+            peer.state,
+            crate::dto::NodeState::Up | crate::dto::NodeState::Draining
+        );
+        up.add(&labels, flag(answering));
+        if let Some(d) = peer.rtt {
+            rtt.add(&labels, d.as_secs_f64());
+        }
+        if let Some(ms) = peer.skew_ms {
+            #[allow(clippy::cast_precision_loss)]
+            skew.add(&labels, ms as f64 / 1000.0);
+        }
+    }
+    for family in [&up, &rtt, &skew] {
+        family.render(out);
+    }
 }
 
 /// RTMP ingest families. Labels: `stream` and `input` (ids from the config); no client

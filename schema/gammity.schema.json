@@ -1608,6 +1608,219 @@
       ],
       "type": "string"
     },
+    "Cluster": {
+      "additionalProperties": false,
+      "description": "The cluster this node belongs to.",
+      "properties": {
+        "allow_plaintext": {
+          "description": "Allow `http://` node URLs without `tls`. Node-to-node traffic is then readable on the\nnetwork (requests stay signed): only for a private network.",
+          "type": "boolean"
+        },
+        "dead_after_ms": {
+          "default": 4000,
+          "description": "A node that has not answered for this long is `down`. Default: 4000.",
+          "format": "uint32",
+          "maximum": 600000,
+          "minimum": 1000,
+          "type": "integer"
+        },
+        "groups": {
+          "description": "Sets of nodes that share work for some roles. A role in a group must be held by every\nmember.",
+          "items": {
+            "$ref": "#/$defs/ClusterGroup"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "The id of this node; it must be one of `nodes[].id`. Changing it needs a restart.",
+          "type": "string"
+        },
+        "lease_ms": {
+          "default": 3000,
+          "description": "Length of a controller lease (used by the controller election). Default: 3000.",
+          "format": "uint32",
+          "maximum": 60000,
+          "minimum": 1000,
+          "type": "integer"
+        },
+        "nodes": {
+          "description": "Every node of the cluster, this one included (at most 64).",
+          "items": {
+            "$ref": "#/$defs/ClusterNode"
+          },
+          "type": "array"
+        },
+        "previous_secret": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The secret before a rotation: requests signed with it are still accepted (and are\nanswered with the current one), so nodes can be switched one by one."
+        },
+        "secret": {
+          "$ref": "#/$defs/Secret",
+          "description": "The shared cluster secret (`${env:NAME}` recommended). Every node-to-node request is\nsigned with keys derived from it; it never travels over the network. Whoever holds it\nhas full access to the cluster, so treat it like a root credential. At least 32\ncharacters. Changing it needs a restart."
+        },
+        "tls": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClusterTls"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Mutual TLS for the cluster listeners and the cluster client: listeners with the\n`cluster` role present `cert` and require a client certificate that chains to `ca`;\nthe client presents the same certificate and verifies peers against `ca`."
+        }
+      },
+      "required": [
+        "id",
+        "secret",
+        "nodes"
+      ],
+      "type": "object"
+    },
+    "ClusterGroup": {
+      "additionalProperties": false,
+      "description": "A named set of nodes that share work for some roles.",
+      "properties": {
+        "id": {
+          "description": "Group id, unique among the groups.",
+          "type": "string"
+        },
+        "nodes": {
+          "description": "The member nodes, by id.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "roles": {
+          "description": "The roles the group shares; every member must hold each of them.",
+          "items": {
+            "$ref": "#/$defs/ClusterRole"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "nodes"
+      ],
+      "type": "object"
+    },
+    "ClusterNode": {
+      "additionalProperties": false,
+      "description": "One node of the cluster.",
+      "properties": {
+        "capacity": {
+          "$ref": "#/$defs/NodeCapacity",
+          "description": "Declared limits per resource; what is not declared is probed or unlimited."
+        },
+        "id": {
+          "description": "Node id, unique in the cluster (letters, digits, `-`, `_`, `.`).",
+          "type": "string"
+        },
+        "play_url": {
+          "description": "Base URL viewers use to reach the node (redirects of the balancer and of catch-up);\ndefault: none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "roles": {
+          "description": "What the node may do.",
+          "items": {
+            "$ref": "#/$defs/ClusterRole"
+          },
+          "type": "array"
+        },
+        "url": {
+          "description": "Base URL of the node's cluster listener, for example `https://10.0.0.11:8443`.",
+          "type": "string"
+        },
+        "zone": {
+          "description": "Location label (a site or a data centre), for placement and the balancer.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "url"
+      ],
+      "type": "object"
+    },
+    "ClusterRole": {
+      "description": "What a node may do (AD-47). Roles are composable; a small setup gives one node all of\nthem.",
+      "oneOf": [
+        {
+          "const": "controller",
+          "description": "May be elected controller (1, 3 or 5 nodes have it).",
+          "type": "string"
+        },
+        {
+          "const": "ingest",
+          "description": "Receives sources: tuners, CAM, IP, RTMP, SRT.",
+          "type": "string"
+        },
+        {
+          "const": "transcode",
+          "description": "Runs transcoders.",
+          "type": "string"
+        },
+        {
+          "const": "dvr",
+          "description": "Records archives.",
+          "type": "string"
+        },
+        {
+          "const": "origin",
+          "description": "Keeps processed streams available for other nodes.",
+          "type": "string"
+        },
+        {
+          "const": "deliver",
+          "description": "Packages and serves streams to viewers.",
+          "type": "string"
+        },
+        {
+          "const": "balancer",
+          "description": "Redirects viewers to a delivery node (`/lb/`).",
+          "type": "string"
+        }
+      ]
+    },
+    "ClusterTls": {
+      "additionalProperties": false,
+      "description": "Mutual TLS material for the cluster (PEM files).",
+      "properties": {
+        "ca": {
+          "description": "The CA (PEM) that every node certificate must chain to.",
+          "type": "string"
+        },
+        "cert": {
+          "description": "This node's certificate chain (PEM).",
+          "type": "string"
+        },
+        "key": {
+          "description": "This node's private key (PEM file path).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ca",
+        "cert",
+        "key"
+      ],
+      "type": "object"
+    },
     "CodeRate": {
       "description": "Terrestrial code rate.",
       "oneOf": [
@@ -5234,6 +5447,11 @@
           "const": "play",
           "description": "Stream delivery (HTTP-TS, HLS, DASH, preview).",
           "type": "string"
+        },
+        {
+          "const": "cluster",
+          "description": "Node-to-node traffic of the cluster (`/cluster/v1/`, AD-45): only requests signed with\nthe cluster secret. Never part of the default roles; needs a `cluster` section.",
+          "type": "string"
         }
       ]
     },
@@ -6130,6 +6348,58 @@
           "type": "string"
         }
       ]
+    },
+    "NodeCapacity": {
+      "additionalProperties": false,
+      "description": "Declared capacity of a node (AD-47). Every field is optional.",
+      "properties": {
+        "cpu": {
+          "description": "CPU cores available to gammity (default: the cores of the machine).",
+          "format": "double",
+          "minimum": 0.1,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "dvr_gb": {
+          "description": "Archive space, GB (default: the free space of the archive filesystem).",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "mbps_in": {
+          "description": "Incoming bandwidth, Mbit/s.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "mbps_out": {
+          "description": "Outgoing bandwidth, Mbit/s.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sessions": {
+          "description": "Viewer sessions.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "Offset": {
       "additionalProperties": false,
@@ -10783,6 +11053,17 @@
         "$ref": "#/$defs/Cas"
       },
       "type": "array"
+    },
+    "cluster": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Cluster"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The cluster this node belongs to (AD-44..AD-47). Without it gammity is a single\nserver."
     },
     "epg": {
       "$ref": "#/$defs/EpgConfig",

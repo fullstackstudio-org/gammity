@@ -1,0 +1,415 @@
+//! Multi-node test harness (task 15.1): starts N `gammity run` processes on loopback, each
+//! with a generated config, data directory and ports (all >= 18000), and can partition them
+//! through the test-only fault hook of the cluster client (`GAMMITY_CLUSTER_FAULTS`): every
+//! node gets a fault file, and the node drops its traffic to the node ids listed there.
+//!
+//! Every node has an API listener (role `api`, loopback, no users: the loopback client is an
+//! administrator) and a cluster listener (role `cluster`). The processes are killed and the
+//! directories removed when the [`TestCluster`] is dropped.
+
+#![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+/// The cluster secret of the generated configs (test value only).
+pub const SECRET: &str = "test-cluster-secret-0123456789abcdef";
+
+/// Lowest port the harness uses.
+const PORT_BASE: u16 = 18_000;
+/// The next port to try, shared by all clusters of one test binary.
+static NEXT_PORT: AtomicU16 = AtomicU16::new(0);
+
+/// A free loopback port >= [`PORT_BASE`].
+pub fn free_port() -> u16 {
+    if NEXT_PORT.load(Ordering::Relaxed) == 0 {
+        // Spread concurrent test binaries over the range.
+        let offset = u16::try_from(std::process::id() % 400).unwrap_or(0) * 50;
+        let _ =
+            NEXT_PORT.compare_exchange(0, PORT_BASE + offset, Ordering::Relaxed, Ordering::Relaxed);
+    }
+    loop {
+        let mut port = NEXT_PORT.fetch_add(1, Ordering::Relaxed);
+        if !(PORT_BASE..=64_000).contains(&port) {
+            NEXT_PORT.store(PORT_BASE + 1, Ordering::Relaxed);
+            port = PORT_BASE;
+        }
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+}
+
+/// Mutual TLS material for the whole cluster, as PEM files in a directory.
+#[derive(Debug, Clone)]
+pub struct TlsFiles {
+    /// The CA certificate.
+    pub ca: PathBuf,
+    /// Per node: certificate and key.
+    pub nodes: Vec<(PathBuf, PathBuf)>,
+}
+
+impl TlsFiles {
+    /// A CA and one certificate per node (SANs `localhost` and `127.0.0.1`, server and client
+    /// use), written under `dir`.
+    pub fn generate(dir: &Path, nodes: usize) -> Self {
+        use rcgen::{
+            BasicConstraints, CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa,
+            KeyPair, KeyUsagePurpose,
+        };
+        std::fs::create_dir_all(dir).unwrap();
+        let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        ca_params.key_usages = vec![
+            KeyUsagePurpose::KeyCertSign,
+            KeyUsagePurpose::DigitalSignature,
+            KeyUsagePurpose::CrlSign,
+        ];
+        let ca = CertifiedIssuer::self_signed(ca_params, KeyPair::generate().unwrap()).unwrap();
+        let ca_path = dir.join("ca.pem");
+        std::fs::write(&ca_path, ca.pem()).unwrap();
+        let mut out = Vec::new();
+        for i in 0..nodes {
+            let mut params =
+                CertificateParams::new(vec!["localhost".to_owned(), "127.0.0.1".to_owned()])
+                    .unwrap();
+            params.extended_key_usages = vec![
+                ExtendedKeyUsagePurpose::ServerAuth,
+                ExtendedKeyUsagePurpose::ClientAuth,
+            ];
+            let key = KeyPair::generate().unwrap();
+            let cert = params.signed_by(&key, &ca).unwrap();
+            let cert_path = dir.join(format!("n{i}.pem"));
+            let key_path = dir.join(format!("n{i}.key"));
+            std::fs::write(&cert_path, cert.pem()).unwrap();
+            std::fs::write(&key_path, key.serialize_pem()).unwrap();
+            out.push((cert_path, key_path));
+        }
+        Self {
+            ca: ca_path,
+            nodes: out,
+        }
+    }
+}
+
+/// How to build a cluster.
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    /// Per node index: a secret other than [`SECRET`].
+    pub secrets: Vec<(usize, String)>,
+    /// Mutual TLS for the cluster links.
+    pub tls: bool,
+    /// `cluster.dead_after_ms` (default 2000 in the harness).
+    pub dead_after_ms: Option<u32>,
+    /// Extra top-level config keys per node (merged into the generated config).
+    pub extra: Vec<(usize, Value)>,
+}
+
+/// One gammity process.
+#[derive(Debug)]
+pub struct Node {
+    /// Node id (`n0`, `n1`, ...).
+    pub id: String,
+    /// Port of the API listener.
+    pub api_port: u16,
+    /// Port of the cluster listener.
+    pub cluster_port: u16,
+    /// Directory of the config, data and fault file.
+    pub dir: PathBuf,
+    /// The fault file of the node.
+    pub faults: PathBuf,
+    child: Option<Child>,
+}
+
+impl Node {
+    /// Address of the API listener.
+    pub fn api(&self) -> SocketAddr {
+        SocketAddr::from(([127, 0, 0, 1], self.api_port))
+    }
+
+    /// Address of the cluster listener.
+    pub fn cluster_addr(&self) -> SocketAddr {
+        SocketAddr::from(([127, 0, 0, 1], self.cluster_port))
+    }
+
+    /// The config file.
+    pub fn config_path(&self) -> PathBuf {
+        self.dir.join("gammity.json")
+    }
+
+    /// The log of the process (stderr and stdout).
+    pub fn log(&self) -> String {
+        std::fs::read_to_string(self.dir.join("gammity.log")).unwrap_or_default()
+    }
+}
+
+/// N gammity processes that form a cluster.
+#[derive(Debug)]
+pub struct TestCluster {
+    /// The nodes, by index.
+    pub nodes: Vec<Node>,
+    root: PathBuf,
+}
+
+/// A small HTTP/1.1 answer.
+#[derive(Debug, Clone)]
+pub struct Reply {
+    /// Status code.
+    pub status: u16,
+    /// Header lines, lowercase names.
+    pub headers: Vec<(String, String)>,
+    /// Body text.
+    pub body: String,
+}
+
+impl Reply {
+    /// The body as JSON.
+    pub fn json(&self) -> Value {
+        serde_json::from_str(&self.body).unwrap_or(Value::Null)
+    }
+
+    /// A header value.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// A plain-HTTP GET with extra headers.
+pub fn get(addr: SocketAddr, path: &str, headers: &[(&str, &str)]) -> Option<Reply> {
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).ok()?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .ok()?;
+    let mut head = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
+    for (n, v) in headers {
+        head.push_str(&format!("{n}: {v}\r\n"));
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes()).ok()?;
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).ok()?;
+    let text = String::from_utf8_lossy(&response).into_owned();
+    let (head, body) = text.split_once("\r\n\r\n")?;
+    let mut lines = head.lines();
+    let status = lines.next()?.split(' ').nth(1)?.parse().ok()?;
+    let headers = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(n, v)| (n.trim().to_ascii_lowercase(), v.trim().to_owned()))
+        .collect();
+    Some(Reply {
+        status,
+        headers,
+        body: body.to_owned(),
+    })
+}
+
+impl TestCluster {
+    /// Starts `n` nodes (`n0`..) that all have the controller role and wait until every API
+    /// answers. `tag` names the directory.
+    pub fn start(tag: &str, n: usize, options: &Options) -> Self {
+        let root =
+            std::env::temp_dir().join(format!("gammity-cluster-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let tls = options
+            .tls
+            .then(|| TlsFiles::generate(&root.join("tls"), n));
+        let ports: Vec<(u16, u16)> = (0..n).map(|_| (free_port(), free_port())).collect();
+        let scheme = if options.tls { "https" } else { "http" };
+        let nodes_json: Vec<Value> = ports
+            .iter()
+            .enumerate()
+            .map(|(i, (_, cp))| {
+                json!({
+                    "id": format!("n{i}"),
+                    "url": format!("{scheme}://127.0.0.1:{cp}"),
+                    "roles": if n % 2 == 1 || i + 1 < n { json!(["controller", "ingest"]) } else { json!(["ingest"]) },
+                })
+            })
+            .collect();
+        let mut nodes = Vec::new();
+        for (i, (api_port, cluster_port)) in ports.iter().copied().enumerate() {
+            let id = format!("n{i}");
+            let dir = root.join(&id);
+            std::fs::create_dir_all(&dir).unwrap();
+            let faults = dir.join("faults");
+            std::fs::write(&faults, "").unwrap();
+            let secret = options
+                .secrets
+                .iter()
+                .find(|(k, _)| *k == i)
+                .map_or_else(|| SECRET.to_owned(), |(_, s)| s.clone());
+            let mut cluster = json!({
+                "id": id,
+                "secret": secret,
+                "dead_after_ms": options.dead_after_ms.unwrap_or(2000),
+                "nodes": nodes_json,
+            });
+            if let Some(tls) = &tls {
+                cluster["tls"] = json!({
+                    "ca": tls.ca,
+                    "cert": tls.nodes[i].0,
+                    "key": tls.nodes[i].1,
+                });
+            } else {
+                cluster["allow_plaintext"] = json!(true);
+            }
+            let mut config = json!({
+                "version": 1,
+                "settings": { "data_dir": dir.join("data") },
+                "http": { "listeners": [
+                    { "bind": format!("127.0.0.1:{api_port}"), "roles": ["api"] },
+                    { "bind": format!("127.0.0.1:{cluster_port}"), "roles": ["cluster"] }
+                ] },
+                "cluster": cluster,
+            });
+            for (k, extra) in &options.extra {
+                if *k == i
+                    && let (Some(obj), Some(more)) = (config.as_object_mut(), extra.as_object())
+                {
+                    for (key, value) in more {
+                        obj.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+            std::fs::write(
+                dir.join("gammity.json"),
+                serde_json::to_string_pretty(&config).unwrap(),
+            )
+            .unwrap();
+            let mut node = Node {
+                id,
+                api_port,
+                cluster_port,
+                dir,
+                faults,
+                child: None,
+            };
+            node.child = Some(spawn(&node));
+            nodes.push(node);
+        }
+        let cluster = Self { nodes, root };
+        for node in &cluster.nodes {
+            cluster.wait_healthy(node);
+        }
+        cluster
+    }
+
+    fn wait_healthy(&self, node: &Node) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            if get(node.api(), "/api/v1/health", &[]).is_some_and(|r| r.status == 200) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("node {} did not start:\n{}", node.id, node.log());
+    }
+
+    /// `GET /api/v1/cluster/nodes` of node `i`.
+    pub fn nodes_view(&self, i: usize) -> Value {
+        get(self.nodes[i].api(), "/api/v1/cluster/nodes", &[])
+            .map(|r| r.json()["data"].clone())
+            .unwrap_or(Value::Null)
+    }
+
+    /// The state node `observer` sees for node `target`.
+    pub fn state(&self, observer: usize, target: usize) -> Option<String> {
+        let id = format!("n{target}");
+        self.nodes_view(observer)
+            .as_array()?
+            .iter()
+            .find(|n| n["id"] == id.as_str())?["state"]
+            .as_str()
+            .map(str::to_owned)
+    }
+
+    /// Waits until `f` holds, polling every 100 ms; panics with the views after `timeout`.
+    pub fn wait_until(&self, what: &str, timeout: Duration, f: impl Fn(&Self) -> bool) -> Duration {
+        let started = Instant::now();
+        while started.elapsed() < timeout {
+            if f(self) {
+                return started.elapsed();
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let views: Vec<String> = (0..self.nodes.len())
+            .map(|i| format!("n{i}: {}", self.nodes_view(i)))
+            .collect();
+        panic!("timed out waiting for {what}:\n{}", views.join("\n"));
+    }
+
+    /// Whether every node sees every other node in `state`.
+    pub fn all_see(&self, state: &str) -> bool {
+        let n = self.nodes.len();
+        (0..n).all(|o| {
+            (0..n)
+                .filter(|&t| t != o)
+                .all(|t| self.state(o, t).as_deref() == Some(state))
+        })
+    }
+
+    /// Cuts the network between the nodes of `a` and those of `b` (both directions).
+    pub fn partition(&self, a: &[usize], b: &[usize]) {
+        let ids = |set: &[usize]| -> String { set.iter().map(|i| format!("n{i}\n")).collect() };
+        for &i in a {
+            std::fs::write(&self.nodes[i].faults, ids(b)).unwrap();
+        }
+        for &i in b {
+            std::fs::write(&self.nodes[i].faults, ids(a)).unwrap();
+        }
+    }
+
+    /// Ends every partition.
+    pub fn heal(&self) {
+        for node in &self.nodes {
+            std::fs::write(&node.faults, "").unwrap();
+        }
+    }
+
+    /// The directory of the cluster (configs, data, TLS material).
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Stops node `i` (kills the process).
+    pub fn stop(&mut self, i: usize) {
+        if let Some(mut child) = self.nodes[i].child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn spawn(node: &Node) -> Child {
+    let log = std::fs::File::create(node.dir.join("gammity.log")).unwrap();
+    let err = log.try_clone().unwrap();
+    Command::new(env!("CARGO_BIN_EXE_gammity"))
+        .args(["run", "-c"])
+        .arg(node.config_path())
+        .env("GAMMITY_CLUSTER_FAULTS", &node.faults)
+        .env("RUST_LOG", "info")
+        .stdin(Stdio::null())
+        .stdout(log)
+        .stderr(err)
+        .spawn()
+        .expect("spawn gammity")
+}
+
+impl Drop for TestCluster {
+    fn drop(&mut self) {
+        for i in 0..self.nodes.len() {
+            self.stop(i);
+        }
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}

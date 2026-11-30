@@ -1,0 +1,223 @@
+//! The status document of this node (AD-46, AD-47): identity, roles and groups, load, and
+//! capacity and usage per resource. Built once per heartbeat tick from in-memory state (the
+//! stats hub's rows and sessions, the config), so answering a poll does no work beyond
+//! filling in the clock.
+
+use gammity_config::model::{Cluster, Config, Input};
+
+use crate::dto::{
+    ControllerInfo, NodeLoad, NodeResources, NodeStatus, SessionInfo, StreamRow, StreamState,
+};
+
+use super::view::PROTOCOL;
+
+/// What the status is made from.
+#[derive(Debug, Clone, Copy)]
+pub struct LocalFacts<'a> {
+    /// The running config.
+    pub config: &'a Config,
+    /// Its cluster section.
+    pub cluster: &'a Cluster,
+    /// The stream rows of the stats hub.
+    pub rows: &'a [StreamRow],
+    /// The live viewer sessions.
+    pub sessions: &'a [SessionInfo],
+    /// CPU use of gammity, percent of the machine.
+    pub cpu_percent: Option<f32>,
+    /// CPU use of the machine, percent.
+    pub host_cpu_percent: Option<f32>,
+    /// CPU cores of the machine.
+    pub cores: usize,
+    /// Free space of the archive filesystem, GB, when known.
+    pub dvr_free_gb: Option<f64>,
+    /// Generation of the local catalogue.
+    pub catalogue_gen: u64,
+    /// Generation of the local DVR range table.
+    pub dvr_gen: u64,
+    /// Revision of the running config (short form).
+    pub revision: &'a str,
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn mbps(bps: u64) -> f64 {
+    (bps as f64 / 1_000_000.0 * 1000.0).round() / 1000.0
+}
+
+/// The status document (without the clock and uptime, see [`stamp`]).
+#[must_use]
+pub fn build(f: &LocalFacts<'_>) -> NodeStatus {
+    let own = f.cluster.own();
+    let declared = own.map(|n| n.capacity.clone()).unwrap_or_default();
+    #[allow(clippy::cast_precision_loss)]
+    let cores = f.cores.max(1) as f64;
+    let enabled_adapters: Vec<String> = f
+        .config
+        .adapters
+        .iter()
+        .filter(|a| a.enabled)
+        .map(|a| a.id.clone())
+        .collect();
+    let running = |id: &str| {
+        f.rows
+            .iter()
+            .find(|r| r.id == id)
+            .is_some_and(|r| !matches!(r.status, StreamState::Off | StreamState::Idle))
+    };
+    let mut tuners_in_use: Vec<String> = Vec::new();
+    for s in f
+        .config
+        .streams
+        .iter()
+        .filter(|s| s.enabled && running(&s.id))
+    {
+        for input in &s.inputs {
+            if let Input::Dvb(d) = input
+                && input.enabled()
+                && enabled_adapters.contains(&d.adapter)
+                && !tuners_in_use.contains(&d.adapter)
+            {
+                tuners_in_use.push(d.adapter.clone());
+            }
+        }
+    }
+    let in_bps: u64 = f
+        .rows
+        .iter()
+        .filter(|r| r.enabled)
+        .map(|r| r.input_bitrate_bps)
+        .sum();
+    let out_bps: u64 = f.sessions.iter().map(|s| s.bitrate_bps).sum();
+    let sessions = u32::try_from(f.sessions.len()).unwrap_or(u32::MAX);
+    let streams = u32::try_from(f.rows.iter().filter(|r| r.enabled).count()).unwrap_or(u32::MAX);
+    let onair = u32::try_from(
+        f.rows
+            .iter()
+            .filter(|r| r.status == StreamState::Onair)
+            .count(),
+    )
+    .unwrap_or(u32::MAX);
+    NodeStatus {
+        protocol: PROTOCOL.to_owned(),
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        node: f.cluster.id.clone(),
+        now_ms: 0,
+        uptime_s: 0,
+        roles: own.map(|n| n.roles.clone()).unwrap_or_default(),
+        groups: f.cluster.groups_of(&f.cluster.id),
+        zone: own.and_then(|n| n.zone.clone()),
+        draining: false,
+        controller: ControllerInfo::default(),
+        load: NodeLoad {
+            cpu_percent: f.cpu_percent,
+            host_cpu_percent: f.host_cpu_percent,
+            mbps_in: mbps(in_bps),
+            mbps_out: mbps(out_bps),
+            sessions,
+            streams,
+            streams_onair: onair,
+        },
+        capacity: NodeResources {
+            cpu: Some(declared.cpu.unwrap_or(cores)),
+            mbps_in: declared.mbps_in.map(f64::from),
+            mbps_out: declared.mbps_out.map(f64::from),
+            sessions: declared.sessions,
+            dvr_gb: declared.dvr_gb.map(f64::from).or(f.dvr_free_gb),
+            tuners: enabled_adapters,
+            gpus: Vec::new(),
+        },
+        usage: NodeResources {
+            cpu: f
+                .cpu_percent
+                .map(|p| (f64::from(p) / 100.0 * cores * 100.0).round() / 100.0),
+            mbps_in: Some(mbps(in_bps)),
+            mbps_out: Some(mbps(out_bps)),
+            sessions: Some(sessions),
+            dvr_gb: None,
+            tuners: tuners_in_use,
+            gpus: Vec::new(),
+        },
+        jobs: Vec::new(),
+        config_revision: f.revision.to_owned(),
+        catalogue_gen: f.catalogue_gen,
+        dvr_gen: f.dvr_gen,
+    }
+}
+
+/// `status` with the clock and uptime of the moment it is sent.
+#[must_use]
+pub fn stamp(mut status: NodeStatus, now_ms: u64, uptime_s: u64) -> NodeStatus {
+    status.now_ms = now_ms;
+    status.uptime_s = uptime_s;
+    status
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn config() -> Config {
+        let text = r#"{ "version": 1,
+            "adapters": [ { "id": "sat1", "tune": { "system": "dvbs2", "frequency_mhz": 11000, "polarization": "h", "symbol_rate": 27500 } },
+                          { "id": "sat2", "tune": { "system": "dvbs2", "frequency_mhz": 12000, "polarization": "h", "symbol_rate": 27500 } } ],
+            "streams": [
+              { "id": "a", "inputs": [ { "id": "i1", "type": "dvb", "adapter": "sat1", "pnr": 1 } ] },
+              { "id": "b", "inputs": [ { "id": "i1", "type": "udp", "address": "239.255.0.1" } ] } ],
+            "cluster": { "id": "n1", "secret": "0123456789abcdef0123456789abcdef", "allow_plaintext": true,
+              "nodes": [ { "id": "n1", "url": "http://127.0.0.1:18001", "roles": ["ingest"], "zone": "ams",
+                           "capacity": { "mbps_out": 1000, "sessions": 50 } } ],
+              "groups": [ { "id": "in", "nodes": ["n1"], "roles": ["ingest"] } ] } }"#;
+        serde_json::from_str(text).unwrap()
+    }
+
+    fn row(id: &str, status: StreamState, input_bps: u64) -> StreamRow {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": id, "tags": [], "enabled": true, "status": status,
+            "inputs_total": 1, "inputs_up": 1, "outputs_total": 0, "outputs_running": 0,
+            "bitrate_bps": input_bps, "input_bitrate_bps": input_bps, "cc_errors": 0,
+            "cc_errors_1m": 0, "scrambled": false, "subtitles": false, "sessions": 0,
+            "restarts": 0
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn capacity_and_usage_per_resource() {
+        let config = config();
+        let cluster = config.cluster.clone().unwrap();
+        let rows = [
+            row("a", StreamState::Onair, 4_000_000),
+            row("b", StreamState::Error, 0),
+        ];
+        let s = build(&LocalFacts {
+            config: &config,
+            cluster: &cluster,
+            rows: &rows,
+            sessions: &[],
+            cpu_percent: Some(25.0),
+            host_cpu_percent: Some(50.0),
+            cores: 8,
+            dvr_free_gb: Some(120.5),
+            catalogue_gen: 3,
+            dvr_gen: 0,
+            revision: "abc",
+        });
+        assert_eq!(s.node, "n1");
+        assert_eq!(s.protocol, PROTOCOL);
+        assert_eq!(s.groups, vec!["in".to_owned()]);
+        assert_eq!(s.zone.as_deref(), Some("ams"));
+        assert_eq!(s.capacity.cpu, Some(8.0));
+        assert_eq!(s.capacity.mbps_out, Some(1000.0));
+        assert_eq!(s.capacity.sessions, Some(50));
+        assert_eq!(s.capacity.dvr_gb, Some(120.5));
+        assert_eq!(s.capacity.tuners, vec!["sat1", "sat2"]);
+        assert_eq!(s.usage.tuners, vec!["sat1"]);
+        assert_eq!(s.usage.cpu, Some(2.0));
+        assert_eq!(s.load.mbps_in, 4.0);
+        assert_eq!(s.load.streams, 2);
+        assert_eq!(s.load.streams_onair, 1);
+        assert_eq!(s.catalogue_gen, 3);
+        let stamped = stamp(s, 99, 7);
+        assert_eq!((stamped.now_ms, stamped.uptime_s), (99, 7));
+    }
+}

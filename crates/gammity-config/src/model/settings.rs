@@ -325,6 +325,9 @@ pub enum ListenerRole {
     Ui,
     /// Stream delivery (HTTP-TS, HLS, DASH, preview).
     Play,
+    /// Node-to-node traffic of the cluster (`/cluster/v1/`, AD-45): only requests signed with
+    /// the cluster secret. Never part of the default roles; needs a `cluster` section.
+    Cluster,
 }
 
 /// One HTTP listener.

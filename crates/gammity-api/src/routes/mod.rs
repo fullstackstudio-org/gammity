@@ -4,6 +4,7 @@ pub(crate) mod adapters;
 pub(crate) mod audit;
 pub(crate) mod bulk;
 pub(crate) mod cas;
+pub(crate) mod cluster;
 pub(crate) mod config;
 pub(crate) mod epg;
 pub(crate) mod geoip;

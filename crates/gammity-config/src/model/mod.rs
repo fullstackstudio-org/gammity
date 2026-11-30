@@ -4,6 +4,7 @@
 mod adapter;
 mod auth;
 mod cas;
+mod cluster;
 mod defaults;
 mod epg;
 mod input;
@@ -40,6 +41,9 @@ pub use cas::{
     CasFail, CiDescramble, Descramble, Ecmg, Emmg, EmmgProtocol, OnMissingKey, OutputScramble,
     Scramble, ScrambleAlgorithm, ScrambleCas, ScramblePids, Softcam, SoftcamType, SuperCasId,
     hex_bytes,
+};
+pub use cluster::{
+    Cluster, ClusterGroup, ClusterNode, ClusterRole, ClusterTls, MAX_CLUSTER_NODES, NodeCapacity,
 };
 pub use epg::{
     AllKeyword, EpgChannels, EpgCharset, EpgConfig, EpgDefaults, EpgExport, EpgResolved,
@@ -173,6 +177,10 @@ pub struct Config {
     /// Reusable transcoder settings that `transcoders[].profile` points at.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transcode_profiles: Vec<TranscodeProfile>,
+    /// The cluster this node belongs to (AD-44..AD-47). Without it gammity is a single
+    /// server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster: Option<Cluster>,
 }
 
 impl Default for Config {
@@ -198,6 +206,7 @@ impl Default for Config {
             rtmp: RtmpConfig::default(),
             transcoders: Vec::new(),
             transcode_profiles: Vec::new(),
+            cluster: None,
         }
     }
 }

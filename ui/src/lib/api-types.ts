@@ -675,6 +675,72 @@ export type ClientMessage = {
   type: "ping";
 };
 
+/** A group of the cluster. */
+export interface ClusterGroupView {
+  /** Group id. */
+  id: string;
+  /** Member nodes. */
+  nodes: string[];
+  /** Shared roles. */
+  roles: ClusterRole[];
+}
+
+/** One node as this node sees it (`GET /api/v1/cluster/nodes`). */
+export interface ClusterNodeView {
+  /** Streams in the last catalogue fetched from the node. */
+  catalogue_streams?: number | null;
+  /** Estimated clock difference (node minus this node), milliseconds. */
+  clock_skew_ms?: number | null;
+  /** The clock skew is above 5 s. */
+  clock_warning: boolean;
+  /** Why the last poll failed. */
+  error?: string | null;
+  /** Groups the node is a member of (from the config). */
+  groups: string[];
+  /** Node id. */
+  id: string;
+  /** Milliseconds since the last answer; absent when never reached. */
+  last_seen_ms_ago?: number | null;
+  /** Play URL (from the config). */
+  play_url?: string | null;
+  /** Roles (from the config). */
+  roles: ClusterRole[];
+  /** Round trip of the last status poll, milliseconds. */
+  rtt_ms?: number | null;
+  /** Whether this is the node answering. */
+  self: boolean;
+  /** State. */
+  state: NodeState;
+  /** Unix milliseconds since when the node is in this state. */
+  state_since_ms: number;
+  /** The last status document of the node. */
+  status?: NodeStatus | null;
+  /** Cluster URL (from the config). */
+  url: string;
+  /** Location label (from the config). */
+  zone?: string | null;
+}
+
+/** Answer of `GET /api/v1/cluster`. */
+export interface ClusterOverview {
+  /** Whether this node has a `cluster` section. */
+  enabled: boolean;
+  /** The groups from the config. */
+  groups: ClusterGroupView[];
+  /** This node's id. */
+  node?: string | null;
+  /** Every node, this one first. */
+  nodes: ClusterNodeView[];
+  /** Cluster protocol version of this node. */
+  protocol: string;
+  /** Nodes per state. */
+  states: StateCount[];
+}
+
+/** What a node may do (AD-47). Roles are composable; a small setup gives one node all of
+ * them. */
+export type ClusterRole = "controller" | "ingest" | "transcode" | "dvr" | "origin" | "deliver" | "balancer";
+
 /** One line of `ffmpeg -encoders` or `-decoders`. */
 export interface CodecEntry {
   /** ffmpeg's description. */
@@ -833,6 +899,14 @@ export interface ConfigView {
   warnings: ConfigProblem[];
   /** Whether the API may write the config file. */
   writable: boolean;
+}
+
+/** Controller state as one node sees it. */
+export interface ControllerInfo {
+  /** The node the node believes is controller. */
+  id?: string | null;
+  /** Highest term the node has seen (0: none yet). */
+  term?: number;
 }
 
 /** `POST /users` request body. The password is hashed on the server. */
@@ -1444,6 +1518,18 @@ export interface GpuDevice {
   vendor: GpuVendor;
 }
 
+/** Sessions and memory of one GPU. */
+export interface GpuReport {
+  /** Index of the GPU on the node. */
+  index?: number;
+  /** Memory in bytes. */
+  memory_bytes?: number;
+  /** Model name. */
+  name?: string;
+  /** Encoder/decoder sessions. */
+  sessions?: number;
+}
+
 /** GPU vendor. */
 export type GpuVendor = "nvidia" | "intel" | "amd" | "other";
 
@@ -1576,6 +1662,16 @@ export interface InputRef {
   id: string;
   /** Input type (`udp`, `http`, `file`, ...). */
   kind: string;
+}
+
+/** A job a node runs (filled by the scheduler packages). */
+export interface JobReport {
+  /** Generation of the assignment the node runs. */
+  generation?: number;
+  /** Job id (`ingest:<stream>`, `transcode:<id>`, `dvr:<stream>#<n>`). */
+  id?: string;
+  /** State of the job. */
+  state?: string;
 }
 
 /** Trust in the key of the packets last seen scrambled. */
@@ -1953,6 +2049,88 @@ export interface NitTransportInfo {
   original_network_id: number;
   /** `transport_stream_id`. */
   transport_stream_id: number;
+}
+
+/** Load of a node. */
+export interface NodeLoad {
+  /** CPU use of gammity, percent of the whole machine. */
+  cpu_percent?: number | null;
+  /** CPU use of the whole machine, percent. */
+  host_cpu_percent?: number | null;
+  /** Bitrate received by the active inputs, Mbit/s. */
+  mbps_in?: number;
+  /** Bitrate sent to viewers, Mbit/s. */
+  mbps_out?: number;
+  /** Viewer sessions. */
+  sessions?: number;
+  /** Enabled streams. */
+  streams?: number;
+  /** Streams on air. */
+  streams_onair?: number;
+}
+
+/** An amount per resource (AD-47), as capacity or as usage. Absent values are unknown or
+ * unlimited. */
+export interface NodeResources {
+  /** CPU cores. */
+  cpu?: number | null;
+  /** Archive space, GB (capacity: the declared limit or the free space; usage: the space
+   * the archive takes). */
+  dvr_gb?: number | null;
+  /** GPUs (filled by the GPU manager where it runs). */
+  gpus?: GpuReport[];
+  /** Incoming bandwidth, Mbit/s. */
+  mbps_in?: number | null;
+  /** Outgoing bandwidth, Mbit/s. */
+  mbps_out?: number | null;
+  /** Viewer sessions. */
+  sessions?: number | null;
+  /** Tuners by adapter id (capacity: the node's enabled adapters; usage: those that
+   * enabled streams use). */
+  tuners?: string[];
+}
+
+/** State of a node as seen from this node (AD-46). */
+export type NodeState = "up" | "suspect" | "down" | "draining" | "incompatible" | "unauthorized";
+
+/** The status document of a node (`GET /cluster/v1/status`), polled by every other node once
+ * a second. Small by design: the catalogue and the DVR ranges are fetched separately and
+ * only when their generation changed. */
+export interface NodeStatus {
+  /** Capacity per resource: declared in the config or probed. */
+  capacity?: NodeResources;
+  /** Generation of the stream catalogue; it changes when the catalogue does. */
+  catalogue_gen?: number;
+  /** Revision of the node's config. */
+  config_revision?: string;
+  /** The controller term and who the node believes is controller. */
+  controller?: ControllerInfo;
+  /** Whether the node is moving its work away. */
+  draining?: boolean;
+  /** Generation of the DVR range table. */
+  dvr_gen?: number;
+  /** Groups the node is a member of. */
+  groups?: string[];
+  /** The jobs the node runs, with their generation. */
+  jobs?: JobReport[];
+  /** Current load. */
+  load?: NodeLoad;
+  /** Node id. */
+  node?: string;
+  /** The node's clock (Unix milliseconds) when it answered; gives the clock skew. */
+  now_ms?: number;
+  /** Cluster protocol version, `major.minor`; another major version is `incompatible`. */
+  protocol?: string;
+  /** Roles of the node (from its config). */
+  roles?: ClusterRole[];
+  /** Seconds since the node started. */
+  uptime_s?: number;
+  /** Usage per resource. */
+  usage?: NodeResources;
+  /** gammity version. */
+  version?: string;
+  /** Location label. */
+  zone?: string | null;
 }
 
 /** OCR of a DVB subtitle track. */
@@ -3117,6 +3295,14 @@ export interface SoftcamUser {
   rank: number;
   /** Stream id. */
   stream: string;
+}
+
+/** How many nodes are in one state. */
+export interface StateCount {
+  /** Number of nodes. */
+  count: number;
+  /** The state. */
+  state: NodeState;
 }
 
 /** Datapath counters of a stream. */

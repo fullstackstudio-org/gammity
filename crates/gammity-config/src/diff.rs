@@ -182,6 +182,9 @@ pub enum Section {
     /// `transcoders` and `transcode_profiles`; the changed lists are named in
     /// [`SectionDiff::fields`].
     Transcoders,
+    /// `cluster`: the node's identity, secrets and TLS need a restart; nodes, groups and the
+    /// timings are live (AD-44..AD-47).
+    Cluster,
 }
 
 impl Section {
@@ -203,6 +206,7 @@ impl Section {
             Self::Cas => "cas",
             Self::Rtmp => "rtmp",
             Self::Transcoders => "transcoders",
+            Self::Cluster => "cluster",
         }
     }
 }
@@ -557,6 +561,7 @@ fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
             fields: transcoding,
         });
     }
+    cluster_sections(old, new, &mut out);
     let cams = softcam_fields(old, new);
     if !cams.is_empty() {
         out.push(SectionDiff {
@@ -585,6 +590,59 @@ fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
         });
     }
     out
+}
+
+/// The changes of `cluster`. Its presence, the node's id, the secrets and the TLS material
+/// need a restart of gammity; everything else is read live by the cluster service.
+fn cluster_sections(old: &Config, new: &Config, out: &mut Vec<SectionDiff>) {
+    let (process, live): (Vec<String>, Vec<String>) = match (&old.cluster, &new.cluster) {
+        (None, None) => return,
+        (Some(o), Some(n)) => {
+            let mut process = Vec::new();
+            let mut live = Vec::new();
+            let mut field = |changed: bool, name: &str, restart: bool| {
+                if changed {
+                    let path = format!("cluster.{name}");
+                    if restart {
+                        process.push(path);
+                    } else {
+                        live.push(path);
+                    }
+                }
+            };
+            field(o.id != n.id, "id", true);
+            field(o.secret != n.secret, "secret", true);
+            field(
+                o.previous_secret != n.previous_secret,
+                "previous_secret",
+                true,
+            );
+            field(o.tls != n.tls, "tls", true);
+            field(
+                o.allow_plaintext != n.allow_plaintext,
+                "allow_plaintext",
+                false,
+            );
+            field(o.dead_after_ms != n.dead_after_ms, "dead_after_ms", false);
+            field(o.lease_ms != n.lease_ms, "lease_ms", false);
+            field(o.nodes != n.nodes, "nodes", false);
+            field(o.groups != n.groups, "groups", false);
+            (process, live)
+        }
+        _ => (vec!["cluster".to_owned()], Vec::new()),
+    };
+    for (action, fields) in [
+        (SectionAction::ProcessRestartRequired, process),
+        (SectionAction::Live, live),
+    ] {
+        if !fields.is_empty() {
+            out.push(SectionDiff {
+                section: Section::Cluster,
+                action,
+                fields,
+            });
+        }
+    }
 }
 
 /// The CA systems that were added, removed or changed, as `cas[<id>]` (removed ones first,
