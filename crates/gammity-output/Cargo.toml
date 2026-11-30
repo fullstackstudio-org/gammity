@@ -18,6 +18,9 @@ bytes.workspace = true
 gammity-config.workspace = true
 gammity-core.workspace = true
 gammity-dvb.workspace = true
+# The RTMP play registry lives next to the RTMP server of the inputs (the listener output
+# registers its play name there).
+gammity-input.workspace = true
 gammity-rtmp.workspace = true
 gammity-segment.workspace = true
 gammity-srt.workspace = true

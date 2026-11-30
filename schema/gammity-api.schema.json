@@ -8125,6 +8125,13 @@
           },
           "type": "array"
         },
+        "plays": {
+          "description": "Play names of the running listener outputs (`rtmp://host/<app>/<name>`).",
+          "items": {
+            "$ref": "#/$defs/RtmpPlayEntry"
+          },
+          "type": "array"
+        },
         "publishers": {
           "description": "Connected publishers.",
           "items": {
@@ -8141,7 +8148,31 @@
         "running",
         "listeners",
         "names",
+        "plays",
         "publishers"
+      ],
+      "type": "object"
+    },
+    "RtmpPlayEntry": {
+      "description": "A registered play name.",
+      "properties": {
+        "name": {
+          "description": "Play name.",
+          "type": "string"
+        },
+        "output": {
+          "description": "Output id.",
+          "type": "string"
+        },
+        "stream": {
+          "description": "Stream of the output.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "stream",
+        "output"
       ],
       "type": "object"
     },
@@ -9961,7 +9992,7 @@
           ]
         },
         "protocol": {
-          "description": "How the client receives the stream: `http_ts`, `hls`, `dash` or `srt`.",
+          "description": "How the client receives the stream: `http_ts`, `hls`, `dash`, `srt` or `rtmp`.",
           "type": "string"
         },
         "query": {
@@ -10088,7 +10119,7 @@
           "type": "array"
         },
         "protocol": {
-          "description": "`http_ts`, `hls`, `dash` or `srt`.",
+          "description": "`http_ts`, `hls`, `dash`, `srt` or `rtmp`.",
           "type": "string"
         },
         "started_at": {

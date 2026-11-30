@@ -5,11 +5,11 @@
 
 import type { CfgStream } from './streamcfg';
 
-export type PlayGroup = 'web' | 'srt' | 'push';
+export type PlayGroup = 'web' | 'srt' | 'rtmp' | 'push';
 
 export interface PlayUrl {
   group: PlayGroup;
-  /** Protocol badge: `HLS`, `DASH`, `HTTP-TS`, `JPEG`, `SRT`, `UDP`, `RTP`. */
+  /** Protocol badge: `HLS`, `DASH`, `HTTP-TS`, `JPEG`, `SRT`, `RTMP`, `RTMPS`, `UDP`, `RTP`. */
   protocol: string;
   /** The output (`id` of the stream's `outputs[]`) the address belongs to. */
   output: string;
@@ -20,6 +20,7 @@ export interface PlayUrl {
 export const GROUP_TITLE: Record<PlayGroup, string> = {
   web: 'Playback over HTTP',
   srt: 'Playback over SRT',
+  rtmp: 'Playback over RTMP',
   push: 'Sent to a destination',
 };
 
@@ -94,6 +95,25 @@ export function playUrls(stream: CfgStream, config: unknown, here: { protocol: s
         } else {
           out.push({ group: 'push', protocol: 'SRT', output: o.id, url: `srt://${str('host') ?? ''}:${port ?? ''}${streamid ? `?streamid=${streamid}` : ''}`, enabled });
         }
+        break;
+      }
+      case 'rtmp': {
+        // Only a listener output is played from here; a push output is a destination.
+        if (str('mode') !== 'listener') break;
+        const rtmp = (config as { rtmp?: { listeners?: Listener[]; app?: string } } | null)?.rtmp;
+        const listener = rtmp?.listeners?.[0];
+        if (!listener?.bind) break;
+        const scheme = listener.tls ? 'rtmps' : 'rtmp';
+        const port = portOf(listener.bind);
+        const standard = (scheme === 'rtmp' && port === 1935) || (scheme === 'rtmps' && port === 443);
+        const host = here.hostname.includes(':') ? `[${here.hostname}]` : here.hostname;
+        out.push({
+          group: 'rtmp',
+          protocol: scheme === 'rtmps' ? 'RTMPS' : 'RTMP',
+          output: o.id,
+          url: `${scheme}://${host}${port && !standard ? `:${port}` : ''}/${rtmp?.app || 'live'}/${str('name') ?? stream.id}`,
+          enabled,
+        });
         break;
       }
       case 'udp':

@@ -131,6 +131,16 @@ the next packets of the stream, so the HLS and DASH markers and the analyzer fol
 On the Overview tab of such a stream (under the preview and the status card), operators get "Ad break now" (with a duration) and "Return
 now"; both ask for confirmation.
 
+## RTMP cue points
+
+```json
+{ "type": "rtmp", "id": "play", "mode": "listener", "ad_markers": "cue_point" }
+```
+
+An `rtmp` output (push to a server, or play from gammity) with `ad_markers: "cue_point"` sends every cue as an
+`onCuePoint` data message with the splice time in seconds, the kind of cue (`out`, `in`, `other`), the event id, the
+planned duration and the section in base64. See [rtmp.md](rtmp.md#scte-35-cue-points).
+
 ## Player compatibility
 
 - `EXT-X-DATERANGE` with `SCTE35-*` is what Apple's HLS specification defines; AVPlayer, hls.js (the

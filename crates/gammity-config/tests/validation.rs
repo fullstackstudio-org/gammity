@@ -1688,3 +1688,96 @@ fn hls_encryption_method_must_be_known() {
     };
     assert_eq!(o.encryption.as_ref().unwrap().rotate_s, 3600, "default");
 }
+
+fn rtmp_play_config(output: Value) -> Value {
+    let mut c = base();
+    c["rtmp"] = json!({ "listeners": [{ "bind": "127.0.0.1:19350" }] });
+    c["streams"][0]["outputs"] = json!([output]);
+    c
+}
+
+#[test]
+fn rtmp_listener_outputs_need_the_rtmp_server_and_no_push_fields() {
+    let ok = json!({ "type": "rtmp", "id": "play", "mode": "listener",
+                     "ad_markers": "cue_point", "max_clients": 10 });
+    let mut c = rtmp_play_config(ok.clone());
+    assert_valid(&c);
+    c["rtmp"] = json!({});
+    assert_error(&c, "streams[0].outputs[0].mode", "rtmp.listeners");
+    for (field, value) in [
+        ("url", json!("rtmp://h/live")),
+        ("key", json!("abcdefgh")),
+        ("reconnect_s", json!(7)),
+    ] {
+        let mut bad = ok.clone();
+        bad[field] = value;
+        assert_error(
+            &rtmp_play_config(bad),
+            &format!("streams[0].outputs[0].{field}"),
+            "push mode",
+        );
+    }
+    // `require: token` is enforced for players; `user` cannot be met (no login over RTMP).
+    let mut token = ok.clone();
+    token["play"] = json!({ "require": "token", "token_secret": "a-long-random-secret-0123" });
+    assert_valid(&rtmp_play_config(token));
+    let mut user = ok.clone();
+    user["play"] = json!({ "require": "user" });
+    assert_error(
+        &rtmp_play_config(user),
+        "streams[0].outputs[0].play.require",
+        "no login",
+    );
+    // It waits for clients, so an on-demand stream may have it.
+    let mut c = rtmp_play_config(ok.clone());
+    c["streams"][0]["on_demand"] = json!({});
+    assert_valid(&c);
+    let mut bad = ok;
+    bad["max_clients"] = json!(0);
+    assert_error(
+        &rtmp_play_config(bad),
+        "streams[0].outputs[0].max_clients",
+        "at least 1",
+    );
+}
+
+#[test]
+fn rtmp_push_outputs_refuse_listener_fields() {
+    for (field, value) in [
+        ("name", json!("x")),
+        ("max_clients", json!(3)),
+        ("play", json!({ "require": "token" })),
+    ] {
+        let mut o = json!({ "type": "rtmp", "id": "yt", "url": "rtmp://h/live2", "key": "abcd" });
+        o[field] = value;
+        assert_error(
+            &rtmp_output_config(o),
+            &format!("streams[0].outputs[0].{field}"),
+            "listener mode",
+        );
+    }
+}
+
+#[test]
+fn rtmp_play_names_are_unique_and_well_formed() {
+    let mut c = rtmp_play_config(json!({ "type": "rtmp", "id": "play", "mode": "listener" }));
+    let mut second = c["streams"][0].clone();
+    second["id"] = json!("other");
+    c["streams"].as_array_mut().unwrap().push(second);
+    // The default name is the stream id.
+    assert_valid(&c);
+    let first_id = c["streams"][0]["id"].as_str().unwrap().to_owned();
+    c["streams"][1]["outputs"][0]["name"] = json!(first_id);
+    assert_error(
+        &c,
+        "streams[1].outputs[0].name",
+        "already used by streams[0].outputs[0]",
+    );
+    c["streams"][1]["outputs"][0]["name"] = json!("bad/name");
+    assert_error(&c, "streams[1].outputs[0].name", "play name");
+    // Play names and publish names are separate namespaces.
+    let mut c = rtmp_play_config(json!({ "type": "rtmp", "id": "play", "mode": "listener" }));
+    c["streams"][0]["inputs"] =
+        json!([{ "type": "rtmp", "id": "r", "mode": "listener", "key": "a-long-random-key-0123" }]);
+    assert_valid(&c);
+}

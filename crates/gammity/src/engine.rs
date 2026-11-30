@@ -111,17 +111,17 @@ impl Engine {
             MuxManagerConfig::default(),
         );
         let sessions = SessionRegistry::new();
-        let play = PlayRegistry::new(sessions.clone());
         let runtime = RuntimeRegistry::new(supervisor.view(), sessions.clone());
+        // The RTMP registry holds the publish names of the listener inputs and the play
+        // names of the listener outputs.
+        let rtmp_registry = gammity_input::rtmp::RtmpRegistry::new(runtime.events().clone());
+        let play = PlayRegistry::new(sessions.clone()).with_rtmp(rtmp_registry.clone());
         // Every admitted play client of an on-demand stream starts it (see `OnDemand`).
         sessions
             .access()
             .set_demand_hook(Arc::new(runtime.on_demand().clone()));
         let wake_rx = runtime.on_demand().take_wake_receiver();
-        let rtmp = crate::rtmp::RtmpService::new(
-            gammity_input::rtmp::RtmpRegistry::new(runtime.events().clone()),
-            sessions.access().clone(),
-        );
+        let rtmp = crate::rtmp::RtmpService::new(rtmp_registry, sessions.access().clone());
         Self {
             supervisor,
             muxes,

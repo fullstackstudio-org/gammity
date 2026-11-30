@@ -16,7 +16,10 @@
 //! - [`ModulatorFactory`]: a DVB modulator card (experimental); reports itself unavailable on a
 //!   host without the device.
 //! - [`RtmpOutputFactory`]: RTMP(S) push of H.264/H.265 and AAC to a server (YouTube, Twitch,
-//!   another gammity); other codecs give the status `unsupported_codec`.
+//!   another gammity); other codecs give the status `unsupported_codec`. In `listener` mode it
+//!   registers a play name in the RTMP registry of the [`PlayRegistry`] and serves the players
+//!   of the RTMP server (one session per player); `ad_markers` sends SCTE-35 cues as
+//!   `onCuePoint` data messages in both modes.
 //! - [`HlsFactory`]: HLS with TS segments kept in memory; registers its base path in the
 //!   [`HlsRegistry`] of the [`PlayRegistry`] (playlist and segments are served by the play
 //!   router), with one session per HLS client; with `container: "fmp4"` the segments are
@@ -181,7 +184,10 @@ fn plain_factory(
             o,
             play.sessions().clone(),
         )?)),
-        Output::Rtmp(o) => Ok(Arc::new(RtmpOutputFactory::new(stream_id, o)?)),
+        Output::Rtmp(o) => Ok(Arc::new(
+            RtmpOutputFactory::new(stream_id, o)?
+                .with_play(play.rtmp().clone(), play.sessions().clone()),
+        )),
         Output::Modulator(o) => Ok(Arc::new(ModulatorFactory::new(stream_id, o)?)),
     }
 }

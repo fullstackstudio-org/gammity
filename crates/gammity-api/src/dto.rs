@@ -999,7 +999,7 @@ pub struct SessionInfo {
     pub stream: String,
     /// Output serving the client.
     pub output: String,
-    /// How the client receives the stream: `http_ts`, `hls`, `dash` or `srt`.
+    /// How the client receives the stream: `http_ts`, `hls`, `dash`, `srt` or `rtmp`.
     pub protocol: String,
     /// Client address, without the port when it is not known (behind a trusted proxy).
     #[serde(skip_serializing_if = "Option::is_none", default)]

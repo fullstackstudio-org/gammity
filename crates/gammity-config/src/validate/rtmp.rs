@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 
 use super::{Validator, binds_overlap};
-use crate::model::{Config, Input, PlayPolicy, RtmpInput, RtmpMode, RtmpOutput};
+use crate::model::{
+    Config, Input, Output, PlayPolicy, PlayRequire, RtmpInput, RtmpMode, RtmpOutput, RtmpOutputMode,
+};
 
 /// Longest publish name.
 const MAX_NAME: usize = 128;
@@ -157,6 +159,45 @@ impl Validator {
                 }
             }
         }
+
+        // Play names are unique over every listener output, enabled or not (a separate
+        // namespace from the publish names: one is for players, the other for publishers).
+        let mut plays: HashMap<String, String> = HashMap::new();
+        for (s, stream) in c.streams.iter().enumerate() {
+            for (k, output) in stream.outputs.iter().enumerate() {
+                let Output::Rtmp(o) = output else { continue };
+                if o.mode != RtmpOutputMode::Listener {
+                    continue;
+                }
+                let base = format!("streams[{s}].outputs[{k}]");
+                if c.rtmp.listeners.is_empty() {
+                    self.error(
+                        &format!("{base}.mode"),
+                        "a listener output needs the RTMP server: add an entry to rtmp.listeners",
+                    );
+                }
+                let name = o.play_name(&stream.id);
+                let path = if o.name.is_some() {
+                    format!("{base}.name")
+                } else {
+                    base.clone()
+                };
+                if !valid_rtmp_name(name) {
+                    self.error(
+                        &path,
+                        format!(
+                            "play name {name:?} must be 1 to 128 letters, digits, '.', '_' or \
+                             '-' (not starting with '.')"
+                        ),
+                    );
+                } else if let Some(first) = plays.insert(name.to_owned(), base) {
+                    self.error(
+                        &path,
+                        format!("play name {name:?} is already used by {first}"),
+                    );
+                }
+            }
+        }
     }
 
     fn rtmp_input(&mut self, c: &Config, base: &str, i: &RtmpInput) {
@@ -232,8 +273,49 @@ impl Validator {
 }
 
 impl Validator {
-    /// An RTMP push output: the target URL and the stream key.
+    /// An RTMP output: in push mode the target URL and the stream key, in listener mode the
+    /// play name and policy.
     pub(super) fn rtmp_output(&mut self, base: &str, o: &RtmpOutput) {
+        if o.mode == RtmpOutputMode::Listener {
+            for (field, set) in [
+                ("url", !o.url.is_empty()),
+                ("key", o.key.is_some()),
+                ("reconnect_s", o.reconnect_s != 5),
+            ] {
+                if set {
+                    self.error(
+                        &format!("{base}.{field}"),
+                        "only applies to push mode: a listener output waits for players",
+                    );
+                }
+            }
+            if let Some(play) = &o.play {
+                self.play_policy(&format!("{base}.play"), play);
+                if play.require == PlayRequire::User {
+                    self.error(
+                        &format!("{base}.play.require"),
+                        "\"user\" cannot be met by an RTMP player (there is no login): use \
+                         \"token\", allow/deny or a backend",
+                    );
+                }
+            }
+            if let Some(n) = o.max_clients {
+                self.min(&format!("{base}.max_clients"), n, 1);
+            }
+            return;
+        }
+        for (field, set) in [
+            ("name", o.name.is_some()),
+            ("max_clients", o.max_clients.is_some()),
+            ("play", o.play.is_some()),
+        ] {
+            if set {
+                self.error(
+                    &format!("{base}.{field}"),
+                    "only applies to listener mode: a push output publishes to `url`",
+                );
+            }
+        }
         let stream = if o.key.is_some() { Some(false) } else { None };
         let names_stream = rtmp_url_problem(&o.url, Some(true)).is_none();
         if let Some(problem) = rtmp_url_problem(&o.url, stream) {

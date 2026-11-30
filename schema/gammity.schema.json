@@ -6819,6 +6819,11 @@
           "additionalProperties": false,
           "description": "RTMP(S) push to a server (YouTube, Twitch, another gammity).",
           "properties": {
+            "ad_markers": {
+              "$ref": "#/$defs/RtmpAdMarkers",
+              "default": "none",
+              "description": "SCTE-35 ad cues as `onCuePoint` data messages, to players and to the server a push\noutput publishes to. Default: `none`."
+            },
             "enabled": {
               "default": true,
               "description": "Disabled outputs are not started.",
@@ -6837,7 +6842,41 @@
                   "type": "null"
                 }
               ],
-              "description": "The stream key, sent as the stream name (YouTube and Twitch call it that). To publish\nto a gammity listener with a key, use `<name>?key=<key>`."
+              "description": "`push`: the stream key, sent as the stream name (YouTube and Twitch call it that). To publish\nto a gammity listener with a key, use `<name>?key=<key>`."
+            },
+            "max_clients": {
+              "description": "`listener`: maximum number of simultaneous players. Default: unlimited.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "mode": {
+              "$ref": "#/$defs/RtmpOutputMode",
+              "default": "push",
+              "description": "`push` (the default): publish to the server at `url`. `listener`: wait for players on\nthe RTMP server of gammity (`rtmp.listeners`)."
+            },
+            "name": {
+              "description": "`listener`: the play name, the last part of the RTMP URL. Default: the stream id.\nLetters, digits, `.`, `_` and `-`; unique over all RTMP listener outputs.",
+              "maxLength": 128,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "play": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlayPolicy"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`listener`: access policy for players of this output; replaces the stream's `play` and\n`auth.play`. `allow`, `deny`, `backend` and `require` (`token`) apply to RTMP players;\nthe token comes from `?token=` (and `&expires=`) in the stream name."
             },
             "reconnect_s": {
               "default": 5,
@@ -6851,14 +6890,13 @@
               "type": "string"
             },
             "url": {
-              "description": "Where to publish: `rtmp://host[:port]/app` or `rtmps://...` (default ports 1935 and\n443), for example `rtmp://a.rtmp.youtube.com/live2`. With `key` the URL names no\nstream; without `key` it ends in the stream name (and its query).",
+              "description": "`push`: where to publish, `rtmp://host[:port]/app` or `rtmps://...` (default ports\n1935 and 443), for example `rtmp://a.rtmp.youtube.com/live2`. With `key` the URL names\nno stream; without `key` it ends in the stream name (and its query).",
               "type": "string"
             }
           },
           "required": [
             "type",
-            "id",
-            "url"
+            "id"
           ],
           "type": "object"
         },
@@ -7859,6 +7897,21 @@
         }
       ]
     },
+    "RtmpAdMarkers": {
+      "description": "How an RTMP output carries SCTE-35 ad cues.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "No cue points.",
+          "type": "string"
+        },
+        {
+          "const": "cue_point",
+          "description": "An `onCuePoint` data message per SCTE-35 cue (name `scte35`, the section in base64 in\nits parameters).",
+          "type": "string"
+        }
+      ]
+    },
     "RtmpConfig": {
       "additionalProperties": false,
       "description": "The RTMP server. Off until `listeners` has an entry.",
@@ -7928,6 +7981,21 @@
         {
           "const": "caller",
           "description": "gammity connects to an RTMP server (`url`) and plays a stream from it.",
+          "type": "string"
+        }
+      ]
+    },
+    "RtmpOutputMode": {
+      "description": "How an RTMP output delivers the stream.",
+      "oneOf": [
+        {
+          "const": "push",
+          "description": "gammity connects to an RTMP(S) server (`url`) and publishes the stream to it.",
+          "type": "string"
+        },
+        {
+          "const": "listener",
+          "description": "Players connect to the shared RTMP server (`rtmp.listeners`) and play `name`:\n`rtmp://host/<rtmp.app>/<name>?token=...`.",
           "type": "string"
         }
       ]

@@ -14,8 +14,10 @@
 //! - `user`: a logged-in dashboard user or an API token (session cookie or
 //!   `Authorization: Bearer`), of any role.
 //!
-//! `require` is enforced for HTTP protocols (HTTP-TS, HLS, DASH) only; SRT callers and SRT and
-//! RTMP publishers are checked by the address lists and the backend.
+//! `require` is enforced for HTTP protocols (HTTP-TS, HLS, DASH) and for RTMP players (protocol
+//! `rtmp`: the token is the `?token=` of the stream name; `user` cannot be satisfied there, there
+//! is no login); SRT callers and SRT and RTMP publishers are checked by the address lists and
+//! the backend.
 //!
 //! Before all of that, a token listed in `auth.token_deny` (revoked) is refused by every
 //! policy. After it, a refused HTTP client is redirected to the policy's `promo` when it has
@@ -262,6 +264,7 @@ pub fn effective_policy<'a>(config: &'a Config, stream: &str, output: &str) -> &
     let from_output = s.outputs.iter().find_map(|o| match o {
         Output::HttpTs(h) if h.id == output => h.play.as_ref(),
         Output::Srt(r) if r.id == output => r.play.as_ref(),
+        Output::Rtmp(r) if r.id == output => r.play.as_ref(),
         _ => None,
     });
     from_output.or(s.play.as_ref()).unwrap_or(&config.auth.play)
@@ -317,9 +320,9 @@ pub fn decide_with_packages(
     {
         return Decision::forbidden(REASON_COUNTRY);
     }
-    if !request.protocol.is_http() {
-        // SRT and RTMP publishers: `require` does not apply (no cookie, no signed URL); the
-        // backend may decide.
+    if !request.protocol.is_http() && request.protocol != AccessProtocol::Rtmp {
+        // SRT callers and SRT and RTMP publishers: `require` does not apply (no cookie, no
+        // signed URL); the backend may decide.
         return Decision::allow(None);
     }
     match policy.require {
@@ -470,6 +473,38 @@ mod tests {
         let d = decide_with(&p, &elsewhere, now);
         assert!(!d.allow);
         assert_eq!(d.reason.as_deref(), Some("invalid token"));
+    }
+
+    #[test]
+    fn rtmp_players_need_the_token_of_the_policy_and_use_the_output_policy() {
+        let config: Config = gammity_config::parse_str(
+            r#"{ "version": 1,
+                "rtmp": { "listeners": [{ "bind": "127.0.0.1:19350" }] },
+                "streams": [
+                  { "id": "s1", "inputs": [], "outputs": [
+                      { "type": "rtmp", "id": "http", "mode": "listener",
+                        "play": { "require": "token", "token_secret": "s3cret-value" } } ] } ] }"#,
+        )
+        .unwrap();
+        let now = 1_000_000;
+        let mut r = request("192.0.2.1", AccessProtocol::Rtmp);
+        // The policy of the output, not the global one, applies.
+        let p = request_policy(&config, &r);
+        assert_eq!(p.require, PlayRequire::Token);
+        assert!(!decide_with(p, &r, now).allow, "no token");
+        let good = sign_play_token(b"s3cret-value", "s1", now + 60, None);
+        r = with_token(r, &good, now + 60);
+        assert!(decide_with(p, &r, now).allow);
+        let d = decide_with(p, &r, now + 61);
+        assert!(!d.allow);
+        assert_eq!(d.deny, DenyKind::Unauthorized);
+        assert_eq!(d.reason.as_deref(), Some("token expired"));
+        // There is no login over RTMP.
+        let user = policy(r#"{ "require": "user" }"#);
+        assert!(!decide_with(&user, &r, now).allow);
+        // The address lists apply as for every protocol.
+        let lists = policy(r#"{ "allow": ["10.0.0.0/8"] }"#);
+        assert!(!decide_with(&lists, &r, now).allow);
     }
 
     #[test]

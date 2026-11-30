@@ -18,7 +18,7 @@ pub struct SessionRecord {
     pub stream_name: Option<String>,
     /// Output id that served the client.
     pub output: String,
-    /// `http_ts`, `hls`, `dash` or `srt`.
+    /// `http_ts`, `hls`, `dash`, `srt` or `rtmp`.
     pub protocol: String,
     /// The user or token name the access policy admitted the client as.
     #[serde(skip_serializing_if = "Option::is_none", default)]

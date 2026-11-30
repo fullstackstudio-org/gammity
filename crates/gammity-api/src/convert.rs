@@ -544,6 +544,12 @@ pub fn target_of(config: &Value) -> Option<String> {
         }
         "http" | "hls" | "rtsp" => str_of(config, "url").map(redact_url),
         // A stream name may be the key of the server: only the server and the application.
+        "rtmp" if str_of(config, "mode") == Some("listener") => {
+            Some(match str_of(config, "name") {
+                Some(name) => format!("rtmp listener {name}"),
+                None => "rtmp listener".to_owned(),
+            })
+        }
         "rtmp" => str_of(config, "url").map(rtmp_app_url),
         "srt" => {
             let mode = str_of(config, "mode").unwrap_or("caller");

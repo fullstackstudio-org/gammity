@@ -38,7 +38,7 @@ cleanly are written with `end_reason` `shutdown`; sessions open at a crash are l
 |---|---|
 | `id` | Start time in milliseconds and the session number, unique across restarts. |
 | `stream`, `stream_name` | Stream id and its name. |
-| `output`, `protocol` | Output id; `http_ts`, `hls`, `dash` or `srt`. |
+| `output`, `protocol` | Output id; `http_ts`, `hls`, `dash`, `srt` or `rtmp`. |
 | `user` | The user or token name the access policy admitted the client as (absent when unknown). |
 | `packages` | The packages of the stream (`streams[].packages`) when the session ended. |
 | `ip`, `user_agent` | Client address (see `record_ip`) and `User-Agent`. |

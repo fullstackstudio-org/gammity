@@ -346,6 +346,7 @@ pub struct PlayRegistry {
     dash: DashRegistry,
     previews: PreviewRegistry,
     sessions: SessionRegistry,
+    rtmp: gammity_input::rtmp::RtmpRegistry,
 }
 
 impl PlayRegistry {
@@ -358,7 +359,22 @@ impl PlayRegistry {
             dash: DashRegistry::default(),
             previews: PreviewRegistry::default(),
             sessions,
+            rtmp: gammity_input::rtmp::RtmpRegistry::default(),
         }
+    }
+
+    /// The registry of the RTMP server, where the RTMP listener outputs register their play
+    /// name.
+    pub fn rtmp(&self) -> &gammity_input::rtmp::RtmpRegistry {
+        &self.rtmp
+    }
+
+    /// The same registry with the RTMP registry of the process (the one its RTMP server
+    /// admits players from).
+    #[must_use]
+    pub fn with_rtmp(mut self, rtmp: gammity_input::rtmp::RtmpRegistry) -> Self {
+        self.rtmp = rtmp;
+        self
     }
 
     /// The base paths of the running HLS outputs.

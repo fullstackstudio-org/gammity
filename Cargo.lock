@@ -1102,6 +1102,7 @@ dependencies = [
  "gammity-config",
  "gammity-core",
  "gammity-dvb",
+ "gammity-input",
  "gammity-ocr",
  "gammity-output",
  "gammity-rtmp",

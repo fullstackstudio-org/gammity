@@ -304,7 +304,7 @@ present (empty when unknown), so a script can read them without `isset` checks.
 | --- | --- |
 | `stream` | Stream id. |
 | `output` | Output id. For `srt_publish` and `rtmp_publish` the input id. |
-| `protocol` | `http_ts`, `hls`, `dash`, `srt` (caller of a listener output), `srt_publish` (sender to a listener input), `rtmp_publish` (RTMP publisher of a listener input, see [rtmp.md](rtmp.md)) or `epg` (a client fetching an XMLTV export; `stream` is then `epg` and `output` the export id). |
+| `protocol` | `http_ts`, `hls`, `dash`, `srt` (caller of a listener output), `rtmp` (RTMP or RTMPS player of a listener output, see [rtmp.md](rtmp.md)), `srt_publish` (sender to a listener input), `rtmp_publish` (RTMP publisher of a listener input, see [rtmp.md](rtmp.md)) or `epg` (a client fetching an XMLTV export; `stream` is then `epg` and `output` the export id). |
 | `ip` | Client address (after `http.trusted_proxies` for HTTP). |
 | `country` | ISO 3166-1 alpha-2 country of `ip` (`NL`), from the GeoIP database; empty when unknown or without a database. Also sent as the `X-Gammity-Country` header to middleware backends. |
 | `ua` | `User-Agent` of an HTTP client. |
@@ -350,6 +350,21 @@ set); the backend then gets `token` and every other parameter as `q_<name>`. The
 ```sh
 ffmpeg -re -i in.mp4 -c copy -f flv 'rtmp://gammity.example/live/news?user=studio&password=PASSWORD'
 ```
+
+### RTMP players
+
+A player of a listener `rtmp` output (protocol `rtmp`, `output` is the output id) sends its credentials in the query of
+the stream name: `rtmp://host/live/<name>?token=...`. The policy of the output (else the stream's `play`, else
+`auth.play`) applies: the address lists and country rules, `require: "token"` (the signed token of the policy, see
+above) and the backend, which gets `token` and every other parameter as `q_<name>`; the `path` is `/<app>/<name>`.
+`require: "user"` can never be met over RTMP. An RTMP player has no cookie, so the static backend takes `token`, or
+`user` and `password`, from the query:
+
+```sh
+ffplay 'rtmp://gammity.example/live/news?user=ann&password=PASSWORD'
+```
+
+Whatever the reason, a refused player gets the same `NetStream.Play.StreamNotFound` answer; the reason is only logged.
 
 ## The answer
 

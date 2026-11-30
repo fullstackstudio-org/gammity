@@ -12,6 +12,11 @@
 //!   TS with [`remux::FlvRemux`] (in this task, under no lock shared with other publishers),
 //!   aligned TS chunks out. The status says `waiting for publisher` until one publishes.
 //!
+//! - Play (AD-69): a listener `rtmp` output registers its play name in the same registry
+//!   ([`RtmpRegistry::register_play`]). The server admits a `play` (failed-attempt backoff,
+//!   registered name, access policy with protocol `rtmp`) and hands the connection, with the
+//!   `play` still pending, to that output as a [`PlayClient`]; the output serves it.
+//!
 //! Keys and the query of a stream name never appear in a log line; names are logged after
 //! the query is cut off.
 
@@ -39,7 +44,8 @@ use tokio::time::Instant;
 
 pub use caller::{RtmpCallerFactory, RtmpCallerStats};
 pub use registry::{
-    RtmpListenerStatus, RtmpNameInfo, RtmpPublisherInfo, RtmpRegistry, RtmpSnapshot,
+    PlayGuard, PlayRegistration, RtmpListenerStatus, RtmpNameInfo, RtmpPlayInfo, RtmpPublisherInfo,
+    RtmpRegistry, RtmpSnapshot,
 };
 pub use server::{
     FAILED_PUBLISH_WINDOW, MAX_FAILED_PUBLISHES, RtmpServer, RtmpServerConfig, RtmpServerListener,
@@ -132,6 +138,49 @@ impl fmt::Debug for Publisher {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Publisher")
             .field("slot", &self.slot)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A player the server admitted (its play name is registered by a running listener output
+/// and the access policy let it in), handed to that output. The `play` is still pending on
+/// [`PlayClient::stream_id`]: the output answers it with [`ServerSession::accept_play`] or
+/// [`ServerSession::reject_play`], and from then on drives the connection itself.
+pub struct PlayClient {
+    /// The connection (TCP, or TLS over TCP for RTMPS).
+    pub io: Box<dyn RtmpIo>,
+    /// The RTMP session, with the `play` pending.
+    pub session: ServerSession,
+    /// Message stream id of the pending `play`.
+    pub stream_id: u32,
+    /// The play name, without its query.
+    pub name: String,
+    /// Client address.
+    pub remote: std::net::SocketAddr,
+    /// Whether it came in over RTMPS.
+    pub tls: bool,
+    /// What the access policy was asked, for re-checks.
+    pub access: gammity_core::access::AccessRequest,
+    /// What the access policy answered (user, `max_duration`, `recheck`).
+    pub decision: gammity_core::access::Decision,
+    /// Connection limits; hold it for as long as the player is connected.
+    pub permit: PlayPermit,
+    /// Cancelled when the RTMP server stops (a changed `rtmp` section restarts it): the
+    /// player must go then.
+    pub server_cancel: tokio_util::sync::CancellationToken,
+}
+
+/// The connection limits (global and per client network) a player holds; they are given
+/// back when it is dropped.
+#[derive(Debug)]
+pub struct PlayPermit(#[allow(dead_code)] pub(crate) server::ConnPermit);
+
+impl fmt::Debug for PlayClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Neither the query nor the decision (it may carry a user) are shown.
+        f.debug_struct("PlayClient")
+            .field("name", &self.name)
+            .field("remote", &self.remote)
             .finish_non_exhaustive()
     }
 }
@@ -298,6 +347,17 @@ async fn drive(mut p: Publisher, stall: Duration, stats: &RtmpStats, ctx: &Sourc
                         stream_id,
                         CODE_PUBLISH_BAD_NAME,
                         "this connection is already publishing",
+                    ) {
+                        failed = Some(format!("protocol error: {e}"));
+                    }
+                }
+                // A publisher connection does not play (and, left unanswered, the session
+                // would wait for a decision and stop reading).
+                SessionEvent::PlayRequest { stream_id, .. } => {
+                    if let Err(e) = p.session.reject_play(
+                        stream_id,
+                        gammity_rtmp::session::CODE_PLAY_FAILED,
+                        "this connection is publishing",
                     ) {
                         failed = Some(format!("protocol error: {e}"));
                     }
