@@ -619,6 +619,10 @@ fn render_transcoders(
         "gammity_transcoder_input_dropped_chunks_total",
         "Source chunks not written to ffmpeg because it fell behind or the feeder lagged.",
     );
+    let mut jumps = counter(
+        "gammity_transcoder_timeline_jumps_total",
+        "Jumps of the source timeline folded into a continuous one before ffmpeg.",
+    );
     let mut bytes = counter(
         "gammity_transcoder_rendition_bytes_total",
         "Bytes ffmpeg delivered on a rendition.",
@@ -638,6 +642,7 @@ fn render_transcoders(
         restarts.add(&l, t.restarts);
         failures.add(&l, t.stats.failures);
         dropped.add(&l, t.stats.input_dropped + t.stats.input_lagged);
+        jumps.add(&l, t.stats.timeline_jumps);
         if t.state == TranscoderState::Running
             && let Some(p) = &t.progress
         {
@@ -662,6 +667,7 @@ fn render_transcoders(
         &speed,
         &fps,
         &dropped,
+        &jumps,
         &bytes,
         &subscribers,
     ] {

@@ -100,6 +100,8 @@ pub struct TranscoderStats {
     pub input_dropped: Counter,
     /// Panics of the supervisor task (contained; the transcoder restarts).
     pub panics: Counter,
+    /// Jumps of the source timeline (PCR/PTS/DTS) folded into a continuous one before ffmpeg.
+    pub timeline_jumps: Counter,
     /// Last moment a chunk was written to ffmpeg, Unix milliseconds (0: never).
     pub last_input_ms: AtomicU64,
 }
@@ -245,6 +247,8 @@ pub struct StatsView {
     pub input_dropped: u64,
     /// Contained panics of the supervisor.
     pub panics: u64,
+    /// Jumps of the source timeline folded before ffmpeg (a looping file, an encoder restart).
+    pub timeline_jumps: u64,
 }
 
 impl TranscoderStats {
@@ -261,6 +265,7 @@ impl TranscoderStats {
             input_lagged: self.input_lagged.get(),
             input_dropped: self.input_dropped.get(),
             panics: self.panics.get(),
+            timeline_jumps: self.timeline_jumps.get(),
         }
     }
 }

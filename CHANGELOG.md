@@ -352,6 +352,15 @@ All notable changes to gammity are documented in this file. The format is based 
 - `scripts/udp-pacing-bench.sh`: N CBR multicast outputs across a veth pair in two network namespaces, measuring
   CPU (process and pacer thread), send system calls and PCR arrival jitter; numbers in docs/perf.md.
 
+### Fixed
+
+- Transcoding: a source whose timeline jumps (a looping `file` input starting over, an upstream encoder restart, a
+  failover inside the source stream) no longer stalls ffmpeg. ffmpeg runs with `-copyts` and dropped frames with
+  "Non-monotonic DTS" until the 10 s output watchdog restarted the worker. The feeder now folds such jumps into one
+  continuous timeline before ffmpeg's stdin (new `gammity_ts::timeline::TimelineRewriter`: one offset for PCR, PTS
+  and DTS of the whole stream, 33-bit wrap aware, `discontinuity_indicator` cleared). Folded jumps are counted as
+  `timeline_jumps` in the transcoder status and `gammity_transcoder_timeline_jumps_total`.
+
 ## [0.3.0] - 2026-11-30
 
 ### Added

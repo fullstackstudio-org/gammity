@@ -250,6 +250,30 @@ socket is read through the TS aligner and published on the rendition bus without
 stays across worker restarts and config changes, so the rendition streams keep running (and fail over to a backup
 input while there is no data).
 
+**Continuous timeline.** ffmpeg runs with `-copyts`, so forced keyframes and the segment grid stay on the source
+timeline (AD-36). ffmpeg with `-copyts` cannot cope with a timeline that jumps: when the PCR/PTS/DTS of the source go
+back (a looping `file` input starting over, an upstream encoder restart, a failover inside the source stream) it
+reports "Non-monotonic DTS", drops frames and stalls until the output watchdog restarts the worker. The writer
+therefore passes every chunk through a timeline rewriter (`gammity_ts::timeline`) before ffmpeg's stdin:
+
+- It follows the PCR of every PCR PID and the PTS/DTS of every elementary PID. Every timestamp is shifted by one
+  offset for the whole stream (33-bit, wrap aware), so audio, video and PCR keep their distances.
+- A timestamp that lands more than 1 s before or more than 10 s after where its stream should continue is a jump
+  (an elementary stream is expected where the PCR has moved to since its last timestamp, so sparse subtitle streams
+  are no false alarm). A PCR in a packet with `discontinuity_indicator` set is a jump unless it lands just after the
+  previous PCR; the indicator itself is cleared, ffmpeg sees no discontinuity. A natural wrap of the 33-bit clock is
+  not a jump.
+- On a jump the offset is set so the stream continues right after its last timestamp plus one frame (or PCR
+  interval); every following PCR, PTS and DTS is rewritten in place with it. Chunks that need no change are passed on
+  without copying (with offset zero, so before the first jump, that is every chunk).
+- Folded jumps are counted (`timeline_jumps` in the status, `gammity_transcoder_timeline_jumps_total`) and logged.
+  The worker is not restarted for a jump.
+
+The renditions, and so the keyframe grid and the grid cuts of the outputs (AD-36), are on this continuous timeline:
+it equals the source timeline until the first jump and is the source timeline plus the offset after it. All
+renditions come out of the same worker, so they stay aligned with each other, and segment sequence numbers derived
+from the PTS (the `SegmentSync` of AD-36, task 13.9) keep counting through a jump instead of going back. Every worker start begins with offset zero again (a restart is a new epoch anyway).
+
 **Watching.** stderr is read line by line with a bounded buffer (1 KiB per line): `-progress` blocks give frame,
 fps and speed; the other lines are kept (the last 50, in the status) and logged at most 10 per 10 s. The worker is
 restarted when it exits, when no rendition delivered for 10 s while input flowed (`output_stalls`), when the source
@@ -276,7 +300,7 @@ the progress, the renditions (readers, bytes, last output, encoder, notes), the 
 last messages; `POST /api/v1/transcoders/{id}/restart` restarts the worker now. Metrics: `gammity_transcoder_processes`,
 `gammity_transcoder_state{transcoder,state}`, `gammity_transcoder_restarts_total`, `gammity_transcoder_failures_total`,
 `gammity_transcoder_speed`, `gammity_transcoder_fps`, `gammity_transcoder_input_dropped_chunks_total`,
-`gammity_transcoder_rendition_bytes_total{transcoder,rendition}` and `gammity_transcoder_rendition_subscribers`.
+`gammity_transcoder_timeline_jumps_total`, `gammity_transcoder_rendition_bytes_total{transcoder,rendition}` and `gammity_transcoder_rendition_subscribers`.
 
 Tests: `crates/gammity-transcode/tests/manager.rs` drives the state machine with a fake worker (echo, hang, exit,
 slow reader, device error, never connecting, ignoring SIGTERM): demand start, linger stop, crash and backoff, `kill`,
