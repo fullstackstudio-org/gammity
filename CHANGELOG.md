@@ -74,6 +74,16 @@ All notable changes to gammity are documented in this file. The format is based 
   inner packets); the importer converts `#t2mi_pid=` and `#plp=` on network and file inputs. **Untested on real feeds and
   hardware**: it was tested with a synthetic encapsulator, the fake DVB backend and a TSDuck cross-check only. See
   docs/dvb.md.
+- Subscriber and package admin API: `GET`/`POST /api/v1/subscribers`, `GET`/`PUT`/`DELETE /api/v1/subscribers/{id}`,
+  `POST /api/v1/subscribers/bulk` (create N with a prefix, extend, set expiry, enable/disable, add/remove package,
+  delete; by ids or filter, up to 10,000 per call as one batch), `POST /api/v1/subscribers/{id}/kick`,
+  `GET /api/v1/subscribers/{id}/sessions`, `GET /api/v1/subscribers/export` and `POST /api/v1/subscribers/import`
+  (JSON Lines, administrators; every line is checked first and errors are reported per line, `mode=skip|replace`), and
+  `GET /api/v1/packages` (declared packages, names used by streams and names held by subscribers, with counts). The list
+  has search, state and package filters, sorting by username, expiry or creation time, and cursor paging that stays
+  stable while subscribers change. A subscriber created without credentials gets a generated username and password;
+  `trial: true` sets the default trial expiry. Passwords are left out of the answers for the observer role and never
+  reach an audit record (actions `subscriber.*`). See docs/api.md.
 - Subscriber store (first part of subscribers and Xtream): `"subscribers": { "enabled": true }` opens a store of
   subscriber accounts in `<data_dir>/subscribers/` (a snapshot plus an append log, files mode 0600, every change synced
   before it is acknowledged, an interrupted write is dropped on the next start). `on_limit`, `recheck_s` and

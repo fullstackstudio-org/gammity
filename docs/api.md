@@ -111,6 +111,8 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `POST /import/{platform}` | convert another restreamer's config (`astra`; raw body), nothing is saved: `{ "platform", "config", "report", "merged"?, "merge_problems", "merge_warnings" }`; `?merge=skip\|rename\|replace` adds `merged`, the running config combined with the import (its secrets as `***`) for `PUT /config`. See [import.md](import.md) |
 | `POST /config/reload` | re-read the file; 422 `config_invalid` with the problems if it is invalid |
 | `GET /audit` | the audit log, newest first (administrators only), see [Audit log](#audit-log) |
+| `GET /subscribers`, `POST /subscribers`, `GET`, `PUT`, `DELETE /subscribers/{id}`, `POST /subscribers/bulk`, `POST /subscribers/{id}/kick`, `GET /subscribers/{id}/sessions`, `GET /subscribers/export`, `POST /subscribers/import` | subscriber accounts, see [Subscribers and packages](#subscribers-and-packages) |
+| `GET /packages` | packages with their streams and subscriber counts, see [Subscribers and packages](#subscribers-and-packages) |
 | `GET /config/history`, `GET /config/history/{rev}`, `GET /config/history/{rev}/diff`, `POST /config/history/{rev}/plan`, `POST /config/history/{rev}/restore` | config versions and rollback (administrators only), see [Config versions](#config-versions) |
 | `GET /stats/summary`, `GET /stats/sessions`, `GET /stats/export.csv` | session statistics, see [statistics.md](statistics.md) (raw records and CSV: operator and admin only) |
 | `GET /streams` | all streams from the config with status, active input, bitrate, errors, sessions |
@@ -422,6 +424,84 @@ means the files cannot be written and records are being lost.
 curl -H "Authorization: Bearer $TOKEN" \
   "http://127.0.0.1:8000/api/v1/audit?action=stream&target=news&from=2026-11-01&limit=20"
 ```
+
+## Subscribers and packages
+
+Subscribers (Xtream "lines") are data in `<data_dir>/subscribers/`, switched on with `subscribers.enabled`. While it is
+off, every `/subscribers` route answers 404 `subscribers_disabled`; `GET /packages` still works. Mutations do not need
+`If-Match` (they do not touch the config). They are audited as `subscriber.*` (see below); an audit record names the
+fields that changed and never a password.
+
+| Route | Role | Purpose |
+|---|---|---|
+| `GET /subscribers` | observer | list; the observer's answers have no `password` |
+| `GET /subscribers/{id}` | observer | one subscriber |
+| `POST /subscribers` | operator | create |
+| `PUT /subscribers/{id}` | operator | change the fields present (partial) |
+| `DELETE /subscribers/{id}` | operator | delete; its running sessions close |
+| `POST /subscribers/bulk` | operator | one action on up to 10,000 subscribers |
+| `POST /subscribers/{id}/kick` | operator | close the subscriber's sessions (`closed_by_admin`); the client may reconnect |
+| `GET /subscribers/{id}/sessions` | operator | the live sessions that hold a connection slot of the subscriber |
+| `GET /subscribers/export` | admin | JSON Lines of every subscriber, passwords included (audited as `subscriber.export`) |
+| `POST /subscribers/import` | admin | JSON Lines import |
+| `GET /packages` | observer | packages: declared, used by streams or held by subscribers |
+
+A subscriber (`SubscriberView`): `id`, `username`, `password` (administrators and operators only), `enabled`, `trial`,
+`expires_at` (Unix seconds; absent = never), `max_connections` (0 = unlimited), `allowed_ips` (CIDR), `allowed_user_agents`
+(case-insensitive substrings), `packages` (`"*"` = every stream), `notes`, `created_at`, `updated_at`, and derived:
+`state` (`active`, `expired`, `disabled`, `trial`), `active_connections` and `last_seen` (Unix seconds of the last
+admission; kept in memory and written with a compaction).
+
+**Create** (`POST /subscribers`): every field is optional. Without a `username` (10 characters) or `password`
+(12 characters) they are generated from `23456789abcdefghjkmnpqrstuvwxyz` (no `0 1 i l o`). `"trial": true` sets
+`expires_at` to now plus `subscribers.trial_hours` unless `expires_at` is given. Defaults: `enabled: true`,
+`max_connections: 1`. Problems come as 422 `subscriber_invalid` with `details[].path` naming the field (`username`,
+`allowed_ips[1]`, `packages[0]`, `expires_at`); a taken username is 409 `username_taken`. An unknown field is 400.
+
+**Update** (`PUT /subscribers/{id}`): the fields present replace the stored ones; `"expires_at": null` removes the
+expiry. Changing a username, password, `enabled`, expiry, address or user-agent rules, packages, or deleting, re-checks
+the subscriber's running sessions at once.
+
+**List** (`GET /subscribers`): `search` (substring of username or notes, any case), `package`, `state`
+(`active|expired|disabled|trial`), `sort` (`username` (default), `expires_at`, `created_at`, `id`; no expiry sorts
+last), `order` (`asc|desc`), `limit` (1 to 1000, default 50) and `cursor`. The answer is `{ "items", "total" (matches),
+"counts": { "total", "active", "expired", "disabled", "trial" } (whole store), "next_cursor" }`. A cursor is a position
+in the sort order, not an offset: subscribers created or deleted between two pages never repeat or skip the ones that
+stay. Use the `next_cursor` with the same `sort` and `order` (400 otherwise).
+
+**Bulk** (`POST /subscribers/bulk`): `{ "action", ... }`, applied as one batch: all of them or none. Actions other than
+`create` select subscribers with `ids` or with `filter` (`{ "search", "package", "state" }`, an empty filter selects
+everyone), at most 10,000 (422 `too_many_subscribers` otherwise; unknown ids are 404 with `ids[i]` paths).
+
+| Action | Parameters |
+|---|---|
+| `create` | `count` (1 to 10,000), `prefix`, `start` (default 1), `template` (the fields of `POST /subscribers`, no `username`). The names are the prefix plus the number, padded to the width of the last one (`demo-01`, `demo-02`); every subscriber gets its own password unless the template has one |
+| `extend` | `days` (1 to 36,500): the expiry moves forward from the later of the expiry and now; subscribers without an expiry are skipped |
+| `set_expiry` | `expires_at` (Unix seconds, or `null` for never) |
+| `enable`, `disable`, `delete` | none |
+| `add_package`, `remove_package` | `package` |
+
+The answer is `{ "action", "count" (changed), "skipped" (selected, nothing to do), "ids", "items" (create only: the new
+subscribers with their credentials) }`.
+
+**Export and import**: `GET /subscribers/export` returns `application/x-ndjson`, one subscriber per line with all fields
+(`id`, `created_at` and `updated_at` are informational). `POST /subscribers/import?mode=skip|replace` takes the same
+format as the raw body (at most 32 MiB and 100,000 subscribers); only `username` and `password` are required, and
+`id`, `created_at`, `updated_at` are ignored. Every line is checked first: any bad line refuses the whole import with
+422 `import_invalid` and `details` of the form `{ "path": "line 12.allowed_ips[0]", "message" }` (line numbers start at
+1; at most 100 are listed, then an entry "and N more"). A username that exists is skipped (`mode=skip`, the default) or
+replaced as a whole record (`mode=replace`). The answer is `{ "created", "replaced", "skipped" }`. The checked lines
+are written in batches of 5,000 so other API calls are answered meanwhile; a failure part-way (a concurrent change, a
+write error) leaves the earlier batches in place and running the import again with `mode=skip` finishes it.
+
+**Packages** (`GET /packages`): `{ "packages": [{ "id", "name"?, "declared", "countries"?, "streams", "subscribers" }],
+"wildcard_subscribers" }`, sorted by id. It merges `packages[]` (`declared: true`, with the display name and the country
+rules), the names in `streams[].packages` and the names subscribers hold (`declared: false`); `wildcard_subscribers`
+counts the subscribers that hold `"*"`.
+
+Audit actions: `subscriber.create`, `subscriber.update`, `subscriber.delete`, `subscriber.kick`, `subscriber.import`,
+`subscriber.export`, and for bulk actions `subscriber.<action>` (`subscriber.extend`, `subscriber.add_package`, ...)
+with `detail.bulk`, `count`, `skipped`, the first 1,000 `ids` and the first 200 `usernames`.
 
 ## WebSocket `/api/v1/ws`
 
