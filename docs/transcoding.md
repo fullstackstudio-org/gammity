@@ -5,8 +5,9 @@ gammity (AD-33): one process per transcoder decodes the source once and encodes 
 so all renditions share one timeline and their keyframes line up. Each rendition then becomes an ordinary
 stream through an input of type `transcode`.
 
-> Status: this page describes the configuration and the capability probe, which are in place (task 13.1).
-> The command builder, the process supervision and the `transcode` source arrive in the following tasks; a
+> Status: this page describes the configuration, the capability probe (task 13.1) and the ffmpeg command
+> builder for software video pipelines (task 13.2). Audio encoding and track mapping, the process
+> supervision and the `transcode` source arrive in the following tasks; a
 > `transcode` input validates today but delivers no data until then. Hardware pipelines are written and tested
 > against fake ffmpeg scripts only and are **untested on hardware**: nothing here has run on a real GPU yet.
 
@@ -91,6 +92,62 @@ row is accepted and validated now.
   passed as separate arguments scoped to one output stream.
 - Audio: `copy` takes no other field; G.711 is 8 kHz mono at a fixed bitrate; `bitrate_kbps` has a range per
   codec; `channels` and `layout`, and `volume_db` and `volume`, exclude each other.
+
+## The command builder (software video)
+
+`gammity_transcode::build` is a pure function from the resolved transcoder, the probed capabilities, what is
+known about the source video (`SourceFacts`: size, frame rate, SAR, field order, all optional) and one output
+socket path per rendition to the argument vector of one ffmpeg process. It builds an argv vector, never a
+shell string, and writes only numbers and enums into filter strings.
+
+```text
+ffmpeg -hide_banner -nostdin -nostats -loglevel warning -progress pipe:2 -fflags +genpts+discardcorrupt
+       -err_detect ignore_err -probesize 5000000 -analyzeduration 2000000 -copyts -f mpegts -i pipe:0
+       -filter_complex "[0:v:0]<crop>,<deinterlace>,split=N[s0]..;[s0]<chain>[v0];..."
+       -map [v0] -c:v libx264 ... -map 0:a? -c:a copy -f mpegts <muxer options> unix:<socket>   (per rendition)
+```
+
+- One decode, crop, deinterlace, one `split`, then per rendition: frame rate, pixel-aspect correction, the resize
+  strategy, `setsar`, pixel format and (for interlaced output) `setfield`. With one encoded rendition there is no
+  split. `video: "copy"` maps the source video straight through.
+- Deinterlace: `bwdif` (or `yadif` when the build has no `bwdif`). `auto` follows the source: progressive stays
+  alone, a known field order is deinterlaced frame by frame with that parity, an unknown source adaptively.
+  `deinterlace_rate: field` outputs one frame per field and doubles the frame rate.
+- Resize: `scale` stretches, `fit` keeps the aspect and pads with `background`, `crop` keeps the aspect and cuts.
+  One dimension given keeps the aspect (`-2`). Output pixels are square unless `sar` or `dar` is set (`dar` needs
+  both dimensions); an anamorphic source is first resampled onto the pixel grid of the output.
+- Encoders: `libx264`, `libx265`, `mpeg2video`, `libsvtav1`. `preset` is mapped per encoder (`p1` to `p7` onto
+  `ultrafast`..`veryslow`; SVT-AV1 gets a number; MPEG-2 has none). Default preset: `veryfast` (SVT-AV1: 10).
+  10-bit output is `yuv420p10le` (`nv12` and `p010le` become the planar formats in software).
+- Rate control: `cbr` is `-b/-minrate/-maxrate/-bufsize` plus `nal-hrd=cbr` (x264) or `strict-cbr` (x265);
+  `vbr` adds `-maxrate` and a buffer of `buffer_ms` (default 2000) when `max_bitrate_kbps` is set; `crf` can be
+  capped with `max_bitrate_kbps`. SVT-AV1 gets the bitrate only (and a peak only with `crf`); its CBR uses the
+  low-delay structure, which means no B-frames.
+- Keyframes: closed GOPs, scene-cut keyframes off. `gop_frames` sets the interval exactly. `gop_s` forces a
+  keyframe on the first frame at or after every multiple of `gop_s` on the **source timeline** (`-copyts`), as
+  IDR frames, with the encoder's own interval just above it as a backstop. With a frame rate that divides the grid
+  (25 or 50 fps and 2 s) every GOP has exactly `gop_s * fps` frames; with 29.97 fps they alternate between 59 and
+  60. Renditions with the same frame rate get their keyframes on the same PTS; a rendition with a lower rate
+  puts its keyframe on its first frame at or after the grid point, which can be one frame later.
+- Interlaced output: x264 codes MBAFF with the field order from `tff`/`bff` (`mbaff` is top field first), MPEG-2 uses
+  interlaced DCT and the `setfield` order. For HEVC x265 only signals field coding (`field=1`); ffprobe cannot
+  read a field order from that stream, so it is not verified there. AV1 has no interlaced output.
+- `open_gop` is refused when more than one rendition is encoded. AV1 is refused when the probe says this ffmpeg
+  cannot write AV1 into MPEG-TS (the Ubuntu ffmpeg 8 build cannot, AD-64).
+- Output: `-f mpegts -mpegts_flags +resend_headers -pcr_period 40 -pat_period 0.1 -sdt_period 0.5` and the
+  service name and provider as metadata, to `unix:<path>`. The caller gives the paths (at most 107 bytes).
+- `encoder_options` come last as `-<key>:v <value>`, so they can refine what the builder set.
+- Impossible combinations are typed errors (`BuildError`): a missing encoder or filter, interlaced AV1, `mbaff`
+  outside H.264, `b_frames` or `refs` where the codec has none, 10-bit MPEG-2, `crf` for MPEG-2, `dar` without
+  a size, a bad colour or ratio, a crop outside the source, a missing output.
+
+Placeholder until task 13.3: every source audio track is copied (`-map 0:a? -c:a copy`).
+
+Tests: `crates/gammity-transcode/tests/command_goldens.rs` holds the golden argument vectors
+(`tests/goldens/command.golden`, rewrite with `UPDATE_GOLDENS=1`) and the error cases.
+`scripts/transcode-golden-e2e.sh` runs the same matrix through a real ffmpeg on a Linux machine and checks
+resolution, SAR, frame rate, field order, profile and level, GOP length, keyframe PTS across renditions and the
+bitrate of CBR renditions with ffprobe (the AV1 cases write Matroska, see above).
 
 ## The capability probe
 
