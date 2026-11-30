@@ -42,7 +42,7 @@
               "type": "null"
             }
           ],
-          "description": "Default descrambling for the `dvb` inputs of this adapter that have no `descramble` of\ntheir own. Type `cam` is not allowed here. Descrambling is only lawful for content you\nhold the rights to or have the provider's permission for; see docs/cas.md."
+          "description": "Default descrambling for the `dvb` inputs of this adapter that have no `descramble` of\ntheir own: `biss`, `biss_e`, `ci` or `cam` (a `cam` input without a `pnr` descrambles the program\nthe stream takes). `{ \"type\": \"none\" }` switches the global default off for them. Descrambling is only lawful for content you\nhold the rights to or have the provider's permission for; see docs/cas.md."
         },
         "device_path": {
           "description": "Stable sysfs path of the card (from the devices listing). When set, it decides the\n`adapter` number at start-up: USB cards change number between boots. It is only\ncompared with sysfs, never opened.",
@@ -2155,6 +2155,20 @@
           "properties": {
             "type": {
               "const": "ci",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "No descrambling: ends the inheritance (input, then adapter, then the global default), so\nan input or adapter can opt out of a default set further up.",
+          "properties": {
+            "type": {
+              "const": "none",
               "type": "string"
             }
           },
@@ -9667,8 +9681,15 @@
           "description": "Only use this CAID. Default: any."
         },
         "des_key": {
-          "$ref": "#/$defs/Secret",
-          "description": "The 14-byte DES key of the connection: 28 hex digits. There is no default key."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The 14-byte DES key of the connection: 28 hex digits, spaces allowed. Leave it empty for\nthe standard newcamd key `01 02 03 04 05 06 07 08 09 10 11 12 13 14` that Astra and most\nnewcamd clients and servers use when none is set."
         },
         "ecm_timeout_ms": {
           "default": 3000,
@@ -9748,7 +9769,8 @@
         },
         "type": {
           "$ref": "#/$defs/SoftcamType",
-          "description": "Server protocol; only `newcamd` exists."
+          "default": "newcamd",
+          "description": "Server protocol; only `newcamd` exists. Default: `newcamd`."
         },
         "user": {
           "description": "User name.",
@@ -9757,12 +9779,10 @@
       },
       "required": [
         "id",
-        "type",
         "host",
         "port",
         "user",
-        "password",
-        "des_key"
+        "password"
       ],
       "type": "object"
     },
@@ -12289,6 +12309,17 @@
         }
       ],
       "description": "The cluster this node belongs to (AD-44..AD-47). Without it gammity is a single\nserver."
+    },
+    "descramble": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Descramble"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The default descrambling of every input that has none of its own and whose adapter has\nnone: `biss`, `biss_e`, `cam`, or `ci` (which only the `dvb` inputs use). The chain for an\ninput is its own `descramble`, then (`dvb` inputs) its adapter's, then this one;\n`{ \"type\": \"none\" }` at a level ends the chain there. Descrambling is only lawful for\ncontent you hold the rights to or have the provider's permission for; see docs/cas.md."
     },
     "epg": {
       "$ref": "#/$defs/EpgConfig",

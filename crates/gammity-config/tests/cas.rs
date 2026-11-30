@@ -91,8 +91,8 @@ fn softcam_fields_have_defaults() {
 }
 
 #[test]
-fn softcam_type_and_des_key_are_required() {
-    for key in ["type", "des_key", "password", "user", "host", "port"] {
+fn softcam_connection_settings_are_required() {
+    for key in ["password", "user", "host", "port"] {
         let mut c = with_cam();
         c["softcam"][0].as_object_mut().unwrap().remove(key);
         assert!(parse_value(&c).is_err(), "{key} must be required");
@@ -100,6 +100,45 @@ fn softcam_type_and_des_key_are_required() {
     let mut c = with_cam();
     c["softcam"][0]["type"] = json!("cccam");
     assert!(parse_value(&c).is_err());
+}
+
+/// `type` and `des_key` are optional: the type is `newcamd`, and without a key the standard
+/// newcamd key `01 02 ... 14` is used.
+#[test]
+fn softcam_type_and_des_key_have_defaults() {
+    let mut c = with_cam();
+    let cam = c["softcam"][0].as_object_mut().unwrap();
+    cam.remove("type");
+    cam.remove("des_key");
+    let parsed = parse_value(&c).expect("type and des_key may be left out");
+    assert_eq!(
+        parsed.softcam[0].kind,
+        gammity_config::model::SoftcamType::Newcamd
+    );
+    assert!(parsed.softcam[0].des_key.is_none());
+    assert!(!parsed.to_canonical_json().contains("des_key"));
+    assert_eq!(
+        gammity_config::model::DEFAULT_NEWCAMD_DES_KEY,
+        "0102030405060708091011121314"
+    );
+}
+
+/// The key may be typed with spaces; anything else than 14 hex bytes is a problem.
+#[test]
+fn des_key_accepts_spaces_and_rejects_the_rest() {
+    let mut c = with_cam();
+    c["softcam"][0]["des_key"] = json!("01 02 03 04 05 06 07 08 09 10 11 12 13 14");
+    assert_valid(&c);
+    for bad in ["", "0102", "01 02 03", "zz".repeat(14).as_str()] {
+        let mut c = with_cam();
+        c["softcam"][0]["des_key"] = json!(bad);
+        let found = errors(&c);
+        assert!(
+            found.iter().any(|i| i.path == "softcam[0].des_key"),
+            "{bad:?}: {}",
+            support::render(&found)
+        );
+    }
 }
 
 /// One row per rule: (mutation, error path, message fragment).
@@ -264,15 +303,6 @@ fn validation_errors() {
             },
             "streams[0].inputs[0].descramble.key",
             "invalid reference",
-        ),
-        (
-            "adapter default must not be cam",
-            |c| {
-                c["adapters"] = json!([{ "id": "a1", "descramble": { "type": "cam", "cams": ["cam1"] },
-                    "tune": { "system": "dvbt2", "frequency_mhz": 498, "bandwidth_mhz": 8 } }]);
-            },
-            "adapters[0].descramble.type",
-            "not allowed as an adapter default",
         ),
         (
             "adapter default biss key",
@@ -714,4 +744,234 @@ fn descramble_example_loads() {
     assert!(loaded.warnings.iter().all(|w| !w.is_error()));
     assert!(loaded.config.streams[0].inputs[0].descramble().is_some());
     assert!(loaded.config.streams[0].inputs[1].descramble().is_none());
+}
+
+/// `with_cam()` with adapter `a1` (softcam default) and a `dvb` input on it as the first input.
+fn with_adapter_cam(pnr: Option<u16>) -> Value {
+    let mut c = with_cam();
+    c["adapters"] = json!([{ "id": "a1", "descramble": { "type": "cam", "cams": ["cam1"] },
+        "tune": { "system": "dvbt2", "frequency_mhz": 498, "bandwidth_mhz": 8 } }]);
+    let mut input = json!({ "id": "sat", "type": "dvb", "adapter": "a1" });
+    if let Some(pnr) = pnr {
+        input["pnr"] = json!(pnr);
+    }
+    c["streams"][0]["inputs"] = json!([input]);
+    c
+}
+
+#[test]
+fn an_adapter_may_default_to_softcam_descrambling() {
+    let c = with_adapter_cam(Some(1));
+    assert_valid(&c);
+    assert!(
+        warnings(&c).iter().all(|w| !w.message.contains("pnr")),
+        "pnr is set"
+    );
+    // The effective descrambling of the input is the adapter's, in one place.
+    let cfg = config(&c);
+    let input = &cfg.streams[0].inputs[0];
+    assert!(input.descramble().is_none());
+    match cfg.input_descramble(input) {
+        Some(gammity_config::model::Descramble::Cam(cam)) => assert_eq!(cam.cams, ["cam1"]),
+        other => panic!("expected the adapter's cam default, got {other:?}"),
+    }
+}
+
+#[test]
+fn the_softcams_of_an_adapter_default_must_exist() {
+    let mut c = with_adapter_cam(Some(1));
+    c["adapters"][0]["descramble"]["cams"] = json!(["nope"]);
+    assert!(
+        errors(&c)
+            .iter()
+            .any(|i| i.path == "adapters[0].descramble.cams[0]"),
+        "{:?}",
+        errors(&c)
+    );
+}
+
+/// A softcam renamed in the dashboard still sends `***` for its password and DES key: they are
+/// found by position (the old id is not among the incoming entries), and the references are
+/// rewritten by the rename.
+#[test]
+fn a_renamed_softcam_keeps_its_redacted_secrets_and_its_references_follow() {
+    let mut original = with_cam();
+    original["softcam"] = json!([cam("cam1"), cam("cam2")]);
+    let mut shown = original.clone();
+    redact::redact(&mut shown);
+    assert_eq!(shown["softcam"][0]["password"], REDACTED);
+    // The form: the first softcam got a new id (secrets still redacted).
+    shown["softcam"][0]["id"] = json!("renamed");
+    let places = gammity_config::rename_ids_json(
+        &mut shown,
+        &[gammity_config::IdRename {
+            kind: gammity_config::IdKind::Softcam,
+            old: "cam1".into(),
+            new: "renamed".into(),
+        }],
+        false,
+    );
+    assert!(!places.is_empty());
+    let issues = redact::restore(&mut shown, &original, "");
+    assert!(issues.is_empty(), "{issues:?}");
+    assert_eq!(
+        shown["softcam"][0]["password"],
+        original["softcam"][0]["password"]
+    );
+    assert_eq!(
+        shown["softcam"][0]["des_key"],
+        original["softcam"][0]["des_key"]
+    );
+    assert_eq!(shown["softcam"][1], original["softcam"][1]);
+    assert_eq!(
+        shown["streams"][0]["inputs"][0]["descramble"]["cams"],
+        json!(["renamed"])
+    );
+    assert!(parse_value(&shown).is_ok());
+
+    // A new entry with an id that matches nothing, and a stored entry still named by another
+    // incoming one, is refused its placeholder.
+    let mut fresh = original.clone();
+    redact::redact(&mut fresh);
+    let extra = fresh["softcam"][0].clone();
+    fresh["softcam"].as_array_mut().unwrap().push(extra);
+    fresh["softcam"][2]["id"] = json!("brand-new");
+    let issues = redact::restore(&mut fresh, &original, "");
+    assert!(!issues.is_empty(), "a new entry has no stored secret");
+}
+
+/// `with_cam()` with a global softcam default and a plain udp input and a dvb input on `a1`.
+fn with_global_cam() -> Value {
+    let mut c = with_cam();
+    c["descramble"] = json!({ "type": "cam", "cams": ["cam1"] });
+    c["adapters"] = json!([{ "id": "a1",
+        "tune": { "system": "dvbt2", "frequency_mhz": 498, "bandwidth_mhz": 8 } }]);
+    c["streams"][0]["inputs"] = json!([
+        { "id": "udp", "type": "udp", "address": "239.1.1.1", "port": 5000 },
+        { "id": "sat", "type": "dvb", "adapter": "a1", "pnr": 1 }
+    ]);
+    c
+}
+
+fn source_of(c: &Value, input: usize) -> Option<(String, String)> {
+    let cfg = config(c);
+    let e = cfg.effective_descramble(&cfg.streams[0].inputs[input])?;
+    Some((e.descramble.kind().to_owned(), e.source.name().to_owned()))
+}
+
+#[test]
+fn the_global_default_reaches_inputs_without_their_own() {
+    let c = with_global_cam();
+    assert_valid(&c);
+    assert_eq!(source_of(&c, 0), Some(("cam".into(), "global".into())));
+    assert_eq!(source_of(&c, 1), Some(("cam".into(), "global".into())));
+}
+
+#[test]
+fn the_chain_is_input_then_adapter_then_global() {
+    let mut c = with_global_cam();
+    c["adapters"][0]["descramble"] = json!({ "type": "biss", "key": KEY12 });
+    assert_eq!(source_of(&c, 1), Some(("biss".into(), "adapter".into())));
+    c["streams"][0]["inputs"][1]["descramble"] =
+        json!({ "type": "biss_e", "esw": "0011223344556677", "id": "00112233445566" });
+    assert_eq!(source_of(&c, 1), Some(("biss_e".into(), "input".into())));
+    // The udp input has no adapter: it still takes the global default.
+    assert_eq!(source_of(&c, 0), Some(("cam".into(), "global".into())));
+}
+
+#[test]
+fn none_ends_the_chain() {
+    let mut c = with_global_cam();
+    c["streams"][0]["inputs"][0]["descramble"] = json!({ "type": "none" });
+    assert_valid(&c);
+    assert_eq!(
+        source_of(&c, 0),
+        None,
+        "an input opts out of the global default"
+    );
+    assert!(source_of(&c, 1).is_some());
+    // An adapter opts its dvb inputs out; an input may still set its own.
+    c["adapters"][0]["descramble"] = json!({ "type": "none" });
+    assert_eq!(source_of(&c, 1), None);
+    c["streams"][0]["inputs"][1]["descramble"] = json!({ "type": "biss", "key": KEY12 });
+    assert_eq!(source_of(&c, 1), Some(("biss".into(), "input".into())));
+}
+
+#[test]
+fn a_global_ci_default_only_reaches_dvb_inputs() {
+    let mut c = with_global_cam();
+    c["descramble"] = json!({ "type": "ci" });
+    assert_valid(&c);
+    assert_eq!(source_of(&c, 0), None, "ci makes no sense for a udp input");
+    assert_eq!(source_of(&c, 1), Some(("ci".into(), "global".into())));
+}
+
+#[test]
+fn the_global_default_is_validated() {
+    let mut c = with_global_cam();
+    c["descramble"] = json!({ "type": "cam", "cams": ["nope"] });
+    assert!(
+        errors(&c).iter().any(|i| i.path == "descramble.cams[0]"),
+        "{:?}",
+        errors(&c)
+    );
+    c["descramble"] = json!({ "type": "biss", "key": "12" });
+    assert!(
+        errors(&c).iter().any(|i| i.path == "descramble.key"),
+        "{:?}",
+        errors(&c)
+    );
+}
+
+#[test]
+fn a_changed_global_default_restarts_the_streams_that_take_it() {
+    let before = with_global_cam();
+    let mut after = before.clone();
+    after["descramble"] = json!({ "type": "none" });
+    let d = diff(&config(&before), &config(&after));
+    assert!(
+        d.streams.iter().any(|s| s.change == StreamChange::Restart),
+        "{:?}",
+        d.streams
+    );
+    // An input of its own does not care.
+    let mut own = before;
+    own["streams"][0]["inputs"] = json!([
+        { "id": "udp", "type": "udp", "address": "239.1.1.1", "port": 5000,
+          "descramble": { "type": "biss", "key": KEY12 } }
+    ]);
+    let mut own_after = own.clone();
+    own_after["descramble"] = json!({ "type": "none" });
+    let d = diff(&config(&own), &config(&own_after));
+    assert!(
+        d.streams.iter().all(|s| s.change != StreamChange::Restart),
+        "{:?}",
+        d.streams
+    );
+}
+
+#[test]
+fn an_input_own_descramble_wins_over_the_adapter_default() {
+    let mut c = with_adapter_cam(Some(1));
+    c["streams"][0]["inputs"][0]["descramble"] = json!({ "type": "biss", "key": KEY12 });
+    assert_valid(&c);
+    let cfg = config(&c);
+    let input = &cfg.streams[0].inputs[0];
+    assert!(matches!(
+        cfg.input_descramble(input),
+        Some(gammity_config::model::Descramble::Biss(_))
+    ));
+}
+
+#[test]
+fn a_whole_transponder_input_with_an_adapter_softcam_default_is_warned_about() {
+    let c = with_adapter_cam(None);
+    assert_valid(&c);
+    let found = warnings(&c);
+    assert!(
+        found
+            .iter()
+            .any(|w| w.path == "streams[0].inputs[0].adapter" && w.message.contains("pnr")),
+        "{found:?}"
+    );
 }

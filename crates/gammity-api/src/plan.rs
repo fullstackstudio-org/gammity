@@ -243,104 +243,28 @@ fn rename_item(after: &Config, stream: &Stream, old: &str, new: &str) -> PlanIte
 }
 
 /// The paths in `config` (the config as JSON) that refer to stream `from`, other than its own
-/// `id`: multiplex services, `stream` inputs, EPG sources reading its EIT and the stream lists
-/// of static access backends. With `to` every one of them is changed to that id.
+/// `id`: the places [`gammity_config::rename_id_json`] knows (multiplex services, `stream`
+/// inputs, EPG sources reading its EIT, the promo of every access policy, the stream lists and
+/// packages of static access backends, ABR variants, transcoder sources). With `to` every one
+/// of them is changed to that id.
 pub fn stream_references(config: &mut Value, from: &str, to: Option<&str>) -> Vec<String> {
-    let mut out = Vec::new();
-    let hit = |v: &mut Value, path: String, out: &mut Vec<String>| {
-        if v.as_str() == Some(from) {
-            if let Some(to) = to {
-                *v = Value::String(to.to_owned());
-            }
-            out.push(path);
+    let own = format!("streams[{from}].id");
+    let mut paths = match to {
+        Some(to) => {
+            gammity_config::rename_id_json(config, &gammity_config::IdKind::Stream, from, to)
+        }
+        None => {
+            let mut copy = config.clone();
+            gammity_config::rename_id_json(
+                &mut copy,
+                &gammity_config::IdKind::Stream,
+                from,
+                "\u{1}",
+            )
         }
     };
-    let id_of = |v: &Value, key: &str| {
-        v.get(key)
-            .map(|i| i.to_string().trim_matches('"').to_owned())
-            .unwrap_or_default()
-    };
-    if let Some(streams) = config.get_mut("streams").and_then(Value::as_array_mut) {
-        for s in streams {
-            let sid = id_of(s, "id");
-            if let Some(inputs) = s.get_mut("inputs").and_then(Value::as_array_mut) {
-                for i in inputs {
-                    if i.get("type").and_then(Value::as_str) != Some("stream") {
-                        continue;
-                    }
-                    let iid = id_of(i, "id");
-                    if let Some(v) = i.get_mut("stream") {
-                        hit(v, format!("streams[{sid}].inputs[{iid}].stream"), &mut out);
-                    }
-                }
-            }
-        }
-    }
-    if let Some(muxes) = config.get_mut("multiplexes").and_then(Value::as_array_mut) {
-        for m in muxes {
-            let mid = id_of(m, "id");
-            if let Some(services) = m.get_mut("services").and_then(Value::as_array_mut) {
-                for svc in services {
-                    let sid = id_of(svc, "service_id");
-                    if let Some(v) = svc.get_mut("stream") {
-                        hit(
-                            v,
-                            format!("multiplexes[{mid}].services[{sid}].stream"),
-                            &mut out,
-                        );
-                    }
-                }
-            }
-        }
-    }
-    if let Some(sources) = config
-        .get_mut("epg")
-        .and_then(|e| e.get_mut("sources"))
-        .and_then(Value::as_array_mut)
-    {
-        for src in sources {
-            let id = id_of(src, "id");
-            if let Some(v) = src.get_mut("stream") {
-                hit(v, format!("epg.sources[{id}].stream"), &mut out);
-            }
-        }
-    }
-    if let Some(backends) = config
-        .get_mut("auth")
-        .and_then(|a| a.get_mut("backends"))
-        .and_then(Value::as_array_mut)
-    {
-        for b in backends {
-            if b.get("type").and_then(Value::as_str) != Some("static") {
-                continue;
-            }
-            let bid = id_of(b, "id");
-            for key in ["tokens", "users"] {
-                for (n, entry) in b
-                    .get_mut(key)
-                    .and_then(Value::as_array_mut)
-                    .into_iter()
-                    .flatten()
-                    .enumerate()
-                {
-                    for (k, v) in entry
-                        .get_mut("streams")
-                        .and_then(Value::as_array_mut)
-                        .into_iter()
-                        .flatten()
-                        .enumerate()
-                    {
-                        hit(
-                            v,
-                            format!("auth.backends[{bid}].{key}[{n}].streams[{k}]"),
-                            &mut out,
-                        );
-                    }
-                }
-            }
-        }
-    }
-    out
+    paths.retain(|p| *p != own);
+    paths
 }
 
 struct Ctx<'a> {

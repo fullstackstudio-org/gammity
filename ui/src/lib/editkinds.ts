@@ -17,6 +17,18 @@ type Obj = Record<string, unknown>;
 
 const configRevision = async () => (await api.read<ConfigView>('/config')).revision;
 
+/** The ids of the list `key` of the running config, with `more` (what the live state knows). */
+function configIds(key: string, more: string[] = []): string[] {
+  const list = (live.configRaw as Record<string, unknown> | null)?.[key];
+  const ids = Array.isArray(list) ? list.map((e) => (e as { id?: unknown })?.id).filter((x): x is string => typeof x === 'string') : [];
+  return [...new Set([...ids, ...more])];
+}
+
+/** Streams and multiplexes share one id namespace (both are served under `/play/{id}`). */
+const streamAndMuxIds = () => [
+  ...new Set([...live.streams.map((s) => s.id), ...live.muxes.map((m) => m.id), ...configIds('streams'), ...configIds('multiplexes')]),
+];
+
 export const streamKind: EditKind = {
   noun: 'stream',
   def: 'Stream',
@@ -26,6 +38,8 @@ export const streamKind: EditKind = {
   tabOf: (path) => streamTabOf(path),
   hrefOf: (id) => streamHref(id),
   rename: true,
+  takenIds: streamAndMuxIds,
+  idBase: () => 'stream',
   read: async (id) => {
     const r = await api.read<Obj>(`/streams/${encodeURIComponent(id)}`);
     return { data: r.data, revision: r.revision };
@@ -55,6 +69,9 @@ export const muxKind: EditKind = {
   relative: multiplexRelative,
   tabOf: (path) => muxTabOf(path),
   hrefOf: (id) => muxHref(id),
+  rename: true,
+  takenIds: streamAndMuxIds,
+  idBase: () => 'multiplex',
   read: async (id) => {
     const r = await api.read<Obj>(`/multiplexes/${encodeURIComponent(id)}`);
     return { data: r.data, revision: r.revision };
@@ -112,6 +129,10 @@ export const adapterKind: EditKind = {
   // An external CI adapter has no tuner: everything it needs sits on Overview.
   tabOf: (path, draft) => (draft?.type === 'ci' ? 'overview' : (ADAPTER_TAB_OF[path.split(/[.[]/)[0]] ?? 'overview')),
   hrefOf: (id) => adapterHref(id),
+  rename: true,
+  takenIds: () => configIds('adapters', live.adapters.map((a) => a.id)),
+  // A tuner starts as `dvbt2-1`, `dvbs2-1`, ...: its delivery system.
+  idBase: (draft) => ((draft.tune as { system?: string } | undefined)?.system ?? 'adapter'),
   read: async (id) => {
     const r = await api.read<AdapterDetail>(`/adapters/${encodeURIComponent(id)}`);
     return { data: r.data.config as Obj, revision: r.revision };

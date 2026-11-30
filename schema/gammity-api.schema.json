@@ -3314,6 +3314,13 @@
           "description": "Whether the mode was verified against real equipment (BISS mode E is not).",
           "type": "boolean"
         },
+        "inherited_from": {
+          "description": "The adapter whose default this input uses (`source` is `adapter`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "key": {
           "$ref": "#/$defs/KeyStateInfo",
           "description": "Trust in the key in use."
@@ -3357,6 +3364,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "source": {
+          "$ref": "#/$defs/DescrambleSourceInfo",
+          "description": "Where the descrambling in force is set: `input` (its own `descramble`), `adapter` (the\ndefault of its adapter) or `global` (the top-level `descramble`)."
+        },
         "state": {
           "$ref": "#/$defs/DescrambleStateInfo",
           "description": "State."
@@ -3376,7 +3387,8 @@
         "bad_key",
         "cw_changes",
         "provisional_keys",
-        "ecm_sections"
+        "ecm_sections",
+        "source"
       ],
       "type": "object"
     },
@@ -3401,6 +3413,26 @@
         {
           "const": "ci",
           "description": "DVB-CI module.",
+          "type": "string"
+        }
+      ]
+    },
+    "DescrambleSourceInfo": {
+      "description": "Where the descrambling of an input is set.",
+      "oneOf": [
+        {
+          "const": "input",
+          "description": "The input's own `descramble`.",
+          "type": "string"
+        },
+        {
+          "const": "adapter",
+          "description": "The default of the input's adapter.",
+          "type": "string"
+        },
+        {
+          "const": "global",
+          "description": "The global default.",
           "type": "string"
         }
       ]

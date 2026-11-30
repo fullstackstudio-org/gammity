@@ -436,7 +436,11 @@ fn client_config(s: &Softcam, opts: &CamOptions) -> Result<ClientConfig, String>
         .resolve()
         .map_err(|e| format!("password: {e}"))?
         .into_owned();
-    let des = s.des_key.resolve().map_err(|e| format!("des_key: {e}"))?;
+    // Without a key of its own the softcam uses the standard newcamd key.
+    let des = match &s.des_key {
+        Some(key) => key.resolve().map_err(|e| format!("des_key: {e}"))?,
+        None => std::borrow::Cow::Borrowed(gammity_config::model::DEFAULT_NEWCAMD_DES_KEY),
+    };
     let des_key = newcamd::parse_des_key(&des).ok_or("des_key: not 28 hex digits")?;
     Ok(ClientConfig {
         id: s.id.clone(),

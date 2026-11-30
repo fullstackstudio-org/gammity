@@ -27,15 +27,17 @@ use gammity_cas::{
     StreamScramble,
 };
 use gammity_config::ConfigStore;
-use gammity_config::model::{CasFail, Config, EmmgProtocol, Scramble, SoftcamType};
+use gammity_config::model::{
+    CasFail, Config, DescrambleSource, EmmgProtocol, Scramble, SoftcamType,
+};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 use crate::dto::{
     CaBadge, CasSnapshot, CasSystemInfo, CasUser, DescrambleEcmInfo, DescrambleInfo,
-    DescrambleModeInfo, DescrambleStateInfo, EcmgChannelInfo, EcmgInfo, EcmgStateInfo,
-    EmmgClientDto, EmmgInfo, KeyStateInfo, ScrambleCasInfo, ScrambleInfo, ScrambleStateInfo,
-    SoftcamEcmStats, SoftcamInfo, SoftcamState, SoftcamUser, StreamEventInfo,
+    DescrambleModeInfo, DescrambleSourceInfo, DescrambleStateInfo, EcmgChannelInfo, EcmgInfo,
+    EcmgStateInfo, EmmgClientDto, EmmgInfo, KeyStateInfo, ScrambleCasInfo, ScrambleInfo,
+    ScrambleStateInfo, SoftcamEcmStats, SoftcamInfo, SoftcamState, SoftcamUser, StreamEventInfo,
 };
 
 /// Seconds of ECM response times kept per softcam.
@@ -117,6 +119,15 @@ pub fn descramble_info(input: &InputCas, before: bool, after: bool) -> Descrambl
         caid: cam.as_ref().and_then(|c| c.caid),
         active_cam: cam.as_ref().and_then(|c| c.active_cam.clone()),
         cams: input.cams.clone(),
+        source: match &input.source {
+            DescrambleSource::Input => DescrambleSourceInfo::Input,
+            DescrambleSource::Adapter(_) => DescrambleSourceInfo::Adapter,
+            DescrambleSource::Global => DescrambleSourceInfo::Global,
+        },
+        inherited_from: match &input.source {
+            DescrambleSource::Adapter(id) => Some(id.clone()),
+            _ => None,
+        },
         ecm: cam.map(|c| DescrambleEcmInfo {
             requests: c.requests,
             ok: c.ok,
@@ -856,6 +867,7 @@ mod tests {
             stats: Arc::clone(&stats),
             cam: None,
             cams: Vec::new(),
+            source: DescrambleSource::Input,
         };
         assert_eq!(badge(None, false, false), CaBadge::Clear);
         assert_eq!(badge(None, true, true), CaBadge::ScrambledOut);

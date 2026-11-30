@@ -52,6 +52,8 @@ pub struct WiringCtx<'a> {
     pub failover: &'a Failover,
     /// The config's adapters (their `descramble` is the default of their dvb inputs).
     pub adapters: &'a [Adapter],
+    /// The global default descrambling (`descramble` at the top of the config).
+    pub descramble: Option<&'a Descramble>,
     /// The config's softcams.
     pub softcams: &'a [Softcam],
     /// The DVB adapters `dvb` inputs read from (none in unit tests of the wiring).
@@ -124,22 +126,15 @@ impl StreamAnalyzers {
     }
 }
 
-/// The `descramble` in force for `input`: its own, else for a dvb input its adapter's.
+/// The `descramble` in force for `input` and where it is set: see
+/// [`gammity_config::model::effective_descramble`], the one place that decides.
 #[must_use]
 pub fn effective_descramble<'a>(
     input: &'a Input,
     adapters: &'a [Adapter],
-) -> Option<&'a Descramble> {
-    if let Some(own) = input.descramble() {
-        return Some(own);
-    }
-    match input {
-        Input::Dvb(dvb) => adapters
-            .iter()
-            .find(|a| a.id == dvb.adapter)
-            .and_then(Adapter::default_descramble),
-        _ => None,
-    }
+    global: Option<&'a Descramble>,
+) -> Option<gammity_config::model::EffectiveDescramble<'a>> {
+    gammity_config::model::effective_descramble(input, adapters, global)
 }
 
 /// Result of [`build_stream`].
@@ -320,7 +315,13 @@ pub fn build_stream(
                     rt.analyzer = Some(analyzer.clone());
                     let mut health = None;
                     let mut emm_caids = std::collections::BTreeSet::new();
-                    match effective_descramble(input, ctx.adapters) {
+                    let effective = effective_descramble(input, ctx.adapters, ctx.descramble);
+                    let source = effective
+                        .as_ref()
+                        .map_or(gammity_config::model::DescrambleSource::Input, |e| {
+                            e.source.clone()
+                        });
+                    match effective.map(|e| e.descramble) {
                         // DVB-CI: the CAM descrambles before the demux; no stage (CAS-AD-12).
                         // The CI service writes the state into the input's counters.
                         Some(Descramble::Ci(_)) => {
@@ -345,6 +346,7 @@ pub fn build_stream(
                                 stats,
                                 cam: None,
                                 cams: Vec::new(),
+                                source,
                             });
                             descramble.push(None);
                             ca_select.push(None);
@@ -385,6 +387,7 @@ pub fn build_stream(
                                     Descramble::Cam(c) => c.cams.clone(),
                                     _ => Vec::new(),
                                 },
+                                source,
                             });
                             if built.select.emm {
                                 emm_caids.extend(built.select.caids.iter().copied());
@@ -474,9 +477,12 @@ pub fn build_stream(
     }
     unsupported_stream_fields(stream, &base, &mut warnings);
     analyzers.service.set(service_spec(stream));
-    analyzers
-        .backup
-        .set_policy(backup_policy(stream, ctx.failover, ctx.adapters));
+    analyzers.backup.set_policy(backup_policy(
+        stream,
+        ctx.failover,
+        ctx.adapters,
+        ctx.descramble,
+    ));
     let generate_eit = processing.tables.eit == EitPolicy::Generate;
     let scte35 = processing
         .scte35
@@ -607,7 +613,12 @@ pub fn build_stream(
 /// wrong or missing key must make that input unavailable instead of leaving it healthy with an
 /// output nobody can watch. An explicit `fail_on` always wins.
 #[must_use]
-pub fn backup_policy(stream: &Stream, global: &Failover, adapters: &[Adapter]) -> BackupPolicy {
+pub fn backup_policy(
+    stream: &Stream,
+    global: &Failover,
+    adapters: &[Adapter],
+    global_descramble: Option<&Descramble>,
+) -> BackupPolicy {
     let eff = stream.backup.resolve(global);
     let v = &eff.values;
     let mut fail_on = FailOn {
@@ -623,7 +634,7 @@ pub fn backup_policy(stream: &Stream, global: &Failover, adapters: &[Adapter]) -
         && stream
             .inputs
             .iter()
-            .any(|i| i.enabled() && effective_descramble(i, adapters).is_some())
+            .any(|i| i.enabled() && effective_descramble(i, adapters, global_descramble).is_some())
     {
         fail_on.scrambled = true;
     }
@@ -936,6 +947,7 @@ mod tests {
             settings: StreamSettings::default(),
             failover: &failover,
             adapters: &[],
+            descramble: None,
             softcams: &[],
             dvb: None,
             cam: None,
@@ -972,6 +984,7 @@ mod tests {
             settings: StreamSettings::default(),
             failover: &failover,
             adapters: &[],
+            descramble: None,
             softcams: &[],
             dvb: None,
             cam: None,
@@ -1045,6 +1058,7 @@ mod tests {
                 settings: StreamSettings::default(),
                 failover: global,
                 adapters: &[],
+                descramble: None,
                 softcams: &[],
                 dvb: None,
                 cam: None,
@@ -1099,6 +1113,41 @@ mod tests {
     }
 
     #[test]
+    fn the_descramble_chain_is_input_then_adapter_then_global() {
+        use gammity_config::model::DescrambleSource;
+        let adapters: Vec<Adapter> = serde_json::from_str(
+            r#"[{ "id": "a1", "tune": { "system": "dvbt2", "frequency_mhz": 498, "bandwidth_mhz": 8 },
+                  "descramble": { "type": "biss", "key": "112233445566" } },
+                { "id": "a2", "tune": { "system": "dvbt2", "frequency_mhz": 506, "bandwidth_mhz": 8 } }]"#,
+        )
+        .expect("adapters");
+        let global: Descramble =
+            serde_json::from_str(r#"{ "type": "cam", "cams": ["c1"] }"#).expect("global");
+        let s: Stream = serde_json::from_str(
+            r#"{ "id": "a", "inputs": [
+                { "type": "dvb", "id": "own", "adapter": "a1", "pnr": 1,
+                  "descramble": { "type": "none" } },
+                { "type": "dvb", "id": "adapter", "adapter": "a1", "pnr": 2 },
+                { "type": "dvb", "id": "global", "adapter": "a2", "pnr": 3 },
+                { "type": "file", "id": "f", "path": "/x.ts" }
+            ] }"#,
+        )
+        .expect("stream");
+        let at = |n: usize| effective_descramble(&s.inputs[n], &adapters, Some(&global));
+        assert!(
+            at(0).is_none(),
+            "an explicit none wins over adapter and global"
+        );
+        assert_eq!(
+            at(1).expect("adapter").source,
+            DescrambleSource::Adapter("a1".into())
+        );
+        assert_eq!(at(2).expect("global").source, DescrambleSource::Global);
+        assert_eq!(at(3).expect("global").source, DescrambleSource::Global);
+        assert!(effective_descramble(&s.inputs[2], &adapters, None).is_none());
+    }
+
+    #[test]
     fn no_data_after_defaults_per_input_type_and_overrides() {
         use gammity_config::model::default_no_data_after_ms;
         for kind in ["http", "hls", "srt", "rtsp", "rtmp"] {
@@ -1112,7 +1161,7 @@ mod tests {
         let plain =
             stream(r#"{ "id": "a", "inputs": [{ "type": "file", "id": "f", "path": "/x.ts" }] }"#);
         assert_eq!(
-            backup_policy(&plain, &global, &[]).no_data_after,
+            backup_policy(&plain, &global, &[], None).no_data_after,
             Some(Duration::from_millis(4000))
         );
         let over = stream(
@@ -1120,7 +1169,7 @@ mod tests {
                  "backup": { "no_data_after_ms": 700 } }"#,
         );
         assert_eq!(
-            backup_policy(&over, &global, &[]).no_data_after,
+            backup_policy(&over, &global, &[], None).no_data_after,
             Some(Duration::from_millis(700))
         );
     }
@@ -1135,7 +1184,7 @@ mod tests {
         .expect("failover");
         let plain =
             stream(r#"{ "id": "a", "inputs": [{ "type": "file", "id": "f", "path": "/x.ts" }] }"#);
-        let p = backup_policy(&plain, &global, &[]);
+        let p = backup_policy(&plain, &global, &[], None);
         assert_eq!(p.mode, BackupMode::Active);
         assert_eq!(p.down_after, Duration::from_secs(3));
         assert_eq!(p.return_after, Duration::from_secs(20));
@@ -1151,7 +1200,7 @@ mod tests {
                              "on_all_failed": "stop", "initial_delay_s": 2,
                              "fail_on": ["no_psi", "scrambled"] } }"#,
         );
-        let p = backup_policy(&over, &global, &[]);
+        let p = backup_policy(&over, &global, &[], None);
         assert_eq!(p.mode, BackupMode::Passive);
         assert_eq!(p.down_after, Duration::from_secs(7));
         assert_eq!(p.return_after, Duration::from_secs(20), "global value");
@@ -1169,6 +1218,7 @@ mod tests {
             settings: StreamSettings::default(),
             failover: &global,
             adapters: &[],
+            descramble: None,
             softcams: &[],
             dvb: None,
             cam: None,

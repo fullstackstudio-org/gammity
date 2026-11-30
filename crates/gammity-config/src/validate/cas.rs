@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use super::{ID_RULE, Validator, valid_id};
 use crate::{
     model::{
-        BissDescramble, BissEDescramble, CamDescramble, Config, Descramble, Input, OutputScramble,
-        PsiMode, Softcam, Stream,
+        BissDescramble, BissEDescramble, CamDescramble, Config, Descramble, DescrambleSource,
+        Input, OutputScramble, PsiMode, Softcam, Stream,
     },
     secret::{Secret, SecretKind},
 };
@@ -41,7 +41,9 @@ impl Validator {
             self.error(&format!("{base}.port"), "port 0 is not allowed");
         }
         self.secret(&format!("{base}.password"), &s.password);
-        self.hex_secret(&format!("{base}.des_key"), &s.des_key, &[28]);
+        if let Some(key) = &s.des_key {
+            self.des_key(&format!("{base}.des_key"), key);
+        }
         self.min(&format!("{base}.timeout_s"), s.timeout_s, 1);
         self.min(&format!("{base}.ecm_timeout_ms"), s.ecm_timeout_ms, 100);
         self.cam_tunables(base, Some(s.shift_ms), Some(s.skip_ecm));
@@ -54,6 +56,22 @@ impl Validator {
         }
         if let Some(v) = skip_ecm {
             self.range(&format!("{base}.skip_ecm"), v.into(), 0, SKIP_ECM_MAX);
+        }
+    }
+
+    /// The newcamd DES key: 14 bytes as 28 hex digits, spaces allowed (`01 02 ... 14`). An
+    /// `${env:..}` reference is only checked for its form, as for [`Self::hex_secret`].
+    fn des_key(&mut self, path: &str, secret: &Secret) {
+        self.secret(path, secret);
+        if let SecretKind::Literal = secret.kind() {
+            let digits: String = secret.raw().chars().filter(|c| *c != ' ').collect();
+            if digits.len() != 28 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+                self.error(
+                    path,
+                    "must be 14 bytes as 28 hex digits (spaces allowed); leave it empty for the \
+                     standard newcamd key 01 02 03 04 05 06 07 08 09 10 11 12 13 14",
+                );
+            }
         }
     }
 
@@ -77,17 +95,15 @@ impl Validator {
 
     /// The `descramble` of every adapter.
     pub(super) fn adapter_descrambles(&mut self, c: &Config) {
+        // The global default: every type, `ci` for the dvb inputs only.
+        if let Some(d) = &c.descramble {
+            self.descramble(c, "descramble", d, true);
+        }
         for (i, a) in c.adapters.iter().enumerate() {
             if let Some(d) = &a.descramble {
                 let base = format!("adapters[{i}].descramble");
-                if matches!(d, Descramble::Cam(_)) {
-                    self.error(
-                        &format!("{base}.type"),
-                        "type \"cam\" is not allowed as an adapter default: set it on the input",
-                    );
-                } else {
-                    self.descramble(c, &base, d, true);
-                }
+                // biss, biss_e, ci and cam are all allowed as the default of the dvb inputs.
+                self.descramble(c, &base, d, true);
                 if matches!(d, Descramble::Ci(_)) && !has_ci(a) {
                     self.warn(
                         &format!("{base}.type"),
@@ -126,6 +142,26 @@ impl Validator {
                 ),
             );
         }
+        // A softcam descrambles the program the stream takes (its ECMs and PMT), so an input
+        // without a `pnr` that inherits a softcam from its adapter has no program to follow.
+        if let Input::Dvb(_) = input
+            && input.pnr().is_none()
+            && let Some(e) = c.effective_descramble(input)
+            && e.source != DescrambleSource::Input
+            && matches!(e.descramble, Descramble::Cam(_))
+        {
+            let from = match &e.source {
+                DescrambleSource::Adapter(id) => format!("adapter {id:?}"),
+                _ => "the global setting".to_owned(),
+            };
+            self.warn(
+                &format!("{base}.adapter"),
+                format!(
+                    "the softcam default of {from} descrambles one program per input: set a pnr \
+                     on this input, or the program the stream takes is the only one descrambled"
+                ),
+            );
+        }
         if let Some(d) = c.input_descramble(input)
             && stream.processing.psi.mode == PsiMode::Passthrough
         {
@@ -150,6 +186,7 @@ impl Validator {
             Descramble::Biss(b) => self.biss_descramble(base, b),
             Descramble::BissE(b) => self.biss_e_descramble(base, b),
             Descramble::Cam(cam) => self.cam_descramble(c, base, cam),
+            Descramble::Off(_) => {}
             Descramble::Ci(_) => {
                 if !ci_allowed {
                     self.error(

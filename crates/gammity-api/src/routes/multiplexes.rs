@@ -341,7 +341,59 @@ async fn delete_with(api: &ApiState, mode: Mode, id: String) -> Response {
     .await
 }
 
-/// `POST /multiplexes/{id}/plan?action=create|replace|patch|delete`: the
+fn renamer() -> mutate::Renamer {
+    mutate::Renamer {
+        list: "multiplexes",
+        noun: "multiplex",
+        kind: gammity_config::IdKind::Multiplex,
+        not_found: "multiplex_not_found",
+        exists: "multiplex_exists",
+        // Multiplexes and streams share one id namespace.
+        shares_ids_with: &["streams"],
+    }
+}
+
+/// `POST /multiplexes/{id}/rename`: gives the multiplex a new id. Body `{ "id": "<new>" }`,
+/// optionally with `"multiplex": { ... }` to replace its settings in the same save. External CI
+/// adapters that take its output follow in the same change (409 `multiplex_exists` when a
+/// multiplex or stream has the id).
+pub(crate) async fn rename(
+    State(api): State<ApiState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let (body, mode) = match prepare(&headers, &body, false) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    rename_with(&api, mode, id, body).await
+}
+
+async fn rename_with(api: &ApiState, mode: Mode, old: String, body: Value) -> Response {
+    let renamer = renamer();
+    let (new, replacement) = match renamer.parse(&body) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let reply = new.clone();
+    mutate::execute(
+        api,
+        mode,
+        move |config| {
+            edit_json(config, move |next, _| {
+                renamer.apply(next, &old, &new, replacement)
+            })
+        },
+        move |revision| MuxWrite {
+            id: reply,
+            revision: revision.short().to_owned(),
+        },
+    )
+    .await
+}
+
+/// `POST /multiplexes/{id}/plan?action=create|replace|patch|delete|rename`: the
 /// [`crate::dto::ChangePlan`] of that write (body as for the write; `create` takes the id of
 /// the path), nothing is written.
 pub(crate) async fn plan(
@@ -351,6 +403,13 @@ pub(crate) async fn plan(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if query.is_rename() {
+        let (value, mode) = match prepare(&headers, &body, true) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        return rename_with(&api, mode, id, value).await;
+    }
     let action = match query.action(true) {
         Ok(a) => a,
         Err(r) => return r,

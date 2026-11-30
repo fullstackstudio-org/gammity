@@ -23,9 +23,10 @@ pub use client::{
 pub use frame::Route;
 pub use session::{CardData, CardProvider, NewcamdSession, SessionConfig, SessionError};
 
-/// Parses the `des_key` of a softcam: 28 hex digits.
+/// Parses the `des_key` of a softcam: 28 hex digits, spaces allowed (`01 02 ... 14`).
 pub fn parse_des_key(text: &str) -> Option<[u8; crypt::KEY_LEN]> {
-    let t = text.trim();
+    let compact: String = text.chars().filter(|c| *c != ' ').collect();
+    let t = compact.trim();
     if t.len() != 28 || !t.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }

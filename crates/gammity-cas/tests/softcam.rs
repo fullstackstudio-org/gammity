@@ -276,7 +276,7 @@ fn softcam(id: &str, port: u16, password: &str) -> Softcam {
         port,
         user: "tester".into(),
         password: Secret::new(password),
-        des_key: Secret::new(DES_HEX),
+        des_key: Some(Secret::new(DES_HEX)),
         caid: None,
         timeout_s: 2,
         ecm_timeout_ms: 400,
@@ -797,6 +797,39 @@ async fn wrong_password_shows_login_failed() {
     assert!(on_pid(&d.run, VIDEO).is_empty(), "nothing scrambled passes");
     assert!(p.stats().snapshot().no_cam > 0);
     assert!(srv.logins().1 >= 1);
+}
+
+/// A softcam without a `des_key` logs in with the standard newcamd key
+/// `01 02 ... 14`: it connects to a server that uses that key, and a server with another key
+/// refuses it. A key typed with spaces is the same key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_softcam_without_des_key_uses_the_standard_newcamd_key() {
+    let srv = server(0).await;
+    let mut cam = softcam("cam1", srv.addr().port(), "test-pass");
+    cam.des_key = None;
+    let svc = CamService::start(&[cam], options());
+    wait_connected(&svc, "cam1").await;
+    assert!(srv.logins().0 >= 1);
+
+    let srv = server(0).await;
+    let mut cam = softcam("cam2", srv.addr().port(), "test-pass");
+    cam.des_key = Some(Secret::new("01 02 03 04 05 06 07 08 09 10 11 12 13 14"));
+    let svc = CamService::start(&[cam], options());
+    wait_connected(&svc, "cam2").await;
+}
+
+/// A softcam with its own key does not log in to a server that uses the standard one (the
+/// server drops the connection: it cannot decrypt the login).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_softcam_with_another_des_key_does_not_connect() {
+    let srv = server(0).await;
+    let mut cam = softcam("cam1", srv.addr().port(), "test-pass");
+    cam.des_key = Some(Secret::new("00112233445566778899AABBCCDD"));
+    let svc = CamService::start(&[cam], options());
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let state = svc.softcams().first().and_then(|s| s.state);
+    assert_ne!(state, Some(CamState::Connected), "{:?}", svc.softcams());
+    assert_eq!(srv.logins().0, 0);
 }
 
 /// The first softcam stops answering: after three time-outs the second takes over; when the

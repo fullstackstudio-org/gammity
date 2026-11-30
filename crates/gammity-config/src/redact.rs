@@ -408,9 +408,23 @@ fn restore_at(incoming: &mut Value, current: Option<&Value>, path: &str, out: &m
         Value::Array(items) => {
             let stored = current.and_then(Value::as_array);
             let same_len = stored.is_some_and(|s| s.len() <= items.len());
+            // The entries as they come in (ids and names), to tell a renamed entry from a new one.
+            let items_view: Vec<Value> = items
+                .iter()
+                .map(|v| {
+                    let mut keys = serde_json::Map::new();
+                    for key in ["id", "name"] {
+                        if let Some(k) = v.get(key) {
+                            keys.insert(key.to_owned(), k.clone());
+                        }
+                    }
+                    Value::Object(keys)
+                })
+                .collect();
             for (i, item) in items.iter_mut().enumerate() {
                 let here = format!("{path}[{i}]");
-                let counterpart = stored.and_then(|s| counterpart(item, s, i, same_len));
+                let counterpart =
+                    stored.and_then(|s| counterpart(item, &items_view, s, i, same_len));
                 restore_at(item, counterpart, &here, out);
             }
         }
@@ -418,22 +432,48 @@ fn restore_at(incoming: &mut Value, current: Option<&Value>, path: &str, out: &m
     }
 }
 
-/// The stored list entry that corresponds to `item`: same `id`, else same `name`, else (only
-/// for entries with neither key and a list that kept or grew its length) the same position.
+/// The stored list entry that corresponds to `item`: same `id`, else same `name`; an entry
+/// that was renamed (its `id` or `name` matches no stored entry, and the stored entry at its
+/// position is not claimed by another incoming entry) keeps the stored entry at its position,
+/// so its secrets survive the rename. An entry with neither key matches by position, when the
+/// list kept or grew its length. `incoming` holds the `id` and `name` of every incoming entry.
 fn counterpart<'a>(
     item: &Value,
+    incoming: &[Value],
     stored: &'a [Value],
     index: usize,
     same_len: bool,
 ) -> Option<&'a Value> {
+    let mut keyed = false;
     for key in ["id", "name"] {
         if let Some(wanted) = item.get(key).and_then(Value::as_str) {
-            return stored
+            keyed = true;
+            if let Some(found) = stored
                 .iter()
-                .find(|s| s.get(key).and_then(Value::as_str) == Some(wanted));
+                .find(|s| s.get(key).and_then(Value::as_str) == Some(wanted))
+            {
+                return Some(found);
+            }
         }
     }
-    if same_len { stored.get(index) } else { None }
+    if !same_len {
+        return None;
+    }
+    let at = stored.get(index)?;
+    if keyed {
+        // Renamed: only when no incoming entry still names the stored one.
+        let claimed = ["id", "name"].iter().any(|key| {
+            at.get(*key).and_then(Value::as_str).is_some_and(|name| {
+                incoming
+                    .iter()
+                    .any(|i| i.get(*key).and_then(Value::as_str) == Some(name))
+            })
+        });
+        if claimed {
+            return None;
+        }
+    }
+    Some(at)
 }
 
 /// Restores the value of a [`SECRET_KEYS`] key: a string, or a list of strings matched by

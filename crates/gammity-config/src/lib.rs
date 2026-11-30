@@ -14,6 +14,7 @@ pub mod load;
 pub mod model;
 pub mod redact;
 pub mod removed;
+pub mod rename;
 pub mod schema;
 pub mod secret;
 pub mod store;
@@ -33,6 +34,7 @@ pub use effective::{
 pub use history::{ConfigHistory, NewVersion, Version, VersionSource, VersionSummary, data_dir};
 pub use load::{ConfigError, Loaded, load_file, load_str, load_value, parse_str, parse_value};
 pub use model::Config;
+pub use rename::{IdKind, IdRename, rename_id, rename_id_json, rename_ids_json};
 pub use schema::{json_schema, json_schema_pretty};
 pub use secret::{Secret, SecretError, SecretKind};
 pub use store::{

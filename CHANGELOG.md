@@ -21,6 +21,20 @@ All notable changes to gammity are documented in this file. The format is based 
   moved and at `refresh_s`. An `epg` section with `present_following` and `schedule` both `false` now generates no EIT
   and leaves the EIT of the input alone (it used to drop it), which is what a stream gets when its upstream already
   carries EIT: the EIT is never generated twice. See `docs/link.md` (The guide) and `docs/epg.md`.
+- Ids in the dashboard forms: a new entry of a list (softcams, CA systems, EPG sources, streams, multiplexes,
+  adapters, ...) starts with a unique id (`newcamd-1`, `stream-1`) that follows the slug of its name until the id is
+  edited by hand. Ids stay editable after creation: renaming one rewrites every reference to it in the same reviewed
+  change (`gammity_config::rename_id`: softcam ids in `descramble`, adapter ids in `dvb` inputs and EIT sources,
+  backend ids in `play.backend`, EPG sources, multiplexes, streams, transcoders, link peers and upstreams, ...).
+  New API: `POST /config/rename-id` (rewrites a candidate config, writes nothing) and `POST /adapters/{id}/rename`,
+  `POST /multiplexes/{id}/rename` (and `?action=rename` on their plan routes), next to the existing stream rename.
+- `descramble` of type `cam` as the default of an adapter, and a global default `descramble` at the top of the config
+  (`biss`, `biss_e`, `cam`, `ci` for `dvb` inputs only). The chain is input, adapter, global; `{ "type": "none" }`
+  ends it. The status of an input shows `source` and `inherited_from`; the dashboard selector offers "Follow ..."
+  with the source and value, "None" and the types, and never offers a type validation refuses at that place.
+- Newcamd `des_key` is optional: without it the standard key `01 02 ... 14` is used (docs/cas.md). The type of a
+  softcam defaults to `newcamd`.
+
 - ABR ladders (AD-36, task 13.9): an HLS or DASH output lists the streams of other renditions of its transcoder as
   `variants` and becomes one URL for the whole ladder: a multivariant HLS playlist (TS or fMP4; measured
   `BANDWIDTH`/`AVERAGE-BANDWIDTH`, `CODECS`, `RESOLUTION`, `FRAME-RATE`, high to low; fMP4 audio renditions of the
@@ -66,6 +80,11 @@ All notable changes to gammity are documented in this file. The format is based 
   allow list, so opening `/dev/dvb/adapterN/frontend0` failed with `Operation not permitted`. The unit now has
   `DeviceAllow=char-DVB rw`. Existing installs: add that line to `/etc/systemd/system/gammity.service` (or a drop-in)
   and run `systemctl daemon-reload && systemctl restart gammity`. Found on real TBS 6209/6216 cards.
+- A new softcam showed "newcamd" in the Type select while the form said the type is required: a select of a
+  required setting without a default now starts on an empty "Choose..." option instead of showing the first option.
+- Renaming an entry that has redacted secrets (`***`) no longer fails with "there is none at this place": a renamed
+  entry keeps the stored entry at its position.
+
 - A copied SCTE-35 track of a transcoded rendition now has stream type `0x86`, the `CUEI` registration in the
   program info and its cues as sections in the packets. ffmpeg's MPEG-TS muxer wrote the track as a private PES
   stream (type `0x06`, the sections wrapped in PES packets), so the cues were invisible to everything that looks

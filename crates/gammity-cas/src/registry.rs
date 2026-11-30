@@ -52,6 +52,8 @@ pub struct InputCas {
     pub cam: Option<Arc<CamInputStats>>,
     /// Softcam ids of a `cam` input, in order of preference.
     pub cams: Vec<String>,
+    /// Where the descrambling is set: the input itself, its adapter or the global default.
+    pub source: gammity_config::model::DescrambleSource,
 }
 
 #[derive(Debug, Default)]

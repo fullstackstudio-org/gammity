@@ -47,6 +47,7 @@
 //! [`SectionAction::ReconnectCam`] section naming them (`softcam[cam1]`); streams do not
 //! restart for it. A changed `descramble` of an input or `processing.ca` restarts the stream
 //! (both are part of its datapath), a changed `scramble` only reconciles that output, and a
+//! changed global `descramble` restarts the streams with an input that takes it, and a
 //! changed `adapters[].descramble` restarts the streams with a `dvb` input on that adapter
 //! that have no `descramble` of their own (the adapter itself is not retuned).
 //!
@@ -359,6 +360,7 @@ pub fn diff(old: &Config, new: &Config) -> ConfigDiff {
         .any(|s| s.action == SectionAction::RestartStreams);
 
     let descramble_adapters = adapters_with_new_descramble(old, new);
+    let global_changed = old.descramble != new.descramble;
     let changed_upstreams = changed_upstreams(old, new);
     let mut streams = Vec::new();
     for o in old.streams.iter().filter(|s| s.enabled) {
@@ -375,6 +377,7 @@ pub fn diff(old: &Config, new: &Config) -> ConfigDiff {
             Some(o) => {
                 let change = stream_change(o, n);
                 let adapter_default = uses_adapter_default(n, &descramble_adapters)
+                    || (global_changed && uses_global_default(old, new, n))
                     || uses_upstream(n, &changed_upstreams);
                 if (restart_all || adapter_default) && change != StreamChange::Restart {
                     StreamChange::Restart
@@ -758,6 +761,15 @@ fn uses_adapter_default(stream: &Stream, adapters: &[String]) -> bool {
         Input::Dvb(d) => d.descramble.is_none() && adapters.contains(&d.adapter),
         _ => false,
     })
+}
+
+/// Whether the descrambling in force for an input of `stream` differs between the configs
+/// because of the global default: the stream restarts.
+fn uses_global_default(old: &Config, new: &Config, stream: &Stream) -> bool {
+    stream
+        .inputs
+        .iter()
+        .any(|i| old.input_descramble(i) != new.input_descramble(i))
 }
 
 fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {

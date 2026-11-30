@@ -99,6 +99,64 @@ pub(crate) async fn plan(State(api): State<ApiState>, headers: HeaderMap, body: 
     .await
 }
 
+/// `POST /config/rename-id`: the config of the body (shape as for `PUT /config`, secret
+/// placeholders stay as they are) with ids renamed and every reference to them changed
+/// ([`gammity_config::rename_ids_json`]; the one place that knows which settings refer to
+/// which id). Body:
+///
+/// ```json
+/// { "renames": [{ "kind": "softcam", "old": "a", "new": "b" }], "own": true, "config": { ... } }
+/// ```
+///
+/// `kind` is one of `stream`, `input` (also needs `"stream"`: the id of the stream it belongs
+/// to), `adapter`, `multiplex`, `softcam`, `cas`, `auth_backend`, `epg_source`, `transcoder`,
+/// `transcode_profile`, `link_peer`, `link_upstream`. `own` (default `true`) renames the
+/// entries too; a form whose entries already carry their new ids sends `false`, so only the
+/// references change. Without `config` the running config is used. Nothing is validated or
+/// written: the answer `{ "config", "references" }` is meant as the body of the next plan or
+/// write, which validates it and shows what changes. `references` lists the places that
+/// changed.
+pub(crate) async fn rename_id(State(api): State<ApiState>, body: Bytes) -> Response {
+    let body = match mutate::json_body(&body) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let bad = |message: &str| fail(StatusCode::BAD_REQUEST, "bad_request", message, &[]);
+    let Some(list) = body.get("renames").and_then(Value::as_array) else {
+        return bad(
+            "expected { \"renames\": [{ \"kind\", \"old\", \"new\" }] } and optionally { \"config\", \"own\" }",
+        );
+    };
+    let mut renames = Vec::new();
+    for r in list {
+        let text = |key: &str| r.get(key).and_then(Value::as_str);
+        let (Some(kind), Some(old), Some(new)) = (text("kind"), text("old"), text("new")) else {
+            return bad("every rename needs \"kind\", \"old\" and \"new\"");
+        };
+        match gammity_config::IdKind::parse(kind, text("stream")) {
+            Ok(kind) => renames.push(gammity_config::IdRename {
+                kind,
+                old: old.to_owned(),
+                new: new.to_owned(),
+            }),
+            Err(message) => return bad(&message),
+        }
+    }
+    let own = body.get("own").and_then(Value::as_bool).unwrap_or(true);
+    let mut config = match body.get("config") {
+        None | Some(Value::Null) => mutate::to_json(&api.config().config()),
+        Some(v) => config_of(v.clone()),
+    };
+    if let Err(r) = require_object(&config) {
+        return r;
+    }
+    let references = gammity_config::rename_ids_json(&mut config, &renames, own);
+    ok(
+        &api,
+        &serde_json::json!({ "config": config, "references": references }),
+    )
+}
+
 impl From<ConfigProblem> for ConfigIssue {
     fn from(p: ConfigProblem) -> Self {
         Self {

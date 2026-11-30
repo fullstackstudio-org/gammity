@@ -54,7 +54,28 @@ gives no guarantee. Issues and pull requests that contain keys, card data or ser
   do, so `...00...00` works. With `"none"`, the 16 digits are used exactly as given (Astra `no_checksum`).
 - `on_missing_key`: what happens to scrambled packets that have no usable key. `"drop"` (the default) removes them and
   `"pass"` forwards them unchanged.
-- `adapters[].descramble` sets the default for every DVB input of one adapter (one transponder).
+- `adapters[].descramble` sets the default for every DVB input of one adapter (one transponder): `biss`,
+  `biss_e`, `ci` or `cam`. See "Where the descrambling comes from" below.
+
+### Where the descrambling comes from
+
+The descrambling in force for an input is decided in one place (`effective_descramble` in `gammity-config`) by this
+chain, the first level that sets one wins:
+
+1. the input's own `descramble`;
+2. for a `dvb` input, `adapters[].descramble` of its adapter (a `ci` adapter defaults to `ci`);
+3. the global default, `descramble` at the top of the config (Settings, Conditional access, Default descrambling).
+
+`{ "type": "none" }` at any level means "no descrambling" and ends the chain there: an input can opt out of its
+adapter's or the global default, an adapter can opt its inputs out of the global one. The global default may be
+`biss`, `biss_e`, `cam` (for every input type) or `ci` (only `dvb` inputs take it; other inputs ignore a global `ci`).
+A clear input passes unchanged under any descrambling, so a global default is harmless for inputs that are not
+scrambled. The input in the status of a stream and `GET /streams/{id}` show `source` (`input`, `adapter` or `global`)
+and, for an adapter, `inherited_from`. A changed default restarts the streams with an input that takes it.
+
+A `cam` descrambler follows the program the stream takes (its PMT and ECMs): an input without a `pnr` that inherits a
+softcam from its adapter or the global default gets a validation warning, because only that one program is
+descrambled. Set a `pnr` per input.
 
 ### BISS mode E (not verified against hardware)
 
@@ -86,7 +107,10 @@ Secrets (`key`, `esw`, `id`) show as `***` in `GET /config`, unless they are `${
 
 Softcam keys:
 
-- `des_key`: the 14-byte key of the connection as 28 hex digits. There is no default key.
+- `des_key`: the 14-byte key of the connection as 28 hex digits (spaces allowed, `01 02 ... 14`). Optional: without it
+  gammity uses the standard newcamd key `01 02 03 04 05 06 07 08 09 10 11 12 13 14`, as Astra and most newcamd
+  clients and servers do. Set it when the server uses another key. The Astra import leaves the key out when the Astra
+  config has none.
 - `caid`: use this CAID instead of the card's (also selects which ECMs are sent).
 - `timeout_s` (8): connect and login. `ecm_timeout_ms` (3000): one ECM request.
 - `reconnect_delay_s` (5): first wait before reconnecting; it doubles up to 60 s and resets after a good login.

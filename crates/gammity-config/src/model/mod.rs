@@ -41,9 +41,10 @@ pub use auth::{
 };
 pub use cas::{
     BissChecksum, BissDescramble, BissEDescramble, BissScramble, CaMode, Caid, CamDescramble, Cas,
-    CasFail, CiDescramble, Descramble, Ecmg, Emmg, EmmgProtocol, OnMissingKey, OutputScramble,
-    Scramble, ScrambleAlgorithm, ScrambleCas, ScramblePids, Softcam, SoftcamType, SuperCasId,
-    hex_bytes,
+    CasFail, CiDescramble, DEFAULT_NEWCAMD_DES_KEY, Descramble, DescrambleSource, Ecmg,
+    EffectiveDescramble, Emmg, EmmgProtocol, NoDescramble, OnMissingKey, OutputScramble, Scramble,
+    ScrambleAlgorithm, ScrambleCas, ScramblePids, Softcam, SoftcamType, SuperCasId,
+    effective_descramble, hex_bytes,
 };
 pub use cluster::{
     Cluster, ClusterGroup, ClusterNode, ClusterRole, ClusterTls, MAX_CLUSTER_NODES, MAX_LEASE_MS,
@@ -169,6 +170,13 @@ pub struct Config {
     /// Conditional access systems for DVB Simulcrypt scrambling (`scramble` of a stream).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cas: Vec<Cas>,
+    /// The default descrambling of every input that has none of its own and whose adapter has
+    /// none: `biss`, `biss_e`, `cam`, or `ci` (which only the `dvb` inputs use). The chain for an
+    /// input is its own `descramble`, then (`dvb` inputs) its adapter's, then this one;
+    /// `{ "type": "none" }` at a level ends the chain there. Descrambling is only lawful for
+    /// content you hold the rights to or have the provider's permission for; see docs/cas.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub descramble: Option<Descramble>,
     /// Multiplexes: several streams combined into one constant-bitrate MPTS.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub multiplexes: Vec<Multiplex>,
@@ -214,6 +222,7 @@ impl Default for Config {
             adapters: Vec::new(),
             softcam: Vec::new(),
             cas: Vec::new(),
+            descramble: None,
             multiplexes: Vec::new(),
             ui: UiConfig::default(),
             rtmp: RtmpConfig::default(),
@@ -232,21 +241,18 @@ impl Config {
         self.streams.iter().find(|s| s.id == id)
     }
 
+    /// The descrambling in force for `input` and where it comes from: see
+    /// [`effective_descramble`](cas::effective_descramble).
+    #[must_use]
+    pub fn effective_descramble<'a>(&'a self, input: &'a Input) -> Option<EffectiveDescramble<'a>> {
+        effective_descramble(input, &self.adapters, self.descramble.as_ref())
+    }
+
     /// The descrambling that applies to `input`: its own `descramble`, else (for a `dvb` input)
-    /// the `descramble` of its adapter, else none.
+    /// the `descramble` of its adapter, else the global default, else none.
     #[must_use]
     pub fn input_descramble<'a>(&'a self, input: &'a Input) -> Option<&'a Descramble> {
-        if let Some(own) = input.descramble() {
-            return Some(own);
-        }
-        match input {
-            Input::Dvb(dvb) => self
-                .adapters
-                .iter()
-                .find(|a| a.id == dvb.adapter)
-                .and_then(Adapter::default_descramble),
-            _ => None,
-        }
+        self.effective_descramble(input).map(|e| e.descramble)
     }
 
     /// Find a softcam by id.

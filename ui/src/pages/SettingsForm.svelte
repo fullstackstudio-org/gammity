@@ -20,6 +20,7 @@
   import { clone, mergeDeep, stableJson } from '../lib/streamedit';
   import { FormContext } from '../lib/form/context.svelte';
   import FormScope from '../lib/form/FormScope.svelte';
+  import { pendingRenames, rememberIds, type IdRename } from '../lib/form/renames';
   import Field from '../lib/form/Field.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
   import ExporterStatus from '../lib/components/ExporterStatus.svelte';
@@ -47,6 +48,14 @@
   let revision = $state('');
   let restart = $state.raw<string[]>([]);
   let seqAtLoad = $state(0);
+
+  /** The id every entry of an id list had when the form was loaded (what a rename is measured against). */
+  let originals = new WeakMap<object, string>();
+  /** Ids edited in this form: the references to them are rewritten by the server on review. */
+  const renames = $derived(pendingRenames(draft, originals));
+  /** The whole config with the references of renamed ids rewritten, once a review asked for it. */
+  let rewritten = $state.raw<Obj | null>(null);
+  let rewrittenRefs = $state.raw<string[]>([]);
 
   let attempted = $state(false);
   let reviewing = $state(false);
@@ -116,6 +125,9 @@
       const picked: Obj = {};
       for (const key of keys) if (config[key] !== undefined) picked[key] = clone(config[key]);
       draft = picked;
+      originals = new WeakMap();
+      rememberIds(draft, originals);
+      rewritten = null;
       baseObj = pruned(picked);
       seqAtLoad = live.configChange.seq;
       attempted = false;
@@ -207,15 +219,50 @@
     return body;
   }
 
-  function startReview() {
+  /** What a save sends: the form, with the references of renamed ids rewritten when there are any. */
+  const reviewBody = (): Obj => rewritten ?? fullBody();
+
+  /** The config as it was loaded: the base of the full diff of a rename. */
+  function fullBefore(): Obj {
+    const body: Obj = { ...config };
+    for (const key of keys) {
+      if (baseObj[key] === undefined) delete body[key];
+      else body[key] = baseObj[key];
+    }
+    return body;
+  }
+
+  async function startReview() {
     attempted = true;
     general = null;
     if (clientIssues.length > 0) {
       toasts.show('warn', 'Some settings need attention before this can be saved.');
       return;
     }
+    rewritten = null;
+    rewrittenRefs = [];
+    if (renames.length > 0) {
+      // The server knows which settings refer to an id (softcam ids in `descramble`, backend ids
+      // in `play.backend`, ...) and rewrites them; the review then shows the whole change.
+      try {
+        const reply = await api.post<{ config: Obj; references: string[] }>('/config/rename-id', {
+          renames,
+          own: false,
+          config: fullBody(),
+        });
+        rewritten = reply.config;
+        rewrittenRefs = reply.references;
+      } catch (e) {
+        general = `The references to the renamed ids could not be updated: ${errorText(e)}`;
+        return;
+      }
+    }
     reviewing = true;
   }
+
+  /** Where renamed ids were followed, for the review dialog. */
+  const renameNote = (r: IdRename[]) =>
+    r.map((x) => `${x.kind.replace('_', ' ')} ${x.old} to ${x.new}`).join(', ');
 
   async function freshRevision(): Promise<string> {
     return (await api.read<ConfigView>('/config')).data.status.revision;
@@ -228,7 +275,7 @@
     serverIssues = [];
     try {
       const rev = overwrite ? await freshRevision() : revision;
-      const reply = await api.change<WriteResult & { plan?: { summary?: string }; summary?: string }>('PUT', '/config', rev, fullBody());
+      const reply = await api.change<WriteResult & { plan?: { summary?: string }; summary?: string }>('PUT', '/config', rev, reviewBody());
       const note = reply.data.plan?.summary ?? reply.data.summary;
       toasts.show('ok', `Saved (${shortRevision(reply.data.revision)}).${note ? ` ${note}` : ''}`, note ? 9000 : undefined);
       await load();
@@ -389,6 +436,7 @@
                       node={propsOf(group)[key]}
                       bind:value={() => getAt(p), (v) => setAt(p, v)}
                       path={p}
+                      exclude={p === 'descramble' ? ['none'] : []}
                       label={single && group.title && kind !== 'object' ? group.title : undefined}
                       bare={single && kind === 'object'}
                     />
@@ -411,13 +459,24 @@
       {/if}
     </form>
 
+    {#snippet renamedNote()}
+      <p class="rename-note">
+        Renames {renameNote(renames)}.
+        {#if rewrittenRefs.length > 1}
+          The settings that refer to it follow in the same change: <span class="mono">{rewrittenRefs.join(', ')}</span>.
+        {:else}
+          Nothing else refers to it.
+        {/if}
+      </p>
+    {/snippet}
     <ReviewDialog
       bind:open={reviewing}
-      before={stableJson(baseObj, 2)}
-      after={stableJson(mine, 2)}
+      before={rewritten ? stableJson(fullBefore(), 2) : stableJson(baseObj, 2)}
+      after={rewritten ? stableJson(rewritten, 2) : stableJson(mine, 2)}
       planPath="/config/plan"
-      planBody={fullBody}
+      planBody={reviewBody}
       {saving}
+      note={rewritten ? renamedNote : undefined}
       onconfirm={() => save()}
       describe={(path) => ({ label: describePath(path, live.configRaw), go: () => void tick().then(() => window.setTimeout(() => ctx?.focus(path), 60)) })}
     />
@@ -431,6 +490,10 @@
 <style>
   .lead {
     margin: 0;
+  }
+  .rename-note {
+    margin: 0 0 8px;
+    font-size: 14px;
   }
   .alert {
     padding: 14px 16px;
