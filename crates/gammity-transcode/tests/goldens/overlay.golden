@@ -1,0 +1,524 @@
+### none-logo-after
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-f mpegts
+-i pipe:0
+-i /var/lib/gammity/overlays/station.png
+-i /var/lib/gammity/overlays/station.png
+-filter_complex [0:v:0]split=2[s0][s1];[s0]scale=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=w=1280:h=720:x=(ow-iw)/2:y=(oh-ih)/2:color=0x000000[oa0];[1:v]format=rgba,colorchannelmixer=aa=0.8[lg0];[oa0][lg0]overlay=x=main_w-overlay_w-12:y=main_h-overlay_h-10:format=auto[ob0];[ob0]setsar=sar=1/1,format=yuv420p[v0];[s1]scale=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=w=640:h=360:x=(ow-iw)/2:y=(oh-ih)/2:color=0x000000[oa1];[2:v]format=rgba,colorchannelmixer=aa=0.8[lg1];[oa1][lg1]overlay=x=main_w-overlay_w-12:y=main_h-overlay_h-10:format=auto[ob1];[ob1]setsar=sar=1/1,format=yuv420p[v1]
+### none-logo-before
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-f mpegts
+-i pipe:0
+-i /var/lib/gammity/overlays/station.png
+-filter_complex [0:v:0]null[lga];[1:v]null[lgb];[lga][lgb]overlay=x=main_w-overlay_w-12:y=main_h-overlay_h-10:format=auto[lgc];[lgc]null[lgm];[lgm]split=2[s0][s1];[s0]scale=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=w=1280:h=720:x=(ow-iw)/2:y=(oh-ih)/2:color=0x000000,setsar=sar=1/1,format=yuv420p[v0];[s1]scale=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=w=640:h=360:x=(ow-iw)/2:y=(oh-ih)/2:color=0x000000,setsar=sar=1/1,format=yuv420p[v1]
+### none-burn
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-canvas_size 1280x720
+-f mpegts
+-i pipe:0
+-filter_complex [0:v:0]split=2[s0][s1];[s0]scale=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=w=1280:h=720:x=(ow-iw)/2:y=(oh-ih)/2:color=0x000000[oa0];[oa0][0:#8000]overlay=x=0:y=0:format=auto:shortest=1[oc0];[oc0]setsar=sar=1/1,format=yuv420p[v0];[s1]scale=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=w=640:h=360:x=(ow-iw)/2:y=(oh-ih)/2:color=0x000000[oa1];[oa1][0:#8001]overlay=x=0:y=0:format=auto:shortest=1[oc1];[oc1]setsar=sar=1/1,format=yuv420p[v1]
+### none-logo-and-burn-per-rendition
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-canvas_size 1280x720
+-f mpegts
+-i pipe:0
+-i /var/lib/gammity/overlays/station-hd.png
+-i /var/lib/gammity/overlays/station.png
+-filter_complex [0:v:0]split=2[s0][s1];[s0]scale=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=w=1280:h=720:x=(ow-iw)/2:y=(oh-ih)/2:color=0x000000[oa0];[1:v]format=rgba,colorchannelmixer=aa=0.5[lg0];[oa0][lg0]overlay=x=12:y=10:format=auto[ob0];[ob0][0:#8000]overlay=x=0:y=0:format=auto:shortest=1[oc0];[oc0]setsar=sar=1/1,format=yuv420p[v0];[s1]scale=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=w=640:h=360:x=(ow-iw)/2:y=(oh-ih)/2:color=0x000000[oa1];[2:v]null[lg1];[oa1][lg1]overlay=x=main_w-overlay_w-12:y=main_h-overlay_h-10:format=auto[ob1];[ob1]setsar=sar=1/1,format=yuv420p[v1]
+### nvenc-logo-after
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device cuda=hw:0
+-filter_hw_device hw
+-hwaccel cuda
+-hwaccel_device hw
+-hwaccel_output_format cuda
+-f mpegts
+-i pipe:0
+-i /var/lib/gammity/overlays/station.png
+-i /var/lib/gammity/overlays/station.png
+-filter_complex [0:v:0]split=2[s0][s1];[s0]scale_cuda=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000[oa0];[1:v]format=rgba,colorchannelmixer=aa=0.8,format=yuva420p,hwupload[lg0];[oa0][lg0]overlay_cuda=x=main_w-overlay_w-12:y=main_h-overlay_h-10[ob0];[ob0]setsar=sar=1/1[v0];[s1]scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000[oa1];[2:v]format=rgba,colorchannelmixer=aa=0.8,format=yuva420p,hwupload[lg1];[oa1][lg1]overlay_cuda=x=main_w-overlay_w-12:y=main_h-overlay_h-10[ob1];[ob1]setsar=sar=1/1[v1]
+### nvenc-logo-before
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device cuda=hw:0
+-filter_hw_device hw
+-hwaccel cuda
+-hwaccel_device hw
+-hwaccel_output_format cuda
+-f mpegts
+-i pipe:0
+-i /var/lib/gammity/overlays/station.png
+-filter_complex [0:v:0]null[lga];[1:v]format=rgba,format=yuva420p,hwupload[lgb];[lga][lgb]overlay_cuda=x=main_w-overlay_w-12:y=main_h-overlay_h-10[lgc];[lgc]null[lgm];[lgm]split=2[s0][s1];[s0]scale_cuda=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,setsar=sar=1/1[v0];[s1]scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,setsar=sar=1/1[v1]
+### nvenc-burn
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device cuda=hw:0
+-filter_hw_device hw
+-hwaccel cuda
+-hwaccel_device hw
+-hwaccel_output_format cuda
+-canvas_size 1280x720
+-f mpegts
+-i pipe:0
+-filter_complex [0:v:0]split=2[s0][s1];[s0]scale_cuda=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000[oa0];[0:#8000]format=yuva420p,hwupload[pl0];[oa0][pl0]overlay_cuda=x=0:y=0:shortest=1[oc0];[oc0]setsar=sar=1/1[v0];[s1]scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000[oa1];[0:#8001]format=yuva420p,hwupload[pl1];[oa1][pl1]overlay_cuda=x=0:y=0:shortest=1[oc1];[oc1]setsar=sar=1/1[v1]
+### nvenc-logo-and-burn-per-rendition
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device cuda=hw:0
+-filter_hw_device hw
+-hwaccel cuda
+-hwaccel_device hw
+-hwaccel_output_format cuda
+-canvas_size 1280x720
+-f mpegts
+-i pipe:0
+-i /var/lib/gammity/overlays/station-hd.png
+-i /var/lib/gammity/overlays/station.png
+-filter_complex [0:v:0]split=2[s0][s1];[s0]scale_cuda=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000[oa0];[1:v]format=rgba,colorchannelmixer=aa=0.5,format=yuva420p,hwupload[lg0];[oa0][lg0]overlay_cuda=x=12:y=10[ob0];[0:#8000]format=yuva420p,hwupload[pl0];[ob0][pl0]overlay_cuda=x=0:y=0:shortest=1[oc0];[oc0]setsar=sar=1/1[v0];[s1]scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000[oa1];[2:v]format=rgba,format=yuva420p,hwupload[lg1];[oa1][lg1]overlay_cuda=x=main_w-overlay_w-12:y=main_h-overlay_h-10[ob1];[ob1]setsar=sar=1/1[v1]
+### nvenc-logo-and-burn-without-device-overlay
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device cuda=hw:0
+-filter_hw_device hw
+-hwaccel cuda
+-hwaccel_device hw
+-hwaccel_output_format cuda
+-canvas_size 1280x720
+-f mpegts
+-i pipe:0
+-i /var/lib/gammity/overlays/station.png
+-filter_complex [0:v:0]hwdownload,format=nv12[lga];[1:v]null[lgb];[lga][lgb]overlay=x=main_w-overlay_w-12:y=main_h-overlay_h-10:format=auto[lgc];[lgc]format=nv12,hwupload[lgm];[lgm]split=2[s0][s1];[s0]scale_cuda=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,hwdownload,format=nv12[oa0];[oa0][0:#8000]overlay=x=0:y=0:format=auto:shortest=1[oc0];[oc0]format=nv12,hwupload,setsar=sar=1/1[v0];[s1]scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,hwdownload,format=nv12[oa1];[oa1][0:#8001]overlay=x=0:y=0:format=auto:shortest=1[oc1];[oc1]format=nv12,hwupload,setsar=sar=1/1[v1]
+# hop: overlay: this ffmpeg has no overlay_cuda filter: the logo is drawn on the downloaded picture
+# hop: overlay (hd): this ffmpeg has no overlay_cuda filter: download, overlay on the CPU, upload
+# hop: overlay (sd): this ffmpeg has no overlay_cuda filter: download, overlay on the CPU, upload
+### qsv-logo-after
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device vaapi=va:/dev/dri/renderD128
+-init_hw_device qsv=hw@va
+-filter_hw_device hw
+-hwaccel qsv
+-hwaccel_device hw
+-hwaccel_output_format qsv
+-extra_hw_frames 16
+### qsv-logo-before
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device vaapi=va:/dev/dri/renderD128
+-init_hw_device qsv=hw@va
+-filter_hw_device hw
+-hwaccel qsv
+-hwaccel_device hw
+-hwaccel_output_format qsv
+-extra_hw_frames 16
+### qsv-burn
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device vaapi=va:/dev/dri/renderD128
+-init_hw_device qsv=hw@va
+-filter_hw_device hw
+-hwaccel qsv
+-hwaccel_device hw
+-hwaccel_output_format qsv
+-extra_hw_frames 16
+### qsv-logo-and-burn-per-rendition
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device vaapi=va:/dev/dri/renderD128
+-init_hw_device qsv=hw@va
+-filter_hw_device hw
+-hwaccel qsv
+-hwaccel_device hw
+-hwaccel_output_format qsv
+-extra_hw_frames 16
+### qsv-logo-and-burn-without-device-overlay
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device vaapi=va:/dev/dri/renderD128
+-init_hw_device qsv=hw@va
+-filter_hw_device hw
+-hwaccel qsv
+-hwaccel_device hw
+-hwaccel_output_format qsv
+-extra_hw_frames 16
+# hop: overlay: this ffmpeg has no overlay_qsv filter: the logo is drawn on the downloaded picture
+# hop: overlay (hd): this ffmpeg has no overlay_qsv filter: download, overlay on the CPU, upload
+# hop: overlay (sd): this ffmpeg has no overlay_qsv filter: download, overlay on the CPU, upload
+### vaapi-logo-after
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device vaapi=hw:/dev/dri/renderD128
+-filter_hw_device hw
+-hwaccel vaapi
+-hwaccel_device hw
+-hwaccel_output_format vaapi
+-extra_hw_frames 16
+-f mpegts
+-i pipe:0
+-i /var/lib/gammity/overlays/station.png
+-i /var/lib/gammity/overlays/station.png
+-filter_complex [0:v:0]split=2[s0][s1];[s0]scale_vaapi=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000[oa0];[1:v]format=rgba,colorchannelmixer=aa=0.8,format=yuva420p,hwupload[lg0];[oa0][lg0]overlay_vaapi=x=main_w-overlay_w-12:y=main_h-overlay_h-10[ob0];[ob0]setsar=sar=1/1[v0];[s1]scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000[oa1];[2:v]format=rgba,colorchannelmixer=aa=0.8,format=yuva420p,hwupload[lg1];[oa1][lg1]overlay_vaapi=x=main_w-overlay_w-12:y=main_h-overlay_h-10[ob1];[ob1]setsar=sar=1/1[v1]
+### vaapi-logo-before
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device vaapi=hw:/dev/dri/renderD128
+-filter_hw_device hw
+-hwaccel vaapi
+-hwaccel_device hw
+-hwaccel_output_format vaapi
+-extra_hw_frames 16
+-f mpegts
+-i pipe:0
+-i /var/lib/gammity/overlays/station.png
+-filter_complex [0:v:0]null[lga];[1:v]format=rgba,format=yuva420p,hwupload[lgb];[lga][lgb]overlay_vaapi=x=main_w-overlay_w-12:y=main_h-overlay_h-10[lgc];[lgc]null[lgm];[lgm]split=2[s0][s1];[s0]scale_vaapi=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,setsar=sar=1/1[v0];[s1]scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,setsar=sar=1/1[v1]
+### vaapi-burn
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device vaapi=hw:/dev/dri/renderD128
+-filter_hw_device hw
+-hwaccel vaapi
+-hwaccel_device hw
+-hwaccel_output_format vaapi
+-extra_hw_frames 16
+-canvas_size 1280x720
+-f mpegts
+-i pipe:0
+-filter_complex [0:v:0]split=2[s0][s1];[s0]scale_vaapi=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000[oa0];[0:#8000]format=yuva420p,hwupload[pl0];[oa0][pl0]overlay_vaapi=x=0:y=0:shortest=1[oc0];[oc0]setsar=sar=1/1[v0];[s1]scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000[oa1];[0:#8001]format=yuva420p,hwupload[pl1];[oa1][pl1]overlay_vaapi=x=0:y=0:shortest=1[oc1];[oc1]setsar=sar=1/1[v1]
+### vaapi-logo-and-burn-per-rendition
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device vaapi=hw:/dev/dri/renderD128
+-filter_hw_device hw
+-hwaccel vaapi
+-hwaccel_device hw
+-hwaccel_output_format vaapi
+-extra_hw_frames 16
+-canvas_size 1280x720
+-f mpegts
+-i pipe:0
+-i /var/lib/gammity/overlays/station-hd.png
+-i /var/lib/gammity/overlays/station.png
+-filter_complex [0:v:0]split=2[s0][s1];[s0]scale_vaapi=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000[oa0];[1:v]format=rgba,colorchannelmixer=aa=0.5,format=yuva420p,hwupload[lg0];[oa0][lg0]overlay_vaapi=x=12:y=10[ob0];[0:#8000]format=yuva420p,hwupload[pl0];[ob0][pl0]overlay_vaapi=x=0:y=0:shortest=1[oc0];[oc0]setsar=sar=1/1[v0];[s1]scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000[oa1];[2:v]format=rgba,format=yuva420p,hwupload[lg1];[oa1][lg1]overlay_vaapi=x=main_w-overlay_w-12:y=main_h-overlay_h-10[ob1];[ob1]setsar=sar=1/1[v1]
+### vaapi-logo-and-burn-without-device-overlay
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device vaapi=hw:/dev/dri/renderD128
+-filter_hw_device hw
+-hwaccel vaapi
+-hwaccel_device hw
+-hwaccel_output_format vaapi
+-extra_hw_frames 16
+-canvas_size 1280x720
+-f mpegts
+-i pipe:0
+-i /var/lib/gammity/overlays/station.png
+-filter_complex [0:v:0]hwdownload,format=nv12[lga];[1:v]null[lgb];[lga][lgb]overlay=x=main_w-overlay_w-12:y=main_h-overlay_h-10:format=auto[lgc];[lgc]format=nv12,hwupload[lgm];[lgm]split=2[s0][s1];[s0]scale_vaapi=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,hwdownload,format=nv12[oa0];[oa0][0:#8000]overlay=x=0:y=0:format=auto:shortest=1[oc0];[oc0]format=nv12,hwupload,setsar=sar=1/1[v0];[s1]scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,hwdownload,format=nv12[oa1];[oa1][0:#8001]overlay=x=0:y=0:format=auto:shortest=1[oc1];[oc1]format=nv12,hwupload,setsar=sar=1/1[v1]
+# hop: overlay: this ffmpeg has no overlay_vaapi filter: the logo is drawn on the downloaded picture
+# hop: overlay (hd): this ffmpeg has no overlay_vaapi filter: download, overlay on the CPU, upload
+# hop: overlay (sd): this ffmpeg has no overlay_vaapi filter: download, overlay on the CPU, upload
+### amf-logo-after
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device vaapi=hw:/dev/dri/renderD129
+-filter_hw_device hw
+-hwaccel vaapi
+-hwaccel_device hw
+-hwaccel_output_format vaapi
+-extra_hw_frames 16
+-f mpegts
+-i pipe:0
+-i /var/lib/gammity/overlays/station.png
+-i /var/lib/gammity/overlays/station.png
+-filter_complex [0:v:0]split=2[s0][s1];[s0]scale_vaapi=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000[oa0];[1:v]format=rgba,colorchannelmixer=aa=0.8,format=yuva420p,hwupload[lg0];[oa0][lg0]overlay_vaapi=x=main_w-overlay_w-12:y=main_h-overlay_h-10[ob0];[ob0]setsar=sar=1/1,hwdownload,format=nv12[v0];[s1]scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000[oa1];[2:v]format=rgba,colorchannelmixer=aa=0.8,format=yuva420p,hwupload[lg1];[oa1][lg1]overlay_vaapi=x=main_w-overlay_w-12:y=main_h-overlay_h-10[ob1];[ob1]setsar=sar=1/1,hwdownload,format=nv12[v1]
+### amf-logo-before
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device vaapi=hw:/dev/dri/renderD129
+-filter_hw_device hw
+-hwaccel vaapi
+-hwaccel_device hw
+-hwaccel_output_format vaapi
+-extra_hw_frames 16
+-f mpegts
+-i pipe:0
+-i /var/lib/gammity/overlays/station.png
+-filter_complex [0:v:0]null[lga];[1:v]format=rgba,format=yuva420p,hwupload[lgb];[lga][lgb]overlay_vaapi=x=main_w-overlay_w-12:y=main_h-overlay_h-10[lgc];[lgc]null[lgm];[lgm]split=2[s0][s1];[s0]scale_vaapi=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,setsar=sar=1/1,hwdownload,format=nv12[v0];[s1]scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,setsar=sar=1/1,hwdownload,format=nv12[v1]
+### amf-burn
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device vaapi=hw:/dev/dri/renderD129
+-filter_hw_device hw
+-hwaccel vaapi
+-hwaccel_device hw
+-hwaccel_output_format vaapi
+-extra_hw_frames 16
+-canvas_size 1280x720
+-f mpegts
+-i pipe:0
+-filter_complex [0:v:0]split=2[s0][s1];[s0]scale_vaapi=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000[oa0];[0:#8000]format=yuva420p,hwupload[pl0];[oa0][pl0]overlay_vaapi=x=0:y=0:shortest=1[oc0];[oc0]setsar=sar=1/1,hwdownload,format=nv12[v0];[s1]scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000[oa1];[0:#8001]format=yuva420p,hwupload[pl1];[oa1][pl1]overlay_vaapi=x=0:y=0:shortest=1[oc1];[oc1]setsar=sar=1/1,hwdownload,format=nv12[v1]
+### amf-logo-and-burn-per-rendition
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device vaapi=hw:/dev/dri/renderD129
+-filter_hw_device hw
+-hwaccel vaapi
+-hwaccel_device hw
+-hwaccel_output_format vaapi
+-extra_hw_frames 16
+-canvas_size 1280x720
+-f mpegts
+-i pipe:0
+-i /var/lib/gammity/overlays/station-hd.png
+-i /var/lib/gammity/overlays/station.png
+-filter_complex [0:v:0]split=2[s0][s1];[s0]scale_vaapi=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000[oa0];[1:v]format=rgba,colorchannelmixer=aa=0.5,format=yuva420p,hwupload[lg0];[oa0][lg0]overlay_vaapi=x=12:y=10[ob0];[0:#8000]format=yuva420p,hwupload[pl0];[ob0][pl0]overlay_vaapi=x=0:y=0:shortest=1[oc0];[oc0]setsar=sar=1/1,hwdownload,format=nv12[v0];[s1]scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000[oa1];[2:v]format=rgba,format=yuva420p,hwupload[lg1];[oa1][lg1]overlay_vaapi=x=main_w-overlay_w-12:y=main_h-overlay_h-10[ob1];[ob1]setsar=sar=1/1,hwdownload,format=nv12[v1]
+### amf-logo-and-burn-without-device-overlay
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device vaapi=hw:/dev/dri/renderD129
+-filter_hw_device hw
+-hwaccel vaapi
+-hwaccel_device hw
+-hwaccel_output_format vaapi
+-extra_hw_frames 16
+-canvas_size 1280x720
+-f mpegts
+-i pipe:0
+-i /var/lib/gammity/overlays/station.png
+-filter_complex [0:v:0]hwdownload,format=nv12[lga];[1:v]null[lgb];[lga][lgb]overlay=x=main_w-overlay_w-12:y=main_h-overlay_h-10:format=auto[lgc];[lgc]format=nv12,hwupload[lgm];[lgm]split=2[s0][s1];[s0]scale_vaapi=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,hwdownload,format=nv12[oa0];[oa0][0:#8000]overlay=x=0:y=0:format=auto:shortest=1[oc0];[oc0]format=nv12,hwupload,setsar=sar=1/1,hwdownload,format=nv12[v0];[s1]scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,hwdownload,format=nv12[oa1];[oa1][0:#8001]overlay=x=0:y=0:format=auto:shortest=1[oc1];[oc1]format=nv12,hwupload,setsar=sar=1/1,hwdownload,format=nv12[v1]
+# hop: overlay: this ffmpeg has no overlay_vaapi filter: the logo is drawn on the downloaded picture
+# hop: overlay (hd): this ffmpeg has no overlay_vaapi filter: download, overlay on the CPU, upload
+# hop: overlay (sd): this ffmpeg has no overlay_vaapi filter: download, overlay on the CPU, upload
+### nvenc-logo-before-software-decode
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device cuda=hw:0
+-filter_hw_device hw
+-f mpegts
+-i pipe:0
+-i /var/lib/gammity/overlays/station.png
+-filter_complex [0:v:0]null[lga];[1:v]null[lgb];[lga][lgb]overlay=x=main_w-overlay_w-12:y=main_h-overlay_h-10:format=auto[lgc];[lgc]null[lgm];[lgm]format=nv12,hwupload,split=2[s0][s1];[s0]scale_cuda=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,setsar=sar=1/1[v0];[s1]scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,setsar=sar=1/1[v1]
+### nvenc-burn-mixed-ladder
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device cuda=hw:0
+-filter_hw_device hw
+-hwaccel cuda
+-hwaccel_device hw
+-hwaccel_output_format cuda
+-canvas_size 1280x720
+-f mpegts
+-i pipe:0
+-filter_complex [0:v:0]split=2[s1][s2];[s1]scale_cuda=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000[oa0];[0:#8000]format=yuva420p,hwupload[pl0];[oa0][pl0]overlay_cuda=x=0:y=0:shortest=1[oc0];[oc0]setsar=sar=1/1[v0];[s2]scale_cuda=format=nv12,hwdownload,format=nv12[d0];[d0]scale=w=720:h=576:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=w=720:h=576:x=(ow-iw)/2:y=(oh-ih)/2:color=0x000000[oa1];[oa1][0:#8001]overlay=x=0:y=0:format=auto:shortest=1[oc1];[oc1]setsar=sar=1/1,format=yuv420p[v1]

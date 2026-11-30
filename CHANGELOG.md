@@ -20,6 +20,19 @@ All notable changes to gammity are documented in this file. The format is based 
   the status documents), the metrics `gammity_cluster_controller{node}` and `gammity_cluster_term`, the alert event
   `cluster_controller_changed`, and the controller line of `gammity cluster status`. The peer routes
   `POST /cluster/v1/election/{request,renew,release}` accept only cluster signatures.
+- Overlays for transcoding (task 13.7, AD-62): `logo` (a PNG with alpha from `<data_dir>/overlays/`, nine positions
+  plus offset, opacity, `before_resize` once on the decoded picture or `after_resize` per rendition with its own
+  file) and `burn[]` (`text`, `time` with `format` and `timezone`, and `subtitles` from teletext, CEA-608 or DVB
+  bitmaps), drawn by gammity with `swash` (fonts from `<data_dir>/fonts/`, a Latin DejaVu subset comes with it,
+  size relative to the rendition height, colour, box, outline) so the ffmpeg of the node needs no `drawtext`,
+  `libass` or `libzvbi`. A plane reaches ffmpeg as a DVB subtitle stream inside the input (rewritten PMT, PIDs from
+  `0x1F40`), so it is on the source timeline: the clock changes every second, a cue shows from its own PTS (0 to
+  20 ms off in the VM e2e), and the drawing thread never runs on a stream worker. Why not an image that ffmpeg
+  re-reads: [docs/decisions/transcode-overlay.md](docs/decisions/transcode-overlay.md). Burning subtitles holds the
+  stream back one second. Hardware paths use `overlay_cuda`, `overlay_vaapi` and `overlay_qsv` (download, CPU overlay
+  and upload, reported in `sw_hops`, where the build lacks them); untested on real GPUs. New:
+  `PUT /api/v1/transcoders/{id}/burn/{name}` (change a text without a restart), `GET /api/v1/transcoders/{id}/burn`,
+  and `GET`, `PUT` and `DELETE /api/v1/transcoding/overlays/...` for the logo files.
 - GPU manager for transcoding (task 13.6, AD-61; untested on real GPUs): a device table with the limits of
   `settings.transcoding.gpus[]` (default 16 sessions and the probed memory), exact session and memory accounting
   (reserved before a worker is spawned, released after it exits), usage read every 5 s from `nvidia-smi` and sysfs

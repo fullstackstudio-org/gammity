@@ -43,6 +43,9 @@ pub(super) struct Rendition<'a> {
     /// The rendition changes the picture size (crop, resize).
     pub frame_size_changes: bool,
     pub audio: &'a [OutAudio],
+    /// PIDs of the overlay plane streams the builder added to the input (task 13.7): they are
+    /// subtitle streams of the input that no wildcard map may pick up.
+    pub exclude: &'a [u16],
 }
 
 /// The result: output arguments up to the muxer options.
@@ -169,6 +172,10 @@ pub(super) fn assemble(r: &Rendition<'_>) -> Result<Streams, BuildError> {
                     });
                 } else {
                     args.extend(["-map", "0:s?", "-c:s", "copy"].map(String::from));
+                    // Without it the plane streams of the overlays would be copied too.
+                    for pid in r.exclude {
+                        args.extend(["-map".to_owned(), format!("-0:i:{pid}")]);
+                    }
                 }
             }
             if t.data == PassThrough::Copy {
