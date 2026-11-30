@@ -1,14 +1,24 @@
 <script lang="ts" module>
+  import type { MarkState } from '../components/StatusMark.svelte';
+
   /** One choice: the value that is stored and a secondary text (name, type, URL) that helps pick. */
   export interface Choice {
     value: string;
     detail?: string;
+    /** Shown instead of the value when it reads better (a name for an id). */
+    title?: string;
+    /** A status lamp in front of the row (adapter lock, softcam connection, stream state). */
+    status?: MarkState;
   }
 </script>
 
 <script lang="ts">
+  import StatusMark from '../components/StatusMark.svelte';
+
   // A select you can search: type to filter, every option shows its id and a secondary text.
-  // ARIA combobox with a listbox. Variants: one value (optionally cleared, optionally free text
+  // The listbox is a popover in the top layer, positioned from the field: it takes no room in
+  // the page while closed or open, and no dialog or scroll container can clip it. ARIA combobox
+  // with a listbox. Variants: one value (optionally cleared, optionally free text
   // where the options are only suggestions, optionally with "Add ..." as the last option) and
   // several values shown as chips. Read-only it is plain text.
   let {
@@ -33,6 +43,8 @@
     plain = false,
     mono = false,
     onopen,
+    onquery,
+    loading = false,
     onchange,
   }: {
     id: string;
@@ -67,6 +79,10 @@
     mono?: boolean;
     /** Called when the list opens (to load the options lazily). */
     onopen?: () => void;
+    /** Called with the typed text, for options that come from a server (the caller swaps `options`). */
+    onquery?: (query: string) => void;
+    /** The options are still being fetched. */
+    loading?: boolean;
     /** Single: called with the new value after the person picks or types one. */
     onchange?: (value: string | undefined) => void;
   } = $props();
@@ -84,6 +100,7 @@
     value: string;
     detail?: string;
     text: string;
+    status?: MarkState;
   }
 
   const chosen = $derived(multiple ? (values ?? []) : []);
@@ -92,14 +109,14 @@
   const rows = $derived.by((): Row[] => {
     const words = (free && !typedYet ? '' : query).trim().toLowerCase().split(/\s+/).filter(Boolean);
     const hit = (o: Choice) => {
-      const hay = `${o.value} ${o.detail ?? ''}`.toLowerCase();
+      const hay = `${o.value} ${o.title ?? ''} ${o.detail ?? ''}`.toLowerCase();
       return words.every((w) => hay.includes(w));
     };
     const out: Row[] = [];
     if (!multiple && clearable && words.length === 0) out.push({ kind: 'none', value: '', text: noneLabel });
     for (const o of options) {
       if (multiple && chosen.includes(o.value)) continue;
-      if (hit(o)) out.push({ kind: 'option', value: o.value, detail: o.detail, text: o.value });
+      if (hit(o)) out.push({ kind: 'option', value: o.value, detail: o.detail, text: o.title ?? o.value, status: o.status });
     }
     const q = query.trim();
     if (creatable && q !== '' && !options.some((o) => o.value === q) && !chosen.includes(q) && (canCreate?.(q) ?? true)) {
@@ -109,7 +126,8 @@
     return out;
   });
 
-  const shown = $derived(open ? query : (value ?? ''));
+  const titleOf = (v: string | undefined) => options.find((o) => o.value === v)?.title;
+  const shown = $derived(open ? query : multiple || free ? (value ?? '') : (titleOf(value) ?? value ?? ''));
   const currentDetail = $derived(multiple || free ? undefined : detailOf(value));
   const hint = $derived(open && !multiple && value ? value : placeholder);
 
@@ -159,6 +177,7 @@
     query = text;
     typedYet = true;
     active = 0;
+    onquery?.(text);
     if (free && !multiple) {
       value = query === '' ? undefined : query;
       onchange?.(value);
@@ -201,6 +220,11 @@
       if (multiple && creatable && query.trim() !== '' && rows.length === 1 && rows[0].kind === 'create') pick(rows[0]);
       close();
     }
+  }
+
+  /** Puts the listbox in the top layer as soon as it exists. */
+  function toplayer(node: HTMLElement) {
+    node.showPopover();
   }
 
   function out(e: FocusEvent) {
@@ -262,6 +286,8 @@
     </button>
     {#if open}
       <ul
+        use:toplayer
+        popover="manual"
         id="{id}-lb"
         class="list"
         role="listbox"
@@ -284,11 +310,12 @@
             onclick={() => pick(row)}
             onmouseenter={() => (active = i)}
           >
+            {#if row.status}<span class="st"><StatusMark status={row.status} word={false} /></span>{/if}
             <span class="v" class:mono={row.kind === 'option' && mono}>{row.text}</span>
             {#if row.detail}<span class="d">{row.detail}</span>{/if}
           </li>
         {:else}
-          <li class="none" role="presentation">No match{free || creatable ? '. Keep typing to use your own value.' : '.'}</li>
+          <li class="none" role="presentation">{loading ? 'Searching' : 'No match'}{!loading && (free || creatable) ? '. Keep typing to use your own value.' : '.'}</li>
         {/each}
       </ul>
     {/if}
@@ -303,12 +330,12 @@
     align-items: center;
     gap: 5px;
     padding: 2px 4px 2px 8px;
-    min-height: 34px;
+    min-height: 36px;
     box-sizing: border-box;
   }
   .ss:focus-within {
-    outline: 2px solid var(--accent);
-    outline-offset: 1px;
+    border-color: var(--navy);
+    box-shadow: 0 0 0 3px var(--navy-tint);
   }
   .ss.invalid {
     border-color: var(--alarm);
@@ -331,7 +358,7 @@
     opacity: 0.8;
   }
   .ss.multi .bare::placeholder {
-    color: var(--muted);
+    color: var(--ink-3);
     opacity: 1;
   }
   .cur-detail {
@@ -339,8 +366,8 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    color: var(--muted);
-    font-size: 12.5px;
+    color: var(--ink-3);
+    font-size: var(--t-meta);
   }
   .caret {
     all: unset;
@@ -350,7 +377,7 @@
     width: 22px;
     height: 22px;
     cursor: pointer;
-    color: var(--muted);
+    color: var(--ink-3);
     border-radius: 4px;
   }
   .caret:hover {
@@ -360,8 +387,7 @@
     display: inline-flex;
     align-items: center;
     gap: 3px;
-    border: 1px solid var(--line);
-    background: var(--surface-2);
+    background: var(--frame-bg);
     border-radius: 4px;
     padding: 0 2px 0 7px;
     line-height: 22px;
@@ -374,57 +400,70 @@
     text-align: center;
     line-height: 18px;
     border-radius: 3px;
-    color: var(--muted);
+    color: var(--ink-3);
   }
   .chip-v button:hover {
     color: var(--alarm);
   }
   .chip-v button:focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--navy);
   }
+  /* A popover (top layer): the UA's centring (inset 0, margin auto) is reset; left, width and top or bottom are inline. */
   .list {
     position: fixed;
-    z-index: 200;
+    inset: auto;
     margin: 0;
     padding: 4px;
     list-style: none;
     max-height: 260px;
     overflow-y: auto;
-    background: var(--surface);
+    background: var(--paper);
+    color: var(--ink);
     border: 1px solid var(--line);
-    border-radius: 8px;
-    box-shadow: var(--shadow-pop);
+    border-radius: var(--r-dialog);
+    box-shadow: var(--shadow-float);
     box-sizing: border-box;
     max-width: calc(100vw - 16px);
+    transform-origin: top center;
+    animation: list-in 160ms var(--ease-out);
+  }
+  @keyframes list-in {
+    from {
+      opacity: 0;
+      transform: scale(0.97);
+    }
   }
   .list li {
     display: flex;
     flex-wrap: wrap;
-    align-items: baseline;
+    align-items: center;
     gap: 2px 10px;
     padding: 6px 8px;
-    border-radius: 5px;
+    border-radius: var(--r-control);
     cursor: pointer;
-    font-size: 14px;
+    font-size: var(--t-body);
   }
   .list li.active {
-    background: var(--surface-2);
+    background: var(--frame-bg);
   }
   .list li[aria-selected='true'] .v {
-    color: var(--accent);
+    color: var(--navy);
     font-weight: 600;
   }
   .list li.create .v {
-    color: var(--accent);
+    color: var(--navy);
     font-weight: 600;
   }
   .list li.none {
     cursor: default;
-    color: var(--muted);
+    color: var(--ink-3);
+  }
+  .st {
+    display: inline-grid;
   }
   .d {
-    color: var(--muted);
-    font-size: 12.5px;
+    color: var(--ink-3);
+    font-size: var(--t-meta);
     overflow-wrap: anywhere;
   }
   .pv {

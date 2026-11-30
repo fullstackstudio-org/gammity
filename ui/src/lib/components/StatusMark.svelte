@@ -1,28 +1,38 @@
-<script lang="ts">
-  // Status as shape plus word, never colour alone: filled circle = online, ring = waiting,
-  // square = error, dash = off, dashed ring = idle (on demand).
+<script lang="ts" module>
   import type { StreamState } from '../api-types';
 
+  /** The five stream states plus "degraded" (on air with problems). */
+  export type MarkState = StreamState | 'degraded';
+</script>
+
+<script lang="ts">
+  // Status as shape plus word, never colour alone: filled dot = on air, half dot = degraded,
+  // ring = waiting, dashed ring = idle (on demand), filled square = error, dash = off. The
+  // words are the existing ones; the "off air" rename comes with the page packages.
   let {
     status,
     word = true,
     size = 10,
-  }: { status: StreamState; word?: boolean; size?: number } = $props();
+  }: { status: MarkState; word?: boolean; size?: number } = $props();
 
-  const meta: Record<StreamState, { label: string; color: string }> = {
+  const meta: Record<MarkState, { label: string; color: string }> = {
     onair: { label: 'Online', color: 'var(--onair)' },
-    starting: { label: 'Waiting', color: 'var(--caution)' },
+    degraded: { label: 'Degraded', color: 'var(--warn)' },
+    starting: { label: 'Waiting', color: 'var(--wait)' },
     error: { label: 'Error', color: 'var(--alarm)' },
-    off: { label: 'Off', color: 'var(--idle)' },
-    idle: { label: 'Idle (on demand)', color: 'var(--idle)' },
+    off: { label: 'Off', color: 'var(--off)' },
+    idle: { label: 'Idle (on demand)', color: 'var(--wait)' },
   };
   const m = $derived(meta[status]);
 </script>
 
-<span class="inline-flex items-center gap-1.5 font-medium whitespace-nowrap" style:color={status === 'off' || status === 'idle' ? 'var(--muted)' : m.color}>
-  <svg width={size} height={size} viewBox="0 0 10 10" aria-hidden="true" class="shrink-0">
+<span class="mark narrow" style:color={status === 'off' ? 'var(--ink-2)' : m.color}>
+  <svg width={size} height={size} viewBox="0 0 10 10" aria-hidden="true">
     {#if status === 'onair'}
       <circle cx="5" cy="5" r="4.5" fill={m.color} />
+    {:else if status === 'degraded'}
+      <circle cx="5" cy="5" r="3.9" fill="none" stroke={m.color} stroke-width="1.4" />
+      <path d="M5 1.1a3.9 3.9 0 0 1 0 7.8z" fill={m.color} />
     {:else if status === 'starting'}
       <circle cx="5" cy="5" r="3.6" fill="none" stroke={m.color} stroke-width="1.8" />
     {:else if status === 'idle'}
@@ -35,3 +45,16 @@
   </svg>
   {#if word}{m.label}{:else}<span class="sr-only">{m.label}</span>{/if}
 </span>
+
+<style>
+  .mark {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  svg {
+    flex-shrink: 0;
+  }
+</style>

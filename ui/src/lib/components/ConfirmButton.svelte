@@ -48,7 +48,7 @@
 {#if asking}
   <span class="inline-flex items-center gap-1.5" role="group" aria-label={confirmText}>
     <span class="t-small">{confirmText}</span>
-    <button type="button" class="btn danger" class:small onclick={(e) => answer(e, true)}>Yes</button>
+    <button type="button" class="btn danger solid" class:small onclick={(e) => answer(e, true)}>Yes</button>
     <button type="button" class="btn" class:small onclick={(e) => answer(e, false)}>No</button>
   </span>
 {:else}

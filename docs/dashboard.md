@@ -2,7 +2,25 @@
 
 The dashboard is served by the gammity binary itself (`http.listeners` with the `ui` role). It is light only: a white
 page, cool grey surfaces, one deep navy blue (the rail, buttons, links, focus and the active tab), and green, amber and
-red for status only. There is no dark theme and no theme toggle. It uses the system font; nothing is loaded from another site.
+red for status only. There is no dark theme and no theme toggle. Nothing is loaded from another site.
+
+## Design system
+
+The look is defined once, as tokens in `ui/src/app.css`. The typeface is Archivo (SIL OFL 1.1), self-hosted from the
+`@fontsource-variable/archivo` package, with the width axis: width 100 for text and forms, width 88 (semi-condensed) for
+channel names, table cells and figures. Numbers use tabular digits (`.num`) so live values do not jitter. Monospace is
+only for PIDs, addresses and JSON. The type scale has six sizes (22, 16, 14, 12.5, 18 for figures, 11.5 for captions) and
+three weights (400, 500, 600).
+
+Colours: white page (`--paper`), a cool grey frame (`#f4f6f9`), ink `#16202e`, navy `#14325e` for actions, links,
+selection and focus. Status uses tally colours, always with a shape and a word: on air (green, filled dot), degraded
+(amber, half dot), waiting (blue, ring), off air or error (red, square), disabled (grey, dash). Colour goes on data, not
+on chrome. Nothing at rest has a shadow: only dialogs, popovers, select lists and toasts float. A form section is a
+heading and space, not a box; the key settings of an object sit on a quiet tone step, and everything else lives in one
+Advanced area. Radii are 6 px (controls), 8 px (panels) and 12 px (dialogs); only the status pill is round.
+
+The shared components are in `ui/src/lib/components` and `ui/src/lib/form`. A page of stories for all of them is at
+`#/dev/components` (administrators only, not linked from the menu).
 
 ![The streams list](images/dashboard/streams-list.png)
 

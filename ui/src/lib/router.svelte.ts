@@ -199,6 +199,8 @@ function current(): Location {
     const key = path.slice('/settings/'.length);
     return { ...base, path: '/settings', settingsSection: sectionOf(key) ? (key as SectionKey) : 'general' };
   }
+  // Component stories for design work: not in the menu, App.svelte shows it to administrators only.
+  if (path === '/dev/components') return { ...base, path: '/dev' };
   if (path === '/sessions/statistics') return { ...base, path: '/sessions', sessionsTab: 'statistics' };
   if (path === '/softcams') return { ...base, path: '/cas' };
   if (path === '/cas/systems') return { ...base, path: '/cas', casTab: 'systems' };
