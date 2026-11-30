@@ -16,7 +16,7 @@ use gammity_core::{
     SupervisorConfig, TaskTracker,
 };
 use gammity_output::testing::{
-    ffprobe_available, probe_codecs, read_fixture, spawn_feeder, stream_spec,
+    ffprobe_available, probe_codecs, read_fixture, spawn_steady_feeder, stream_spec,
 };
 use gammity_output::{HttpTsFactory, PlayRegistry};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -70,7 +70,7 @@ impl Env {
                 let _ = serve_router(listener, cancel, app).await;
             })
         };
-        let feeder = spawn_feeder(source.clone(), read_fixture("h264_aac_spts.ts"), kbps);
+        let feeder = spawn_steady_feeder(source.clone(), read_fixture("h264_aac_spts.ts"), kbps);
         let env = Self {
             sup,
             source,
