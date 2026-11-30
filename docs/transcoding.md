@@ -5,9 +5,9 @@ gammity (AD-33): one process per transcoder decodes the source once and encodes 
 so all renditions share one timeline and their keyframes line up. Each rendition then becomes an ordinary
 stream through an input of type `transcode`.
 
-> Status: this page describes the configuration, the capability probe (task 13.1) and the ffmpeg command
-> builder for software video pipelines (task 13.2). Audio encoding and track mapping, the process
-> supervision and the `transcode` source arrive in the following tasks; a
+> Status: this page describes the configuration, the capability probe (task 13.1), the ffmpeg command
+> builder for software video pipelines (task 13.2) and its audio, track mapping, ancillary track and
+> identity part (task 13.3). The process supervision and the `transcode` source arrive in the following tasks; a
 > `transcode` input validates today but delivers no data until then. Hardware pipelines are written and tested
 > against fake ffmpeg scripts only and are **untested on hardware**: nothing here has run on a real GPU yet.
 
@@ -93,10 +93,11 @@ row is accepted and validated now.
 - Audio: `copy` takes no other field; G.711 is 8 kHz mono at a fixed bitrate; `bitrate_kbps` has a range per
   codec; `channels` and `layout`, and `volume_db` and `volume`, exclude each other.
 
-## The command builder (software video)
+## The command builder (software video, audio and tracks)
 
 `gammity_transcode::build` is a pure function from the resolved transcoder, the probed capabilities, what is
-known about the source video (`SourceFacts`: size, frame rate, SAR, field order, all optional) and one output
+known about the source (`SourceFacts`: size, frame rate, SAR, field order, program number, service name and
+provider, and the source tracks with their PIDs, languages and channel counts; all optional) and one output
 socket path per rendition to the argument vector of one ffmpeg process. It builds an argv vector, never a
 shell string, and writes only numbers and enums into filter strings.
 
@@ -104,7 +105,8 @@ shell string, and writes only numbers and enums into filter strings.
 ffmpeg -hide_banner -nostdin -nostats -loglevel warning -progress pipe:2 -fflags +genpts+discardcorrupt
        -err_detect ignore_err -probesize 5000000 -analyzeduration 2000000 -copyts -f mpegts -i pipe:0
        -filter_complex "[0:v:0]<crop>,<deinterlace>,split=N[s0]..;[s0]<chain>[v0];..."
-       -map [v0] -c:v libx264 ... -map 0:a? -c:a copy -f mpegts <muxer options> unix:<socket>   (per rendition)
+       -filter_complex "<audio graph>"                                                  (only when a track needs filters)
+       -map [v0] -c:v libx264 ... -map 0:i:<pid> -c:a:0 aac ... -streamid ... -f mpegts <muxer options> unix:<socket>   (per rendition)
 ```
 
 - One decode, crop, deinterlace, one `split`, then per rendition: frame rate, pixel-aspect correction, the resize
@@ -141,13 +143,67 @@ ffmpeg -hide_banner -nostdin -nostats -loglevel warning -progress pipe:2 -fflags
   outside H.264, `b_frames` or `refs` where the codec has none, 10-bit MPEG-2, `crf` for MPEG-2, `dar` without
   a size, a bad colour or ratio, a crop outside the source, a missing output.
 
-Placeholder until task 13.3: every source audio track is copied (`-map 0:a? -c:a copy`).
+### Audio, tracks and identity (task 13.3)
+
+The output streams of a rendition are always in this order: video, audio, subtitle tracks, data tracks.
+
+- **Which tracks.** `audio_tracks[]` has one output stream per entry and matching source track: select by
+  `index` (counted among the source audio tracks), `language` (all tracks with it) or `pid`; an entry that selects
+  nothing applies to every track. One source track can feed several entries (AAC stereo plus an AC-3 copy). Without
+  `audio_tracks[]` every source track is mapped once with the `audio` of the transcoder. A selector that matches
+  no source track is an error (`AudioTrackNotFound`).
+- **Settings.** The profile of an output stream is the `audio` of the transcoder, overlaid field by field with the
+  `audio` of the entry, overlaid with the `audio` of the rendition (so a ladder can have 128 kbit/s in HD and 64 in
+  SD). Codec default: `aac`. Bitrate: as set (checked against the encoder's range), else 128 kbit/s when the
+  stream is stereo, else the encoder's own default. Sample rate: as set, else 48000 (G.711 8000). Encoders:
+  `aac`, `mp2`, `ac3`, `eac3`, `libopus`, `pcm_alaw`, `pcm_mulaw`; `copy` passes the track through untouched.
+  Limits are typed errors: MP2 two channels, AC-3 and E-AC-3 six, G.711 one; Opus, MP2, AC-3 and G.711 take only
+  their own sample rates. `encoder_options` (same rules as for video) are `-<key>:a:<n> <value>`.
+- **Filters.** `layout` is an explicit `aformat=channel_layouts=...` (the 5.1 to stereo downmix of libswresample);
+  `channels` is `-ac`; `volume_db` / `volume` is `volume`; `loudness` is a single-pass
+  `loudnorm=I=<target_lufs>:TP=<true_peak_db>:LRA=<range_lu>` (defaults -23, -1, 7), in that order, after the
+  downmix. `split_channels` turns a track into one mono track per channel (`channelsplit`, then every channel
+  relabelled `mono`), PIDs deterministic per channel.
+- **Decoded and filtered once.** A track that needs filters gets one chain in a second `-filter_complex` (the
+  audio graph); renditions that use the same chain share it through `asplit`. ffmpeg cannot share an *encoder*
+  between outputs, so every rendition encodes its own copy of the audio (cheap, and bit-identical for equal
+  settings). A track without filters is mapped straight from the source (`-map 0:i:<pid>`).
+- **PIDs and identity.** With the source tracks known every stream gets an explicit PID (`-streamid <index>:<pid>`):
+  copied tracks (and copied video) keep the PID of the source; encoded tracks get `out_pid`, else the next free
+  PID from `0x200` (video from `0x100`), skipping every kept PID, so the numbers depend on the configuration only
+  and a restart never renumbers a rendition. Two streams on one PID, or an `out_pid` on an entry that produces
+  several streams, are errors. The PMT PID moves off `0x1000` when a kept PID is `0x1000`. The program number of
+  the source is written with `-mpegts_service_id`; service name and provider are the output target's, else the
+  source's, else `<transcoder>-<rendition>` / `gammity`. The language of a track is `out_language`, else the one of
+  the source track, written as `-metadata:s:a:<n> language=`. (The MPEG-TS muxer has no field for a track title.)
+- **Without the source tracks** (`SourceFacts::tracks` is `None`): every audio track is mapped with `-map 0:a?`
+  and the default profile (filters go in `-filter:a` per output stream), nothing can be selected, split or kept,
+  and ffmpeg numbers the PIDs.
+- **Subtitles and data.** `subtitles: "copy"` (default) copies teletext and DVB subtitle tracks, `data: "copy"`
+  copies the other data tracks (SCTE-35 included, `-copy_unknown`); `drop` leaves them out. DVB subtitles are
+  bitmaps placed for the source picture size, so they are **not** copied into a rendition that changes the size
+  (any `crop`, or a `width`/`height` that differs from the source's); the command says so in `notes`
+  (`BuildNote::SubtitlesDropped`). Teletext is text and always copied. When the source tracks are not known the
+  kinds are not either: a rendition that changes the size then drops all subtitle tracks.
+- **Known limits of ffmpeg.** G.711 has no stream type in MPEG-TS: ffmpeg muxes it as private data
+  (`BuildNote::PrivateAudio`), which other software may not recognise. ffmpeg's MPEG-TS muxer has no SCTE-35
+  support: a copied SCTE-35 track arrives as a private PES stream (stream type `0x06`, the section bytes in the
+  payload), not as sections on stream type `0x86` (`BuildNote::DataAsPrivateStream`). The bytes and the PID are
+  kept; the signalling is not. Passing SCTE-35 on intact is for gammity itself to do, not for ffmpeg.
+- **Opus and E-AC-3 in TS.** Opus travels as private PES with the `Opus` registration descriptor and the Opus
+  audio extension descriptor (`gammity-ts` reads both); the HLS/DASH packager writes an `Opus` sample entry with a
+  `dOps` box (mono and stereo, channel mapping family 0) and the codecs string `opus`. E-AC-3 was already
+  packaged (`ec-3`, `dec3`).
 
 Tests: `crates/gammity-transcode/tests/command_goldens.rs` holds the golden argument vectors
 (`tests/goldens/command.golden`, rewrite with `UPDATE_GOLDENS=1`) and the error cases.
 `scripts/transcode-golden-e2e.sh` runs the same matrix through a real ffmpeg on a Linux machine and checks
 resolution, SAR, frame rate, field order, profile and level, GOP length, keyframe PTS across renditions and the
-bitrate of CBR renditions with ffprobe (the AV1 cases write Matroska, see above).
+bitrate of CBR renditions with ffprobe (the AV1 cases write Matroska, see above). The audio cases (`audio_*`) add
+the audio streams (codec, channels, rate, language, PID), the PIDs and bytes of copied teletext, DVB subtitle and
+SCTE-35 tracks, tracks that must be left out, the program number, service name and provider, and the integrated
+loudness of the loudness cases (`ebur128`, within 1.5 LU of the target, from sources at -35 and -12 LUFS). The
+source with several tracks is built from `scripts/transcode-e2e-ancillary.py`.
 
 ## The capability probe
 

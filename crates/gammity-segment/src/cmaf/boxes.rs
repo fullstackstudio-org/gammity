@@ -367,6 +367,7 @@ fn sample_entry(w: &mut BoxWriter, entry: &SampleEntry) {
             let kind = match config {
                 AudioConfig::Ac3 { .. } => b"ac-3",
                 AudioConfig::Eac3 { .. } => b"ec-3",
+                AudioConfig::Opus { .. } => b"Opus",
                 _ => b"mp4a",
             };
             w.begin(kind);
@@ -389,6 +390,11 @@ fn sample_entry(w: &mut BoxWriter, entry: &SampleEntry) {
                 AudioConfig::Eac3 { dec3 } => {
                     w.begin(b"dec3");
                     w.bytes(dec3);
+                    w.end();
+                }
+                AudioConfig::Opus { dops } => {
+                    w.begin(b"dOps");
+                    w.bytes(dops);
                     w.end();
                 }
             }

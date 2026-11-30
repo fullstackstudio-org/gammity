@@ -1,7 +1,7 @@
 //! Validation of `transcoders[]`, `transcode_profiles[]`, `settings.transcoding` and the
 //! `transcode` input (AD-33, AD-34, AD-59, AD-63).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::{ID_RULE, Validator, is_lang, valid_id};
 use crate::model::{
@@ -702,6 +702,7 @@ impl Validator {
                 ("volume", a.volume.is_some()),
                 ("loudness", a.loudness.is_some()),
                 ("split_channels", a.split_channels.is_some()),
+                ("encoder_options", !a.encoder_options.is_empty()),
             ] {
                 if present {
                     self.error(
@@ -792,6 +793,7 @@ impl Validator {
             );
             self.real(&format!("{path}.loudness.range_lu"), l.range_lu, 1.0, 20.0);
         }
+        self.encoder_options(&format!("{path}.encoder_options"), &a.encoder_options);
     }
 
     fn audio_tracks(&mut self, path: &str, tracks: &[AudioTrack]) {
@@ -924,7 +926,7 @@ impl Validator {
             self.logo(&format!("{path}.logo"), logo);
         }
         self.burns(&format!("{path}.burn"), &v.burn);
-        self.encoder_options(&format!("{path}.encoder_options"), v);
+        self.encoder_options(&format!("{path}.encoder_options"), &v.encoder_options);
     }
 
     fn rate_control(&mut self, path: &str, v: &VideoEncode) {
@@ -1120,8 +1122,8 @@ impl Validator {
         }
     }
 
-    fn encoder_options(&mut self, path: &str, v: &VideoEncode) {
-        for (key, value) in &v.encoder_options {
+    fn encoder_options(&mut self, path: &str, options: &BTreeMap<String, String>) {
+        for (key, value) in options {
             let key_ok = !key.is_empty()
                 && key.len() <= 32
                 && key.bytes().all(|b| {

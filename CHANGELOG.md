@@ -47,6 +47,10 @@ All notable changes to gammity are documented in this file. The format is based 
   test encode per device and encoder with a 5 s timeout, and whether AV1 can be muxed into MPEG-TS; it needs no GPU,
   a failing device does not hide the others, and `POST .../refresh` probes again. Hardware paths are untested on
   hardware. See docs/transcoding.md and examples/transcode.json.
+  Audio profiles take `encoder_options` (the same rules as for video). The command builder now also maps audio
+  tracks explicitly, filters and encodes them (`aac`, `mp2`, `ac3`, `eac3`, `opus`, G.711), keeps the PIDs of
+  copied tracks, the program number and the service name, and copies teletext, DVB subtitle and data tracks;
+  the Opus streams of an input are recognised and packaged for HLS and DASH (`Opus`/`dOps`).
 - Subscriber store (first part of subscribers and Xtream): `"subscribers": { "enabled": true }` opens a store of
   subscriber accounts in `<data_dir>/subscribers/` (a snapshot plus an append log, files mode 0600, every change synced
   before it is acknowledged, an interrupted write is dropped on the next start). `on_limit`, `recheck_s` and

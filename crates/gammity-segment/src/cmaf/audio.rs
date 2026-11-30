@@ -1,4 +1,4 @@
-//! Audio frame parsing: AAC in ADTS, AC-3, E-AC-3 and MPEG-1/2 audio (layer I-III).
+//! Audio frame parsing: AAC in ADTS, AC-3, E-AC-3, Opus and MPEG-1/2 audio (layer I-III).
 //!
 //! The PES payload of an audio stream is a sequence of frames, each with a sync word and a
 //! header that gives its length. [`parse_frame`] reads one frame at the start of a buffer;
@@ -16,6 +16,8 @@ pub enum AudioCodec {
     Ac3,
     /// E-AC-3.
     Eac3,
+    /// Opus in MPEG-TS access units (with the control header of the "Opus in MPEG-TS" mapping).
+    Opus,
     /// MPEG-1/2 audio layer I, II or III.
     Mpeg,
 }
@@ -39,6 +41,11 @@ pub enum AudioConfig {
     Eac3 {
         /// Body of the `dec3` box.
         dec3: [u8; 5],
+    },
+    /// Opus (mono or stereo: channel mapping family 0).
+    Opus {
+        /// Body of the `dOps` box.
+        dops: [u8; 11],
     },
     /// MPEG audio.
     Mpeg {
@@ -88,6 +95,7 @@ pub fn parse_frame(codec: AudioCodec, data: &[u8]) -> Parsed {
     match codec {
         AudioCodec::Aac => adts(data),
         AudioCodec::Ac3 | AudioCodec::Eac3 => ac3_family(data),
+        AudioCodec::Opus => opus(data),
         AudioCodec::Mpeg => mpeg(data),
     }
 }
@@ -141,6 +149,102 @@ fn adts(data: &[u8]) -> Parsed {
         channels,
         bitrate: (len as u64 * 8 * u64::from(sample_rate) / u64::from(samples)) as u32,
         config: AudioConfig::Aac { asc, object_type },
+        dependent: false,
+    })
+}
+
+/// Opus is always decoded at 48 kHz; the packager's sample clock is 48 kHz too.
+const OPUS_RATE: u32 = 48_000;
+/// Samples a decoder drops at the start of an Opus stream when nothing says otherwise: the
+/// 6.5 ms of look-ahead of libopus at 48 kHz.
+const OPUS_PRE_SKIP: u16 = 312;
+/// Longest Opus packet: 120 ms at 48 kHz.
+const OPUS_MAX_SAMPLES: u32 = 5760;
+
+/// Samples per frame (at 48 kHz) of the Opus configuration in the TOC byte.
+fn opus_frame_samples(toc: u8) -> u32 {
+    match toc >> 3 {
+        // SILK-only, narrow, medium and wide band: 10, 20, 40 and 60 ms.
+        c @ 0..=11 => [480, 960, 1920, 2880][usize::from(c % 4)],
+        // Hybrid: 10 and 20 ms.
+        c @ 12..=15 => [480, 960][usize::from(c % 2)],
+        // CELT-only: 2.5, 5, 10 and 20 ms.
+        c => [120, 240, 480, 960][usize::from(c % 4)],
+    }
+}
+
+/// One Opus access unit in MPEG-TS: a control header (an 11-bit prefix `0x3FF`, trim and
+/// extension flags, the size of the packet in 0xFF-extended bytes, and the optional trim and
+/// extension fields) followed by one Opus packet. The sample duration comes from the TOC byte
+/// of the packet and the channel count from its stereo bit.
+fn opus(data: &[u8]) -> Parsed {
+    let Some(&[b0, b1]) = data.get(..2).map(<&[u8; 2]>::try_from).and_then(Result::ok) else {
+        return if data.first().is_none_or(|b| *b == 0x7F) {
+            Parsed::Incomplete
+        } else {
+            Parsed::Invalid
+        };
+    };
+    if b0 != 0x7F || b1 & 0xE0 != 0xE0 {
+        return Parsed::Invalid;
+    }
+    let (start_trim, end_trim, extension) = (b1 & 0x10 != 0, b1 & 0x08 != 0, b1 & 0x04 != 0);
+    let mut pos = 2;
+    let mut size = 0usize;
+    loop {
+        let Some(&b) = data.get(pos) else {
+            return Parsed::Incomplete;
+        };
+        pos += 1;
+        size += usize::from(b);
+        if b != 0xFF {
+            break;
+        }
+        if size > 1 << 16 {
+            return Parsed::Invalid;
+        }
+    }
+    pos += 2 * usize::from(start_trim) + 2 * usize::from(end_trim);
+    if extension {
+        let Some(&len) = data.get(pos) else {
+            return Parsed::Incomplete;
+        };
+        pos += 1 + usize::from(len);
+    }
+    if size == 0 {
+        return Parsed::Invalid;
+    }
+    let len = pos + size;
+    let Some(packet) = data.get(pos..len) else {
+        return Parsed::Incomplete;
+    };
+    let toc = packet[0];
+    let frames = match toc & 3 {
+        0 => 1,
+        1 | 2 => 2,
+        _ => match packet.get(1) {
+            Some(b) => u32::from(b & 0x3F),
+            None => return Parsed::Invalid,
+        },
+    };
+    let samples = opus_frame_samples(toc) * frames;
+    if frames == 0 || samples > OPUS_MAX_SAMPLES {
+        return Parsed::Invalid;
+    }
+    let channels: u8 = if toc & 4 != 0 { 2 } else { 1 };
+    let [pre0, pre1] = OPUS_PRE_SKIP.to_be_bytes();
+    let [r0, r1, r2, r3] = OPUS_RATE.to_be_bytes();
+    Parsed::Frame(AudioFrame {
+        len,
+        strip: pos,
+        samples,
+        sample_rate: OPUS_RATE,
+        channels: u16::from(channels),
+        bitrate: 0,
+        // Version 0, channels, pre-skip, input rate, output gain 0, mapping family 0.
+        config: AudioConfig::Opus {
+            dops: [0, channels, pre0, pre1, r0, r1, r2, r3, 0, 0, 0],
+        },
         dependent: false,
     })
 }
@@ -370,12 +474,13 @@ fn mpeg(data: &[u8]) -> Parsed {
 }
 
 impl AudioConfig {
-    /// The codecs string (`mp4a.40.2`, `ac-3`, `ec-3`, `mp4a.6B`).
+    /// The codecs string (`mp4a.40.2`, `ac-3`, `ec-3`, `opus`, `mp4a.6B`).
     pub fn codecs(&self) -> String {
         match self {
             Self::Aac { object_type, .. } => format!("mp4a.40.{object_type}"),
             Self::Ac3 { .. } => "ac-3".to_owned(),
             Self::Eac3 { .. } => "ec-3".to_owned(),
+            Self::Opus { .. } => "opus".to_owned(),
             Self::Mpeg { oti } => format!("mp4a.{oti:02X}"),
         }
     }
@@ -449,6 +554,79 @@ mod tests {
         assert_eq!(dac3, [0x10, 0x11, 0x40]);
     }
 
+    /// One Opus access unit as it travels in MPEG-TS.
+    fn opus_unit(toc: u8, payload: usize, flags: u8, extra: &[u8]) -> Vec<u8> {
+        let mut f = vec![0x7F, 0xE0 | flags];
+        let mut size = payload + 1;
+        while size >= 0xFF {
+            f.push(0xFF);
+            size -= 0xFF;
+        }
+        f.push(size as u8);
+        f.extend_from_slice(extra);
+        f.push(toc);
+        f.resize(f.len() + payload, 0x55);
+        f
+    }
+
+    #[test]
+    fn opus_access_units() {
+        // CELT full band, 20 ms (config 31), stereo, one frame.
+        let f = opus_unit(31 << 3 | 4, 99, 0, &[]);
+        let Parsed::Frame(fr) = parse_frame(AudioCodec::Opus, &f) else {
+            panic!("no frame");
+        };
+        assert_eq!(
+            (fr.len, fr.strip, fr.samples, fr.sample_rate, fr.channels),
+            (f.len(), 3, 960, 48000, 2)
+        );
+        assert_eq!(fr.config.codecs(), "opus");
+        let AudioConfig::Opus { dops } = fr.config else {
+            panic!("not opus");
+        };
+        // Version 0, 2 channels, pre-skip 312, 48000 Hz, gain 0, family 0.
+        assert_eq!(dops, [0, 2, 0x01, 0x38, 0, 0, 0xBB, 0x80, 0, 0, 0]);
+        // A packet over 254 bytes has a two-byte size; the trim fields are skipped.
+        let f = opus_unit(15 << 3, 600, 0x10 | 0x08, &[0, 0, 0, 0]);
+        let Parsed::Frame(fr) = parse_frame(AudioCodec::Opus, &f) else {
+            panic!("no frame");
+        };
+        // Hybrid full band, 20 ms (config 15), mono; size bytes 0xFF 0xFF 0x5B, 4 trim bytes.
+        assert_eq!(
+            (fr.len, fr.strip, fr.samples, fr.channels),
+            (f.len(), 9, 960, 1)
+        );
+        // Two frames of 10 ms (code 1) and a code-3 packet of three 20 ms frames.
+        let f = opus_unit(26 << 3 | 1, 10, 0, &[]);
+        let Parsed::Frame(fr) = parse_frame(AudioCodec::Opus, &f) else {
+            panic!("no frame");
+        };
+        assert_eq!(fr.samples, 960);
+        let mut f = opus_unit(31 << 3 | 3, 10, 0, &[]);
+        f[4] = 3;
+        let Parsed::Frame(fr) = parse_frame(AudioCodec::Opus, &f) else {
+            panic!("no frame");
+        };
+        assert_eq!(fr.samples, 2880);
+        // Short, wrong, and a packet that is not complete yet.
+        assert_eq!(parse_frame(AudioCodec::Opus, &[0x7F]), Parsed::Incomplete);
+        assert_eq!(parse_frame(AudioCodec::Opus, &[]), Parsed::Incomplete);
+        assert_eq!(
+            parse_frame(AudioCodec::Opus, &[0x12, 0x34, 5]),
+            Parsed::Invalid
+        );
+        assert_eq!(
+            parse_frame(AudioCodec::Opus, &[0x7F, 0x00, 5]),
+            Parsed::Invalid
+        );
+        let f = opus_unit(31 << 3, 99, 0, &[]);
+        assert_eq!(parse_frame(AudioCodec::Opus, &f[..50]), Parsed::Incomplete);
+        // A packet of 130 ms is not Opus.
+        let mut g = opus_unit(31 << 3 | 3, 10, 0, &[]);
+        g[4] = 40;
+        assert_eq!(parse_frame(AudioCodec::Opus, &g), Parsed::Invalid);
+    }
+
     #[test]
     fn garbage_never_panics() {
         let mut seed = 7u32;
@@ -456,6 +634,7 @@ mod tests {
             AudioCodec::Aac,
             AudioCodec::Ac3,
             AudioCodec::Eac3,
+            AudioCodec::Opus,
             AudioCodec::Mpeg,
         ] {
             for n in 0..2000 {
@@ -465,7 +644,7 @@ mod tests {
                     *b = (seed >> 16) as u8;
                 }
                 if let Some(b) = buf.first_mut() {
-                    *b = [0xFF, 0x0B][n % 2];
+                    *b = [0xFF, 0x0B, 0x7F][n % 3];
                 }
                 let _ = parse_frame(codec, &buf);
             }

@@ -1,6 +1,8 @@
 //! Resolving a transcoder: its own fields, then its profile, then the built-in defaults
 //! (AD-59 "settings reuse"). The command builder (task 13.2) works on the result only.
 
+use std::collections::BTreeMap;
+
 use gammity_config::model::{
     AudioLoudness, AudioProfile, AudioTrack, Burn, Config, Crop, DecodeMode, Deinterlace,
     DeinterlaceRate, Fps, HwKind, Logo, OnFull, PassThrough, Rendition, Transcoder,
@@ -110,7 +112,10 @@ pub enum ResolveError {
 }
 
 /// Field-wise overlay: every field `over` sets wins over `base`.
-fn merge_audio(base: Option<&AudioProfile>, over: Option<&AudioProfile>) -> AudioProfile {
+pub(crate) fn merge_audio(
+    base: Option<&AudioProfile>,
+    over: Option<&AudioProfile>,
+) -> AudioProfile {
     let (Some(base), Some(over)) = (base, over) else {
         return over.or(base).cloned().unwrap_or(AudioProfile {
             codec: None,
@@ -122,6 +127,7 @@ fn merge_audio(base: Option<&AudioProfile>, over: Option<&AudioProfile>) -> Audi
             volume: None,
             loudness: None,
             split_channels: None,
+            encoder_options: BTreeMap::new(),
         });
     };
     AudioProfile {
@@ -159,6 +165,13 @@ fn merge_audio(base: Option<&AudioProfile>, over: Option<&AudioProfile>) -> Audi
             (b, o) => o.clone().or_else(|| b.clone()),
         },
         split_channels: over.split_channels.or(base.split_channels),
+        // Options merge key by key; the overlay wins on a clash.
+        encoder_options: base
+            .encoder_options
+            .iter()
+            .chain(&over.encoder_options)
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
     }
 }
 

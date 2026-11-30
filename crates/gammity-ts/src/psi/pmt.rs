@@ -76,6 +76,8 @@ pub enum Codec {
     Eac3,
     /// DTS.
     Dts,
+    /// Opus ("Opus in MPEG-TS": private PES with the `Opus` registration descriptor).
+    Opus,
     /// DVB subtitles.
     DvbSubtitle,
     /// Teletext.
@@ -98,6 +100,7 @@ impl Codec {
             | Self::AacLatm
             | Self::Ac3
             | Self::Eac3
+            | Self::Opus
             | Self::Dts => StreamKind::Audio,
             Self::DvbSubtitle => StreamKind::Subtitle,
             Self::Teletext => StreamKind::Teletext,
@@ -146,6 +149,7 @@ impl Codec {
                 match d.data.get(..4) {
                     Some(b"AC-3") => return Self::Ac3,
                     Some(b"EAC3") => return Self::Eac3,
+                    Some(b"Opus") => return Self::Opus,
                     Some(b"DTS1" | b"DTS2" | b"DTS3") => return Self::Dts,
                     Some(b"HEVC") => return Self::Hevc,
                     _ => {}
@@ -408,6 +412,12 @@ mod tests {
             data: b"AC-3".to_vec(),
         }];
         assert_eq!(Codec::classify(0x06, &reg), Codec::Ac3);
+        let opus = [Descriptor {
+            tag: tag::REGISTRATION,
+            data: b"Opus".to_vec(),
+        }];
+        assert_eq!(Codec::classify(0x06, &opus), Codec::Opus);
+        assert_eq!(Codec::Opus.kind(), StreamKind::Audio);
         let ttx = [Descriptor {
             tag: tag::TELETEXT,
             data: vec![],

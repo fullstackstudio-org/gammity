@@ -32,6 +32,7 @@ pub(crate) fn codec_name(codec: Codec) -> String {
         Codec::Ac3 => "AC-3".to_owned(),
         Codec::Eac3 => "E-AC-3".to_owned(),
         Codec::Dts => "DTS".to_owned(),
+        Codec::Opus => "Opus".to_owned(),
         Codec::DvbSubtitle => "DVB-subtitles".to_owned(),
         Codec::Teletext => "Teletext".to_owned(),
         Codec::Other(t) => format!("type 0x{t:02X}"),

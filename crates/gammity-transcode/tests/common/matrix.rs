@@ -1,4 +1,5 @@
-//! The software golden matrix of the command builder (task 13.2).
+//! The golden matrix of the command builder: software video (task 13.2), audio, track
+//! mapping, ancillary tracks and identity (task 13.3).
 //!
 //! Shared by `tests/command_goldens.rs` (argument vectors against `tests/goldens/command.golden`)
 //! and `examples/command_matrix.rs` (writes the cases for `scripts/transcode-golden-e2e.sh`,
@@ -17,7 +18,8 @@ use gammity_transcode::probe::{
     Av1TsMux, Av1TsStatus, Capabilities, CodecEntry, CodecKind, FfmpegInfo,
 };
 use gammity_transcode::{
-    BuildRequest, FieldOrder, OutputTarget, Pipeline, ResolvedTranscoder, SourceFacts, resolve,
+    BuildRequest, FieldOrder, OutputTarget, Pipeline, ResolvedTranscoder, SourceAudio, SourceFacts,
+    SourceSubtitle, SourceTracks, SubtitleKind, resolve,
 };
 use serde_json::{Value, json};
 
@@ -28,6 +30,14 @@ pub enum Src {
     Progressive,
     /// 720x576, 25 frames (50 fields) per second, top field first, SAR 64:45.
     Interlaced,
+    /// 640x360, 25 fps, progressive, with a known service and tracks: video PID 256, AC-3 5.1
+    /// `eng` on 257, MP2 stereo `deu` on 258, teletext on 259, DVB subtitles on 260, SCTE-35
+    /// on 261; program 77, service `Source News` by `SrcProv`.
+    Multi,
+    /// Like `Multi` but one stereo AAC track at -35 LUFS on PID 257 and no ancillary tracks.
+    Quiet,
+    /// Like `Quiet` at -12 LUFS.
+    Loud,
 }
 
 impl Src {
@@ -35,24 +45,86 @@ impl Src {
         match self {
             Self::Progressive => "p",
             Self::Interlaced => "i",
+            Self::Multi => "m",
+            Self::Quiet => "q",
+            Self::Loud => "l",
         }
     }
 
     pub fn facts(self, order: Option<FieldOrder>) -> SourceFacts {
+        let fps = Some(gammity_config::model::Fps { num: 25, den: 1 });
         match self {
             Self::Progressive => SourceFacts {
                 width: Some(1280),
                 height: Some(720),
-                fps: Some(gammity_config::model::Fps { num: 25, den: 1 }),
+                fps,
                 sar: Some((1, 1)),
                 field_order: order.unwrap_or(FieldOrder::Progressive),
+                ..SourceFacts::default()
             },
             Self::Interlaced => SourceFacts {
                 width: Some(720),
                 height: Some(576),
-                fps: Some(gammity_config::model::Fps { num: 25, den: 1 }),
+                fps,
                 sar: Some((64, 45)),
                 field_order: order.unwrap_or(FieldOrder::Tff),
+                ..SourceFacts::default()
+            },
+            Self::Multi => SourceFacts {
+                width: Some(640),
+                height: Some(360),
+                fps,
+                sar: Some((1, 1)),
+                field_order: order.unwrap_or(FieldOrder::Progressive),
+                pnr: Some(77),
+                service_name: Some("Source News".into()),
+                service_provider: Some("SrcProv".into()),
+                tracks: Some(SourceTracks {
+                    video_pid: Some(256),
+                    audio: vec![
+                        SourceAudio {
+                            pid: 257,
+                            language: Some("eng".into()),
+                            channels: Some(6),
+                        },
+                        SourceAudio {
+                            pid: 258,
+                            language: Some("deu".into()),
+                            channels: Some(2),
+                        },
+                    ],
+                    subtitles: vec![
+                        SourceSubtitle {
+                            pid: 259,
+                            kind: SubtitleKind::Teletext,
+                        },
+                        SourceSubtitle {
+                            pid: 260,
+                            kind: SubtitleKind::Dvb,
+                        },
+                    ],
+                    data: vec![261],
+                }),
+            },
+            Self::Quiet | Self::Loud => SourceFacts {
+                width: Some(640),
+                height: Some(360),
+                fps,
+                sar: Some((1, 1)),
+                field_order: FieldOrder::Progressive,
+                pnr: Some(77),
+                service_name: Some("Source News".into()),
+                service_provider: Some("SrcProv".into()),
+                tracks: Some(SourceTracks {
+                    video_pid: Some(256),
+                    audio: vec![SourceAudio {
+                        pid: 257,
+                        language: Some("eng".into()),
+                        channels: Some(2),
+                    }],
+                    subtitles: Vec::new(),
+                    data: Vec::new(),
+                }),
             },
         }
     }
@@ -83,6 +155,31 @@ pub struct Expect {
     pub cbr_kbps: Option<u32>,
     /// The video is copied: its keyframes are the source's.
     pub copy: bool,
+    /// The audio streams in output order; empty: only "there is audio" is checked.
+    pub audio: Vec<AudioExpect>,
+    /// Subtitle and data streams that must be there: `(pid, codec_name)`.
+    pub others: Vec<(u16, &'static str)>,
+    /// Streams that must not be there: PIDs.
+    pub absent: Vec<u16>,
+    /// PID of the video stream.
+    pub video_pid: Option<u16>,
+    /// Program number, service name and provider.
+    pub service: Option<(u16, &'static str, &'static str)>,
+    /// PIDs of G.711 audio: ffmpeg muxes it as private data (`bin_data`), so there is no audio
+    /// stream to find; these are checked instead.
+    pub private_audio: Vec<u16>,
+}
+
+/// What ffprobe should say about one audio stream.
+#[derive(Debug, Clone, Default)]
+pub struct AudioExpect {
+    pub codec: &'static str,
+    pub channels: Option<u32>,
+    pub sample_rate: Option<u32>,
+    pub language: Option<&'static str>,
+    pub pid: Option<u16>,
+    /// Integrated loudness in LUFS to reach within 1.5 LU.
+    pub lufs: Option<f64>,
 }
 
 /// One golden case.
@@ -101,6 +198,11 @@ pub fn capabilities() -> Capabilities {
         kind: CodecKind::Video,
         description: String::new(),
     };
+    let audio = |name: &str| CodecEntry {
+        name: name.to_owned(),
+        kind: CodecKind::Audio,
+        description: String::new(),
+    };
     Capabilities {
         probed_at_ms: 0,
         took_ms: 0,
@@ -111,11 +213,38 @@ pub fn capabilities() -> Capabilities {
         },
         encoders: ["libx264", "libx265", "mpeg2video", "libsvtav1"]
             .map(video)
-            .to_vec(),
+            .into_iter()
+            .chain(
+                [
+                    "aac",
+                    "mp2",
+                    "ac3",
+                    "eac3",
+                    "libopus",
+                    "pcm_alaw",
+                    "pcm_mulaw",
+                ]
+                .map(audio),
+            )
+            .collect(),
         decoders: Vec::new(),
-        filters: ["bwdif", "yadif", "scale", "pad", "crop", "fps", "setsar"]
-            .map(String::from)
-            .to_vec(),
+        filters: [
+            "bwdif",
+            "yadif",
+            "scale",
+            "pad",
+            "crop",
+            "fps",
+            "setsar",
+            "aformat",
+            "volume",
+            "loudnorm",
+            "channelsplit",
+            "channelmap",
+            "asplit",
+        ]
+        .map(String::from)
+        .to_vec(),
         hwaccels: Vec::new(),
         devices: Vec::new(),
         tests: Vec::new(),
@@ -712,5 +841,262 @@ pub fn cases() -> Vec<Case> {
             expect: vec![Expect { sar: "64:45", field_order: "any", gop: Some(50), ..hevc("a", 720, 576) }],
         },
     ]);
+    cases.extend(audio_cases());
     cases
+}
+
+const SERVICE: Option<(u16, &str, &str)> = Some((77, "Source News", "SrcProv"));
+
+fn aud(codec: &'static str, channels: u32, language: &'static str, pid: u16) -> AudioExpect {
+    AudioExpect {
+        codec,
+        channels: Some(channels),
+        sample_rate: Some(48000),
+        language: Some(language),
+        pid: Some(pid),
+        lufs: None,
+    }
+}
+
+/// The ancillary tracks of the `Multi` source, copied: teletext, DVB subtitles, SCTE-35. ffmpeg
+/// writes the SCTE-35 track as private data (`bin_data`), so that is what ffprobe sees.
+fn all_ancillary() -> Vec<(u16, &'static str)> {
+    vec![
+        (259, "dvb_teletext"),
+        (260, "dvb_subtitle"),
+        (261, "bin_data"),
+    ]
+}
+
+/// Audio, track mapping, ancillary tracks and identity (task 13.3).
+fn audio_cases() -> Vec<Case> {
+    use Src::{Loud, Multi as M, Progressive as P, Quiet};
+    let enc = || json!({ "codec": "h264", "bitrate_kbps": 1000 });
+    let video = |id: &'static str| Expect {
+        video_pid: Some(256),
+        service: SERVICE,
+        ..h264(id, 640, 360)
+    };
+    let no_ancillary = json!({ "subtitles": "drop", "data": "drop" });
+    let with = |base: Value, extra: Value| {
+        let mut base = base;
+        base.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        base
+    };
+    vec![
+        Case {
+            name: "audio_default_all_tracks",
+            src: M,
+            order: None,
+            transcoder: json!({ "renditions": one("a", enc()) }),
+            expect: vec![Expect {
+                audio: vec![aud("aac", 6, "eng", 512), aud("aac", 2, "deu", 513)],
+                others: all_ancillary(),
+                ..video("a")
+            }],
+        },
+        Case {
+            name: "audio_ac3_copy_aac_opus",
+            src: M,
+            order: None,
+            transcoder: json!({
+                "audio_tracks": [
+                    { "index": 0, "audio": { "codec": "aac", "layout": "stereo", "bitrate_kbps": 128 } },
+                    { "index": 0, "audio": { "codec": "copy" } },
+                    { "index": 1, "audio": { "codec": "opus", "bitrate_kbps": 64 } }
+                ],
+                "renditions": one("a", enc())
+            }),
+            expect: vec![Expect {
+                audio: vec![
+                    aud("aac", 2, "eng", 512),
+                    AudioExpect {
+                        sample_rate: None,
+                        ..aud("ac3", 6, "eng", 257)
+                    },
+                    aud("opus", 2, "deu", 513),
+                ],
+                others: all_ancillary(),
+                ..video("a")
+            }],
+        },
+        Case {
+            name: "audio_filters_volume_loudness",
+            src: M,
+            order: None,
+            transcoder: with(
+                json!({
+                    "audio_tracks": [{ "index": 1, "audio": {
+                        "codec": "aac", "layout": "stereo", "volume_db": 3.0,
+                        "loudness": { "target_lufs": -23.0, "true_peak_db": -1.5, "range_lu": 9.0 }
+                    } }],
+                    "renditions": one("a", enc())
+                }),
+                no_ancillary.clone(),
+            ),
+            expect: vec![Expect {
+                audio: vec![aud("aac", 2, "deu", 512)],
+                absent: vec![259, 260, 261],
+                ..video("a")
+            }],
+        },
+        Case {
+            name: "audio_split_channels",
+            src: M,
+            order: None,
+            transcoder: with(
+                json!({
+                    "audio_tracks": [{ "index": 0, "audio": {
+                        "codec": "aac", "bitrate_kbps": 64, "split_channels": true
+                    } }],
+                    "renditions": one("a", enc())
+                }),
+                no_ancillary.clone(),
+            ),
+            expect: vec![Expect {
+                audio: (0..6).map(|i| aud("aac", 1, "eng", 512 + i)).collect(),
+                absent: vec![259, 260, 261],
+                ..video("a")
+            }],
+        },
+        Case {
+            name: "audio_ladder_shared_graph",
+            src: M,
+            order: None,
+            transcoder: json!({
+                "audio": { "codec": "aac", "loudness": {} },
+                "audio_tracks": [{ "index": 1 }],
+                "renditions": [
+                    { "id": "hd", "video": { "codec": "h264", "bitrate_kbps": 1000 } },
+                    { "id": "sd", "video": { "codec": "h264", "width": 320, "height": 180, "bitrate_kbps": 400 },
+                      "audio": { "bitrate_kbps": 64 } }
+                ]
+            }),
+            expect: vec![
+                Expect {
+                    audio: vec![aud("aac", 2, "deu", 512)],
+                    others: all_ancillary(),
+                    ..video("hd")
+                },
+                Expect {
+                    audio: vec![aud("aac", 2, "deu", 512)],
+                    // The bitmap subtitles are not copied into a rescaled picture.
+                    others: vec![(259, "dvb_teletext"), (261, "bin_data")],
+                    absent: vec![260],
+                    ..Expect {
+                        video_pid: Some(256),
+                        service: SERVICE,
+                        ..h264("sd", 320, 180)
+                    }
+                },
+            ],
+        },
+        Case {
+            name: "audio_select_language_and_pid",
+            src: M,
+            order: None,
+            transcoder: with(
+                json!({
+                    "audio_tracks": [
+                        { "language": "deu", "out_language": "ger",
+                          "audio": { "codec": "mp2", "bitrate_kbps": 192 } },
+                        { "pid": 257, "out_pid": 600,
+                          "audio": { "codec": "eac3", "bitrate_kbps": 384 } }
+                    ],
+                    "renditions": one("a", enc())
+                }),
+                no_ancillary.clone(),
+            ),
+            expect: vec![Expect {
+                audio: vec![aud("mp2", 2, "ger", 512), aud("eac3", 6, "eng", 600)],
+                absent: vec![259, 260, 261],
+                ..video("a")
+            }],
+        },
+        Case {
+            name: "audio_g711_alaw",
+            src: M,
+            order: None,
+            transcoder: with(
+                json!({
+                    "audio_tracks": [{ "index": 1, "audio": { "codec": "alaw" } }],
+                    "renditions": one("a", enc())
+                }),
+                no_ancillary,
+            ),
+            expect: vec![Expect {
+                private_audio: vec![512],
+                ..video("a")
+            }],
+        },
+        Case {
+            name: "audio_video_copy_keeps_pids",
+            src: M,
+            order: None,
+            transcoder: json!({
+                "audio_tracks": [{ "index": 1, "audio": { "codec": "aac" } }],
+                "renditions": [{ "id": "a", "video": "copy" }]
+            }),
+            expect: vec![Expect {
+                audio: vec![aud("aac", 2, "deu", 512)],
+                others: all_ancillary(),
+                copy: true,
+                ..video("a")
+            }],
+        },
+        Case {
+            name: "audio_loudness_quiet_source",
+            src: Quiet,
+            order: None,
+            transcoder: json!({
+                "audio": { "codec": "aac", "loudness": { "target_lufs": -23.0 } },
+                "renditions": one("a", enc())
+            }),
+            expect: vec![Expect {
+                audio: vec![AudioExpect {
+                    lufs: Some(-23.0),
+                    ..aud("aac", 2, "eng", 512)
+                }],
+                ..video("a")
+            }],
+        },
+        Case {
+            name: "audio_loudness_loud_source",
+            src: Loud,
+            order: None,
+            transcoder: json!({
+                "audio": { "codec": "aac", "loudness": { "target_lufs": -23.0 } },
+                "renditions": one("a", enc())
+            }),
+            expect: vec![Expect {
+                audio: vec![AudioExpect {
+                    lufs: Some(-23.0),
+                    ..aud("aac", 2, "eng", 512)
+                }],
+                ..video("a")
+            }],
+        },
+        Case {
+            // The source tracks are not known: every track is mapped with wildcards and the
+            // filters run per output stream.
+            name: "audio_wildcard_filters",
+            src: P,
+            order: None,
+            transcoder: json!({
+                "audio": { "codec": "aac", "layout": "stereo", "volume_db": -3.0 },
+                "renditions": one("a", json!({ "codec": "h264", "bitrate_kbps": 1000, "width": 640, "height": 360 }))
+            }),
+            expect: vec![Expect {
+                audio: vec![AudioExpect {
+                    codec: "aac",
+                    channels: Some(2),
+                    sample_rate: Some(48000),
+                    ..AudioExpect::default()
+                }],
+                ..h264("a", 640, 360)
+            }],
+        },
+    ]
 }

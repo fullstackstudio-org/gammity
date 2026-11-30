@@ -637,6 +637,12 @@ pub struct AudioProfile {
     /// Turn every channel of the track into its own mono track.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split_channels: Option<bool>,
+    /// Private options of the audio encoder, passed as separate arguments scoped to this
+    /// output stream. The same rules as the video `encoder_options`: keys match
+    /// `^[a-z0-9_-]{1,32}$` and must not be options that write files, add inputs, outputs or
+    /// filters; values use `A-Z a-z 0-9 _ . : + , -`. Not with `codec: "copy"`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub encoder_options: BTreeMap<String, String>,
 }
 
 /// One entry of `audio_tracks[]` (AD-63): which source track and how to encode it.
