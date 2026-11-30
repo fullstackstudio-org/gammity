@@ -1688,3 +1688,36 @@ fn hls_encryption_method_must_be_known() {
     };
     assert_eq!(o.encryption.as_ref().unwrap().rotate_s, 3600, "default");
 }
+
+#[test]
+fn icecast_outputs_have_a_default_path_and_a_checked_language() {
+    let mut c = base();
+    stream(&mut c, 0)["outputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "id": "radio", "type": "icecast", "language": "nld", "genre": "Talk" }));
+    assert_valid(&c);
+
+    // The default path is /radio/<stream id>: a second one collides.
+    let mut dup = c.clone();
+    stream(&mut dup, 0)["outputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "id": "radio2", "type": "icecast" }));
+    assert_error(&dup, "streams[0].outputs[2].path", "/radio/a");
+
+    for bad in ["NL", "nl", "dutch", "n1d"] {
+        let mut c = c.clone();
+        stream(&mut c, 0)["outputs"][1]["language"] = json!(bad);
+        assert_error(&c, "streams[0].outputs[1].language", "ISO 639-2");
+    }
+    let mut c2 = c.clone();
+    stream(&mut c2, 0)["outputs"][1]["name"] = json!("two\nlines");
+    assert_error(&c2, "streams[0].outputs[1].name", "single line");
+    let mut c3 = c.clone();
+    stream(&mut c3, 0)["outputs"][1]["max_clients"] = json!(0);
+    assert_error(&c3, "streams[0].outputs[1].max_clients", "at least 1");
+    let mut c4 = c;
+    stream(&mut c4, 0)["outputs"][1]["bogus"] = json!(1);
+    assert!(gammity_config::parse_value(&c4).is_err());
+}

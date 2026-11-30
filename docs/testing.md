@@ -299,6 +299,19 @@ stream rows with the real engine. Without `ffmpeg` the tests that need it skip (
 `tests/harness.rs` tests the harness itself: the analysis must really see lost packets, broken sync bytes and
 unexplained PIDs, otherwise a passing scenario says nothing.
 
+### Internet radio (`crates/gammity-api/tests/play_icecast.rs`, `crates/gammity-output/src/icecast_tests.rs`)
+
+The unit tests cover the framing (ADTS and MPEG audio frames cut at every awkward offset of the PES payloads,
+junk and resynchronisation), the ICY metadata block maths (length byte in units of 16, padding, cleaning and
+the 255-unit cap, a block after exactly every `metaint` bytes however the audio is cut), the track choice by
+language, the burst of about two seconds, a stalled listener that is closed as `slow_consumer` while another
+keeps receiving, `unsupported_codec` for AC-3 and the close of listeners on a format change. The API test starts
+the real server with a mock source and reads the radio URL with raw HTTP/1.0 requests: headers, the `icecast`
+session, the access gate (`protocol: icecast`, a token, the decided user), `max_clients`, the `/<id>/shoutcast`
+alias and the `StreamTitle` block after 16000 bytes. With `ffprobe` installed it also runs
+`ffprobe http://127.0.0.1:<port>/radio/s1` (one `aac` stream) and `-show_entries format_tags` (`icy-name`,
+`icy-genre`); without it the test skips (or fails with `E2E_REQUIRE=all` or `E2E_REQUIRE=ffprobe`).
+
 ### File input with `loop`
 
 When the file wraps around, the first PCR packet of every PCR PID gets a `discontinuity_indicator`

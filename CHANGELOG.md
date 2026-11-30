@@ -7,6 +7,17 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Added
+
+- Internet radio output: `{ "type": "icecast" }` serves the audio of a stream (ADTS AAC as `audio/aac`, MPEG audio as
+  `audio/mpeg`, passed on without re-encoding) over HTTP with ICY headers (`icy-name`, `icy-genre`, `icy-br`) at
+  `/radio/<stream id>` and `/<stream id>/shoutcast`, for Icecast/SHOUTcast players. A client that sends
+  `Icy-MetaData: 1` gets `StreamTitle` metadata (the programme on air from the EPG, else the stream name); a new
+  listener gets a burst of two seconds for a fast start; `language` picks the audio track. Listeners go through the
+  access gate and are sessions with the protocol `icecast`; slow listeners are closed without holding up the
+  stream. AC-3, E-AC-3 and DTS audio gives the status `unsupported_codec` (use a transcoder profile). See
+  docs/operations.md.
+
 ## [0.3.0] - 2026-11-30
 
 ### Added

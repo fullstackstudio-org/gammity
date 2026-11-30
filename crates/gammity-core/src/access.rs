@@ -40,6 +40,8 @@ pub enum AccessProtocol {
     Hls,
     /// DASH manifest or segment.
     Dash,
+    /// Radio listener of an Icecast/SHOUTcast output (`/radio/{id}`).
+    Icecast,
     /// SRT caller connecting to a listener output.
     Srt,
     /// SRT caller publishing to a listener input.
@@ -55,7 +57,7 @@ pub enum AccessProtocol {
 }
 
 impl AccessProtocol {
-    /// Stable lowercase name (`http_ts`, `hls`, `dash`, `srt`, `srt_publish`,
+    /// Stable lowercase name (`http_ts`, `hls`, `dash`, `icecast`, `srt`, `srt_publish`,
     /// `rtmp_publish`, `epg`).
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -63,6 +65,7 @@ impl AccessProtocol {
             Self::HttpTs => "http_ts",
             Self::Hls => "hls",
             Self::Dash => "dash",
+            Self::Icecast => "icecast",
             Self::Srt => "srt",
             Self::SrtPublish => "srt_publish",
             Self::RtmpPublish => "rtmp_publish",
@@ -73,7 +76,10 @@ impl AccessProtocol {
     /// Whether the client presents an HTTP request (and can carry `?token=` or a cookie).
     #[must_use]
     pub fn is_http(self) -> bool {
-        matches!(self, Self::HttpTs | Self::Hls | Self::Dash | Self::Epg)
+        matches!(
+            self,
+            Self::HttpTs | Self::Hls | Self::Dash | Self::Icecast | Self::Epg
+        )
     }
 
     /// Whether the client's credentials arrive as URL query parameters (percent-encoded in
@@ -398,6 +404,7 @@ impl AccessGate {
                 AccessProtocol::HttpTs
                     | AccessProtocol::Hls
                     | AccessProtocol::Dash
+                    | AccessProtocol::Icecast
                     | AccessProtocol::Srt
             )
             && let Some(hook) = (**self.demand.load()).clone()

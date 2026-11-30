@@ -276,7 +276,7 @@ scrape_configs:
 ```
 
 Labels are bounded by the config: `stream`, `input`, `output`, `mux` and `service` ids, `protocol` (`http_ts`, `hls`, `dash`,
-`srt`) and `state`. There are no PID, client or user labels.
+`srt`, `icecast`) and `state`. There are no PID, client or user labels.
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
@@ -446,6 +446,42 @@ TV. The HLS and DASH outputs cut audio-only segments at audio PES starts. The da
 the stream picture, see below) where a TV stream shows its preview; a `preview` output on a radio stream finds
 no video to decode and makes no picture. Combining an `image` with the audio of a radio stream into a video
 stream is not supported (gammity does not transcode).
+
+### Internet radio: the `icecast` output
+
+An `icecast` output serves the audio of a stream to internet radio players (VLC, mpv, Winamp, car and kitchen
+radios, `ffplay`) as an Icecast/SHOUTcast station. It also works on streams that have video: only the audio is
+sent.
+
+```json
+{ "type": "icecast", "id": "radio", "name": "Radio One", "genre": "Talk", "language": "nld" }
+```
+
+- **Where**: `/radio/<stream id>` on the listeners with the `play` role (`path` changes it, `{id}` is the stream id).
+  The same station is also answered at `/<stream id>/shoutcast`, a path SHOUTcast-style players and directories
+  know. Plain HTTP/1.0 clients work too.
+- **What is sent**: the audio elementary stream as it is in the stream, cut into whole frames and never re-encoded:
+  AAC in ADTS as `audio/aac`, MPEG audio (MP2/MP3) as `audio/mpeg`. The response has the usual ICY headers
+  (`icy-name`, `icy-genre`, `icy-br`; `icy-pub: 0`). A stream whose audio is AC-3, E-AC-3, DTS or LATM AAC (or that
+  has no audio) gives the output status `unsupported_codec` and listeners get `503` with the reason; add a
+  `transcode` profile that produces AAC to serve such a stream. The output recovers by itself when the codec
+  changes (an input switch). Listeners that are connected when the format changes (AAC to MPEG audio) are closed
+  and must reconnect, since the content type changed.
+- **Fast start**: a new listener first gets the last two seconds of audio, so the player starts at once.
+- **Track**: with `language` (ISO 639-2, `nld`) the first audio track with that language that can be carried is
+  served; otherwise, or when no track has the language, the first audio track that can be carried.
+- **Metadata**: a client that sends `Icy-MetaData: 1` gets `icy-metaint: 16000` and, after every 16000 audio bytes,
+  a metadata block with `StreamTitle`. The title is the programme on air in the EPG channel of the stream
+  (`streams[].epg`, see [epg.md](epg.md)), refreshed every 5 seconds, else the name of the stream (`streams[].name`,
+  else its id). A block is only filled when the title changed for that listener; otherwise it is the single zero
+  byte. `ffprobe -show_format http://host/radio/<id>` shows the `icy-*` values; players show the `StreamTitle`.
+- **Access and sessions**: every listener goes through the access gate as protocol `icecast` (`play` policies,
+  tokens in the query as `?token=`, backends), is a session in the session list and statistics, and is subject to
+  `max_clients`, `max_duration` and re-checks like HTTP-TS clients.
+- **Slow listeners** never hold up the stream or other listeners: a listener whose queue is full loses audio, and
+  one that keeps falling behind is closed as `slow_consumer`.
+
+`ffprobe http://127.0.0.1:8000/radio/<id>` reports one AAC audio stream for an AAC radio stream.
 
 ## Stream pictures
 

@@ -304,7 +304,7 @@ present (empty when unknown), so a script can read them without `isset` checks.
 | --- | --- |
 | `stream` | Stream id. |
 | `output` | Output id. For `srt_publish` and `rtmp_publish` the input id. |
-| `protocol` | `http_ts`, `hls`, `dash`, `srt` (caller of a listener output), `srt_publish` (sender to a listener input), `rtmp_publish` (RTMP publisher of a listener input, see [rtmp.md](rtmp.md)) or `epg` (a client fetching an XMLTV export; `stream` is then `epg` and `output` the export id). |
+| `protocol` | `http_ts`, `hls`, `dash`, `icecast` (internet radio listener), `srt` (caller of a listener output), `srt_publish` (sender to a listener input), `rtmp_publish` (RTMP publisher of a listener input, see [rtmp.md](rtmp.md)) or `epg` (a client fetching an XMLTV export; `stream` is then `epg` and `output` the export id). |
 | `ip` | Client address (after `http.trusted_proxies` for HTTP). |
 | `country` | ISO 3166-1 alpha-2 country of `ip` (`NL`), from the GeoIP database; empty when unknown or without a database. Also sent as the `X-Gammity-Country` header to middleware backends. |
 | `ua` | `User-Agent` of an HTTP client. |

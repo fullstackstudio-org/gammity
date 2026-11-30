@@ -31,6 +31,7 @@ use tokio_util::sync::CancellationToken;
 use crate::OutputBuildError;
 use crate::dash::DashRegistry;
 use crate::hls::{HlsKeys, HlsRegistry};
+use crate::icecast::IcecastRegistry;
 use crate::preview::PreviewRegistry;
 
 /// Default per-client queue, in KiB (`client_buffer_kb`).
@@ -344,6 +345,7 @@ pub struct PlayRegistry {
     hls: HlsRegistry,
     hls_keys: HlsKeys,
     dash: DashRegistry,
+    icecast: IcecastRegistry,
     previews: PreviewRegistry,
     sessions: SessionRegistry,
 }
@@ -356,6 +358,7 @@ impl PlayRegistry {
             hls: HlsRegistry::default(),
             hls_keys: HlsKeys::default(),
             dash: DashRegistry::default(),
+            icecast: IcecastRegistry::default(),
             previews: PreviewRegistry::default(),
             sessions,
         }
@@ -374,6 +377,11 @@ impl PlayRegistry {
     /// The base paths of the running DASH outputs.
     pub fn dash(&self) -> &DashRegistry {
         &self.dash
+    }
+
+    /// The paths of the running Icecast (internet radio) outputs.
+    pub fn icecast(&self) -> &IcecastRegistry {
+        &self.icecast
     }
 
     /// The paths of the running preview outputs and the preview decoder.

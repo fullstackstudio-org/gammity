@@ -17,8 +17,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gammity_config::Config;
 use gammity_config::model::{PsiMode, Stream};
+use gammity_config::{Config, ConfigStore};
 use gammity_core::{LiveEit, RuntimeRegistry, SectionTaps, SourceRegistry, StreamId};
 use gammity_epg::{
     AdapterSources, Clock, EitGenerator, EitInputs, EitSettings, EitTarget, EpgManager, EpgStore,
@@ -28,6 +28,37 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::engine::Engine;
+
+/// The titles of the Icecast outputs' `StreamTitle` metadata: the programme on air in the EPG
+/// channel of the stream's `epg` section. The config is read on every call, so a reload
+/// reaches the titles at once.
+#[derive(Debug)]
+pub struct RadioTitles {
+    config: ConfigStore,
+    store: EpgStore,
+}
+
+impl RadioTitles {
+    /// Titles from `store`, with the streams of `config`.
+    #[must_use]
+    pub fn new(config: ConfigStore, store: EpgStore) -> Self {
+        Self { config, store }
+    }
+}
+
+impl gammity_output::TitleSource for RadioTitles {
+    fn now_playing(&self, stream: &str) -> Option<String> {
+        let config = self.config.config();
+        let epg = config.stream(stream)?.epg.as_ref()?;
+        let at = SystemClock.now_ms() / 1000;
+        let now_next = self.store.now_next(&epg.source, &epg.channel, at)?;
+        now_next
+            .now
+            .as_ref()
+            .and_then(|p| p.primary_title())
+            .map(str::to_owned)
+    }
+}
 
 /// Creates the manager with an empty store. Source tasks run on `tracker` and stop with
 /// `cancel`; sources of type `eit` read the streams in `runtime` through section taps on

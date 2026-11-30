@@ -24,6 +24,7 @@ export const PRIMARY: Record<string, string[]> = {
   'Output:hls': ['id', 'path', 'segment_s', 'window', 'container', 'subtitles', 'encryption'],
   HlsEncryption: ['method', 'rotate_s'],
   'Output:dash': ['id', 'path', 'segment_s', 'window', 'subtitles'],
+  'Output:icecast': ['id', 'path', 'name', 'genre', 'language', 'max_clients'],
   'Output:srt': ['id', 'mode', 'host', 'port', 'passphrase', 'streamid', 'latency_ms', 'max_clients', 'subtitles'],
   'Output:rtmp': ['id', 'url', 'key', 'reconnect_s'],
   'Output:preview': ['id', 'mode', 'path', 'interval_s', 'width'],
@@ -71,7 +72,7 @@ export const PRIMARY: Record<string, string[]> = {
 /** Types offered when adding an input or output (the reserved ones stay out of the menu). */
 export const OFFERED: Record<string, string[]> = {
   Input: ['udp', 'http', 'hls', 'srt', 'rtsp', 'rtmp', 'file', 'dvb'],
-  Output: ['udp', 'http_ts', 'hls', 'dash', 'srt', 'rtmp', 'preview', 'modulator'],
+  Output: ['udp', 'http_ts', 'hls', 'dash', 'icecast', 'srt', 'rtmp', 'preview', 'modulator'],
 };
 
 export const TYPE_LABEL: Record<string, string> = {
@@ -91,6 +92,7 @@ export const TYPE_LABEL: Record<string, string> = {
   stream: 'Another stream (reserved)',
   http_ts: 'HTTP-TS',
   dash: 'DASH',
+  icecast: 'Internet radio (Icecast)',
   preview: 'Preview',
   modulator: 'DVB modulator (experimental)',
   biss: 'BISS mode 1',

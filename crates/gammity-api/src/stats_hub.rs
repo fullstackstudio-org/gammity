@@ -814,6 +814,7 @@ fn running_inputs(rt: &StreamRuntime) -> Vec<(String, gammity_core::AnalyzerHand
 fn default_play_path(output: &serde_json::Value, stream: &str) -> Option<String> {
     match output.get("type")?.as_str()? {
         "http_ts" => Some(format!("/play/{stream}")),
+        "icecast" => Some(format!("/radio/{stream}")),
         "preview" => Some(format!("/preview/{stream}.jpg")),
         _ => None,
     }

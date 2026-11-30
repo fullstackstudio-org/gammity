@@ -1,6 +1,7 @@
 //! The play router: serves the HTTP-TS outputs (`/play/{id}` by default), the HLS outputs
 //! (`/hls/{id}/index.m3u8` and `/hls/{id}/{n}.ts` by default, see [`hls`]) and the DASH
-//! outputs (`/dash/{id}/manifest.mpd` by default, see [`dash`]).
+//! outputs (`/dash/{id}/manifest.mpd` by default, see [`dash`]) and the Icecast radio
+//! outputs (`/radio/{id}` by default, see [`icecast`]).
 //!
 //! HTTP-TS outputs register their URL path in a [`PlayRegistry`] while they run; this module
 //! looks the request path up there, finds the stream's bus through the [`SupervisorView`] and
@@ -42,6 +43,8 @@ mod dash;
 mod epg;
 #[path = "play_hls.rs"]
 mod hls;
+#[path = "play_icecast.rs"]
+mod icecast;
 #[path = "play_preview.rs"]
 mod preview;
 
@@ -144,6 +147,9 @@ pub(crate) async fn serve(
             return Some(response);
         }
         if let Some(response) = dash::serve(state, method, uri, headers, peer).await {
+            return Some(response);
+        }
+        if let Some(response) = icecast::serve(state, method, uri, headers, peer).await {
             return Some(response);
         }
         return path

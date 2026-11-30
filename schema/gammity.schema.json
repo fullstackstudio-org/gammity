@@ -6579,6 +6579,78 @@
         },
         {
           "additionalProperties": false,
+          "description": "Internet radio: the audio of the stream over HTTP with ICY metadata (Icecast and\nSHOUTcast players).",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "description": "Disabled outputs are not started.",
+              "type": "boolean"
+            },
+            "genre": {
+              "description": "Genre sent as `icy-genre`. Default: none.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "Output id, unique within the stream.",
+              "type": "string"
+            },
+            "language": {
+              "description": "Audio language to serve (ISO 639-2, for example `nld`): the first audio track with\nthis language that the output can carry. Default (or when no track has the\nlanguage): the first audio track that can be carried.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "max_clients": {
+              "description": "Maximum number of simultaneous listeners. Default: unlimited.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "name": {
+              "description": "Station name sent as `icy-name`. Default: the name of the stream, else its id.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "URL path. Default: `/radio/{id}` with the stream id.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "play": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlayPolicy"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Access policy for this output; replaces the stream's `play` and `auth.play`."
+            },
+            "type": {
+              "const": "icecast",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "SRT, as caller or listener.",
           "properties": {
             "connect_timeout_s": {
