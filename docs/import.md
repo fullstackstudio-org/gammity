@@ -143,8 +143,10 @@ converts such an entry into one normal stream:
 - `sdt[0].pnr`, `tsid` and `onid` become `processing.set_pnr`, `set_tsid` and `set_onid`; `sdt[0].name`,
   `provider` and `type` become `processing.service`. An Astra MPTS writes its own TDT, so `psi.tdt` is
   `"generate"` (unless `no_tdt` is set).
-- `country` and `offset` (the TOT local time offset) are reported as `unsupported`: a stream sends a TDT only.
-  A TOT belongs to a `multiplexes[]` entry (`time.tot`).
+- `country` and `offset` (the TOT local time offset, in minutes) become `processing.psi.tot` with a fixed offset such
+  as `"+01:00"` (only while the stream generates a TDT). No time zone is guessed, so the offset does not follow
+  daylight saving; one `info` item per import suggests `"offset": "auto"` with a `timezone`. A missing or invalid
+  country (it must be three capital letters) or offset is reported as `unsupported`.
 - Options on the input address that gammity has no counterpart for (for example `ua=` on an SRT input) are
   reported, never dropped silently.
 - An entry with several `sdt` services is reported as `unsupported` and not converted.

@@ -483,6 +483,8 @@ pub(crate) struct Conv {
     pub(crate) adapters_with_ci: Vec<String>,
     /// Global settings.
     pub(crate) globals: misc::Globals,
+    /// Whether the fixed-TOT-offset hint was reported already (once per import).
+    pub(crate) tot_hint_given: bool,
 }
 
 impl Conv {
@@ -501,6 +503,7 @@ impl Conv {
             softcams_skipped: HashMap::new(),
             adapters_with_ci: Vec::new(),
             globals: misc::Globals::default(),
+            tot_hint_given: false,
         }
     }
 

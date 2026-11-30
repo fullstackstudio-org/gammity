@@ -25,7 +25,11 @@
         ],
         "processing": {
           "psi": {
-            "tdt": "generate"
+            "tdt": "generate",
+            "tot": {
+              "country": "NLD",
+              "offset": "+01:00"
+            }
           },
           "service": {
             "name": "Channel One",
@@ -60,7 +64,11 @@
         ],
         "processing": {
           "psi": {
-            "tdt": "generate"
+            "tdt": "generate",
+            "tot": {
+              "country": "NLD",
+              "offset": "+01:00"
+            }
           },
           "service": {
             "name": "Channel Two",
@@ -96,7 +104,11 @@
         ],
         "processing": {
           "psi": {
-            "tdt": "generate"
+            "tdt": "generate",
+            "tot": {
+              "country": "NLD",
+              "offset": "+01:00"
+            }
           },
           "service": {
             "name": "Channel Three",
@@ -123,10 +135,10 @@
       "suggestion": "the helper that wrote the EIT into this MPTS is not needed: point an EPG source at the guide URL it read; see docs/astra-migration.md, section \"MPTS entries with an EIT helper\""
     },
     {
-      "message": "TOT country `NLD` and offset `60` are not converted: gammity generates a TDT only, no TOT, for a stream",
+      "message": "TOT offsets are converted to a fixed `processing.psi.tot.offset`, which does not follow daylight saving (reported once)",
       "path_in_source": "make_stream[0]",
-      "severity": "unsupported",
-      "suggestion": "a TOT with a local time offset is written by a `multiplexes[]` entry (`time.tot`), see docs/multiplex.md"
+      "severity": "info",
+      "suggestion": "for daylight saving use `\"offset\": \"auto\"` with `\"timezone\"` (for example `Europe/Amsterdam`) in `processing.psi.tot`"
     },
     {
       "message": "input option `ua=headend` is not converted",
@@ -138,18 +150,6 @@
       "path_in_source": "make_stream[1].input[1]",
       "severity": "info",
       "suggestion": "the helper that wrote the EIT into this MPTS is not needed: point an EPG source at the guide URL it read; see docs/astra-migration.md, section \"MPTS entries with an EIT helper\""
-    },
-    {
-      "message": "TOT country `NLD` and offset `60` are not converted: gammity generates a TDT only, no TOT, for a stream",
-      "path_in_source": "make_stream[1]",
-      "severity": "unsupported",
-      "suggestion": "a TOT with a local time offset is written by a `multiplexes[]` entry (`time.tot`), see docs/multiplex.md"
-    },
-    {
-      "message": "TOT country `NLD` and offset `60` are not converted: gammity generates a TDT only, no TOT, for a stream",
-      "path_in_source": "make_stream[2]",
-      "severity": "unsupported",
-      "suggestion": "a TOT with a local time offset is written by a `multiplexes[]` entry (`time.tot`), see docs/multiplex.md"
     },
     {
       "message": "MPTS with 2 services is not converted",
