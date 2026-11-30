@@ -107,23 +107,24 @@
     flex: none;
     display: flex;
     flex-direction: column;
-    width: 56px;
+    width: 52px;
     height: 100vh;
     box-sizing: border-box;
-    background: var(--accent);
-    color: #fff;
+    background: var(--rail);
+    color: var(--rail-ink);
     transition: width 0.14s ease-out;
   }
   .rail.wide {
-    width: 208px;
+    width: 196px;
   }
   .top {
     display: flex;
     align-items: center;
     gap: 6px;
-    height: 56px;
-    padding: 0 8px;
+    height: 52px;
+    padding: 0 6px;
     flex: none;
+    border-bottom: 1px solid var(--rail-line);
   }
   .rail:not(.wide) .brand {
     display: none;
@@ -136,15 +137,16 @@
     align-items: center;
     justify-content: center;
     width: 40px;
-    height: 40px;
-    border-radius: 6px;
-    color: #fff;
+    height: 36px;
+    border-radius: var(--radius);
+    color: var(--rail-ink);
     cursor: pointer;
     flex: none;
   }
   .burger:hover,
   .entry:hover {
-    background: rgb(255 255 255 / 0.14);
+    background: var(--rail-hover);
+    color: #fff;
   }
   .brand {
     display: flex;
@@ -157,10 +159,10 @@
   .tile {
     display: grid;
     place-items: center;
-    width: 30px;
-    height: 30px;
+    width: 26px;
+    height: 26px;
     border-radius: 7px;
-    background: #fff;
+    box-shadow: 0 0 0 1px rgb(255 255 255 / 0.28);
     flex: none;
   }
   .word {
@@ -172,39 +174,40 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
-    padding: 6px 8px;
+    padding: 10px 6px;
   }
   nav a {
     position: relative;
     display: flex;
     align-items: center;
     gap: 12px;
-    height: 40px;
+    height: 36px;
     padding: 0 10px;
-    border-radius: 6px;
-    color: rgb(255 255 255 / 0.88);
+    border-radius: var(--radius);
+    color: var(--rail-ink);
     text-decoration: none;
     font-size: 14px;
     font-weight: 500;
     white-space: nowrap;
   }
   nav a:hover {
-    background: rgb(255 255 255 / 0.14);
+    background: var(--rail-hover);
     color: #fff;
   }
   nav a.active {
-    background: rgb(255 255 255 / 0.24);
+    background: var(--rail-active);
     color: #fff;
+    box-shadow: inset 0 0 0 1px var(--rail-line);
   }
   nav a.active::before {
     content: '';
     position: absolute;
-    left: -8px;
-    top: 8px;
-    bottom: 8px;
+    left: -6px;
+    top: 9px;
+    bottom: 9px;
     width: 3px;
     border-radius: 0 3px 3px 0;
-    background: #fff;
+    background: #8fb2e8;
   }
   nav a:focus-visible,
   .burger:focus-visible,
@@ -216,8 +219,9 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
-    padding: 6px 8px 10px;
+    padding: 8px 6px 10px;
     flex: none;
+    border-top: 1px solid var(--rail-line);
   }
   .bottom .entry {
     width: auto;
@@ -260,7 +264,7 @@
     z-index: 60;
     padding: 4px 9px;
     border-radius: 4px;
-    background: #1f2933;
+    background: #06142a;
     color: #fff;
     font-size: 12.5px;
     font-weight: 500;
@@ -288,7 +292,7 @@
     background: var(--surface);
     color: var(--ink);
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: var(--radius-card);
     box-shadow: var(--shadow-pop);
   }
   .rail.wide .pop {
@@ -334,7 +338,7 @@
       left: 0;
       top: 0;
       bottom: 0;
-      width: 208px;
+      width: 196px;
       transform: translateX(-100%);
       transition: transform 0.16s ease-out;
     }
@@ -372,7 +376,7 @@
       inset: 0;
       z-index: 45;
       border: 0;
-      background: rgb(16 24 40 / 0.4);
+      background: rgb(6 20 42 / 0.5);
     }
   }
 </style>

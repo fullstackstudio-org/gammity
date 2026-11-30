@@ -7,6 +7,12 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Changed
+
+- Dashboard restyle with its own identity: a deep navy primary colour (rail, buttons, links, focus rings), a slimmer
+  rail with an inset active item, underline tabs, bordered inputs with modest radii, a segmented status pill and
+  hairline table rows. Cooler greys; status colours and layout are unchanged.
+
 ## [0.3.0] - 2026-11-30
 
 ### Added

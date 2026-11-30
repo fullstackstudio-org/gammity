@@ -1,8 +1,8 @@
 # The dashboard
 
 The dashboard is served by the gammity binary itself (`http.listeners` with the `ui` role). It is light only: a white
-page, grey table headers, one blue accent for actions, links and the active item, and green, amber and red for status
-only. There is no dark theme and no theme toggle. It uses the system font; nothing is loaded from another site.
+page, cool grey surfaces, one deep navy blue (the rail, buttons, links, focus and the active tab), and green, amber and
+red for status only. There is no dark theme and no theme toggle. It uses the system font; nothing is loaded from another site.
 
 ![The streams list](images/dashboard/streams-list.png)
 

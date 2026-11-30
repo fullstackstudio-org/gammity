@@ -34,7 +34,7 @@
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    padding: 9px 14px 11px;
+    padding: 10px 12px 12px;
     color: var(--muted);
     font-size: 14.5px;
     font-weight: 500;
@@ -46,14 +46,16 @@
   }
   a.active {
     color: var(--accent);
+    font-weight: 600;
   }
   a.active::after {
     content: '';
     position: absolute;
-    left: 8px;
-    right: 8px;
+    left: 12px;
+    right: 12px;
     bottom: 0;
-    height: 2px;
+    height: 3px;
+    border-radius: 3px 3px 0 0;
     background: var(--accent);
   }
   .dot {
@@ -71,7 +73,7 @@
     font-weight: 600;
     padding: 0 6px;
     border-radius: 9px;
-    background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+    background: var(--accent-tint);
     color: var(--accent);
     line-height: 18px;
   }

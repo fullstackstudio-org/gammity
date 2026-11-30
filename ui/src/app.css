@@ -1,30 +1,42 @@
 @import 'tailwindcss';
 
 /*
-  gammity design system. Light only: a white page, grey (#f3f4f6) for table headers and quiet
-  separators, 1px borders, one blue accent for actions, links and the active navigation item. Red
-  is for destructive buttons, green/amber/red for status. Status is never colour alone: every
-  status has a shape and a word (see StatusMark.svelte).
+  gammity design system. Light only: a white page, cool greys (#f4f6f9) for table headers and
+  quiet surfaces, hairline borders, one deep navy ("ink blue", #13315C) for actions, links, focus
+  and the rail (#0F2747). Red is for destructive buttons, green/amber/red for status. Status is
+  never colour alone: every status has a shape and a word (see StatusMark.svelte). Spacing is a
+  4px scale; radii are modest (4px controls, 8px cards).
 */
 :root {
   --paper: #ffffff;
   --surface: #ffffff;
-  --surface-2: #f3f4f6;
-  --ink: #1f2933;
-  --muted: #667085;
-  --line: #e2e5ea;
-  --accent: #1560bd;
+  --surface-2: #f4f6f9;
+  --ink: #18202e;
+  --muted: #5a6577;
+  --line: #dde2ea;
+  --line-soft: #eaeef3;
+  --accent: #13315c;
+  --accent-strong: #0d2547;
+  --accent-tint: #e9eff8;
+  --accent-edge: #c3d1e8;
   --on-accent: #ffffff;
+  --rail: #0f2747;
+  --rail-hover: #17335c;
+  --rail-active: #1f406f;
+  --rail-ink: #dbe4f2;
+  --rail-line: #2b4a78;
+  --radius: 4px;
+  --radius-card: 8px;
   --onair: #1a9a55;
   --alarm: #d03a2b;
   --caution: #b26a00;
-  --idle: #98a1ad;
-  --series2: #55606c;
+  --idle: #94a0b0;
+  --series2: #52607a;
   --bar: #ffffff;
-  --frame: #111827;
+  --frame: #0e1626;
   --frame-ink: #e5e7eb;
   --frame-muted: #9ca3af;
-  --shadow-pop: 0 6px 20px rgb(16 24 40 / 0.14), 0 1px 3px rgb(16 24 40 / 0.1);
+  --shadow-pop: 0 8px 24px rgb(15 39 71 / 0.16), 0 1px 3px rgb(15 39 71 / 0.1);
   color-scheme: light;
 }
 
@@ -36,6 +48,7 @@
   --color-muted: var(--muted);
   --color-line: var(--line);
   --color-accent: var(--accent);
+  --color-accent-tint: var(--accent-tint);
   --color-onair: var(--onair);
   --color-alarm: var(--alarm);
   --color-caution: var(--caution);
@@ -79,7 +92,7 @@ a {
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
-  border-radius: 4px;
+  border-radius: var(--radius);
 }
 
 /* Numbers line up in columns. */
@@ -145,18 +158,20 @@ a {
 .panel {
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius-card);
 }
 .panel-head {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 9px 16px;
-  border-bottom: 1px solid var(--line);
-  background: var(--surface-2);
-  border-radius: 6px 6px 0 0;
-  font-size: 13.5px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--surface);
+  border-radius: var(--radius-card) var(--radius-card) 0 0;
+  font-size: 14px;
   font-weight: 600;
+  letter-spacing: -0.005em;
+  color: var(--accent);
 }
 
 /* Buttons. */
@@ -169,19 +184,20 @@ a {
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--ink);
-  border-radius: 5px;
-  padding: 3px 12px;
+  border-radius: var(--radius);
+  padding: 4px 12px;
   font: inherit;
   font-size: 13.5px;
   font-weight: 500;
   line-height: 1.3;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 0.12s;
+  transition: background-color 0.12s, border-color 0.12s;
 }
 .btn:hover:not(:disabled) {
-  background: var(--surface-2);
-  border-color: color-mix(in srgb, var(--line) 60%, var(--muted));
+  background: var(--accent-tint);
+  border-color: var(--accent-edge);
+  color: var(--accent);
 }
 .btn:disabled {
   cursor: default;
@@ -193,8 +209,9 @@ a {
   color: var(--on-accent);
 }
 .btn.primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 88%, black);
-  border-color: color-mix(in srgb, var(--accent) 88%, black);
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+  color: var(--on-accent);
 }
 .btn.primary:disabled {
   background: var(--surface-2);
@@ -221,8 +238,8 @@ a {
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--ink);
-  border-radius: 5px;
-  padding: 3px 10px;
+  border-radius: var(--radius);
+  padding: 4px 10px;
   font: inherit;
   font-size: 14px;
 }
@@ -230,7 +247,12 @@ a {
   color: var(--muted);
 }
 .field:hover {
-  border-color: color-mix(in srgb, var(--line) 55%, var(--muted));
+  border-color: color-mix(in srgb, var(--line) 50%, var(--muted));
+}
+.field:focus-visible {
+  outline: 0;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-tint), 0 0 0 1px var(--accent);
 }
 
 /* Filter chips with counts. */
@@ -242,8 +264,8 @@ a {
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--ink);
-  border-radius: 6px;
-  padding: 2px 11px;
+  border-radius: 999px;
+  padding: 2px 12px;
   font: inherit;
   font-size: 13.5px;
   font-weight: 500;
@@ -254,8 +276,8 @@ a {
 }
 .chip[aria-pressed='true'] {
   border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
-  color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
 }
 .chip .n {
   font-weight: 600;
@@ -265,9 +287,10 @@ a {
 .seg {
   display: inline-flex;
   border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--surface);
-  overflow: hidden;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  padding: 2px;
+  gap: 2px;
 }
 .seg button {
   border: 0;
@@ -276,26 +299,25 @@ a {
   font: inherit;
   font-size: 13.5px;
   font-weight: 500;
-  padding: 4px 12px;
-  min-height: 30px;
+  padding: 3px 12px;
+  min-height: 26px;
+  border-radius: 3px;
   cursor: pointer;
 }
-.seg button + button {
-  border-left: 1px solid var(--line);
-}
 .seg button[aria-pressed='true'] {
-  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  background: var(--surface);
   color: var(--accent);
+  font-weight: 600;
+  box-shadow: 0 0 0 1px var(--line);
 }
 .seg button:hover:not([aria-pressed='true']) {
-  background: var(--surface-2);
   color: var(--ink);
 }
 
 /* Small tags (stream tags, input types). */
 .tag {
   display: inline-block;
-  border-radius: 4px;
+  border-radius: 3px;
   background: var(--surface-2);
   border: 1px solid var(--line);
   padding: 0 6px;
@@ -320,7 +342,7 @@ a {
   position: sticky;
   top: 0;
   z-index: 1;
-  background: var(--surface-2);
+  background: var(--surface);
   color: var(--muted);
   font-size: 12.5px;
   font-weight: 600;
@@ -328,6 +350,7 @@ a {
   white-space: nowrap;
   padding: 8px 12px;
   border-bottom: 1px solid var(--line);
+  box-shadow: 0 1px 0 var(--line);
 }
 .tbl th button {
   all: unset;
@@ -348,15 +371,15 @@ a {
   text-align: right;
 }
 .tbl td {
-  padding: 6px 12px;
-  border-bottom: 1px solid var(--line);
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line-soft);
   vertical-align: middle;
 }
 .tbl tbody tr:last-child td {
   border-bottom: 0;
 }
 .tbl tbody tr:hover td {
-  background: color-mix(in srgb, var(--accent) 3%, var(--surface));
+  background: var(--surface-2);
 }
 
 /* Switch (on/off). */

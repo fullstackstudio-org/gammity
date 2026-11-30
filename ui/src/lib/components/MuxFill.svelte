@@ -39,8 +39,8 @@
 
 <div class="fill">
   <div class="bar" role="img" aria-label={label} style:height="{height}px">
-    <span class="seg payload" style:width="{share(payload)}%"></span>
-    <span class="seg tables" style:width="{share(tables)}%"></span>
+    <span class="part payload" style:width="{share(payload)}%"></span>
+    <span class="part tables" style:width="{share(tables)}%"></span>
   </div>
   {#if legend}
     <dl class="legend num">
@@ -65,7 +65,7 @@
     border-radius: 3px;
     background: var(--surface-2);
   }
-  .seg {
+  .part {
     display: block;
     height: 100%;
     min-width: 0;
@@ -117,7 +117,7 @@
     background: var(--surface-2);
   }
   @media (prefers-reduced-motion: reduce) {
-    .seg {
+    .part {
       transition: none;
     }
   }
