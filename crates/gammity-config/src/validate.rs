@@ -1460,6 +1460,9 @@ impl Validator {
     }
 
     fn input(&mut self, base: &str, input: &Input) {
+        if let Some(t2mi) = input.t2mi() {
+            self.t2mi(&format!("{base}.t2mi"), t2mi);
+        }
         match input {
             Input::Udp(i) => self.udp_input(base, i),
             Input::Http(i) => self.http_input(base, i),

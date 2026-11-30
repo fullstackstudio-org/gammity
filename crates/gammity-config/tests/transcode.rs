@@ -685,12 +685,8 @@ fn encoder_options_are_restricted() {
 #[test]
 fn audio_encoder_options_follow_the_same_rules() {
     let aud = "transcoders[0].audio";
-    let opts = |k: &str, v: &str| {
-        with(
-            aud,
-            json!({ "codec": "opus", "encoder_options": { k: v } }),
-        )
-    };
+    let opts =
+        |k: &str, v: &str| with(aud, json!({ "codec": "opus", "encoder_options": { k: v } }));
     assert_valid(&opts("application", "voip"));
     assert_error(
         &opts("Application", "voip"),

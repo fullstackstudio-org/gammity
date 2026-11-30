@@ -19,6 +19,7 @@ mod rtmp;
 mod settings;
 mod stream;
 mod subscribers;
+mod t2mi;
 mod transcode;
 mod ui;
 
@@ -91,6 +92,7 @@ pub use stream::{
 };
 
 pub use subscribers::{OnLimit, SubscribersConfig};
+pub use t2mi::{T2MI_PID_MAX, T2MI_PID_MIN, T2mi};
 pub use transcode::{
     AudioCodec, AudioLoudness, AudioProfile, AudioTrack, Burn, BurnBox, BurnKind, ChannelLayout,
     CopyMarker, Crop, DecodeMode, Deinterlace, DeinterlaceRate, Fps, GpuLimit, HwKind, Interlace,

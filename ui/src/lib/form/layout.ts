@@ -5,13 +5,13 @@
 import type { SchemaModel, Node } from '../schema';
 
 export const PRIMARY: Record<string, string[]> = {
-  'Input:udp': ['id', 'address', 'port', 'source', 'interface', 'priority', 'pnr', 'rtp', 'descramble'],
-  'Input:http': ['id', 'url', 'priority', 'pnr', 'timeout_s', 'descramble'],
+  'Input:udp': ['id', 'address', 'port', 'source', 'interface', 'priority', 'pnr', 'rtp', 'descramble', 't2mi'],
+  'Input:http': ['id', 'url', 'priority', 'pnr', 'timeout_s', 'descramble', 't2mi'],
   'Input:hls': ['id', 'url', 'variant', 'priority', 'pnr', 'descramble'],
-  'Input:srt': ['id', 'mode', 'host', 'port', 'passphrase', 'streamid', 'latency_ms', 'priority', 'pnr', 'descramble'],
+  'Input:srt': ['id', 'mode', 'host', 'port', 'passphrase', 'streamid', 'latency_ms', 'priority', 'pnr', 'descramble', 't2mi'],
   'Input:rtsp': ['id', 'url', 'transport', 'tracks', 'username', 'password', 'priority', 'timeout_s', 'descramble'],
   'Input:rtmp': ['id', 'mode', 'url', 'name', 'key', 'publish', 'priority', 'timeout_s'],
-  'Input:file': ['id', 'path', 'loop', 'pace', 'priority', 'pnr', 'descramble'],
+  'Input:file': ['id', 'path', 'loop', 'pace', 'priority', 'pnr', 'descramble', 't2mi'],
   'Input:dvb': ['id', 'adapter', 'pnr', 'priority', 'timeout_s', 'descramble'],
   // What an adapter tunes to: the settings an operator knows from the transponder list first.
   'Tune:dvbs': ['frequency_mhz', 'polarization', 'symbol_rate', 'fec'],

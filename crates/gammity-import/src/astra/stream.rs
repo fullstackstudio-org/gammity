@@ -745,12 +745,7 @@ impl Conv {
                 }
             }
         }
-        if addr.take("t2mi").is_some() || addr.take("t2mi_pid").is_some() {
-            self.report
-                .unsupported(path, "T2-MI decapsulation is not supported; input not imported")
-                .hint("decapsulate T2-MI upstream (for example with TSDuck `t2mi`) and feed gammity the inner transport stream");
-            return None;
-        }
+        let t2mi = self.t2mi_option(path, &mut addr)?;
         self.input_processing(path, &mut addr, &mut proc);
         self.input_notes(path, &mut addr);
 
@@ -792,6 +787,19 @@ impl Conv {
         if !ok {
             return None;
         }
+        if let Some(t2mi) = t2mi {
+            if matches!(
+                addr.scheme.as_str(),
+                "udp" | "rtp" | "http" | "https" | "srt" | "file"
+            ) {
+                obj.insert("t2mi".into(), t2mi);
+            } else {
+                self.report
+                    .unsupported(path, "T2-MI decapsulation is only converted on udp, http, srt and file inputs; input not imported")
+                    .hint("for a `dvb://` input set `t2mi` on the adapter (`adapters[].t2mi`) instead");
+                return None;
+            }
+        }
         // Descrambling last: `cam` without a value needs to know the adapter.
         self.descramble(path, &mut addr, &mut obj);
         for (key, value) in &addr.options {
@@ -814,6 +822,44 @@ impl Conv {
         };
         obj.insert("id".into(), json!(id));
         Some((Value::Object(obj), proc))
+    }
+
+    /// The T2-MI options of an input address (`#t2mi_pid=4096&plp=1`) as gammity's `t2mi`.
+    ///
+    /// `Some(None)`: no T2-MI option. `None`: the option cannot be converted and the input is
+    /// not imported. The option names are a reading of Astra's documentation, not checked
+    /// against a running Astra.
+    fn t2mi_option(&mut self, path: &str, addr: &mut Address) -> Option<Option<Value>> {
+        let pid = addr.take("t2mi_pid");
+        let flag = addr.take("t2mi");
+        if pid.is_none() && flag.is_none() {
+            return Some(None);
+        }
+        let plp = addr.take("plp");
+        // `t2mi=4096` is accepted as the PID as well.
+        let pid = pid.or(flag).flatten().and_then(|p| p.parse::<u16>().ok());
+        let Some(pid) = pid.filter(|p| (32..=8190).contains(p)) else {
+            self.report
+                .unsupported(path, "T2-MI needs the PID that carries it (`t2mi_pid`, 32 to 8190); input not imported")
+                .hint("set `t2mi: { \"pid\": ..., \"plp\": ... }` on the input by hand");
+            return None;
+        };
+        let plp = match plp {
+            None => 0,
+            Some(v) => match v.as_deref().and_then(|p| p.parse::<u8>().ok()) {
+                Some(p) => p,
+                None => {
+                    self.report
+                        .warn(path, "`plp` is not a number from 0 to 255; PLP 0 is used");
+                    0
+                }
+            },
+        };
+        self.report.warn(
+            path,
+            "T2-MI decapsulation is imported as `t2mi`; it was only tested with synthetic streams, not with a real feed",
+        );
+        Some(Some(json!({ "pid": pid, "plp": plp })))
     }
 
     /// Options that are stream-wide processing in gammity.

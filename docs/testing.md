@@ -330,6 +330,22 @@ source rewrites them after the first pass. To be safe, most file scenarios captu
 one pass (80 %); `file_loop_is_signalled_on_the_pcr_and_continuous` and
 `file_loop_of_program_102_is_continuous` loop 2.5 times and require 0 CC errors.
 
+### T2-MI (`crates/gammity-input/tests/t2mi.rs`, `crates/gammity-dvb/tests/t2mi.rs`)
+
+No T2-MI feed or T2-MI hardware exists for these tests; they use the synthetic encapsulator of
+`gammity_ts::t2mi::testing` (an h264+aac fixture in one PLP, another PLP beside it, both modes, null packet deletion,
+other PIDs interleaved), so they prove the wiring and self-consistency, not conformance to real feeds.
+
+- `udp` input on loopback and `file` input (paced on the PCR of the inner stream): the published stream is
+  byte-identical to the fixture, the analyzer finds its service and counts no continuity error, and the status lists
+  both PLPs; a PLP that is not in the feed and a stream without T2-MI deliver nothing; the source key follows the
+  `t2mi` setting.
+- Adapter on the fake DVB backend playing the outer stream: the demux filter is the PAT and the T2-MI PID, the
+  service list and a `current` scan are those of the inner stream, the bus carries inner PIDs only, and the status
+  has the counters. Without `t2mi` the same device delivers the outer stream and no services.
+- The independent check against TSDuck is `scripts/t2mi-crosscheck.sh` (VM only, see its header for what TSDuck can
+  and cannot confirm).
+
 ## Dashboard end-to-end tests (Playwright)
 
 `ui/e2e/dashboard.spec.ts` drives the real dashboard in a browser against a real `gammity run`. It is opt-in
@@ -498,6 +514,21 @@ Not part of CI. On the Linux VM or a machine with a tuner, running gammity as a 
 
 The kernel's `vidtv` driver (a virtual DVB device) could replace the card for items 2 to 4 with real ioctls. It is not
 in the kernel of the test VM, so this is not set up.
+
+### T2-MI on a real feed
+
+Not part of CI, and not done yet: no T2-MI feed was available when the feature was written. With a T2-MI source (a
+modulator output or a DVB-S2 transponder that carries T2-MI) and the outer PID and PLP from its documentation:
+
+1. A `udp` (or `adapter`) with `t2mi: { "pid": <pid>, "plp": <plp> }` shows `Decapsulating` on its panel, `crc_errors`
+   stays 0 and `count_gaps` does not go up while the signal is good.
+2. The PLP list of the panel matches the PLPs of the multiplex; a wrong `plp` says so.
+3. The inner services appear (stream page: PSI tab; adapter: services, `current` scan), and a stream from one plays in
+   VLC without continuity errors on any PID for ten minutes.
+4. Compare with TSDuck on the same capture: `tsp -I file capture.ts -P t2mi --pid <pid> --plp <plp> -O file inner.ts`
+   and the inner stream of gammity (an `http_ts` output) should hold the same services and PIDs; report differences with
+   the settings of the feed, never the stream.
+5. Set `GAMMITY_T2MI_SAMPLE` to a capture to run the opt-in decoder test of `gammity-ts` on it.
 
 ### Softcam against a real newcamd server
 

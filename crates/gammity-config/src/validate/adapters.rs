@@ -6,7 +6,8 @@ use super::{ID_RULE, Validator, mhz, valid_id};
 use crate::model::{
     Adapter, AdapterType, Config, Diseqc, DvbInput, DvbcTune, Dvbs2Tune, DvbsTune, Dvbt2Tune,
     DvbtTune, Fec, GuardInterval, IF_MAX_MHZ, IF_MIN_MHZ, Lnb, LnbType, LnbVoltage, PLS_CODE_MAX,
-    PidFilterMode, PlsMode, TerrModulation, TransmissionMode, Tune, parse_hex_command,
+    PidFilterMode, PlsMode, T2MI_PID_MAX, T2MI_PID_MIN, T2mi, TerrModulation, TransmissionMode,
+    Tune, parse_hex_command,
 };
 
 impl Validator {
@@ -27,6 +28,19 @@ impl Validator {
                 ),
             ),
             Some(_) => {}
+        }
+    }
+
+    /// `t2mi` of an adapter or a network or file input: the PID must be usable for T2-MI.
+    pub(super) fn t2mi(&mut self, base: &str, t: &T2mi) {
+        if !t.pid_in_range() {
+            self.error(
+                &format!("{base}.pid"),
+                format!(
+                    "must be between {T2MI_PID_MIN} and {T2MI_PID_MAX} (got {})",
+                    t.pid
+                ),
+            );
         }
     }
 
@@ -147,6 +161,16 @@ impl Validator {
                 &format!("{base}.max_filters"),
                 "is ignored: pid_filter is \"off\"",
             );
+        }
+
+        if let Some(t) = &a.t2mi {
+            self.t2mi(&format!("{base}.t2mi"), t);
+            if a.kind == AdapterType::Ci {
+                self.error(
+                    &format!("{base}.t2mi"),
+                    "is not allowed on a ci adapter (it reads a multiplex, not a transponder)",
+                );
+            }
         }
 
         let tbase = format!("{base}.tune");

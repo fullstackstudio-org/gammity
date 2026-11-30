@@ -297,6 +297,12 @@ pub trait SourceFactory: Send + Sync + fmt::Debug + 'static {
 
     /// Creates a fresh source instance.
     fn create(&self) -> Result<Box<dyn Source>, SourceError>;
+
+    /// Where the sources of this factory publish the state of their T2-MI decapsulation, for
+    /// factories with a `t2mi` setting; `None` for every other source.
+    fn t2mi_slot(&self) -> Option<Arc<crate::t2mi::T2miSlot>> {
+        None
+    }
 }
 
 #[cfg(test)]

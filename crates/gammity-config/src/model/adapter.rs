@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     cas::{CiDescramble, Descramble},
     defaults::{self as d, is_default},
+    t2mi::T2mi,
 };
 
 /// Generates `get()` / `is()` / `schema()` for one defaulted field, like `defaults.rs`.
@@ -139,6 +140,11 @@ pub struct Adapter {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1.0, max = 1000.0))]
     pub bitrate_mbps: Option<f64>,
+    /// Take the inner transport stream out of a T2-MI feed: the tuned transponder carries T2-MI
+    /// on `pid` and the adapter delivers the stream of PLP `plp`. Not allowed on `ci` adapters.
+    /// Untested on real hardware; see docs/dvb.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t2mi: Option<T2mi>,
 }
 
 /// The common interface of an adapter (DVB-CI, EN 50221).

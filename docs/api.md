@@ -461,6 +461,11 @@ adds `id`, `name`, `enabled`, `system`, `tune` (a short description such as `117
 the source of the adapter (the stream tasks and their input monitors), not the streams. Input rows of a stream
 (`GET /streams/{id}/status`) have an `adapter` field when the input is a `dvb` input.
 
+An adapter with `t2mi` adds `t2mi` to its status, and so does an input of a stream with `t2mi` (`udp`, `http`,
+`srt`, `file`) in the stream status: `{ "pid": 4096, "plp": 0, "plps": [{ "plp": 0, "frames": 812 }],
+"ts_packets", "ts_errors", "t2mi_packets", "crc_errors", "count_gaps", "lost_packets", "frames", "bad_frames",
+"inner_packets" }`: counters since the source started, and the PLPs seen in the feed (see [dvb.md](dvb.md#t2-mi)).
+
 `adapter.detail` (and `GET /adapters/{id}`) is the row plus `config`, `filters` (`mode`, `pids`), `services`
 (per `pnr`: name, provider, `service_type`, `scrambled`, CA system ids, PMT PID, PCR PID, elementary streams; names
 come from the air, show them as text), `streams` (stream, input and `pnr` of every `dvb` input on the adapter),

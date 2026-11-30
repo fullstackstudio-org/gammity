@@ -120,6 +120,7 @@ pub fn status_info(status: &AdapterStatus) -> AdapterStatusInfo {
         restarts: status.restarts,
         dvr_overflows: status.dvr_overflows,
         ci: status.ci.as_ref().map(ci_info),
+        t2mi: status.t2mi.as_ref().map(crate::convert::t2mi_info),
     }
 }
 
@@ -181,6 +182,7 @@ fn idle_status(adapter: &Adapter) -> AdapterStatusInfo {
         restarts: 0,
         dvr_overflows: 0,
         ci: None,
+        t2mi: None,
     }
 }
 

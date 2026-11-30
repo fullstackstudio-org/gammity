@@ -33,7 +33,7 @@ use gammity_config::{
     diff::AdapterChange,
     model::{Adapter, AdapterType, PidFilterMode, Tune},
 };
-use gammity_core::{Demand, SourceBusTx, TsChunk, stats::SourceStats};
+use gammity_core::{Demand, SourceBusTx, T2miSlot, T2miStage, TsChunk, stats::SourceStats};
 use gammity_ts::aligner::{Aligned, TsAligner};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_util::sync::CancellationToken;
@@ -134,6 +134,8 @@ pub(crate) struct Shared {
     pub scanning: AtomicBool,
     /// Cancelled when the adapter stops for good.
     pub stopped: CancellationToken,
+    /// The T2-MI decapsulator of the pump, for the status.
+    pub t2mi: Arc<T2miSlot>,
     next_attachment: AtomicU64,
 }
 
@@ -270,6 +272,7 @@ impl AdapterTask {
             scan_cancel: std::sync::Mutex::new(None),
             scanning: AtomicBool::new(false),
             stopped: CancellationToken::new(),
+            t2mi: T2miSlot::new(),
             next_attachment: AtomicU64::new(0),
         });
         let (control_tx, control_rx) = std_mpsc::channel();
@@ -1291,6 +1294,31 @@ pub(crate) struct Pump {
     unit: Duration,
 }
 
+/// The T2-MI stage of the pump: present while the adapter config has a `t2mi` setting.
+#[derive(Default)]
+struct T2miState {
+    stage: Option<T2miStage>,
+    /// The setting the stage was built for.
+    setting: Option<gammity_config::model::T2mi>,
+}
+
+impl T2miState {
+    /// Builds, replaces or drops the stage to match the current config.
+    fn follow(&mut self, shared: &Shared) {
+        let wanted = shared.config.borrow().t2mi;
+        if wanted == self.setting {
+            return;
+        }
+        self.setting = wanted;
+        self.stage = wanted.map(|t| T2miStage::new(t.pid, t.plp, Arc::clone(&shared.t2mi)));
+    }
+
+    /// The report for the status: nothing without a stage.
+    fn report(&self, shared: &Shared) -> Option<gammity_core::T2miReport> {
+        self.stage.as_ref().and_then(|_| shared.t2mi.get())
+    }
+}
+
 enum PumpEvent {
     Stop,
     Msg(Option<PumpMsg>),
@@ -1324,6 +1352,10 @@ impl Pump {
         let mut overflows: u64 = 0;
         let mut last_data = Instant::now();
         let mut mark = Instant::now();
+        // T2-MI: the stage that turns the outer stream of the device into the inner one.
+        let mut t2mi = T2miState::default();
+        t2mi.follow(&self.shared);
+        let mut t2mi_generation = self.shared.generation.load(Ordering::SeqCst);
 
         loop {
             if slab.capacity() < READ_MAX {
@@ -1349,6 +1381,10 @@ impl Pump {
                 PumpEvent::Msg(Some(PumpMsg::Reader(r))) => {
                     reader = Some(r);
                     aligner.reset();
+                    t2mi.follow(&self.shared);
+                    if let Some(stage) = t2mi.stage.as_mut() {
+                        stage.reset();
+                    }
                     mark = Instant::now();
                 }
                 PumpEvent::Msg(Some(PumpMsg::Drop)) => reader = None,
@@ -1358,6 +1394,7 @@ impl Pump {
                 PumpEvent::Tick => {
                     let now = Instant::now();
                     self.watchdog(now, last_data, &mut mark);
+                    t2mi.follow(&self.shared);
                     let elapsed = now.duration_since(last_tick).as_secs_f64();
                     if elapsed >= self.unit.as_secs_f64() * 0.5 {
                         #[allow(
@@ -1368,10 +1405,14 @@ impl Pump {
                         let bps = (bytes as f64 * 8.0 / elapsed.max(1e-6)) as u64;
                         bytes = 0;
                         last_tick = now;
+                        let report = t2mi.report(&self.shared);
                         self.shared.update(|s| {
-                            let changed = s.bitrate_bps != bps || s.dvr_overflows != overflows;
+                            let changed = s.bitrate_bps != bps
+                                || s.dvr_overflows != overflows
+                                || s.t2mi != report;
                             s.bitrate_bps = bps;
                             s.dvr_overflows = overflows;
+                            s.t2mi = report;
                             changed
                         });
                     }
@@ -1385,8 +1426,16 @@ impl Pump {
                     let data = slab.split().freeze();
                     last_data = Instant::now();
                     bytes += n as u64;
+                    if generation != t2mi_generation {
+                        // A retune: the T2-MI stream of the new transponder starts afresh.
+                        t2mi_generation = generation;
+                        if let Some(stage) = t2mi.stage.as_mut() {
+                            stage.reset();
+                        }
+                    }
                     self.publish(
                         &mut aligner,
+                        t2mi.stage.as_mut(),
                         &data,
                         attachment.as_deref(),
                         (generation, scanning),
@@ -1432,6 +1481,7 @@ impl Pump {
     fn publish(
         &self,
         aligner: &mut TsAligner,
+        mut t2mi: Option<&mut T2miStage>,
         data: &Bytes,
         attachment: Option<&Attachment>,
         (generation, scanning): (u64, bool),
@@ -1447,11 +1497,9 @@ impl Pump {
         // Likewise for the tables: data read across a retune may belong to either tune, so it
         // only counts when the generation did not change during the read.
         let same_generation = self.shared.generation.load(Ordering::SeqCst) == generation;
-        aligner.push(data, |run| {
-            let bytes = match run {
-                Aligned::Input { offset, packets } => data.slice(offset..offset + packets.len()),
-                Aligned::Carried(packets) => Bytes::copy_from_slice(packets),
-            };
+        // What the SI monitor and the bus get: the stream of the transponder, or with T2-MI
+        // the inner stream that came out of it.
+        let mut deliver = |bytes: Bytes| {
             let chunk = TsChunk::new_unchecked(bytes, recv);
             let si = chunk.packets().any(|p| {
                 self.shared
@@ -1466,6 +1514,17 @@ impl Pump {
                 a.stats.record_chunk(chunk.packet_count());
                 a.bus.send(chunk);
             }
+        };
+        aligner.push(data, |run| {
+            if let Some(stage) = t2mi.as_deref_mut() {
+                stage.push_chunks(run.packets(), &mut deliver);
+                return;
+            }
+            let bytes = match run {
+                Aligned::Input { offset, packets } => data.slice(offset..offset + packets.len()),
+                Aligned::Carried(packets) => Bytes::copy_from_slice(packets),
+            };
+            deliver(bytes);
         });
     }
 }
@@ -1545,6 +1604,7 @@ async fn planner(
             services: &services,
             mode: config.pid_filter,
             max_filters: usize::try_from(config.max_filters).unwrap_or(64),
+            t2mi_pid: config.t2mi.map(|t| t.pid),
         });
         if last.as_ref() != Some(&planned) {
             if planned.reason.is_fallback()

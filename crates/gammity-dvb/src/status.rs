@@ -126,6 +126,8 @@ pub struct AdapterStatus {
     pub dvr_overflows: u64,
     /// The CI module, for adapters with an enabled `ci` section.
     pub ci: Option<CiStatus>,
+    /// The T2-MI decapsulation, for adapters with a `t2mi` setting.
+    pub t2mi: Option<gammity_core::T2miReport>,
 }
 
 /// The state of the CI slot of an adapter.
@@ -233,6 +235,7 @@ impl AdapterStatus {
             restarts: 0,
             dvr_overflows: 0,
             ci: None,
+            t2mi: None,
         }
     }
 }

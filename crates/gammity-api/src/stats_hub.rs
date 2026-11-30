@@ -714,6 +714,11 @@ impl StatsHub {
                         })
                     }),
                     analyzer,
+                    t2mi: irt
+                        .and_then(|i| i.factory.as_ref())
+                        .and_then(|f| f.t2mi_slot())
+                        .and_then(|slot| slot.get())
+                        .map(|r| convert::t2mi_info(&r)),
                 }
             })
             .collect();

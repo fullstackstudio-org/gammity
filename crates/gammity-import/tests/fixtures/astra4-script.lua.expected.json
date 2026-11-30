@@ -94,10 +94,10 @@
       "severity": "info"
     },
     {
-      "message": "T2-MI decapsulation is not supported by gammity",
+      "message": "`make_t2mi_decap` is not converted: gammity decapsulates T2-MI inside the source",
       "path_in_source": "line 43: make_t2mi_decap",
       "severity": "unsupported",
-      "suggestion": "decapsulate T2-MI upstream (for example with TSDuck `t2mi`) and feed gammity the inner transport stream"
+      "suggestion": "set `t2mi: { \"pid\": ..., \"plp\": ... }` on the adapter (`adapters[].t2mi`) or on the udp, http, srt or file input that carries the T2-MI feed"
     },
     {
       "message": "a `function` block (Lua code is not executed) is not converted",

@@ -46,6 +46,10 @@ export interface Adapter {
   /** Seconds to wait after lock is lost before a full retune (the frontend searches by
    * itself meanwhile). Default: 5. */
   relock_grace_s?: number;
+  /** Take the inner transport stream out of a T2-MI feed: the tuned transponder carries T2-MI
+   * on `pid` and the adapter delivers the stream of PLP `plp`. Not allowed on `ci` adapters.
+   * Untested on real hardware; see docs/dvb.md. */
+  t2mi?: T2mi | null;
   /** What to tune to. Required for `linux` adapters; not allowed on `ci` adapters. */
   tune?: Tune | null;
   /** Backend kind. Default: `linux` (the DVB API of the Linux kernel). */
@@ -1207,6 +1211,9 @@ export type Input = {
   socket_buffer_kb?: number | null;
   /** Source address for source-specific multicast (SSM). */
   source?: string | null;
+  /** Take the inner transport stream out of a T2-MI feed on this input. Untested on real
+   * feeds; see docs/dvb.md. */
+  t2mi?: T2mi | null;
   /** Seconds without data before the input counts as failed. Default: 5. */
   timeout_s?: number | null;
   type: "udp";
@@ -1230,6 +1237,9 @@ export type Input = {
   priority?: number | null;
   /** Seconds to wait before reconnecting. */
   reconnect_delay_s?: number;
+  /** Take the inner transport stream out of a T2-MI feed on this input. Untested on real
+   * feeds; see docs/dvb.md. */
+  t2mi?: T2mi | null;
   /** Seconds without data before the input counts as failed. Default: 5. */
   timeout_s?: number | null;
   /** Verify the server certificate. */
@@ -1305,6 +1315,9 @@ export type Input = {
   statsout_s?: number | null;
   /** SRT stream id (access control string). */
   streamid?: string | null;
+  /** Take the inner transport stream out of a T2-MI feed on this input. Untested on real
+   * feeds; see docs/dvb.md. */
+  t2mi?: T2mi | null;
   /** Seconds without data before the input counts as failed. Default: 5. */
   timeout_s?: number | null;
   type: "srt";
@@ -1389,6 +1402,9 @@ export type Input = {
   pnr?: number | null;
   /** Failover priority, 1 = highest. Default: the position in the stream's input list. */
   priority?: number | null;
+  /** Take the inner transport stream out of a T2-MI feed on this input. Untested on real
+   * feeds; see docs/dvb.md. */
+  t2mi?: T2mi | null;
   /** Seconds without data before the input counts as failed. Default: 5. */
   timeout_s?: number | null;
   type: "file";
@@ -2784,6 +2800,17 @@ export interface Syslog {
 
 /** Syslog facility. */
 export type SyslogFacility = "kern" | "user" | "mail" | "daemon" | "auth" | "syslog" | "lpr" | "news" | "uucp" | "cron" | "authpriv" | "ftp" | "local0" | "local1" | "local2" | "local3" | "local4" | "local5" | "local6" | "local7";
+
+/** Take the inner transport stream out of a T2-MI feed (ETSI TS 102 773): the source delivers
+ * the stream that is carried in one PLP of a DVB-T2 multiplex instead of the outer stream.
+ * 
+ * Untested on real feeds: only synthetic fixtures were available when this was written. */
+export interface T2mi {
+  /** PID of the outer transport stream that carries the T2-MI packets (32 to 8190). */
+  pid: number;
+  /** PLP to extract (0 to 255). Default: 0. */
+  plp?: number;
+}
 
 /** Handling of the time tables (TDT/TOT). */
 export type TdtMode = "pass" | "drop" | "generate";

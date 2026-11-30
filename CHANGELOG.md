@@ -9,6 +9,17 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- T2-MI decapsulation in the sources: `"t2mi": { "pid": 4096, "plp": 0 }` on an adapter or on a `udp`, `http`, `srt` or `file` input
+  takes the inner transport stream of one PLP out of a T2-MI feed (normal and high efficiency mode, ISSY, null packet
+  deletion, packets split over frames) and puts it on the source bus in chunks of at most 7 packets. On an adapter the
+  hardware filter passes the PAT and the T2-MI PID, and the service list, the `current` scan and the SI monitor read the
+  inner stream; a `file` input is paced on the PCR of the inner stream. Two inputs with the same address and another
+  `t2mi` are two sources; sources without `t2mi` are untouched. The adapter page, the stream page (input panel) and
+  the API show the PLPs seen in the feed and the counters (CRC errors, counter gaps and packets lost, dropped frames,
+  inner packets); the importer converts `#t2mi_pid=` and `#plp=` on network and file inputs. **Untested on real feeds and
+  hardware**: it was tested with a synthetic encapsulator, the fake DVB backend and a TSDuck cross-check only. See
+  docs/dvb.md.
+
 - Subscriber store (first part of subscribers and Xtream): `"subscribers": { "enabled": true }` opens a store of
   subscriber accounts in `<data_dir>/subscribers/` (a snapshot plus an append log, files mode 0600, every change synced
   before it is acknowledged, an interrupted write is dropped on the next start). `on_limit`, `recheck_s` and
