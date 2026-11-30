@@ -74,12 +74,19 @@ jobs:
       - name: Install toolchain
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
       - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.152
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # The ci profile (.config/nextest.toml) runs everything; the e2e crate has its own job below.
       - name: Test
-        run: cargo test --workspace --exclude gammity-e2e
+        run: cargo nextest run --workspace --exclude gammity-e2e --profile ci
+      # nextest does not run doctests.
+      - name: Doctests
+        run: cargo test --workspace --exclude gammity-e2e --doc
 
   e2e:
     name: End-to-end (loopback)
@@ -105,8 +112,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: e2e
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.152
       - name: End-to-end tests
-        run: cargo test -p gammity-e2e -- --nocapture --test-threads=4
+        run: cargo nextest run -p gammity-e2e --profile ci --test-threads=4
 
   deny:
     name: cargo-deny
