@@ -806,6 +806,20 @@ mod tests {
     }
 
     #[test]
+    fn hls_low_latency_change_only_reconciles_outputs() {
+        let plain = r#", "outputs": [{ "type": "hls", "id": "h" }]"#;
+        let ll = r#", "outputs": [{ "type": "hls", "id": "h", "low_latency": {} }]"#;
+        let shorter = r#", "outputs": [{ "type": "hls", "id": "h",
+            "low_latency": { "part_ms": 300 } }]"#;
+        let a = config(&stream("a", plain), "");
+        let b = config(&stream("a", ll), "");
+        let c = config(&stream("a", shorter), "");
+        for (x, y) in [(&a, &b), (&b, &c), (&c, &a)] {
+            assert_eq!(diff(x, y).stream("a"), Some(StreamChange::ReconcileOutputs));
+        }
+    }
+
+    #[test]
     fn input_or_processing_changes_restart() {
         let a = config(&stream("a", OUT_UDP), "");
         let b = config(

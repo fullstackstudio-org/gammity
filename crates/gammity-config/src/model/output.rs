@@ -599,6 +599,28 @@ pub struct HlsOutput {
     /// client; serve the play listener over HTTPS. Default: off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encryption: Option<HlsEncryption>,
+    /// Low-latency HLS (partial segments): present enables it. TS segments only for now;
+    /// cannot be combined with `encryption`. Default: off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_latency: Option<HlsLowLatency>,
+}
+
+/// Low-latency HLS of an output (AD-28): every segment is also offered as parts of about
+/// `part_ms` milliseconds (`{sequence}.{part}.ts`), listed with `EXT-X-PART` in a version 9
+/// playlist, so a player can stay a few parts behind the live edge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HlsLowLatency {
+    /// Target part duration in milliseconds (200 to 2000): a part ends at the first video
+    /// frame at or after it (radio: the first audio frame). At most half of `segment_s`.
+    /// Default: 500.
+    #[serde(
+        default = "d::hls_part_ms::get",
+        skip_serializing_if = "d::hls_part_ms::is"
+    )]
+    #[schemars(transform = d::hls_part_ms::schema)]
+    #[schemars(range(min = 200, max = 2000))]
+    pub part_ms: u32,
 }
 
 /// AES-128 encryption of an HLS output (AD-25): whole segments (TS, or the fMP4 media

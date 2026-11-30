@@ -12,12 +12,12 @@ use std::{
 use crate::{
     model::{
         AuthBackend, Config, CountryRules, EpgChannels, EpgDefaults, EpgExport, EpgServices,
-        EpgSource, EpgSourceType, FileInput, HlsContainer, HlsInput, HttpAuthBackend, HttpInput,
-        Input, ListenerRole, MiddlewareAuthBackend, Output, PidLayout, PlayPolicy, PlayRequire,
-        PreviewMode, Processing, Promo, PsiMode, RtspInput, RtspTransport, SCHEMA_VERSION,
-        ServiceInfo, SrtInput, SrtMode, SrtOutput, StaticAuthBackend, Stream, StreamEpg,
-        SubtitleFormat, SubtitleInsert, SubtitleTrack, SubtitleTracks, Subtitles, UdpInput,
-        UdpOutput,
+        EpgSource, EpgSourceType, FileInput, HlsContainer, HlsInput, HlsLowLatency, HlsOutput,
+        HttpAuthBackend, HttpInput, Input, ListenerRole, MiddlewareAuthBackend, Output, PidLayout,
+        PlayPolicy, PlayRequire, PreviewMode, Processing, Promo, PsiMode, RtspInput, RtspTransport,
+        SCHEMA_VERSION, ServiceInfo, SrtInput, SrtMode, SrtOutput, StaticAuthBackend, Stream,
+        StreamEpg, SubtitleFormat, SubtitleInsert, SubtitleTrack, SubtitleTracks, Subtitles,
+        UdpInput, UdpOutput,
     },
     secret::{Secret, SecretKind},
 };
@@ -1348,8 +1348,39 @@ impl Validator {
         }
     }
 
-    /// An HLS output with `encryption` (AD-25, AD-27). When HLS gets `low_latency`, the two
-    /// on one output are an error (partial segments cannot be encrypted whole).
+    /// `low_latency` of an HLS output (AD-28): the part length, its relation to the segment
+    /// length, and what it cannot be combined with yet (encryption, AD-25; the fMP4
+    /// container).
+    fn hls_low_latency(&mut self, base: &str, o: &HlsOutput, ll: &HlsLowLatency) {
+        let path = format!("{base}.low_latency.part_ms");
+        let part_ms = u64::from(ll.part_ms);
+        if !(200..=2000).contains(&part_ms) {
+            self.range(&path, part_ms, 200, 2000);
+        } else if o.segment_s >= 1 && part_ms * 2 > u64::from(o.segment_s) * 1000 {
+            self.error(
+                &path,
+                format!(
+                    "must be at most half of segment_s ({} ms), so a segment has at least two parts",
+                    u64::from(o.segment_s) * 500
+                ),
+            );
+        }
+        if o.encryption.is_some() {
+            self.error(
+                &format!("{base}.low_latency"),
+                "cannot be combined with encryption: parts are not encrypted; remove one of them",
+            );
+        }
+        if o.container != HlsContainer::Ts {
+            self.error(
+                &format!("{base}.low_latency"),
+                "needs container \"ts\": low latency with fMP4 segments is not available yet",
+            );
+        }
+    }
+
+    /// An HLS output with `encryption` (AD-25, AD-27). The combination with `low_latency` is
+    /// an error (see [`Self::hls_low_latency`]).
     fn hls_encryption(&mut self, c: &Config, path: &str) {
         let tls_play = c
             .http
@@ -1789,6 +1820,9 @@ impl Validator {
                     o.subtitles.insert(),
                     ts,
                 );
+                if let Some(ll) = &o.low_latency {
+                    self.hls_low_latency(base, o, ll);
+                }
             }
             Output::Dash(o) => {
                 self.min(&format!("{base}.segment_s"), o.segment_s, 1);

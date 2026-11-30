@@ -63,6 +63,16 @@
 //! segment, for the periods of the segments the store keeps (else 404). Keys are derived
 //! from the installation secret ([`HlsKeys`]); a key request counts towards the client's
 //! session but never opens one.
+//!
+//! With `low_latency: { "part_ms": 500 }` (AD-28, TS segments) the cutter also closes parts
+//! of about `part_ms` at video frame starts (radio: audio frame starts); they are kept for
+//! the open segment and the newest three complete segments and served as
+//! `{base}/{sequence}.{part}.ts` (immutable, like segments; a part that does not exist
+//! (yet) is a 404). The media playlist becomes a version 9 low-latency playlist with
+//! `EXT-X-PART`, `EXT-X-PRELOAD-HINT`, `EXT-X-SERVER-CONTROL` and
+//! `EXT-X-PROGRAM-DATE-TIME` (see [`hls_playlist::render_low_latency`]); the segments
+//! themselves are cut exactly as without it. Blocking playlist reloads (`_HLS_msn`) are
+//! not answered yet: the playlist is always served at once.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -78,8 +88,8 @@ use gammity_core::{
 };
 use gammity_segment::subtitles::{Selection, SubtitlePipeline, SubtitleStore, webvtt};
 use gammity_segment::{
-    CmafStore, CmafStoreConfig, Cutter, CutterConfig, HlsKey, KeyDeriver, Segment, SegmentCipher,
-    SegmentStore, StoreConfig, hls_playlist,
+    CmafStore, CmafStoreConfig, Cut, Cutter, CutterConfig, HlsKey, KeyDeriver, PTS_HZ, Segment,
+    SegmentCipher, SegmentStore, StoreConfig, hls_playlist,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -172,6 +182,8 @@ pub enum HlsResource {
     Playlist,
     /// `{sequence}.ts` (TS).
     Segment(u64),
+    /// `{sequence}.{part}.ts`: a part of a segment (TS, `low_latency`).
+    Part(u64, u32),
     /// `media.m3u8`: the TS media playlist (TS).
     TsMedia,
     /// `{name}.m3u8`: the media playlist of a track (fMP4) or of a subtitle track (`sub0`).
@@ -220,6 +232,15 @@ impl HlsResource {
             };
             let valid = track == "video" || numbered("audio") || numbered("sub");
             return valid.then(|| Self::MediaPlaylist(track.to_owned()));
+        }
+        if let Some(stem) = name.strip_suffix(".ts")
+            && let Some((sequence, part)) = stem.split_once('.')
+        {
+            let part =
+                (!part.is_empty() && part.len() <= 5 && part.bytes().all(|b| b.is_ascii_digit()))
+                    .then(|| part.parse().ok())
+                    .flatten()?;
+            return parse_sequence(sequence, "").map(|s| Self::Part(s, part));
         }
         parse_sequence(name, ".ts").map(Self::Segment)
     }
@@ -309,6 +330,8 @@ pub struct HlsEndpoint {
     gate: Option<Arc<DemandGate>>,
     /// Present for an output with `encryption`.
     cipher: Option<Arc<SegmentCipher>>,
+    /// The part target (90 kHz) of an output with `low_latency`.
+    part_target_90k: Option<u64>,
 }
 
 impl HlsEndpoint {
@@ -355,6 +378,12 @@ impl HlsEndpoint {
     /// The cipher of an output with `encryption`.
     pub fn cipher(&self) -> Option<&Arc<SegmentCipher>> {
         self.cipher.as_ref()
+    }
+
+    /// The part target of an output with `low_latency`.
+    pub fn part_target(&self) -> Option<Duration> {
+        self.part_target_90k
+            .map(|t| Duration::from_micros(t * 1_000_000 / PTS_HZ))
     }
 
     /// Whether the output runs on demand (see the module documentation).
@@ -533,6 +562,22 @@ impl HlsEndpoint {
                         &subs,
                         &client.uri_suffix(),
                     ))
+                } else if let Some(part_target) = self.part_target_90k {
+                    let window = self.store.part_window();
+                    let suffix = client.uri_suffix();
+                    HlsReply::Playlist(match &self.ads {
+                        Some((style, timeline)) => hls_playlist::render_low_latency(
+                            &window,
+                            part_target,
+                            &suffix,
+                            &|seq| timeline.hls_lines(seq, *style),
+                        ),
+                        None => {
+                            hls_playlist::render_low_latency(&window, part_target, &suffix, &|_| {
+                                String::new()
+                            })
+                        }
+                    })
                 } else {
                     HlsReply::Playlist(match &self.ads {
                         Some((style, timeline)) => {
@@ -548,6 +593,13 @@ impl HlsEndpoint {
                 Some(segment) => HlsReply::Segment {
                     parts: segment.parts().to_vec(),
                     len: segment.len(),
+                },
+                None => HlsReply::NotFound,
+            },
+            HlsResource::Part(sequence, index) => match self.store.part(sequence, index) {
+                Some(part) => HlsReply::Segment {
+                    parts: part.parts().to_vec(),
+                    len: part.len(),
                 },
                 None => HlsReply::NotFound,
             },
@@ -606,6 +658,7 @@ impl HlsEndpoint {
                 .fragment(&track, sequence)
                 .map_or(HlsReply::NotFound, HlsReply::Mp4),
             HlsResource::Segment(_)
+            | HlsResource::Part(..)
             | HlsResource::TsMedia
             | HlsResource::WebVtt(..)
             | HlsResource::Srt(_)
@@ -729,6 +782,8 @@ pub struct HlsFactory {
     on_demand: bool,
     idle_s: u32,
     cipher: Option<Arc<SegmentCipher>>,
+    /// The part target of an output with `low_latency`.
+    part: Option<Duration>,
 }
 
 impl HlsFactory {
@@ -743,6 +798,13 @@ impl HlsFactory {
         if cfg.segment_s == 0 || cfg.window == 0 {
             return Err(OutputBuildError::Invalid(
                 "segment_s and window must be at least 1".into(),
+            ));
+        }
+        if cfg.low_latency.is_some()
+            && (cfg.encryption.is_some() || cfg.container != HlsContainer::Ts)
+        {
+            return Err(OutputBuildError::Invalid(
+                "low_latency needs container \"ts\" and no encryption".into(),
             ));
         }
         let cipher = match &cfg.encryption {
@@ -772,6 +834,10 @@ impl HlsFactory {
             on_demand: cfg.on_demand,
             idle_s: cfg.idle_s,
             cipher,
+            part: cfg
+                .low_latency
+                .as_ref()
+                .map(|ll| Duration::from_millis(u64::from(ll.part_ms))),
         })
     }
 
@@ -799,6 +865,8 @@ struct HlsTask {
 struct HlsRun {
     cutter: Cutter,
     finished: Vec<Segment>,
+    /// With `low_latency`: what the cutter reports (parts and segments), in order.
+    cuts: Option<Vec<Cut>>,
     pipeline: Option<CmafPipeline>,
     subs: Option<SubtitlePipeline>,
     ads: Option<AdMarkers>,
@@ -824,10 +892,13 @@ impl HlsRun {
             .with_subtitles(subs.take())
             .with_ad_markers(ads.take())
         });
+        let mut cutter_cfg = CutterConfig::new(Duration::from_secs(u64::from(f.segment_s)));
+        if let Some(part) = f.part.filter(|_| pipeline.is_none()) {
+            cutter_cfg = cutter_cfg.with_part(part);
+        }
         Self {
-            cutter: Cutter::new(CutterConfig::new(Duration::from_secs(u64::from(
-                f.segment_s,
-            )))),
+            cuts: cutter_cfg.part.map(|_| Vec::new()),
+            cutter: Cutter::new(cutter_cfg),
             finished: Vec::new(),
             pipeline,
             subs,
@@ -835,27 +906,68 @@ impl HlsRun {
         }
     }
 
-    /// Moves finished segments into the stores.
+    /// Feeds a chunk of the stream to the cutter.
+    fn push(&mut self, data: &Bytes, recv: Instant) {
+        match self.cuts.as_mut() {
+            Some(cuts) => self.cutter.push_cuts(data, recv, cuts),
+            None => self.cutter.push(data, recv, &mut self.finished),
+        }
+    }
+
+    /// Lost chunks: the cutter closes the segment in progress.
+    fn discontinuity(&mut self) {
+        match self.cuts.as_mut() {
+            Some(cuts) => self.cutter.discontinuity_cuts(cuts),
+            None => self.cutter.discontinuity(&mut self.finished),
+        }
+    }
+
+    /// Moves finished segments (and parts) into the stores.
     fn drain(&mut self, store: &SegmentStore, status: &tokio::sync::watch::Sender<OutputStatus>) {
         match self.pipeline.as_mut() {
             Some(p) => p.drain(status),
             None => {
-                for segment in self.finished.drain(..) {
-                    match (self.subs.as_mut(), self.ads.as_ref()) {
-                        (None, None) => {
-                            store.push(segment);
-                        }
-                        (subs, ads) => {
-                            let window = ts_window(&segment);
-                            let sequence = store.push(segment.clone());
-                            if let Some(a) = ads {
-                                a.on_segment(sequence, &segment);
+                // In the order the cutter reported them: a segment right after its last part.
+                if let Some(cuts) = self.cuts.as_mut() {
+                    for cut in cuts.drain(..) {
+                        match cut {
+                            Cut::Part(part) => {
+                                store.push_part(part);
                             }
-                            if let Some(p) = subs {
-                                p.push(&segment, sequence, window);
-                            }
+                            Cut::Segment(segment) => Self::store_segment(
+                                store,
+                                self.subs.as_mut(),
+                                self.ads.as_ref(),
+                                segment,
+                            ),
                         }
                     }
+                }
+                for segment in self.finished.drain(..) {
+                    Self::store_segment(store, self.subs.as_mut(), self.ads.as_ref(), segment);
+                }
+            }
+        }
+    }
+
+    fn store_segment(
+        store: &SegmentStore,
+        subs: Option<&mut SubtitlePipeline>,
+        ads: Option<&AdMarkers>,
+        segment: Segment,
+    ) {
+        match (subs, ads) {
+            (None, None) => {
+                store.push(segment);
+            }
+            (subs, ads) => {
+                let window = ts_window(&segment);
+                let sequence = store.push(segment.clone());
+                if let Some(a) = ads {
+                    a.on_segment(sequence, &segment);
+                }
+                if let Some(p) = subs {
+                    p.push(&segment, sequence, window);
                 }
             }
         }
@@ -922,6 +1034,10 @@ impl Output for HlsTask {
             ads: shared,
             gate: gate.clone(),
             cipher: f.cipher.clone(),
+            part_target_90k: f
+                .part
+                .filter(|_| f.container == HlsContainer::Ts)
+                .map(|p| u64::try_from(p.as_micros()).unwrap_or(u64::MAX) * PTS_HZ / 1_000_000),
             clients: ClientSessions::new(
                 f.stream.clone(),
                 f.output.clone(),
@@ -1000,7 +1116,7 @@ impl Output for HlsTask {
                             if let Some(a) = r.ads.as_mut() {
                                 a.push(chunk.data(), &mut r.cutter);
                             }
-                            r.cutter.push(chunk.data(), chunk.recv(), &mut r.finished);
+                            r.push(chunk.data(), chunk.recv());
                         }
                     },
                     (Err(RecvError::Lagged(n)), Some(r)) => {
@@ -1008,7 +1124,7 @@ impl Output for HlsTask {
                         stats.dropped_chunks.add(n);
                         match r.pipeline.as_mut() {
                             Some(p) => p.lagged(),
-                            None => r.cutter.discontinuity(&mut r.finished),
+                            None => r.discontinuity(),
                         }
                     }
                 },

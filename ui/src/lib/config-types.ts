@@ -935,6 +935,16 @@ export interface HlsIndex {
   index: number;
 }
 
+/** Low-latency HLS of an output (AD-28): every segment is also offered as parts of about
+ * `part_ms` milliseconds (`{sequence}.{part}.ts`), listed with `EXT-X-PART` in a version 9
+ * playlist, so a player can stay a few parts behind the live edge. */
+export interface HlsLowLatency {
+  /** Target part duration in milliseconds (200 to 2000): a part ends at the first video
+   * frame at or after it (radio: the first audio frame). At most half of `segment_s`.
+   * Default: 500. */
+  part_ms?: number;
+}
+
 /** Pick the best variant up to a bandwidth. */
 export interface HlsMaxBandwidth {
   /** Maximum bandwidth in bits per second. */
@@ -1606,6 +1616,9 @@ export type Output = {
   /** With `on_demand`: seconds without a request after which the segmenter stops.
    * Default: 120. */
   idle_s?: number;
+  /** Low-latency HLS (partial segments): present enables it. TS segments only for now;
+   * cannot be combined with `encryption`. Default: off. */
+  low_latency?: HlsLowLatency | null;
   /** Run the segmenter only while someone watches: it starts at the first request for the
    * playlist or a segment (which waits for the first segments) and stops, freeing every
    * segment, after `idle_s` seconds without a request. For outputs that are played only

@@ -44,7 +44,10 @@ pub use cmaf::{
     CmafSegment, CmafStore, CmafStoreConfig, Packaged, Packager, PackagerConfig, PackagerResume,
 };
 pub use crypto::{HlsKey, KeyDeriver, SegmentCipher};
-pub use cutter::{Cutter, CutterConfig, PTS_HZ, Segment};
+pub use cutter::{Cut, Cutter, CutterConfig, PTS_HZ, Part, Segment};
 pub use grab::KeyframeGrabber;
 pub use psi::{ProgramInfo, PsiTracker};
-pub use store::{DEFAULT_MARGIN, SegmentStore, StoreConfig, StoredSegment};
+pub use store::{
+    DEFAULT_MARGIN, PART_SEGMENTS, PartWindow, SegmentParts, SegmentStore, StoreConfig, StoredPart,
+    StoredSegment,
+};
