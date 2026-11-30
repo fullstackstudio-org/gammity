@@ -194,9 +194,9 @@ The output streams of a rendition are always in this order: video, audio, subtit
   kinds are not either: a rendition that changes the size then drops all subtitle tracks.
 - **Known limits of ffmpeg.** G.711 has no stream type in MPEG-TS: ffmpeg muxes it as private data
   (`BuildNote::PrivateAudio`), which other software may not recognise. ffmpeg's MPEG-TS muxer has no SCTE-35
-  support: a copied SCTE-35 track arrives as a private PES stream (stream type `0x06`, the section bytes in the
-  payload), not as sections on stream type `0x86` (`BuildNote::DataAsPrivateStream`). The bytes and the PID are
-  kept; the signalling is not. Passing SCTE-35 on intact is for gammity itself to do, not for ffmpeg.
+  support: it writes a copied SCTE-35 track as a private PES stream (stream type `0x06`, the sections in PES
+  packets). gammity corrects that on the way out of ffmpeg (see **SCTE-35** below); other copied data tracks stay
+  private PES (`BuildNote::DataAsPrivateStream`): the bytes and the PID are kept, the signalling is not.
 - **Opus and E-AC-3 in TS.** Opus travels as private PES with the `Opus` registration descriptor and the Opus
   audio extension descriptor (`gammity-ts` reads both); the HLS/DASH packager writes an `Opus` sample entry with a
   `dOps` box (mono and stereo, channel mapping family 0) and the codecs string `opus`. E-AC-3 was already
@@ -295,11 +295,19 @@ is killed with SIGKILL, ffmpeg sees its stdin close and its sockets go away and 
 supervisor of one transcoder is contained: its worker is killed with it and the supervisor starts again after 1 s
 (`panics`).
 
-**SCTE-35.** ffmpeg copies a SCTE-35 track as a private PES stream (see the known limits above): the cue bytes and
-the PID reach the rendition, but the stream type is not 0x86 and the cues are not shifted by the encoding delay, so
-gammity's SCTE-35 handling (HLS/DASH markers, the cue events) does not see cues in a rendition. The status of every
-rendition with a copied data track says so in `notes`. Ad markers for a ladder therefore have to come from the source
-stream for now; re-injecting the cues on the gammity side is planned.
+**SCTE-35.** ffmpeg copies a SCTE-35 track as a private PES stream (see the known limits above). The command
+builder keeps the PID of a copied track and knows which of the source tracks carry SCTE-35 (PMT: stream type `0x86`
+or a `CUEI` registration), so it hands those output PIDs to the reader of the rendition. The reader rewrites the PMT
+of the rendition (stream type `0x86`, the `CUEI` registration in the program info; descriptors, PIDs and the rest
+stay; a correct CRC; the version is the one ffmpeg wrote and moves only when the rewritten content does) and
+unwraps the PES packets of those PIDs into sections with a continuity counter of their own, so the HLS/DASH
+markers, `split_at_cues`, the cue events and external tools see the cues of a rendition like those of the source.
+A fold of the source timeline (`TimelineRewriter`, in front of ffmpeg) shifts the video by an offset; the same
+offset is added to the `pts_adjustment` of the cues (modulo 2^33, CRC recomputed), so splice times keep lining up with
+the video. The cues are **not** shifted by the encoding delay, so on a ladder whose video is delayed against the
+source the marker lands that much early. The status of a rendition
+says `Scte35Restored` in `notes`. Without the source tracks (no usable PMT at start) the output PID is not known and
+nothing is restored; the note then says the track stays private PES.
 
 **API and metrics.** `GET /api/v1/transcoders` and `GET /api/v1/transcoders/{id}` show the state, the worker pid,
 the progress, the renditions (readers, bytes, last output, encoder, notes), the counters, the ffmpeg command and its

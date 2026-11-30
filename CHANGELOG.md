@@ -48,6 +48,23 @@ All notable changes to gammity are documented in this file. The format is based 
   an Apple M5 Max arm64 VM (14 vCPUs): about 2.5 renditions per core at 720p and 1.5 at 1080p with libx264
   `veryfast`. See docs/testing.md.
 
+### Fixed
+
+- A copied SCTE-35 track of a transcoded rendition now has stream type `0x86`, the `CUEI` registration in the
+  program info and its cues as sections in the packets. ffmpeg's MPEG-TS muxer wrote the track as a private PES
+  stream (type `0x06`, the sections wrapped in PES packets), so the cues were invisible to everything that looks
+  for SCTE-35: HLS and DASH ad markers, `split_at_cues`, the SCTE-35 monitor and API, downstream splicers and
+  TSDuck. The transcoder now rewrites the PMT of the rendition (CRC recomputed, version bumped only when the
+  content changes) and unwraps the PES packets of the SCTE-35 PIDs the command builder keeps from the source (never
+  a guess by stream type: teletext and DVB subtitles are private PES too). Not applied when the source tracks are
+  not known (the output PID is not either).
+- Cues of a transcoded stream now follow a timeline fold. The `TimelineRewriter` in front of ffmpeg shifts PCR, PTS
+  and DTS by its offset when it folds a jump (a looping source, a restarted encoder), but left the splice times of
+  SCTE-35 sections alone, so after a fold ads would splice at the wrong moment. The rewriter now adds its offset to the
+  `pts_adjustment` of the sections on the source's SCTE-35 PIDs (modulo 2^33, also for encrypted sections, over
+  several packets and several to a packet) and recomputes the `CRC_32`. The cues are still not shifted by the encoding
+  delay of the video.
+
 ## [0.4.0] - 2026-11-30
 
 ### Added

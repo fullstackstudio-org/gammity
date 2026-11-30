@@ -18,6 +18,7 @@ mod mark;
 pub mod overlay;
 pub mod probe;
 pub mod profile;
+mod scte35;
 pub mod source;
 pub mod stats;
 pub mod testing;

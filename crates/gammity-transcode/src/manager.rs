@@ -1372,6 +1372,10 @@ impl WorkerRun<'_> {
                 Arc::clone(shared),
                 token.clone(),
                 overlay.as_ref().map(crate::overlay::Runtime::feed),
+                self.facts
+                    .tracks
+                    .as_ref()
+                    .map_or_else(Vec::new, |t| t.scte35.clone()),
             ));
             tasks.spawn(write_stdin(
                 queue_rx,
@@ -1394,7 +1398,13 @@ impl WorkerRun<'_> {
                 token.clone(),
             ))
         });
-        for ((slot, listener), path) in self.renditions.iter().zip(listeners).zip(&self.paths) {
+        for (((slot, listener), path), command) in self
+            .renditions
+            .iter()
+            .zip(listeners)
+            .zip(&self.paths)
+            .zip(&self.cmd.renditions)
+        {
             tasks.spawn(read_rendition(
                 listener,
                 slot.bus.clone(),
@@ -1404,6 +1414,7 @@ impl WorkerRun<'_> {
                 timing.accept_timeout,
                 sig_tx.clone(),
                 token.clone(),
+                command.scte35_pids.clone(),
             ));
         }
         drop(sig_tx);
@@ -1694,10 +1705,16 @@ fn note_text(note: &BuildNote) -> String {
         BuildNote::DataAsPrivateStream { pid } => {
             let what = pid.map_or_else(|| "data tracks".to_owned(), |p| format!("data PID {p}"));
             format!(
-                "{what} copied as a private PES stream: SCTE-35 cues keep their bytes but lose \
-                 their signalling and are not re-timed to the encoded video"
+                "{what} copied as a private PES stream: the bytes arrive, but a SCTE-35 track \
+                 would lose its signalling (stream type 0x86, CUEI) and is not re-timed to the \
+                 encoded video"
             )
         }
+        BuildNote::Scte35Restored { pid } => format!(
+            "SCTE-35 PID {pid}: ffmpeg writes it as private PES; gammity restores stream type \
+             0x86, the CUEI registration and the sections. The cues follow timeline folds but \
+             are not shifted by the encoding delay"
+        ),
         BuildNote::Ignored { setting, reason } => format!("{setting} is not applied: {reason}"),
         BuildNote::OnCpu { reason } => format!("encoded on the CPU: {reason}"),
     }
@@ -1726,11 +1743,14 @@ async fn pump(
     shared: Arc<Shared>,
     token: CancellationToken,
     mut feed: Option<crate::overlay::Feed>,
+    scte35_pids: Vec<u16>,
 ) {
     // ffmpeg keeps the source timestamps (`-copyts`) and stalls when they jump: jumps are
     // folded into a continuous timeline first (only the chunks that change are copied). This
     // runs before the overlay feed, so the planes are stamped on the continuous timeline too.
     let mut timeline = TimelineRewriter::new();
+    // The cues follow the shifted video: their `pts_adjustment` takes the offset too.
+    timeline.set_scte35_pids(&scte35_pids);
     // With overlays the chunks pass the feed, which adds the plane streams (task 13.7).
     let mut scratch = Vec::new();
     let mut through = |chunk: TsChunk| -> TsChunk {
@@ -1892,6 +1912,7 @@ async fn read_rendition(
     accept_timeout: Duration,
     signals: mpsc::Sender<Signal>,
     token: CancellationToken,
+    scte35_pids: Vec<u16>,
 ) {
     let accepted = tokio::select! {
         () = token.cancelled() => return,
@@ -1918,6 +1939,9 @@ async fn read_rendition(
     // A new worker's output starts with a flagged discontinuity (AD-36, see `crate::mark`).
     let mut mark = crate::mark::RestartMark::default();
     let mut aligner = TsAligner::new();
+    // ffmpeg writes SCTE-35 as private PES; the PMT and the cue packets are put right.
+    let mut restorer = crate::scte35::Scte35Restorer::new(&scte35_pids);
+    let mut restored = Vec::new();
     let mut buf = BytesMut::with_capacity(READ_BUF);
     let mut dropped = 0_u64;
     loop {
@@ -1940,6 +1964,17 @@ async fn read_rendition(
                 Aligned::Carried(carried) => Bytes::copy_from_slice(carried),
             };
             let bytes = mark.mark(bytes);
+            let bytes = match restorer.as_mut() {
+                Some(restorer) => {
+                    restored.clear();
+                    restorer.process(&bytes, &mut restored);
+                    if restored.is_empty() {
+                        return;
+                    }
+                    Bytes::copy_from_slice(&restored)
+                }
+                None => bytes,
+            };
             let len = bytes.len();
             stats.chunks.inc();
             stats.bytes.add(u64::try_from(len).unwrap_or(u64::MAX));
