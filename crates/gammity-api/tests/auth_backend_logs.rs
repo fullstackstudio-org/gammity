@@ -61,21 +61,18 @@ async fn secrets_are_never_logged() {
     r.ip = Some("192.0.2.7".parse().unwrap());
     r.token = Some("tok-secret-1".into());
     r.query = vec![("token".into(), "tok-secret-1".into())];
-    assert!(
-        !b.decide(&r, &[]).await.allow,
-        "500 follows on_error = deny"
-    );
+    assert!(!b.decide(&r).await.allow, "500 follows on_error = deny");
     status.store(200, Ordering::SeqCst);
-    assert!(b.decide(&r, &[]).await.allow);
+    assert!(b.decide(&r).await.allow);
     let srt = AccessRequest::new(
         StreamId::new("news"),
         OutputId::new("srt"),
         AccessProtocol::Srt,
     )
     .with_srt_streamid(Some("#!::u=ann,s=sid-secret-4".into()));
-    assert!(b.decide(&srt, &[]).await.allow);
+    assert!(b.decide(&srt).await.allow);
     status.store(403, Ordering::SeqCst);
-    assert!(!b.decide(&srt, &[]).await.allow);
+    assert!(!b.decide(&srt).await.allow);
 
     // Unreachable: the transport error must not carry the URL.
     let port = {
@@ -83,7 +80,7 @@ async fn secrets_are_never_logged() {
         socket.local_addr().unwrap().port()
     };
     let dead = backend(&format!("http://127.0.0.1:{port}/a?key=url-secret-3"));
-    assert!(!dead.decide(&r, &[]).await.allow);
+    assert!(!dead.decide(&r).await.allow);
 
     let lines: Vec<String> = logs
         .tail(&LogFilter::default(), 100_000)

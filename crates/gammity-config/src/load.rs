@@ -130,7 +130,9 @@ fn split(config: Config, issues: Vec<Issue>) -> Result<Loaded, ConfigError> {
 /// findings so far.
 fn expand_and_parse(value: &Value) -> Result<(Config, Vec<Issue>), ConfigError> {
     let mut value = value.clone();
-    let findings = crate::url_options::expand(&mut value);
+    let mut findings = crate::url_options::expand(&mut value);
+    // Packages were removed: say so with the replacement, before serde's "unknown field".
+    findings.extend(crate::removed::check(&value));
     if has_errors(&findings) {
         return Err(ConfigError::Invalid(findings));
     }

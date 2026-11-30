@@ -179,16 +179,10 @@ export interface Auth {
   /** Default access policy for stream delivery; a stream can override it. */
   play?: PlayPolicy;
   /** Default access policy for senders that publish to SRT listener inputs; an input can
-   * override it with its own `publish`. Only `allow`, `deny` and `backend` apply. */
+   * override it with its own `publish`. Only `allow` and `backend` apply. */
   publish?: PlayPolicy;
   /** Lifetime of a dashboard session in seconds. */
   session_ttl_s?: number;
-  /** Revoked tokens (Astra `http_token_deny`): a client presenting one of these tokens is
-   * refused (403) by every policy and backend, whatever its signature or backend says. The
-   * list is read on every decision, so a config reload revokes a token at once for new
-   * clients; running sessions end at their next re-check (`recheck_s` of the backend) or
-   * when the token's own expiry closes them. */
-  token_deny?: Secret[];
 }
 
 /** An access backend. The `type` key selects the variant. See `docs/auth-backend.md`. */
@@ -220,8 +214,6 @@ export type AuthBackend = {
 } | {
   /** Unique backend id. */
   id: string;
-  /** Named groups of stream ids that tokens and users can refer to. */
-  packages?: Record<string, string[]>;
   /** Seconds between re-checks of running sessions, so that an entry that expired or was
    * removed closes them (0 = off). */
   recheck_s?: number;
@@ -232,81 +224,6 @@ export type AuthBackend = {
    * client presenting the name and password (`?user=&password=` on HTTP, `u=` and `s=` in
    * an SRT stream id). */
   users?: StaticUser[];
-} | {
-  /** Seconds an admission is remembered (0 = ask on every connection). */
-  cache_s?: number;
-  /** Seconds a refusal is remembered (0 = ask on every connection). */
-  deny_cache_s?: number;
-  /** Extra request headers; the values are secrets. */
-  headers?: Record<string, Secret>;
-  /** Unique backend id. */
-  id: string;
-  /** Most requests to this portal in flight at the same time; further clients wait. */
-  max_concurrency?: number;
-  /** What happens when the portal fails or does not answer in time. Restreamers such as
-   * Astra fail open; the default here is to fail closed. */
-  on_error?: AuthOnError;
-  /** Extra fixed query parameters sent on every check (for example an API key); the values
-   * are secrets. */
-  query?: Record<string, Secret>;
-  /** Seconds between re-checks of running sessions (0 = off). */
-  recheck_s?: number;
-  /** How long to wait for an answer, in milliseconds. */
-  timeout_ms?: number;
-  type: "ministra";
-  /** `http://` or `https://` URL of the portal. When it has no path (or only `/`) the
-   * default check path of the backend type is appended. */
-  url: string;
-} | {
-  /** Seconds an admission is remembered (0 = ask on every connection). */
-  cache_s?: number;
-  /** Seconds a refusal is remembered (0 = ask on every connection). */
-  deny_cache_s?: number;
-  /** Extra request headers; the values are secrets. */
-  headers?: Record<string, Secret>;
-  /** Unique backend id. */
-  id: string;
-  /** Most requests to this portal in flight at the same time; further clients wait. */
-  max_concurrency?: number;
-  /** What happens when the portal fails or does not answer in time. Restreamers such as
-   * Astra fail open; the default here is to fail closed. */
-  on_error?: AuthOnError;
-  /** Extra fixed query parameters sent on every check (for example an API key); the values
-   * are secrets. */
-  query?: Record<string, Secret>;
-  /** Seconds between re-checks of running sessions (0 = off). */
-  recheck_s?: number;
-  /** How long to wait for an answer, in milliseconds. */
-  timeout_ms?: number;
-  type: "smarty";
-  /** `http://` or `https://` URL of the portal. When it has no path (or only `/`) the
-   * default check path of the backend type is appended. */
-  url: string;
-} | {
-  /** Seconds an admission is remembered (0 = ask on every connection). */
-  cache_s?: number;
-  /** Seconds a refusal is remembered (0 = ask on every connection). */
-  deny_cache_s?: number;
-  /** Extra request headers; the values are secrets. */
-  headers?: Record<string, Secret>;
-  /** Unique backend id. */
-  id: string;
-  /** Most requests to this portal in flight at the same time; further clients wait. */
-  max_concurrency?: number;
-  /** What happens when the portal fails or does not answer in time. Restreamers such as
-   * Astra fail open; the default here is to fail closed. */
-  on_error?: AuthOnError;
-  /** Extra fixed query parameters sent on every check (for example an API key); the values
-   * are secrets. */
-  query?: Record<string, Secret>;
-  /** Seconds between re-checks of running sessions (0 = off). */
-  recheck_s?: number;
-  /** How long to wait for an answer, in milliseconds. */
-  timeout_ms?: number;
-  type: "iptvportal";
-  /** `http://` or `https://` URL of the portal. When it has no path (or only `/`) the
-   * default check path of the backend type is appended. */
-  url: string;
 };
 
 /** Body format of a `POST` to an HTTP access backend. */
@@ -561,18 +478,6 @@ export type Constellation = "qpsk" | "16qam" | "64qam";
 
 /** The marker value `"copy"`. */
 export type CopyMarker = "copy";
-
-/** Country rules of a policy or a package, by ISO 3166-1 alpha-2 code in upper case. A
- * client whose country is in `deny` is refused (wins); when `allow` is not empty the client's
- * country must be in it. A client with an unknown country follows `unknown` alone. */
-export interface CountryRules {
-  /** Countries that may play. Empty means every country (subject to `deny`). */
-  allow?: string[];
-  /** Countries that may never play. Wins over `allow`. */
-  deny?: string[];
-  /** What to do with a client whose country is unknown. Default: admit. */
-  unknown?: UnknownCountry;
-}
 
 /** Crop applied after decoding, in pixels of the source picture. */
 export interface Crop {
@@ -1180,22 +1085,8 @@ export interface GammityMirror {
   /** Fill name, description, category, tags, guide id and logo that the stream leaves
    * unset. */
   meta?: boolean;
-  /** Also fill `packages` from the package names of the upstream (only sent when the
-   * upstream shares `packages` with this server). Off by default: package names decide who
-   * may watch here, so turning this on trusts the upstream with local admission. */
-  packages?: boolean;
   /** Take over the preview picture. */
   preview?: boolean;
-}
-
-/** `settings.geoip`. gammity ships no database and never downloads one: you supply a MaxMind
- * DB file (GeoLite2-Country or GeoLite2-City from MaxMind, which needs a free account and
- * accepts a licence, or the DB-IP Lite country database, licensed CC BY). */
-export interface GeoIpSettings {
-  /** Path of the `.mmdb` file, for example `/var/lib/gammity/GeoLite2-Country.mmdb`. A
-   * relative path is resolved against the directory of the config file. The file is read into
-   * memory and read again when it changes (checked every 10 minutes and on every config reload). */
-  database?: string | null;
 }
 
 /** A GPU limit and switch (`settings.transcoding.gpus[]`). */
@@ -1672,6 +1563,9 @@ export type Input = {
 /** Interlaced output. */
 export type Interlace = "tff" | "bff" | "mbaff";
 
+/** An IP allow-list entry: a single address, a network in CIDR notation or an inclusive range `start-end` (same address family). */
+export type IpRule = string;
+
 /** Which languages to keep, most preferred first. */
 export interface Languages {
   /** Audio languages to keep (ISO 639-2, lowercase), most preferred first; the audio streams
@@ -1728,7 +1622,7 @@ export interface LinkMirror {
   /** Rule id, unique among the mirror rules (a-z, 0-9, `_`, `-`); shown as the reason of
    * every stream it derives. */
   id: string;
-  /** Only streams that match this selector (by id, category, tag or package name; a stream
+  /** Only streams that match this selector (by id, category or tag; a stream
    * matches when any list names it). Absent: every stream of the catalogue. */
   include?: LinkSelector | null;
   /** Which facilities of the upstream the derived streams take over (like the `mirror` of
@@ -1748,8 +1642,8 @@ export interface LinkMirror {
 /** One peer: another gammity (or anything speaking the link protocol) that may read streams
  * of this server with its own key. */
 export interface LinkPeer {
-  /** Addresses the peer may connect from (CIDR, after `http.trusted_proxies`); empty: any. */
-  allow?: Cidr[];
+  /** Addresses the peer may connect from (addresses, CIDR networks or ranges, after `http.trusted_proxies`); empty: any. */
+  allow?: IpRule[];
   /** A disabled peer is refused like an unknown one, and its running pulls end. */
   enabled?: boolean;
   /** Peer id, unique among the peers (a-z, 0-9, `_`, `-`); the peer sends it in
@@ -1764,8 +1658,7 @@ export interface LinkPeer {
    * verified the request), so the peer can be switched later. */
   previous_key?: Secret | null;
   /** What the peer may read of a granted stream. Default: `ts`, `meta`, `epg`, `preview`,
-   * `dvr`; `dvr_mirror` (raw archive copy) and `packages` (package names in the
-   * metadata) must be named explicitly. */
+   * `dvr`; `dvr_mirror` (raw archive copy) must be named explicitly. */
   share?: LinkShare[];
   /** Which streams the peer may see: `"linked"` (the streams with an enabled `link`
    * output, default), `"all"`, or a selector. A stream outside the grant does not exist
@@ -1776,21 +1669,19 @@ export interface LinkPeer {
 /** Which transport a subscriber pulls the transport stream over. */
 export type LinkPull = "auto" | "http" | "srt";
 
-/** Streams by id, category, tag or package: a stream matches when any list names it. An
+/** Streams by id, category or tag: a stream matches when any list names it. An
  * empty selector matches nothing. */
 export interface LinkSelector {
   /** Stream categories (`streams[].category`). */
   categories?: string[];
   /** Stream ids. */
   ids?: string[];
-  /** Package names (`streams[].packages`). */
-  packages?: string[];
   /** Stream tags (`streams[].tags`). */
   tags?: string[];
 }
 
 /** What a peer may read of a stream (AD-72 point 3). */
-export type LinkShare = "ts" | "meta" | "epg" | "preview" | "dvr" | "dvr_mirror" | "packages";
+export type LinkShare = "ts" | "meta" | "epg" | "preview" | "dvr" | "dvr_mirror";
 
 /** Which streams a peer may see. */
 export type LinkStreams = LinkStreamsKeyword | LinkSelector;
@@ -2507,20 +2398,6 @@ export type OutputScramble = {
   type: "biss";
 };
 
-/** A package (subscription group). Streams join a package by listing its id in
- * `streams[].packages`; that works without an entry here too (a plain name). An entry adds a
- * display name and country rules. */
-export interface Package {
-  /** Country rules of the package (GeoIP, see `settings.geoip`). When at least one package
-   * of a stream defines rules, the client must pass the rules of at least one of them, on
-   * top of the country rules of the stream's access policy. */
-  countries?: CountryRules;
-  /** The package name `streams[].packages` and the access backends use. Unique. */
-  id: string;
-  /** Display name for the dashboard. */
-  name?: string | null;
-}
-
 /** Pass or drop a table. */
 export type PassDrop = "pass" | "drop";
 
@@ -2553,35 +2430,21 @@ export type Pilot = "auto" | "on" | "off";
 /** Pixel format of the encoder input: 8 or 10 bits. */
 export type PixFmt = "yuv420p" | "nv12" | "yuv420p10le" | "p010le";
 
-/** Access policy for stream delivery. */
+/** Access policy for stream delivery. The checks run in this order and the first refusal
+ * wins: the `allow` list, `require`, then the `backend`. See `docs/auth-backend.md`. */
 export interface PlayPolicy {
-  /** Networks that may play. Empty means everyone (subject to `deny` and `require`). */
-  allow?: Cidr[];
+  /** Addresses that may connect: single addresses, networks (`10.0.0.0/24`) and ranges
+   * (`10.0.0.5-10.0.0.20`), IPv4 and IPv6. Empty means everyone. */
+  allow?: IpRule[];
   /** Id of an entry in `auth.backends` that must also admit the client. It is asked after
-   * the address lists and `require` admitted the client. */
+   * the allow list and `require` admitted the client. */
   backend?: string | null;
-  /** Country rules, checked with the address lists (GeoIP; needs `settings.geoip`). See
-   * `docs/auth-backend.md`. */
-  countries?: CountryRules;
-  /** Networks that may never play. Wins over `allow`. */
-  deny?: Cidr[];
-  /** Where a refused HTTP client (HTTP-TS, HLS, DASH) is sent instead of getting a 401 or
-   * 403. Not used for SRT clients, publishers and XMLTV exports. */
-  promo?: Promo | null;
   /** What the client must present. */
   require?: PlayRequire;
-  /** Bind tokens to the client IP address. */
-  token_bind_ip?: boolean;
-  /** How `require: "token"` tokens are built and checked. See `docs/auth-backend.md`. */
-  token_format?: TokenFormat;
-  /** HMAC secret for tokens (required when `require` is `token`). */
-  token_secret?: Secret | null;
-  /** Lifetime of a token in seconds. */
-  token_ttl_s?: number;
 }
 
-/** What a client must present to receive a stream. */
-export type PlayRequire = "none" | "token" | "user";
+/** What a client must present to receive a stream (besides the allow list and the backend). */
+export type PlayRequire = "none" | "user";
 
 /** M3U playlist of the streams a client may play. */
 export interface Playlist {
@@ -2655,16 +2518,6 @@ export interface Processing {
    * `passthrough` keeps every input's own clock and flags a switch with the
    * `discontinuity_indicator`. */
   timestamps?: Timestamps;
-}
-
-/** Where a refused HTTP client is redirected (HTTP status 302). Exactly one of `stream` and
- * `url` is set. */
-export interface Promo {
-  /** Id of a stream whose HTTP-TS output is the promo (for example a "subscribe now"
-   * loop). The promo stream's own access policy never redirects. */
-  stream?: string | null;
-  /** An absolute `http://` or `https://` URL, or a path starting with `/`. */
-  url?: string | null;
 }
 
 /** PSI handling. */
@@ -2940,9 +2793,6 @@ export interface Settings {
   ffmpeg_path?: string | null;
   /** Flush an incomplete chunk after this many milliseconds. */
   flush_ms?: number;
-  /** GeoIP: the country of a client, for the country rules of access policies and the
-   * statistics. See `docs/auth-backend.md`. */
-  geoip?: GeoIpSettings;
   /** Allow operators to start and end ad breaks by hand: the "Ad break now" and "Return now"
    * controls on a stream page and `POST /api/v1/streams/{id}/scte35`. Off by default; a
    * stream also needs `processing.scte35.insert`. Applies live. */
@@ -3049,9 +2899,7 @@ export type SrtMode = "caller" | "listener";
 export interface StaticToken {
   /** Expiry as Unix time in seconds; from then on the token is refused. */
   expires?: number | null;
-  /** Packages (of the backend) this token is valid for. */
-  packages?: string[];
-  /** Streams this token is valid for. With `packages` also empty: all streams. */
+  /** Streams this token is valid for. Empty: all streams. */
   streams?: string[];
   /** The token value. */
   token: Secret;
@@ -3065,12 +2913,10 @@ export interface StaticUser {
   expires?: number | null;
   /** User name. */
   name: string;
-  /** Packages (of the backend) this user may access. */
-  packages?: string[];
   /** Password for clients that log in with name and password. Without it only a gammity
    * user of this name (dashboard session or API token) matches. */
   password?: Secret | null;
-  /** Streams this user may access. With `packages` also empty: all streams. */
+  /** Streams this user may access. Empty: all streams. */
   streams?: string[];
 }
 
@@ -3107,10 +2953,6 @@ export interface Stream {
   on_demand?: OnDemand | null;
   /** Outputs. */
   outputs?: Output[];
-  /** Packages (subscription groups) this stream belongs to. A static or middleware
-   * backend admits a client whose entry lists packages only when the stream is in one of
-   * them; entries without `streams` and `packages` stay valid for every stream. */
-  packages?: string[];
   /** Access policy for this stream; replaces `auth.play`. */
   play?: PlayPolicy | null;
   /** Processing of the transport stream. */
@@ -3364,13 +3206,6 @@ export interface Tls {
   key: string;
 }
 
-/** Format of the signed tokens of `require: "token"`.
- * 
- * All formats are checked in constant time and refuse expired tokens; `token_bind_ip`
- * binds a token to the client address in every format. The exact inputs of each hash are in
- * `docs/auth-backend.md`. */
-export type TokenFormat = "gammity" | "md5_secret_path_expiry" | "nginx_secure_link_md5" | "flussonic_sha1";
-
 /** Tone burst position. */
 export type ToneBurst = "a" | "b";
 
@@ -3619,10 +3454,6 @@ export type UnicableLetter = "a" | "b";
 /** The satellite position of a Unicable tuner. */
 export type UnicablePosition = number | UnicableLetter;
 
-/** What happens to a client whose country is not known: a private or loopback address, an
- * address the GeoIP database does not list, or no GeoIP database at all. */
-export type UnknownCountry = "allow" | "deny";
-
 /** `settings.update`: updates started from the API (AD-73). */
 export interface UpdateSettings {
   /** Let admins start an update from the API and the dashboard. The service only writes a
@@ -3637,7 +3468,7 @@ export interface UpdateSettings {
 /** A dashboard/API user. */
 export interface User {
   /** Networks the user may log in from. Empty means anywhere. */
-  allow?: Cidr[];
+  allow?: IpRule[];
   /** Disabled users cannot log in. */
   enabled?: boolean;
   /** Unique user name. */

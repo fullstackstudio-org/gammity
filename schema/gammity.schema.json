@@ -627,7 +627,7 @@
         "publish": {
           "$ref": "#/$defs/PlayPolicy",
           "default": {},
-          "description": "Default access policy for senders that publish to SRT listener inputs; an input can\noverride it with its own `publish`. Only `allow`, `deny` and `backend` apply."
+          "description": "Default access policy for senders that publish to SRT listener inputs; an input can\noverride it with its own `publish`. Only `allow` and `backend` apply."
         },
         "session_ttl_s": {
           "default": 43200,
@@ -635,13 +635,6 @@
           "format": "uint32",
           "minimum": 1,
           "type": "integer"
-        },
-        "token_deny": {
-          "description": "Revoked tokens (Astra `http_token_deny`): a client presenting one of these tokens is\nrefused (403) by every policy and backend, whatever its signature or backend says. The\nlist is read on every decision, so a config reload revokes a token at once for new\nclients; running sessions end at their next re-check (`recheck_s` of the backend) or\nwhen the token's own expiry closes them.",
-          "items": {
-            "$ref": "#/$defs/Secret"
-          },
-          "type": "array"
         }
       },
       "type": "object"
@@ -739,16 +732,6 @@
               "description": "Unique backend id.",
               "type": "string"
             },
-            "packages": {
-              "additionalProperties": {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              "description": "Named groups of stream ids that tokens and users can refer to.",
-              "type": "object"
-            },
             "recheck_s": {
               "description": "Seconds between re-checks of running sessions, so that an entry that expired or was\nremoved closes them (0 = off).",
               "format": "uint32",
@@ -777,243 +760,6 @@
           "required": [
             "type",
             "id"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "A Ministra / Stalker portal (Infomir) checking the client's temporary link.",
-          "properties": {
-            "cache_s": {
-              "default": 30,
-              "description": "Seconds an admission is remembered (0 = ask on every connection).",
-              "format": "uint32",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "deny_cache_s": {
-              "default": 5,
-              "description": "Seconds a refusal is remembered (0 = ask on every connection).",
-              "format": "uint32",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "headers": {
-              "additionalProperties": {
-                "$ref": "#/$defs/Secret"
-              },
-              "description": "Extra request headers; the values are secrets.",
-              "type": "object"
-            },
-            "id": {
-              "description": "Unique backend id.",
-              "type": "string"
-            },
-            "max_concurrency": {
-              "default": 32,
-              "description": "Most requests to this portal in flight at the same time; further clients wait.",
-              "format": "uint32",
-              "maximum": 1024,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "on_error": {
-              "$ref": "#/$defs/AuthOnError",
-              "default": "deny",
-              "description": "What happens when the portal fails or does not answer in time. Restreamers such as\nAstra fail open; the default here is to fail closed."
-            },
-            "query": {
-              "additionalProperties": {
-                "$ref": "#/$defs/Secret"
-              },
-              "description": "Extra fixed query parameters sent on every check (for example an API key); the values\nare secrets.",
-              "type": "object"
-            },
-            "recheck_s": {
-              "description": "Seconds between re-checks of running sessions (0 = off).",
-              "format": "uint32",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "timeout_ms": {
-              "default": 2000,
-              "description": "How long to wait for an answer, in milliseconds.",
-              "format": "uint32",
-              "maximum": 60000,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "type": {
-              "const": "ministra",
-              "type": "string"
-            },
-            "url": {
-              "description": "`http://` or `https://` URL of the portal. When it has no path (or only `/`) the\ndefault check path of the backend type is appended.",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "id",
-            "url"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "A Smarty (Microimpuls) middleware checking the client's stream token.",
-          "properties": {
-            "cache_s": {
-              "default": 30,
-              "description": "Seconds an admission is remembered (0 = ask on every connection).",
-              "format": "uint32",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "deny_cache_s": {
-              "default": 5,
-              "description": "Seconds a refusal is remembered (0 = ask on every connection).",
-              "format": "uint32",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "headers": {
-              "additionalProperties": {
-                "$ref": "#/$defs/Secret"
-              },
-              "description": "Extra request headers; the values are secrets.",
-              "type": "object"
-            },
-            "id": {
-              "description": "Unique backend id.",
-              "type": "string"
-            },
-            "max_concurrency": {
-              "default": 32,
-              "description": "Most requests to this portal in flight at the same time; further clients wait.",
-              "format": "uint32",
-              "maximum": 1024,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "on_error": {
-              "$ref": "#/$defs/AuthOnError",
-              "default": "deny",
-              "description": "What happens when the portal fails or does not answer in time. Restreamers such as\nAstra fail open; the default here is to fail closed."
-            },
-            "query": {
-              "additionalProperties": {
-                "$ref": "#/$defs/Secret"
-              },
-              "description": "Extra fixed query parameters sent on every check (for example an API key); the values\nare secrets.",
-              "type": "object"
-            },
-            "recheck_s": {
-              "description": "Seconds between re-checks of running sessions (0 = off).",
-              "format": "uint32",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "timeout_ms": {
-              "default": 2000,
-              "description": "How long to wait for an answer, in milliseconds.",
-              "format": "uint32",
-              "maximum": 60000,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "type": {
-              "const": "smarty",
-              "type": "string"
-            },
-            "url": {
-              "description": "`http://` or `https://` URL of the portal. When it has no path (or only `/`) the\ndefault check path of the backend type is appended.",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "id",
-            "url"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "An IPTVPORTAL server checking the client's stream token.",
-          "properties": {
-            "cache_s": {
-              "default": 30,
-              "description": "Seconds an admission is remembered (0 = ask on every connection).",
-              "format": "uint32",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "deny_cache_s": {
-              "default": 5,
-              "description": "Seconds a refusal is remembered (0 = ask on every connection).",
-              "format": "uint32",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "headers": {
-              "additionalProperties": {
-                "$ref": "#/$defs/Secret"
-              },
-              "description": "Extra request headers; the values are secrets.",
-              "type": "object"
-            },
-            "id": {
-              "description": "Unique backend id.",
-              "type": "string"
-            },
-            "max_concurrency": {
-              "default": 32,
-              "description": "Most requests to this portal in flight at the same time; further clients wait.",
-              "format": "uint32",
-              "maximum": 1024,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "on_error": {
-              "$ref": "#/$defs/AuthOnError",
-              "default": "deny",
-              "description": "What happens when the portal fails or does not answer in time. Restreamers such as\nAstra fail open; the default here is to fail closed."
-            },
-            "query": {
-              "additionalProperties": {
-                "$ref": "#/$defs/Secret"
-              },
-              "description": "Extra fixed query parameters sent on every check (for example an API key); the values\nare secrets.",
-              "type": "object"
-            },
-            "recheck_s": {
-              "description": "Seconds between re-checks of running sessions (0 = off).",
-              "format": "uint32",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "timeout_ms": {
-              "default": 2000,
-              "description": "How long to wait for an answer, in milliseconds.",
-              "format": "uint32",
-              "maximum": 60000,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "type": {
-              "const": "iptvportal",
-              "type": "string"
-            },
-            "url": {
-              "description": "`http://` or `https://` URL of the portal. When it has no path (or only `/`) the\ndefault check path of the backend type is appended.",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "id",
-            "url"
           ],
           "type": "object"
         }
@@ -1939,32 +1685,6 @@
           "type": "string"
         }
       ]
-    },
-    "CountryRules": {
-      "additionalProperties": false,
-      "description": "Country rules of a policy or a package, by ISO 3166-1 alpha-2 code in upper case. A\nclient whose country is in `deny` is refused (wins); when `allow` is not empty the client's\ncountry must be in it. A client with an unknown country follows `unknown` alone.",
-      "properties": {
-        "allow": {
-          "description": "Countries that may play. Empty means every country (subject to `deny`).",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "deny": {
-          "description": "Countries that may never play. Wins over `allow`.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "unknown": {
-          "$ref": "#/$defs/UnknownCountry",
-          "default": "allow",
-          "description": "What to do with a client whose country is unknown. Default: admit."
-        }
-      },
-      "type": "object"
     },
     "Crop": {
       "additionalProperties": false,
@@ -4024,28 +3744,10 @@
           "description": "Fill name, description, category, tags, guide id and logo that the stream leaves\nunset.",
           "type": "boolean"
         },
-        "packages": {
-          "description": "Also fill `packages` from the package names of the upstream (only sent when the\nupstream shares `packages` with this server). Off by default: package names decide who\nmay watch here, so turning this on trusts the upstream with local admission.",
-          "type": "boolean"
-        },
         "preview": {
           "default": true,
           "description": "Take over the preview picture.",
           "type": "boolean"
-        }
-      },
-      "type": "object"
-    },
-    "GeoIpSettings": {
-      "additionalProperties": false,
-      "description": "`settings.geoip`. gammity ships no database and never downloads one: you supply a MaxMind\nDB file (GeoLite2-Country or GeoLite2-City from MaxMind, which needs a free account and\naccepts a licence, or the DB-IP Lite country database, licensed CC BY).",
-      "properties": {
-        "database": {
-          "description": "Path of the `.mmdb` file, for example `/var/lib/gammity/GeoLite2-Country.mmdb`. A\nrelative path is resolved against the directory of the config file. The file is read into\nmemory and read again when it changes (checked every 10 minutes and on every config reload).",
-          "type": [
-            "string",
-            "null"
-          ]
         }
       },
       "type": "object"
@@ -5775,6 +5477,17 @@
         }
       ]
     },
+    "IpRule": {
+      "description": "An IP allow-list entry: a single address, a network in CIDR notation or an inclusive range `start-end` (same address family).",
+      "examples": [
+        "192.168.1.10",
+        "10.0.0.0/24",
+        "2001:db8::/32",
+        "10.0.0.5-10.0.0.20",
+        "2001:db8::1-2001:db8::ff"
+      ],
+      "type": "string"
+    },
     "Languages": {
       "additionalProperties": false,
       "description": "Which languages to keep, most preferred first.",
@@ -5910,7 +5623,7 @@
               "type": "null"
             }
           ],
-          "description": "Only streams that match this selector (by id, category, tag or package name; a stream\nmatches when any list names it). Absent: every stream of the catalogue."
+          "description": "Only streams that match this selector (by id, category or tag; a stream\nmatches when any list names it). Absent: every stream of the catalogue."
         },
         "mirror": {
           "$ref": "#/$defs/GammityMirror",
@@ -5952,9 +5665,9 @@
       "description": "One peer: another gammity (or anything speaking the link protocol) that may read streams\nof this server with its own key.",
       "properties": {
         "allow": {
-          "description": "Addresses the peer may connect from (CIDR, after `http.trusted_proxies`); empty: any.",
+          "description": "Addresses the peer may connect from (addresses, CIDR networks or ranges, after `http.trusted_proxies`); empty: any.",
           "items": {
-            "$ref": "#/$defs/Cidr"
+            "$ref": "#/$defs/IpRule"
           },
           "type": "array"
         },
@@ -5997,7 +5710,7 @@
             "preview",
             "dvr"
           ],
-          "description": "What the peer may read of a granted stream. Default: `ts`, `meta`, `epg`, `preview`,\n`dvr`; `dvr_mirror` (raw archive copy) and `packages` (package names in the\nmetadata) must be named explicitly.",
+          "description": "What the peer may read of a granted stream. Default: `ts`, `meta`, `epg`, `preview`,\n`dvr`; `dvr_mirror` (raw archive copy) must be named explicitly.",
           "items": {
             "$ref": "#/$defs/LinkShare"
           },
@@ -6037,7 +5750,7 @@
     },
     "LinkSelector": {
       "additionalProperties": false,
-      "description": "Streams by id, category, tag or package: a stream matches when any list names it. An\nempty selector matches nothing.",
+      "description": "Streams by id, category or tag: a stream matches when any list names it. An\nempty selector matches nothing.",
       "properties": {
         "categories": {
           "description": "Stream categories (`streams[].category`).",
@@ -6048,13 +5761,6 @@
         },
         "ids": {
           "description": "Stream ids.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "packages": {
-          "description": "Package names (`streams[].packages`).",
           "items": {
             "type": "string"
           },
@@ -6101,11 +5807,6 @@
         {
           "const": "dvr_mirror",
           "description": "The raw archive (bulk copy); never part of the default.",
-          "type": "string"
-        },
-        {
-          "const": "packages",
-          "description": "Package names in the metadata; never part of the default.",
           "type": "string"
         }
       ]
@@ -8420,32 +8121,6 @@
         }
       ]
     },
-    "Package": {
-      "additionalProperties": false,
-      "description": "A package (subscription group). Streams join a package by listing its id in\n`streams[].packages`; that works without an entry here too (a plain name). An entry adds a\ndisplay name and country rules.",
-      "properties": {
-        "countries": {
-          "$ref": "#/$defs/CountryRules",
-          "default": {},
-          "description": "Country rules of the package (GeoIP, see `settings.geoip`). When at least one package\nof a stream defines rules, the client must pass the rules of at least one of them, on\ntop of the country rules of the stream's access policy."
-        },
-        "id": {
-          "description": "The package name `streams[].packages` and the access backends use. Unique.",
-          "type": "string"
-        },
-        "name": {
-          "description": "Display name for the dashboard.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "id"
-      ],
-      "type": "object"
-    },
     "PassDrop": {
       "description": "Pass or drop a table.",
       "oneOf": [
@@ -8609,91 +8284,36 @@
     },
     "PlayPolicy": {
       "additionalProperties": false,
-      "description": "Access policy for stream delivery.",
+      "description": "Access policy for stream delivery. The checks run in this order and the first refusal\nwins: the `allow` list, `require`, then the `backend`. See `docs/auth-backend.md`.",
       "properties": {
         "allow": {
-          "description": "Networks that may play. Empty means everyone (subject to `deny` and `require`).",
+          "description": "Addresses that may connect: single addresses, networks (`10.0.0.0/24`) and ranges\n(`10.0.0.5-10.0.0.20`), IPv4 and IPv6. Empty means everyone.",
           "items": {
-            "$ref": "#/$defs/Cidr"
+            "$ref": "#/$defs/IpRule"
           },
           "type": "array"
         },
         "backend": {
-          "description": "Id of an entry in `auth.backends` that must also admit the client. It is asked after\nthe address lists and `require` admitted the client.",
+          "description": "Id of an entry in `auth.backends` that must also admit the client. It is asked after\nthe allow list and `require` admitted the client.",
           "type": [
             "string",
             "null"
           ]
         },
-        "countries": {
-          "$ref": "#/$defs/CountryRules",
-          "default": {},
-          "description": "Country rules, checked with the address lists (GeoIP; needs `settings.geoip`). See\n`docs/auth-backend.md`."
-        },
-        "deny": {
-          "description": "Networks that may never play. Wins over `allow`.",
-          "items": {
-            "$ref": "#/$defs/Cidr"
-          },
-          "type": "array"
-        },
-        "promo": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Promo"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Where a refused HTTP client (HTTP-TS, HLS, DASH) is sent instead of getting a 401 or\n403. Not used for SRT clients, publishers and XMLTV exports."
-        },
         "require": {
           "$ref": "#/$defs/PlayRequire",
           "default": "none",
           "description": "What the client must present."
-        },
-        "token_bind_ip": {
-          "description": "Bind tokens to the client IP address.",
-          "type": "boolean"
-        },
-        "token_format": {
-          "$ref": "#/$defs/TokenFormat",
-          "default": "gammity",
-          "description": "How `require: \"token\"` tokens are built and checked. See `docs/auth-backend.md`."
-        },
-        "token_secret": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Secret"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "HMAC secret for tokens (required when `require` is `token`)."
-        },
-        "token_ttl_s": {
-          "default": 3600,
-          "description": "Lifetime of a token in seconds.",
-          "format": "uint32",
-          "minimum": 1,
-          "type": "integer"
         }
       },
       "type": "object"
     },
     "PlayRequire": {
-      "description": "What a client must present to receive a stream.",
+      "description": "What a client must present to receive a stream (besides the allow list and the backend).",
       "oneOf": [
         {
           "const": "none",
-          "description": "Nothing beyond the allow/deny lists.",
-          "type": "string"
-        },
-        {
-          "const": "token",
-          "description": "A valid signed token in the URL.",
+          "description": "Nothing beyond the allow list.",
           "type": "string"
         },
         {
@@ -8990,27 +8610,6 @@
           "$ref": "#/$defs/Timestamps",
           "default": "continuous",
           "description": "Output timestamps across input switches: `continuous` rebases PCR, PTS and DTS on a\nswitch so the timeline runs on without a jump (players and HLS see no discontinuity);\n`passthrough` keeps every input's own clock and flags a switch with the\n`discontinuity_indicator`."
-        }
-      },
-      "type": "object"
-    },
-    "Promo": {
-      "additionalProperties": false,
-      "description": "Where a refused HTTP client is redirected (HTTP status 302). Exactly one of `stream` and\n`url` is set.",
-      "properties": {
-        "stream": {
-          "description": "Id of a stream whose HTTP-TS output is the promo (for example a \"subscribe now\"\nloop). The promo stream's own access policy never redirects.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "url": {
-          "description": "An absolute `http://` or `https://` URL, or a path starting with `/`.",
-          "type": [
-            "string",
-            "null"
-          ]
         }
       },
       "type": "object"
@@ -9943,11 +9542,6 @@
           "minimum": 1,
           "type": "integer"
         },
-        "geoip": {
-          "$ref": "#/$defs/GeoIpSettings",
-          "default": {},
-          "description": "GeoIP: the country of a client, for the country rules of access policies and the\nstatistics. See `docs/auth-backend.md`."
-        },
         "manual_ad_breaks": {
           "description": "Allow operators to start and end ad breaks by hand: the \"Ad break now\" and \"Return now\"\ncontrols on a stream page and `POST /api/v1/streams/{id}/scte35`. Off by default; a\nstream also needs `processing.scte35.insert`. Applies live.",
           "type": "boolean"
@@ -10210,15 +9804,8 @@
             "null"
           ]
         },
-        "packages": {
-          "description": "Packages (of the backend) this token is valid for.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
         "streams": {
-          "description": "Streams this token is valid for. With `packages` also empty: all streams.",
+          "description": "Streams this token is valid for. Empty: all streams.",
           "items": {
             "type": "string"
           },
@@ -10258,13 +9845,6 @@
           "description": "User name.",
           "type": "string"
         },
-        "packages": {
-          "description": "Packages (of the backend) this user may access.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
         "password": {
           "anyOf": [
             {
@@ -10277,7 +9857,7 @@
           "description": "Password for clients that log in with name and password. Without it only a gammity\nuser of this name (dashboard session or API token) matches."
         },
         "streams": {
-          "description": "Streams this user may access. With `packages` also empty: all streams.",
+          "description": "Streams this user may access. Empty: all streams.",
           "items": {
             "type": "string"
           },
@@ -10388,13 +9968,6 @@
           "description": "Outputs.",
           "items": {
             "$ref": "#/$defs/Output"
-          },
-          "type": "array"
-        },
-        "packages": {
-          "description": "Packages (subscription groups) this stream belongs to. A static or middleware\nbackend admits a client whose entry lists packages only when the stream is in one of\nthem; entries without `streams` and `packages` stay valid for every stream.",
-          "items": {
-            "type": "string"
           },
           "type": "array"
         },
@@ -11270,31 +10843,6 @@
         "key"
       ],
       "type": "object"
-    },
-    "TokenFormat": {
-      "description": "Format of the signed tokens of `require: \"token\"`.\n\nAll formats are checked in constant time and refuse expired tokens; `token_bind_ip`\nbinds a token to the client address in every format. The exact inputs of each hash are in\n`docs/auth-backend.md`.",
-      "oneOf": [
-        {
-          "const": "gammity",
-          "description": "`?token=<hex HMAC-SHA256(secret, \"stream|expires[|ip]\")>&expires=<unix>`; made by\n`gammity token sign`. The stream id is signed, so one token opens every URL of the\nstream.",
-          "type": "string"
-        },
-        {
-          "const": "md5_secret_path_expiry",
-          "description": "`?token=<hex MD5(secret + path + expires[ + ip])>&expires=<unix>`: the plain\n\"secret, path, expiry\" scheme used by many CDN-style setups.",
-          "type": "string"
-        },
-        {
-          "const": "nginx_secure_link_md5",
-          "description": "nginx `ngx_http_secure_link_module` (`secure_link_md5`): `?md5=<base64url\nMD5(expires + path[ + ip] + \" \" + secret)>&expires=<unix>`.",
-          "type": "string"
-        },
-        {
-          "const": "flussonic_sha1",
-          "description": "Flussonic style: `?token=<SHA1 hex>-<salt>-<endtime>-<starttime>` where the hash is\n`SHA1(stream + [ip] + starttime + endtime + secret + salt)`.",
-          "type": "string"
-        }
-      ]
     },
     "ToneBurst": {
       "description": "Tone burst position.",
@@ -12213,21 +11761,6 @@
       ],
       "description": "The satellite position of a Unicable tuner."
     },
-    "UnknownCountry": {
-      "description": "What happens to a client whose country is not known: a private or loopback address, an\naddress the GeoIP database does not list, or no GeoIP database at all.",
-      "oneOf": [
-        {
-          "const": "allow",
-          "description": "Admit the client.",
-          "type": "string"
-        },
-        {
-          "const": "deny",
-          "description": "Refuse the client.",
-          "type": "string"
-        }
-      ]
-    },
     "UpdateSettings": {
       "additionalProperties": false,
       "description": "`settings.update`: updates started from the API (AD-73).",
@@ -12250,7 +11783,7 @@
         "allow": {
           "description": "Networks the user may log in from. Empty means anywhere.",
           "items": {
-            "$ref": "#/$defs/Cidr"
+            "$ref": "#/$defs/IpRule"
           },
           "type": "array"
         },
@@ -12785,13 +12318,6 @@
       "description": "Multiplexes: several streams combined into one constant-bitrate MPTS.",
       "items": {
         "$ref": "#/$defs/Multiplex"
-      },
-      "type": "array"
-    },
-    "packages": {
-      "description": "Packages (subscription groups): a display name and country rules for the names that\n`streams[].packages` use. Optional: a package name works without an entry here.",
-      "items": {
-        "$ref": "#/$defs/Package"
       },
       "type": "array"
     },

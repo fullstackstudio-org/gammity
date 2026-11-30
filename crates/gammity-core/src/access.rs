@@ -122,10 +122,6 @@ pub struct AccessRequest {
     pub protocol: AccessProtocol,
     /// Client address (after trusted-proxy handling); `None` when unknown.
     pub ip: Option<IpAddr>,
-    /// ISO 3166-1 alpha-2 country of [`AccessRequest::ip`] (GeoIP), upper case. Filled in by
-    /// the policy decider, never by the caller: `None` when the address has no known country
-    /// (private, not listed) or no GeoIP database is loaded.
-    pub country: Option<String>,
     /// `User-Agent` of an HTTP client.
     pub user_agent: Option<String>,
     /// Value of the `token` query parameter, if any.
@@ -162,7 +158,6 @@ impl AccessRequest {
             output,
             protocol,
             ip: None,
-            country: None,
             user_agent: None,
             token: None,
             query: Vec::new(),
@@ -216,7 +211,6 @@ impl fmt::Debug for AccessRequest {
             .field("output", &self.output)
             .field("protocol", &self.protocol)
             .field("ip", &self.ip)
-            .field("country", &self.country)
             .field("user", &self.user)
             .field("token", &self.token.as_ref().map(|_| "***"))
             .field("session_id", &self.session_id)
@@ -276,6 +270,35 @@ pub enum DenyKind {
     Unauthorized,
     /// The client is not allowed (HTTP 403).
     Forbidden,
+    /// The backend answered 404: the stream is not offered to this client.
+    NotFound,
+    /// The backend answered 429: the client has to wait.
+    TooManyRequests,
+}
+
+impl DenyKind {
+    /// The HTTP status a refused HTTP client gets.
+    #[must_use]
+    pub fn http_status(self) -> u16 {
+        match self {
+            Self::Unauthorized => 401,
+            Self::Forbidden => 403,
+            Self::NotFound => 404,
+            Self::TooManyRequests => 429,
+        }
+    }
+
+    /// The refusal for the status of a 4xx answer of an access backend: 401, 403, 404 and 429
+    /// are passed on, every other 4xx is a plain 403.
+    #[must_use]
+    pub fn from_backend_status(status: u16) -> Self {
+        match status {
+            401 => Self::Unauthorized,
+            404 => Self::NotFound,
+            429 => Self::TooManyRequests,
+            _ => Self::Forbidden,
+        }
+    }
 }
 
 /// The answer of a decider.
@@ -294,9 +317,6 @@ pub struct Decision {
     /// Ask the decider again this often while the session runs; a refusal closes the
     /// session with [`REASON_ACCESS_REVOKED`]. Ignored when `allow` is false.
     pub recheck: Option<Duration>,
-    /// Where an HTTP client that is refused should be sent instead of getting a 401/403
-    /// (the `promo` of the policy). Ignored when `allow` is true.
-    pub redirect: Option<String>,
 }
 
 impl Decision {
@@ -310,7 +330,6 @@ impl Decision {
             max_duration: None,
             deny: DenyKind::Forbidden,
             recheck: None,
-            redirect: None,
         }
     }
 
@@ -326,6 +345,12 @@ impl Decision {
         Self::deny(DenyKind::Unauthorized, reason)
     }
 
+    /// Refuse the client with the given kind of refusal.
+    #[must_use]
+    pub fn refused(kind: DenyKind, reason: impl Into<String>) -> Self {
+        Self::deny(kind, reason)
+    }
+
     fn deny(deny: DenyKind, reason: impl Into<String>) -> Self {
         Self {
             allow: false,
@@ -334,7 +359,6 @@ impl Decision {
             max_duration: None,
             deny,
             recheck: None,
-            redirect: None,
         }
     }
 

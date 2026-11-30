@@ -74,9 +74,6 @@ pub struct LinkStreamMeta {
     /// Logo, only as an absolute `http(s)` URL (a file path never travels).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub logo_url: Option<String>,
-    /// Package names, only with the `packages` share.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub packages: Vec<String>,
 }
 
 /// What a stream is doing now.
@@ -281,9 +278,6 @@ pub struct LinkCatalogueEntry {
     /// Tags (with the `meta` share).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
-    /// Package names (with the `packages` share).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub packages: Vec<String>,
     /// The peer may read the guide of the stream.
     pub epg: bool,
     /// The peer may read the preview picture.

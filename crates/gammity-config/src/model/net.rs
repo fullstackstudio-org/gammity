@@ -117,6 +117,103 @@ impl JsonSchema for Cidr {
     }
 }
 
+/// One entry of an IP allow list: a single address (`192.0.2.7`), a network in CIDR notation
+/// (`10.0.0.0/24`, `2001:db8::/32`) or an inclusive range (`10.0.0.5-10.0.0.20`,
+/// `2001:db8::1-2001:db8::ff`). Both ends of a range are of the same family and the start is
+/// not above the end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IpRule {
+    /// A single address or a network.
+    Net(Cidr),
+    /// An inclusive range of addresses.
+    Range(IpAddr, IpAddr),
+}
+
+impl IpRule {
+    /// Whether `ip` is matched by this entry. Different address families never match.
+    #[must_use]
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        match self {
+            Self::Net(net) => net.contains(ip),
+            Self::Range(IpAddr::V4(a), IpAddr::V4(b)) => {
+                matches!(ip, IpAddr::V4(ip) if *a <= ip && ip <= *b)
+            }
+            Self::Range(IpAddr::V6(a), IpAddr::V6(b)) => {
+                matches!(ip, IpAddr::V6(ip) if *a <= ip && ip <= *b)
+            }
+            Self::Range(..) => false,
+        }
+    }
+}
+
+impl From<Cidr> for IpRule {
+    fn from(net: Cidr) -> Self {
+        Self::Net(net)
+    }
+}
+
+impl FromStr for IpRule {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let s = s.trim();
+        let Some((a, b)) = s.split_once('-') else {
+            return s.parse::<Cidr>().map(Self::Net);
+        };
+        let start: IpAddr = a
+            .trim()
+            .parse()
+            .map_err(|_| format!("invalid start address in the range {s:?}"))?;
+        let end: IpAddr = b
+            .trim()
+            .parse()
+            .map_err(|_| format!("invalid end address in the range {s:?}"))?;
+        if start.is_ipv4() != end.is_ipv4() {
+            return Err(format!("the range {s:?} mixes an IPv4 and an IPv6 address"));
+        }
+        if start > end {
+            return Err(format!("the range {s:?} starts after it ends"));
+        }
+        Ok(Self::Range(start, end))
+    }
+}
+
+impl fmt::Display for IpRule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Net(net) => write!(f, "{net}"),
+            Self::Range(a, b) => write!(f, "{a}-{b}"),
+        }
+    }
+}
+
+impl Serialize for IpRule {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for IpRule {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(de::Error::custom)
+    }
+}
+
+impl JsonSchema for IpRule {
+    fn schema_name() -> Cow<'static, str> {
+        "IpRule".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "string",
+            "description": "An IP allow-list entry: a single address, a network in CIDR notation or an inclusive range `start-end` (same address family).",
+            "examples": ["192.168.1.10", "10.0.0.0/24", "2001:db8::/32", "10.0.0.5-10.0.0.20", "2001:db8::1-2001:db8::ff"]
+        })
+    }
+}
+
 /// RTP encapsulation of a UDP input: `"auto"` (detect), `true` or `false`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RtpMode {
@@ -209,6 +306,49 @@ mod tests {
         assert!("10.0.0.0/33".parse::<Cidr>().is_err());
         assert!("nope".parse::<Cidr>().is_err());
         assert!("10.0.0.0/x".parse::<Cidr>().is_err());
+    }
+
+    #[test]
+    fn ip_rules_take_addresses_networks_and_ranges() {
+        let host: IpRule = "192.0.2.7".parse().unwrap();
+        assert!(host.contains("192.0.2.7".parse().unwrap()));
+        assert!(!host.contains("192.0.2.8".parse().unwrap()));
+        let net: IpRule = "10.0.0.0/24".parse().unwrap();
+        assert!(net.contains("10.0.0.200".parse().unwrap()));
+        assert!(!net.contains("10.0.1.1".parse().unwrap()));
+        let range: IpRule = "10.0.0.5-10.0.0.20".parse().unwrap();
+        for (ip, inside) in [
+            ("10.0.0.4", false),
+            ("10.0.0.5", true),
+            ("10.0.0.20", true),
+            ("10.0.0.21", false),
+        ] {
+            assert_eq!(range.contains(ip.parse().unwrap()), inside, "{ip}");
+        }
+        assert!(!range.contains("::1".parse().unwrap()));
+        assert_eq!(range.to_string(), "10.0.0.5-10.0.0.20");
+        let v6: IpRule = "2001:db8::1-2001:db8::ff".parse().unwrap();
+        assert!(v6.contains("2001:db8::80".parse().unwrap()));
+        assert!(!v6.contains("2001:db8::100".parse().unwrap()));
+        assert!(!v6.contains("10.0.0.6".parse().unwrap()));
+        let v6net: IpRule = "2001:db8::/32".parse().unwrap();
+        assert!(v6net.contains("2001:db8:5::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn ip_rules_reject_bad_ranges() {
+        for bad in [
+            "10.0.0.9-10.0.0.1",
+            "10.0.0.1-::2",
+            "10.0.0.1-",
+            "-10.0.0.1",
+            "10.0.0.1-nope",
+            "10.0.0.0/33",
+        ] {
+            assert!(bad.parse::<IpRule>().is_err(), "{bad}");
+        }
+        // A single-address range is fine.
+        assert!("10.0.0.1-10.0.0.1".parse::<IpRule>().is_ok());
     }
 
     #[test]

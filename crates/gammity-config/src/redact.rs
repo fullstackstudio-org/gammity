@@ -4,10 +4,10 @@
 //! `GET /config` (and every other API answer that carries a piece of the config) shows every
 //! secret as the placeholder [`REDACTED`] (`"***"`):
 //!
-//! - the values of the keys in [`SECRET_KEYS`] (`passphrase`, `token_secret`, `password`,
+//! - the values of the keys in [`SECRET_KEYS`] (`passphrase`, `password`,
 //!   `password_hash`, `token`, `token_hash`, `des_key`, `key`, `bot_token`, `secret`,
 //!   `previous_secret`, `next_secret`, `previous_key`), and every element
-//!   of a list under such a key (`token_deny`); a `tls` object holds no secrets (its `key` is
+//!   of a list under such a key; a `tls` object holds no secrets (its `key` is
 //!   a file path),
 //! - the `url` of a Slack exporter as a whole (the path of an incoming webhook is its secret),
 //! - the key material of `descramble` and `scramble` objects (`key`, `esw`, `id`; these names
@@ -23,7 +23,7 @@
 //! [`restore`] replaces every placeholder by the value stored at the same place in the running
 //! config, so a form that never saw a secret does not erase it. "The same place" follows the
 //! path, with list entries matched by their `id` (or `name` when they have no `id`); entries
-//! without either (the tokens of a static access backend, the elements of `token_deny`) are
+//! without either (the tokens of a static access backend) are
 //! matched by position, which is only accepted when the list kept or grew its length (new
 //! entries are appended after the stored ones; removing an entry makes the remaining
 //! placeholders ambiguous, so they are errors and the client re-enters them). The secrets of
@@ -43,13 +43,11 @@ pub const REDACTED: &str = "***";
 /// Keys whose value is a secret: a string, or a list of strings that are all secrets.
 pub const SECRET_KEYS: &[&str] = &[
     "passphrase",
-    "token_secret",
     "password",
     "password_hash",
     "token",
     "token_hash",
     "des_key",
-    "token_deny",
     "key",
     "bot_token",
     "secret",
@@ -544,7 +542,7 @@ mod tests {
 
     fn sample() -> Value {
         json!({
-            "auth": { "play": { "token_secret": "s3cret" } },
+            "auth": { "backends": [{ "type": "static", "id": "l", "tokens": [{ "token": "s3cret" }] }] },
             "users": [
                 { "name": "ann", "password_hash": "$argon2id$hash-ann", "role": "admin" },
                 { "name": "bob", "password_hash": "$argon2id$hash-bob", "role": "observer" }
@@ -566,7 +564,7 @@ mod tests {
     fn redact_hides_secrets_and_keeps_env_references() {
         let mut v = sample();
         redact(&mut v);
-        assert_eq!(v["auth"]["play"]["token_secret"], REDACTED);
+        assert_eq!(v["auth"]["backends"][0]["tokens"][0]["token"], REDACTED);
         assert_eq!(v["users"][0]["password_hash"], REDACTED);
         let input = &v["streams"][0]["inputs"][0];
         assert_eq!(input["url"], "http://***@example.invalid/x?y=***");
@@ -696,12 +694,10 @@ mod tests {
 
     #[test]
     fn appended_entries_keep_the_stored_ones_by_position() {
-        let original = json!({ "auth": { "token_deny": ["a", "b"] },
-            "tokens": [{ "token": "t1" }, { "token": "t2" }] });
-        let mut grown = json!({ "auth": { "token_deny": ["***", "***", "new"] },
+        let original = json!({ "tokens": [{ "token": "t1" }, { "token": "t2" }] });
+        let mut grown = json!({
             "tokens": [{ "token": "***" }, { "token": "***" }, { "token": "t3" }] });
         assert!(restore(&mut grown, &original, "").is_empty());
-        assert_eq!(grown["auth"]["token_deny"], json!(["a", "b", "new"]));
         assert_eq!(grown["tokens"][1]["token"], "t2");
         assert_eq!(grown["tokens"][2]["token"], "t3");
     }
@@ -772,37 +768,19 @@ mod tests {
     }
 
     #[test]
-    fn query_maps_and_token_deny_are_secrets() {
+    fn query_maps_are_secrets() {
         let original = json!({ "auth": {
-            "token_deny": ["revoked-1", "${env:REVOKED}", "revoked-2"],
             "backends": [{ "type": "flussonic", "id": "m", "url": "http://m.invalid/",
                            "query": { "api_key": "k-1", "env": "${env:K}" } }]
         } });
         let mut v = original.clone();
         redact(&mut v);
-        assert_eq!(
-            v["auth"]["token_deny"],
-            json!(["***", "${env:REVOKED}", "***"])
-        );
         assert_eq!(v["auth"]["backends"][0]["query"]["api_key"], REDACTED);
         assert_eq!(v["auth"]["backends"][0]["query"]["env"], "${env:K}");
-        assert_eq!(
-            placeholders(&v),
-            [
-                "auth.backends[0].query.api_key",
-                "auth.token_deny[0]",
-                "auth.token_deny[2]"
-            ]
-        );
+        assert_eq!(placeholders(&v), ["auth.backends[0].query.api_key"]);
         let mut back = v.clone();
         assert!(restore(&mut back, &original, "").is_empty());
         assert_eq!(back, original);
-        // A deny list that changed its length cannot be matched by position.
-        let mut shorter = v.clone();
-        shorter["auth"]["token_deny"] = json!(["***", "new"]);
-        let issues = restore(&mut shorter, &original, "");
-        assert_eq!(issues.len(), 1);
-        assert_eq!(issues[0].path, "auth.token_deny[0]");
     }
 
     /// A step on the way from the root of the config to a value.

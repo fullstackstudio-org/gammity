@@ -75,11 +75,7 @@ impl Validator {
             self.link_share(&format!("{base}.share"), &peer.share);
             if let LinkStreams::Selector(sel) = &peer.streams {
                 let path = format!("{base}.streams");
-                if sel.ids.is_empty()
-                    && sel.categories.is_empty()
-                    && sel.tags.is_empty()
-                    && sel.packages.is_empty()
-                {
+                if sel.is_empty() {
                     self.warn(&path, "the selector is empty: the peer sees no stream");
                 }
                 for (k, id) in sel.ids.iter().enumerate() {

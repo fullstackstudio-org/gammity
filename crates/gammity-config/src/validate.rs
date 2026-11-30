@@ -11,13 +11,13 @@ use std::{
 
 use crate::{
     model::{
-        AuthBackend, Config, CountryRules, EpgChannels, EpgDefaults, EpgExport, EpgServices,
-        EpgSource, EpgSourceType, FileInput, HlsContainer, HlsInput, HlsLowLatency, HlsOutput,
-        HttpAuthBackend, HttpInput, Input, ListenerRole, MiddlewareAuthBackend, Output, PidLayout,
-        PlayPolicy, PlayRequire, PreviewMode, Processing, Promo, PsiMode, RtmpOutputMode,
-        RtspInput, RtspTransport, SCHEMA_VERSION, ServiceInfo, SrtInput, SrtMode, SrtOutput,
-        StaticAuthBackend, Stream, StreamEpg, SubtitleFormat, SubtitleInsert, SubtitleTrack,
-        SubtitleTracks, Subtitles, UdpInput, UdpOutput,
+        AuthBackend, Config, EpgChannels, EpgDefaults, EpgExport, EpgServices, EpgSource,
+        EpgSourceType, FileInput, HlsContainer, HlsInput, HlsLowLatency, HlsOutput,
+        HttpAuthBackend, HttpInput, Input, ListenerRole, Output, PidLayout, PlayPolicy,
+        PlayRequire, PreviewMode, Processing, PsiMode, RtmpOutputMode, RtspInput, RtspTransport,
+        SCHEMA_VERSION, ServiceInfo, SrtInput, SrtMode, SrtOutput, StaticAuthBackend, Stream,
+        StreamEpg, SubtitleFormat, SubtitleInsert, SubtitleTrack, SubtitleTracks, Subtitles,
+        UdpInput, UdpOutput,
     },
     secret::{Secret, SecretKind},
 };
@@ -165,14 +165,8 @@ struct Validator {
     backend_ids: Vec<String>,
     /// Stream ids, for the stream lists of static backends.
     stream_ids: Vec<String>,
-    /// Packages declared by streams (`streams[].packages`).
-    stream_packages: Vec<String>,
-    /// `(stream id, path of its first enabled HTTP-TS output)`, for `promo.stream`.
-    promo_targets: Vec<(String, Option<String>)>,
     /// `(id, enabled)` of `adapters`, for the `adapter` references of `dvb` inputs.
     adapter_ids: Vec<(String, bool)>,
-    /// Whether `settings.geoip.database` is set (country rules need it).
-    geoip_configured: bool,
     /// `(id, rendition ids, enabled)` of `transcoders`, for the `transcode` inputs.
     transcoders: Vec<(String, Vec<String>, bool)>,
     /// `(id, enabled)` of `link.upstreams`, for the `from` of `gammity` inputs.
@@ -335,7 +329,6 @@ impl Validator {
                 ),
             );
         }
-        self.geoip_configured = c.settings.geoip.database.is_some();
         self.settings(c);
         self.http(c);
         self.auth(c);
@@ -348,7 +341,6 @@ impl Validator {
         self.transcoder_index(c);
         self.link_upstream_index(c);
         self.streams(c);
-        self.packages(c);
         self.multiplexes(c);
         self.ui(c);
         self.outputs_across_streams(c);
@@ -380,13 +372,6 @@ impl Validator {
         self.min("settings.preview_concurrency", s.preview_concurrency, 1);
         if s.ffmpeg_path.as_deref().is_some_and(str::is_empty) {
             self.error("settings.ffmpeg_path", "must not be empty");
-        }
-        if s.geoip
-            .database
-            .as_deref()
-            .is_some_and(|d| d.trim().is_empty())
-        {
-            self.error("settings.geoip.database", "must not be empty");
         }
         let f = &s.failover;
         self.min("settings.failover.down_after_s", f.down_after_s, 1);
@@ -479,31 +464,6 @@ impl Validator {
         self.min("auth.session_ttl_s", a.session_ttl_s, 1);
         self.min("auth.login_rate_limit", a.login_rate_limit, 1);
         self.stream_ids = c.streams.iter().map(|s| s.id.clone()).collect();
-        self.stream_packages = c
-            .streams
-            .iter()
-            .flat_map(|s| s.packages.iter().cloned())
-            .collect();
-        self.promo_targets = c
-            .streams
-            .iter()
-            .map(|s| {
-                let path = s.outputs.iter().find_map(|o| match o {
-                    Output::HttpTs(h) if h.enabled => {
-                        Some(h.path.clone().unwrap_or_else(|| format!("/play/{}", s.id)))
-                    }
-                    _ => None,
-                });
-                (s.id.clone(), path)
-            })
-            .collect();
-        for (i, secret) in a.token_deny.iter().enumerate() {
-            let path = format!("auth.token_deny[{i}]");
-            self.secret(&path, secret);
-            if secret.literal().is_some_and(str::is_empty) {
-                self.error(&path, "must not be empty");
-            }
-        }
         self.backends(&a.backends);
         self.play_policy("auth.play", &a.play);
         self.publish_policy("auth.publish", &a.publish);
@@ -568,9 +528,6 @@ impl Validator {
             match b {
                 AuthBackend::Http(h) => self.http_backend(&base, h),
                 AuthBackend::Static(s) => self.static_backend(&base, s),
-                AuthBackend::Ministra(m) | AuthBackend::Smarty(m) | AuthBackend::Iptvportal(m) => {
-                    self.middleware_backend(&base, m);
-                }
             }
         }
         self.backend_ids = backends.iter().map(|b| b.id().to_owned()).collect();
@@ -603,6 +560,12 @@ impl Validator {
             }
             self.secret(&path, value);
         }
+        if h.on_error == crate::model::AuthOnError::Allow {
+            self.warn(
+                &format!("{base}.on_error"),
+                "\"allow\" admits every client while the backend is down",
+            );
+        }
         if h.recheck_s > 0 && h.recheck_s < 5 {
             self.warn(
                 &format!("{base}.recheck_s"),
@@ -611,63 +574,7 @@ impl Validator {
         }
     }
 
-    fn middleware_backend(&mut self, base: &str, m: &MiddlewareAuthBackend) {
-        if !is_http_url(&m.url) {
-            self.error(&format!("{base}.url"), URL_RULE);
-        }
-        self.range(
-            &format!("{base}.timeout_ms"),
-            m.timeout_ms.into(),
-            1,
-            60_000,
-        );
-        self.range(
-            &format!("{base}.max_concurrency"),
-            m.max_concurrency.into(),
-            1,
-            1024,
-        );
-        for (name, value) in &m.query {
-            let path = format!("{base}.query.{name}");
-            if name.is_empty() {
-                self.error(&path, "parameter name must not be empty");
-            }
-            self.secret(&path, value);
-        }
-        for (name, value) in &m.headers {
-            let path = format!("{base}.headers.{name}");
-            let valid_name = !name.is_empty()
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
-            if !valid_name {
-                self.error(&path, "not a valid HTTP header name");
-            }
-            self.secret(&path, value);
-        }
-        if m.on_error == crate::model::AuthOnError::Allow {
-            self.warn(
-                &format!("{base}.on_error"),
-                "\"allow\" admits every client while the portal is down",
-            );
-        }
-        if m.recheck_s > 0 && m.recheck_s < 5 {
-            self.warn(
-                &format!("{base}.recheck_s"),
-                "re-checks more often than every 5 s ask the portal for every session that often",
-            );
-        }
-    }
-
     fn static_backend(&mut self, base: &str, s: &StaticAuthBackend) {
-        for (name, streams) in &s.packages {
-            for stream in streams {
-                if !self.stream_ids.iter().any(|id| id == stream) {
-                    let message = self.unknown_stream(stream);
-                    self.warn(&format!("{base}.packages.{name}"), message);
-                }
-            }
-        }
         let mut grants = Vec::new();
         for (i, t) in s.tokens.iter().enumerate() {
             let tbase = format!("{base}.tokens[{i}]");
@@ -675,7 +582,7 @@ impl Validator {
             if t.token.literal().is_some_and(str::is_empty) {
                 self.error(&format!("{tbase}.token"), "must not be empty");
             }
-            grants.push((tbase, &t.streams, &t.packages));
+            grants.push((tbase, &t.streams));
         }
         let mut seen: HashMap<&str, usize> = HashMap::new();
         for (i, u) in s.users.iter().enumerate() {
@@ -694,30 +601,13 @@ impl Validator {
                     self.error(&format!("{ubase}.password"), "must not be empty");
                 }
             }
-            grants.push((ubase, &u.streams, &u.packages));
+            grants.push((ubase, &u.streams));
         }
-        for (path, streams, packages) in grants {
+        for (path, streams) in grants {
             for stream in streams {
                 if !self.stream_ids.iter().any(|id| id == stream) {
                     let message = self.unknown_stream(stream);
                     self.warn(&format!("{path}.streams"), message);
-                }
-            }
-            for package in packages {
-                if !s.packages.contains_key(package)
-                    && !self.stream_packages.iter().any(|p| p == package)
-                {
-                    let mut known: Vec<&str> = s.packages.keys().map(String::as_str).collect();
-                    known.extend(self.stream_packages.iter().map(String::as_str));
-                    known.sort_unstable();
-                    known.dedup();
-                    let message = unknown_reference(
-                        package,
-                        "a package",
-                        "this backend's packages or a stream's access settings",
-                        &known,
-                    );
-                    self.error(&format!("{path}.packages"), message);
                 }
             }
         }
@@ -735,158 +625,19 @@ impl Validator {
         }
     }
 
-    /// A policy for SRT and RTMP publishers: only `allow`, `deny` and `backend` apply.
+    /// A policy for SRT and RTMP publishers: only `allow` and `backend` apply.
     fn publish_policy(&mut self, base: &str, p: &PlayPolicy) {
         self.play_policy(base, p);
-        if p.promo.is_some() {
-            self.warn(
-                &format!("{base}.promo"),
-                "is not used for publishers: they cannot be redirected",
-            );
-        }
         if p.require != PlayRequire::None {
             self.warn(
                 &format!("{base}.require"),
-                "is not enforced for publishers: use allow/deny or a backend",
+                "is not enforced for publishers: use allow or a backend",
             );
         }
     }
 
     fn play_policy(&mut self, base: &str, p: &PlayPolicy) {
         self.policy_backend(base, p);
-        self.min(&format!("{base}.token_ttl_s"), p.token_ttl_s, 1);
-        if let Some(secret) = &p.token_secret {
-            self.secret(&format!("{base}.token_secret"), secret);
-        }
-        if p.require == PlayRequire::Token && p.token_secret.is_none() {
-            self.error(
-                &format!("{base}.token_secret"),
-                "is required when require = \"token\"",
-            );
-        }
-        if p.token_format != crate::model::TokenFormat::Gammity && p.require != PlayRequire::Token {
-            self.warn(
-                &format!("{base}.token_format"),
-                "has no effect unless require = \"token\"",
-            );
-        }
-        if let Some(promo) = &p.promo {
-            self.promo(&format!("{base}.promo"), promo);
-        }
-        self.country_rules(&format!("{base}.countries"), &p.countries);
-    }
-
-    /// Checks the country codes of `rules` and warns when they cannot work.
-    fn country_rules(&mut self, base: &str, rules: &CountryRules) {
-        for (name, list) in [("allow", &rules.allow), ("deny", &rules.deny)] {
-            let mut seen: Vec<&str> = Vec::new();
-            for (k, code) in list.iter().enumerate() {
-                let path = format!("{base}.{name}[{k}]");
-                if code.len() != 2 || !code.bytes().all(|b| b.is_ascii_uppercase()) {
-                    self.error(
-                        &path,
-                        format!(
-                            "{code:?} is not a country code: use the two upper case letters of ISO 3166-1 alpha-2, for example \"NL\""
-                        ),
-                    );
-                } else if seen.contains(&code.as_str()) {
-                    self.error(&path, format!("country {code} is listed twice"));
-                } else {
-                    seen.push(code);
-                }
-            }
-        }
-        for (k, code) in rules.allow.iter().enumerate() {
-            if rules.deny.contains(code) {
-                self.warn(
-                    &format!("{base}.allow[{k}]"),
-                    format!("country {code} is also in deny, which wins"),
-                );
-            }
-        }
-        if !rules.is_empty() && !self.geoip_configured {
-            self.warn(
-                base,
-                "country rules need settings.geoip.database: without a GeoIP database every client counts as unknown",
-            );
-        }
-    }
-
-    /// `packages[]`: unique ids, country rules, and a warning for a package no stream uses.
-    fn packages(&mut self, c: &Config) {
-        let mut seen: Vec<&str> = Vec::new();
-        for (i, package) in c.packages.iter().enumerate() {
-            let base = format!("packages[{i}]");
-            let id = package.id.as_str();
-            if id.is_empty()
-                || id.len() > 64
-                || id.chars().any(|ch| ch.is_control() || ch.is_whitespace())
-            {
-                self.error(
-                    &format!("{base}.id"),
-                    "must be 1 to 64 characters without spaces or control characters",
-                );
-            } else if seen.contains(&id) {
-                self.error(
-                    &format!("{base}.id"),
-                    format!("package {id:?} is listed twice"),
-                );
-            } else {
-                seen.push(id);
-                if !self.stream_packages.iter().any(|p| p == id) {
-                    self.warn(
-                        &format!("{base}.id"),
-                        format!("no stream is in package {id:?}; add it to streams[].packages"),
-                    );
-                }
-            }
-            if package
-                .name
-                .as_deref()
-                .is_some_and(|n| n.trim().is_empty() || n.len() > 128)
-            {
-                self.error(
-                    &format!("{base}.name"),
-                    "must be 1 to 128 characters when set",
-                );
-            }
-            self.country_rules(&format!("{base}.countries"), &package.countries);
-        }
-    }
-
-    fn promo(&mut self, base: &str, promo: &Promo) {
-        match (&promo.stream, &promo.url) {
-            (Some(_), Some(_)) | (None, None) => {
-                self.error(base, "set exactly one of `stream` and `url`");
-            }
-            (Some(stream), None) => match self.promo_targets.iter().find(|(id, _)| id == stream) {
-                None => {
-                    let ids: Vec<&str> = self
-                        .promo_targets
-                        .iter()
-                        .map(|(id, _)| id.as_str())
-                        .collect();
-                    let message = unknown_reference(stream, "a stream", "Streams", &ids);
-                    self.error(&format!("{base}.stream"), message);
-                }
-                Some((_, None)) => self.error(
-                    &format!("{base}.stream"),
-                    format!("stream {stream:?} has no enabled http_ts output to redirect to"),
-                ),
-                Some(_) => {}
-            },
-            (None, Some(url)) => {
-                let path_ok = url.starts_with('/')
-                    && !url.starts_with("//")
-                    && !url.chars().any(|c| c.is_whitespace() || c.is_control());
-                if !path_ok && !is_http_url(url) {
-                    self.error(
-                        &format!("{base}.url"),
-                        "must be an http:// or https:// URL, or a path starting with /",
-                    );
-                }
-            }
-        }
     }
 
     fn logging(&mut self, c: &Config) {
@@ -1252,25 +1003,6 @@ impl Validator {
             }
         }
         self.playlist_fields(base, s);
-        let mut seen_packages: Vec<&str> = Vec::new();
-        for (k, package) in s.packages.iter().enumerate() {
-            let path = format!("{base}.packages[{k}]");
-            if package.is_empty()
-                || package.len() > 64
-                || package
-                    .chars()
-                    .any(|ch| ch.is_control() || ch.is_whitespace())
-            {
-                self.error(
-                    &path,
-                    "must be 1 to 64 characters without spaces or control characters",
-                );
-            } else if seen_packages.contains(&package.as_str()) {
-                self.error(&path, format!("package {package:?} is listed twice"));
-            } else {
-                seen_packages.push(package);
-            }
-        }
         self.stream_image(base, s);
 
         if s.inputs.is_empty() {

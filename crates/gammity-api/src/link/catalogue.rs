@@ -130,11 +130,6 @@ pub fn entry(id: &str, snapshot: &Snapshot, share: ShareSet) -> LinkCatalogueEnt
         name: meta.then(|| f.name.clone()),
         category: f.category.clone().filter(|_| meta),
         tags: if meta { f.tags.clone() } else { Vec::new() },
-        packages: if meta && share.contains(LinkShare::Packages) {
-            f.packages.clone()
-        } else {
-            Vec::new()
-        },
         epg: f.epg.is_some() && share.contains(LinkShare::Epg),
         preview: f.preview.is_some() && share.contains(LinkShare::Preview),
         dvr: f.dvr.is_some()
@@ -227,7 +222,7 @@ mod tests {
     fn snapshot(on_air: bool) -> Snapshot {
         let config: gammity_config::model::Config = serde_json::from_str(
             r#"{ "version": 1, "streams": [ { "id": "ch1", "name": "Channel 1", "category": "tv",
-                "tags": ["hd"], "packages": ["basic"],
+                "tags": ["hd"],
                 "inputs": [{ "type": "udp", "id": "in", "address": "239.255.0.1", "port": 5000 }],
                 "outputs": [{ "type": "preview", "id": "pv" }],
                 "epg": { "source": "s", "channel": "c" } } ] }"#,
@@ -250,7 +245,6 @@ mod tests {
     fn entries_follow_the_share() {
         let all = entry("ch1", &snapshot(true), ShareSet::all());
         assert_eq!(all.name.as_deref(), Some("Channel 1"));
-        assert_eq!(all.packages, vec!["basic"]);
         assert!(
             all.on_air && all.epg && all.preview && !all.dvr,
             "no DVR on this stream"
@@ -261,7 +255,6 @@ mod tests {
             &snapshot(false),
             ShareSet::of(&LinkShare::DEFAULT_PEER),
         );
-        assert!(basics.packages.is_empty(), "package names are opt-in");
         assert!(!basics.on_air);
 
         let bare = entry("ch1", &snapshot(true), ShareSet::of(&[LinkShare::Ts]));

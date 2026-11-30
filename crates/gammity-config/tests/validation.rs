@@ -282,16 +282,6 @@ fn other_missing_references_name_what_is_expected_and_where_it_is_defined() {
         "\"zz\" is not a stream. Pick one of those under Streams (a, b), or add it there first."
     );
 
-    // A promo stream.
-    let mut c = base();
-    c["auth"] = json!({ "play": { "promo": { "stream": "missing" } } });
-    let message = error_message(&c, "auth.play.promo.stream");
-    assert!(
-        message.starts_with("\"missing\" is not a stream."),
-        "{message}"
-    );
-    assert!(message.contains("Streams"), "{message}");
-
     // An access backend.
     let mut c = base();
     c["auth"] = json!({ "play": { "backend": "missing" } });
@@ -301,17 +291,6 @@ fn other_missing_references_name_what_is_expected_and_where_it_is_defined() {
         "{message}"
     );
     assert!(message.contains("Settings \u{2192} Access"), "{message}");
-
-    // A package of a user that no backend or stream defines.
-    let mut c = base();
-    c["auth"] = json!({ "backends": [{
-        "id": "s", "type": "static",
-        "packages": { "basic": ["a"] },
-        "users": [{ "name": "u", "password": "x", "packages": ["gold"] }]
-    }] });
-    let message = error_message(&c, "auth.backends[0].users[0].packages");
-    assert!(message.contains("\"gold\" is not a package"), "{message}");
-    assert!(message.contains("(basic)"), "{message}");
 }
 
 #[test]
@@ -729,8 +708,7 @@ fn auth_backends_are_checked() {
             { "type": "http", "id": "php", "url": "https://auth.example/check.php",
               "method": "POST", "format": "json", "headers": { "X-Key": "${env:GAMMITY_TEST_UNSET_KEY}" } },
             { "type": "static", "id": "list",
-              "packages": { "basic": ["a"] },
-              "tokens": [{ "token": "t0ken-value", "packages": ["basic"], "expires": 4_000_000_000_u64 }],
+              "tokens": [{ "token": "t0ken-value", "streams": ["a"], "expires": 4_000_000_000_u64 }],
               "users": [{ "name": "viewer", "password": "pw-value", "streams": ["a"] }] }
         ],
         "play": { "backend": "php" },
@@ -756,8 +734,8 @@ fn auth_backends_are_checked() {
     bad["auth"]["backends"][0]["headers"] = json!({ "bad header": "x" });
     assert_error(&bad, "auth.backends[0].headers.bad header", "header name");
     let mut bad = c.clone();
-    bad["auth"]["backends"][1]["tokens"][0]["packages"] = json!(["gold"]);
-    assert_error(&bad, "auth.backends[1].tokens[0].packages", "\"gold\"");
+    bad["auth"]["backends"][1]["tokens"][0]["streams"] = json!(["nope"]);
+    assert_warning(&bad, "auth.backends[1].tokens[0].streams", "\"nope\"");
     let mut bad = c.clone();
     bad["auth"]["backends"][1]["users"][0]["streams"] = json!(["nope"]);
     assert_warning(&bad, "auth.backends[1].users[0].streams", "\"nope\"");
@@ -773,7 +751,7 @@ fn auth_backends_are_checked() {
     );
     let mut bad = c.clone();
     stream(&mut bad, 0)["inputs"] = json!([{ "id": "s", "type": "srt", "mode": "listener",
-        "port": 9000, "publish": { "backend": "missing", "require": "token", "token_secret": "x" } }]);
+        "port": 9000, "publish": { "backend": "missing", "require": "user" } }]);
     assert_error(
         &bad,
         "streams[0].inputs[0].publish.backend",
@@ -853,17 +831,6 @@ fn api_tokens_need_a_sha256_hex_hash() {
     assert_error(&c, "api_tokens[0].token_hash", "SHA-256");
     c["api_tokens"] = json!([{ "name": "ci", "token_hash": "a".repeat(64), "role": "observer" }]);
     assert_valid(&c);
-}
-
-#[test]
-fn token_access_needs_a_secret() {
-    let mut c = base();
-    c["auth"] = json!({ "play": { "require": "token" } });
-    assert_error(&c, "auth.play.token_secret", "required");
-    c["auth"] = json!({ "play": { "require": "token", "token_secret": "s3cret-value" } });
-    assert_valid(&c);
-    c["streams"][0]["play"] = json!({ "require": "token" });
-    assert_error(&c, "streams[0].play.token_secret", "required");
 }
 
 #[test]
@@ -1037,114 +1004,6 @@ fn srt_filter_and_bandwidth_options_are_checked() {
     }]);
     c["streams"][0]["outputs"] = json!([]);
     assert_valid(&c);
-}
-
-#[test]
-fn stream_packages_are_checked_and_grant_backend_packages() {
-    let mut c = base();
-    c["auth"] = json!({ "backends": [
-        { "type": "static", "id": "list",
-          "tokens": [{ "token": "t0ken-value", "packages": ["gold"] }] }
-    ] });
-    // `gold` is neither a backend package nor declared by a stream.
-    assert_error(&c, "auth.backends[0].tokens[0].packages", "\"gold\"");
-    // A stream that declares it makes the reference valid.
-    stream(&mut c, 0)["packages"] = json!(["gold"]);
-    assert_valid(&c);
-    stream(&mut c, 0)["packages"] = json!(["gold", "gold"]);
-    assert_error(&c, "streams[0].packages[1]", "listed twice");
-    stream(&mut c, 0)["packages"] = json!(["has space"]);
-    assert_error(&c, "streams[0].packages[0]", "without spaces");
-    stream(&mut c, 0)["packages"] = json!([""]);
-    assert_error(&c, "streams[0].packages[0]", "1 to 64");
-}
-
-#[test]
-fn promo_token_format_and_token_deny_are_checked() {
-    let mut c = base();
-    c["streams"].as_array_mut().unwrap().push(json!({
-        "id": "promo",
-        "inputs": [{ "id": "i", "type": "udp", "address": "239.1.1.2", "port": 5000 }],
-        "outputs": [{ "id": "o", "type": "http_ts", "path": "/promo.ts" }]
-    }));
-    c["auth"] = json!({
-        "play": { "require": "token", "token_secret": "secret-value",
-                  "token_format": "nginx_secure_link_md5", "promo": { "stream": "promo" } },
-        "token_deny": ["revoked-token"]
-    });
-    assert_valid(&c);
-
-    let mut bad = c.clone();
-    bad["auth"]["play"]["promo"] = json!({});
-    assert_error(&bad, "auth.play.promo", "exactly one");
-    let mut bad = c.clone();
-    bad["auth"]["play"]["promo"] = json!({ "stream": "promo", "url": "/x" });
-    assert_error(&bad, "auth.play.promo", "exactly one");
-    let mut bad = c.clone();
-    bad["auth"]["play"]["promo"] = json!({ "stream": "missing" });
-    assert_error(&bad, "auth.play.promo.stream", "is not a stream");
-    let mut bad = c.clone();
-    stream(&mut bad, 1)["outputs"] = json!([]);
-    assert_error(&bad, "auth.play.promo.stream", "no enabled http_ts output");
-    for url in ["ftp://x", "//evil.example", "relative", "/a b"] {
-        let mut bad = c.clone();
-        bad["auth"]["play"]["promo"] = json!({ "url": url });
-        assert_error(&bad, "auth.play.promo.url", "http://");
-    }
-    for url in ["https://example.net/subscribe", "/subscribe"] {
-        let mut ok = c.clone();
-        ok["auth"]["play"]["promo"] = json!({ "url": url });
-        assert_valid(&ok);
-    }
-    // Promo does nothing for publishers.
-    let mut warn = c.clone();
-    warn["auth"]["publish"] = json!({ "promo": { "url": "/x" } });
-    assert_warning(&warn, "auth.publish.promo", "publishers");
-    // A format without `require: "token"` does nothing.
-    let mut warn = c.clone();
-    warn["auth"]["play"]["require"] = json!("none");
-    assert_warning(&warn, "auth.play.token_format", "no effect");
-    // Unknown format.
-    let mut bad = c.clone();
-    bad["auth"]["play"]["token_format"] = json!("rot13");
-    assert!(gammity_config::parse_value(&bad).is_err());
-    // An empty revoked token would match clients without one.
-    let mut bad = c.clone();
-    bad["auth"]["token_deny"] = json!([""]);
-    assert_error(&bad, "auth.token_deny[0]", "must not be empty");
-}
-
-#[test]
-fn middleware_backends_are_checked() {
-    let mut c = base();
-    c["auth"] = json!({
-        "backends": [
-            { "type": "ministra", "id": "ministra", "url": "https://portal.example/",
-              "query": { "key": "${env:GAMMITY_TEST_UNSET_KEY}" } },
-            { "type": "smarty", "id": "smarty", "url": "https://smarty.example" },
-            { "type": "iptvportal", "id": "iptvportal", "url": "https://go.example/auth/",
-              "on_error": "allow", "recheck_s": 2 }
-        ],
-        "play": { "backend": "smarty" }
-    });
-    assert_valid(&c);
-    assert_warning(&c, "auth.backends[0].query.key", "GAMMITY_TEST_UNSET_KEY");
-    assert_warning(&c, "auth.backends[2].on_error", "admits every client");
-    assert_warning(&c, "auth.backends[2].recheck_s", "5 s");
-
-    let mut bad = c.clone();
-    bad["auth"]["backends"][1]["url"] = json!("smarty.example");
-    assert_error(&bad, "auth.backends[1].url", "http://");
-    let mut bad = c.clone();
-    bad["auth"]["backends"][0]["id"] = json!("smarty");
-    assert_error(&bad, "auth.backends[1].id", "also appears");
-    let mut bad = c.clone();
-    bad["auth"]["backends"][0]["headers"] = json!({ "bad header": "x" });
-    assert_error(&bad, "auth.backends[0].headers.bad header", "header name");
-    // Unknown fields are refused (a typo must not silently disable a check).
-    let mut bad = c.clone();
-    bad["auth"]["backends"][1]["method"] = json!("POST");
-    assert!(gammity_config::parse_value(&bad).is_err());
 }
 
 #[test]
@@ -1508,7 +1367,7 @@ fn rtmp_listener_inputs_need_a_key_or_a_restricting_policy() {
     assert_valid(&c);
     // `require` is not enforced for publishers, so it does not count.
     let mut required = open;
-    required["publish"] = json!({ "require": "token", "token_secret": "0123456789abcdef" });
+    required["publish"] = json!({ "require": "user" });
     let c = rtmp_config(required);
     assert_error(&c, "streams[0].inputs[0].key", "anybody could publish");
     assert_warning(&c, "streams[0].inputs[0].publish.require", "not enforced");
@@ -1970,10 +1829,10 @@ fn rtmp_listener_outputs_need_the_rtmp_server_and_no_push_fields() {
             "push mode",
         );
     }
-    // `require: token` is enforced for players; `user` cannot be met (no login over RTMP).
-    let mut token = ok.clone();
-    token["play"] = json!({ "require": "token", "token_secret": "a-long-random-secret-0123" });
-    assert_valid(&rtmp_play_config(token));
+    // An allow list is enforced for players; `user` cannot be met (no login over RTMP).
+    let mut allowed = ok.clone();
+    allowed["play"] = json!({ "allow": ["10.0.0.0/8", "192.0.2.1-192.0.2.9"] });
+    assert_valid(&rtmp_play_config(allowed));
     let mut user = ok.clone();
     user["play"] = json!({ "require": "user" });
     assert_error(
@@ -1999,7 +1858,7 @@ fn rtmp_push_outputs_refuse_listener_fields() {
     for (field, value) in [
         ("name", json!("x")),
         ("max_clients", json!(3)),
-        ("play", json!({ "require": "token" })),
+        ("play", json!({ "require": "user" })),
     ] {
         let mut o = json!({ "type": "rtmp", "id": "yt", "url": "rtmp://h/live2", "key": "abcd" });
         o[field] = value;

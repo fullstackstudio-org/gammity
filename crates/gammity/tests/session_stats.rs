@@ -42,7 +42,7 @@ struct Tokens {
     observer: String,
 }
 
-/// A config with one stream (`news`: a name, a package, HTTP-TS, HLS and an SRT listener) and
+/// A config with one stream (`news`: a name, HTTP-TS, HLS and an SRT listener) and
 /// one API token per dashboard role.
 fn config(srt_port: u16, settings: &str) -> (String, Tokens) {
     let (admin, admin_hash) = gammity_api::auth::new_api_token().unwrap();
@@ -59,7 +59,7 @@ fn config(srt_port: u16, settings: &str) -> (String, Tokens) {
     {{ "name": "look", "role": "observer", "token_hash": "{observer_hash}" }}
   ],
   "streams": [
-    {{ "id": "news", "name": "News 24", "packages": ["gold"],
+    {{ "id": "news", "name": "News 24",
        "inputs": [{{ "type": "file", "id": "f", "path": "{file}" }}],
        "outputs": [
          {{ "type": "http_ts", "id": "http" }},
@@ -208,7 +208,6 @@ async fn http_ts_hls_and_srt_sessions_are_recorded_and_summarised() {
     let http = by_protocol(&all, "http_ts");
     assert_eq!(http["stream"], "news");
     assert_eq!(http["stream_name"], "News 24");
-    assert_eq!(http["packages"], json!(["gold"]));
     assert_eq!(http["output"], "http");
     assert_eq!(http["ip"], "127.0.0.1");
     assert_eq!(http["end_reason"], "client_closed");
@@ -256,10 +255,16 @@ async fn http_ts_hls_and_srt_sessions_are_recorded_and_summarised() {
         records(&s, &tokens.operator, "&stream=other").await.len(),
         0
     );
-    assert_eq!(
-        records(&s, &tokens.operator, "&package=gold").await.len(),
-        3
-    );
+    // The removed `package` and `country` groupings are refused, not ignored.
+    for group in ["package", "country"] {
+        let r = as_token(
+            &s,
+            &tokens.operator,
+            &format!("/api/v1/stats/summary?{}&group_by={group}", range()),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{group}: {}", r.text);
+    }
     // Paging: one record per page, newest first, the cursor leads to the next one.
     let page = as_token(
         &s,
@@ -314,7 +319,7 @@ async fn http_ts_hls_and_srt_sessions_are_recorded_and_summarised() {
         &s,
         &tokens.observer,
         &format!(
-            "/api/v1/stats/summary?{}&group_by=day,stream,user,package,protocol",
+            "/api/v1/stats/summary?{}&group_by=day,stream,user,protocol",
             range()
         ),
     )
@@ -359,7 +364,7 @@ async fn http_ts_hls_and_srt_sessions_are_recorded_and_summarised() {
     );
     let lines: Vec<&str> = csv.text.split("\r\n").filter(|l| !l.is_empty()).collect();
     assert_eq!(lines.len(), 4, "{}", csv.text);
-    assert!(lines[0].starts_with("id,stream,stream_name,output,protocol,user,packages,ip,"));
+    assert!(lines[0].starts_with("id,stream,stream_name,output,protocol,user,ip,"));
     assert!(csv.text.contains("News 24"));
 }
 

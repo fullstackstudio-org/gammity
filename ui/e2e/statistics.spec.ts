@@ -113,7 +113,7 @@ test('statistics: open the tab, filter, group and download the CSV', async ({ pa
   ]);
   expect(download.suggestedFilename()).toMatch(/^gammity-sessions-\d{8}-\d{8}\.csv$/);
   const csv = readFileSync(await download.path(), 'utf8');
-  expect(csv.startsWith('id,stream,stream_name,output,protocol,user,packages,ip,user_agent,')).toBe(true);
+  expect(csv.startsWith('id,stream,stream_name,output,protocol,user,ip,user_agent,')).toBe(true);
   expect(csv).toContain('e2e-ann');
   expect(csv).toContain('"\'=cmd|\' /C calc\'!A0"');
   expect(csv).not.toMatch(/,=cmd/);

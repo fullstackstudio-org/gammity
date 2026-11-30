@@ -13,6 +13,7 @@ pub mod history;
 pub mod load;
 pub mod model;
 pub mod redact;
+pub mod removed;
 pub mod schema;
 pub mod secret;
 pub mod store;

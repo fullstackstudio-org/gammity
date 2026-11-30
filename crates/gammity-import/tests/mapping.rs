@@ -348,7 +348,13 @@ fn http_play_settings_and_access() {
     assert_eq!(c["http"]["playlist"]["enabled"], true);
     assert_eq!(c["http"]["trusted_proxies"], json!(["10.0.0.0/8"]));
     assert_eq!(c["auth"]["play"]["allow"], json!(["192.0.2.0/24"]));
-    assert_eq!(c["auth"]["play"]["deny"], json!(["192.0.2.9"]));
+    // The IP deny list and the other removed access options are reported, not converted.
+    assert!(c["auth"]["play"].get("deny").is_none());
+    assert!(has(
+        &r,
+        ReportSeverity::Warning,
+        "IP deny list is not converted"
+    ));
     assert_eq!(c["streams"][0]["category"], "Movies");
 }
 
@@ -609,4 +615,89 @@ fn unicable_options_become_lnb_unicable() {
     assert!(a[4].get("lnb").is_none());
     assert!(has(&r, ReportSeverity::Warning, "Unicable converted"));
     assert!(has(&r, ReportSeverity::Warning, "diseqc does not apply"));
+}
+
+fn packages_input() -> Value {
+    json!({
+        "make_stream": [
+            { "id": "movies", "packages": ["Gold", "Sports"], "input": [ "udp://239.255.1.1" ] },
+            { "id": "sport", "packages": ["Sports"], "input": [ "udp://239.255.1.2" ] },
+            { "id": "news", "input": [ "udp://239.255.1.3" ] }
+        ],
+        "users": {
+            "gold": { "type": 3, "token": "gold-token", "packages": ["Gold", "Sports"] },
+            "sports": { "type": 3, "packages": ["Sports"] },
+            "ghost": { "type": 3, "token": "ghost-token", "packages": ["Nothing"] },
+            "plain": { "type": 3 }
+        }
+    })
+}
+
+#[test]
+fn users_with_packages_become_static_backend_entries_with_expanded_streams() {
+    let r = import(&packages_input());
+    let c = config(&r);
+    let backends = c["auth"]["backends"].as_array().unwrap();
+    assert_eq!(backends.len(), 1);
+    let b = &backends[0];
+    assert_eq!(b["type"], "static");
+    assert_eq!(b["id"], "astra-users");
+    // A user with a token becomes a token entry; the packages are expanded to stream ids,
+    // without duplicates.
+    assert_eq!(
+        b["tokens"],
+        json!([{ "token": "gold-token", "user": "gold", "streams": ["movies", "sport"] }])
+    );
+    // Without a token it becomes a user entry (no password: only a gammity user matches).
+    assert_eq!(
+        b["users"],
+        json!([{ "name": "sports", "streams": ["movies", "sport"] }])
+    );
+    // No `packages` anywhere in the output.
+    assert!(!serde_json::to_string(&c).unwrap().contains("packages"));
+    assert!(has(
+        &r,
+        ReportSeverity::Info,
+        "became an entry of the static access backend"
+    ));
+}
+
+#[test]
+fn a_package_without_streams_never_becomes_an_open_entry() {
+    let r = import(&packages_input());
+    // `ghost` has a package no stream lists: an empty `streams` list would admit every
+    // stream, so no entry is made.
+    let c = config(&r);
+    let text = serde_json::to_string(&c["auth"]).unwrap();
+    assert!(!text.contains("ghost"), "{text}");
+    assert!(has(
+        &r,
+        ReportSeverity::Warning,
+        "no stream lists package `Nothing`"
+    ));
+    assert!(has(
+        &r,
+        ReportSeverity::Warning,
+        "no play access was created"
+    ));
+}
+
+#[test]
+fn removed_access_options_are_reported_as_warnings() {
+    let r = import(&json!({
+        "settings": { "auth": { "securetoken": "x", "http_token_deny": "abc" } },
+        "make_stream": [ { "id": "s", "input": [ "udp://239.255.1.1" ] } ]
+    }));
+    assert!(has(
+        &r,
+        ReportSeverity::Warning,
+        "securetoken is not converted"
+    ));
+    assert!(has(
+        &r,
+        ReportSeverity::Warning,
+        "token deny list is not converted"
+    ));
+    let c = config(&r);
+    assert!(c.get("auth").is_none_or(|a| a.get("play").is_none()));
 }

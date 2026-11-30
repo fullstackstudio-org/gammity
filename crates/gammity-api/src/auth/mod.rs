@@ -26,9 +26,9 @@ pub(crate) mod handlers;
 pub mod password;
 pub mod play_policy;
 pub mod rate_limit;
+pub mod refusal;
 pub mod roles;
 pub mod session;
-pub mod token_format;
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -36,12 +36,12 @@ use std::time::{Duration, Instant};
 
 use axum::http::{HeaderMap, header};
 use gammity_config::ConfigStore;
-use gammity_config::model::{Cidr, Config, Role};
+use gammity_config::model::{Config, IpRule, Role};
 
 use crate::dto::UserRole;
 use crate::play::forwarded_client;
 
-pub use play_policy::{PolicyDecider, sign_play_token};
+pub use play_policy::PolicyDecider;
 
 /// Name of the session cookie.
 pub const SESSION_COOKIE: &str = "gammity_session";
@@ -298,7 +298,7 @@ pub(crate) fn active_user<'a>(
 }
 
 /// Whether `ip` is inside `allow` (an empty list allows everyone).
-pub(crate) fn allowed_from(allow: &[Cidr], ip: Option<IpAddr>) -> bool {
+pub(crate) fn allowed_from(allow: &[IpRule], ip: Option<IpAddr>) -> bool {
     allow.is_empty() || ip.is_some_and(|ip| allow.iter().any(|c| c.contains(ip.to_canonical())))
 }
 
@@ -376,7 +376,7 @@ mod tests {
 
     #[test]
     fn allow_lists() {
-        let allow: Vec<Cidr> = vec!["10.0.0.0/8".parse().unwrap()];
+        let allow: Vec<IpRule> = vec!["10.0.0.0/8".parse().unwrap()];
         assert!(allowed_from(&[], None));
         assert!(allowed_from(&allow, Some("10.1.1.1".parse().unwrap())));
         assert!(!allowed_from(&allow, Some("192.0.2.1".parse().unwrap())));

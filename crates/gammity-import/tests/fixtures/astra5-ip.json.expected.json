@@ -84,13 +84,25 @@
       }
     ],
     "auth": {
+      "backends": [
+        {
+          "id": "astra-users",
+          "tokens": [
+            {
+              "streams": [
+                "sport"
+              ],
+              "token": "example-token",
+              "user": "player"
+            }
+          ],
+          "type": "static"
+        }
+      ],
       "play": {
         "allow": [
           "192.0.2.0/24",
           "198.51.100.0/24"
-        ],
-        "deny": [
-          "192.0.2.66"
         ]
       }
     },
@@ -355,10 +367,16 @@
       "suggestion": "list other gammity instances in `ui.servers`"
     },
     {
-      "message": "Astra securetoken is not converted",
+      "message": "the IP deny list is not converted: gammity has only an allow list",
+      "path_in_source": "settings.auth.http_ip_deny",
+      "severity": "warning",
+      "suggestion": "list the addresses that may connect in `auth.play.allow` (addresses, CIDR networks or ranges `a.b.c.d-e.f.g.h`), or decide in an `http` access backend; see docs/auth-backend.md"
+    },
+    {
+      "message": "Astra securetoken is not converted: gammity has no signed tokens",
       "path_in_source": "settings.auth.securetoken",
-      "severity": "unsupported",
-      "suggestion": "use `auth.play.require: \"token\"` with a `token_secret`; clients need new token URLs (`gammity token sign`)"
+      "severity": "warning",
+      "suggestion": "list the tokens in a `static` backend (`auth.backends[].tokens`) or check them in an `http` backend, and point `auth.play.backend` at it; see docs/auth-backend.md"
     },
     {
       "message": "every stream gets an `hls` output (served at /hls/<id>/index.m3u8) with `on_demand: true`: the segmenter runs only while someone watches",
@@ -536,21 +554,15 @@
       "suggestion": "set a new password (Settings > Users, `POST /api/v1/users/player/password` or `gammity hash-password`), then enable the user"
     },
     {
-      "message": "per-user packages are not converted",
-      "path_in_source": "users.player.packages",
-      "severity": "unsupported",
-      "suggestion": "play access per package: a static or HTTP entry in `auth.backends` with `packages`, and `streams[].packages`"
-    },
-    {
-      "message": "user option `token` is not converted",
-      "path_in_source": "users.player.token",
-      "severity": "unsupported",
-      "suggestion": "play users with tokens, expiry and connection limits: a static entry in `auth.backends`; see docs/auth-backend.md"
-    },
-    {
       "message": "stream users can only play streams on routes with `require: \"user\"`",
       "path_in_source": "users.player",
       "severity": "info"
+    },
+    {
+      "message": "user `player` became an entry of the static access backend `astra-users` (1 stream(s); packages were expanded to stream ids)",
+      "path_in_source": "users.player",
+      "severity": "info",
+      "suggestion": "name the backend in `auth.play.backend` (or on a stream) to enforce it; see docs/auth-backend.md"
     },
     {
       "message": "gammity warns: http.listeners: no listener with the api role: the API and the dashboard are unreachable",

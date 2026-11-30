@@ -109,20 +109,3 @@ export function capital(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-let regionNames: Intl.DisplayNames | null | undefined;
-
-/** The English name of an ISO 3166-1 alpha-2 country code (`NL` gives `Netherlands`); the code itself when the browser does not know it. */
-export function countryName(code: string): string {
-  if (regionNames === undefined) {
-    try {
-      regionNames = new Intl.DisplayNames(['en'], { type: 'region' });
-    } catch {
-      regionNames = null;
-    }
-  }
-  try {
-    return regionNames?.of(code) ?? code;
-  } catch {
-    return code;
-  }
-}

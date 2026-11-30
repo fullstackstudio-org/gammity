@@ -50,10 +50,10 @@ fn config(settings: &Value) -> (String, Tokens) {
     let (admin, admin_hash) = gammity_api::auth::new_api_token().unwrap();
     let (operator, operator_hash) = gammity_api::auth::new_api_token().unwrap();
     let (observer, observer_hash) = gammity_api::auth::new_api_token().unwrap();
-    let mut with_secret = stream("b");
-    with_secret["play"] = json!({ "require": "token", "token_secret": SECRET });
     let config = json!({
         "version": 1,
+        // The secret of the tests: the token of a static access backend.
+        "auth": { "backends": [{ "type": "static", "id": "list", "tokens": [{ "token": SECRET }] }] },
         "settings": settings,
         "users": [{ "name": "ann", "role": "admin", "password_hash": hash(PASSWORD) }],
         "api_tokens": [
@@ -61,7 +61,7 @@ fn config(settings: &Value) -> (String, Tokens) {
             { "name": "ops", "role": "operator", "token_hash": operator_hash },
             { "name": "look", "role": "observer", "token_hash": observer_hash },
         ],
-        "streams": [stream("a"), with_secret],
+        "streams": [stream("a"), stream("b")],
     });
     (
         serde_json::to_string_pretty(&config).unwrap(),
@@ -641,13 +641,13 @@ async fn secrets_never_reach_the_files() {
     .json();
     let mut config = current["data"]["config"].clone();
     // The placeholder keeps the stored secret; a real value replaces it.
-    assert_eq!(config["streams"][1]["play"]["token_secret"], "***");
-    config["streams"][1]["play"]["token_secret"] = json!(NEW_SECRET);
+    assert_eq!(config["auth"]["backends"][0]["tokens"][0]["token"], "***");
+    config["auth"]["backends"][0]["tokens"][0]["token"] = json!(NEW_SECRET);
     let r = one_record(&s, &t, "secret change", async || {
         write(&s, &t, Method::PUT, "/api/v1/config", Some(config)).await;
     })
     .await;
-    assert_eq!(changes(&r), ["streams[b].play.token_secret"]);
+    assert_eq!(changes(&r), ["auth.backends[list].tokens[0].token"]);
     assert_eq!(r["changes"][0]["changed"], true);
     assert_eq!(r["changes"][0]["before"], "***");
     assert_eq!(r["changes"][0]["after"], "***");

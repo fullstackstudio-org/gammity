@@ -196,13 +196,9 @@ pub struct DvrUrlsRequest {
     pub duration_s: Option<u32>,
     /// Delay of the timeshift playlist in seconds. Default: 60.
     pub delay_s: Option<u32>,
-    /// Client address to bind the token to (required when the policy has `token_bind_ip`).
-    pub ip: Option<String>,
-    /// Token lifetime in seconds. Default: the policy's `token_ttl_s`.
-    pub ttl_s: Option<u32>,
 }
 
-/// One set of catch-up URLs (paths with the token query, relative to a play listener).
+/// One set of catch-up URLs (paths relative to a play listener).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DvrUrlSet {
     /// VOD playlist of the range (`index-{from}-{duration}.m3u8`).
@@ -238,11 +234,6 @@ pub struct DvrUrls {
     pub duration_s: u32,
     /// Delay of the timeshift playlist, seconds.
     pub delay_s: u32,
-    /// The URLs carry a signed token (the effective policy has `require: "token"`).
-    pub signed: bool,
-    /// The token expires at this Unix time (signed URLs only).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub expires: Option<u64>,
     /// The policy needs a logged-in user: the URLs only work where that user is logged in.
     pub requires_user: bool,
     /// The URLs below `/dvr/{stream}/`.

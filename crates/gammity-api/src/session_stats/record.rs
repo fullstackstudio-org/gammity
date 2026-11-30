@@ -169,8 +169,6 @@ fn cut(text: &str, max: usize) -> String {
 pub struct StreamInfo {
     /// Display name.
     pub name: Option<String>,
-    /// Packages the stream belongs to.
-    pub packages: Vec<String>,
 }
 
 /// The record of a session that ended.
@@ -190,9 +188,7 @@ pub fn build(end: &SessionEnd, info: &StreamInfo, record_ip: bool) -> SessionRec
             .as_deref()
             .filter(|u| !u.is_empty())
             .map(|u| cut(u, MAX_USER)),
-        packages: info.packages.clone(),
         ip: s.remote.map(|a| stored_ip(a.ip(), record_ip)),
-        country: s.country.clone(),
         user_agent: s
             .user_agent
             .as_deref()
@@ -259,7 +255,6 @@ mod tests {
                 stream: StreamId::new("news"),
                 output: OutputId::new("ts"),
                 remote: Some("203.0.113.77:5000".parse().unwrap()),
-                country: Some("NL".into()),
                 user_agent: Some("VLC/3.0".into()),
                 protocol: SessionProtocol::Hls,
                 peer_info: None,
@@ -281,7 +276,6 @@ mod tests {
     fn a_record_has_the_documented_shape() {
         let info = StreamInfo {
             name: Some("News 24".into()),
-            packages: vec!["gold".into(), "news".into()],
         };
         let r = build(&end(), &info, true);
         assert_eq!(r.id, "1795865000000-7");
@@ -289,9 +283,7 @@ mod tests {
         assert_eq!(r.stream_name.as_deref(), Some("News 24"));
         assert_eq!(r.protocol, "hls");
         assert_eq!(r.user.as_deref(), Some("ann"));
-        assert_eq!(r.packages, ["gold", "news"]);
         assert_eq!(r.ip.as_deref(), Some("203.0.113.77"));
-        assert_eq!(r.country.as_deref(), Some("NL"));
         assert_eq!(r.started_at, "2026-11-28T11:23:20.000Z");
         assert_eq!(r.ended_at, "2026-11-28T11:24:55.400Z");
         assert_eq!(r.duration_s, 95);
@@ -304,24 +296,24 @@ mod tests {
         let back: SessionRecord = serde_json::from_value(json).unwrap();
         assert_eq!(back, r);
 
-        // The country is kept when only the network of the address is.
+        // Only the network of the address is kept when `record_ip` is off.
         let masked = build(&end(), &info, false);
         assert_eq!(masked.ip.as_deref(), Some("203.0.113.0"));
-        assert_eq!(masked.country.as_deref(), Some("NL"));
     }
 
     #[test]
-    fn records_written_before_countries_existed_still_parse() {
+    fn records_with_the_removed_package_and_country_fields_still_parse() {
         let old = r#"{"id":"1-1","stream":"news","output":"ts","protocol":"hls",
+            "packages":["gold"],"country":"NL",
             "started_at":"2026-11-28T11:23:20.000Z","ended_at":"2026-11-28T11:24:55.400Z",
             "duration_s":95,"bytes":1,"end_reason":"client_closed"}"#;
         let r: SessionRecord = serde_json::from_str(old).unwrap();
-        assert_eq!(r.country, None);
-        // And a record with a country round-trips.
-        let with = build(&end(), &StreamInfo::default(), true);
-        let back: SessionRecord =
-            serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
-        assert_eq!(back.country.as_deref(), Some("NL"));
+        assert_eq!(r.stream, "news");
+        let line = serde_json::to_string(&r).unwrap();
+        assert!(
+            !line.contains("packages") && !line.contains("country"),
+            "{line}"
+        );
     }
 
     #[test]
@@ -330,17 +322,9 @@ mod tests {
         e.snapshot.remote = None;
         e.snapshot.user = None;
         e.snapshot.user_agent = None;
-        e.snapshot.country = None;
         let r = build(&e, &StreamInfo::default(), true);
         let json = serde_json::to_value(&r).unwrap();
-        for key in [
-            "ip",
-            "user",
-            "user_agent",
-            "stream_name",
-            "packages",
-            "country",
-        ] {
+        for key in ["ip", "user", "user_agent", "stream_name"] {
             assert!(json.get(key).is_none(), "{key}");
         }
     }

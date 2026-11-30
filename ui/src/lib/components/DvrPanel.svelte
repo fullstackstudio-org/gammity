@@ -79,8 +79,7 @@
     }
   }
 
-  // Playing from the archive: catch-up (VOD), from a time to now (EVENT) and timeshift URLs,
-  // signed by the server when the archive's policy needs a token.
+  // Playing from the archive: catch-up (VOD), from a time to now (EVENT) and timeshift URLs.
   let playFrom = $state('');
   let playMinutes = $state(60);
   let playDelay = $state(60);
@@ -254,8 +253,7 @@
             {/each}
           </ul>
           <p class="t-small">
-            {#if urls.signed}The addresses carry a token valid until {dateTime((urls.expires ?? 0) * 1000)}; anyone with them can watch until then.
-            {:else if urls.requires_user}The archive needs a logged-in user: the addresses work only where that user is logged in.
+            {#if urls.requires_user}The archive needs a logged-in user: the addresses work only where that user is logged in.
             {:else}The archive is open to every client the access rules admit.{/if}
             Play the playlists in Safari, VLC or ffplay, or with an HLS player library such as hls.js; the TS timeshift plays in VLC or ffplay.
           </p>

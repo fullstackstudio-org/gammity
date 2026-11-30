@@ -127,7 +127,7 @@ fn valid_id(id: &str) -> bool {
 
 /// Whether a catalogue entry is one rule `m` mirrors.
 fn rule_matches(m: &LinkMirror, e: &LinkCatalogueEntry) -> bool {
-    let hit = |s: &LinkSelector| s.matches(&e.id, e.category.as_deref(), &e.tags, &e.packages);
+    let hit = |s: &LinkSelector| s.matches(&e.id, e.category.as_deref(), &e.tags);
     m.include.as_ref().is_none_or(hit) && !hit(&m.exclude)
 }
 
@@ -272,14 +272,6 @@ fn derived_stream(
         outputs: rule.outputs.clone(),
         scramble: None,
         play: rule.play.clone(),
-        // Package names decide local admission: taken over only when the rule opts in.
-        packages: if !rule.mirror.packages {
-            Vec::new()
-        } else if entry.packages.is_empty() {
-            meta.map(|m| m.packages.clone()).unwrap_or_default()
-        } else {
-            entry.packages.clone()
-        },
     }
 }
 
@@ -310,11 +302,6 @@ fn meta_parts(file: &Config, link: &LinkSnapshot, overlay: &mut Overlay) {
             tags: m.tags.clone(),
             tvg_id: m.tvg_id.clone(),
             logo: web_url(m.logo_url.as_ref()),
-            packages: if g.mirror.packages {
-                m.packages.clone()
-            } else {
-                Vec::new()
-            },
         };
         if fill == MetaFill::default() {
             continue;

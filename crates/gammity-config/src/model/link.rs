@@ -12,7 +12,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::defaults::{self as d, is_default};
-use super::net::Cidr;
+use super::net::IpRule;
 use crate::secret::Secret;
 
 /// Generates `get()` / `is()` / `schema()` for one defaulted field, like `defaults.rs`.
@@ -134,14 +134,13 @@ pub struct LinkPeer {
     #[schemars(transform = d::default_schema::<LinkStreams>)]
     pub streams: LinkStreams,
     /// What the peer may read of a granted stream. Default: `ts`, `meta`, `epg`, `preview`,
-    /// `dvr`; `dvr_mirror` (raw archive copy) and `packages` (package names in the
-    /// metadata) must be named explicitly.
+    /// `dvr`; `dvr_mirror` (raw archive copy) must be named explicitly.
     #[serde(default = "peer_share::get", skip_serializing_if = "peer_share::is")]
     #[schemars(transform = peer_share::schema)]
     pub share: Vec<LinkShare>,
-    /// Addresses the peer may connect from (CIDR, after `http.trusted_proxies`); empty: any.
+    /// Addresses the peer may connect from (addresses, CIDR networks or ranges, after `http.trusted_proxies`); empty: any.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub allow: Vec<Cidr>,
+    pub allow: Vec<IpRule>,
     /// Concurrent TS pulls of this peer. Default: 1000.
     #[serde(default = "max_streams::get", skip_serializing_if = "max_streams::is")]
     #[schemars(transform = max_streams::schema)]
@@ -254,20 +253,17 @@ pub enum LinkShare {
     Dvr,
     /// The raw archive (bulk copy); never part of the default.
     DvrMirror,
-    /// Package names in the metadata; never part of the default.
-    Packages,
 }
 
 impl LinkShare {
     /// Every share, in a fixed order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 6] = [
         Self::Ts,
         Self::Meta,
         Self::Epg,
         Self::Preview,
         Self::Dvr,
         Self::DvrMirror,
-        Self::Packages,
     ];
 
     /// The share of a peer that does not name one.
@@ -283,7 +279,6 @@ impl LinkShare {
             Self::Preview => "preview",
             Self::Dvr => "dvr",
             Self::DvrMirror => "dvr_mirror",
-            Self::Packages => "packages",
         }
     }
 }
@@ -314,7 +309,7 @@ pub enum LinkStreamsKeyword {
     All,
 }
 
-/// Streams by id, category, tag or package: a stream matches when any list names it. An
+/// Streams by id, category or tag: a stream matches when any list names it. An
 /// empty selector matches nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -328,9 +323,6 @@ pub struct LinkSelector {
     /// Stream tags (`streams[].tags`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
-    /// Package names (`streams[].packages`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub packages: Vec<String>,
 }
 
 /// Most mirror rules of one server.
@@ -379,7 +371,7 @@ pub struct LinkMirror {
     pub id: String,
     /// The upstreams (ids of `link.upstreams`) whose catalogue is mirrored, best first.
     pub from: Vec<String>,
-    /// Only streams that match this selector (by id, category, tag or package name; a stream
+    /// Only streams that match this selector (by id, category or tag; a stream
     /// matches when any list names it). Absent: every stream of the catalogue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include: Option<LinkSelector>,
@@ -417,26 +409,16 @@ impl LinkSelector {
     /// Whether a stream with these properties matches any list of the selector (an empty
     /// selector matches nothing).
     #[must_use]
-    pub fn matches(
-        &self,
-        id: &str,
-        category: Option<&str>,
-        tags: &[String],
-        packages: &[String],
-    ) -> bool {
+    pub fn matches(&self, id: &str, category: Option<&str>, tags: &[String]) -> bool {
         self.ids.iter().any(|i| i == id)
             || category.is_some_and(|c| self.categories.iter().any(|x| x == c))
             || tags.iter().any(|t| self.tags.contains(t))
-            || packages.iter().any(|p| self.packages.contains(p))
     }
 
     /// Whether every list is empty.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.ids.is_empty()
-            && self.categories.is_empty()
-            && self.tags.is_empty()
-            && self.packages.is_empty()
+        self.ids.is_empty() && self.categories.is_empty() && self.tags.is_empty()
     }
 }
 
@@ -494,7 +476,6 @@ mod tests {
         assert_eq!(p.streams, LinkStreams::Keyword(LinkStreamsKeyword::Linked));
         assert_eq!(p.share, LinkShare::DEFAULT_PEER.to_vec());
         assert!(!p.shares(LinkShare::DvrMirror));
-        assert!(!p.shares(LinkShare::Packages));
         assert_eq!(p.max_streams, 1000);
         assert!(p.enabled);
         // Defaults are not written back.
@@ -546,14 +527,12 @@ mod tests {
             ids: vec!["a".into()],
             categories: vec!["news".into()],
             tags: vec!["hd".into()],
-            packages: vec!["basic".into()],
         };
-        assert!(sel.matches("a", None, &[], &[]));
-        assert!(sel.matches("b", Some("news"), &[], &[]));
-        assert!(sel.matches("b", None, &["hd".into()], &[]));
-        assert!(sel.matches("b", None, &[], &["basic".into()]));
-        assert!(!sel.matches("b", Some("sport"), &["sd".into()], &[]));
-        assert!(!LinkSelector::default().matches("a", None, &[], &[]));
+        assert!(sel.matches("a", None, &[]));
+        assert!(sel.matches("b", Some("news"), &[]));
+        assert!(sel.matches("b", None, &["hd".into()]));
+        assert!(!sel.matches("b", Some("sport"), &["sd".into()]));
+        assert!(!LinkSelector::default().matches("a", None, &[]));
     }
 
     #[test]

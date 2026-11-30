@@ -6,13 +6,13 @@
   import type { SessionRecord, SessionRecords, SessionSummary, SummaryRow } from '../lib/api-types';
   import { api, errorText, fetchBinary } from '../lib/api';
   import { auth } from '../lib/auth.svelte';
-  import { bytes, countryName, dateTime, duration, int } from '../lib/format';
+  import { bytes, dateTime, duration, int } from '../lib/format';
   import { live } from '../lib/live.svelte';
   import { toasts } from '../lib/toast.svelte';
   import SearchableSelect from '../lib/form/SearchableSelect.svelte';
   import Chart, { type ChartSeries } from '../lib/components/Chart.svelte';
 
-  type Dim = 'day' | 'stream' | 'user' | 'package' | 'protocol' | 'country';
+  type Dim = 'day' | 'stream' | 'user' | 'protocol';
   type Metric = 'peak' | 'watch' | 'sessions';
 
   const DAY = 86_400_000;
@@ -20,9 +20,7 @@
     { key: 'day', label: 'Day' },
     { key: 'stream', label: 'Stream' },
     { key: 'user', label: 'User' },
-    { key: 'package', label: 'Package' },
     { key: 'protocol', label: 'Protocol' },
-    { key: 'country', label: 'Country' },
   ];
   const PROTOCOLS: Record<string, string> = { http_ts: 'HTTP-TS', hls: 'HLS', dash: 'DASH', srt: 'SRT', icecast: 'Radio' };
   const REASONS: Record<string, string> = {
@@ -50,13 +48,10 @@
   let stream = $state('');
   let protocol = $state('');
   let user = $state('');
-  let pack = $state('');
-  let country = $state('');
   let metric = $state<Metric>('peak');
 
   let summary = $state<SessionSummary | null>(null);
   let daily = $state<SessionSummary | null>(null);
-  let byCountry = $state<SessionSummary | null>(null);
   let records = $state<SessionRecord[]>([]);
   let cursor = $state<string | null>(null);
   let loading = $state(false);
@@ -75,9 +70,6 @@
     if (stream) q.set('stream', stream);
     if (protocol) q.set('protocol', protocol);
     if (user.trim()) q.set('user', user.trim());
-    if (pack.trim()) q.set('package', pack.trim());
-    // Country codes (`NL, BE`), or `none` for sessions without a known country.
-    if (country.trim()) q.set('country', country.trim());
     return q;
   }
 
@@ -91,21 +83,17 @@
     if (groupBy.length > 0) grouped.set('group_by', groupBy.join(','));
     const perDay = new URLSearchParams(q);
     perDay.set('group_by', 'day');
-    const perCountry = new URLSearchParams(q);
-    perCountry.set('group_by', 'country');
     const recordQuery = new URLSearchParams(q);
     recordQuery.set('limit', String(PAGE));
     try {
-      const [s, d, c, r] = await Promise.all([
+      const [s, d, r] = await Promise.all([
         api.get<SessionSummary>(`/stats/summary?${grouped}`),
         api.get<SessionSummary>(`/stats/summary?${perDay}`),
-        api.get<SessionSummary>(`/stats/summary?${perCountry}`),
         canSeeRecords ? api.get<SessionRecords>(`/stats/sessions?${recordQuery}`) : Promise.resolve(null),
       ]);
       if (mine !== seq) return;
       summary = s;
       daily = d;
-      byCountry = c;
       records = r?.records ?? [];
       cursor = r?.next_cursor ?? null;
     } catch (e) {
@@ -138,7 +126,7 @@
   // moment, so one request is not sent per key.
   let timer: ReturnType<typeof setTimeout> | undefined;
   $effect(() => {
-    void [from, to, groupBy.join(','), stream, protocol, user, pack, country, canSeeRecords];
+    void [from, to, groupBy.join(','), stream, protocol, user, canSeeRecords];
     clearTimeout(timer);
     timer = setTimeout(() => void refresh(), 250);
     return () => clearTimeout(timer);
@@ -163,11 +151,9 @@
     stream = '';
     protocol = '';
     user = '';
-    pack = '';
-    country = '';
   }
   const filtering = $derived(
-    stream !== '' || protocol !== '' || user.trim() !== '' || pack.trim() !== '' || country.trim() !== '',
+    stream !== '' || protocol !== '' || user.trim() !== '',
   );
 
   // ---- summary table -----------------------------------------------------------------------
@@ -218,7 +204,6 @@
   function keyText(dim: Dim, value: string): string {
     if (dim === 'stream') return names[value] ? `${names[value]} (${value})` : value;
     if (dim === 'protocol') return protocolName(value);
-    if (dim === 'country') return value === '' ? '(unknown)' : `${value} (${countryName(value)})`;
     return value === '' ? '(none)' : value;
   }
 
@@ -297,15 +282,6 @@
     }
   }
 
-  /** The countries of the range, biggest first, the unknown ones last; at most ten rows. */
-  const countries = $derived.by(() => {
-    const rows = (byCountry?.rows ?? []).slice().sort((a, b) => b.sessions - a.sessions);
-    const known = rows.filter((r) => (r.country ?? '') !== '');
-    const unknown = rows.find((r) => (r.country ?? '') === '');
-    const total = byCountry?.totals.sessions ?? 0;
-    return { top: known.slice(0, 10), more: Math.max(0, known.length - 10), unknown, total, hasKnown: known.length > 0 };
-  });
-
   const totals = $derived(summary?.totals ?? null);
   const streamOptions = $derived(live.streams.map((s) => ({ id: s.id, name: s.name })));
   const ended = (r: SessionRecord) => Date.parse(r.ended_at);
@@ -375,20 +351,6 @@
         <span class="t-label">User</span>
         <input class="field" type="search" bind:value={user} placeholder="User or token name" aria-label="User" />
       </label>
-      <label class="pick">
-        <span class="t-label">Package</span>
-        <input class="field" type="search" bind:value={pack} placeholder="Package" aria-label="Package" />
-      </label>
-      <label class="pick">
-        <span class="t-label">Country</span>
-        <input
-          class="field narrow"
-          type="search"
-          bind:value={country}
-          placeholder="NL, BE or none"
-          aria-label="Country codes, or none for sessions without a known country"
-        />
-      </label>
       {#if filtering}<button type="button" class="link" onclick={clearFilters}>Clear filters</button>{/if}
     </div>
   </form>
@@ -430,50 +392,6 @@
         label="Sessions per day"
       />
     </div>
-  </section>
-
-  <section class="panel" aria-label="By country">
-    <div class="panel-head">
-      <span>By country</span>
-      <span class="t-small">From the GeoIP database when each session started.</span>
-    </div>
-    {#if countries.hasKnown}
-      <table class="tbl">
-        <thead>
-          <tr><th>Country</th><th class="r">Sessions</th><th class="r">Users</th><th class="r">Watch time</th><th class="share">Share of sessions</th></tr>
-        </thead>
-        <tbody>
-          {#each countries.top as row (row.country)}
-            <tr>
-              <td>{keyText('country', row.country ?? '')}</td>
-              <td class="r num">{int(row.sessions)}</td>
-              <td class="r num">{int(row.unique_users)}</td>
-              <td class="r num">{duration(row.watch_seconds)}</td>
-              <td class="share">
-                <span class="bar" aria-hidden="true"><span style:width="{countries.total ? (row.sessions / countries.total) * 100 : 0}%"></span></span>
-                <span class="num">{countries.total ? Math.round((row.sessions / countries.total) * 100) : 0}%</span>
-              </td>
-            </tr>
-          {/each}
-          {#if countries.unknown}
-            <tr class="muted">
-              <td>(unknown)</td>
-              <td class="r num">{int(countries.unknown.sessions)}</td>
-              <td class="r num">{int(countries.unknown.unique_users)}</td>
-              <td class="r num">{duration(countries.unknown.watch_seconds)}</td>
-              <td class="share"><span class="num">{countries.total ? Math.round((countries.unknown.sessions / countries.total) * 100) : 0}%</span></td>
-            </tr>
-          {/if}
-        </tbody>
-      </table>
-      {#if countries.more > 0}
-        <p class="note">{countries.more} more {countries.more === 1 ? 'country' : 'countries'}: group the summary below by country to see them all.</p>
-      {/if}
-    {:else}
-      <p class="note pad">
-        {#if loading}Loading…{:else}No country data in this range. Set <code>settings.geoip.database</code> to a MaxMind-format database to record where viewers connect from.{/if}
-      </p>
-    {/if}
   </section>
 
   <section class="panel scroll" aria-label="Summary">
@@ -526,7 +444,7 @@
       <table class="tbl">
         <thead>
           <tr>
-            <th>Ended</th><th>Stream</th><th>Protocol</th><th>User</th><th>IP address</th><th>Country</th><th>Player</th>
+            <th>Ended</th><th>Stream</th><th>Protocol</th><th>User</th><th>IP address</th><th>Player</th>
             <th class="r">Duration</th><th class="r">Data</th><th>Reason</th>
           </tr>
         </thead>
@@ -538,14 +456,13 @@
               <td><span class="tag kind">{protocolName(r.protocol)}</span></td>
               <td>{r.user ?? '-'}</td>
               <td class="mono">{r.ip ?? '-'}</td>
-              <td class="mono" title={r.country ? countryName(r.country) : 'Unknown country'}>{r.country ?? '-'}</td>
               <td class="ua muted" title={r.user_agent ?? ''}>{r.user_agent ?? '-'}</td>
               <td class="r num">{duration(r.duration_s)}</td>
               <td class="r num">{bytes(r.bytes)}</td>
               <td>{REASONS[r.end_reason] ?? r.end_reason}</td>
             </tr>
           {:else}
-            <tr><td colspan="10" class="empty">{loading ? 'Loading…' : 'No sessions in this range.'}</td></tr>
+            <tr><td colspan="9" class="empty">{loading ? 'Loading…' : 'No sessions in this range.'}</td></tr>
           {/each}
         </tbody>
       </table>
@@ -602,30 +519,6 @@
   }
   .tz {
     white-space: nowrap;
-  }
-  .narrow {
-    width: 11rem;
-  }
-  .pad {
-    padding: 12px 16px;
-  }
-  .share {
-    min-width: 12rem;
-  }
-  .share .bar {
-    display: inline-block;
-    width: 8rem;
-    height: 8px;
-    margin-right: 8px;
-    vertical-align: middle;
-    background: var(--surface-2);
-    border-radius: 4px;
-    overflow: hidden;
-  }
-  .share .bar > span {
-    display: block;
-    height: 100%;
-    background: var(--accent);
   }
   .tiles {
     display: grid;

@@ -117,9 +117,11 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     engine.set_link(api.link().state().clone());
     // Stream access: the built-in policy decides for every output that records sessions
     // (HTTP-TS, SRT listeners); play requests resolve their user with the API's sessions.
-    engine.play().sessions().access().set(Arc::new(
-        gammity_api::PolicyDecider::new(store.clone()).with_geoip(api.geoip().clone()),
-    ));
+    engine
+        .play()
+        .sessions()
+        .access()
+        .set(Arc::new(gammity_api::PolicyDecider::new(store.clone())));
     // The EPG sources load and refresh on their own; the API serves their store. Sources of
     // type `eit` tap the inputs of running streams (or the transponder of a DVB adapter)
     // through the engine's source registry.

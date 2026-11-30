@@ -168,7 +168,7 @@ impl Conv {
         for (key, v) in auth {
             let kpath = format!("{path}.{key}");
             match key.as_str() {
-                "http_ip_allow" | "http_ip_deny" => {
+                "http_ip_allow" => {
                     let (nets, bad) = cidrs(v);
                     for b in bad {
                         self.report.warn(
@@ -177,19 +177,19 @@ impl Conv {
                         );
                     }
                     if !nets.is_empty() {
-                        let field = if key == "http_ip_allow" {
-                            "allow"
-                        } else {
-                            "deny"
-                        };
-                        play.insert(field.to_owned(), Value::Array(nets));
+                        play.insert("allow".to_owned(), Value::Array(nets));
                     }
+                }
+                "http_ip_deny" => {
+                    self.report
+                        .warn(&kpath, "the IP deny list is not converted: gammity has only an allow list")
+                        .hint("list the addresses that may connect in `auth.play.allow` (addresses, CIDR networks or ranges `a.b.c.d-e.f.g.h`), or decide in an `http` access backend; see docs/auth-backend.md");
                 }
                 "enable" => {}
                 "securetoken" => {
                     self.report
-                        .unsupported(&kpath, "Astra securetoken is not converted")
-                        .hint("use `auth.play.require: \"token\"` with a `token_secret`; clients need new token URLs (`gammity token sign`)");
+                        .warn(&kpath, "Astra securetoken is not converted: gammity has no signed tokens")
+                        .hint("list the tokens in a `static` backend (`auth.backends[].tokens`) or check them in an `http` backend, and point `auth.play.backend` at it; see docs/auth-backend.md");
                 }
                 "backend" => {
                     self.report
@@ -198,8 +198,8 @@ impl Conv {
                 }
                 "http_token_deny" => {
                     self.report
-                        .unsupported(&kpath, "token deny list not converted")
-                        .hint("use `auth.token_deny`");
+                        .warn(&kpath, "the token deny list is not converted: gammity has no revoked-token list")
+                        .hint("a `static` backend only admits the tokens it lists, so a token that is not listed is refused; or refuse it in an `http` backend");
                 }
                 _ => {
                     self.report
@@ -367,6 +367,7 @@ impl Conv {
                 .unsupported(path, "a user without a name; not imported");
             return;
         }
+        self.access_users.push((name.to_owned(), entry.clone()));
         let kind = entry.get("type").and_then(as_u64).unwrap_or(1);
         let role = match kind {
             1 => "admin",
@@ -411,20 +412,15 @@ impl Conv {
                 out.insert("allow".into(), Value::Array(nets));
             }
         }
-        for (key, value) in &entry.value {
+        for key in entry.value.keys() {
             let kpath = format!("{path}.{key}");
             match key.as_str() {
                 "type" | "enable" | "ip" | "cipher" | "password" | "pass" | "created" | "name"
                 | "login" => {}
                 "interface" => {}
-                "packages" => {
-                    if value.as_array().is_some_and(|a| !a.is_empty()) {
-                        self.report
-                            .unsupported(&kpath, "per-user packages are not converted")
-                            .hint("play access per package: a static or HTTP entry in `auth.backends` with `packages`, and `streams[].packages`");
-                    }
-                }
-                "token" | "expire" | "conlimit" => {
+                // Read by `finish_access_users` after the streams are known.
+                "packages" | "token" => {}
+                "expire" | "conlimit" => {
                     self.report
                         .unsupported(&kpath, format!("user option `{key}` is not converted"))
                         .hint("play users with tokens, expiry and connection limits: a static entry in `auth.backends`; see docs/auth-backend.md");
@@ -442,6 +438,115 @@ impl Conv {
             );
         }
         self.out.users.push(Item::new(Value::Object(out), path));
+    }
+
+    /// Astra users that carry packages (and a play token) become entries of one `static`
+    /// access backend, `astra-users`: packages do not exist in gammity, so a user's packages
+    /// are expanded to the ids of the streams that list them. A user without a play token
+    /// becomes a `users[]` entry without a password (it matches only the gammity user of the
+    /// same name); one with a token becomes a `tokens[]` entry.
+    ///
+    /// Never an entry without streams: an empty list would admit every stream.
+    pub(super) fn finish_access_users(&mut self) {
+        let mut tokens = Vec::new();
+        let mut users = Vec::new();
+        for (name, entry) in std::mem::take(&mut self.access_users) {
+            let path = entry.path.as_str();
+            let packages: Vec<String> = match entry.get("packages") {
+                Some(Value::Array(items)) => items.iter().filter_map(as_text).collect(),
+                _ => Vec::new(),
+            };
+            let token = entry
+                .get("token")
+                .and_then(as_text)
+                .filter(|t| !t.is_empty());
+            if packages.is_empty() && token.is_none() {
+                continue;
+            }
+            let mut streams: Vec<String> = Vec::new();
+            for package in &packages {
+                match self.package_streams.get(package) {
+                    Some(ids) => {
+                        for id in ids {
+                            if !streams.contains(id) {
+                                streams.push(id.clone());
+                            }
+                        }
+                    }
+                    None => {
+                        self.report.warn(
+                            &format!("{path}.packages"),
+                            format!("no stream lists package `{package}`; it adds no stream to user `{name}`"),
+                        );
+                    }
+                }
+            }
+            if !packages.is_empty() && streams.is_empty() {
+                self.report
+                    .warn(
+                        path,
+                        format!("user `{name}` has packages but none of them lists a stream, so no play access was created (an empty list would admit every stream)"),
+                    )
+                    .hint("list the stream ids in `streams` of a token or user of a `static` backend by hand");
+                continue;
+            }
+            let is_token = token.is_some();
+            match token {
+                Some(token) => {
+                    let mut t = Map::new();
+                    t.insert("token".into(), json!(token));
+                    t.insert("user".into(), json!(name));
+                    if !streams.is_empty() {
+                        t.insert("streams".into(), json!(streams));
+                    }
+                    tokens.push(Value::Object(t));
+                }
+                None => {
+                    let mut u = Map::new();
+                    u.insert("name".into(), json!(name));
+                    u.insert("streams".into(), json!(streams));
+                    users.push(Value::Object(u));
+                }
+            }
+            let shown = if streams.is_empty() {
+                "every stream".to_owned()
+            } else {
+                format!("{} stream(s)", streams.len())
+            };
+            self.report
+                .info(
+                    path,
+                    format!("user `{name}` became an entry of the static access backend `astra-users` ({shown}; packages were expanded to stream ids)"),
+                )
+                .hint(if is_token {
+                    "name the backend in `auth.play.backend` (or on a stream) to enforce it; see docs/auth-backend.md"
+                } else {
+                    "name the backend in `auth.play.backend` (or on a stream) to enforce it; the user has no password, so it matches only the gammity user of the same name (add a `password` for clients); see docs/auth-backend.md"
+                });
+        }
+        if tokens.is_empty() && users.is_empty() {
+            return;
+        }
+        let mut backend = Map::new();
+        backend.insert("type".into(), json!("static"));
+        backend.insert("id".into(), json!("astra-users"));
+        if !tokens.is_empty() {
+            backend.insert("tokens".into(), Value::Array(tokens));
+        }
+        if !users.is_empty() {
+            backend.insert("users".into(), Value::Array(users));
+        }
+        let list = self
+            .out
+            .auth
+            .entry("backends".to_owned())
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if let Value::Array(list) = list {
+            list.push(Value::Object(backend));
+        }
+        if self.out.auth_path.is_empty() {
+            self.out.auth_path = "users".to_owned();
+        }
     }
 
     /// Turns on the CI slot of the adapters a `dvb://<adapter>#cam` input uses.

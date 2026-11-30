@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 const PASSWORD: &str = "correct horse battery staple";
-const TOKEN_SECRET: &str = "play-token-secret-for-tests";
+const TOKEN_SECRET: &str = "play-token-for-tests";
 const PASSPHRASE: &str = "srt-passphrase-for-tests";
 
 /// A cheap argon2id hash (tests only).
@@ -62,10 +62,12 @@ fn config_text(token_hashes: &[(&str, &str, String)]) -> String {
         "version": 1,
         "users": users,
         "api_tokens": tokens,
+        // A static access backend: its token is a secret, and it refers to stream `a`.
+        "auth": { "backends": [{ "type": "static", "id": "list",
+                                 "tokens": [{ "token": TOKEN_SECRET, "streams": ["a"] }] }] },
         "streams": [
             { "id": "a", "inputs": input, "outputs": [{ "type": "http_ts", "id": "http" }] },
             { "id": "b", "inputs": input,
-              "play": { "require": "token", "token_secret": TOKEN_SECRET },
               "outputs": [
                   { "type": "http_ts", "id": "http" },
                   { "type": "srt", "id": "srt", "enabled": false, "mode": "listener",
@@ -426,7 +428,7 @@ async fn stream_crud_with_revisions_and_paths() {
         .as_token(&token, Method::GET, "/api/v1/streams/b", None, None)
         .await;
     assert_eq!(r.status, StatusCode::OK);
-    assert_eq!(r.body["data"]["play"]["token_secret"], "***");
+    assert_eq!(r.body["data"]["outputs"][1]["passphrase"], "***");
 
     // Delete; unknown streams are 404.
     let r = h.admin(Method::DELETE, "/api/v1/streams/c", None).await;
@@ -497,7 +499,7 @@ async fn redacted_secrets_sent_back_keep_their_values() {
         .await;
     assert_eq!(r.status, StatusCode::OK);
     let mut config = r.body["data"]["config"].clone();
-    assert_eq!(config["streams"][1]["play"]["token_secret"], "***");
+    assert_eq!(config["auth"]["backends"][0]["tokens"][0]["token"], "***");
     assert_eq!(config["streams"][1]["outputs"][1]["passphrase"], "***");
     assert_eq!(config["users"][0]["password_hash"], "***");
     let hashes_before: Vec<Value> = h.file_json()["users"]
@@ -520,7 +522,10 @@ async fn redacted_secrets_sent_back_keep_their_values() {
     let text = h.file();
     assert!(!text.contains("\"***\""), "placeholder written: {text}");
     let file = h.file_json();
-    assert_eq!(file["streams"][1]["play"]["token_secret"], TOKEN_SECRET);
+    assert_eq!(
+        file["auth"]["backends"][0]["tokens"][0]["token"],
+        TOKEN_SECRET
+    );
     assert_eq!(file["streams"][1]["outputs"][1]["passphrase"], PASSPHRASE);
     let hashes_after: Vec<Value> = file["users"]
         .as_array()
@@ -903,7 +908,7 @@ async fn config_plan_is_a_dry_run_with_secret_placeholders() {
         .as_token(&h.tokens.admin, Method::GET, "/api/v1/config", None, None)
         .await;
     let mut config = r.body["data"]["config"].clone();
-    assert_eq!(config["streams"][1]["play"]["token_secret"], "***");
+    assert_eq!(config["auth"]["backends"][0]["tokens"][0]["token"], "***");
 
     // The redacted config sent back unchanged: nothing would change.
     let r = h
@@ -1026,7 +1031,7 @@ async fn stream_plans_for_every_action() {
         )
         .await;
     let mut b = r.body["data"].clone();
-    assert_eq!(b["play"]["token_secret"], "***");
+    assert_eq!(b["outputs"][1]["passphrase"], "***");
     b["name"] = json!("Stream B");
     let r = h
         .admin(Method::POST, "/api/v1/streams/b/plan", Some(b.clone()))
@@ -1366,20 +1371,12 @@ async fn writes_answer_with_the_applied_plan() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn renaming_a_stream_moves_every_reference() {
     let h = Harness::start("rename", false).await;
-    // References to `a`: a multiplex service and the promo of b's access policy.
+    // References to `a`: a multiplex service and a token of the static access backend.
     let r = h
         .admin(
             Method::POST,
             "/api/v1/multiplexes",
             Some(mux_body("m", 15000)),
-        )
-        .await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let r = h
-        .admin(
-            Method::PATCH,
-            "/api/v1/streams/b",
-            Some(json!({ "play": { "promo": { "stream": "a" } } })),
         )
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
@@ -1396,7 +1393,17 @@ async fn renaming_a_stream_moves_every_reference() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let plan = &r.body["data"];
     assert_eq!(plan["validation"]["valid"], true, "{plan}");
-    assert_eq!(plan["severity"], "wide", "{plan}");
+    // The token of the static backend follows the new id: a change of the access rules, which
+    // is global (the stream itself is a wide change).
+    assert_eq!(plan["severity"], "global", "{plan}");
+    assert!(
+        plan["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["id"] == "auth" && i["fields"] == json!(["auth.backends"])),
+        "{plan}"
+    );
     let item = plan["items"]
         .as_array()
         .unwrap()
@@ -1406,18 +1413,21 @@ async fn renaming_a_stream_moves_every_reference() {
         .clone();
     assert_eq!(item["id"], "news");
     assert_eq!(item["interrupts"], true);
-    assert_eq!(item["affected_streams"], json!(["b"]));
+    assert_eq!(item["affected_streams"], json!([]));
     assert_eq!(item["affected_multiplexes"], json!(["m"]));
     let text = item["description"].as_str().unwrap();
     assert!(text.contains("`/play/a` becomes `/play/news`"), "{text}");
-    assert!(text.contains("`m`") && text.contains("`b`"), "{text}");
+    assert!(text.contains("`m`"), "{text}");
     let fields = item["fields"].to_string();
     assert!(fields.contains("streams[a].id"), "{fields}");
     assert!(
         fields.contains("multiplexes[m].services[101].stream"),
         "{fields}"
     );
-    assert!(fields.contains("streams[b].play.promo.stream"), "{fields}");
+    assert!(
+        fields.contains("auth.backends[list].tokens[0].streams[0]"),
+        "{fields}"
+    );
     // No separate remove/add items for the stream.
     assert!(
         !plan["items"]
@@ -1465,7 +1475,15 @@ async fn renaming_a_stream_moves_every_reference() {
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(r.body["data"]["id"], "news");
-    assert_eq!(r.body["plan"]["items"][0]["action"], "rename", "{}", r.body);
+    assert!(
+        r.body["plan"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["action"] == "rename"),
+        "{}",
+        r.body
+    );
     let file = h.file_json();
     let ids: Vec<&str> = file["streams"]
         .as_array()
@@ -1475,9 +1493,12 @@ async fn renaming_a_stream_moves_every_reference() {
         .collect();
     assert_eq!(ids, vec!["news", "b"], "the stream keeps its position");
     assert_eq!(file["multiplexes"][0]["services"][0]["stream"], "news");
-    assert_eq!(file["streams"][1]["play"]["promo"]["stream"], "news");
     assert_eq!(
-        file["streams"][1]["play"]["token_secret"], TOKEN_SECRET,
+        file["auth"]["backends"][0]["tokens"][0]["streams"][0],
+        "news"
+    );
+    assert_eq!(
+        file["auth"]["backends"][0]["tokens"][0]["token"], TOKEN_SECRET,
         "secrets survive"
     );
     h.wait_for("news runs and a is gone", || {
@@ -1502,8 +1523,12 @@ async fn renaming_a_stream_moves_every_reference() {
     assert_eq!(file["streams"][0]["id"], "news2");
     assert_eq!(file["streams"][0]["name"], "News");
     assert_eq!(file["multiplexes"][0]["services"][0]["stream"], "news2");
-    let item = &r.body["plan"]["items"][0];
-    assert_eq!(item["action"], "rename", "{}", r.body);
+    let item = r.body["plan"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["action"] == "rename")
+        .unwrap_or_else(|| panic!("a rename item: {}", r.body));
     assert!(
         item["description"]
             .as_str()

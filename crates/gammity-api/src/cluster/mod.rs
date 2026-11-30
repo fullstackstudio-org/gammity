@@ -352,16 +352,7 @@ impl ClusterService {
         let rows = api.hub().rows();
         let sessions = api.hub().sessions_snapshot().sessions;
         let system = api.hub().system_stats();
-        let entries = catalogue::entries(
-            &rows,
-            |id| {
-                config
-                    .stream(id)
-                    .map(|s| s.packages.clone())
-                    .unwrap_or_default()
-            },
-            |id| api.link().generation_of(id),
-        );
+        let entries = catalogue::entries(&rows, |id| api.link().generation_of(id));
         let revision = api.config().revision();
         let mut local = self
             .inner

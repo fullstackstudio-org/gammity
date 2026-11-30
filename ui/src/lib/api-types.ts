@@ -671,9 +671,6 @@ export type CiProgramStateInfo = "waiting" | "descrambling" | "ci_limit";
 /** The state of a CI slot. */
 export type CiSlotState = "no_module" | "resetting" | "initialising" | "ready" | "error";
 
-/** An IP network in CIDR notation, for example `10.0.0.0/8`. A bare address means a single host. */
-export type Cidr = string;
-
 /** Messages from the client to the server. */
 export type ClientMessage = {
   /** The topics. */
@@ -965,22 +962,10 @@ export interface ControllerView {
   voted_term: number;
 }
 
-/** Country rules of a policy or a package, by ISO 3166-1 alpha-2 code in upper case. A
- * client whose country is in `deny` is refused (wins); when `allow` is not empty the client's
- * country must be in it. A client with an unknown country follows `unknown` alone. */
-export interface CountryRules {
-  /** Countries that may play. Empty means every country (subject to `deny`). */
-  allow?: string[];
-  /** Countries that may never play. Wins over `allow`. */
-  deny?: string[];
-  /** What to do with a client whose country is unknown. Default: admit. */
-  unknown?: UnknownCountry;
-}
-
 /** `POST /users` request body. The password is hashed on the server. */
 export interface CreateUserRequest {
   /** Networks the user may log in from. Default: anywhere. */
-  allow?: Cidr[] | null;
+  allow?: IpRule[] | null;
   /** Default `true`. */
   enabled?: boolean | null;
   /** User name (1 to 128 characters). */
@@ -1213,7 +1198,7 @@ export interface DvrStatus {
   to_ms?: number | null;
 }
 
-/** One set of catch-up URLs (paths with the token query, relative to a play listener). */
+/** One set of catch-up URLs (paths relative to a play listener). */
 export interface DvrUrlSet {
   /** Clip download of the range (`archive-{from}-{duration}.ts`): the whole range as one
    * file, unpaced. */
@@ -1243,16 +1228,12 @@ export interface DvrUrls {
   delay_s: number;
   /** Length of the range, seconds. */
   duration_s: number;
-  /** The token expires at this Unix time (signed URLs only). */
-  expires?: number | null;
   /** The same files at `/{stream}/` (`settings.dvr.flussonic_urls`). */
   flussonic?: DvrUrlSet | null;
   /** Start of the range, Unix seconds. */
   from: number;
   /** The policy needs a logged-in user: the URLs only work where that user is logged in. */
   requires_user: boolean;
-  /** The URLs carry a signed token (the effective policy has `require: "token"`). */
-  signed: boolean;
   /** The stream. */
   stream: string;
   /** The URLs below `/dvr/{stream}/`. */
@@ -1269,10 +1250,6 @@ export interface DvrUrlsRequest {
   /** Start of the catch-up range: Unix seconds or an RFC 3339 timestamp. Default: one hour
    * before the end of the recording (or its start, when it is shorter). */
   from?: string | null;
-  /** Client address to bind the token to (required when the policy has `token_bind_ip`). */
-  ip?: string | null;
-  /** Token lifetime in seconds. Default: the policy's `token_ttl_s`. */
-  ttl_s?: number | null;
 }
 
 /** Channel parameters the ECMG gave in `channel_status`. */
@@ -1733,26 +1710,6 @@ export interface FfmpegInfo {
   version?: string | null;
 }
 
-/** Whether a GeoIP database is in use. */
-export type GeoIpState = "not_configured" | "loaded" | "failed";
-
-/** Answer of `GET /geoip`. */
-export interface GeoIpStatus {
-  /** When the database was built, RFC 3339 in UTC. */
-  build_date?: string | null;
-  /** The path of the database file, as resolved from `settings.geoip.database`. */
-  database?: string | null;
-  /** The type the database names itself, such as `GeoLite2-Country`. */
-  database_type?: string | null;
-  /** Why the last attempt to read the file failed. With `state` `loaded` the previous
-   * database keeps answering. */
-  error?: string | null;
-  /** When gammity read the file, RFC 3339 in UTC. */
-  loaded_at?: string | null;
-  /** Whether a database is in use. */
-  state: GeoIpState;
-}
-
 /** A GPU the probe found. */
 export interface GpuDevice {
   /** Kernel driver or driver version. */
@@ -1979,6 +1936,9 @@ export interface InputRef {
   kind: string;
 }
 
+/** An IP allow-list entry: a single address, a network in CIDR notation or an inclusive range `start-end` (same address family). */
+export type IpRule = string;
+
 /** A job a node runs (filled by the scheduler packages). */
 export interface JobReport {
   /** Generation of the assignment the node runs. */
@@ -2008,8 +1968,6 @@ export interface LinkCatalogueEntry {
   name?: string | null;
   /** On air now. */
   on_air?: boolean;
-  /** Package names (with the `packages` share). */
-  packages?: string[];
   /** The peer may read the preview picture. */
   preview?: boolean;
   /** Tags (with the `meta` share). */
@@ -2305,8 +2263,6 @@ export interface LinkStreamMeta {
   logo_url?: string | null;
   /** Display name. */
   name?: string | null;
-  /** Package names, only with the `packages` share. */
-  packages?: string[];
   /** Tags. */
   tags?: string[];
   /** Guide id for playlists. */
@@ -2981,26 +2937,6 @@ export interface OutputPush {
 
 /** State of an output. */
 export type OutputState = "idle" | "starting" | "running" | "failed" | "stopped" | "unavailable" | "unsupported_codec" | "disabled";
-
-/** One package of `GET /packages`. */
-export interface PackageInfo {
-  /** Country rules of a declared package that has any. */
-  countries?: CountryRules | null;
-  /** Whether `packages[]` declares it; otherwise the name is only used by streams. */
-  declared: boolean;
-  /** The package name `streams[].packages` uses. */
-  id: string;
-  /** Display name of a declared package. */
-  name?: string | null;
-  /** The streams that list the package in `streams[].packages`. */
-  streams: string[];
-}
-
-/** Answer of `GET /packages`. */
-export interface PackageList {
-  /** Declared packages and names used by streams, sorted by id. */
-  packages: PackageInfo[];
-}
 
 /** The PAT. */
 export interface PatInfo {
@@ -3918,9 +3854,6 @@ export interface SessionInfo {
   bitrate_bps: number;
   /** Bytes delivered. */
   bytes_sent: number;
-  /** Country of the client address (ISO 3166-1 alpha-2), from the GeoIP database; absent
-   * when it is unknown. */
-  country?: string | null;
   /** Chunks dropped. */
   dropped_chunks: number;
   /** Session id. */
@@ -3962,10 +3895,6 @@ export interface SessionParam {
 export interface SessionRecord {
   /** Bytes delivered to the client. */
   bytes: number;
-  /** Country of the client address (ISO 3166-1 alpha-2) from the GeoIP database when the
-   * session started; absent when unknown or without a database. Kept also when
-   * `settings.sessions.record_ip` is off. */
-  country?: string | null;
   /** Seconds between start and end. */
   duration_s: number;
   /** Why the session ended: `client_closed`, `stream_stopped`, `access_revoked`, `timeout`,
@@ -3981,8 +3910,6 @@ export interface SessionRecord {
   ip?: string | null;
   /** Output id that served the client. */
   output: string;
-  /** Packages the stream belonged to when the session ended. */
-  packages?: string[];
   /** `http_ts`, `hls`, `dash`, `srt` or `rtmp`. */
   protocol: string;
   /** Start, RFC 3339 in UTC with milliseconds. */
@@ -4015,7 +3942,7 @@ export interface SessionSummary {
   rows: SummaryRow[];
   /** End of the range (exclusive), RFC 3339. */
   to: string;
-  /** The numbers over everything selected (a session in two packages counts once here). */
+  /** The numbers over everything selected . */
   totals: SummaryTotals;
   /** True when there were more groups than are returned. */
   truncated: boolean;
@@ -4422,13 +4349,8 @@ export interface SummaryRow {
   avg_watch_seconds: number;
   /** Bytes delivered. */
   bytes: number;
-  /** Country code (empty for sessions without a known country); present when grouped by
-   * `country`. */
-  country?: string | null;
   /** UTC day (`YYYY-MM-DD`) the sessions ended on; present when grouped by `day`. */
   day?: string | null;
-  /** Package (empty for streams without one); present when grouped by `package`. */
-  package?: string | null;
   /** The most sessions that were open at the same moment, from the records. */
   peak_concurrent: number;
   /** Protocol; present when grouped by `protocol`. */
@@ -4740,10 +4662,6 @@ export interface UiServerInfo {
   url: string;
 }
 
-/** What happens to a client whose country is not known: a private or loopback address, an
- * address the GeoIP database does not list, or no GeoIP database at all. */
-export type UnknownCountry = "allow" | "deny";
-
 /** A newer gammity release than the running one (the dashboard's "update available" notice). */
 export interface UpdateNotice {
   /** Tag of the newer release, `vX.Y.Z`. */
@@ -4810,7 +4728,7 @@ export interface UpdateStatusFile {
 /** `PUT /users/{name}` request body: every field is optional. */
 export interface UpdateUserRequest {
   /** Replace the allowed networks. */
-  allow?: Cidr[] | null;
+  allow?: IpRule[] | null;
   /** Enable or disable the user. */
   enabled?: boolean | null;
   /** New plain password. */
@@ -4822,7 +4740,7 @@ export interface UpdateUserRequest {
 /** A dashboard user as `GET /users` shows it (never the password hash). */
 export interface UserInfo {
   /** Client networks the user may log in from; empty means anywhere. */
-  allow: Cidr[];
+  allow: IpRule[];
   /** Disabled users cannot log in. */
   enabled: boolean;
   /** User name. */

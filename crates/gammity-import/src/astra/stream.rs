@@ -58,6 +58,7 @@ const STREAM_KEYS: &[&str] = &[
     "epg_export_format",
     "xmltv_id",
     "groups",
+    "packages",
     "set_pnr",
     "set_tsid",
     "map",
@@ -204,6 +205,16 @@ impl Conv {
 
         let id = self.stream_ids.claim(&source_id, "stream");
         self.note_id(path, "stream", &source_id, &id);
+        // Packages are gone: remember which streams were in which, to expand the packages of
+        // the users into stream lists.
+        if let Some(Value::Array(packages)) = entry.get("packages") {
+            for package in packages.iter().filter_map(as_text) {
+                self.package_streams
+                    .entry(package)
+                    .or_default()
+                    .push(id.clone());
+            }
+        }
         let mut out = Map::new();
         out.insert("id".into(), json!(id));
         if let Some(name) = entry.get("name").and_then(as_text) {

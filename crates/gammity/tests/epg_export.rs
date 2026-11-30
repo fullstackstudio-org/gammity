@@ -65,13 +65,14 @@ fn guide() -> String {
     )
 }
 
-const SECRET: &str = "export-test-secret";
+const TOKEN: &str = "export-test-token";
 
 fn config_text(dir: &Path, id_map: &str) -> String {
     format!(
         r#"{{
   "version": 1,
-  "auth": {{ "play": {{ "require": "token", "token_secret": "{SECRET}" }} }},
+  "auth": {{ "backends": [{{ "type": "static", "id": "list", "tokens": [{{ "token": "{TOKEN}" }}] }}],
+             "play": {{ "backend": "list" }} }},
   "epg": {{
     "sources": [{{ "id": "guide", "path": "{xml}" }}],
     "exports": [
@@ -175,9 +176,7 @@ impl Harness {
     }
 
     fn token(&self) -> String {
-        let expires = u64::try_from(now()).unwrap() + 600;
-        let token = gammity_api::auth::sign_play_token(SECRET.as_bytes(), "epg", expires, None);
-        format!("token={token}&expires={expires}")
+        format!("token={TOKEN}")
     }
 
     async fn wait_until(&self, what: &str, mut f: impl AsyncFnMut(&Self) -> bool) {
@@ -226,11 +225,11 @@ async fn export_is_served_with_validators_behind_the_play_gate_and_equals_the_fi
     })
     .await;
 
-    // The gate (auth.play requires a token) refuses a plain request, and lets a signed
-    // token for the stream name `epg` through.
+    // The gate (auth.play names a static backend) refuses a plain request, and lets a
+    // whitelisted token through.
     let (status, _, _) = h.get("/epg/pub.xml").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (status, _, _) = h.get("/epg/pub.xml.gz?token=bad&expires=9999999999").await;
+    let (status, _, _) = h.get("/epg/pub.xml.gz?token=bad").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let url = format!("/epg/pub.xml?{}", h.token());
     let (status, headers, body) = h.get(&url).await;

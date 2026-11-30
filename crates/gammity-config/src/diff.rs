@@ -7,7 +7,7 @@
 //! Stream rules (matched on `id`; a disabled stream counts as absent):
 //!
 //! - identical: [`StreamChange::Unchanged`];
-//! - only `name`, `description`, `tags`, `category`, `logo`, `image`, `tvg_id`, `play`, `packages`, `epg`, `backup`, `quality` or
+//! - only `name`, `description`, `tags`, `category`, `logo`, `image`, `tvg_id`, `play`, `epg`, `backup`, `quality` or
 //!   `processing.service` differ: [`StreamChange::UpdateMeta`] (a new service name only moves the SDT version, new
 //!   `backup` values reach the running failover controller)
 //!   (the datapath keeps running; a changed `epg` only re-points the stream's EIT generator,
@@ -17,8 +17,7 @@
 //! - anything else (inputs, processing, on_demand, ...): [`StreamChange::Restart`];
 //! - new or newly enabled: [`StreamChange::Add`]; gone or disabled: [`StreamChange::Remove`].
 //!
-//! Global sections: `users`, `api_tokens`, `auth`, `packages`, `logging`, `epg` and `monitoring` are applied
-//! live (so is `settings.geoip`: the database is read again);
+//! Global sections: `users`, `api_tokens`, `auth`, `logging`, `epg` and `monitoring` are applied
 //! `http` rebinds listeners; `settings.flush_ms` restarts every running stream (it is a
 //! datapath tunable); `settings.failover` is applied live (the failover controllers of the
 //! running streams get the new values); `settings.threads` and the bus sizes need a process
@@ -169,8 +168,6 @@ pub enum Section {
     Http,
     /// `auth`.
     Auth,
-    /// `packages`.
-    Packages,
     /// `users`.
     Users,
     /// `api_tokens`.
@@ -207,7 +204,6 @@ impl Section {
             Self::Settings => "settings",
             Self::Http => "http",
             Self::Auth => "auth",
-            Self::Packages => "packages",
             Self::Users => "users",
             Self::ApiTokens => "api_tokens",
             Self::Logging => "logging",
@@ -485,8 +481,7 @@ fn task_outputs(outputs: &[crate::model::Output]) -> Vec<&crate::model::Output> 
 /// The stream without the fields that can change while the stream task keeps running.
 ///
 /// `backup` reaches the running failover controller live; `quality` only restarts the
-/// stream's quality monitor. `image` (the dashboard picture) and
-/// `packages` (read by the access backends on every decision) are only read by the API.
+/// stream's quality monitor. `image` (the dashboard picture) is only read by the API.
 /// `processing.service` (and `name`, its fallback) reach a running stream live: the SDT is
 /// rebuilt with the next version and nothing else changes. With an `epg` section the EIT is
 /// generated (whatever `psi.eit` says) and the generator follows the section's contents live,
@@ -507,7 +502,6 @@ fn datapath(s: &Stream) -> Stream {
         category: None,
         logo: None,
         image: None,
-        packages: Vec::new(),
         tvg_id: None,
         // Only whether the stream generates EIT of its own matters to the datapath.
         epg: s
@@ -556,11 +550,6 @@ fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
         SectionAction::RebindListeners,
     );
     whole(Section::Auth, old.auth != new.auth, SectionAction::Live);
-    whole(
-        Section::Packages,
-        old.packages != new.packages,
-        SectionAction::Live,
-    );
     whole(Section::Users, old.users != new.users, SectionAction::Live);
     whole(
         Section::ApiTokens,
@@ -847,7 +836,6 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
     );
     field(old.update != new.update, "update", &mut live);
     field(old.sessions != new.sessions, "sessions", &mut live);
-    field(old.geoip != new.geoip, "geoip", &mut live);
     field(old.audit != new.audit, "audit", &mut live);
     field(
         old.config_history != new.config_history,
@@ -1042,9 +1030,8 @@ mod tests {
             r#", "name": "Nieuw""#,
             r#", "description": "x""#,
             r#", "tags": ["nieuws"]"#,
-            // The dashboard picture and the access packages are read by the API only.
+            // The dashboard picture is read by the API only.
             r#", "image": "images/a.png""#,
-            r#", "packages": ["gold"]"#,
         ] {
             let b = config(&stream("a", &format!("{OUT_UDP}{body}")), "");
             assert_eq!(

@@ -72,24 +72,18 @@ tokens in `ui.servers` the lowest role that is enough.
 ## Stream access (`auth.play`)
 
 The policy of a client is the most specific of `outputs[].play` (HTTP-TS and SRT outputs), `streams[].play` and
-`auth.play`. `deny` always wins, a non-empty `allow` must contain the client, the `countries` rules apply (GeoIP, see
-[auth-backend.md](auth-backend.md#countries)), then `require`:
+`auth.play`. A non-empty `allow` (addresses, networks such as `10.0.0.0/24` and ranges such as
+`10.0.0.5-10.0.0.20`) must contain the client, then `require`:
 
 - `none`: everyone;
-- `user`: a dashboard session cookie or `Authorization: Bearer` API token (any role, also `stream`); 401 otherwise;
-- `token`: `?token=<hex>&expires=<unix seconds>` with `token = hex(HMAC-SHA256(token_secret, "<stream id>|<expires>"))`,
-  or `"<stream id>|<expires>|<client ip>"` with `token_bind_ip`. One token covers every URL of the stream,
-  including the AES-128 key of an HLS output with `encryption` (`{base}/key/{period}.key`, checked like a segment;
-  see [hls.md](hls.md#aes-128-encryption)). The `_HLS_msn`/`_HLS_part` parameters of a low-latency playlist
-  request do not affect the token check.
-  `GAMMITY_TOKEN_SECRET=... gammity token sign --stream a --ttl 3600 [--ip 192.0.2.1]` prints the query string.
+- `user`: a dashboard session cookie or `Authorization: Bearer` API token (any role, also `stream`); 401 otherwise.
 
-`require` applies to HTTP protocols only; SRT callers are checked by `allow`/`deny` (a refused caller is
-disconnected right after the handshake). A policy can also name an access backend (`"backend": "<id>"`, an entry of
-`auth.backends`: an HTTP endpoint such as a PHP script, or a static list of tokens and users) that must admit the
-client after the address lists and `require`; backends decide about SRT callers and SRT and RTMP publishers too (policy
-`inputs[].publish`, else `auth.publish`). See [auth-backend.md](auth-backend.md). The user of a decision is recorded in
-the session.
+`require` applies to HTTP protocols only; SRT callers are checked by `allow` (a refused caller is disconnected right
+after the handshake). A policy can also name an access backend (`"backend": "<id>"`, an entry of `auth.backends`: an
+HTTP endpoint such as a PHP script, or a static list of tokens and users) that must admit the client after `allow` and
+`require`; backends decide about SRT callers and SRT and RTMP publishers too (policy `inputs[].publish`, else
+`auth.publish`). See [auth-backend.md](auth-backend.md). The user of a decision is recorded in the session. A refused
+client gets 401, 403, 404 or 429 and the refusal is logged with its reason.
 
 ## Responses
 
@@ -112,7 +106,6 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `POST /import/{platform}` | convert another restreamer's config (`astra`; raw body), nothing is saved: `{ "platform", "config", "report", "merged"?, "merge_problems", "merge_warnings" }`; `?merge=skip\|rename\|replace` adds `merged`, the running config combined with the import (its secrets as `***`) for `PUT /config`. See [import.md](import.md) |
 | `POST /config/reload` | re-read the file; 422 `config_invalid` with the problems if it is invalid |
 | `GET /audit` | the audit log, newest first (administrators only), see [Audit log](#audit-log) |
-| `GET /packages` | the packages `packages[]` declares and the names `streams[].packages` use, with their streams (observer), see [Packages](#packages) |
 | `GET /config/history`, `GET /config/history/{rev}`, `GET /config/history/{rev}/diff`, `POST /config/history/{rev}/plan`, `POST /config/history/{rev}/restore` | config versions and rollback (administrators only), see [Config versions](#config-versions) |
 | `GET /stats/summary`, `GET /stats/sessions`, `GET /stats/export.csv` | session statistics, see [statistics.md](statistics.md) (raw records and CSV: operator and admin only) |
 | `GET /streams` | all streams of the effective config (the config file plus what the gammity link derives) with status, active input, bitrate, errors, sessions; a stream derived by a mirror rule has `origin` (`origin`: `link`, `reason`, `providers`, `rule`), a configured stream with parts taken over from an upstream has `derived` (`kind` as `output`/`epg`/`dvr`/`meta`, `id`, `origin`); see [link.md](link.md#the-effective-config-derived-streams-and-parts) |
@@ -164,9 +157,8 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `PUT /transcoding/overlays/{name}`, `DELETE /transcoding/overlays/{name}` | admin. Stores a logo (the body is a PNG, at most 1 MiB; the name is 5 to 64 characters of letters, digits, `.`, `_` and `-` and ends in `.png`) as `<data_dir>/overlays/<name>` in one step, or removes it. A transcoder reads its logo when its worker starts. 400 `overlay_name`, 413 `overlay_too_large`, 415 `overlay_type`, 404 `overlay_not_found` |
 | `GET /dvr` | the DVR archives (every dashboard role): `running`, `error`, `disk_free_bytes`, `min_free_bytes`, `total_bytes`, `on_full` and `archives` (`stream`, `configured`, `state`, `bytes`, `seconds`, `from_ms`, `to_ms`, `dropped_segments`), also for archives of streams that are gone. See [dvr.md](dvr.md) |
 | `GET /streams/{id}/dvr` | the archive of a stream: `state` (`recording`, `disk_full`, `error`, `paused`, `disabled`, `starting`), the recorded `ranges` (`from_ms`, `to_ms`), `from_ms`, `to_ms`, `bytes`, `seconds`, `extents`, `dropped_segments`, `queue_depth`, `last_error` and the limits of the stream; 404 `dvr_not_found` |
-| `POST /streams/{id}/dvr/urls` | operator: catch-up (`vod`), `event`, `timeshift`, `clip` (a `.ts` download of the range), `timeshift_ts` (HTTP-TS) and thumbnail (`thumbnail`, `thumbnail_mp4`, `thumbnails`) addresses of the archive (paths relative to a play listener), signed when the archive's policy needs a token; body (optional) `from`, `duration_s`, `delay_s`, `ip`, `ttl_s`; answers `{ stream, from, duration_s, delay_s, signed, expires?, requires_user, urls, flussonic? }`; 404 `dvr_not_found`, 400 for a range over `max_clip_h`, 409 `token_unavailable` (see [dvr.md](dvr.md#access)) |
+| `POST /streams/{id}/dvr/urls` | operator: catch-up (`vod`), `event`, `timeshift`, `clip` (a `.ts` download of the range), `timeshift_ts` (HTTP-TS) and thumbnail (`thumbnail`, `thumbnail_mp4`, `thumbnails`) addresses of the archive (paths relative to a play listener); body (optional) `from`, `duration_s`, `delay_s`; answers `{ stream, from, duration_s, delay_s, requires_user, urls, flussonic? }`; 404 `dvr_not_found`, 400 for a range over `max_clip_h` (see [dvr.md](dvr.md#access)) |
 | `DELETE /streams/{id}/dvr?before=` | admin: deletes the closed extents that ended at or before `before` (Unix seconds or RFC 3339, required; 400 without it); answers `{ extents, bytes }`; audited as `dvr.delete` (see [dvr.md](dvr.md#api)) |
-| `GET /geoip` | the GeoIP database of `settings.geoip` (every dashboard role): `state` (`not_configured`, `loaded` or `failed`), `database` (the resolved path), `database_type` (such as `GeoLite2-Country`), `build_date`, `loaded_at` and `error` (why the last read failed; with `loaded` the previous database keeps answering). It shows no client address or country. See [auth-backend.md](auth-backend.md#countries) |
 | `DELETE /rtmp/publishers/{id}` | disconnect an RTMP publisher (operator; writes nothing; it may reconnect); 404 `publisher_not_found` |
 | `GET /monitoring` | the monitoring exporters of the config (admin): `id`, `type`, `enabled`, `running`, `error` (why an enabled exporter does not run) and, for the alert exporters, `delivery` (`queued`, `sent`, `failed`, `dropped`, `suppressed`, `last_success`, `last_error` with `at` and `message`). No secrets or receiver addresses. See [alerts.md](alerts.md) |
 | `POST /monitoring/exporters/{id}/test` | send one clearly marked test message through an alert exporter of the running config, in one attempt (admin); answers `{ ok, error?, duration_ms }` even when the receiver refuses; 404 `not_found`, 400 for an exporter that pushes metrics, 422 `exporter_not_ready` when it cannot be set up. See [alerts.md](alerts.md#testing-an-exporter) |
@@ -245,13 +237,13 @@ Every change from the API is written back to the config file (AD-11); the file s
   (including enable/disable and user changes) answers 403 `config_read_only`; runtime actions (restart, input
   selection, closing sessions, EPG refresh) keep working. `GET /config` reports `writable`.
 - **Secrets.** `GET /config`, `GET /streams/{id}`, `GET /multiplexes/{id}` and the `config` of `GET /adapters/{id}`
-  (and `adapter.detail`) show secrets as `***`, for every role: `passphrase`, `token_secret`, `password`,
-  `password_hash`, `token`, `token_hash`, `des_key`, each element of `auth.token_deny`, every value of a `headers` or
+  (and `adapter.detail`) show secrets as `***`, for every role: `passphrase`, `password`,
+  `password_hash`, `token`, `token_hash`, `des_key`, every value of a `headers` or
   `query` object, the key material of `descramble`/`scramble` (`key`, `esw`, `id`), and in URLs the user info and the
   values of query parameters (`http://***@host/live.ts?token=***`; the parameter names stay). `${env:NAME}` references
   stay visible. The string `"***"` is a sentinel: sent back in one of these places it keeps the stored value, so a
   form can submit the redacted config unchanged. The stored value is found by path, with list entries matched by `id`
-  (or `name`); entries without either (static backend tokens, `token_deny` elements) are matched by position and
+  (or `name`); entries without either (static backend tokens) are matched by position and
   only while the list keeps its length. The secrets of a URL come back only while its scheme, host, port and path are
   unchanged (query values are matched by parameter name), so a changed address never receives the old
   credentials. A placeholder without a stored value is a 422 with its path, and a placeholder is never written to
@@ -358,7 +350,7 @@ the same change, so a stream can point at a source that did not exist yet. An id
 - **Config actions are one change.** The revision is required (`If-Match`), the whole change is validated and either
   applied or refused with nothing changed: an unknown id is 404 (`stream_not_found`, `multiplex_not_found`,
   `adapter_not_found`, `user_not_found`; the message names every id that is missing), a deleted stream that a
-  multiplex or an access package still names is 422 `config_invalid` with the usual paths, and the last enabled
+  multiplex still names is 422 `config_invalid` with the usual paths, and the last enabled
   admin cannot be disabled or deleted (409 `last_admin`). The answer is `{ ok, data: { action, ids, count,
   revision }, revision, plan }`, the plan being that of the whole change. A read-only config answers 403
   `config_read_only`.
@@ -381,9 +373,8 @@ must not be used by another stream or a multiplex (they share one namespace): 40
 its position in the list. `data` is `{ "id": "<new>", "revision" }`.
 
 Every reference to the old id is changed in the same config change: multiplex services (`multiplexes[].services[].stream`),
-`stream` inputs, EPG sources that read the stream's EIT (`epg.sources[].stream`), the `promo.stream` of every access
-policy (`auth.play`, `auth.publish`, `streams[].play`, `multiplexes[].play`, output and input policies), and the
-`packages`, `tokens[].streams` and `users[].streams` of static access backends. `streams[].image` keeps its value, so
+`stream` inputs, EPG sources that read the stream's EIT (`epg.sources[].stream`), and the `tokens[].streams` and
+`users[].streams` of static access backends. `streams[].image` keeps its value, so
 an uploaded picture keeps its old file name under `data_dir/images` and stays shown.
 
 The running stream is not re-keyed: it stops under the old id and starts under the new one (the diff sees a removal
@@ -436,12 +427,6 @@ means the files cannot be written and records are being lost.
 curl -H "Authorization: Bearer $TOKEN" \
   "http://127.0.0.1:8000/api/v1/audit?action=stream&target=news&from=2026-11-01&limit=20"
 ```
-
-## Packages
-
-`GET /packages` (observer): `{ "packages": [{ "id", "name"?, "declared", "countries"?, "streams" }] }`, sorted by id. It
-merges `packages[]` (`declared: true`, with the display name and the country rules) with the names in
-`streams[].packages` (`declared: false` when `packages[]` has no entry for the name).
 
 ## WebSocket `/api/v1/ws`
 
@@ -755,7 +740,7 @@ that keeps the queue full for 10 s (or whose socket accepts nothing for 15 s) is
 A session is one connected client: a viewer of an HTTP-TS output now, HLS, DASH and SRT callers later. Each
 `SessionInfo` has the stream and output, the `protocol` (`http_ts`, `hls`, `dash`, `srt`, `icecast`, `rtmp`), the client `ip`
 (`remote` adds the port when it is known), the `user_agent` (HTTP) or `peer_info` (SRT stream id and peer version),
-the `user` (from the access decision), the `country` of the client address (ISO 3166-1 alpha-2, from the GeoIP database; absent when unknown), the request `query` parameters, `started_at_ms`, `age_s`, `bytes_sent` and
+the `user` (from the access decision), the request `query` parameters, `started_at_ms`, `age_s`, `bytes_sent` and
 `bitrate_bps` (the bytes of the last second, computed by the `StatsHub`).
 
 Subscribing to `sessions` sends a `sessions.snapshot` (`seq`, all sessions, oldest first). After that, once a second

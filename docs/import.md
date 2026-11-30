@@ -238,7 +238,15 @@ with a warning.
 | `type: 1` (control), `2` (observer), `3` (streaming) | `role: admin`, `observer`, `stream` |
 | `ip` | `allow` |
 | `cipher` (password hash) | **not convertible** |
-| `packages`, `token`, `expire`, `conlimit` | unsupported: see the static backend in [auth-backend.md](auth-backend.md) |
+| `packages`, `token` | a token or user of the `static` backend `astra-users`, with the packages expanded to stream ids (see below) |
+| `expire`, `conlimit` | unsupported: see the static backend in [auth-backend.md](auth-backend.md) |
+
+A user with `packages` (and a play `token`) also becomes an entry of the `static` access backend `astra-users`:
+packages do not exist in gammity, so they are expanded to the ids of the streams that list the package in their own
+`packages`. A user with a `token` becomes a `tokens[]` entry (`token`, `user`, `streams`), one without a `users[]` entry
+(`name`, `streams`, no password: it only matches the gammity user of the same name until you add one). A package that
+no stream lists adds nothing, and a user whose packages list no stream gets **no** entry: an entry without `streams` would
+admit every stream. The backend is not wired to a policy by the import; name it in `auth.play.backend` to enforce it.
 
 Astra keeps only a hash of each password, and that hash cannot be turned into gammity's argon2id
 hash. Every imported user is therefore created **disabled**, with a placeholder hash in valid
@@ -253,8 +261,9 @@ imported config never opens a login that someone could guess.
 |---|---|
 | `settings.http_play_playlist` | `http.playlist.enabled` |
 | `settings.trusted_proxies` | `http.trusted_proxies` |
-| `settings.auth.http_ip_allow` / `http_ip_deny` (also `10.0.*.*` wildcards) | `auth.play.allow` / `deny` |
-| `settings.auth.securetoken`, `backend`, `http_token_deny` | unsupported, with the gammity equivalent as suggestion |
+| `settings.auth.http_ip_allow` (also `10.0.*.*` wildcards) | `auth.play.allow` |
+| `settings.auth.http_ip_deny`, `securetoken`, `http_token_deny` | warning: gammity has only an allow list, no signed tokens and no revoked-token list; the suggestion names the replacement |
+| `settings.auth.backend` | unsupported, with the `http` backend as suggestion |
 | `settings.http_port`, `control_port`, `crt_chain`, `crt_key` | info: configure `http.listeners` |
 | `settings.http_keep_active` | the default of the streams' `http_keep_active` |
 | `log`, `interface`, `gid`, `servers`, `xmltv_address`, `tsdb_interval` | info: not converted |

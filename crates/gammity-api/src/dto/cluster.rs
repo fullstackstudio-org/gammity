@@ -205,8 +205,6 @@ pub struct CatalogueEntry {
     /// Category.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
-    /// Packages.
-    pub packages: Vec<String>,
     /// State (`onair`, `idle`, `error`, ...).
     pub state: String,
     /// Whether the stream is on air.

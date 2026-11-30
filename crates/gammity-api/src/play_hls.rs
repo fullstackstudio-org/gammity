@@ -34,7 +34,7 @@ use std::task::{Context, Poll};
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use gammity_core::access::{AccessProtocol, AccessRequest, DenyKind};
+use gammity_core::access::{AccessProtocol, AccessRequest};
 use gammity_core::session::sanitize_query;
 use gammity_core::{OutputId, StreamId};
 use gammity_output::{HlsReply, SegmentAdmission, SegmentClient};
@@ -256,24 +256,9 @@ pub(super) async fn admit_probe(
     })
 }
 
-/// The response for a refused client: a redirect to the policy's promo when it has one, else
-/// 401 or 403 with the reason.
+/// The response for a refused client: its status (401, 403, 404 or 429) with the reason.
 pub(super) fn refusal(decision: &gammity_core::access::Decision) -> Response {
-    if let Some(location) = decision
-        .redirect
-        .as_deref()
-        .and_then(|l| HeaderValue::from_str(l).ok())
-    {
-        let mut r = (StatusCode::FOUND, "access denied, see the promo\n").into_response();
-        let h = r.headers_mut();
-        h.insert(header::LOCATION, location);
-        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        return r;
-    }
-    let status = match decision.deny {
-        DenyKind::Unauthorized => StatusCode::UNAUTHORIZED,
-        DenyKind::Forbidden => StatusCode::FORBIDDEN,
-    };
+    let status = StatusCode::from_u16(decision.deny.http_status()).unwrap_or(StatusCode::FORBIDDEN);
     let reason = decision.reason.as_deref().unwrap_or("access denied");
     (status, format!("{reason}\n")).into_response()
 }

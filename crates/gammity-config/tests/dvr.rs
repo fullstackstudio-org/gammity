@@ -165,7 +165,7 @@ fn catch_up_settings_parse_with_defaults() {
     let text = r#"{ "version": 1,
         "settings": { "dvr": { "flussonic_urls": false } },
         "streams": [{ "id": "a", "dvr": { "retention_h": 24, "max_clip_h": 2, "max_event_h": 12,
-                        "play": { "require": "token", "token_secret": "x" },
+                        "play": { "require": "user" },
                         "encryption": { "method": "aes-128", "rotate_s": 600 } },
                       "inputs": [{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5000 }] }] }"#;
     let config = load_str(text).unwrap().config;
@@ -186,8 +186,6 @@ fn catch_up_settings_are_validated() {
     assert_error(&c, "streams[0].dvr.max_clip_h", "between 1 and 168");
     c["streams"][0]["dvr"] = json!({ "retention_h": 1, "max_event_h": 169 });
     assert_error(&c, "streams[0].dvr.max_event_h", "between 1 and 168");
-    c["streams"][0]["dvr"] = json!({ "retention_h": 1, "play": { "require": "token" } });
-    assert_error(&c, "streams[0].dvr.play.token_secret", "required");
     c["streams"][0]["dvr"] = json!({ "retention_h": 1, "play": { "backend": "nope" } });
     assert_error(&c, "streams[0].dvr.play.backend", "nope");
     c["streams"][0]["dvr"] = json!({ "retention_h": 1, "encryption": { "method": "aes-128" } });

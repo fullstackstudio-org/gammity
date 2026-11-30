@@ -13,7 +13,7 @@ use axum::http::{Method, StatusCode, header};
 use common::{Server, fixture};
 
 const PASSWORD: &str = "correct horse battery staple";
-const SECRET: &str = "play-token-secret-for-tests";
+const TOKEN: &str = "play-token-for-tests";
 
 fn hash(password: &str) -> String {
     let params = Params::new(8, 1, 1, None).unwrap();
@@ -32,6 +32,8 @@ fn config(enabled: bool) -> String {
         r#"{{ "version": 1,
           "http": {{ "playlist": {{ "enabled": {enabled} }} }},
           "users": [{{ "name": "ann", "role": "observer", "password_hash": "{}" }}],
+          "auth": {{ "backends": [{{ "type": "static", "id": "list",
+                     "tokens": [{{ "token": "{TOKEN}", "streams": ["tok", "news", "od"] }}] }}] }},
           "streams": [
             {{ "id": "news", "name": "News One", "category": "News",
                "logo": "https://img.example.net/news.png", "tvg_id": "news.nl", "inputs": {input},
@@ -41,7 +43,7 @@ fn config(enabled: bool) -> String {
             {{ "id": "lan", "inputs": {input}, "play": {{ "allow": ["10.0.0.0/8"] }},
                "outputs": [ {{ "type": "http_ts", "id": "ts" }} ] }},
             {{ "id": "tok", "inputs": {input},
-               "play": {{ "require": "token", "token_secret": "{SECRET}" }},
+               "play": {{ "backend": "list" }},
                "outputs": [ {{ "type": "http_ts", "id": "ts" }} ] }},
             {{ "id": "usr", "inputs": {input}, "play": {{ "require": "user" }},
                "outputs": [ {{ "type": "http_ts", "id": "ts" }} ] }},
@@ -126,27 +128,19 @@ async fn the_playlist_lists_what_the_requester_may_play() {
         .await;
     assert_eq!(ids(&r.text), ["news.nl", "od", "lan"]);
 
-    // A signed token opens its stream and travels on to the URLs.
-    let exp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-        + 3600;
-    let token = gammity_api::auth::sign_play_token(SECRET.as_bytes(), "tok", exp, None);
-    let uri = format!("/playlist.m3u8?token={token}&expires={exp}");
+    // A whitelisted token opens its stream and travels on to the URLs.
+    let token = TOKEN;
+    let uri = format!("/playlist.m3u8?token={token}");
     let r = s.call(Method::GET, &uri, "192.0.2.10", &host).await;
     assert_eq!(ids(&r.text), ["news.nl", "od", "tok"], "{}", r.text);
     for (_, url) in entries(&r.text) {
-        assert!(
-            url.ends_with(&format!("?token={token}&expires={exp}")),
-            "{url}"
-        );
+        assert!(url.ends_with(&format!("?token={token}")), "{url}");
     }
     // A wrong token does not.
     let r = s
         .call(
             Method::GET,
-            "/playlist.m3u8?token=deadbeef&expires=99999999999",
+            "/playlist.m3u8?token=deadbeef",
             "192.0.2.10",
             &host,
         )

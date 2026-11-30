@@ -7,7 +7,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use argon2::password_hash::PasswordHasher;
 use argon2::{Algorithm, Argon2, Params, Version};
@@ -24,7 +24,6 @@ use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 const PASSWORD: &str = "correct horse battery staple";
-const TOKEN_SECRET: &str = "play-token-secret-for-tests";
 
 /// A cheap argon2id hash (tests only; production uses the OWASP defaults).
 fn hash(password: &str) -> String {
@@ -72,19 +71,20 @@ fn config_text(users: &[(&str, &str)], tokens: &[(&str, &str, &str)], extra: &st
         r#"{{ "version": 1, {extra}
           "users": [{}],
           "api_tokens": [{}],
+          "auth": {{ "backends": [{{ "type": "static", "id": "list", "tokens": [
+              {{ "token": "good-token", "streams": ["tok"] }},
+              {{ "token": "other-token", "streams": ["a"] }},
+              {{ "token": "old-token", "expires": 1 }} ] }}] }},
           "streams": [
             {{ "id": "a", "inputs": {input}, "outputs": [{{ "type": "http_ts", "id": "http" }}] }},
             {{ "id": "tok", "inputs": {input},
-               "play": {{ "require": "token", "token_secret": "{TOKEN_SECRET}" }},
-               "outputs": [
-                 {{ "type": "http_ts", "id": "http" }},
-                 {{ "type": "http_ts", "id": "bound", "path": "/bound/tok",
-                    "play": {{ "require": "token", "token_secret": "{TOKEN_SECRET}", "token_bind_ip": true }} }} ] }},
+               "play": {{ "backend": "list" }},
+               "outputs": [{{ "type": "http_ts", "id": "http" }}] }},
             {{ "id": "usr", "inputs": {input},
                "play": {{ "require": "user" }},
                "outputs": [{{ "type": "http_ts", "id": "http" }}] }},
             {{ "id": "lan", "inputs": {input},
-               "play": {{ "allow": ["10.0.0.0/8"] }},
+               "play": {{ "allow": ["10.0.0.0/8", "192.0.2.200-192.0.2.210", "2001:db8::/32"] }},
                "outputs": [{{ "type": "http_ts", "id": "http" }}] }}
           ] }}"#,
         users.join(", "),
@@ -192,7 +192,13 @@ impl Harness {
             None => Body::empty(),
         };
         let mut request = builder.body(body).unwrap();
-        let peer: SocketAddr = format!("{peer}:50000").parse().unwrap();
+        let peer: SocketAddr = if peer.contains(':') {
+            format!("[{peer}]:50000")
+        } else {
+            format!("{peer}:50000")
+        }
+        .parse()
+        .unwrap();
         request.extensions_mut().insert(ConnectInfo(peer));
         let response = self.app.clone().oneshot(request).await.unwrap();
         let status = response.status();
@@ -632,13 +638,6 @@ async fn sessions_of_removed_users_expire_on_reload() {
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
 }
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn play_policy_tokens_users_and_networks() {
     let h = Harness::start("play", "").await;
@@ -657,31 +656,25 @@ async fn play_policy_tokens_users_and_networks() {
     // Open stream.
     assert_eq!(head("/play/a", &[]).await, StatusCode::OK);
 
-    // Token streams.
+    // Token streams: a static backend lists the tokens. No token is a 401, a token that
+    // expired too, a token of another stream is a 403 (it is known, but not for this stream).
     assert_eq!(head("/play/tok", &[]).await, StatusCode::UNAUTHORIZED);
-    let exp = now() + 60;
-    let token = gammity_api::auth::sign_play_token(TOKEN_SECRET.as_bytes(), "tok", exp, None);
-    let uri = format!("/play/tok?token={token}&expires={exp}");
-    assert_eq!(head(&uri, &[]).await, StatusCode::OK);
-    // Expired.
-    let old = now() - 1;
-    let expired = gammity_api::auth::sign_play_token(TOKEN_SECRET.as_bytes(), "tok", old, None);
-    let uri = format!("/play/tok?token={expired}&expires={old}");
-    assert_eq!(head(&uri, &[]).await, StatusCode::UNAUTHORIZED);
-    // A token for another stream.
-    let other = gammity_api::auth::sign_play_token(TOKEN_SECRET.as_bytes(), "a", exp, None);
-    let uri = format!("/play/tok?token={other}&expires={exp}");
-    assert_eq!(head(&uri, &[]).await, StatusCode::UNAUTHORIZED);
-    // Bound to an address: only valid from that address.
-    let ip = peer.parse().unwrap();
-    let bound = gammity_api::auth::sign_play_token(TOKEN_SECRET.as_bytes(), "tok", exp, Some(ip));
-    let uri = format!("/bound/tok?token={bound}&expires={exp}");
-    assert_eq!(head(&uri, &[]).await, StatusCode::OK);
-    let r = h.call(Method::HEAD, &uri, "192.0.2.51", &[], None).await;
-    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
-    // An unbound token is not enough on the bound output.
-    let uri = format!("/bound/tok?token={token}&expires={exp}");
-    assert_eq!(head(&uri, &[]).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        head("/play/tok?token=good-token", &[]).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        head("/play/tok?token=old-token", &[]).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        head("/play/tok?token=other-token", &[]).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        head("/play/tok?token=made-up", &[]).await,
+        StatusCode::UNAUTHORIZED
+    );
 
     // User streams: a dashboard session or an API token, any role (also `stream`).
     assert_eq!(head("/play/usr", &[]).await, StatusCode::UNAUTHORIZED);
@@ -731,6 +724,19 @@ async fn play_policy_tokens_users_and_networks() {
         .call(Method::HEAD, "/play/lan", "10.2.3.4", &[], None)
         .await;
     assert_eq!(r.status, StatusCode::OK);
+    // A range and a network of the other family.
+    for (ip, status) in [
+        ("192.0.2.200", StatusCode::OK),
+        ("192.0.2.205", StatusCode::OK),
+        ("192.0.2.210", StatusCode::OK),
+        ("192.0.2.199", StatusCode::FORBIDDEN),
+        ("192.0.2.211", StatusCode::FORBIDDEN),
+        ("2001:db8:1::7", StatusCode::OK),
+        ("2001:db9::7", StatusCode::FORBIDDEN),
+    ] {
+        let r = h.call(Method::HEAD, "/play/lan", ip, &[], None).await;
+        assert_eq!(r.status, status, "{ip}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

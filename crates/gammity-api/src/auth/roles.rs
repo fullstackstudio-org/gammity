@@ -226,7 +226,6 @@ mod tests {
             required(&Method::POST, "/monitoring/exporters/chat/test"),
             Level::Admin
         );
-        assert_eq!(required(&Method::GET, "/geoip"), Level::Read);
         assert_eq!(
             required(&Method::GET, "/transcoding/capabilities"),
             Level::Read
@@ -362,11 +361,6 @@ mod tests {
         assert_eq!(required(&Method::GET, "/whatever"), Level::Read);
         // `*` never matches an empty segment.
         assert_eq!(required(&Method::POST, "/streams//restart"), Level::Admin);
-    }
-
-    #[test]
-    fn packages_are_readable() {
-        assert_eq!(required(&Method::GET, "/packages"), Level::Read);
     }
 
     #[test]

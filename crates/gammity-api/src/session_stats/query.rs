@@ -20,13 +20,8 @@ pub struct Filter {
     pub streams: Vec<String>,
     /// User or token names.
     pub users: Vec<String>,
-    /// Packages (a record matches when any of its packages is listed).
-    pub packages: Vec<String>,
     /// Protocols (`http_ts`, `hls`, `dash`, `srt`, `rtmp`).
     pub protocols: Vec<String>,
-    /// Country codes (upper case); an empty string stands for sessions without a known
-    /// country.
-    pub countries: Vec<String>,
 }
 
 impl Filter {
@@ -39,13 +34,7 @@ impl Filter {
                     .users
                     .iter()
                     .any(|u| Some(u.as_str()) == r.user.as_deref()))
-            && (self.packages.is_empty() || self.packages.iter().any(|p| r.packages.contains(p)))
             && (self.protocols.is_empty() || self.protocols.contains(&r.protocol))
-            && (self.countries.is_empty()
-                || self
-                    .countries
-                    .iter()
-                    .any(|c| c.eq_ignore_ascii_case(r.country.as_deref().unwrap_or(""))))
     }
 }
 
@@ -58,12 +47,8 @@ pub enum Dim {
     Stream,
     /// The user or token.
     User,
-    /// The package of the stream (a session counts in each of them).
-    Package,
     /// The delivery protocol.
     Protocol,
-    /// The country of the client address.
-    Country,
 }
 
 impl Dim {
@@ -74,9 +59,7 @@ impl Dim {
             Self::Day => "day",
             Self::Stream => "stream",
             Self::User => "user",
-            Self::Package => "package",
             Self::Protocol => "protocol",
-            Self::Country => "country",
         }
     }
 
@@ -87,16 +70,13 @@ impl Dim {
             "day" => Self::Day,
             "stream" => Self::Stream,
             "user" => Self::User,
-            "package" => Self::Package,
             "protocol" => Self::Protocol,
-            "country" => Self::Country,
             _ => return None,
         })
     }
 }
 
-/// The values of one session along each dimension (a package dimension gives one entry per
-/// package, or one empty entry when the stream has none).
+/// The values of one session along each dimension.
 fn keys(r: &SessionRecord, end_ms: i64, dims: &[Dim]) -> Vec<Vec<String>> {
     let mut out: Vec<Vec<String>> = vec![Vec::with_capacity(dims.len())];
     for dim in dims {
@@ -104,10 +84,7 @@ fn keys(r: &SessionRecord, end_ms: i64, dims: &[Dim]) -> Vec<Vec<String>> {
             Dim::Day => vec![day_name(day_of(end_ms))],
             Dim::Stream => vec![r.stream.clone()],
             Dim::User => vec![r.user.clone().unwrap_or_default()],
-            Dim::Package if r.packages.is_empty() => vec![String::new()],
-            Dim::Package => r.packages.clone(),
             Dim::Protocol => vec![r.protocol.clone()],
-            Dim::Country => vec![r.country.clone().unwrap_or_default()],
         };
         out = out
             .into_iter()
@@ -209,9 +186,7 @@ pub fn summarize(dir: &Path, select: &Select, dims: &[Dim]) -> io::Result<(Sessi
                 day: None,
                 stream: None,
                 user: None,
-                package: None,
                 protocol: None,
-                country: None,
                 sessions: acc.sessions,
                 unique_users: acc.users.len() as u64,
                 watch_seconds: acc.watch_seconds,
@@ -224,9 +199,7 @@ pub fn summarize(dir: &Path, select: &Select, dims: &[Dim]) -> io::Result<(Sessi
                     Dim::Day => row.day = Some(value),
                     Dim::Stream => row.stream = Some(value),
                     Dim::User => row.user = Some(value),
-                    Dim::Package => row.package = Some(value),
                     Dim::Protocol => row.protocol = Some(value),
-                    Dim::Country => row.country = Some(value),
                 }
             }
             row
@@ -284,80 +257,18 @@ mod tests {
 
     #[test]
     fn filters_combine_with_and_and_match_any_value_of_a_list() {
-        let mut r = record("news", "ann", 1_000_000, 10);
-        r.packages = vec!["gold".into(), "news".into()];
-        let f = |s: &[&str], u: &[&str], p: &[&str], pr: &[&str]| Filter {
+        let r = record("news", "ann", 1_000_000, 10);
+        let f = |s: &[&str], u: &[&str], pr: &[&str]| Filter {
             streams: s.iter().map(|x| (*x).to_owned()).collect(),
             users: u.iter().map(|x| (*x).to_owned()).collect(),
-            packages: p.iter().map(|x| (*x).to_owned()).collect(),
             protocols: pr.iter().map(|x| (*x).to_owned()).collect(),
-            countries: Vec::new(),
         };
-        assert!(f(&[], &[], &[], &[]).matches(&r));
-        assert!(f(&["x", "news"], &[], &[], &[]).matches(&r));
-        assert!(!f(&["x"], &[], &[], &[]).matches(&r));
-        assert!(f(&[], &["ann"], &["silver", "gold"], &["http_ts"]).matches(&r));
-        assert!(!f(&[], &["bob"], &[], &[]).matches(&r));
-        assert!(!f(&[], &[], &["silver"], &[]).matches(&r));
-        assert!(!f(&[], &[], &[], &["hls"]).matches(&r));
-    }
-
-    #[test]
-    fn the_country_filter_matches_a_code_or_no_country() {
-        let mut nl = record("news", "ann", 1_000_000, 10);
-        nl.country = Some("NL".into());
-        let unknown = record("news", "bob", 1_000_000, 10);
-        let by = |codes: &[&str]| Filter {
-            countries: codes.iter().map(|c| (*c).to_owned()).collect(),
-            ..Filter::default()
-        };
-        assert!(by(&[]).matches(&nl) && by(&[]).matches(&unknown));
-        assert!(by(&["NL"]).matches(&nl));
-        assert!(by(&["nl", "BE"]).matches(&nl), "case does not matter");
-        assert!(!by(&["BE"]).matches(&nl));
-        assert!(!by(&["NL"]).matches(&unknown));
-        // An empty code selects the sessions whose country is unknown.
-        assert!(by(&[""]).matches(&unknown));
-        assert!(!by(&[""]).matches(&nl));
-    }
-
-    #[test]
-    fn a_summary_groups_by_country() {
-        let dir = temp_dir("summary-country");
-        let base = 20_400 * DAY;
-        let mut nl1 = record("news", "ann", base + 100_000, 60);
-        let mut nl2 = record("news", "bob", base + 200_000, 40);
-        let mut be = record("sport", "ann", base + 300_000, 30);
-        let unknown = record("news", "cy", base + 400_000, 20);
-        nl1.country = Some("NL".into());
-        nl2.country = Some("NL".into());
-        be.country = Some("BE".into());
-        write(&dir, &[nl1, nl2, be, unknown]);
-        let mut sel = Select {
-            from_ms: base,
-            to_ms: base + DAY,
-            filter: Filter::default(),
-        };
-        let (by_country, _) = summarize(&dir, &sel, &[Dim::Country]).unwrap();
-        assert_eq!(by_country.group_by, ["country"]);
-        let row = |c: &str| {
-            by_country
-                .rows
-                .iter()
-                .find(|r| r.country.as_deref() == Some(c))
-                .unwrap()
-        };
-        assert_eq!(row("NL").sessions, 2);
-        assert_eq!(row("NL").watch_seconds, 100);
-        assert_eq!(row("NL").unique_users, 2);
-        assert_eq!(row("BE").sessions, 1);
-        assert_eq!(row("").sessions, 1);
-        assert_eq!(by_country.totals.sessions, 4);
-
-        sel.filter.countries = vec!["NL".into()];
-        let (only_nl, _) = summarize(&dir, &sel, &[Dim::Stream]).unwrap();
-        assert_eq!(only_nl.totals.sessions, 2);
-        assert_eq!(only_nl.rows.len(), 1);
+        assert!(f(&[], &[], &[]).matches(&r));
+        assert!(f(&["x", "news"], &[], &[]).matches(&r));
+        assert!(!f(&["x"], &[], &[]).matches(&r));
+        assert!(f(&[], &["ann", "bob"], &["http_ts"]).matches(&r));
+        assert!(!f(&[], &["bob"], &[]).matches(&r));
+        assert!(!f(&[], &[], &["hls"]).matches(&r));
     }
 
     fn write(dir: &Path, records: &[crate::dto::SessionRecord]) {
@@ -375,16 +286,14 @@ mod tests {
         let base = 20_400 * DAY;
         // day 0: ann watches news 100 s and sport 50 s, overlapping; bob watches news 30 s.
         let mut a1 = record("news", "ann", base + 200_000, 100); // 100..200 s
-        let mut a2 = record("sport", "ann", base + 160_000, 50); // 110..160
+        let a2 = record("sport", "ann", base + 160_000, 50); // 110..160
         let mut b1 = record("news", "bob", base + 150_000, 30); // 120..150
         // day 1: ann again, anonymous viewer.
         let mut a3 = record("news", "ann", base + DAY + 60_000, 60);
         let mut anon = record("news", "", base + DAY + 90_000, 40); // overlaps a3
         for r in [&mut a1, &mut a3] {
-            r.packages = vec!["gold".into()];
             r.bytes = 4000;
         }
-        a2.packages = vec!["gold".into(), "sport".into()];
         b1.protocol = "hls".into();
         anon.protocol = "hls".into();
         write(&dir, &[a1, a2, b1, a3, anon]);
@@ -435,20 +344,6 @@ mod tests {
         write(&dir2, &[blip]);
         let (one, _) = summarize(&dir2, &sel, &[]).unwrap();
         assert_eq!(one.totals.peak_concurrent, 1);
-
-        // A session in two packages counts in both, and once in the totals.
-        let (by_package, _) = summarize(&dir, &sel, &[Dim::Package]).unwrap();
-        let pkg = |p: &str| {
-            by_package
-                .rows
-                .iter()
-                .find(|r| r.package.as_deref() == Some(p))
-                .unwrap()
-        };
-        assert_eq!(pkg("gold").sessions, 3);
-        assert_eq!(pkg("sport").sessions, 1);
-        assert_eq!(pkg("").sessions, 2);
-        assert_eq!(by_package.totals.sessions, 5);
 
         let (by_protocol, _) = summarize(&dir, &sel, &[Dim::Protocol]).unwrap();
         assert_eq!(

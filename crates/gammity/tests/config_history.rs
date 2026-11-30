@@ -47,10 +47,10 @@ fn config() -> (String, Tokens) {
     let (admin, admin_hash) = gammity_api::auth::new_api_token().unwrap();
     let (operator, operator_hash) = gammity_api::auth::new_api_token().unwrap();
     let (observer, observer_hash) = gammity_api::auth::new_api_token().unwrap();
-    let mut with_secret = stream("b");
-    with_secret["play"] = json!({ "require": "token", "token_secret": SECRET });
     let config = json!({
         "version": 1,
+        // The secret of the tests: the token of a static access backend.
+        "auth": { "backends": [{ "type": "static", "id": "list", "tokens": [{ "token": SECRET }] }] },
         // Users make the API require credentials (without any it is localhost only).
         "users": [{ "name": "ann", "role": "admin", "password_hash": hash("correct horse") }],
         "api_tokens": [
@@ -58,7 +58,7 @@ fn config() -> (String, Tokens) {
             { "name": "ops", "role": "operator", "token_hash": operator_hash },
             { "name": "look", "role": "observer", "token_hash": observer_hash },
         ],
-        "streams": [stream("a"), with_secret],
+        "streams": [stream("a"), stream("b")],
     });
     (
         serde_json::to_string_pretty(&config).unwrap(),
@@ -393,13 +393,19 @@ async fn versions_are_redacted_unless_the_secrets_are_asked_for_and_diffs_never_
     let data = r.json()["data"].clone();
     assert_eq!(data["redacted"], true);
     assert_eq!(data["restorable"], true);
-    assert_eq!(data["config"]["streams"][1]["play"]["token_secret"], "***");
+    assert_eq!(
+        data["config"]["auth"]["backends"][0]["tokens"][0]["token"],
+        "***"
+    );
     assert!(!r.text.contains(SECRET));
 
     let r = get(&s, &t, &format!("/api/v1/config/history/{start}?secrets=1")).await;
     let data = r.json()["data"].clone();
     assert_eq!(data["redacted"], false);
-    assert_eq!(data["config"]["streams"][1]["play"]["token_secret"], SECRET);
+    assert_eq!(
+        data["config"]["auth"]["backends"][0]["tokens"][0]["token"],
+        SECRET
+    );
 
     // The structured diff of the start against the running config, and against a version.
     let r = get(&s, &t, &format!("/api/v1/config/history/{start}/diff")).await;

@@ -161,8 +161,7 @@ fn rename_item(after: &Config, stream: &Stream, old: &str, new: &str) -> PlanIte
     let mut fields = vec![format!("streams[{old}].id")];
     let refs = stream_references(&mut config, new, None);
     fields.extend(refs.iter().cloned());
-    // Other channels behind the references: streams (inputs, promo of their access policy)
-    // and multiplexes (services, promo).
+    // Other channels behind the references: streams (inputs) and multiplexes (services).
     let owner = |path: &str, list: &str| -> Option<String> {
         let rest = path.strip_prefix(list)?.strip_prefix('[')?;
         rest.split(']').next().map(str::to_owned)
@@ -217,7 +216,7 @@ fn rename_item(after: &Config, stream: &Stream, old: &str, new: &str) -> PlanIte
     }
     if !affected_streams.is_empty() {
         text.push_str(&format!(
-            " Stream {} refers to it (input or promo) and is updated.",
+            " Stream {} refers to it (input) and is updated.",
             list(&affected_streams)
         ));
     }
@@ -244,9 +243,8 @@ fn rename_item(after: &Config, stream: &Stream, old: &str, new: &str) -> PlanIte
 }
 
 /// The paths in `config` (the config as JSON) that refer to stream `from`, other than its own
-/// `id`: multiplex services, `stream` inputs, EPG sources reading its EIT, the promo of every
-/// access policy and the stream lists and packages of static access backends. With `to` every
-/// one of them is changed to that id.
+/// `id`: multiplex services, `stream` inputs, EPG sources reading its EIT and the stream lists
+/// of static access backends. With `to` every one of them is changed to that id.
 pub fn stream_references(config: &mut Value, from: &str, to: Option<&str>) -> Vec<String> {
     let mut out = Vec::new();
     let hit = |v: &mut Value, path: String, out: &mut Vec<String>| {
@@ -317,17 +315,6 @@ pub fn stream_references(config: &mut Value, from: &str, to: Option<&str>) -> Ve
                 continue;
             }
             let bid = id_of(b, "id");
-            if let Some(packages) = b.get_mut("packages").and_then(Value::as_object_mut) {
-                for (name, list) in packages.iter_mut() {
-                    for (n, v) in list.as_array_mut().into_iter().flatten().enumerate() {
-                        hit(
-                            v,
-                            format!("auth.backends[{bid}].packages.{name}[{n}]"),
-                            &mut out,
-                        );
-                    }
-                }
-            }
             for key in ["tokens", "users"] {
                 for (n, entry) in b
                     .get_mut(key)
@@ -353,41 +340,7 @@ pub fn stream_references(config: &mut Value, from: &str, to: Option<&str>) -> Ve
             }
         }
     }
-    promos(config, "", &mut |v, path| hit(v, path, &mut out));
     out
-}
-
-/// Calls `f` with the `stream` of every `promo` object in `v` and its path (list entries
-/// named by their `id`, else their index).
-fn promos(v: &mut Value, path: &str, f: &mut dyn FnMut(&mut Value, String)) {
-    match v {
-        Value::Object(map) => {
-            for (key, child) in map.iter_mut() {
-                let here = if path.is_empty() {
-                    key.clone()
-                } else {
-                    format!("{path}.{key}")
-                };
-                if key == "promo" {
-                    if let Some(s) = child.get_mut("stream") {
-                        f(s, format!("{here}.stream"));
-                    }
-                } else {
-                    promos(child, &here, f);
-                }
-            }
-        }
-        Value::Array(list) => {
-            for (n, child) in list.iter_mut().enumerate() {
-                let name = child
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .map_or_else(|| n.to_string(), str::to_owned);
-                promos(child, &format!("{path}[{name}]"), f);
-            }
-        }
-        _ => {}
-    }
 }
 
 struct Ctx<'a> {
@@ -1210,10 +1163,7 @@ impl Ctx<'_> {
                 let (o, n) = (&self.before.auth, &self.after.auth);
                 let fields = changed_fields("auth", &json(o), &json(n));
                 item.fields = fields;
-                let wide = o.play != n.play
-                    || o.publish != n.publish
-                    || o.backends != n.backends
-                    || o.token_deny != n.token_deny;
+                let wide = o.play != n.play || o.publish != n.publish || o.backends != n.backends;
                 if wide {
                     let all = self.running_streams();
                     item.severity = PlanSeverity::Global;
@@ -1715,7 +1665,7 @@ mod tests {
             ),
             (
                 "auth",
-                json!({ "play": { "require": "token", "token_secret": "s3cret-for-tests" } }),
+                json!({ "play": { "allow": ["10.0.0.0/8", "192.0.2.1-192.0.2.9"] } }),
                 PlanSeverity::Global,
                 "live",
             ),
@@ -2104,16 +2054,13 @@ mod tests {
         // Every kind of reference, found and changed.
         let mut c = json!({
             "streams": [
-                { "id": "r", "inputs": [{ "type": "stream", "id": "s", "stream": "a" }],
-                  "play": { "promo": { "stream": "a" } } }
+                { "id": "r", "inputs": [{ "type": "stream", "id": "s", "stream": "a" }] }
             ],
             "multiplexes": [{ "id": "m", "services": [{ "stream": "a", "service_id": 7 }] }],
             "epg": { "sources": [{ "id": "e", "type": "eit", "stream": "a" }] },
             "auth": {
-                "play": { "promo": { "stream": "a" } },
                 "backends": [{
                     "type": "static", "id": "st",
-                    "packages": { "gold": ["b", "a"] },
                     "tokens": [{ "token": "t", "streams": ["a"] }],
                     "users": [{ "name": "u", "streams": ["c", "a"] }]
                 }]
@@ -2126,11 +2073,8 @@ mod tests {
                 "streams[r].inputs[s].stream",
                 "multiplexes[m].services[7].stream",
                 "epg.sources[e].stream",
-                "auth.backends[st].packages.gold[1]",
                 "auth.backends[st].tokens[0].streams[0]",
                 "auth.backends[st].users[0].streams[1]",
-                "auth.play.promo.stream",
-                "streams[r].play.promo.stream",
             ]
         );
         assert!(!c.to_string().contains("\"a\""), "{c}");

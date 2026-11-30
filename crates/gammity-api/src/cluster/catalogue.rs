@@ -1,6 +1,6 @@
 //! The local stream catalogue a node offers its peers (`GET /cluster/v1/catalogue`, AD-46),
 //! with a generation counter that only moves when something a peer cares about changed:
-//! the set of streams, their names, categories and packages, and whether they are on air.
+//! the set of streams, their names and categories, and whether they are on air.
 //! Bitrates change every second and do not move the generation; the catalogue carries the
 //! bitrate of the moment it was made.
 
@@ -22,13 +22,9 @@ fn state_name(state: StreamState) -> &'static str {
     }
 }
 
-/// The catalogue entries of `rows` (packages come from the config through `packages`).
+/// The catalogue entries of `rows` .
 #[must_use]
-pub fn entries(
-    rows: &[StreamRow],
-    packages: impl Fn(&str) -> Vec<String>,
-    link_generation: impl Fn(&str) -> u64,
-) -> Vec<CatalogueEntry> {
+pub fn entries(rows: &[StreamRow], link_generation: impl Fn(&str) -> u64) -> Vec<CatalogueEntry> {
     rows.iter()
         .filter(|r| r.enabled)
         .map(|r| CatalogueEntry {
@@ -36,7 +32,6 @@ pub fn entries(
             stage: LOCAL_STAGE.to_owned(),
             name: r.name.clone(),
             category: r.category.clone(),
-            packages: packages(&r.id),
             state: state_name(r.status).to_owned(),
             on_air: r.status == StreamState::Onair,
             bitrate_bps: r.bitrate_bps,
@@ -53,7 +48,6 @@ fn fingerprint(entries: &[CatalogueEntry]) -> u64 {
         e.stage.hash(&mut h);
         e.name.hash(&mut h);
         e.category.hash(&mut h);
-        e.packages.hash(&mut h);
         e.state.hash(&mut h);
         e.on_air.hash(&mut h);
         e.has_dvr.hash(&mut h);
