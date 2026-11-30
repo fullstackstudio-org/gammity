@@ -1372,6 +1372,10 @@ impl WorkerRun<'_> {
                 Arc::clone(shared),
                 token.clone(),
                 overlay.as_ref().map(crate::overlay::Runtime::feed),
+                self.facts
+                    .tracks
+                    .as_ref()
+                    .map_or_else(Vec::new, |t| t.scte35.clone()),
             ));
             tasks.spawn(write_stdin(
                 queue_rx,
@@ -1708,8 +1712,8 @@ fn note_text(note: &BuildNote) -> String {
         }
         BuildNote::Scte35Restored { pid } => format!(
             "SCTE-35 PID {pid}: ffmpeg writes it as private PES; gammity restores stream type \
-             0x86, the CUEI registration and the sections. The cues are not re-timed to the \
-             encoded video"
+             0x86, the CUEI registration and the sections. The cues follow timeline folds but \
+             are not shifted by the encoding delay"
         ),
         BuildNote::Ignored { setting, reason } => format!("{setting} is not applied: {reason}"),
         BuildNote::OnCpu { reason } => format!("encoded on the CPU: {reason}"),
@@ -1739,11 +1743,14 @@ async fn pump(
     shared: Arc<Shared>,
     token: CancellationToken,
     mut feed: Option<crate::overlay::Feed>,
+    scte35_pids: Vec<u16>,
 ) {
     // ffmpeg keeps the source timestamps (`-copyts`) and stalls when they jump: jumps are
     // folded into a continuous timeline first (only the chunks that change are copied). This
     // runs before the overlay feed, so the planes are stamped on the continuous timeline too.
     let mut timeline = TimelineRewriter::new();
+    // The cues follow the shifted video: their `pts_adjustment` takes the offset too.
+    timeline.set_scte35_pids(&scte35_pids);
     // With overlays the chunks pass the feed, which adds the plane streams (task 13.7).
     let mut scratch = Vec::new();
     let mut through = |chunk: TsChunk| -> TsChunk {

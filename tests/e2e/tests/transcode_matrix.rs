@@ -1961,8 +1961,9 @@ async fn teletext_dvb_subtitles_and_scte35_are_carried_through() {
 
     // SCTE-35 (0x1F4): ffmpeg's MPEG-TS muxer writes the track as private PES (stream type
     // 0x06, no CUEI); gammity puts the signalling right: stream type 0x86, the CUEI
-    // registration in the program info and the sections themselves in the packets, byte for
-    // byte what the source had.
+    // registration in the program info and the sections themselves in the packets. They are
+    // what the source had except for `pts_adjustment` (and so the CRC): the transcoder folds
+    // the looping source into a continuous timeline and the cues follow that shift.
     let cap = &caps["cues_out"];
     let source = sections_of(&std::fs::read(&scte35).expect("read fixture"), 0x1F4);
     let out = sections_of(&cap.data, 0x1F4);
@@ -1971,9 +1972,33 @@ async fn teletext_dvb_subtitles_and_scte35_are_carried_through() {
         !out.is_empty(),
         "cues_out: no SCTE-35 sections on PID 0x1F4"
     );
+    // The section without `pts_adjustment` and CRC.
+    let core = |s: &[u8]| {
+        let mut c = s.to_vec();
+        c[4] &= 0xFE;
+        c[5..9].fill(0);
+        let n = c.len();
+        c[n - 4..].fill(0);
+        c
+    };
+    let source_cores: Vec<Vec<u8>> = source.iter().map(|s| core(s)).collect();
     assert!(
-        out.iter().all(|s| source.contains(s)),
+        out.iter().all(|s| source_cores.contains(&core(s))),
         "cues_out: PID 0x1F4 has sections the source does not have"
+    );
+    assert!(
+        out.iter().all(|s| gammity_ts::crc32_mpeg2(s) == 0),
+        "cues_out: a SCTE-35 section has a wrong CRC"
+    );
+    // The looping source folds: some cue carries a shifted `pts_adjustment`.
+    let adjustment = |s: &[u8]| {
+        (u64::from(s[4] & 1) << 32) | u64::from(u32::from_be_bytes([s[5], s[6], s[7], s[8]]))
+    };
+    let source_adjustments: Vec<u64> = source.iter().map(|s| adjustment(s)).collect();
+    assert!(
+        out.iter()
+            .any(|s| !source_adjustments.contains(&adjustment(s))),
+        "cues_out: no cue followed a timeline fold (pts_adjustment is the source's everywhere)"
     );
     let pmt = pmt_of(&cap.data);
     let cue_stream = pmt

@@ -254,8 +254,8 @@ pub enum BuildNote {
     },
     /// A SCTE-35 track is copied. ffmpeg's MPEG-TS muxer writes it as a private PES stream
     /// (stream type 0x06) without the `CUEI` registration; gammity writes the PMT entry
-    /// (0x86, `CUEI`) and the sections of the track again. The cues are not re-timed to the
-    /// encoded video.
+    /// (0x86, `CUEI`) and the sections of the track again. The cues follow timeline folds but are
+    /// not shifted by the encoding delay of the video.
     Scte35Restored {
         /// PID of the track (the same in the source and the rendition).
         pid: u16,

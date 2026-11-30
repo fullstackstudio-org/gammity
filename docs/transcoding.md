@@ -302,8 +302,10 @@ of the rendition (stream type `0x86`, the `CUEI` registration in the program inf
 stay; a correct CRC; the version is the one ffmpeg wrote and moves only when the rewritten content does) and
 unwraps the PES packets of those PIDs into sections with a continuity counter of their own, so the HLS/DASH
 markers, `split_at_cues`, the cue events and external tools see the cues of a rendition like those of the source.
-The section bytes are not touched: the cues are **not** shifted by the encoding delay (`pts_adjustment` stays), so
-on a ladder whose video is delayed against the source the marker lands that much early. The status of a rendition
+A fold of the source timeline (`TimelineRewriter`, in front of ffmpeg) shifts the video by an offset; the same
+offset is added to the `pts_adjustment` of the cues (modulo 2^33, CRC recomputed), so splice times keep lining up with
+the video. The cues are **not** shifted by the encoding delay, so on a ladder whose video is delayed against the
+source the marker lands that much early. The status of a rendition
 says `Scte35Restored` in `notes`. Without the source tracks (no usable PMT at start) the output PID is not known and
 nothing is restored; the note then says the track stays private PES.
 

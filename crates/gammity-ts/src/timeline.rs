@@ -31,10 +31,18 @@
 //! Packets that cannot be parsed (no sync byte, `transport_error_indicator`, an invalid
 //! adaptation field, a scrambled payload, a PES header that does not fit the packet) keep their
 //! timestamps; the rewriter never panics on arbitrary input. OPCR, ESCR and timestamps inside
-//! payloads (SCTE-35 splice times, for example) are not touched.
+//! payloads are not touched, with one exception: the SCTE-35 sections of the PIDs given to
+//! [`TimelineRewriter::set_scte35_pids`]. A cue carries splice times on the timeline of its
+//! source, so when the video is shifted by the offset the cue must be too: the offset in effect
+//! when the section starts is added to its `pts_adjustment` (33-bit, modulo 2^33, outside the
+//! encrypted part, so encrypted sections work as well) and the `CRC_32` is recomputed. Sections
+//! over several packets and several sections in one packet are handled; a section is left alone
+//! when the offset is zero, when the first 9 bytes of it do not fit its first packet, or when it
+//! is not a `splice_info_section`.
 
 use std::collections::HashMap;
 
+use crate::crc::{crc32_mpeg2, crc32_mpeg2_update};
 use crate::packet::{PID_NULL, TS_PACKET_SIZE, TsPacket, set_discontinuity, set_pcr};
 use crate::pcr::{PCR_WRAP, Pcr};
 use crate::pes::{PesHeader, encode_timestamp};
@@ -58,6 +66,9 @@ const DEFAULT_STEP: u64 = 1_080_000;
 
 /// Longest step that counts as a regular sample duration (1 s).
 const MAX_STEP: u64 = BACKWARD_LIMIT;
+
+/// `table_id` of a SCTE-35 `splice_info_section`.
+const SPLICE_TABLE_ID: u8 = 0xFC;
 
 /// Offset of the PTS field from the start of a PES packet.
 const PTS_AT: usize = 9;
@@ -147,9 +158,56 @@ impl Edit {
     }
 }
 
+/// Where a SCTE-35 PID is in its sections.
+#[derive(Debug, Default)]
+struct CueState {
+    last_cc: Option<u8>,
+    /// Inside a section that continues in the next packet.
+    active: bool,
+    /// The section is being rewritten (`pts_adjustment` shifted, CRC recomputed).
+    modify: bool,
+    /// Bytes of the section seen, and its total length.
+    idx: usize,
+    len: usize,
+    /// CRC of the (rewritten) section bytes so far.
+    crc: u32,
+}
+
+impl CueState {
+    /// Consumes the section bytes of `p[*cur..end]`; rewrites the CRC bytes when they are in
+    /// that range. Returns whether the packet changed.
+    fn feed(&mut self, p: &mut [u8], cur: &mut usize, end: usize) -> bool {
+        let n = (self.len - self.idx).min(end.saturating_sub(*cur));
+        let data_n = (self.len - 4).saturating_sub(self.idx).min(n);
+        let mut changed = false;
+        if self.modify {
+            if let Some(data) = p.get(*cur..*cur + data_n) {
+                self.crc = crc32_mpeg2_update(self.crc, data);
+            }
+            let crc = self.crc.to_be_bytes();
+            for k in data_n..n {
+                let j = self.idx + k - (self.len - 4);
+                if let (Some(b), Some(c)) = (p.get_mut(*cur + k), crc.get(j)) {
+                    changed |= *b != *c;
+                    *b = *c;
+                }
+            }
+            changed |= data_n > 0;
+        }
+        self.idx += n;
+        *cur += n;
+        if self.idx >= self.len {
+            self.active = false;
+        }
+        changed
+    }
+}
+
 /// Rewrites PCR, PTS and DTS so the timeline never jumps; see the module docs.
 #[derive(Debug, Default)]
 pub struct TimelineRewriter {
+    /// SCTE-35 PIDs whose sections follow the offset.
+    cues: HashMap<u16, CueState>,
     /// Offset added to every timestamp, 90 kHz ticks modulo 2^33.
     offset: u64,
     pids: HashMap<u16, PidState>,
@@ -171,6 +229,15 @@ impl TimelineRewriter {
         self.jumps
     }
 
+    /// The PIDs that carry SCTE-35 sections (from the PMT of the source): their cues follow
+    /// the offset, see the module docs. Replaces the earlier set.
+    pub fn set_scte35_pids(&mut self, pids: &[u16]) {
+        self.cues.retain(|pid, _| pids.contains(pid));
+        for &pid in pids {
+            self.cues.entry(pid).or_default();
+        }
+    }
+
     /// The current offset in 90 kHz ticks (modulo 2^33).
     #[must_use]
     pub fn offset_90khz(&self) -> u64 {
@@ -185,12 +252,17 @@ impl TimelineRewriter {
         let mut out: Option<Vec<u8>> = None;
         for (i, packet) in data.as_chunks::<TS_PACKET_SIZE>().0.iter().enumerate() {
             let edit = self.plan(packet);
-            if edit.is_empty() {
+            let mut cue = *packet;
+            let cue_changed = self.scte35_packet(&mut cue);
+            if edit.is_empty() && !cue_changed {
                 continue;
             }
             let buf = out.get_or_insert_with(|| data.to_vec());
             let at = i * TS_PACKET_SIZE;
             if let Some(p) = buf.get_mut(at..at + TS_PACKET_SIZE) {
+                if cue_changed {
+                    p.copy_from_slice(&cue);
+                }
                 edit.apply(p);
             }
         }
@@ -200,11 +272,104 @@ impl TimelineRewriter {
     /// Rewrites one packet in place; returns whether it changed.
     pub fn process_packet(&mut self, packet: &mut [u8]) -> bool {
         let edit = self.plan(packet);
+        let cue_changed = self.scte35_packet(packet);
         if edit.is_empty() {
-            return false;
+            return cue_changed;
         }
         edit.apply(packet);
         true
+    }
+
+    /// Shifts the SCTE-35 sections of a packet on a cue PID by the current offset; returns
+    /// whether the packet changed. Must run after `plan`, which may have folded a jump.
+    fn scte35_packet(&mut self, packet: &mut [u8]) -> bool {
+        if self.cues.is_empty() {
+            return false;
+        }
+        let Some(view) = TsPacket::from_slice(packet) else {
+            return false;
+        };
+        if !view.has_sync() {
+            return false;
+        }
+        let (pid, pusi, cc) = (view.pid(), view.pusi(), view.cc());
+        let bad = view.tei() || view.is_scrambled();
+        let start = view.payload().map(|p| TS_PACKET_SIZE - p.len());
+        let offset = self.offset;
+        let Some(st) = self.cues.get_mut(&pid) else {
+            return false;
+        };
+        let Some(start) = start.filter(|_| !bad) else {
+            if bad {
+                st.active = false;
+            }
+            return false;
+        };
+        if let Some(last) = st.last_cc {
+            if cc == last {
+                return false; // a duplicate
+            }
+            if cc != (last + 1) & 0x0F {
+                st.active = false;
+            }
+        }
+        st.last_cc = Some(cc);
+        let mut cur = start;
+        let mut changed = false;
+        if pusi {
+            let Some(&pointer) = packet.get(start) else {
+                return false;
+            };
+            let tail_end = (start + 1 + usize::from(pointer)).min(TS_PACKET_SIZE);
+            if st.active {
+                let mut at = start + 1;
+                changed |= st.feed(packet, &mut at, tail_end);
+                // The section should have ended before the next one starts.
+                st.active = false;
+            }
+            cur = tail_end;
+        } else if !st.active {
+            return false;
+        }
+        while cur < TS_PACKET_SIZE {
+            if st.active {
+                changed |= st.feed(packet, &mut cur, TS_PACKET_SIZE);
+                continue;
+            }
+            // A section starts here only after a pointer field.
+            if !pusi || packet[cur] == 0xFF || cur + 3 > TS_PACKET_SIZE {
+                break;
+            }
+            let len =
+                3 + ((usize::from(packet[cur + 1] & 0x0F) << 8) | usize::from(packet[cur + 2]));
+            if len < 4 {
+                break;
+            }
+            st.len = len;
+            st.idx = 0;
+            st.active = true;
+            // Fixed part up to and including `pts_adjustment`: 9 bytes, and a CRC to follow.
+            st.modify = packet[cur] == SPLICE_TABLE_ID
+                && offset != 0
+                && len >= 3 + 11 + 4
+                && cur + 9 <= TS_PACKET_SIZE;
+            if st.modify {
+                let old = ((u64::from(packet[cur + 4]) & 0x01) << 32)
+                    | u64::from(u32::from_be_bytes([
+                        packet[cur + 5],
+                        packet[cur + 6],
+                        packet[cur + 7],
+                        packet[cur + 8],
+                    ]));
+                let new = (old + offset) % TS_WRAP;
+                packet[cur + 4] = (packet[cur + 4] & 0xFE) | (new >> 32) as u8;
+                packet[cur + 5..cur + 9]
+                    .copy_from_slice(&((new & 0xFFFF_FFFF) as u32).to_be_bytes());
+                st.crc = crc32_mpeg2(&[]);
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Looks at one packet, updates the state and says what to change.
@@ -431,6 +596,168 @@ mod tests {
                 assert!(d > 0 && d <= 27_000_000, "not continuous: {a} -> {b}");
             }
         }
+    }
+
+    // ---- SCTE-35 cues follow the offset -------------------------------------------------
+
+    use crate::crc::crc32_mpeg2;
+    use crate::scte35::{SpliceCommand, SpliceInfoSection};
+
+    const CUE_PID: u16 = 0x1F4;
+
+    fn time_signal(pts: u64, adjustment: u64) -> Vec<u8> {
+        let mut s = SpliceInfoSection::new(SpliceCommand::TimeSignal(Some(pts)));
+        s.pts_adjustment = adjustment;
+        s.to_bytes().unwrap()
+    }
+
+    /// A section long enough to need several packets.
+    fn long_cue(adjustment: u64) -> Vec<u8> {
+        let mut s = SpliceInfoSection::new(SpliceCommand::Private {
+            identifier: 0x4355_4549,
+            data: vec![0x5A; 400],
+        });
+        s.pts_adjustment = adjustment;
+        s.to_bytes().unwrap()
+    }
+
+    /// `sections` packed behind one pointer field, the packets of `pid`, from counter `cc`.
+    fn cue_packets(pid: u16, sections: &[&[u8]], cc: &mut u8) -> Vec<[u8; TS_PACKET_SIZE]> {
+        let body: Vec<u8> = std::iter::once(0).chain(sections.concat()).collect();
+        let mut out = Vec::new();
+        for (i, chunk) in body.chunks(184).enumerate() {
+            let mut p = [0xFF; TS_PACKET_SIZE];
+            p[..4].copy_from_slice(&[
+                0x47,
+                (if i == 0 { 0x40 } else { 0 }) | (pid >> 8) as u8,
+                pid as u8,
+                0x10 | *cc,
+            ]);
+            p[4..4 + chunk.len()].copy_from_slice(chunk);
+            *cc = (*cc + 1) & 0x0F;
+            out.push(p);
+        }
+        out
+    }
+
+    /// The sections back out of the packets (one pointer field, as `cue_packets` writes).
+    fn sections_back(packets: &[[u8; TS_PACKET_SIZE]], count: usize) -> Vec<Vec<u8>> {
+        let mut bytes: Vec<u8> = Vec::new();
+        for (i, p) in packets.iter().enumerate() {
+            bytes.extend_from_slice(&p[if i == 0 { 5 } else { 4 }..]);
+        }
+        let mut out = Vec::new();
+        let mut rest = &bytes[..];
+        for _ in 0..count {
+            let len = 3 + ((usize::from(rest[1] & 0x0F) << 8) | usize::from(rest[2]));
+            out.push(rest[..len].to_vec());
+            rest = &rest[len..];
+        }
+        out
+    }
+
+    fn rewriter_with_fold() -> TimelineRewriter {
+        let mut rw = TimelineRewriter::new();
+        rw.set_scte35_pids(&[CUE_PID]);
+        feed(&mut rw, 10 * SECOND, 5, false);
+        // The source starts over: the fold shifts everything after it.
+        feed(&mut rw, 2 * SECOND, 5, false);
+        assert!(rw.offset_90khz() != 0);
+        rw
+    }
+
+    #[test]
+    fn a_cue_follows_the_offset_of_a_fold() {
+        let mut rw = rewriter_with_fold();
+        let offset = rw.offset_90khz();
+        let (pts, adj) = (3 * SECOND, 1_000);
+        let mut cc = 0;
+        let mut packets = cue_packets(CUE_PID, &[&time_signal(pts, adj)], &mut cc);
+        assert_eq!(packets.len(), 1);
+        assert!(rw.process_packet(&mut packets[0]));
+        let got = &sections_back(&packets, 1)[0];
+        assert_eq!(crc32_mpeg2(got), 0, "the CRC is valid");
+        let parsed = SpliceInfoSection::parse(got).unwrap();
+        assert_eq!(parsed.pts_adjustment, (adj + offset) % TS_WRAP);
+        // The effective splice time moved with the video, by exactly the offset.
+        assert_eq!(parsed.splice_pts().unwrap(), (pts + adj + offset) % TS_WRAP);
+        // And the video of the same moment: source PTS `pts + adj` becomes that.
+        let (video, _) = pes_of(&run(&mut rw, pes_packet(0x100, pts + adj, None)));
+        assert_eq!(video, parsed.splice_pts().unwrap());
+    }
+
+    #[test]
+    fn cues_pass_untouched_without_an_offset_and_on_other_pids() {
+        let mut rw = TimelineRewriter::new();
+        rw.set_scte35_pids(&[CUE_PID]);
+        let mut cc = 0;
+        let mut packets = cue_packets(CUE_PID, &[&time_signal(1000, 5)], &mut cc);
+        let before = packets.clone();
+        assert!(!rw.process_packet(&mut packets[0]));
+        assert_eq!(packets, before);
+        let mut rw = rewriter_with_fold();
+        let mut other = cue_packets(0x1F5, &[&time_signal(1000, 5)], &mut cc);
+        let before = other.clone();
+        assert!(!rw.process_packet(&mut other[0]));
+        assert_eq!(other, before);
+    }
+
+    #[test]
+    fn a_section_over_several_packets_and_two_in_one_packet_are_rewritten() {
+        let mut rw = rewriter_with_fold();
+        let offset = rw.offset_90khz();
+        // A 33-bit wrap of the adjustment.
+        let adj = TS_WRAP - 10;
+        let long = long_cue(adj);
+        let mut cc = 0;
+        let mut packets = cue_packets(CUE_PID, &[&long], &mut cc);
+        assert!(packets.len() > 2);
+        for p in &mut packets {
+            assert!(rw.process_packet(p));
+        }
+        let got = &sections_back(&packets, 1)[0];
+        assert_eq!(crc32_mpeg2(got), 0);
+        let parsed = SpliceInfoSection::parse(got).unwrap();
+        assert_eq!(parsed.pts_adjustment, (adj + offset) % TS_WRAP);
+        assert_eq!(got.len(), long.len());
+
+        let (a, b) = (time_signal(100, 1), time_signal(200, 2));
+        let mut packets = cue_packets(CUE_PID, &[&a, &b], &mut cc);
+        assert_eq!(packets.len(), 1);
+        assert!(rw.process_packet(&mut packets[0]));
+        let both = sections_back(&packets, 2);
+        for (got, adj) in both.iter().zip([1, 2]) {
+            assert_eq!(crc32_mpeg2(got), 0);
+            let parsed = SpliceInfoSection::parse(got).unwrap();
+            assert_eq!(parsed.pts_adjustment, (adj + offset) % TS_WRAP);
+        }
+    }
+
+    #[test]
+    fn an_encrypted_section_is_shifted_too() {
+        let mut rw = rewriter_with_fold();
+        let offset = rw.offset_90khz();
+        let mut section = time_signal(100, 7);
+        // encrypted_packet = 1, algorithm 1: the bytes after `pts_adjustment` are the encrypted
+        // part (the CRC of the section is still the last four bytes).
+        section[4] |= 0x80 | (1 << 1);
+        let at = section.len() - 4;
+        let crc = crc32_mpeg2(&section[..at]);
+        section[at..].copy_from_slice(&crc.to_be_bytes());
+        let mut cc = 0;
+        let mut packets = cue_packets(CUE_PID, &[&section], &mut cc);
+        assert!(rw.process_packet(&mut packets[0]));
+        let got = &sections_back(&packets, 1)[0];
+        assert_eq!(crc32_mpeg2(got), 0);
+        assert_eq!(
+            got[4] & 0xFE,
+            section[4] & 0xFE,
+            "the encryption fields stay"
+        );
+        let adj = ((u64::from(got[4]) & 1) << 32)
+            | u64::from(u32::from_be_bytes([got[5], got[6], got[7], got[8]]));
+        assert_eq!(adj, (7 + offset) % TS_WRAP);
+        assert_eq!(&got[9..got.len() - 4], &section[9..section.len() - 4]);
     }
 
     #[test]
