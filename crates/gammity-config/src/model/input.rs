@@ -987,6 +987,10 @@ pub struct GammityInput {
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<GammityMirror>)]
     pub mirror: GammityMirror,
+    /// Which components of the pulled stream this server accepts, by type; the rest is
+    /// removed before the stream's analyzer and processing see it.
+    #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
+    pub filter: super::ComponentFilter,
     /// Inline form: base URL of the other server's link listener, instead of `from`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,

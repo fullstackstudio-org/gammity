@@ -1896,6 +1896,32 @@
         }
       ]
     },
+    "Component": {
+      "description": "A component by type: `video`, `audio`, `audio:<lang>`, `audio#<n>` (counted from 0), `subtitle`, `subtitle:<lang>`, `teletext`, `scte35`, `data` (other private streams), `codec:<name>`, or a table kind: `eit` (both kinds), `eit_pf`, `eit_schedule`, `sdt`, `nit`, `tdt`, `tot`, `ca` (CAT, ECM/EMM PIDs and CA descriptors; `cat` is another name).",
+      "pattern": "^(video|audio|subtitle|teletext|scte35|data|eit|eit_pf|eit_schedule|sdt|nit|tdt|tot|ca|cat|audio:[a-z]{3}|subtitle:[a-z]{3}|audio#[0-9]+|codec:(mpeg1video|mpeg2video|mpeg4video|h264|hevc|mp1|mp2|aac|aac_latm|ac3|eac3|dts|dvb_subtitle|teletext))$",
+      "type": "string"
+    },
+    "ComponentFilter": {
+      "additionalProperties": false,
+      "description": "Which components pass: `{ \"drop\": [...] }` removes the listed components, `{ \"keep\": [...] }`\nremoves everything that is not listed (the PAT, the PMT and the PCR always pass). A filter\nonly removes, it never adds. Both lists at once are refused by the validation; an empty\nfilter changes nothing.",
+      "properties": {
+        "drop": {
+          "description": "Components to remove.",
+          "items": {
+            "$ref": "#/$defs/Component"
+          },
+          "type": "array"
+        },
+        "keep": {
+          "description": "The only components that pass.",
+          "items": {
+            "$ref": "#/$defs/Component"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "ConfigHistorySettings": {
       "additionalProperties": false,
       "description": "`settings.config_history`: the versions of the config file that gammity keeps.\nRead with `GET /api/v1/config/history` (administrators only); versions hold secrets\nexactly as the config file does.",
@@ -5633,6 +5659,10 @@
               "description": "Disabled inputs are ignored.",
               "type": "boolean"
             },
+            "filter": {
+              "$ref": "#/$defs/ComponentFilter",
+              "description": "Which components of the pulled stream this server accepts, by type; the rest is\nremoved before the stream's analyzer and processing see it."
+            },
             "from": {
               "description": "The upstreams (ids of `link.upstreams`) that provide the stream, best first. Exactly\none of `from` and the inline `url` is given.",
               "items": {
@@ -5890,6 +5920,10 @@
           "$ref": "#/$defs/LinkSelector",
           "description": "Streams that match this selector are left out (applied after `include`)."
         },
+        "filter": {
+          "$ref": "#/$defs/ComponentFilter",
+          "description": "Which components the derived streams accept from the upstream (the `filter` of their\n`gammity` input)."
+        },
         "from": {
           "description": "The upstreams (ids of `link.upstreams`) whose catalogue is mirrored, best first.",
           "items": {
@@ -5962,6 +5996,10 @@
           "default": true,
           "description": "A disabled peer is refused like an unknown one, and its running pulls end.",
           "type": "boolean"
+        },
+        "filter": {
+          "$ref": "#/$defs/ComponentFilter",
+          "description": "Which components of every stream this peer reads travel to it, by type. Applied on\ntop of the filter of the stream's `link` output (a component passes only when both let\nit through)."
         },
         "id": {
           "description": "Peer id, unique among the peers (a-z, 0-9, `_`, `-`); the peer sends it in\n`X-Gammity-Node`.",
@@ -7405,6 +7443,10 @@
               "description": "Disabled outputs are not started.",
               "type": "boolean"
             },
+            "filter": {
+              "$ref": "#/$defs/ComponentFilter",
+              "description": "Which components of the stream this output carries, by type (`{ \"drop\": [...] }` or\n`{ \"keep\": [...] }`), applied after the stream's processing. See \"Component filters\" in\ndocs/outputs.md."
+            },
             "id": {
               "description": "Output id, unique within the stream.",
               "type": "string"
@@ -7522,6 +7564,10 @@
               "description": "Disabled outputs are not started.",
               "type": "boolean"
             },
+            "filter": {
+              "$ref": "#/$defs/ComponentFilter",
+              "description": "Which components of the stream this output carries, by type (`{ \"drop\": [...] }` or\n`{ \"keep\": [...] }`), applied after the stream's processing. See \"Component filters\" in\ndocs/outputs.md."
+            },
             "id": {
               "description": "Output id, unique within the stream.",
               "type": "string"
@@ -7597,6 +7643,10 @@
                 }
               ],
               "description": "AES-128 encryption of the segments, with the key served at `{path}/key/{period}.key`\nafter the same access check as a segment. Stops casual copying, not a determined\nclient; serve the play listener over HTTPS. Default: off."
+            },
+            "filter": {
+              "$ref": "#/$defs/ComponentFilter",
+              "description": "Which components of the stream this output carries, by type (`{ \"drop\": [...] }` or\n`{ \"keep\": [...] }`), applied after the stream's processing. See \"Component filters\" in\ndocs/outputs.md."
             },
             "id": {
               "description": "Output id, unique within the stream.",
@@ -7696,6 +7746,10 @@
               "description": "Disabled outputs are not started.",
               "type": "boolean"
             },
+            "filter": {
+              "$ref": "#/$defs/ComponentFilter",
+              "description": "Which components of the stream this output carries, by type (`{ \"drop\": [...] }` or\n`{ \"keep\": [...] }`), applied after the stream's processing. See \"Component filters\" in\ndocs/outputs.md."
+            },
             "id": {
               "description": "Output id, unique within the stream.",
               "type": "string"
@@ -7778,6 +7832,10 @@
               "description": "Disabled outputs are not started.",
               "type": "boolean"
             },
+            "filter": {
+              "$ref": "#/$defs/ComponentFilter",
+              "description": "Which components of the stream this output carries, by type (`{ \"drop\": [...] }` or\n`{ \"keep\": [...] }`), applied after the stream's processing. See \"Component filters\" in\ndocs/outputs.md."
+            },
             "genre": {
               "description": "Genre sent as `icy-genre`. Default: none.",
               "type": [
@@ -7856,6 +7914,10 @@
               "default": true,
               "description": "Disabled outputs are not started.",
               "type": "boolean"
+            },
+            "filter": {
+              "$ref": "#/$defs/ComponentFilter",
+              "description": "Which components of the stream this output carries, by type (`{ \"drop\": [...] }` or\n`{ \"keep\": [...] }`), applied after the stream's processing. See \"Component filters\" in\ndocs/outputs.md."
             },
             "host": {
               "description": "Remote host (caller) or local address to bind (listener).",
@@ -8029,6 +8091,10 @@
               "description": "Disabled outputs are not started.",
               "type": "boolean"
             },
+            "filter": {
+              "$ref": "#/$defs/ComponentFilter",
+              "description": "Which components of the stream this output carries, by type (`{ \"drop\": [...] }` or\n`{ \"keep\": [...] }`), applied after the stream's processing. See \"Component filters\" in\ndocs/outputs.md."
+            },
             "id": {
               "description": "Output id, unique within the stream.",
               "type": "string"
@@ -8092,6 +8158,10 @@
               "default": true,
               "description": "Disabled outputs are not started.",
               "type": "boolean"
+            },
+            "filter": {
+              "$ref": "#/$defs/ComponentFilter",
+              "description": "Which components of the stream this output carries, by type (`{ \"drop\": [...] }` or\n`{ \"keep\": [...] }`), applied after the stream's processing. See \"Component filters\" in\ndocs/outputs.md."
             },
             "id": {
               "description": "Output id, unique within the stream.",
@@ -8202,6 +8272,10 @@
               "description": "Disabled outputs are not started.",
               "type": "boolean"
             },
+            "filter": {
+              "$ref": "#/$defs/ComponentFilter",
+              "description": "Which components of the stream this output carries, by type (`{ \"drop\": [...] }` or\n`{ \"keep\": [...] }`), applied after the stream's processing. See \"Component filters\" in\ndocs/outputs.md."
+            },
             "frequency_mhz": {
               "description": "Centre frequency of the output channel in MHz. Digital Devices FSM cards: 114 to 874 in\nsteps of 8 MHz.",
               "format": "double",
@@ -8278,6 +8352,10 @@
               "description": "Disabled outputs are not started.",
               "type": "boolean"
             },
+            "filter": {
+              "$ref": "#/$defs/ComponentFilter",
+              "description": "Which components of the stream this output carries, by type (`{ \"drop\": [...] }` or\n`{ \"keep\": [...] }`), applied after the stream's processing. See \"Component filters\" in\ndocs/outputs.md."
+            },
             "headers": {
               "additionalProperties": {
                 "$ref": "#/$defs/Secret"
@@ -8332,6 +8410,10 @@
               "default": true,
               "description": "A disabled `link` output offers nothing to peers whose `streams` is `\"linked\"`.",
               "type": "boolean"
+            },
+            "filter": {
+              "$ref": "#/$defs/ComponentFilter",
+              "description": "Which components of the stream this server offers over the link, by type. A peer's own\n`filter` is applied on top (a component passes only when both let it through)."
             },
             "id": {
               "description": "Output id, unique within the stream.",
@@ -8556,11 +8638,11 @@
           "type": "integer"
         },
         {
-          "pattern": "^(pmt|pcr|video|audio|subtitle|teletext|scte35|audio:[a-z]{3}|subtitle:[a-z]{3}|audio#[0-9]+|codec:(mpeg1video|mpeg2video|mpeg4video|h264|hevc|mp1|mp2|aac|aac_latm|ac3|eac3|dts|dvb_subtitle|teletext))$",
+          "pattern": "^(pmt|pcr|video|audio|subtitle|teletext|scte35|data|audio:[a-z]{3}|subtitle:[a-z]{3}|audio#[0-9]+|codec:(mpeg1video|mpeg2video|mpeg4video|h264|hevc|mp1|mp2|aac|aac_latm|ac3|eac3|dts|dvb_subtitle|teletext))$",
           "type": "string"
         }
       ],
-      "description": "A PID number (0..=8190) or a selector: `pmt`, `pcr`, `video`, `audio`, `audio:<lang>`, `audio#<n>` (counted from 0), `subtitle`, `subtitle:<lang>`, `teletext`, `scte35`, `codec:<name>` (mpeg1video, mpeg2video, mpeg4video, h264, hevc, mp1, mp2, aac, aac_latm, ac3, eac3, dts, dvb_subtitle, teletext). Languages are ISO 639-2 codes in lowercase."
+      "description": "A PID number (0..=8190) or a selector: `pmt`, `pcr`, `video`, `audio`, `audio:<lang>`, `audio#<n>` (counted from 0), `subtitle`, `subtitle:<lang>`, `teletext`, `scte35`, `data` (other private streams), `codec:<name>` (mpeg1video, mpeg2video, mpeg4video, h264, hevc, mp1, mp2, aac, aac_latm, ac3, eac3, dts, dvb_subtitle, teletext). Languages are ISO 639-2 codes in lowercase."
     },
     "Pilot": {
       "description": "Pilot symbols.",
@@ -10305,6 +10387,17 @@
             "null"
           ]
         },
+        "cluster": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StreamCluster"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Cluster settings of this stream: the components intra-cluster replication copies to\nother nodes (task 15.x). Absent: the filter of the stream's `link` output."
+        },
         "description": {
           "description": "Free-form description.",
           "type": [
@@ -10449,6 +10542,17 @@
         "id",
         "inputs"
       ],
+      "type": "object"
+    },
+    "StreamCluster": {
+      "additionalProperties": false,
+      "description": "The per-stream cluster settings (`streams[].cluster`): the hook of intra-cluster\nreplication (task 15.x). Replication is not built yet; the setting is accepted and shown,\nand takes effect when the cluster data plane copies streams between nodes.",
+      "properties": {
+        "filter": {
+          "$ref": "#/$defs/ComponentFilter",
+          "description": "The components replication copies to other nodes. Absent or empty: the filter of the\nstream's `link` output. A replica cannot serve what the filter removes."
+        }
+      },
       "type": "object"
     },
     "StreamDvr": {

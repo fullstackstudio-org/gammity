@@ -2038,6 +2038,9 @@ export interface LinkDescriptor {
   dvr?: LinkDvrBlock | null;
   /** The programme guide of the stream. */
   epg?: LinkEpgBlock | null;
+  /** The component filter the publisher applies to this peer's transport stream (with the
+   * `ts` share; absent: nothing is removed). */
+  filter?: LinkFilterBlock | null;
   /** Moves on every change of anything in the document except `state.bitrate_kbps` and
    * `state.since`. */
   generation?: number;
@@ -2098,6 +2101,25 @@ export interface LinkEpgBlock {
   revision?: string;
   /** The pulled transport stream carries TOT/TDT. */
   tot_in_ts?: boolean;
+}
+
+/** What the publisher removes from the transport stream it sends this peer (task 15L.13): the
+ * filter of the stream's `link` output and the peer's own, by type. */
+export interface LinkFilterBlock {
+  /** The table kinds that never arrive (`eit_pf`, `eit_schedule`, `sdt`, `nit`, `tdt`,
+   * `tot`, `ca`): a subscriber that needs one (EIT, say) generates it itself. */
+  removed_tables?: string[];
+  /** The rules, every one applied (a component arrives only when each lets it through):
+   * `{ "drop": [...] }` or `{ "keep": [...] }` with the component names of the config. */
+  rules?: LinkFilterRule[];
+}
+
+/** One rule of a [`LinkFilterBlock`]. */
+export interface LinkFilterRule {
+  /** Components that are removed. */
+  drop?: string[];
+  /** The only components that arrive. */
+  keep?: string[];
 }
 
 /** Timing facts a consumer needs. Applied by the subscriber only where its own config leaves

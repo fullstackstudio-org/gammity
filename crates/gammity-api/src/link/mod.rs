@@ -78,6 +78,8 @@ pub const FEATURES: &[&str] = &["ts_http", "descriptor", "catalogue", "watch", "
 pub const REASON_CLOSED_BY_OPERATOR: &str = "closed_by_operator";
 /// Reason of a session whose peer lost its grant (removed, disabled, or the stream left it).
 pub const REASON_GRANT_REVOKED: &str = "grant_revoked";
+/// Why a pull ended: the component filter of the peer or the stream's `link` output changed.
+pub const REASON_FILTER_CHANGED: &str = "filter_changed";
 
 /// The refusal reasons counted in `gammity_link_refusals_total{reason}`.
 pub const REFUSAL_REASONS: [&str; 9] = [
@@ -458,6 +460,25 @@ impl LinkPublisher {
             },
             REASON_GRANT_REVOKED,
         );
+        // A pull whose component filter changed ends; the peer pulls again with the new one.
+        let refiltered = self.inner.sessions.close_where(
+            |s| {
+                let (Some(peer), Some(stream)) =
+                    (config.link.peer(s.peer()), config.stream(s.stream()))
+                else {
+                    return false;
+                };
+                serve_ts::effective_filter(peer, stream).map_or(0, |f| f.fingerprint())
+                    != s.filter()
+            },
+            REASON_FILTER_CHANGED,
+        );
+        if refiltered > 0 {
+            tracing::info!(
+                sessions = refiltered,
+                "closed link sessions whose component filter changed"
+            );
+        }
         if closed > 0 {
             tracing::info!(
                 sessions = closed,

@@ -26,6 +26,7 @@ mod adapters;
 mod cas;
 mod cluster;
 mod dvr;
+mod filter;
 mod ladder;
 mod link;
 mod modulator;
@@ -1222,6 +1223,16 @@ impl Validator {
     }
 
     fn stream(&mut self, c: &Config, base: &str, s: &Stream) {
+        if let Some(cluster) = &s.cluster {
+            let path = format!("{base}.cluster.filter");
+            self.component_filter(&path, &cluster.filter, false);
+            if c.cluster.is_none() && !cluster.filter.is_empty() {
+                self.warn(
+                    &path,
+                    "this server is not a cluster node: the filter takes effect for intra-cluster replication only",
+                );
+            }
+        }
         if let Some(od) = &s.on_demand {
             self.min(
                 &format!("{base}.on_demand.idle_timeout_s"),
@@ -1942,6 +1953,17 @@ impl Validator {
             && let Some(problem) = http_path_problem(&path)
         {
             self.error(&format!("{base}.path"), problem);
+        }
+        let filter = output.filter();
+        if !filter.is_empty() {
+            if output.carries_ts() {
+                self.component_filter(&format!("{base}.filter"), filter, true);
+            } else {
+                self.error(
+                    &format!("{base}.filter"),
+                    "a preview output carries no transport stream: a component filter does not apply",
+                );
+            }
         }
     }
 

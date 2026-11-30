@@ -214,8 +214,10 @@ fn files_containing(dir: &Path, needle: &str) -> Vec<String> {
 
 /// One run: `a_generates_eit` says whether the `epg` section of A generates EIT; with
 /// `fast` the timing of the mirrored guide is shortened (the defaults are a minute for the
-/// document of A and 30 s per refresh at B).
-fn run(tag: &str, a_generates_eit: bool, fast: bool) {
+/// document of A and 30 s per refresh at B). `peer_filter` is the component filter A applies
+/// to B (task 15L.13): when it removes the EIT, B must generate its own.
+fn run(tag: &str, a_generates_eit: bool, fast: bool, peer_filter: Option<Value>) {
+    let eit_reaches_b = a_generates_eit && peer_filter.is_none();
     let rig = LinkRig::new(tag);
     let guide_file = rig.root().join("guide.xml");
     std::fs::write(&guide_file, guide("News")).unwrap();
@@ -229,11 +231,15 @@ fn run(tag: &str, a_generates_eit: bool, fast: bool) {
     } else {
         json!({ "source": "guide", "channel": "c1", "present_following": false, "schedule": false })
     };
+    let mut b_peer = peer("b", KEY_A);
+    if let Some(f) = peer_filter {
+        b_peer["filter"] = f;
+    }
     let a = LinkNode::start_full(
         rig.root(),
         "a",
         pa,
-        json!({ "peers": [peer("b", KEY_A)] }),
+        json!({ "peers": [b_peer] }),
         json!([{
             "id": "ch1", "name": "Channel One",
             "inputs": [file_input("main")],
@@ -386,7 +392,7 @@ fn run(tag: &str, a_generates_eit: bool, fast: bool) {
         .sections
         .keys()
         .any(|(t, _, _)| (0x50..=0x5F).contains(t));
-    if a_generates_eit {
+    if eit_reaches_b {
         assert!(
             !schedule,
             "the origin sends no schedule and the edge generates none"
@@ -426,12 +432,24 @@ fn run(tag: &str, a_generates_eit: bool, fast: bool) {
 
 #[test]
 fn the_edge_mirrors_the_guide_and_passes_on_the_eit_of_the_origin() {
-    run("epg-eit", true, true);
+    run("epg-eit", true, true, None);
+}
+
+/// The origin generates EIT p/f, but its filter for this edge removes it: the descriptor says
+/// so and the edge generates the whole EIT from the mirrored guide itself.
+#[test]
+fn the_edge_generates_the_eit_that_the_origin_filters_away() {
+    run(
+        "epg-filtered",
+        true,
+        true,
+        Some(json!({ "drop": ["eit_pf"] })),
+    );
 }
 
 #[test]
 fn the_edge_mirrors_the_guide_and_generates_the_eit_the_origin_does_not() {
-    run("epg-noeit", false, true);
+    run("epg-noeit", false, true, None);
 }
 
 /// The same with the timing of the protocol: a change of the file of A reaches B within 90
@@ -439,5 +457,5 @@ fn the_edge_mirrors_the_guide_and_generates_the_eit_the_origin_does_not() {
 #[test]
 #[ignore = "takes about two minutes: the guide document of A is rebuilt once a minute"]
 fn the_default_timing_follows_a_change_within_90_seconds() {
-    run("epg-default", false, false);
+    run("epg-default", false, false, None);
 }

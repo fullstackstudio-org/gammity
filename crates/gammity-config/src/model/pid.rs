@@ -35,6 +35,9 @@ pub enum PidSelector {
     Codec(String),
     /// SCTE-35 cue streams (`"scte35"`: stream type `0x86` or a `CUEI` registration).
     Scte35,
+    /// Other private data streams (`"data"`): every stream that is not video, audio, a DVB
+    /// subtitle, teletext or SCTE-35.
+    Data,
 }
 
 /// Codec names accepted by the `codec:<name>` selector.
@@ -65,7 +68,7 @@ impl FromStr for PidSelector {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let bad = || {
             format!(
-                "invalid PID selector {s:?} (use a number or pmt, pcr, video, audio, audio:<lang>, audio#<n>, subtitle, subtitle:<lang>, teletext, scte35, codec:<name>)"
+                "invalid PID selector {s:?} (use a number or pmt, pcr, video, audio, audio:<lang>, audio#<n>, subtitle, subtitle:<lang>, teletext, scte35, data, codec:<name>)"
             )
         };
         match s {
@@ -76,6 +79,7 @@ impl FromStr for PidSelector {
             "subtitle" => return Ok(Self::Subtitle),
             "teletext" => return Ok(Self::Teletext),
             "scte35" => return Ok(Self::Scte35),
+            "data" => return Ok(Self::Data),
             _ => {}
         }
         if let Some(lang) = s.strip_prefix("audio:") {
@@ -121,6 +125,7 @@ impl fmt::Display for PidSelector {
             Self::Teletext => f.write_str("teletext"),
             Self::Codec(name) => write!(f, "codec:{name}"),
             Self::Scte35 => f.write_str("scte35"),
+            Self::Data => f.write_str("data"),
         }
     }
 }
@@ -174,10 +179,10 @@ impl JsonSchema for PidSelector {
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "A PID number (0..=8190) or a selector: `pmt`, `pcr`, `video`, `audio`, `audio:<lang>`, `audio#<n>` (counted from 0), `subtitle`, `subtitle:<lang>`, `teletext`, `scte35`, `codec:<name>` (mpeg1video, mpeg2video, mpeg4video, h264, hevc, mp1, mp2, aac, aac_latm, ac3, eac3, dts, dvb_subtitle, teletext). Languages are ISO 639-2 codes in lowercase.",
+            "description": "A PID number (0..=8190) or a selector: `pmt`, `pcr`, `video`, `audio`, `audio:<lang>`, `audio#<n>` (counted from 0), `subtitle`, `subtitle:<lang>`, `teletext`, `scte35`, `data` (other private streams), `codec:<name>` (mpeg1video, mpeg2video, mpeg4video, h264, hevc, mp1, mp2, aac, aac_latm, ac3, eac3, dts, dvb_subtitle, teletext). Languages are ISO 639-2 codes in lowercase.",
             "anyOf": [
                 { "type": "integer", "minimum": 0, "maximum": MAX_PID },
-                { "type": "string", "pattern": "^(pmt|pcr|video|audio|subtitle|teletext|scte35|audio:[a-z]{3}|subtitle:[a-z]{3}|audio#[0-9]+|codec:(mpeg1video|mpeg2video|mpeg4video|h264|hevc|mp1|mp2|aac|aac_latm|ac3|eac3|dts|dvb_subtitle|teletext))$" }
+                { "type": "string", "pattern": "^(pmt|pcr|video|audio|subtitle|teletext|scte35|data|audio:[a-z]{3}|subtitle:[a-z]{3}|audio#[0-9]+|codec:(mpeg1video|mpeg2video|mpeg4video|h264|hevc|mp1|mp2|aac|aac_latm|ac3|eac3|dts|dvb_subtitle|teletext))$" }
             ]
         })
     }
@@ -196,6 +201,7 @@ mod tests {
             "\"audio\"",
             "\"teletext\"",
             "\"scte35\"",
+            "\"data\"",
             "\"audio:nld\"",
             "\"audio#2\"",
             "\"subtitle:eng\"",

@@ -239,6 +239,7 @@ fn derived_stream(
         transport: gammity_config::model::LinkPull::Auto,
         latency_ms: None,
         mirror: rule.mirror,
+        filter: rule.filter.clone(),
         url: None,
         peer: None,
         key: None,
@@ -272,6 +273,7 @@ fn derived_stream(
         outputs: rule.outputs.clone(),
         scramble: None,
         play: rule.play.clone(),
+        cluster: None,
         // Package names decide local admission: taken over only when the rule opts in.
         packages: if !rule.mirror.packages {
             Vec::new()

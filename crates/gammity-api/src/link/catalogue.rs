@@ -82,17 +82,35 @@ pub(crate) async fn describe(
     let Some(snapshot) = link.generations().snapshot(&id) else {
         return not_found();
     };
-    let tag = etag(snapshot.generation, share);
+    // A changed filter is a new document for the same generation: it is part of the tag.
+    let output_filter = grants::link_output(stream).map(|o| &o.filter);
+    let filters: Vec<&gammity_config::model::ComponentFilter> = output_filter
+        .into_iter()
+        .chain([&peer.filter])
+        .filter(|f| !f.is_empty())
+        .collect();
+    let filter_tag =
+        gammity_output::filter::combined(filters.iter().copied()).map_or(0, |f| f.fingerprint());
+    let tag = if filter_tag == 0 {
+        etag(snapshot.generation, share)
+    } else {
+        format!(
+            "\"{}-{:x}-{filter_tag:x}\"",
+            snapshot.generation,
+            share.bits()
+        )
+    };
     if not_modified(request.headers(), &tag) {
         return json_with_etag(StatusCode::NOT_MODIFIED, &tag, Vec::new());
     }
-    let descriptor = descriptor::build(
+    let mut descriptor = descriptor::build(
         &snapshot.facts,
         snapshot.generation,
         snapshot.ranges_generation,
         share,
         &link.instance(&config),
     );
+    descriptor::apply_filter(&mut descriptor, &filters);
     match serde_json::to_vec(&descriptor) {
         Ok(body) if body.len() <= MAX_DESCRIPTOR_BYTES => {
             json_with_etag(StatusCode::OK, &tag, body)

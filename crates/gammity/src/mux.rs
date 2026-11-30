@@ -329,6 +329,7 @@ pub fn build_mux(
         )
         .map_err(|e| e.to_string())
         .and_then(|f| crate::wiring::with_scramble(output, f))
+        .map(|f| gammity_output::filter::with_filter(output, f))
         {
             Ok(factory) => outputs.push(OutputSpec {
                 id: OutputId::new(output.id()),

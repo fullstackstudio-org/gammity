@@ -58,6 +58,16 @@ impl FeedObserver for LinkFeed {
     }
 }
 
+/// The component filter of what `peer` pulls of `stream`: the filter of the stream's `link`
+/// output and the peer's own filter (a component passes only when both let it through).
+pub(crate) fn effective_filter(
+    peer: &gammity_config::model::LinkPeer,
+    stream: &gammity_config::model::Stream,
+) -> Option<Arc<gammity_core::ComponentFilter>> {
+    let output = grants::link_output(stream).map(|o| &o.filter);
+    gammity_output::filter::combined(output.into_iter().chain([&peer.filter]))
+}
+
 fn busy(message: &'static str, retry_after: &'static str) -> Response {
     let mut r = refuse(StatusCode::TOO_MANY_REQUESTS, "max_streams", message);
     r.headers_mut()
@@ -90,12 +100,15 @@ pub(crate) async fn serve(
     }
     let address = client_ip(&request, &config.http.trusted_proxies);
     let max = usize::try_from(peer.max_streams).unwrap_or(usize::MAX);
+    // What the peer gets: the filter of the stream's `link` output and the peer's own.
+    let filter = effective_filter(peer, stream);
     let Some(ticket) = link.sessions().open(
         &NewPeerSession {
             peer: &peer.id,
             stream: &stream.id,
             transport: "http",
             address,
+            filter: filter.as_ref().map_or(0, |f| f.fingerprint()),
         },
         max,
     ) else {
@@ -124,6 +137,7 @@ pub(crate) async fn serve(
         &publisher.bus,
         &publisher.psi,
         gammity_output::http_ts::queue_chunks(PEER_BUFFER_KB),
+        filter,
         LinkFeed {
             session: Arc::clone(ticket.session()),
         },

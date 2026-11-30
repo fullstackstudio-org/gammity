@@ -21,8 +21,9 @@ use gammity_config::model::HttpTsOutput;
 use gammity_core::session::{REASON_CLIENT_CLOSED, REASON_SLOW_CONSUMER, REASON_STREAM_STOPPED};
 use gammity_core::stats::OutputStats;
 use gammity_core::{
-    NewSession, Output, OutputCtx, OutputError, OutputFactory, OutputId, OutputStatus, PsiSnapshot,
-    RecvError, Session, SessionError, SessionProtocol, SessionRegistry, StreamBusTx, StreamId,
+    ComponentFilter, FilterState, NewSession, Output, OutputCtx, OutputError, OutputFactory,
+    OutputId, OutputStatus, PsiSnapshot, RecvError, Session, SessionError, SessionProtocol,
+    SessionRegistry, StreamBusTx, StreamId,
 };
 use gammity_ts::packet::TS_PACKET_SIZE;
 use tokio::sync::mpsc;
@@ -128,6 +129,8 @@ pub struct PlayEndpoint {
     max_clients: Option<usize>,
     queue_chunks: usize,
     slow: SlowPolicy,
+    /// The output's component filter: every client reads the stream through it.
+    filter: Option<Arc<ComponentFilter>>,
     cancel: CancellationToken,
     stats: Arc<OutputStats>,
 }
@@ -198,6 +201,7 @@ impl PlayEndpoint {
             psi,
             self.queue_chunks,
             self.slow,
+            self.filter.clone(),
             SessionFeed {
                 guard,
                 stats: Arc::clone(&self.stats),
@@ -237,15 +241,24 @@ pub fn queue_chunks(buffer_kb: u32) -> usize {
 /// queue drops the chunk) and ends with [`REASON_SLOW_CONSUMER`] when the reader falls behind
 /// 3 times within 10 s or stays full for 5 s. The returned queue ends with the feed; dropping
 /// it ends the feed ([`REASON_CLIENT_CLOSED`]). `observer` is dropped when the feed ends.
+/// With a `filter` the reader gets the stream through it, the first PAT/PMT included.
 ///
 /// Must be called inside a tokio runtime.
 pub fn feed<O: FeedObserver>(
     bus: &StreamBusTx,
     psi: &PsiSnapshot,
     queue_chunks: usize,
+    filter: Option<Arc<ComponentFilter>>,
     observer: O,
 ) -> mpsc::Receiver<Bytes> {
-    spawn_feed(bus, psi, queue_chunks, SlowPolicy::default(), observer)
+    spawn_feed(
+        bus,
+        psi,
+        queue_chunks,
+        SlowPolicy::default(),
+        filter,
+        observer,
+    )
 }
 
 fn spawn_feed<O: FeedObserver>(
@@ -253,13 +266,27 @@ fn spawn_feed<O: FeedObserver>(
     psi: &PsiSnapshot,
     queue_chunks: usize,
     slow: SlowPolicy,
+    filter: Option<Arc<ComponentFilter>>,
     observer: O,
 ) -> mpsc::Receiver<Bytes> {
     // Subscribe before reading the snapshot: anything published after the snapshot is then
     // in the subscription (a repeated PSI packet is harmless, a missing one is not).
-    let rx = bus.subscribe();
+    let mut rx = bus.subscribe();
     let (tx, queue) = mpsc::channel(queue_chunks.max(1));
-    let initial: Vec<Bytes> = psi.chunks().into_iter().map(|c| c.into_data()).collect();
+    let initial: Vec<Bytes> = match filter.filter(|f| !f.is_empty()) {
+        None => psi.chunks().into_iter().map(|c| c.into_data()).collect(),
+        Some(f) => {
+            // The snapshot goes through the filter first: it is rewritten, and it teaches the
+            // filter the PAT/PMT, so the reader's streams pass from the first chunk on.
+            let mut state = FilterState::new(f);
+            let mut initial = Vec::new();
+            for chunk in psi.chunks() {
+                state.apply(chunk, |c| initial.push(c.into_data()));
+            }
+            rx = rx.with_filter(state);
+            initial
+        }
+    };
     let pump = Pump {
         rx,
         tx,
@@ -595,6 +622,7 @@ pub struct HttpTsFactory {
     path: String,
     max_clients: Option<usize>,
     queue_chunks: usize,
+    filter: Option<Arc<ComponentFilter>>,
     registry: PlayRegistry,
 }
 
@@ -627,6 +655,7 @@ impl HttpTsFactory {
             path,
             max_clients: cfg.max_clients.map(|n| n as usize),
             queue_chunks: queue_chunks(kb),
+            filter: crate::filter::component_filter(&cfg.filter),
             registry,
         })
     }
@@ -670,6 +699,7 @@ impl Output for HttpTsTask {
             max_clients: f.max_clients,
             queue_chunks: f.queue_chunks,
             slow: SlowPolicy::default(),
+            filter: f.filter.clone(),
             cancel: cancel.clone(),
             stats,
         });
@@ -775,6 +805,7 @@ mod tests {
                 max_clients: None,
                 queue_chunks: 16,
                 slow: SlowPolicy::default(),
+                filter: None,
                 cancel: CancellationToken::new(),
                 stats: Arc::default(),
             })
@@ -812,6 +843,7 @@ mod tests {
             max_clients: Some(1),
             queue_chunks: 16,
             slow: SlowPolicy::default(),
+            filter: None,
             cancel: CancellationToken::new(),
             stats: Arc::default(),
         };
@@ -851,6 +883,7 @@ mod tests {
                 window: Duration::from_secs(10),
                 stall: Duration::from_millis(100),
             },
+            filter: None,
             cancel: CancellationToken::new(),
             stats: Arc::default(),
         };

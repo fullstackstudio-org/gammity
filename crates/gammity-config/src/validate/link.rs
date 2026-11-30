@@ -73,6 +73,7 @@ impl Validator {
             }
             self.min(&format!("{base}.max_streams"), peer.max_streams, 1);
             self.link_share(&format!("{base}.share"), &peer.share);
+            self.component_filter(&format!("{base}.filter"), &peer.filter, true);
             if let LinkStreams::Selector(sel) = &peer.streams {
                 let path = format!("{base}.streams");
                 if sel.ids.is_empty()
@@ -131,6 +132,7 @@ impl Validator {
                     ),
                 );
             }
+            self.component_filter(&format!("{base}.filter"), &m.filter, true);
             if m.from.is_empty() {
                 self.error(
                     &format!("{base}.from"),
@@ -419,6 +421,7 @@ impl Validator {
 
     /// A `gammity` input: `from` (existing upstreams) or the inline upstream, not both.
     pub(super) fn gammity_input(&mut self, base: &str, i: &GammityInput) {
+        self.component_filter(&format!("{base}.filter"), &i.filter, true);
         let inline_field = i.peer.is_some()
             || i.key.is_some()
             || i.previous_key.is_some()

@@ -38,6 +38,7 @@
 
 pub(crate) mod ad_markers;
 pub mod dash;
+pub mod filter;
 pub mod hls;
 pub mod http_push;
 pub mod http_ts;

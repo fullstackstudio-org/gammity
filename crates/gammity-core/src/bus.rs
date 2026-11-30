@@ -5,11 +5,13 @@
 //! receiver never blocks the sender: it gets [`RecvError::Lagged`] with the number of missed
 //! chunks, which is also added to the bus-wide [`BusStats`].
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use tokio::sync::broadcast;
 
 use crate::chunk::TsChunk;
+use crate::component_filter::FilterState;
 use crate::stats::BusStats;
 
 /// Default capacity of a source bus, in chunks.
@@ -80,6 +82,7 @@ impl BusTx {
         BusRx {
             rx: self.tx.subscribe(),
             stats: Arc::clone(&self.stats),
+            filter: None,
         }
     }
 
@@ -100,32 +103,80 @@ impl BusTx {
 }
 
 /// Receiving side of a bus.
+///
+/// A receiver can carry a component filter ([`BusRx::with_filter`]): it then hands out the
+/// filtered chunks, so every reader of the receiver sees the same filtered stream.
 #[derive(Debug)]
 pub struct BusRx {
     rx: broadcast::Receiver<TsChunk>,
     stats: Arc<BusStats>,
+    filter: Option<Box<Filtered>>,
+}
+
+#[derive(Debug)]
+struct Filtered {
+    state: FilterState,
+    pending: VecDeque<TsChunk>,
+}
+
+impl Filtered {
+    fn take(&mut self, chunk: TsChunk) {
+        let Self { state, pending } = self;
+        state.apply(chunk, |c| pending.push_back(c));
+    }
 }
 
 impl BusRx {
+    /// The receiver with a component filter: every chunk it hands out has been through
+    /// `state` (a chunk the filter removes completely is skipped).
+    #[must_use]
+    pub fn with_filter(mut self, state: FilterState) -> Self {
+        self.filter = Some(Box::new(Filtered {
+            state,
+            pending: VecDeque::new(),
+        }));
+        self
+    }
+
     /// Waits for the next chunk. Cancel-safe.
     pub async fn recv(&mut self) -> Result<TsChunk, RecvError> {
-        match self.rx.recv().await {
-            Ok(c) => Ok(c),
-            Err(broadcast::error::RecvError::Lagged(n)) => Err(self.lagged(n)),
-            Err(broadcast::error::RecvError::Closed) => Err(RecvError::Closed),
+        loop {
+            if let Some(c) = self.filter.as_mut().and_then(|f| f.pending.pop_front()) {
+                return Ok(c);
+            }
+            let chunk = match self.rx.recv().await {
+                Ok(c) => c,
+                Err(broadcast::error::RecvError::Lagged(n)) => return Err(self.lagged(n)),
+                Err(broadcast::error::RecvError::Closed) => return Err(RecvError::Closed),
+            };
+            match self.filter.as_mut() {
+                None => return Ok(chunk),
+                Some(f) => f.take(chunk),
+            }
         }
     }
 
     /// Takes the next chunk if one is ready.
     pub fn try_recv(&mut self) -> Result<TsChunk, TryRecvError> {
-        match self.rx.try_recv() {
-            Ok(c) => Ok(c),
-            Err(broadcast::error::TryRecvError::Empty) => Err(TryRecvError::Empty),
-            Err(broadcast::error::TryRecvError::Lagged(n)) => match self.lagged(n) {
-                RecvError::Lagged(n) => Err(TryRecvError::Lagged(n)),
-                RecvError::Closed => Err(TryRecvError::Closed),
-            },
-            Err(broadcast::error::TryRecvError::Closed) => Err(TryRecvError::Closed),
+        loop {
+            if let Some(c) = self.filter.as_mut().and_then(|f| f.pending.pop_front()) {
+                return Ok(c);
+            }
+            let chunk = match self.rx.try_recv() {
+                Ok(c) => c,
+                Err(broadcast::error::TryRecvError::Empty) => return Err(TryRecvError::Empty),
+                Err(broadcast::error::TryRecvError::Lagged(n)) => {
+                    return match self.lagged(n) {
+                        RecvError::Lagged(n) => Err(TryRecvError::Lagged(n)),
+                        RecvError::Closed => Err(TryRecvError::Closed),
+                    };
+                }
+                Err(broadcast::error::TryRecvError::Closed) => return Err(TryRecvError::Closed),
+            };
+            match self.filter.as_mut() {
+                None => return Ok(chunk),
+                Some(f) => f.take(chunk),
+            }
         }
     }
 
@@ -134,9 +185,12 @@ impl BusRx {
         &self.stats
     }
 
-    fn lagged(&self, n: u64) -> RecvError {
+    fn lagged(&mut self, n: u64) -> RecvError {
         self.stats.lag_events.inc();
         self.stats.lagged_chunks.add(n);
+        if let Some(f) = self.filter.as_mut() {
+            f.state.discontinuity();
+        }
         RecvError::Lagged(n)
     }
 }

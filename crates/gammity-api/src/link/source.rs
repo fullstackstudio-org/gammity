@@ -149,6 +149,8 @@ pub struct GammityFactory {
     state: LinkState,
     resolver: Arc<dyn ProviderResolver>,
     stats: Arc<GammityStats>,
+    /// The input's component filter.
+    filter: Option<Arc<gammity_core::ComponentFilter>>,
 }
 
 impl fmt::Debug for GammityFactory {
@@ -197,6 +199,9 @@ impl GammityFactory {
         }
         input.timeout_s.hash(&mut hasher);
         input.transport.as_str().hash(&mut hasher);
+        // Two inputs with different filters are different sources.
+        let filter = gammity_output::filter::component_filter(&input.filter);
+        filter.as_ref().map(|f| f.fingerprint()).hash(&mut hasher);
         let shown: Vec<String> = providers
             .iter()
             .map(|p| p.trim_start_matches('@').replace('/', ":"))
@@ -215,6 +220,7 @@ impl GammityFactory {
             state: state.clone(),
             resolver: Arc::new(StandaloneResolver::new(state.clone())),
             stats,
+            filter,
         }
     }
 
@@ -245,7 +251,7 @@ impl SourceFactory for GammityFactory {
             state: self.state.clone(),
             resolver: Arc::clone(&self.resolver),
             stats: Arc::clone(&self.stats),
-            reader: TsBodyReader::default(),
+            reader: TsBodyReader::default().with_filter(self.filter.clone()),
             fails: HashMap::new(),
         }))
     }

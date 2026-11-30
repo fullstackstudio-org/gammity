@@ -547,6 +547,20 @@ export interface ClusterTls {
 /** Terrestrial code rate. */
 export type CodeRate = "1/2" | "2/3" | "3/4" | "5/6" | "7/8";
 
+/** A component by type: `video`, `audio`, `audio:<lang>`, `audio#<n>` (counted from 0), `subtitle`, `subtitle:<lang>`, `teletext`, `scte35`, `data` (other private streams), `codec:<name>`, or a table kind: `eit` (both kinds), `eit_pf`, `eit_schedule`, `sdt`, `nit`, `tdt`, `tot`, `ca` (CAT, ECM/EMM PIDs and CA descriptors; `cat` is another name). */
+export type Component = string;
+
+/** Which components pass: `{ "drop": [...] }` removes the listed components, `{ "keep": [...] }`
+ * removes everything that is not listed (the PAT, the PMT and the PCR always pass). A filter
+ * only removes, it never adds. Both lists at once are refused by the validation; an empty
+ * filter changes nothing. */
+export interface ComponentFilter {
+  /** Components to remove. */
+  drop?: Component[];
+  /** The only components that pass. */
+  keep?: Component[];
+}
+
 /** `settings.config_history`: the versions of the config file that gammity keeps.
  * Read with `GET /api/v1/config/history` (administrators only); versions hold secrets
  * exactly as the config file does. */
@@ -1635,6 +1649,9 @@ export type Input = {
   ca?: string | null;
   /** Disabled inputs are ignored. */
   enabled?: boolean;
+  /** Which components of the pulled stream this server accepts, by type; the rest is
+   * removed before the stream's analyzer and processing see it. */
+  filter?: ComponentFilter;
   /** The upstreams (ids of `link.upstreams`) that provide the stream, best first. Exactly
    * one of `from` and the inline `url` is given. */
   from?: string[];
@@ -1723,6 +1740,9 @@ export interface LinkMirror {
   enabled?: boolean;
   /** Streams that match this selector are left out (applied after `include`). */
   exclude?: LinkSelector;
+  /** Which components the derived streams accept from the upstream (the `filter` of their
+   * `gammity` input). */
+  filter?: ComponentFilter;
   /** The upstreams (ids of `link.upstreams`) whose catalogue is mirrored, best first. */
   from: string[];
   /** Rule id, unique among the mirror rules (a-z, 0-9, `_`, `-`); shown as the reason of
@@ -1752,6 +1772,10 @@ export interface LinkPeer {
   allow?: Cidr[];
   /** A disabled peer is refused like an unknown one, and its running pulls end. */
   enabled?: boolean;
+  /** Which components of every stream this peer reads travel to it, by type. Applied on
+   * top of the filter of the stream's `link` output (a component passes only when both let
+   * it through). */
+  filter?: ComponentFilter;
   /** Peer id, unique among the peers (a-z, 0-9, `_`, `-`); the peer sends it in
    * `X-Gammity-Node`. */
   id: string;
@@ -2177,6 +2201,10 @@ export type Output = {
   dscp?: number | null;
   /** Disabled outputs are not started. */
   enabled?: boolean;
+  /** Which components of the stream this output carries, by type (`{ "drop": [...] }` or
+   * `{ "keep": [...] }`), applied after the stream's processing. See "Component filters" in
+   * docs/outputs.md. */
+  filter?: ComponentFilter;
   /** Output id, unique within the stream. */
   id: string;
   /** Network interface (name or IP address) to send from. */
@@ -2212,6 +2240,10 @@ export type Output = {
   client_buffer_kb?: number | null;
   /** Disabled outputs are not started. */
   enabled?: boolean;
+  /** Which components of the stream this output carries, by type (`{ "drop": [...] }` or
+   * `{ "keep": [...] }`), applied after the stream's processing. See "Component filters" in
+   * docs/outputs.md. */
+  filter?: ComponentFilter;
   /** Output id, unique within the stream. */
   id: string;
   /** Maximum number of simultaneous clients. Default: unlimited. */
@@ -2234,6 +2266,10 @@ export type Output = {
    * after the same access check as a segment. Stops casual copying, not a determined
    * client; serve the play listener over HTTPS. Default: off. */
   encryption?: HlsEncryption | null;
+  /** Which components of the stream this output carries, by type (`{ "drop": [...] }` or
+   * `{ "keep": [...] }`), applied after the stream's processing. See "Component filters" in
+   * docs/outputs.md. */
+  filter?: ComponentFilter;
   /** Output id, unique within the stream. */
   id: string;
   /** With `on_demand`: seconds without a request after which the segmenter stops.
@@ -2275,6 +2311,10 @@ export type Output = {
   ad_markers?: DashAdMarkers;
   /** Disabled outputs are not started. */
   enabled?: boolean;
+  /** Which components of the stream this output carries, by type (`{ "drop": [...] }` or
+   * `{ "keep": [...] }`), applied after the stream's processing. See "Component filters" in
+   * docs/outputs.md. */
+  filter?: ComponentFilter;
   /** Output id, unique within the stream. */
   id: string;
   /** With `on_demand`: seconds without a request after which the segmenter stops.
@@ -2308,6 +2348,10 @@ export type Output = {
 } | {
   /** Disabled outputs are not started. */
   enabled?: boolean;
+  /** Which components of the stream this output carries, by type (`{ "drop": [...] }` or
+   * `{ "keep": [...] }`), applied after the stream's processing. See "Component filters" in
+   * docs/outputs.md. */
+  filter?: ComponentFilter;
   /** Genre sent as `icy-genre`. Default: none. */
   genre?: string | null;
   /** Output id, unique within the stream. */
@@ -2330,6 +2374,10 @@ export type Output = {
   connect_timeout_s?: number;
   /** Disabled outputs are not started. */
   enabled?: boolean;
+  /** Which components of the stream this output carries, by type (`{ "drop": [...] }` or
+   * `{ "keep": [...] }`), applied after the stream's processing. See "Component filters" in
+   * docs/outputs.md. */
+  filter?: ComponentFilter;
   /** Remote host (caller) or local address to bind (listener). */
   host?: string | null;
   /** Output id, unique within the stream. */
@@ -2379,6 +2427,10 @@ export type Output = {
   cache_s?: number;
   /** Disabled outputs are not started. */
   enabled?: boolean;
+  /** Which components of the stream this output carries, by type (`{ "drop": [...] }` or
+   * `{ "keep": [...] }`), applied after the stream's processing. See "Component filters" in
+   * docs/outputs.md. */
+  filter?: ComponentFilter;
   /** Output id, unique within the stream. */
   id: string;
   /** Seconds between images (mode `enabled` only). */
@@ -2398,6 +2450,10 @@ export type Output = {
   ad_markers?: RtmpAdMarkers;
   /** Disabled outputs are not started. */
   enabled?: boolean;
+  /** Which components of the stream this output carries, by type (`{ "drop": [...] }` or
+   * `{ "keep": [...] }`), applied after the stream's processing. See "Component filters" in
+   * docs/outputs.md. */
+  filter?: ComponentFilter;
   /** Output id, unique within the stream. */
   id: string;
   /** `push`: the stream key, sent as the stream name (YouTube and Twitch call it that). To publish
@@ -2437,6 +2493,10 @@ export type Output = {
   device: string;
   /** Disabled outputs are not started. */
   enabled?: boolean;
+  /** Which components of the stream this output carries, by type (`{ "drop": [...] }` or
+   * `{ "keep": [...] }`), applied after the stream's processing. See "Component filters" in
+   * docs/outputs.md. */
+  filter?: ComponentFilter;
   /** Centre frequency of the output channel in MHz. Digital Devices FSM cards: 114 to 874 in
    * steps of 8 MHz. */
   frequency_mhz: number;
@@ -2463,6 +2523,10 @@ export type Output = {
   auth?: PushAuth;
   /** Disabled outputs are not started. */
   enabled?: boolean;
+  /** Which components of the stream this output carries, by type (`{ "drop": [...] }` or
+   * `{ "keep": [...] }`), applied after the stream's processing. See "Component filters" in
+   * docs/outputs.md. */
+  filter?: ComponentFilter;
   /** Extra request headers. Values may be secrets. */
   headers?: Record<string, Secret>;
   /** Output id, unique within the stream. */
@@ -2481,6 +2545,9 @@ export type Output = {
 } | {
   /** A disabled `link` output offers nothing to peers whose `streams` is `"linked"`. */
   enabled?: boolean;
+  /** Which components of the stream this server offers over the link, by type. A peer's own
+   * `filter` is applied on top (a component passes only when both let it through). */
+  filter?: ComponentFilter;
   /** Output id, unique within the stream. */
   id: string;
   /** Only these peers (ids of `link.peers`) may see the stream; empty: every peer whose
@@ -2544,7 +2611,7 @@ export interface PidMapEntry {
 /** How output PIDs are assigned. */
 export type PidMode = "auto" | "preserve";
 
-/** A PID number (0..=8190) or a selector: `pmt`, `pcr`, `video`, `audio`, `audio:<lang>`, `audio#<n>` (counted from 0), `subtitle`, `subtitle:<lang>`, `teletext`, `scte35`, `codec:<name>` (mpeg1video, mpeg2video, mpeg4video, h264, hevc, mp1, mp2, aac, aac_latm, ac3, eac3, dts, dvb_subtitle, teletext). Languages are ISO 639-2 codes in lowercase. */
+/** A PID number (0..=8190) or a selector: `pmt`, `pcr`, `video`, `audio`, `audio:<lang>`, `audio#<n>` (counted from 0), `subtitle`, `subtitle:<lang>`, `teletext`, `scte35`, `data` (other private streams), `codec:<name>` (mpeg1video, mpeg2video, mpeg4video, h264, hevc, mp1, mp2, aac, aac_latm, ac3, eac3, dts, dvb_subtitle, teletext). Languages are ISO 639-2 codes in lowercase. */
 export type PidSelector = number | string;
 
 /** Pilot symbols. */
@@ -3080,6 +3147,9 @@ export interface Stream {
   backup?: Backup;
   /** Category (group) of the stream in M3U playlists (`group-title`). */
   category?: string | null;
+  /** Cluster settings of this stream: the components intra-cluster replication copies to
+   * other nodes (task 15.x). Absent: the filter of the stream's `link` output. */
+  cluster?: StreamCluster | null;
   /** Free-form description. */
   description?: string | null;
   /** DVR: record the outgoing transport stream of this stream into an archive. A change
@@ -3127,6 +3197,15 @@ export interface Stream {
   /** Channel id of the stream in M3U playlists (`tvg-id`). Default: `epg.xmltv_id`, else
    * the stream id. */
   tvg_id?: string | null;
+}
+
+/** The per-stream cluster settings (`streams[].cluster`): the hook of intra-cluster
+ * replication (task 15.x). Replication is not built yet; the setting is accepted and shown,
+ * and takes effect when the cluster data plane copies streams between nodes. */
+export interface StreamCluster {
+  /** The components replication copies to other nodes. Absent or empty: the filter of the
+   * stream's `link` output. A replica cannot serve what the filter removes. */
+  filter?: ComponentFilter;
 }
 
 /** `streams[].dvr`: record the outgoing TS of the stream into an archive.
