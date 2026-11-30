@@ -13,6 +13,7 @@ pub mod audit;
 pub mod auth;
 pub mod cas;
 pub mod cluster;
+mod conn_limit;
 mod convert;
 pub mod cors;
 pub mod dto;
@@ -23,6 +24,7 @@ pub mod history;
 pub mod logs;
 pub mod metrics;
 pub mod monitoring;
+pub mod peer;
 pub mod plan;
 pub mod play;
 mod playlist;
@@ -630,6 +632,17 @@ pub async fn serve_router(
     cancel: CancellationToken,
     app: Router,
 ) -> io::Result<()> {
+    serve_router_limited(listener, cancel, app, None).await
+}
+
+/// Like [`serve_router`], closing new connections at once while `max_connections` are open
+/// (the peer listeners use it).
+pub async fn serve_router_limited(
+    listener: TcpListener,
+    cancel: CancellationToken,
+    app: Router,
+    max_connections: Option<usize>,
+) -> io::Result<()> {
     let shutdown = cancel.clone();
     // The bind address lets the router accept a `Host` naming the listener itself.
     let app = match listener.local_addr() {
@@ -637,10 +650,17 @@ pub async fn serve_router(
         Err(_) => app,
     };
     let service = app.into_make_service_with_connect_info::<SocketAddr>();
-    let server =
-        axum::serve(listener.tap_io(tune_connection), service).with_graceful_shutdown(async move {
-            shutdown.cancelled().await;
-        });
+    let server = axum::serve(
+        conn_limit::Limited::new(
+            listener.tap_io(tune_connection),
+            conn_limit::Cap::new(max_connections),
+        )
+        .tap_io(|_| {}),
+        service,
+    )
+    .with_graceful_shutdown(async move {
+        shutdown.cancelled().await;
+    });
     drain(server, &cancel).await
 }
 

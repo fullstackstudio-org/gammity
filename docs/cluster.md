@@ -47,8 +47,9 @@ The other two nodes use the same file with their own `id` (and their own listene
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `id` | required | This node's id; it must appear in `nodes`. Needs a restart to change. |
-| `secret` | required | The shared cluster secret, at least 16 characters (use 32 or more random ones). Use `${env:NAME}`. Needs a restart to change. |
-| `previous_secret` | none | The secret before a rotation; requests signed with it are still accepted. Needs a restart. |
+| `secret` | required | The shared cluster secret, at least 16 bytes (use 32 or more random characters). Use `${env:NAME}`; the length is checked again after the variable is resolved, and gammity refuses to start with a shorter value. Needs a restart to change. |
+| `previous_secret` | none | The secret before a rotation: requests signed with it are still accepted (step 2 of a rotation, see below). Needs a restart. |
+| `next_secret` | none | The secret of a coming rotation: requests signed with it are already accepted while this node still signs with `secret` (step 1). Needs a restart. |
 | `tls` | none | `{ "ca", "cert", "key" }`: mutual TLS for the cluster links (see below). Needs a restart. |
 | `allow_plaintext` | `false` | Allow `http://` node URLs without `tls`. Only for a private network. |
 | `dead_after_ms` | `4000` | A node that has not answered for this long is `down`. |
@@ -75,8 +76,8 @@ partition; none is a warning, since placement and shared configuration need a co
 with the `cluster` role, and either `https://` node URLs, `tls`, or an explicit `allow_plaintext: true`.
 
 Changes of `nodes`, `groups`, `allow_plaintext`, `dead_after_ms` and `lease_ms` apply live; nothing restarts. The
-node's `id`, the secrets, `tls`, and adding or removing the section take effect after a restart (gammity logs a
-warning until then).
+node's `id`, the secrets (`secret`, `previous_secret`, `next_secret`), `tls`, and adding or removing the section take
+effect after a restart (gammity logs a warning until then).
 
 ## Node-to-node traffic
 
@@ -88,17 +89,64 @@ with only the cluster role serves no API, dashboard or play paths.
 Every request carries:
 
 - `X-Gammity-Node`: the sending node,
-- `X-Gammity-Timestamp`: its clock in Unix milliseconds,
-- `X-Gammity-Nonce`: 16 random bytes,
-- `X-Gammity-Signature`: `HMAC-SHA256` over the method, path and query, the SHA-256 of the body, the timestamp, the
-  nonce and the node id.
+- `X-Gammity-Timestamp`: its clock in Unix milliseconds (plain decimal digits),
+- `X-Gammity-Nonce`: 16 random bytes as 32 lowercase hex characters,
+- `X-Gammity-Signature`: hex `HMAC-SHA256` over the canonical request.
 
-The signing key is derived from `cluster.secret` with HKDF-SHA256; a second derived key seals payloads that hold
-secrets with ChaCha20-Poly1305, so they stay confidential on a plaintext link. The secret itself never goes over the
-wire. A receiver refuses a request whose node is not in `nodes`, whose timestamp is more than 30 s off its own
-clock, whose signature does not verify (compared in constant time), or whose nonce it has seen before. Answers are
-signed the same way and bound to the request's nonce, so a process without the secret cannot pose as a node and a
-recorded answer cannot be replayed.
+The canonical request is these lines joined by a newline:
+
+```text
+gammity/cluster/v1/request
+<method>
+<path and query, as sent>
+<hex SHA-256 of the body>
+<the timestamp header, as sent>
+<nonce>
+<sending node id>
+<receiving node id>
+<Range header, or empty>
+<If-None-Match header, or empty>
+```
+
+An answer carries `X-Gammity-Node` (the answering node) and `X-Gammity-Signature` over:
+
+```text
+gammity/cluster/v1/response
+<the request's nonce>
+<status code>
+<hex SHA-256 of the body, or the literal "streaming" for a streamed answer>
+<answering node id>
+<requesting node id>
+<ETag header, or empty>
+<Content-Range header, or empty>
+```
+
+The signing key is derived from `cluster.secret` with HKDF-SHA256 (salt `gammity-peer-keys`, info
+`gammity/cluster/v1/sign`); a second derived key (info `gammity/cluster/v1/seal`) seals payloads that hold secrets
+with ChaCha20-Poly1305, so they stay confidential on a plaintext link. The secret itself never goes over the wire.
+A receiver refuses a request whose timestamp is more than 30 s off its own clock, whose node is not in `nodes` or
+whose signature does not verify (both get the same answer, so node ids cannot be probed; the comparison is constant
+time), that was signed for another node (the receiving node id is part of the signature, so a request from A to B
+is useless at C), or whose nonce it has seen before. Answers are signed with the key that verified the request and
+are bound to its nonce, so a process without the secret cannot pose as a node and a recorded answer cannot be
+replayed.
+
+**Domain separation.** The same transport serves the gammity link (`/link/v1/`, AD-72) with the label
+`gammity/link/v1` in place of `gammity/cluster/v1`: in the key derivation and as the first line of every canonical
+string. A link signature is therefore never valid on `/cluster/v1/` and a cluster signature never on `/link/v1/`,
+even when both are made from the same secret bytes, and each protocol has its own nonce cache.
+
+**Limits.** A cluster listener checks the signing headers, the time window and the sender before it reads a byte of
+the body; cluster routes are reads and accept no body at all (a non-GET peer route accepts at most 64 KiB, read before
+the signature can be checked). One gammity handles at most 64 peer requests at once (more get `503 busy`, unsigned),
+and a listener with only the `cluster` role accepts at most 256 open connections (more are closed at once). Each
+sender may have at most 16,384 nonces within the window; beyond that it gets a `503 busy` that is signed (it is only
+given after its signature verified); the polling node shows it as the node's last error and makes the node at worst
+`suspect`, never `down` or `unauthorized`.
+Refusals are logged at most once a minute per address, for at most 1024 addresses at a time.
+
+The fixed test vector of this wire format is in `crates/gammity-api/src/peer/auth.rs`
+(`cluster_wire_format_test_vector`); a change of the format is a new protocol version.
 
 Cluster routes accept nothing but these signatures: no session cookie, no API token, no anonymous localhost
 administrator. API routes never look at cluster signatures.
@@ -109,19 +157,34 @@ environment or a secrets store (`${env:NAME}`), never in a repository. It never 
 
 ### Rotating the secret
 
-1. On every node, set `previous_secret` to the current secret and `secret` to the new one, and restart the nodes
-   one by one. Nodes on the new secret accept requests from nodes still on the old one (and the other way round,
-   once those have `previous_secret` set as well).
-2. When every node runs with the new secret, remove `previous_secret` and restart them again, one by one.
+A rotation has three steps. Do each step on every node (one restart at a time) before starting the next; at every
+moment of it, every pair of nodes keeps talking, in both directions.
+
+1. **Accept the new secret.** Set `next_secret` to the new secret. A node now accepts both secrets and still signs
+   with the old one.
+2. **Sign with the new secret.** Set `secret` to the new secret and `previous_secret` to the old one, and remove
+   `next_secret`. A node now signs with the new secret, which every other node accepts since step 1, and still
+   accepts the old one from nodes that have not got here yet.
+3. **Drop the old secret.** Remove `previous_secret`.
+
+Every answer is signed with the key that verified its request, so a node always gets its answer in the secret it
+signed with. Skipping step 1 is safe but not seamless: a node that already signs with the new secret is
+`unauthorized` at a node that does not accept it yet, until that one is switched as well.
 
 ### Mutual TLS
 
 With `cluster.tls { "ca", "cert", "key" }` the cluster listeners present `cert` and require a client certificate that
 chains to `ca`, and the cluster client presents the same certificate and accepts only peers whose certificate chains
 to `ca`. Node URLs must then be `https://`, and the cluster listener must have only the `cluster` role and no `tls`
-of its own. The node certificates need both server and client use, and a subject alternative name that matches the
-host in the node's `url` (an IP address when the URL uses one). The certificate and key are reloaded when their files
-change, like the certificates of other listeners.
+of its own. The node certificates need both server and client use, a subject alternative name that matches the host
+in the node's `url` (an IP address when the URL uses one), and a DNS subject alternative name that is the node's id: a
+listener refuses a request whose client certificate does not name the node id in `X-Gammity-Node`, so one node's
+certificate cannot be used to speak for another. The certificate and key are reloaded when their files change, on the
+listener and in the client alike; a renewed client certificate that does not chain to `ca` is refused and the
+previous one stays in use.
+
+Use a CA of its own for the cluster. The gammity link (AD-72) will verify its peers' certificates against a separate
+CA, so a link peer (often another operator) can never present a certificate that a cluster listener accepts.
 
 Without `tls`, `https://` node URLs use the listener's own `tls` and the client checks the peer certificate against
 the system's trust store. Plain `http://` needs `allow_plaintext: true`: requests stay signed, but anyone on the
@@ -176,4 +239,5 @@ All cluster decisions read this in-memory view; none does network I/O on a reque
 The multi-node tests (`crates/gammity/tests/cluster.rs`) start several `gammity run` processes on loopback with
 generated configs, data directories and ports, and cut the network between them with a test-only fault hook: when
 the environment variable `GAMMITY_CLUSTER_FAULTS` names a file, the cluster client drops its requests to the node ids
-listed in that file. gammity logs a warning when the variable is set; never set it in production.
+listed in that file. The hook exists only in builds with the cargo feature `test-faults` of `gammity-api`, which only
+the integration tests enable; a release build ignores the variable.

@@ -624,6 +624,7 @@ fn cluster_sections(old: &Config, new: &Config, out: &mut Vec<SectionDiff>) {
                 "previous_secret",
                 true,
             );
+            field(o.next_secret != n.next_secret, "next_secret", true);
             field(o.tls != n.tls, "tls", true);
             field(
                 o.allow_plaintext != n.allow_plaintext,

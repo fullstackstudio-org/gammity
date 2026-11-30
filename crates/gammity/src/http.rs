@@ -157,12 +157,19 @@ impl Listeners {
                     let cancel = CancellationToken::new();
                     let token = cancel.clone();
                     let bind = l.bind;
+                    // A listener that serves only peers gets a connection cap; one that also
+                    // serves viewers or the API keeps the caps of those roles.
+                    let cap = (cluster_role && l.roles.len() == 1)
+                        .then_some(gammity_api::peer::MAX_CONNECTIONS);
                     let join = tokio::spawn(async move {
                         let result = match tls {
                             Some(tls) => {
-                                gammity_api::tls::serve_tls(socket, token, router, tls).await
+                                gammity_api::tls::serve_tls_limited(socket, token, router, tls, cap)
+                                    .await
                             }
-                            None => gammity_api::serve_router(socket, token, router).await,
+                            None => {
+                                gammity_api::serve_router_limited(socket, token, router, cap).await
+                            }
                         };
                         if let Err(e) = result {
                             tracing::error!(%bind, "HTTP server failed: {e}");

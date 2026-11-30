@@ -43,6 +43,7 @@ serde_json.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
 gammity-output = { workspace = true, features = ["test-util"] }
+gammity-api = { workspace = true, features = ["test-faults"] }
 gammity-rtmp.workspace = true
 flate2.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "macros", "sync"] }

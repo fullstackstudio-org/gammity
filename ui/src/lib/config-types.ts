@@ -482,10 +482,15 @@ export interface Cluster {
   id: string;
   /** Length of a controller lease (used by the controller election). Default: 3000. */
   lease_ms?: number;
+  /** The secret of a coming rotation: requests signed with it are already accepted (and are
+   * answered with it), while this node still signs with `secret`. Step 1 of a rotation, on
+   * every node before any node signs with the new secret. Changing it needs a restart. */
+  next_secret?: Secret | null;
   /** Every node of the cluster, this one included (at most 64). */
   nodes: ClusterNode[];
   /** The secret before a rotation: requests signed with it are still accepted (and are
-   * answered with the current one), so nodes can be switched one by one. */
+   * answered with it), so nodes can be switched one by one. Step 2 of a rotation: the new
+   * secret becomes `secret`, the old one moves here. Changing it needs a restart. */
   previous_secret?: Secret | null;
   /** The shared cluster secret (`${env:NAME}` recommended). Every node-to-node request is
    * signed with keys derived from it; it never travels over the network. Whoever holds it

@@ -47,7 +47,8 @@ pub use cas::{
     hex_bytes,
 };
 pub use cluster::{
-    Cluster, ClusterGroup, ClusterNode, ClusterRole, ClusterTls, MAX_CLUSTER_NODES, NodeCapacity,
+    Cluster, ClusterGroup, ClusterNode, ClusterRole, ClusterTls, MAX_CLUSTER_NODES,
+    MIN_CLUSTER_SECRET_LEN, NodeCapacity,
 };
 pub use dvr::{DvrOnFull, DvrSettings, StreamDvr};
 pub use epg::{
