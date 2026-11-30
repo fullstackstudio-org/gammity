@@ -130,6 +130,9 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         engine.runtime(),
         Some(engine.adapters()),
     );
+    // The guide sources that mirror the guide of a gammity upstream (derived from the link
+    // state) fetch their document through the link, signed with the upstream's key.
+    epg.set_fetchers(api.link().guide_fetchers());
     // The radio outputs title their stream with the programme on air in the EPG.
     engine
         .play()
@@ -163,6 +166,9 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         .set_probe_cache(api.transcode_probe().clone());
     let mut eit = epg::EitGenerators::new(epg.store().clone(), &tracker, &cancel);
     api.start();
+    // A moved guide at an upstream refreshes the derived source that mirrors it.
+    api.link()
+        .spawn_guide_sync(epg.clone(), cancel.child_token());
     crate::update_check::spawn(
         &tracker,
         api.hub().clone(),

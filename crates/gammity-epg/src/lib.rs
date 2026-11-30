@@ -12,6 +12,8 @@
 //! - [`assemble`], [`eit_source`]: sources of type `eit`, which collect the EIT of a stream's
 //!   input into the store.
 //!
+//! - [`remote`]: the hook that lets the application fetch the document of a source itself (the
+//!   guide of a gammity upstream, over the signed link).
 //! - [`export`], [`xmltv_write`]: XMLTV exports of any combination of sources, to a file and/or
 //!   kept ready for HTTP, with channel id templates and replacement.
 //!
@@ -28,6 +30,7 @@ pub mod generator;
 pub mod idmap;
 pub mod manager;
 pub mod model;
+pub mod remote;
 pub mod schedule;
 pub mod source;
 pub mod store;
@@ -43,6 +46,7 @@ pub use generator::{Clock, EitGenerator, EitTarget, SystemClock};
 pub use idmap::{IdTable, SourceIdMap, apply_tables};
 pub use manager::EpgManager;
 pub use model::{Channel, ChannelSnapshot, DvbService, LangText, NowNext, Programme, SystemValue};
+pub use remote::{RemoteAnswer, RemoteBody, RemoteDocument, RemoteFetch, RemoteFetchers};
 pub use schedule::{EitBuild, EitSettings};
 pub use source::{LoadError, LoadSpec, Loaded, Location};
 pub use store::{

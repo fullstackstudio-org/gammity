@@ -34,7 +34,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use crate::model::{Config, Output, Stream, StreamDvr, StreamEpg};
+use crate::model::{Config, EpgSource, Output, Stream, StreamDvr, StreamEpg};
 
 /// The `origin` of everything the gammity link derives.
 pub const ORIGIN_LINK: &str = "link";
@@ -150,6 +150,15 @@ pub struct DerivedPart {
     pub origin: Origin,
 }
 
+/// An EPG source that is derived (the guide of an upstream, task 15L.6).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DerivedEpgSource {
+    /// The source (its id starts with `_`, which no configured source may).
+    pub source: EpgSource,
+    /// Where it comes from.
+    pub origin: Origin,
+}
+
 /// Everything derived at one moment: the result of `derive`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Overlay {
@@ -157,6 +166,8 @@ pub struct Overlay {
     pub streams: Vec<DerivedStream>,
     /// Parts of streams.
     pub parts: Vec<DerivedPart>,
+    /// EPG sources, appended after the configured ones.
+    pub epg_sources: Vec<DerivedEpgSource>,
     /// What the derivation wants an operator to know (a rule that matches a configured
     /// stream, an id that cannot be used, ...).
     pub warnings: Vec<String>,
@@ -166,7 +177,7 @@ impl Overlay {
     /// Whether nothing is derived (warnings do not count).
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.streams.is_empty() && self.parts.is_empty()
+        self.streams.is_empty() && self.parts.is_empty() && self.epg_sources.is_empty()
     }
 }
 
@@ -189,6 +200,8 @@ pub struct Markers {
     pub streams: BTreeMap<String, Origin>,
     /// The derived parts, by stream id.
     pub parts: BTreeMap<String, Vec<PartMarker>>,
+    /// The derived EPG sources, by id.
+    pub epg_sources: BTreeMap<String, Origin>,
     /// The warnings of the derivation and of the merge.
     pub warnings: Vec<String>,
 }
@@ -365,7 +378,18 @@ pub fn merge(file: &Arc<Config>, overlay: &Overlay) -> Effective {
             markers.parts.entry(p.stream.clone()).or_default().push(m);
         }
     }
-    if markers.streams.is_empty() && markers.parts.is_empty() {
+    for d in &overlay.epg_sources {
+        if config.epg.sources.iter().any(|s| s.id == d.source.id) {
+            // A configured source cannot have such an id; two derivations of one id: the
+            // first stays.
+            continue;
+        }
+        markers
+            .epg_sources
+            .insert(d.source.id.clone(), d.origin.clone());
+        config.epg.sources.push(d.source.clone());
+    }
+    if markers.streams.is_empty() && markers.parts.is_empty() && markers.epg_sources.is_empty() {
         // Everything derived is shadowed by local config.
         return Effective {
             file: Arc::clone(file),

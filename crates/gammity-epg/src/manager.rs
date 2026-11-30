@@ -29,7 +29,8 @@ use crate::demand::{Demand, demands};
 use crate::eit_source::{self, EitInputs, EitSourceTask, EitTarget};
 use crate::export::ExportManager;
 use crate::idmap::{IdTable, SourceIdMap};
-use crate::source::{self, LoadSpec, Loaded, Location, Validators};
+use crate::remote::RemoteFetchers;
+use crate::source::{self, LoadSpec, Loaded, Location, Remote, Validators};
 use crate::store::{EpgStore, SourceInfo};
 use crate::xmltv::Limits;
 
@@ -60,6 +61,8 @@ struct Inner {
     eit: Option<EitInputs>,
     exports: ExportManager,
     tasks: Mutex<HashMap<String, TaskHandle>>,
+    /// The hooks that fetch the sources with `link` set.
+    fetchers: Mutex<Option<Arc<dyn RemoteFetchers>>>,
 }
 
 /// Keeps the XMLTV sources of the config loaded. Cheap to clone; clones share the tasks.
@@ -94,6 +97,7 @@ impl EpgManager {
                 eit: None,
                 exports,
                 tasks: Mutex::new(HashMap::new()),
+                fetchers: Mutex::new(None),
             }),
         }
     }
@@ -116,8 +120,20 @@ impl EpgManager {
                 eit: Some(eit),
                 exports,
                 tasks: Mutex::new(HashMap::new()),
+                fetchers: Mutex::new(None),
             }),
         }
+    }
+
+    /// Sets the hooks that fetch the sources with `link` set (the guide of a gammity
+    /// upstream). Call it before the first [`EpgManager::apply`]; sources already started
+    /// keep what they had.
+    pub fn set_fetchers(&self, fetchers: Arc<dyn RemoteFetchers>) {
+        *self
+            .inner
+            .fetchers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(fetchers);
     }
 
     /// The store the sources fill.
@@ -201,7 +217,10 @@ impl EpgManager {
         }
         let inner = &self.inner;
         let source = &spec.source;
-        let location = xmltv_location(source);
+        let location = match &source.link {
+            Some(upstream) => self.remote_location(source, upstream),
+            None => xmltv_location(source),
+        };
         inner.store.register(SourceInfo {
             id: source.id.clone(),
             kind: source.kind,
@@ -211,7 +230,11 @@ impl EpgManager {
         let Some(location) = location else {
             inner.store.fail(
                 &source.id,
-                "the source has neither a usable url nor a path".to_owned(),
+                if source.link.is_some() {
+                    "this process cannot fetch the guide of a gammity upstream".to_owned()
+                } else {
+                    "the source has neither a usable url nor a path".to_owned()
+                },
                 unix_now(),
             );
             return None;
@@ -245,6 +268,27 @@ impl EpgManager {
             wake,
             demand: demand_tx,
         })
+    }
+
+    /// The location of a source that the application fetches (`link` set): `None` when no
+    /// hook serves it. What is shown is the source's `url` (no credentials, no query).
+    fn remote_location(&self, source: &EpgSource, upstream: &str) -> Option<Location> {
+        let fetchers = self
+            .inner
+            .fetchers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()?;
+        let fetch = fetchers.fetcher(upstream)?;
+        let display = source
+            .url
+            .as_deref()
+            .and_then(|u| Url::parse(u).ok())
+            .map_or_else(
+                || format!("link:{upstream}"),
+                |u| Location::Url(u).display(),
+            );
+        Some(Location::Remote(Remote { display, fetch }))
     }
 
     /// Registers an `eit` source and starts its collection task.

@@ -21,6 +21,7 @@ use tokio::sync::mpsc;
 
 use crate::demand::Demand;
 use crate::idmap::SourceIdMap;
+use crate::remote::{RemoteAnswer, RemoteBody, RemoteFetch};
 use crate::store::SourceData;
 use crate::xmltv::{self, Limits, ParseOptions, XmltvError};
 
@@ -35,6 +36,23 @@ const PARSE_BUFFER: usize = 64 * 1024;
 /// The gzip magic bytes.
 const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
 
+/// A document that the application fetches itself (see [`crate::remote`]).
+#[derive(Debug, Clone)]
+pub struct Remote {
+    /// What is shown of the location (no credentials, no query string).
+    pub display: String,
+    /// The hook that fetches it.
+    pub fetch: Arc<dyn RemoteFetch>,
+}
+
+impl PartialEq for Remote {
+    fn eq(&self, other: &Self) -> bool {
+        self.display == other.display && Arc::ptr_eq(&self.fetch, &other.fetch)
+    }
+}
+
+impl Eq for Remote {}
+
 /// Where an XMLTV document comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Location {
@@ -42,6 +60,8 @@ pub enum Location {
     Url(Url),
     /// A local file.
     Path(PathBuf),
+    /// A document the application fetches through a hook.
+    Remote(Remote),
 }
 
 impl Location {
@@ -50,6 +70,7 @@ impl Location {
     pub fn display(&self) -> String {
         match self {
             Self::Path(p) => p.display().to_string(),
+            Self::Remote(r) => r.display.clone(),
             Self::Url(u) => {
                 let mut u = u.clone();
                 let _ = u.set_username("");
@@ -186,6 +207,7 @@ pub async fn load(
     match &spec.location {
         Location::Path(path) => load_file(path.clone(), validators.cloned(), job).await,
         Location::Url(url) => load_url(client, url, validators, job).await,
+        Location::Remote(remote) => load_remote(remote, validators, job).await,
     }
 }
 
@@ -279,7 +301,7 @@ async fn load_url(
             request = request.header(IF_MODIFIED_SINCE, modified);
         }
     }
-    let mut response = request
+    let response = request
         .send()
         .await
         .map_err(|e| LoadError::Http(describe(e)))?;
@@ -306,26 +328,67 @@ async fn load_url(
         file: None,
     };
 
+    let (data, warnings) = parse_stream(HttpChunks(response), max, job).await?;
+    Ok(Loaded::Data {
+        data,
+        warnings,
+        validators: new_validators,
+    })
+}
+
+/// Where the chunks of a download come from.
+#[async_trait::async_trait]
+trait Chunks: Send {
+    /// The next chunk; `Ok(None)` at the end. The error is a message for people.
+    async fn next(&mut self) -> Result<Option<Vec<u8>>, String>;
+}
+
+struct HttpChunks(reqwest::Response);
+
+#[async_trait::async_trait]
+impl Chunks for HttpChunks {
+    async fn next(&mut self) -> Result<Option<Vec<u8>>, String> {
+        match self.0.chunk().await {
+            Ok(chunk) => Ok(chunk.map(|c| c.to_vec())),
+            Err(e) => Err(describe(e)),
+        }
+    }
+}
+
+struct RemoteChunks(Box<dyn RemoteBody>);
+
+#[async_trait::async_trait]
+impl Chunks for RemoteChunks {
+    async fn next(&mut self) -> Result<Option<Vec<u8>>, String> {
+        Ok(self.0.next_chunk().await?.map(|c| c.to_vec()))
+    }
+}
+
+/// Reads `chunks` (at most `max` bytes) into the parser of `job` through a small pipe.
+async fn parse_stream(
+    mut chunks: impl Chunks,
+    max: u64,
+    job: ParseJob,
+) -> Result<(SourceData, Vec<String>), LoadError> {
     let (tx, rx) = mpsc::channel::<io::Result<Vec<u8>>>(PIPE_CHUNKS);
     let parse = tokio::task::spawn_blocking(move || job.run(PipeReader::new(rx)));
     let pump = async move {
         let mut total: u64 = 0;
         loop {
-            match response.chunk().await {
+            match chunks.next().await {
                 Ok(Some(chunk)) => {
                     total += chunk.len() as u64;
                     if total > max {
                         let _ = tx.send(Err(io::Error::other("download too large"))).await;
                         return Err(LoadError::TooLarge(max));
                     }
-                    if tx.send(Ok(chunk.to_vec())).await.is_err() {
+                    if tx.send(Ok(chunk)).await.is_err() {
                         // The parser stopped (error or cancel); its result says why.
                         return Ok(());
                     }
                 }
                 Ok(None) => return Ok(()),
-                Err(e) => {
-                    let message = describe(e);
+                Err(message) => {
                     let _ = tx.send(Err(io::Error::other(message.clone()))).await;
                     return Err(LoadError::Http(message));
                 }
@@ -335,7 +398,28 @@ async fn load_url(
     let (pumped, parsed) = tokio::join!(pump, parse);
     // A failed download is the more useful message than the parser's "unexpected end".
     pumped?;
-    let (data, warnings) = parsed.map_err(|e| LoadError::Task(e.to_string()))??;
+    parsed.map_err(|e| LoadError::Task(e.to_string()))?
+}
+
+async fn load_remote(
+    remote: &Remote,
+    validators: Option<&Validators>,
+    job: ParseJob,
+) -> Result<Loaded, LoadError> {
+    let etag = validators.and_then(|v| v.etag.as_deref());
+    let document = match remote.fetch.fetch(etag).await.map_err(LoadError::Http)? {
+        RemoteAnswer::NotModified => return Ok(Loaded::NotModified),
+        RemoteAnswer::Document(document) => document,
+    };
+    let max = job.limits.max_download_bytes;
+    if document.length.is_some_and(|len| len > max) {
+        return Err(LoadError::TooLarge(max));
+    }
+    let new_validators = Validators {
+        etag: document.etag,
+        ..Validators::default()
+    };
+    let (data, warnings) = parse_stream(RemoteChunks(document.body), max, job).await?;
     Ok(Loaded::Data {
         data,
         warnings,

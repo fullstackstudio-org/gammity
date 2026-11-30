@@ -41,8 +41,9 @@ fn snapshot(upstreams: &[(&str, Vec<LinkCatalogueEntry>)]) -> LinkSnapshot {
             (*id).to_owned(),
             UpstreamSnapshot {
                 up: true,
+                url: format!("https://{id}.example.net"),
                 catalogue: Some(entries.clone()),
-                descriptors: BTreeMap::new(),
+                ..UpstreamSnapshot::default()
             },
         );
     }
@@ -282,12 +283,12 @@ fn a_configured_stream_gets_the_metadata_it_leaves_unset() {
         "hq".into(),
         UpstreamSnapshot {
             up: true,
-            catalogue: None,
             descriptors: [
                 ("ch1".to_owned(), descriptor("ch1", meta.clone())),
                 ("ch2".to_owned(), descriptor("ch2", meta)),
             ]
             .into(),
+            ..UpstreamSnapshot::default()
         },
     );
     let overlay = derive(&file, &snap, &DeriveExtra::default());

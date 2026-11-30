@@ -55,7 +55,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::idmap::IdTable;
-use crate::model::{ChannelSnapshot, DvbService};
+use crate::model::{ChannelSnapshot, DvbService, LangText};
 use crate::store::{EpgStore, SourceState};
 use crate::xmltv_write::XmltvWriter;
 
@@ -81,6 +81,8 @@ pub enum ChannelFilter {
     All,
     /// Only these channel ids (as in the store).
     List(BTreeSet<String>),
+    /// Only these channels, as (source id, channel id in the store).
+    Pairs(BTreeSet<(String, String)>),
 }
 
 /// A stream with an `epg` section, as far as exports care.
@@ -94,6 +96,9 @@ pub struct StreamLink {
     pub channel: String,
     /// `epg.xmltv_id`.
     pub xmltv_id: Option<String>,
+    /// The display name written for the channel instead of the ones of the source (only
+    /// with [`ExportSpec::fan_out`], where the stream is what the document is about).
+    pub name: Option<String>,
 }
 
 /// The settings one export runs with. A task follows changes of its spec without restarting.
@@ -121,6 +126,9 @@ pub struct ExportSpec {
     pub http: bool,
     /// Streams that use channels, for `xmltv_id` and `{stream_id}`.
     pub streams: Vec<StreamLink>,
+    /// A channel used by several streams is written once per stream (under the `xmltv_id`
+    /// of each) instead of once under the first one.
+    pub fan_out: bool,
 }
 
 impl ExportSpec {
@@ -142,6 +150,7 @@ impl ExportSpec {
                     source: epg.source.clone(),
                     channel: epg.channel.clone(),
                     xmltv_id: epg.xmltv_id.clone().filter(|id| !id.is_empty()),
+                    name: None,
                 })
             })
             .collect();
@@ -160,6 +169,41 @@ impl ExportSpec {
             write_interval: Duration::from_secs(u64::from(export.write_interval_s)),
             http: export.http,
             streams,
+            fan_out: false,
+        }
+    }
+
+    /// The spec of a document that holds exactly the channels of `links`: channel
+    /// `links[i].source` / `links[i].channel` of the store is written as `links[i].xmltv_id`
+    /// (every stream that uses a channel gets its own copy), for `days` days, gzip only, no
+    /// file, no id maps or templates. The gammity link publishes the guide of the streams a
+    /// peer may see this way.
+    #[must_use]
+    pub fn for_links(id: &str, links: &[StreamLink], days: u32) -> Self {
+        let mut sources: Vec<String> = Vec::new();
+        for l in links {
+            if !sources.contains(&l.source) {
+                sources.push(l.source.clone());
+            }
+        }
+        Self {
+            id: id.to_owned(),
+            sources,
+            channels: ChannelFilter::Pairs(
+                links
+                    .iter()
+                    .map(|l| (l.source.clone(), l.channel.clone()))
+                    .collect(),
+            ),
+            channel_id: None,
+            id_map: IdTable::default(),
+            days,
+            gzip: true,
+            file: None,
+            write_interval: Duration::from_secs(60),
+            http: false,
+            streams: links.to_vec(),
+            fan_out: true,
         }
     }
 }
@@ -334,6 +378,8 @@ struct Selected {
     source: String,
     snapshot: Arc<ChannelSnapshot>,
     out_id: String,
+    /// Replaces the display names of the channel.
+    name: Option<LangText>,
 }
 
 /// Builds the export `spec` from `store` as of `now` (Unix seconds).
@@ -356,6 +402,16 @@ pub fn build(spec: &ExportSpec, store: &EpgStore, now: i64) -> io::Result<Built>
                 map.insert((l.source.as_str(), l.channel.as_str()), l);
                 map
             });
+    // With `fan_out`: every stream that uses a channel, in config order.
+    let mut all_links: HashMap<(&str, &str), Vec<&StreamLink>> = HashMap::new();
+    if spec.fan_out {
+        for l in &spec.streams {
+            all_links
+                .entry((l.source.as_str(), l.channel.as_str()))
+                .or_default()
+                .push(l);
+        }
+    }
 
     let mut selected: Vec<Selected> = Vec::new();
     let mut by_out_id: HashMap<String, usize> = HashMap::new();
@@ -380,43 +436,61 @@ pub fn build(spec: &ExportSpec, store: &EpgStore, now: i64) -> io::Result<Built>
         }
         for entry in entries {
             let store_id: &str = &entry.snapshot.channel.id;
-            if let ChannelFilter::List(list) = &spec.channels
-                && !list.contains(store_id)
-            {
+            let wanted = match &spec.channels {
+                ChannelFilter::All => true,
+                ChannelFilter::List(list) => list.contains(store_id),
+                ChannelFilter::Pairs(pairs) => {
+                    pairs.contains(&(source.clone(), store_id.to_owned()))
+                }
+            };
+            if !wanted {
                 continue;
             }
-            let link = links.get(&(source.as_str(), store_id)).copied();
-            let mut out_id = match link.and_then(|l| l.xmltv_id.as_deref()) {
-                Some(id) => id.to_owned(),
-                None => match (&spec.channel_id, entry.snapshot.channel.service.as_deref()) {
-                    (Some(template), Some(service)) => {
-                        let stream = link.map(|l| l.stream.as_str());
-                        render_template(template, service, stream)
-                            .or_else(|| render_template(DEFAULT_TEMPLATE, service, None))
-                            .unwrap_or_else(|| store_id.to_owned())
-                    }
-                    _ => store_id.to_owned(),
-                },
+            let key = (source.as_str(), store_id);
+            let candidates: Vec<Option<&StreamLink>> = match all_links.get(&key) {
+                Some(list) if spec.fan_out => list.iter().map(|l| Some(*l)).collect(),
+                _ => vec![links.get(&key).copied()],
             };
-            if let Some(new) = spec.id_map.get(&out_id) {
-                out_id.clone_from(new);
-            }
-            match by_out_id.get(&out_id) {
-                Some(&first) => {
-                    if let Some(first) = selected.get(first) {
-                        warnings.push(format!(
-                            "channel '{store_id}' of source '{source}' and channel '{}' of source '{}' both get the id '{out_id}'; only the first is exported",
-                            first.snapshot.channel.id, first.source
-                        ));
-                    }
+            for link in candidates {
+                let mut out_id = match link.and_then(|l| l.xmltv_id.as_deref()) {
+                    Some(id) => id.to_owned(),
+                    None => match (&spec.channel_id, entry.snapshot.channel.service.as_deref()) {
+                        (Some(template), Some(service)) => {
+                            let stream = link.map(|l| l.stream.as_str());
+                            render_template(template, service, stream)
+                                .or_else(|| render_template(DEFAULT_TEMPLATE, service, None))
+                                .unwrap_or_else(|| store_id.to_owned())
+                        }
+                        _ => store_id.to_owned(),
+                    },
+                };
+                if let Some(new) = spec.id_map.get(&out_id) {
+                    out_id.clone_from(new);
                 }
-                None => {
-                    by_out_id.insert(out_id.clone(), selected.len());
-                    selected.push(Selected {
-                        source: source.clone(),
-                        snapshot: entry.snapshot,
-                        out_id,
-                    });
+                match by_out_id.get(&out_id) {
+                    Some(&first) => {
+                        if let Some(first) = selected.get(first) {
+                            warnings.push(format!(
+                                "channel '{store_id}' of source '{source}' and channel '{}' of source '{}' both get the id '{out_id}'; only the first is exported",
+                                first.snapshot.channel.id, first.source
+                            ));
+                        }
+                    }
+                    None => {
+                        by_out_id.insert(out_id.clone(), selected.len());
+                        selected.push(Selected {
+                            source: source.clone(),
+                            snapshot: Arc::clone(&entry.snapshot),
+                            out_id,
+                            name: link
+                                .and_then(|l| l.name.as_deref())
+                                .filter(|n| !n.trim().is_empty())
+                                .map(|n| LangText {
+                                    lang: None,
+                                    text: n.into(),
+                                }),
+                        });
+                    }
                 }
             }
         }
@@ -506,7 +580,12 @@ fn write_document(
     writer.begin(GENERATOR)?;
     for s in selected {
         let c = &s.snapshot.channel;
-        writer.channel(&s.out_id, &c.display_names, c.icon.as_deref())?;
+        match &s.name {
+            Some(name) => {
+                writer.channel(&s.out_id, std::slice::from_ref(name), c.icon.as_deref())?;
+            }
+            None => writer.channel(&s.out_id, &c.display_names, c.icon.as_deref())?,
+        }
     }
     let mut programmes = 0;
     let mut untitled = 0;
@@ -1095,6 +1174,7 @@ mod tests {
             write_interval: Duration::from_secs(1),
             http: true,
             streams: Vec::new(),
+            fan_out: false,
         }
     }
 
@@ -1151,6 +1231,7 @@ mod tests {
             source: "sat".into(),
             channel: "102.2.1".into(),
             xmltv_id: Some("two.nl".into()),
+            name: None,
         }];
         s.id_map = IdTable::from([("one".to_owned(), "een".to_owned())]);
         let built = build(&s, &store, n).unwrap();
@@ -1175,6 +1256,59 @@ mod tests {
     }
 
     #[test]
+    fn a_spec_made_of_links_writes_each_stream_under_its_own_id() {
+        let n = 1_700_000_000;
+        let store = store_with(&[
+            (
+                "x",
+                EpgSourceType::Xmltv,
+                vec![
+                    snapshot("shared", None, &[(n, n + 600, "a")]),
+                    snapshot("only", None, &[(n, n + 600, "b")]),
+                    snapshot("unwanted", None, &[(n, n + 600, "c")]),
+                ],
+            ),
+            (
+                "y",
+                EpgSourceType::Xmltv,
+                // The same channel id in another source is not part of the set.
+                vec![snapshot("shared", None, &[(n, n + 600, "other")])],
+            ),
+        ]);
+        let link = |stream: &str, channel: &str| StreamLink {
+            stream: stream.into(),
+            source: "x".into(),
+            channel: channel.into(),
+            xmltv_id: Some(stream.into()),
+            name: Some(format!("Stream {stream}")),
+        };
+        let links = [
+            link("one", "shared"),
+            link("two", "shared"),
+            link("three", "only"),
+        ];
+        let built = build(&ExportSpec::for_links("peer", &links, 3), &store, n).unwrap();
+        let xml = plain(&built);
+        for id in ["one", "two", "three"] {
+            assert!(xml.contains(&format!("<channel id=\"{id}\">")), "{xml}");
+        }
+        // The stream's name replaces the name of the guide channel.
+        assert!(
+            xml.contains(">Stream one<") && !xml.contains("Name of shared"),
+            "{xml}"
+        );
+        assert!(
+            !xml.contains("unwanted") && !xml.contains(">other<"),
+            "{xml}"
+        );
+        assert_eq!((built.channels, built.programmes), (3, 3));
+        assert!(built.warnings.is_empty(), "{:?}", built.warnings);
+        // The same set gives the same document.
+        let again = build(&ExportSpec::for_links("peer", &links, 3), &store, n).unwrap();
+        assert_eq!(again.hash, built.hash);
+    }
+
+    #[test]
     fn stream_id_placeholder_falls_back_without_a_stream() {
         let n = 1_700_000_000;
         let store = store_with(&[(
@@ -1192,6 +1326,7 @@ mod tests {
             source: "sat".into(),
             channel: "1".into(),
             xmltv_id: None,
+            name: None,
         }];
         let xml = plain(&build(&s, &store, n).unwrap());
         assert!(xml.contains("<channel id=\"sa\">"));

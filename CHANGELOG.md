@@ -9,6 +9,18 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Mirrored guide over the gammity link (task 15L.6, AD-72 point 7): the EPG of a linked stream is available on the
+  subscriber without configuring anything. The publisher serves `GET /link/v1/epg.xml.gz`, the XMLTV of the
+  streams a peer may see with the `epg` share (channel id = stream id, built with the export builder, cached per
+  distinct channel set with at most 16 documents, rebuilt at most once a minute, `ETag`/`If-None-Match`, signed over
+  `streaming`); descriptors and the watch carry the guide revision and `epg.eit_in_ts`/`tot_in_ts`. For every stream
+  with a `gammity` input (or from a mirror rule) whose upstream has a guide, `mirror.epg` on and no `epg` of its own,
+  the effective config gets one EPG source `_link_<upstream>` per upstream (new `link` field of an EPG source,
+  derived only; the document is fetched through the signed link and verified before it reaches the XMLTV parser,
+  which keeps its limits) and an `epg` section for the stream; the source refreshes when the guide at the upstream
+  moved and at `refresh_s`. An `epg` section with `present_following` and `schedule` both `false` now generates no EIT
+  and leaves the EIT of the input alone (it used to drop it), which is what a stream gets when its upstream already
+  carries EIT: the EIT is never generated twice. See `docs/link.md` (The guide) and `docs/epg.md`.
 - ABR ladders (AD-36, task 13.9): an HLS or DASH output lists the streams of other renditions of its transcoder as
   `variants` and becomes one URL for the whole ladder: a multivariant HLS playlist (TS or fMP4; measured
   `BANDWIDTH`/`AVERAGE-BANDWIDTH`, `CODECS`, `RESOLUTION`, `FRAME-RATE`, high to low; fMP4 audio renditions of the

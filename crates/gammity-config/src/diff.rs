@@ -490,13 +490,15 @@ fn task_outputs(outputs: &[crate::model::Output]) -> Vec<&crate::model::Output> 
 /// `processing.service` (and `name`, its fallback) reach a running stream live: the SDT is
 /// rebuilt with the next version and nothing else changes. With an `epg` section the EIT is
 /// generated (whatever `psi.eit` says) and the generator follows the section's contents live,
-/// so only the presence of `epg` counts; without one the effective `psi.eit` counts.
+/// so only the presence of `epg` counts, and whether it generates at all (a section with
+/// `present_following` and `schedule` both off leaves the EIT of the input alone); without
+/// one the effective `psi.eit` counts.
 fn datapath(s: &Stream) -> Stream {
     let mut processing = s.processing.clone();
     processing.service = crate::model::ServiceInfo::default();
-    processing.psi.eit = match s.epg {
-        Some(_) => None,
-        None => Some(s.processing.psi.eit_or_default(false)),
+    processing.psi.eit = match &s.epg {
+        Some(e) if e.generates_eit() => None,
+        _ => Some(s.processing.psi.eit_or_default(false)),
     };
     Stream {
         name: None,
@@ -507,17 +509,22 @@ fn datapath(s: &Stream) -> Stream {
         image: None,
         packages: Vec::new(),
         tvg_id: None,
-        epg: s.epg.as_ref().map(|_| crate::model::StreamEpg {
-            source: String::new(),
-            channel: String::new(),
-            xmltv_id: None,
-            language: None,
-            present_following: None,
-            schedule: None,
-            schedule_days: None,
-            charset: None,
-            max_bitrate_kbps: None,
-        }),
+        // Only whether the stream generates EIT of its own matters to the datapath.
+        epg: s
+            .epg
+            .as_ref()
+            .filter(|e| e.generates_eit())
+            .map(|_| crate::model::StreamEpg {
+                source: String::new(),
+                channel: String::new(),
+                xmltv_id: None,
+                language: None,
+                present_following: None,
+                schedule: None,
+                schedule_days: None,
+                charset: None,
+                max_bitrate_kbps: None,
+            }),
         play: None,
         // The recorder is an output of its own (id `dvr`): it restarts alone.
         dvr: None,
@@ -1159,6 +1166,29 @@ mod tests {
         );
         assert_eq!(diff(&none, &one).stream("a"), Some(StreamChange::Restart));
         assert_eq!(diff(&one, &none).stream("a"), Some(StreamChange::Restart));
+    }
+
+    #[test]
+    fn an_epg_section_that_generates_nothing_leaves_the_stream_alone() {
+        let src = r#""epg": { "sources": [{ "id": "x", "path": "/e.xml" }] },"#;
+        let with = |body: &str| config(&stream("a", &format!("{OUT_UDP}{body}")), src);
+        let none = with("");
+        let off = with(
+            r#", "epg": { "source": "x", "channel": "one", "present_following": false, "schedule": false }"#,
+        );
+        let on = with(r#", "epg": { "source": "x", "channel": "one", "schedule": false }"#);
+        // The input's EIT passes either way: only the section's contents changed.
+        assert_eq!(
+            diff(&none, &off).stream("a"),
+            Some(StreamChange::UpdateMeta)
+        );
+        assert_eq!(
+            diff(&off, &none).stream("a"),
+            Some(StreamChange::UpdateMeta)
+        );
+        // Generating EIT of its own changes what the stream sends.
+        assert_eq!(diff(&off, &on).stream("a"), Some(StreamChange::Restart));
+        assert_eq!(diff(&on, &off).stream("a"), Some(StreamChange::Restart));
     }
 
     #[test]

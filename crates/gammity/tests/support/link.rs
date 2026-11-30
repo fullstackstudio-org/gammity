@@ -71,6 +71,18 @@ pub fn peer(id: &str, key: &str) -> Value {
     json!({ "id": id, "key": key })
 }
 
+/// Merges `extra` into `base`: objects key by key, everything else replaces.
+fn merge(base: &mut Value, extra: &Value) {
+    match (base, extra) {
+        (Value::Object(b), Value::Object(e)) => {
+            for (k, v) in e {
+                merge(b.entry(k.clone()).or_insert(Value::Null), v);
+            }
+        }
+        (b, e) => *b = e.clone(),
+    }
+}
+
 /// One gammity process.
 #[derive(Debug)]
 pub struct LinkNode {
@@ -80,6 +92,8 @@ pub struct LinkNode {
     pub ports: Ports,
     dir: PathBuf,
     child: Option<Child>,
+    /// Environment variables of the process (test knobs).
+    env: Vec<(String, String)>,
 }
 
 impl LinkNode {
@@ -99,6 +113,24 @@ impl LinkNode {
         streams: Value,
         api_roles: &Value,
     ) -> Self {
+        Self::start_full(root, name, ports, link, streams, api_roles, &json!({}), &[])
+    }
+
+    /// Like [`LinkNode::start_with_roles`], with `extra` merged into the top level of the
+    /// config (objects are merged key by key, for example `{ "epg": ... }` or
+    /// `{ "http": { "playlist": { "enabled": true } } }`) and environment variables for the
+    /// process.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_full(
+        root: &Path,
+        name: &str,
+        ports: Ports,
+        link: Value,
+        streams: Value,
+        api_roles: &Value,
+        extra: &Value,
+        env: &[(&str, &str)],
+    ) -> Self {
         let dir = root.join(name);
         std::fs::create_dir_all(&dir).unwrap();
         let mut link = link;
@@ -113,11 +145,16 @@ impl LinkNode {
             "link": link,
         });
         config["streams"] = streams;
+        merge(&mut config, extra);
         let mut node = Self {
             name: name.to_owned(),
             ports,
             dir,
             child: None,
+            env: env
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
         };
         node.write(&config);
         node.spawn();
@@ -155,6 +192,7 @@ impl LinkNode {
                 .args(["run", "-c"])
                 .arg(self.config_path())
                 .env("RUST_LOG", "info")
+                .envs(self.env.iter().map(|(k, v)| (k, v)))
                 .stdin(Stdio::null())
                 .stdout(log)
                 .stderr(err)

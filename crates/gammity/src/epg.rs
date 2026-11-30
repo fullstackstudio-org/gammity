@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gammity_config::model::{PsiMode, Stream};
+use gammity_config::model::{PsiMode, Stream, StreamEpg};
 use gammity_config::{Config, ConfigStore};
 use gammity_core::{LiveEit, RuntimeRegistry, SectionTaps, SourceRegistry, StreamId};
 use gammity_epg::{
@@ -123,12 +123,14 @@ pub struct EitGenerators {
     running: HashMap<StreamId, EitGenerator>,
 }
 
-/// Whether `stream` gets an EIT generator: enabled, with an `epg` section and `psi.mode`
-/// "regenerate". A multiplex service of such a stream with `eit: auto` takes the generator's
-/// feed directly.
+/// Whether `stream` gets an EIT generator: enabled, with an `epg` section that generates EIT
+/// (not one with `present_following` and `schedule` both off) and `psi.mode` "regenerate". A
+/// multiplex service of such a stream with `eit: auto` takes the generator's feed directly.
 #[must_use]
 pub fn generates_eit(stream: &Stream) -> bool {
-    stream.epg.is_some() && stream.enabled && stream.processing.psi.mode == PsiMode::Regenerate
+    stream.epg.as_ref().is_some_and(StreamEpg::generates_eit)
+        && stream.enabled
+        && stream.processing.psi.mode == PsiMode::Regenerate
 }
 
 /// What the generator of `stream` follows, if the stream generates EIT.

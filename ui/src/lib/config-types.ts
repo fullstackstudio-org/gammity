@@ -886,6 +886,11 @@ export interface EpgSource {
   /** `eit` only: id of an input of that stream (default: the input on air, followed when
    * the stream switches). */
   input?: string | null;
+  /** Derived sources only: the id of the `link.upstreams` entry whose guide this source
+   * mirrors. The document is fetched over the signed gammity link instead of through
+   * `url` (which then only says where it comes from). Never written in a config file: the
+   * derivation of the effective config sets it, and a file that sets it is refused. */
+  link?: string | null;
   /** Local XMLTV file. Mutually exclusive with `url`. XMLTV only. */
   path?: string | null;
   /** Refresh interval in seconds. XMLTV only. */

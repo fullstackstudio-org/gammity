@@ -157,6 +157,8 @@ struct Shared {
     catalogue: Option<(u64, Vec<LinkCatalogueEntry>)>,
     /// Entries that left the catalogue, with when they left (kept for the grace period).
     gone: HashMap<String, (LinkCatalogueEntry, Instant)>,
+    /// The revision of the upstream's guide data, as the last watch (or catalogue) said.
+    epg_revision: Option<String>,
 }
 
 /// The catalogue of an upstream whose entry changed, handed to the task that replaces it.
@@ -210,6 +212,7 @@ impl Upstream {
                 api: None,
                 catalogue: None,
                 gone: HashMap::new(),
+                epg_revision: None,
             }),
             wanted: watch::channel(wanted).0,
             mirrored: watch::channel(mirrored).0,
@@ -251,6 +254,30 @@ impl Upstream {
         (s.state == UpstreamState::Up)
             .then(|| s.api.clone())
             .flatten()
+    }
+
+    /// The revision of the upstream's guide data, as last told by its watch.
+    #[must_use]
+    pub fn epg_revision(&self) -> Option<String> {
+        lock(&self.shared).epg_revision.clone()
+    }
+
+    /// Records the guide revision the upstream told (an empty one is not a revision).
+    fn set_epg_revision(&self, revision: &str) {
+        if revision.is_empty() {
+            return;
+        }
+        let changed = {
+            let mut s = lock(&self.shared);
+            let changed = s.epg_revision.as_deref() != Some(revision);
+            if changed {
+                s.epg_revision = Some(revision.to_owned());
+            }
+            changed
+        };
+        if changed {
+            self.bump();
+        }
     }
 
     /// What is cached of `stream`: `None` while it was not fetched yet.
@@ -491,7 +518,7 @@ fn skew_hint(skew_ms: i64) -> Option<String> {
 }
 
 /// How a failed request shows in the state of the upstream.
-fn classify(e: &FetchError) -> (UpstreamState, String) {
+pub(super) fn classify(e: &FetchError) -> (UpstreamState, String) {
     match e {
         FetchError::Refused(code) => (
             UpstreamState::Unauthorized,
@@ -919,12 +946,48 @@ impl LinkState {
                 up.id.clone(),
                 super::derive::UpstreamSnapshot {
                     up: up.state().0 == UpstreamState::Up,
+                    url: up.spec.url.clone(),
                     catalogue,
                     descriptors,
                 },
             );
         }
         snap
+    }
+
+    /// Per upstream: a token that moves whenever the upstream's guide data moved (the guide
+    /// revision of the whole server as its watch said, and the guide revisions of the
+    /// descriptors cached from it) or the upstream came back up. What mirrors the guide
+    /// refreshes when it changes.
+    #[must_use]
+    pub fn epg_tokens(&self) -> BTreeMap<String, String> {
+        use std::hash::{Hash, Hasher};
+        let ups: Vec<Arc<Upstream>> = lock(&self.inner.upstreams).values().cloned().collect();
+        ups.into_iter()
+            .map(|up| {
+                let s = lock(&up.shared);
+                let mut revisions: Vec<(&str, &str)> = s
+                    .descriptors
+                    .iter()
+                    .filter_map(|(id, slot)| match slot {
+                        Slot::Present(c) => c
+                            .descriptor
+                            .epg
+                            .as_ref()
+                            .map(|e| (id.as_str(), e.revision.as_str())),
+                        Slot::Absent => None,
+                    })
+                    .collect();
+                revisions.sort_unstable();
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                // An upstream that comes back is asked again at once (the source may have
+                // given up for a while while it was away).
+                (s.state == UpstreamState::Up).hash(&mut h);
+                s.epg_revision.hash(&mut h);
+                revisions.hash(&mut h);
+                (up.id.clone(), format!("{:x}", h.finish()))
+            })
+            .collect()
     }
 
     /// Reads the catalogues of the mirrored upstreams that are up again (for a play request
@@ -1116,7 +1179,10 @@ async fn session(
         // The cursor to follow from: one entry of the catalogue is all that is needed.
         let mut cursor = match up.guarded(api.catalogue(None, 1)).await {
             None => return Ended::Cancelled,
-            Some(Ok(page)) => page.cursor,
+            Some(Ok(page)) => {
+                up.set_epg_revision(&page.epg_revision);
+                page.cursor
+            }
             Some(Err(e)) => return Ended::from_error(&e),
         };
         // Everything wanted is read once (cheap: conditional on what is cached).
@@ -1205,6 +1271,7 @@ async fn session(
                     }
                 }
             };
+            up.set_epg_revision(&answer.epg_revision);
             if *up.mirrored.borrow()
                 && up.catalogue_generation() != Some(answer.catalogue_generation)
             {
@@ -1382,7 +1449,7 @@ pub(crate) mod testing {
 
     use super::*;
     use crate::dto::{LinkCataloguePage, LinkWatchAnswer, LinkWatchEntry};
-    use crate::link::client::{FetchedDescriptor, Hello, TsFeed};
+    use crate::link::client::{EpgDocument, FetchedDescriptor, Hello, TsFeed};
 
     /// One step of a fake TS feed: a chunk, the end of the stream, or an error.
     pub type TsItem = Result<Option<Bytes>, FetchError>;
@@ -1409,6 +1476,8 @@ pub(crate) mod testing {
         /// The chunks `open_ts` hands out, per call; `None` is a stream that never ends or
         /// delivers.
         pub ts: HashMap<String, VecDeque<Vec<TsItem>>>,
+        /// The guide document `open_epg` hands out: its `ETag` and its bytes.
+        pub epg: Option<(String, Vec<u8>)>,
     }
 
     /// A fake upstream.
@@ -1547,6 +1616,26 @@ pub(crate) mod testing {
                         }))
                     }
                 }
+            }
+        }
+
+        async fn open_epg(
+            &self,
+            etag: Option<&str>,
+            _head: Duration,
+            _idle: Duration,
+        ) -> Result<Option<EpgDocument>, FetchError> {
+            let script = lock(&self.script);
+            match &script.epg {
+                None => Err(FetchError::Unreachable("HTTP 404".to_owned())),
+                Some((tag, _)) if etag == Some(tag.as_str()) => Ok(None),
+                Some((tag, bytes)) => Ok(Some(EpgDocument {
+                    etag: Some(tag.clone()),
+                    length: Some(bytes.len() as u64),
+                    body: Box::new(ScriptedFeed {
+                        items: VecDeque::from([Ok(Some(Bytes::from(bytes.clone()))), Ok(None)]),
+                    }),
+                })),
             }
         }
 
@@ -1717,6 +1806,66 @@ mod tests {
         assert_eq!(up.descriptor("ch1").unwrap().generation, 7);
         // One watch is running, not one per stream.
         assert_eq!(hq.watch_calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_guide_token_follows_the_guide_revisions_and_the_connection() {
+        use crate::dto::{LinkEpgBlock, LinkWatchAnswer};
+
+        let (state, connector) = state("");
+        let hq = connector.fake("hq");
+        let with_guide = |generation: u64, revision: &str| {
+            let mut d = descriptor("ch1", generation, true, &["o"]);
+            d.epg = Some(LinkEpgBlock {
+                revision: revision.to_owned(),
+                channel: "ch1".to_owned(),
+                ..LinkEpgBlock::default()
+            });
+            d
+        };
+        {
+            let mut s = hq.script.lock().unwrap();
+            s.hello = Some(hello(1, 0));
+            s.descriptors.insert("ch1".into(), with_guide(1, "r1"));
+        }
+        connector.fake("hq2").script.lock().unwrap().hello = Some(hello(1, 0));
+        settle().await;
+        let first = state.epg_tokens()["hq"].clone();
+        assert_eq!(
+            state.epg_tokens()["hq"],
+            first,
+            "stable while nothing moves"
+        );
+
+        // The guide of the stream moved: its descriptor says so.
+        {
+            let mut s = hq.script.lock().unwrap();
+            s.descriptors.insert("ch1".into(), with_guide(2, "r2"));
+            s.watches.push_back(Ok(changed(5, &[("ch1", Some(2))])));
+        }
+        tokio::time::sleep(Duration::from_secs(26)).await;
+        settle().await;
+        let second = state.epg_tokens()["hq"].clone();
+        assert_ne!(second, first);
+
+        // Any guide source of the upstream moved: its watch says so.
+        hq.script
+            .lock()
+            .unwrap()
+            .watches
+            .push_back(Ok(LinkWatchAnswer {
+                cursor: 6,
+                epg_revision: "boot.9".to_owned(),
+                ..LinkWatchAnswer::default()
+            }));
+        tokio::time::sleep(Duration::from_secs(26)).await;
+        settle().await;
+        let third = state.epg_tokens()["hq"].clone();
+        assert_ne!(third, second);
+        assert_eq!(
+            state.upstream("hq").unwrap().epg_revision().as_deref(),
+            Some("boot.9")
+        );
     }
 
     #[tokio::test(start_paused = true)]

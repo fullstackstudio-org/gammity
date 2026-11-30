@@ -20,7 +20,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use gammity_config::model::{
-    Config, EpgCharset, LinkShare, LinkTransport, Output, Stream, StreamEpg,
+    Config, EpgCharset, LinkShare, LinkTransport, Output, PsiMode, Stream, StreamEpg, TdtMode,
 };
 
 use super::grants::{self, ShareSet};
@@ -109,6 +109,8 @@ pub struct FixedEpg {
     pub days: u32,
     /// The config makes the stream carry EIT (present/following or schedule).
     pub eit_configured: bool,
+    /// The config makes the stream carry TDT/TOT (it generates them).
+    pub tot_configured: bool,
 }
 
 /// The preview of a stream.
@@ -191,7 +193,7 @@ impl FixedFacts {
             http_ts: offered(LinkTransport::Http),
             srt_port,
             srt_latency_ms: link.map_or(DEFAULT_SRT_LATENCY_MS, |o| o.srt_latency_ms),
-            epg: stream.epg.as_ref().map(|e| fixed_epg(config, e)),
+            epg: stream.epg.as_ref().map(|e| fixed_epg(config, stream, e)),
             preview: stream.outputs.iter().find_map(|o| match o {
                 Output::Preview(p) if p.enabled => Some(FixedPreview {
                     interval_s: p.interval_s,
@@ -211,7 +213,7 @@ impl FixedFacts {
     }
 }
 
-fn fixed_epg(config: &Config, epg: &StreamEpg) -> FixedEpg {
+fn fixed_epg(config: &Config, stream: &Stream, epg: &StreamEpg) -> FixedEpg {
     let r = epg.resolve(&config.epg.defaults);
     FixedEpg {
         source: epg.source.clone(),
@@ -219,7 +221,12 @@ fn fixed_epg(config: &Config, epg: &StreamEpg) -> FixedEpg {
         language: clip(&r.language),
         charset: charset_name(r.charset),
         days: r.schedule_days,
-        eit_configured: r.present_following || r.schedule,
+        // The EIT is only generated when PSI is regenerated (otherwise the input's passes).
+        eit_configured: epg.generates_eit()
+            && (r.present_following || r.schedule)
+            && stream.processing.psi.mode == PsiMode::Regenerate,
+        tot_configured: stream.processing.psi.mode == PsiMode::Regenerate
+            && stream.processing.psi.tdt == TdtMode::Generate,
     }
 }
 
@@ -461,7 +468,7 @@ pub fn build(
             charset: Some(e.charset.to_owned()),
             days: e.days,
             eit_in_ts: e.eit_configured || d.service.as_ref().is_some_and(|s| s.eit_in_ts),
-            tot_in_ts: d.service.as_ref().is_some_and(|s| s.tot_in_ts),
+            tot_in_ts: e.tot_configured || d.service.as_ref().is_some_and(|s| s.tot_in_ts),
         });
     let preview = f
         .preview
@@ -643,6 +650,69 @@ mod tests {
         assert_eq!(json["dvr"]["mirror"], true);
         assert_eq!(json["dvr"]["base"], "/link/v1/streams/ch1/dvr/");
         assert!(serde_json::to_vec(&d).unwrap().len() < MAX_DESCRIPTOR_BYTES);
+    }
+
+    /// `(eit_in_ts, tot_in_ts)` of the descriptor of a stream with this `epg` and
+    /// `processing`, when the analyzer saw EIT and TOT in the stream (or not).
+    fn flags(epg: &str, processing: &str, seen_eit: bool, seen_tot: bool) -> (bool, bool) {
+        let config: Config = serde_json::from_str(&format!(
+            r#"{{ "version": 1, "streams": [ {{ "id": "ch1",
+                "inputs": [{{ "type": "udp", "id": "in", "address": "239.255.0.1", "port": 5000 }}],
+                "epg": {epg}, "processing": {processing} }} ] }}"#
+        ))
+        .unwrap();
+        let facts = StreamFacts {
+            fixed: Arc::new(FixedFacts::from_config(&config, &config.streams[0])),
+            dynamic: DynamicFacts {
+                service: Some(Arc::new(ServiceFacts {
+                    pnr: Some(1),
+                    name: None,
+                    provider: None,
+                    tsid: None,
+                    onid: None,
+                    tracks: Vec::new(),
+                    tot_in_ts: seen_tot,
+                    eit_in_ts: seen_eit,
+                })),
+                ..DynamicFacts::default()
+            },
+        };
+        let d = build(&facts, 1, 1, ShareSet::all(), "inst");
+        let e = d.epg.unwrap();
+        (e.eit_in_ts, e.tot_in_ts)
+    }
+
+    #[test]
+    fn eit_and_tot_in_ts_follow_what_the_stream_generates_or_passes_through() {
+        let epg = r#"{ "source": "s", "channel": "c" }"#;
+        let off =
+            r#"{ "source": "s", "channel": "c", "present_following": false, "schedule": false }"#;
+        let none = "{}";
+        // The stream generates EIT (the default of an `epg` section): at once, before the
+        // analyzer saw anything.
+        assert_eq!(flags(epg, none, false, false), (true, false));
+        assert_eq!(
+            flags(
+                r#"{ "source": "s", "channel": "c", "present_following": false }"#,
+                none,
+                false,
+                false
+            ),
+            (true, false),
+            "schedule alone is EIT"
+        );
+        // A section that generates nothing leaves the EIT of the input: it counts only when
+        // the analyzer saw present/following EIT for the service in the stream.
+        assert_eq!(flags(off, none, false, false), (false, false));
+        assert_eq!(flags(off, none, true, false), (true, false));
+        // Without PSI regeneration nothing is generated either.
+        let passthrough = r#"{ "psi": { "mode": "passthrough" } }"#;
+        assert_eq!(flags(epg, passthrough, false, false), (false, false));
+        assert_eq!(flags(epg, passthrough, true, true), (true, true));
+        // TDT/TOT: generated, or seen.
+        let tdt = r#"{ "psi": { "tdt": "generate" } }"#;
+        assert_eq!(flags(off, tdt, false, false), (false, true));
+        assert_eq!(flags(off, none, false, true), (false, true));
     }
 
     #[test]

@@ -5,10 +5,11 @@ The gammity link is a signed, read-only server-to-server protocol under `/link/v
 edge, a backup site, or handing channels to another operator.
 
 This version ships the **publisher side** (peers, grants, `hello`, the transport stream over HTTP, the stream
-descriptor, the catalogue and the watch) and the **subscriber side** as a plain transport stream source: the
+descriptor, the catalogue, the watch and the guide) and the **subscriber side** as a plain transport stream source: the
 `link.upstreams` and the `gammity` input, with failover between upstreams and loop detection (see
-[Pulling a stream](#pulling-a-stream-the-gammity-input)). The facilities that follow the stream (guide, preview,
-catch-up), the stream and server mirror rules and SRT as a transport follow in later versions. Any client that speaks
+[Pulling a stream](#pulling-a-stream-the-gammity-input)). The guide follows the stream by itself (see
+[The guide](#the-guide-the-epg-of-a-linked-stream)); preview and catch-up, and SRT as a transport, follow in later
+versions. Any client that speaks
 the signing scheme below can pull and follow as well.
 
 The subscriber always opens the connection, so it may sit behind NAT; the publisher never needs an address or a
@@ -134,10 +135,11 @@ refused.
 
 | Route | Answer |
 |---|---|
-| `GET /link/v1/hello` | `{ protocol: 1, version, id, instance, time_ms, features: ["ts_http", "descriptor", "catalogue", "watch"], share }`: the protocol, the gammity version, the link id, the instance id, the publisher's clock (for the subscriber's clock-skew warning), what this publisher speaks (unknown names are ignored) and the peer's own `share`. |
+| `GET /link/v1/hello` | `{ protocol: 1, version, id, instance, time_ms, features: ["ts_http", "descriptor", "catalogue", "watch", "epg"], share }`: the protocol, the gammity version, the link id, the instance id, the publisher's clock (for the subscriber's clock-skew warning), what this publisher speaks (unknown names are ignored) and the peer's own `share`. |
 | `GET /link/v1/streams/{id}` | The descriptor of the stream for this peer, see below. `ETag` and `If-None-Match` work; `304` is signed like any answer. |
 | `GET /link/v1/catalogue?cursor=&limit=` | The streams the peer may see, ordered by id, see below. |
 | `GET /link/v1/watch?cursor=&wait=` | A long-poll for changes, see below. |
+| `GET /link/v1/epg.xml.gz` | The guide of the streams the peer may see, as one gzip-compressed XMLTV document, see [The guide](#the-guide-the-epg-of-a-linked-stream). `ETag` and `If-None-Match` work; signed like the TS (over the literal `streaming`). |
 | `GET /link/v1/streams/{id}/ts` | The outgoing TS of the stream (`video/mp2t`), starting with the current PAT/PMT, straight from the stream's bus. The publisher never waits for the peer: a peer that falls behind 3 times within 10 s or stays stalled for 5 s is dropped (`slow_consumer`), like an HTTP-TS viewer. An on-demand stream is started by the first pull (the answer waits until it is on air, at most 10 s) and stays up while any pull runs. `403 not_shared` when the peer's share lacks `ts`, `429 max_streams`, `503 unavailable` (with `Retry-After`) when the stream does not run. |
 
 Refusals:
@@ -391,9 +393,9 @@ Metrics: `gammity_link_upstream_up{upstream}`, `gammity_link_upstream_clock_skew
 
 ### Limits of this version
 
-The input pulls the transport stream over HTTP only; the guide, preview and catch-up of the stream and the SRT
-transport follow. Of the `mirror` setting only `meta` acts in this version (see below); `epg`, `preview` and `dvr`
-are accepted and act with the packages that bring those facilities. `latency_ms` only means something for SRT.
+The input pulls the transport stream over HTTP only; the preview and catch-up of the stream and the SRT transport
+follow. Of the `mirror` setting only `meta` and `epg` act in this version; `preview` and `dvr` are accepted and act
+with the packages that bring those facilities. `latency_ms` only means something for SRT.
 
 ## The effective config: derived streams and parts
 
@@ -412,10 +414,12 @@ the stream nor its input restarts), metadata changes nothing that runs.
 Two kinds of derived things:
 
 - **Whole streams**, from a mirror rule (below).
-- **Parts of a configured stream**: today the metadata of the upstream for a stream with a `gammity` input and
+- **Parts of a configured stream**: the metadata of the upstream for a stream with a `gammity` input and
   `mirror.meta` (default on): `name`, `description`, `category`, `tags`, `tvg_id`, `logo` (only an absolute
-  `http(s)` URL travels) fill the fields your stream leaves unset. An explicit local value always wins. The guide,
-  preview and catch-up arrive the same way with later versions.
+  `http(s)` URL travels) fill the fields your stream leaves unset; and the guide (`mirror.epg`, below). An explicit
+  local value always wins. Preview and catch-up arrive the same way with later versions.
+- **EPG sources**: the guide of an upstream is a derived source `_link_<upstream>`. Ids that start with `_` cannot
+  be configured (and neither can `link` on a source), so a derived source never clashes with one of yours.
 - **Package names are not taken over by default.** `packages` decide who may watch on this server (the access
   backends read them on every decision), so taking them from the upstream hands it a say in your local admission.
   Only `mirror.packages: true` (on the `gammity` input, or in the `mirror` of a mirror rule) fills `packages`, and
@@ -435,6 +439,67 @@ Derived things are marked and read-only:
 
 Without mirror rules, `gammity` inputs or a `cluster` section nothing is derived and nothing extra runs: the
 effective config is the config file itself.
+
+## The guide: the EPG of a linked stream
+
+A stream that is pulled over the link brings its programme guide with it, without configuring anything on the
+subscriber: no EPG source, no channel mapping, no second XMLTV download.
+
+**The publisher** offers `GET /link/v1/epg.xml.gz`: one gzip-compressed XMLTV document with the channels of the
+streams the peer may see, whose effective `share` has `epg` and that have an `epg` section. The channel id is the
+stream id and the display name the name of the stream (with the `meta` share; else the name of the guide channel), so
+the subscriber needs no mapping; two streams that use one guide channel get a channel each. A stream outside the
+peer's grant or share is never in it, and nothing of its guide.
+
+- The document is built by the XMLTV export builder, off the request path, and kept per distinct set of channels:
+  two peers that see the same streams share one document, at most 16 documents are kept (least recently used out).
+  It is rebuilt when the guide store changed, at most once a minute (a document built before one of its sources had
+  loaded is rebuilt as soon as the store moves).
+- `ETag` (the digest of the document) and `If-None-Match` work; `304` costs nothing. The answer is signed over the
+  literal `streaming`, like the transport stream; its integrity is the job of TLS.
+- The route has the rate limit of the small routes and answers `404` when none of the peer's streams has a guide it
+  may read.
+- The watch and the catalogue carry `epg_revision` (it moves whenever any guide source of the publisher changed) and
+  every descriptor `epg.revision` (it moves when the programmes of that stream's channel changed). The descriptor's
+  `epg.eit_in_ts` is true when the stream generates EIT itself (an `epg` section with `present_following` or
+  `schedule` on, and `psi.mode: "regenerate"`) or when the analyzer saw present/following EIT for its service in the
+  stream; `epg.tot_in_ts` is true when the stream carries a TOT or TDT.
+
+**The subscriber** derives, for every stream with an enabled `gammity` input whose `mirror.epg` is on (default), whose
+upstream descriptor has an `epg` block and that has **no `epg` section of its own**:
+
+- one EPG source `_link_<upstream>` per upstream that at least one stream needs (for the anonymous upstream of an
+  inline input `_link_inline.<stream>.<input>`), of type `xmltv` with `link: "<upstream>"` and the upstream's URL
+  below `/link/v1/epg.xml.gz`. It is an ordinary source in the effective config (`GET /api/v1/epg/sources` shows its
+  state, channels and events; exports with no `sources` list include it), with one difference: its bytes come
+  through the signed link. The request is signed with the upstream's key and the answer is verified before the first
+  byte reaches the parser; the XMLTV parser limits (compressed and decompressed size, time) apply unchanged. Only the
+  channels that a local stream references keep their programmes (the usual demand filter).
+- an `epg` section for the stream: `source` `_link_<upstream>`, `channel` the upstream stream's guide channel,
+  `language`, `charset` and `schedule_days` of the upstream, and `xmltv_id` set to what the stream's playlist `tvg-id`
+  is (its own `tvg_id`, the upstream's with `mirror.meta`, else its id) when that differs from the channel id, so the
+  XMLTV export and the M3U carry the channel under the same id.
+
+**EIT is never generated twice.** When the transport stream already carries the EIT (`epg.eit_in_ts`), the derived
+section sets `present_following` and `schedule` to `false`: a section like that generates nothing and the EIT of the
+input passes through (with the ids rewritten, as always). Otherwise the subscriber generates present/following and
+schedule from the mirrored guide, like for any stream with an `epg` section. This is a general rule: an `epg` section
+with `present_following` and `schedule` both `false` only points the stream at a guide channel (API, exports,
+playlists); it neither replaces nor drops the EIT of the input. A stream restarts once when the descriptor of its
+upstream first shows a guide to generate from, and once when `eit_in_ts` changes.
+
+An `epg` section of your own always wins: the stream keeps it, and no source is derived for it.
+
+**Refreshing.** The source refreshes when the guide at the upstream moved (`epg_revision` of the watch, `epg.revision`
+of the cached descriptors), at most once per 30 s per upstream, then once more 62 s after it last moved (the publisher
+builds its document at most once a minute, so the first answer can still be the old one), and every hour (`refresh_s`)
+as a safety net. A change of a guide file at the publisher reaches the subscriber within about 70 s at the defaults.
+The timing can be changed with the environment variables `GAMMITY_LINK_EPG_REBUILD_S` (publisher, 60),
+`GAMMITY_LINK_EPG_REFRESH_S` (subscriber, 30) and `GAMMITY_LINK_EPG_FOLLOW_UP_S` (subscriber, 62), in seconds; they exist
+for tests and for operators with a guide that changes all the time.
+
+A stream of a mirror rule gets its guide the same way. `mirror: { "epg": false }` on the input (or the rule) turns it
+off.
 
 ## Mirror rules: whole servers without per-stream config
 

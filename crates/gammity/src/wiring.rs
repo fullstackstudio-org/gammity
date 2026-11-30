@@ -17,7 +17,7 @@ use gammity_config::model::{
     Adapter, BackupMode as ConfigBackupMode, CaMode as ConfigCaMode, Descramble,
     FailOn as ConfigFailOn, Failover, Input, OnAllFailed, Output, PassDrop,
     PidLayout as ConfigPidLayout, PidSelector, Processing, PsiMode as ConfigPsiMode, Settings,
-    Softcam, Stream, TdtMode, Timestamps as ConfigTimestamps, default_initial_delay_s,
+    Softcam, Stream, StreamEpg, TdtMode, Timestamps as ConfigTimestamps, default_initial_delay_s,
     default_no_data_after_ms,
 };
 use gammity_core::stream::backup::{
@@ -461,7 +461,7 @@ pub fn build_stream(
     let mut processing = processing_spec(
         &stream.processing,
         None,
-        stream.epg.is_some(),
+        stream.epg.as_ref().is_some_and(StreamEpg::generates_eit),
         &base,
         &mut warnings,
     );
@@ -715,8 +715,8 @@ fn si_policy(p: PassDrop) -> SiPolicy {
 }
 
 /// Maps `processing` onto the core's [`ProcessingSpec`]. With `has_epg` (the stream has an
-/// `epg` section) the EIT is generated from the EPG and replaces the input's, whatever
-/// `psi.eit` says; otherwise `psi.eit` applies.
+/// `epg` section that generates EIT) the EIT is generated from the EPG and replaces the
+/// input's, whatever `psi.eit` says; otherwise `psi.eit` applies.
 #[must_use]
 pub fn processing_spec(
     p: &Processing,

@@ -6,6 +6,7 @@
 //!   any signature work); then the signed transport of [`crate::peer`] in the domain
 //!   [`LINK`] with the keys of `link.peers`, the `allow` list of the peer (refused exactly
 //!   like an unknown peer or a bad signature) and a rate limit per peer on the small routes.
+//! - [`serve_epg`]: `GET /link/v1/epg.xml.gz`, the guide of the streams a peer may see.
 //! - [`serve_ts`]: `GET /link/v1/streams/{id}/ts`, the stream's bus with the slow-consumer
 //!   rule of the HTTP-TS output, counted as demand for on-demand streams.
 //! - [`sessions`]: the peer sessions, apart from the viewer sessions.
@@ -29,7 +30,9 @@ pub mod facts;
 pub mod generation;
 pub mod grants;
 pub mod guard;
+pub mod mirror_epg;
 pub mod resolver;
+pub mod serve_epg;
 pub mod serve_ts;
 pub mod sessions;
 pub mod source;
@@ -69,7 +72,7 @@ pub const PREFIX: &str = "/link/v1";
 pub const PROTOCOL: u32 = 1;
 
 /// Features this publisher speaks (`hello.features`); a subscriber ignores unknown names.
-pub const FEATURES: &[&str] = &["ts_http", "descriptor", "catalogue", "watch"];
+pub const FEATURES: &[&str] = &["ts_http", "descriptor", "catalogue", "watch", "epg"];
 
 /// Reason of a session closed by an operator.
 pub const REASON_CLOSED_BY_OPERATOR: &str = "closed_by_operator";
@@ -180,6 +183,10 @@ struct Inner {
     /// The derivation of the effective config from the link state (task 15L.5).
     deriver: derive::Deriver,
     sessions: PeerSessions,
+    /// The guide documents offered to peers, per distinct channel set (task 15L.6).
+    epg_docs: serve_epg::EpgDocs,
+    /// The timing of the mirrored guide.
+    guide_timings: mirror_epg::GuideTimings,
     refusals: [AtomicU64; REFUSAL_REASONS.len()],
     limiter: guard::RateLimiter,
     events: guard::EventLimiter,
@@ -253,7 +260,9 @@ fn ring_state(config: &Config, lookup: &dyn Fn(&str) -> Option<String>) -> RingS
 
 /// The route policies of `/link/v1/`: the TS answers as a stream, everything else buffered.
 fn route_policy(method: &Method, path: &str) -> RoutePolicy {
-    if method == Method::GET && path.starts_with("/streams/") && path.ends_with("/ts") {
+    if method == Method::GET
+        && ((path.starts_with("/streams/") && path.ends_with("/ts")) || path == "/epg.xml.gz")
+    {
         RoutePolicy::STREAM
     } else if method == Method::GET && path == "/watch" {
         RoutePolicy::LONG_POLL
@@ -298,6 +307,7 @@ impl LinkPublisher {
     pub fn new(store: ConfigStore, runtime: RuntimeRegistry) -> Self {
         let instance = Arc::new(InstanceCell::new(store.clone()));
         let state = state::LinkState::new(store.clone(), Arc::clone(&instance));
+        let timings = mirror_epg::GuideTimings::from_env();
         Self {
             inner: Arc::new(Inner {
                 state: state.clone(),
@@ -309,6 +319,8 @@ impl LinkPublisher {
                 seen: Mutex::new(None),
                 published: Mutex::new(None),
                 sessions: PeerSessions::default(),
+                epg_docs: serve_epg::EpgDocs::with_rebuild_min(timings.rebuild_min),
+                guide_timings: timings,
                 refusals: Default::default(),
                 limiter: guard::RateLimiter::default(),
                 events: guard::EventLimiter::default(),
@@ -344,6 +356,25 @@ impl LinkPublisher {
     #[must_use]
     pub fn state(&self) -> &state::LinkState {
         &self.inner.state
+    }
+
+    /// The hook that lets the EPG manager fetch the guide of an upstream over the link: give
+    /// it to [`gammity_epg::EpgManager::set_fetchers`] before the first config is applied.
+    #[must_use]
+    pub fn guide_fetchers(&self) -> Arc<dyn gammity_epg::RemoteFetchers> {
+        Arc::new(mirror_epg::UpstreamGuides::new(self.inner.state.clone()))
+    }
+
+    /// Keeps the derived guide sources of `epg` fresh until `cancel`: refreshes the one of an
+    /// upstream when its guide moved.
+    pub fn spawn_guide_sync(&self, epg: gammity_epg::EpgManager, cancel: CancellationToken) {
+        mirror_epg::spawn_sync(
+            self.inner.state.clone(),
+            self.inner.store.clone(),
+            epg,
+            self.inner.guide_timings,
+            cancel,
+        );
     }
 
     /// The derivation of the effective config (mirror rules, mirrored facilities).
@@ -578,6 +609,7 @@ pub fn peer_router(api: ApiState) -> Router {
         .route("/streams/{id}", get(catalogue::describe))
         .route("/catalogue", get(catalogue::catalogue))
         .route("/watch", get(watch::watch))
+        .route("/epg.xml.gz", get(serve_epg::serve))
         .fallback(|| async { not_found() })
         .layer(middleware::from_fn_with_state(api.clone(), guard::limit))
         .layer(middleware::from_fn_with_state(api.clone(), guard::guard));
