@@ -462,8 +462,6 @@ struct Inner {
     sessions: Mutex<BTreeMap<SessionId, Arc<Session>>>,
     access: AccessGate,
     observer: ArcSwap<Option<Arc<dyn SessionObserver>>>,
-    /// Further observers ([`SessionRegistry::add_observer`]), told after `observer`.
-    extra: ArcSwap<Vec<Arc<dyn SessionObserver>>>,
     country: ArcSwap<Option<CountryLookup>>,
 }
 
@@ -478,7 +476,6 @@ impl Default for Inner {
             sessions: Mutex::default(),
             access: AccessGate::default(),
             observer: ArcSwap::from_pointee(None),
-            extra: ArcSwap::from_pointee(Vec::new()),
             country: ArcSwap::from_pointee(None),
         }
     }
@@ -498,17 +495,8 @@ impl Inner {
         if session.reported.swap(true, Ordering::AcqRel) {
             return;
         }
-        let main = (**self.observer.load()).clone();
-        let extra = self.extra.load();
-        if main.is_none() && extra.is_empty() {
-            return;
-        }
-        let end = session.end();
-        if let Some(observer) = main {
-            observer.ended(&end);
-        }
-        for observer in extra.iter() {
-            observer.ended(&end);
+        if let Some(observer) = (**self.observer.load()).clone() {
+            observer.ended(&session.end());
         }
     }
 
@@ -539,20 +527,6 @@ impl SessionRegistry {
     /// replaces an earlier one; sessions already open are reported when they end.
     pub fn set_observer(&self, observer: Arc<dyn SessionObserver>) {
         self.inner.observer.store(Arc::new(Some(observer)));
-    }
-
-    /// Adds an observer that is told about every session that opens and ends, next to the
-    /// one of [`SessionRegistry::set_observer`] (which it does not replace). Observers are
-    /// never removed.
-    // Taken by value like `set_observer`; `rcu` may run the closure more than once, so it
-    // clones the `Arc` instead of moving it.
-    #[allow(clippy::needless_pass_by_value)]
-    pub fn add_observer(&self, observer: Arc<dyn SessionObserver>) {
-        self.inner.extra.rcu(|list| {
-            let mut list = Vec::clone(list);
-            list.push(Arc::clone(&observer));
-            list
-        });
     }
 
     /// Installs the lookup that gives every session that opens afterwards its country
@@ -622,9 +596,6 @@ impl SessionRegistry {
         sessions.insert(id, Arc::clone(&session));
         drop(sessions);
         if let Some(observer) = (**self.inner.observer.load()).clone() {
-            observer.opened(&session);
-        }
-        for observer in self.inner.extra.load().iter() {
             observer.opened(&session);
         }
         tracing::info!(
@@ -868,23 +839,6 @@ mod tests {
         }
         fn ended(&self, end: &SessionEnd) {
             self.ended.lock().unwrap().push(end.clone());
-        }
-    }
-
-    #[test]
-    fn added_observers_hear_starts_and_ends_next_to_the_main_one() {
-        let reg = SessionRegistry::new();
-        let main = Arc::new(Log::default());
-        let extra = Arc::new(Log::default());
-        reg.add_observer(extra.clone());
-        reg.set_observer(main.clone());
-        let root = CancellationToken::new();
-        let a = reg.open(new("s1", "o1", &root), None).unwrap();
-        let id = a.session().id().get();
-        drop(a);
-        for log in [&main, &extra] {
-            assert_eq!(*log.opened.lock().unwrap(), [id]);
-            assert_eq!(log.ended.lock().unwrap().len(), 1);
         }
     }
 

@@ -155,12 +155,6 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("POST", "/softcams/{id}/reconnect", "softcam.reconnect"),
     ("POST", "/epg/sources/{id}/refresh", "epg.refresh"),
     ("POST", "/auth/logout", "auth.logout"),
-    ("POST", "/subscribers", "subscriber.create"),
-    ("PUT", "/subscribers/{id}", "subscriber.update"),
-    ("DELETE", "/subscribers/{id}", "subscriber.delete"),
-    ("POST", "/subscribers/bulk", "subscriber.bulk"),
-    ("POST", "/subscribers/{id}/kick", "subscriber.kick"),
-    ("POST", "/subscribers/import", "subscriber.import"),
 ];
 
 /// Mutating routes that change nothing, so there is nothing to record: dry runs, validation,
@@ -213,20 +207,6 @@ mod tests {
             "session.close"
         );
         assert_eq!(action_of(&Method::POST, "/new/{x}"), "post:/new/{x}");
-    }
-
-    #[test]
-    fn subscriber_routes_have_actions() {
-        for (method, route, action) in [
-            (Method::POST, "/subscribers", "subscriber.create"),
-            (Method::PUT, "/subscribers/{id}", "subscriber.update"),
-            (Method::DELETE, "/subscribers/{id}", "subscriber.delete"),
-            (Method::POST, "/subscribers/bulk", "subscriber.bulk"),
-            (Method::POST, "/subscribers/{id}/kick", "subscriber.kick"),
-            (Method::POST, "/subscribers/import", "subscriber.import"),
-        ] {
-            assert_eq!(action_of(&method, route), action, "{method} {route}");
-        }
     }
 
     #[test]
