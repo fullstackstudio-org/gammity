@@ -69,6 +69,10 @@ const PUBLISHING_LIMITS: ChunkLimits = ChunkLimits {
 pub const CODE_PUBLISH_BAD_NAME: &str = "NetStream.Publish.BadName";
 /// `onStatus` code for a publisher that failed authentication.
 pub const CODE_PUBLISH_UNAUTHORIZED: &str = "NetStream.Publish.Unauthorized";
+/// `onStatus` code for a play request that was refused.
+pub const CODE_PLAY_FAILED: &str = "NetStream.Play.Failed";
+/// `onStatus` code for a play request for a stream that does not exist.
+pub const CODE_PLAY_NOT_FOUND: &str = "NetStream.Play.StreamNotFound";
 
 /// Kind of a media message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +119,16 @@ pub enum SessionEvent {
         /// Publishing type (`live`, `record`, `append`).
         publish_type: String,
     },
+    /// Server: a client wants to play a stream. Answer with [`ServerSession::accept_play`] or
+    /// [`ServerSession::reject_play`].
+    PlayRequest {
+        /// Message stream id of the play.
+        stream_id: u32,
+        /// Stream name including its query (`name?token=..`).
+        name: String,
+        /// The `start` argument (-2 and -1 mean live).
+        start: Option<f64>,
+    },
     /// Client: the server accepted `connect`.
     Connected,
     /// Client (publish): the server started our publish; media may be sent now.
@@ -147,9 +161,19 @@ pub enum SessionEvent {
         /// Usually an ECMA array.
         value: Amf0Value,
     },
+    /// Client (play): a data message other than the metadata, for example `onCuePoint`.
+    Data {
+        /// Message stream id.
+        stream_id: u32,
+        /// Handler name.
+        name: String,
+        /// The values after the name.
+        values: Vec<Amf0Value>,
+    },
     /// Audio or video data.
     Media(Media),
-    /// The publisher stopped (server) or the played stream ended (client).
+    /// The publisher stopped (server), the player went away (server) or the played stream
+    /// ended (client).
     StreamEnded {
         /// Message stream id.
         stream_id: u32,
@@ -309,6 +333,8 @@ enum ServerStream {
     Created,
     PublishPending { name: String },
     Publishing { name: String },
+    PlayPending { name: String },
+    Playing { name: String },
 }
 
 impl std::fmt::Debug for ServerStream {
@@ -323,6 +349,14 @@ impl std::fmt::Debug for ServerStream {
                 .finish(),
             Self::Publishing { name } => f
                 .debug_struct("Publishing")
+                .field("name", &shown(name))
+                .finish(),
+            Self::PlayPending { name } => f
+                .debug_struct("PlayPending")
+                .field("name", &shown(name))
+                .finish(),
+            Self::Playing { name } => f
+                .debug_struct("Playing")
                 .field("name", &shown(name))
                 .finish(),
         }
@@ -408,10 +442,12 @@ impl ServerSession {
     /// Whether a connect or publish request waits for the caller's answer.
     pub fn awaiting_decision(&self) -> bool {
         matches!(self.connect, ConnectState::Pending { .. })
-            || self
-                .streams
-                .iter()
-                .any(|(_, s)| matches!(s, ServerStream::PublishPending { .. }))
+            || self.streams.iter().any(|(_, s)| {
+                matches!(
+                    s,
+                    ServerStream::PublishPending { .. } | ServerStream::PlayPending { .. }
+                )
+            })
     }
 
     fn process(&mut self) -> Result<(), RtmpError> {
@@ -562,6 +598,126 @@ impl ServerSession {
         self.process()
     }
 
+    /// Whether a stream is currently playing to this client.
+    pub fn is_playing(&self, stream_id: u32) -> bool {
+        matches!(self.stream(stream_id), Some(ServerStream::Playing { .. }))
+    }
+
+    /// Accepts the pending play on `stream_id`: Stream Begin, `NetStream.Play.Reset` and
+    /// `NetStream.Play.Start`. The caller sends the metadata, the sequence headers and the
+    /// media next ([`send_play_data`](Self::send_play_data),
+    /// [`send_play_video`](Self::send_play_video), [`send_play_audio`](Self::send_play_audio)).
+    ///
+    /// A play client stays under the small limits of an unauthenticated peer: it has nothing
+    /// to send but acknowledgements, pings and commands.
+    pub fn accept_play(&mut self, stream_id: u32) -> Result<(), RtmpError> {
+        let Some(ServerStream::PlayPending { name }) = self.stream(stream_id).cloned() else {
+            return Err(RtmpError::InvalidState("no play pending on this stream"));
+        };
+        // The name without its query: the query carries the credentials.
+        let (shown, _) = crate::url::split_stream_name(&name);
+        self.conn
+            .send_control(&ControlMessage::UserControl(UserControlEvent::StreamBegin(
+                stream_id,
+            )))?;
+        self.conn.send_command(
+            stream_id,
+            &Command::on_status(
+                "status",
+                "NetStream.Play.Reset",
+                &format!("Playing and resetting {shown}."),
+            ),
+        )?;
+        self.conn.send_command(
+            stream_id,
+            &Command::on_status(
+                "status",
+                "NetStream.Play.Start",
+                &format!("Started playing {shown}."),
+            ),
+        )?;
+        self.set_stream(stream_id, ServerStream::Playing { name });
+        self.process()
+    }
+
+    /// Rejects the pending play on `stream_id` with an `onStatus` error.
+    ///
+    /// Use [`CODE_PLAY_NOT_FOUND`] or [`CODE_PLAY_FAILED`] as `code`.
+    pub fn reject_play(
+        &mut self,
+        stream_id: u32,
+        code: &str,
+        description: &str,
+    ) -> Result<(), RtmpError> {
+        if !matches!(
+            self.stream(stream_id),
+            Some(ServerStream::PlayPending { .. })
+        ) {
+            return Err(RtmpError::InvalidState("no play pending on this stream"));
+        }
+        self.conn
+            .send_command(stream_id, &Command::on_status("error", code, description))?;
+        self.set_stream(stream_id, ServerStream::Created);
+        self.process()
+    }
+
+    /// Play: sends a data message (`onMetaData`, `onCuePoint`) on a playing stream.
+    pub fn send_play_data(&mut self, stream_id: u32, data: &DataMessage) -> Result<(), RtmpError> {
+        self.require_playing(stream_id)?;
+        self.conn.send_data(stream_id, data)
+    }
+
+    /// Play: sends an FLV audio tag body on a playing stream.
+    pub fn send_play_audio(
+        &mut self,
+        stream_id: u32,
+        timestamp_ms: u32,
+        data: &[u8],
+    ) -> Result<(), RtmpError> {
+        self.require_playing(stream_id)?;
+        self.conn
+            .send_media(MediaKind::Audio, stream_id, timestamp_ms, data)
+    }
+
+    /// Play: sends an FLV video tag body on a playing stream.
+    pub fn send_play_video(
+        &mut self,
+        stream_id: u32,
+        timestamp_ms: u32,
+        data: &[u8],
+    ) -> Result<(), RtmpError> {
+        self.require_playing(stream_id)?;
+        self.conn
+            .send_media(MediaKind::Video, stream_id, timestamp_ms, data)
+    }
+
+    /// Play: tells the client the stream ended (`NetStream.Play.UnpublishNotify`, Stream EOF).
+    pub fn end_play(&mut self, stream_id: u32) -> Result<(), RtmpError> {
+        self.require_playing(stream_id)?;
+        self.conn.send_command(
+            stream_id,
+            &Command::on_status(
+                "status",
+                "NetStream.Play.UnpublishNotify",
+                "The stream ended.",
+            ),
+        )?;
+        self.conn
+            .send_control(&ControlMessage::UserControl(UserControlEvent::StreamEof(
+                stream_id,
+            )))?;
+        self.set_stream(stream_id, ServerStream::Created);
+        Ok(())
+    }
+
+    fn require_playing(&self, stream_id: u32) -> Result<(), RtmpError> {
+        if self.is_playing(stream_id) {
+            Ok(())
+        } else {
+            Err(RtmpError::InvalidState("not playing"))
+        }
+    }
+
     fn stream(&self, stream_id: u32) -> Option<&ServerStream> {
         self.streams
             .iter()
@@ -584,8 +740,16 @@ impl ServerSession {
                     .events
                     .push_back(SessionEvent::StreamEnded { stream_id });
             }
-            Some(ServerStream::PublishPending { .. }) => {
+            Some(ServerStream::PublishPending { .. } | ServerStream::PlayPending { .. }) => {
                 self.set_stream(stream_id, ServerStream::Created);
+            }
+            Some(ServerStream::Playing { .. }) => {
+                // The player stopped: reported like the end of a publish, the caller knows
+                // which of the two the stream was.
+                self.set_stream(stream_id, ServerStream::Created);
+                self.conn
+                    .events
+                    .push_back(SessionEvent::StreamEnded { stream_id });
             }
             _ => {}
         }
@@ -607,12 +771,19 @@ impl ServerSession {
                         &msg.payload,
                         self.amf_budget(),
                     )
-                    && let Some(value) = data.metadata()
                 {
-                    self.conn.events.push_back(SessionEvent::Metadata {
-                        stream_id: msg.stream_id,
-                        value: value.clone(),
-                    });
+                    if let Some(value) = data.metadata() {
+                        self.conn.events.push_back(SessionEvent::Metadata {
+                            stream_id: msg.stream_id,
+                            value: value.clone(),
+                        });
+                    } else if let DataMessage::Other { name, values } = data {
+                        self.conn.events.push_back(SessionEvent::Data {
+                            stream_id: msg.stream_id,
+                            name,
+                            values,
+                        });
+                    }
                 }
                 Ok(())
             }
@@ -747,16 +918,28 @@ impl ServerSession {
                     )?;
                 }
             },
-            Command::Play { .. } => {
-                self.conn.send_command(
-                    msg_stream,
-                    &Command::on_status(
-                        "error",
-                        "NetStream.Play.Failed",
-                        "Playing is not supported here.",
-                    ),
-                )?;
-            }
+            Command::Play { name, start, .. } => match self.stream(msg_stream) {
+                Some(ServerStream::Created) => {
+                    self.set_stream(msg_stream, ServerStream::PlayPending { name: name.clone() });
+                    self.conn.events.push_back(SessionEvent::PlayRequest {
+                        stream_id: msg_stream,
+                        name,
+                        start,
+                    });
+                }
+                Some(_) => {
+                    self.conn.send_command(
+                        msg_stream,
+                        &Command::on_status("error", CODE_PLAY_FAILED, "Stream is already in use."),
+                    )?;
+                }
+                None => {
+                    self.conn.send_command(
+                        msg_stream,
+                        &Command::on_status("error", CODE_PLAY_FAILED, "Unknown stream."),
+                    )?;
+                }
+            },
             Command::FcUnpublish { name, .. } => {
                 let found = self.streams.iter().find_map(|(id, s)| match s {
                     ServerStream::Publishing { name: n }
@@ -952,6 +1135,12 @@ impl ClientSession {
         )
     }
 
+    /// Publish role: sends a data message (`onCuePoint`) on the published stream.
+    pub fn send_data(&mut self, data: &DataMessage) -> Result<(), RtmpError> {
+        let stream_id = self.publishing_stream()?;
+        self.conn.send_data(stream_id, data)
+    }
+
     /// Publish role: sends an FLV audio tag body.
     pub fn send_audio(&mut self, timestamp_ms: u32, data: &[u8]) -> Result<(), RtmpError> {
         let stream_id = self.publishing_stream()?;
@@ -1061,14 +1250,21 @@ impl ClientSession {
                 self.handle_command(msg.stream_id, cmd)
             }
             message_type::DATA_AMF0 | message_type::DATA_AMF3 => {
-                if ours
-                    && let Ok(data) = DataMessage::decode_message(msg.type_id, &msg.payload)
-                    && let Some(value) = data.metadata()
-                {
-                    self.conn.events.push_back(SessionEvent::Metadata {
-                        stream_id: msg.stream_id,
-                        value: value.clone(),
-                    });
+                if ours && let Ok(data) = DataMessage::decode_message(msg.type_id, &msg.payload) {
+                    if let Some(value) = data.metadata() {
+                        self.conn.events.push_back(SessionEvent::Metadata {
+                            stream_id: msg.stream_id,
+                            value: value.clone(),
+                        });
+                    } else if let DataMessage::Other { name, values } = data
+                        && self.config.role == ClientRole::Play
+                    {
+                        self.conn.events.push_back(SessionEvent::Data {
+                            stream_id: msg.stream_id,
+                            name,
+                            values,
+                        });
+                    }
                 }
                 Ok(())
             }

@@ -15,6 +15,7 @@ test-util = []
 arc-swap.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
+gammity-rtmp.workspace = true
 gammity-ts.workspace = true
 jiff.workspace = true
 thiserror.workspace = true

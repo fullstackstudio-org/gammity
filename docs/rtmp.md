@@ -1,6 +1,6 @@
-# RTMP (ingest, pull and push)
+# RTMP (ingest, pull, push and play)
 
-gammity speaks RTMP in three ways:
+gammity speaks RTMP in four ways:
 
 - **Listener input** (below): gammity runs one RTMP server for the whole process; a publisher (OBS, vMix, a hardware
   encoder, ffmpeg) sends H.264 or H.265 with AAC to it.
@@ -8,6 +8,8 @@ gammity speaks RTMP in three ways:
   server and plays a stream from it.
 - **Output** ([Pushing to an RTMP server](#pushing-to-an-rtmp-server)): gammity publishes a stream to YouTube, Twitch
   or another RTMP server.
+- **Play** ([Playing from gammity](#playing-from-gammity)): players (ffplay, VLC, set-top boxes, Flash-era
+  players) connect to the same RTMP server and play a stream, over RTMP or RTMPS.
 
 An input of type `rtmp` with `mode: "listener"` registers a publish name on the server; the input turns what is
 published into an ordinary transport stream: processing, failover, HTTP-TS, HLS/DASH, UDP and SRT outputs and
@@ -160,10 +162,13 @@ query never appear in a log, a status or an error: texts the server sends back a
 { "type": "rtmp", "id": "youtube", "url": "rtmp://a.rtmp.youtube.com/live2", "key": "${env:YOUTUBE_STREAM_KEY}" }
 ```
 
-An `rtmp` output publishes the stream to a server with one TCP connection (TLS for `rtmps://`).
+An `rtmp` output publishes the stream to a server with one TCP connection (TLS for `rtmps://`). This is the default
+`mode` (`push`); `mode: "listener"` makes the output a play endpoint instead, see
+[Playing from gammity](#playing-from-gammity).
 
 | Field | Default | Meaning |
 |---|---|---|
+| `ad_markers` | `none` | `cue_point`: send SCTE-35 cues as `onCuePoint` data messages, see [SCTE-35 cue points](#scte-35-cue-points). |
 | `url` | (required) | `rtmp[s]://host[:port]/app`. Without `key` the URL ends in the stream name (`rtmp://host/app/name?query`), which is then your secret: prefer `key`. |
 | `key` | none | The stream key, sent as the stream name (what YouTube and Twitch call the stream key). A secret (`${env:NAME}` allowed, redacted in the API, never logged). Not together with a stream name in `url`. To publish to a gammity listener input with a key, use `<name>?key=<key>`. |
 | `reconnect_s` | 5 | Wait before reconnecting after a lost or refused connection; it doubles up to 30 s (or this value if larger) while the server stays unavailable, and starts again after a connection that carried frames. |
@@ -192,9 +197,113 @@ The stream key never appears in a log line, a status, an error or the API: the t
 `rtmp://host/app`, and what the server answers is cleaned of the stream name. A refusal of the server (for example
 `NetStream.Publish.BadName`) shows as the status `failed` with the server's code.
 
+## Playing from gammity
+
+```json
+{
+  "rtmp": { "listeners": [{ "bind": "0.0.0.0:1935" }, { "bind": "0.0.0.0:443", "tls": { "cert": "...", "key": "..." } }] },
+  "streams": [
+    { "id": "news",
+      "inputs": [{ "type": "udp", "id": "in", "address": "239.1.1.1", "port": 5000 }],
+      "outputs": [{ "type": "rtmp", "id": "play", "mode": "listener", "name": "news", "max_clients": 200,
+                    "play": { "require": "token", "token_secret": "${env:PLAY_SECRET}" } }] }
+  ]
+}
+```
+
+An `rtmp` output with `mode: "listener"` registers its play name on the shared RTMP server (the same listeners and
+`rtmp.app` as the publishers use). Players play `rtmp://<host>/<app>/<name>`, over `rtmps://` through an RTMPS
+listener:
+
+```sh
+ffplay 'rtmp://gammity.example/live/news?token=TOKEN&expires=1893456000'
+ffprobe 'rtmps://gammity.example:443/live/news?token=TOKEN&expires=1893456000'
+ffmpeg -i 'rtmp://gammity.example/live/news?token=TOKEN&expires=1893456000' -c copy -t 30 out.flv
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `mode` | `push` | `listener`: wait for players. `push` publishes to a server, see above. |
+| `name` | the stream id | The play name, the last part of the URL. Letters, digits, `.`, `_` and `-`; unique over all RTMP listener outputs (disabled ones included). It is a separate namespace from the publish names of the inputs. |
+| `max_clients` | unlimited | Most players at the same time; the next one is refused. |
+| `play` | `streams[].play`, `auth.play` | The access policy for the players of this output. `allow`, `deny`, `countries`, `backend` and `require: "token"` apply; `require: "user"` is a validation error (there is no login over RTMP). |
+| `ad_markers` | `none` | `cue_point`: SCTE-35 cues as `onCuePoint` data messages. |
+
+`url`, `key` and `reconnect_s` belong to push mode and are refused on a listener output; `name`, `max_clients` and
+`play` are refused on a push output. A listener output needs an entry in `rtmp.listeners`. Unlike a push output it
+only waits for clients, so an `on_demand` stream may have one (the first player starts the stream).
+
+**What a player gets.** The server answers `play` with Stream Begin, `NetStream.Play.Reset` and
+`NetStream.Play.Start`, then sends `onMetaData` (size and codecs), the video and audio sequence headers and the frames.
+The conversion is the one of the push output ([Pushing](#pushing-to-an-rtmp-server): H.264 as classic FLV, H.265 as
+enhanced RTMP, AAC; the same timeline rules, so an input switch never makes a time stamp go back), done once for all
+players of the output. A player that joins later is sent the latest metadata and sequence headers and then starts at
+the next keyframe (for a stream without video at the next audio frame): its time stamps count from that keyframe, with
+audio and video on the same origin. While nobody plays, the output does no conversion.
+
+**Admission.** The same bounds as for publishers apply to every connection: the connection limits (`max_connections`,
+`max_connections_per_ip`, the admission slots), the 10 s to finish the handshake, `connect` and `play`, and the small
+message limits of an unauthenticated peer; a player keeps those limits after it was admitted (it only sends
+acknowledgements, pings and commands), a `publish` or a second `play` on its connection is refused. A `play` is checked
+in this order:
+
+1. a client network (IPv4 address or IPv6 /64) with 5 failed plays within a minute is refused at once until that
+   minute is over (failed plays are counted separately from failed publishes);
+2. the play name must be registered by a running listener output that can send the stream now;
+3. the access policy decides through the access gate with protocol `rtmp` (see
+   [auth-backend.md](auth-backend.md#rtmp-players)): every query parameter of the stream name reaches the policy and
+   the backend, `token` as the token. With `require: "token"` the token is checked as for HTTP (`?token=` and
+   `&expires=` for the default format, `gammity token sign`); `deny`/`allow` lists, the country rules and the
+   backend apply as for every protocol.
+
+Every refusal (unknown name, refused by the policy, backing off, no free slot, an output that cannot send the stream)
+gets the same answer, `NetStream.Play.StreamNotFound` "stream not found", so a client cannot find out which names exist
+or why it was refused; the log says why (without the query). Refused policy decisions and unknown names count as
+failures for step 1.
+
+**Sessions.** A player is a session like an HTTP-TS viewer (`protocol: "rtmp"`, listed in `/sessions`, counted in the
+statistics, closable by an administrator). The session's query shows `token` and the like as `***`. `max_duration` and
+`recheck_s` of the backend apply: a refused re-check ends the session with `access_revoked`.
+
+**Slow players are dropped, never waited for.** Every player has its own queue and task; the output only hands tags
+over. A player whose queue is full, whose socket takes nothing for 5 s or whose unsent data passes 4 MiB is closed with
+the reason `slow_consumer`; the stream and the other players never wait. A
+changed `rtmp` section restarts the RTMP server and with it disconnects the players (they reconnect by themselves, as
+publishers do).
+
+**Codecs.** MPEG-2 and MPEG-4 part 2 video and MP2, AC-3, E-AC-3 and DTS audio cannot be carried: the output status is
+`unsupported_codec` with the reason, the players are closed and new ones are refused until the stream has H.264/H.265 and
+AAC (or one of them alone) again.
+
+**Plain RTMP sends the token in clear text.** Use an RTMPS listener for players on an untrusted network.
+
+## SCTE-35 cue points
+
+With `ad_markers: "cue_point"` on an `rtmp` output (push or listener) every SCTE-35 cue of the stream (see
+[scte35.md](scte35.md)) becomes an `onCuePoint` data message, in order with the frames:
+
+```
+onCuePoint({
+  name: "scte35", type: "event", time: 12.48,
+  parameters: { event_id: 100, cue: "out", duration: 30.0, immediate: false, scte35: "/DA6AAAA..." }
+})
+```
+
+- `time`: the splice time in seconds on the timeline of the frames (the time stamps the player sees), so a player knows
+  when the break starts before it arrives; a cue without a splice time (`immediate`) takes the time of the latest
+  frame.
+- `cue`: `out` (a break starts), `in` (it ends) or `other` (for example a time signal for something else);
+  `event_id` and `duration` (seconds, only with an out cue that has a planned duration) when the cue has them.
+- `scte35`: the whole `splice_info_section` in base64, as in a DASH event, for players and servers that decode it.
+
+A cue is sent once (repeats are dropped as for HLS and DASH), and only after the stream started for the connection:
+cues that arrive before the first keyframe of a connection or of a player are not sent to it. The counter
+`cue_points` of the output counts them.
+
 ## API and metrics
 
-`GET /rtmp` lists the listeners, the publish names of the running listener inputs and the connected publishers
-(address, user, codecs, bytes, frames, keyframes, dropped frames, discontinuities). `DELETE /rtmp/publishers/{id}`
+`GET /rtmp` lists the listeners, the publish names of the running listener inputs, the play names of the running
+listener outputs (`plays`) and the connected publishers (address, user, codecs, bytes, frames, keyframes, dropped
+frames, discontinuities). Players are not listed there; they are sessions (`GET /sessions`). `DELETE /rtmp/publishers/{id}`
 disconnects one (operator). `/metrics` has `gammity_rtmp_publishers`, and per input with a publisher
 `gammity_rtmp_publisher_bytes` and `gammity_rtmp_publisher_dropped_frames`.

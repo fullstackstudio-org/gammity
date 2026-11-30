@@ -55,7 +55,7 @@ pub struct SessionStart {
     pub stream: String,
     /// Output id.
     pub output: String,
-    /// `http_ts`, `hls`, `dash` or `srt`.
+    /// `http_ts`, `hls`, `dash`, `srt` or `rtmp`.
     pub protocol: String,
     /// The user or token name, if known.
     pub user: Option<String>,

@@ -7,6 +7,11 @@
 //! connection to the source. The API lists names and publishers ([`RtmpRegistry::snapshot`])
 //! and disconnects a publisher ([`RtmpRegistry::disconnect`]).
 //!
+//! Listener outputs register their play name the same way ([`RtmpPlayRegistry::register`]):
+//! the server admits a player (name, access policy), then hands the connection, with its
+//! `play` still pending, to the output on the channel it got back. Any number of players may
+//! play one name, so nothing is claimed.
+//!
 //! The lock is only taken on registration, lookup, claim, release and for the API; never on
 //! the media path.
 
@@ -17,6 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gammity_config::Secret;
+use gammity_core::rtmp_play::{RtmpPlayInfo, RtmpPlayRegistry};
 use gammity_core::{StreamEvent, StreamEventKind, StreamEvents, StreamId};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -86,6 +92,8 @@ pub struct RtmpSnapshot {
     pub app: Option<String>,
     /// Registered publish names, sorted.
     pub names: Vec<RtmpNameInfo>,
+    /// Registered play names (listener outputs), sorted.
+    pub plays: Vec<RtmpPlayInfo>,
     /// Connected publishers, oldest first.
     pub publishers: Vec<RtmpPublisherInfo>,
 }
@@ -145,6 +153,7 @@ struct State {
 }
 
 struct Inner {
+    plays: RtmpPlayRegistry,
     state: Mutex<State>,
     next: AtomicU64,
     events: StreamEvents,
@@ -177,6 +186,7 @@ impl RtmpRegistry {
         Self {
             inner: Arc::new(Inner {
                 state: Mutex::new(State::default()),
+                plays: RtmpPlayRegistry::new(),
                 next: AtomicU64::new(0),
                 events,
             }),
@@ -227,6 +237,12 @@ impl RtmpRegistry {
             },
             rx,
         )
+    }
+
+    /// The play names of the listener outputs (shared with the outputs).
+    #[must_use]
+    pub fn plays(&self) -> &RtmpPlayRegistry {
+        &self.inner.plays
     }
 
     /// The registration of `name`, if any.
@@ -350,6 +366,7 @@ impl RtmpRegistry {
             listeners: state.listeners.clone(),
             app: state.app.clone(),
             names,
+            plays: self.inner.plays.list(),
             publishers,
         }
     }

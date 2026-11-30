@@ -1,5 +1,6 @@
-//! RTMP ingest types of the API (task 9.2): the listeners of the RTMP server, the publish
-//! names of the listener inputs and the connected publishers. Stream keys and the query of a
+//! RTMP types of the API (tasks 9.2, 16.6): the listeners of the RTMP server, the publish
+//! names of the listener inputs, the play names of the listener outputs and the connected
+//! publishers. Stream keys and the query of a
 //! publish name never appear here.
 
 use schemars::JsonSchema;
@@ -16,6 +17,8 @@ pub struct RtmpOverview {
     pub listeners: Vec<RtmpListenerInfo>,
     /// Publish names of the running listener inputs.
     pub names: Vec<RtmpNameEntry>,
+    /// Play names of the running listener outputs (`rtmp://host/<app>/<name>`).
+    pub plays: Vec<RtmpPlayEntry>,
     /// Connected publishers.
     pub publishers: Vec<RtmpPublisherEntry>,
 }
@@ -48,6 +51,17 @@ pub struct RtmpNameEntry {
     /// Id of its publisher, when one is connected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publisher: Option<u64>,
+}
+
+/// A registered play name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RtmpPlayEntry {
+    /// Play name.
+    pub name: String,
+    /// Stream of the output.
+    pub stream: String,
+    /// Output id.
+    pub output: String,
 }
 
 /// A connected publisher.

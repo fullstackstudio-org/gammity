@@ -12,6 +12,11 @@
 //!   TS with [`remux::FlvRemux`] (in this task, under no lock shared with other publishers),
 //!   aligned TS chunks out. The status says `waiting for publisher` until one publishes.
 //!
+//! - Play (AD-69): a listener `rtmp` output registers its play name in the same registry
+//!   ([`RtmpPlayRegistry::register`]). The server admits a `play` (failed-attempt backoff,
+//!   registered name, access policy with protocol `rtmp`) and hands the connection, with the
+//!   `play` still pending, to that output as a [`PlayClient`]; the output serves it.
+//!
 //! Keys and the query of a stream name never appear in a log line; names are logged after
 //! the query is cut off.
 
@@ -34,10 +39,13 @@ use gammity_core::{
 };
 use gammity_rtmp::session::CODE_PUBLISH_BAD_NAME;
 use gammity_rtmp::{ServerSession, SessionEvent};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::Instant;
 
 pub use caller::{RtmpCallerFactory, RtmpCallerStats};
+pub use gammity_core::rtmp_play::{
+    PlayClient, PlayGuard, PlayPermit, PlayRegistration, RtmpIo, RtmpPlayInfo, RtmpPlayRegistry,
+};
 pub use registry::{
     RtmpListenerStatus, RtmpNameInfo, RtmpPublisherInfo, RtmpRegistry, RtmpSnapshot,
 };
@@ -61,10 +69,6 @@ const READ_BUF: usize = 64 * 1024;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Status of a listener input without a publisher.
 pub const WAITING_FOR_PUBLISHER: &str = "waiting for publisher";
-
-/// A byte stream to a client: TCP or TLS over TCP.
-pub trait RtmpIo: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
-impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> RtmpIo for T {}
 
 /// Counters of one publisher connection; the API reads them from [`RtmpPublisherInfo`].
 #[derive(Debug, Default)]
@@ -298,6 +302,17 @@ async fn drive(mut p: Publisher, stall: Duration, stats: &RtmpStats, ctx: &Sourc
                         stream_id,
                         CODE_PUBLISH_BAD_NAME,
                         "this connection is already publishing",
+                    ) {
+                        failed = Some(format!("protocol error: {e}"));
+                    }
+                }
+                // A publisher connection does not play (and, left unanswered, the session
+                // would wait for a decision and stop reading).
+                SessionEvent::PlayRequest { stream_id, .. } => {
+                    if let Err(e) = p.session.reject_play(
+                        stream_id,
+                        gammity_rtmp::session::CODE_PLAY_FAILED,
+                        "this connection is publishing",
                     ) {
                         failed = Some(format!("protocol error: {e}"));
                     }

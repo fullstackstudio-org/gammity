@@ -18,6 +18,20 @@ All notable changes to gammity are documented in this file. The format is based 
   warns) and `ci` is not allowed. No SSDP discovery. Tested against a fake SAT>IP server only, not on hardware;
   see docs/dvb.md and docs/testing.md. The adapter list shows the `kind` and `server` of each adapter, and an
   adapter that fails a device call now shows the reason as its `error` state until it is open again.
+- RTMP and RTMPS playback: an `rtmp` output with `mode: "listener"` registers a play name on the shared RTMP server
+  and players play `rtmp://host/<app>/<name>?token=...` (`rtmps://` through an RTMPS listener). The stream is converted
+  once, with the converter of the push output (H.264 as classic FLV, H.265 as enhanced RTMP, AAC); a player gets
+  `onMetaData`, the sequence headers and the frames from the next keyframe on, with its own time origin, and a stream
+  with codecs RTMP cannot carry shows the output status `unsupported_codec`. Players are admitted through the access
+  gate with the new protocol `rtmp` (address lists, countries, `require: "token"`, backends), are sessions
+  (`protocol: "rtmp"`) with `max_clients`, `max_duration` and re-checks, and share the connection limits, the small
+  limits of an unauthenticated peer and a failed-attempt backoff with the publishers (every refusal answers the same
+  `NetStream.Play.StreamNotFound`). A player that cannot keep up is closed (`slow_consumer`), never waited for. New
+  fields of the `rtmp` output: `mode` (`push` or `listener`), `name`, `max_clients`, `play`, `ad_markers`; `GET /rtmp`
+  lists the play names. See docs/rtmp.md.
+- SCTE-35 cue points on RTMP: an `rtmp` output (push and listener) with `ad_markers: "cue_point"` sends every cue as an
+  `onCuePoint` data message (name `scte35`, splice time in seconds on the timeline of the frames, `cue` out/in/other,
+  event id, planned duration, the section in base64). See docs/rtmp.md and docs/scte35.md.
 - Cluster foundation: nodes that know, authenticate and watch each other. A new `cluster` section names this node
   (`id`), the shared `secret` (and `previous_secret` during a rotation), every node of the cluster (`nodes[]`: `id`,
   `url`, `play_url`, `roles`, `zone`, declared `capacity`), `groups[]`, optional mutual TLS (`tls { ca, cert, key }`),

@@ -40,6 +40,8 @@ enum Rec {
     Meta(Amf0Value),
     Video(u32, Bytes),
     Audio(u32, Bytes),
+    /// A data message other than the metadata: its name and values.
+    Data(String, Vec<Amf0Value>),
 }
 
 #[derive(Debug, Default)]
@@ -158,6 +160,11 @@ async fn serve(
                     }
                     SessionEvent::Metadata { value, .. } => {
                         conns.lock().unwrap()[index].recs.push(Rec::Meta(value));
+                    }
+                    SessionEvent::Data { name, values, .. } => {
+                        conns.lock().unwrap()[index]
+                            .recs
+                            .push(Rec::Data(name, values));
                     }
                     SessionEvent::Media(m) => {
                         let rec = match m.kind {
@@ -470,4 +477,56 @@ fn the_url_and_key_are_checked() {
     // Neither is no stream name.
     assert!(build(serde_json::json!({ "id": "o", "url": "rtmp://h/app" })).is_err());
     assert!(build(serde_json::json!({ "id": "o", "url": "http://h/app", "key": "k" })).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scte35_cues_are_pushed_as_cue_points_when_ad_markers_is_set() {
+    let sink = Sink::start(Behaviour::default()).await;
+    let run = start(&config(
+        sink.port,
+        serde_json::json!({ "ad_markers": "cue_point" }),
+    ));
+    let feeder = run.feed("scte35_spts.ts", 1100);
+    let cue_points = |i: usize| {
+        sink.conn(i)
+            .recs
+            .iter()
+            .filter(|r| matches!(r, Rec::Data(name, _) if name == "onCuePoint"))
+            .count()
+    };
+    assert!(wait_until(WAIT, || sink.accepted() > 0 && cue_points(0) >= 1).await);
+    let conn = sink.conn(0);
+    let Some(Rec::Data(_, values)) = conn
+        .recs
+        .iter()
+        .find(|r| matches!(r, Rec::Data(name, _) if name == "onCuePoint"))
+    else {
+        panic!("no cue point");
+    };
+    let Amf0Value::Object(object) = &values[0] else {
+        panic!("{values:?}");
+    };
+    assert!(
+        object
+            .iter()
+            .any(|(k, v)| k == "name" && *v == Amf0Value::string("scte35"))
+    );
+    assert!(run.stats.cue_points.get() >= 1);
+    // Without `ad_markers` there are none.
+    feeder.abort();
+    run.stop().await;
+    let sink = Sink::start(Behaviour::default()).await;
+    let run = start(&config(sink.port, serde_json::json!({})));
+    let feeder = run.feed("scte35_spts.ts", 1100);
+    assert!(wait_until(WAIT, || sink.accepted() > 0 && sink.videos(0) >= 100).await);
+    assert_eq!(
+        sink.conn(0)
+            .recs
+            .iter()
+            .filter(|r| matches!(r, Rec::Data(..)))
+            .count(),
+        0
+    );
+    feeder.abort();
+    run.stop().await;
 }

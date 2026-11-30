@@ -809,9 +809,34 @@ pub struct DashOutput {
     pub push: Option<HttpPush>,
 }
 
-/// RTMP output: gammity connects to an RTMP(S) server and publishes the stream to it. H.264
-/// and H.265 (enhanced RTMP) video and AAC audio can be sent; a stream in another codec
-/// (MPEG-2 video, MP2, AC-3) shows the output status `unsupported_codec`.
+/// How an RTMP output delivers the stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RtmpOutputMode {
+    /// gammity connects to an RTMP(S) server (`url`) and publishes the stream to it.
+    #[default]
+    Push,
+    /// Players connect to the shared RTMP server (`rtmp.listeners`) and play `name`:
+    /// `rtmp://host/<rtmp.app>/<name>?token=...`.
+    Listener,
+}
+
+/// How an RTMP output carries SCTE-35 ad cues.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RtmpAdMarkers {
+    /// No cue points.
+    #[default]
+    None,
+    /// An `onCuePoint` data message per SCTE-35 cue (name `scte35`, the section in base64 in
+    /// its parameters).
+    CuePoint,
+}
+
+/// RTMP output. In `push` mode (the default) gammity connects to an RTMP(S) server and
+/// publishes the stream to it. In `listener` mode players connect to the shared RTMP server
+/// and play it. H.264 and H.265 (enhanced RTMP) video and AAC audio can be sent; a stream in
+/// another codec (MPEG-2 video, MP2, AC-3) shows the output status `unsupported_codec`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RtmpOutput {
@@ -821,11 +846,17 @@ pub struct RtmpOutput {
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
-    /// Where to publish: `rtmp://host[:port]/app` or `rtmps://...` (default ports 1935 and
-    /// 443), for example `rtmp://a.rtmp.youtube.com/live2`. With `key` the URL names no
-    /// stream; without `key` it ends in the stream name (and its query).
+    /// `push` (the default): publish to the server at `url`. `listener`: wait for players on
+    /// the RTMP server of gammity (`rtmp.listeners`).
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<RtmpOutputMode>)]
+    pub mode: RtmpOutputMode,
+    /// `push`: where to publish, `rtmp://host[:port]/app` or `rtmps://...` (default ports
+    /// 1935 and 443), for example `rtmp://a.rtmp.youtube.com/live2`. With `key` the URL names
+    /// no stream; without `key` it ends in the stream name (and its query).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub url: String,
-    /// The stream key, sent as the stream name (YouTube and Twitch call it that). To publish
+    /// `push`: the stream key, sent as the stream name (YouTube and Twitch call it that). To publish
     /// to a gammity listener with a key, use `<name>?key=<key>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<Secret>,
@@ -839,6 +870,33 @@ pub struct RtmpOutput {
     #[schemars(transform = d::rtmp_reconnect_s::schema)]
     #[schemars(range(min = 1))]
     pub reconnect_s: u32,
+    /// `listener`: the play name, the last part of the RTMP URL. Default: the stream id.
+    /// Letters, digits, `.`, `_` and `-`; unique over all RTMP listener outputs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 128))]
+    pub name: Option<String>,
+    /// `listener`: maximum number of simultaneous players. Default: unlimited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub max_clients: Option<u32>,
+    /// `listener`: access policy for players of this output; replaces the stream's `play` and
+    /// `auth.play`. `allow`, `deny`, `backend` and `require` (`token`) apply to RTMP players;
+    /// the token comes from `?token=` (and `&expires=`) in the stream name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play: Option<PlayPolicy>,
+    /// SCTE-35 ad cues as `onCuePoint` data messages, to players and to the server a push
+    /// output publishes to. Default: `none`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<RtmpAdMarkers>)]
+    pub ad_markers: RtmpAdMarkers,
+}
+
+impl RtmpOutput {
+    /// The play name of a listener output: `name`, else the stream id.
+    #[must_use]
+    pub fn play_name<'a>(&'a self, stream_id: &'a str) -> &'a str {
+        self.name.as_deref().unwrap_or(stream_id)
+    }
 }
 
 /// SRT output.

@@ -11,7 +11,9 @@ use gammity_input::rtmp::RtmpSnapshot;
 use serde_json::json;
 
 use crate::ApiState;
-use crate::dto::{RtmpListenerInfo, RtmpNameEntry, RtmpOverview, RtmpPublisherEntry};
+use crate::dto::{
+    RtmpListenerInfo, RtmpNameEntry, RtmpOverview, RtmpPlayEntry, RtmpPublisherEntry,
+};
 use crate::router::{fail, ok};
 
 /// The API view of a registry snapshot.
@@ -39,6 +41,15 @@ pub fn overview(snapshot: &RtmpSnapshot) -> RtmpOverview {
                 input: n.input.clone(),
                 key_required: n.key_required,
                 publisher: n.publisher,
+            })
+            .collect(),
+        plays: snapshot
+            .plays
+            .iter()
+            .map(|p| RtmpPlayEntry {
+                name: p.name.clone(),
+                stream: p.stream.clone(),
+                output: p.output.clone(),
             })
             .collect(),
         publishers: snapshot

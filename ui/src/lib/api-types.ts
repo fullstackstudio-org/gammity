@@ -2932,10 +2932,22 @@ export interface RtmpOverview {
   listeners: RtmpListenerInfo[];
   /** Publish names of the running listener inputs. */
   names: RtmpNameEntry[];
+  /** Play names of the running listener outputs (`rtmp://host/<app>/<name>`). */
+  plays: RtmpPlayEntry[];
   /** Connected publishers. */
   publishers: RtmpPublisherEntry[];
   /** Whether the RTMP server runs (`rtmp.listeners` has entries). */
   running: boolean;
+}
+
+/** A registered play name. */
+export interface RtmpPlayEntry {
+  /** Play name. */
+  name: string;
+  /** Output id. */
+  output: string;
+  /** Stream of the output. */
+  stream: string;
 }
 
 /** A connected publisher. */
@@ -3428,7 +3440,7 @@ export interface SessionInfo {
   output: string;
   /** Protocol specific peer details, such as the SRT stream id and peer version. */
   peer_info?: string | null;
-  /** How the client receives the stream: `http_ts`, `hls`, `dash` or `srt`. */
+  /** How the client receives the stream: `http_ts`, `hls`, `dash`, `srt` or `rtmp`. */
   protocol: string;
   /** Query parameters of the request, with credentials redacted. */
   query?: SessionParam[];
@@ -3478,7 +3490,7 @@ export interface SessionRecord {
   output: string;
   /** Packages the stream belonged to when the session ended. */
   packages?: string[];
-  /** `http_ts`, `hls`, `dash` or `srt`. */
+  /** `http_ts`, `hls`, `dash`, `srt` or `rtmp`. */
   protocol: string;
   /** Start, RFC 3339 in UTC with milliseconds. */
   started_at: string;

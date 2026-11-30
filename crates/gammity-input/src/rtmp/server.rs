@@ -29,6 +29,16 @@
 //! An admitted publisher is handed to the source of its input, which serves it from then on;
 //! re-checks and `max_duration` of the decision apply to it ([`supervise_with`]). Stopping
 //! the server disconnects the publishers that came in through it.
+//!
+//! A `play` is admitted the same way, with its own failure counter (a player behind the same
+//! NAT must not lock out the publisher): the failed-attempt backoff, then the play name
+//! registered by a running listener output, then the access policy through the
+//! [`AccessGate`] with protocol `rtmp` (every query parameter, `token` among them). Every
+//! refusal looks the same to the client (`NetStream.Play.StreamNotFound`), so names cannot be
+//! probed and the policy's reasons stay in the log. An admitted player is handed to its
+//! output with the `play` still pending; the output answers it. A client that has
+//! published or played on a connection cannot start the other on it: the first request
+//! decides, and the output or source rejects the rest.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
@@ -37,7 +47,9 @@ use std::time::{Duration, Instant};
 
 use gammity_core::access::{AccessGate, AccessProtocol, AccessRequest, DenyKind, supervise_with};
 use gammity_core::{OutputId, TaskTracker};
-use gammity_rtmp::session::{CODE_PUBLISH_BAD_NAME, CODE_PUBLISH_UNAUTHORIZED};
+use gammity_rtmp::session::{
+    CODE_PLAY_NOT_FOUND, CODE_PUBLISH_BAD_NAME, CODE_PUBLISH_UNAUTHORIZED,
+};
 use gammity_rtmp::url::{percent_decode, split_stream_name};
 use gammity_rtmp::{ServerConfig, ServerSession, SessionEvent};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -47,7 +59,7 @@ use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 
 use super::registry::{ClaimError, NewPublisher, PublisherSlot};
-use super::{Publisher, RtmpIo, RtmpListenerStatus, RtmpRegistry, ct_eq};
+use super::{PlayClient, PlayPermit, Publisher, RtmpIo, RtmpListenerStatus, RtmpRegistry, ct_eq};
 
 /// Longest time from accepting a connection to an admitted `publish`.
 pub const ADMISSION_TIMEOUT: Duration = Duration::from_secs(10);
@@ -72,6 +84,8 @@ const MAX_TRACKED_NETWORKS: usize = 16 * 1024;
 const REFUSED_DESCRIPTION: &str = "invalid stream name or key";
 /// Compared against the key sent for an unknown name, so both refusals take the same path.
 const DUMMY_KEY: &[u8] = b"gammity-dummy-stream-key-for-timing";
+/// What every refused play is told, whatever the reason.
+const PLAY_REFUSED_DESCRIPTION: &str = "stream not found";
 
 /// The slots of a server's `max_connections` that connections in admission may hold: half,
 /// at least one. The rest can only be held by admitted publishers.
@@ -275,6 +289,8 @@ struct Shared {
     gate: AccessGate,
     cancel: CancellationToken,
     failures: FailedPublishes,
+    /// Failed plays (unknown name, refused by the policy) per client network.
+    play_failures: FailedPublishes,
 }
 
 /// The running RTMP server; see the module docs.
@@ -302,6 +318,7 @@ impl RtmpServer {
             gate,
             cancel: cancel.clone(),
             failures: FailedPublishes::default(),
+            play_failures: FailedPublishes::default(),
         });
         let mut statuses = Vec::new();
         for listener in config.listeners {
@@ -513,6 +530,71 @@ async fn admit(
                         }
                     }
                 }
+                SessionEvent::PlayRequest {
+                    stream_id, name, ..
+                } => {
+                    let admitted = decide_play(
+                        &shared.registry,
+                        &shared.gate,
+                        &shared.play_failures,
+                        peer,
+                        &shared.app,
+                        &name,
+                    )
+                    .await;
+                    match admitted {
+                        Ok(PlayAdmitted {
+                            handoff,
+                            name,
+                            access,
+                            decision,
+                        }) => {
+                            let client = PlayClient {
+                                io,
+                                session,
+                                stream_id,
+                                name,
+                                remote: peer,
+                                tls: secure,
+                                access,
+                                decision,
+                                permit: PlayPermit::new(permit.admitted()),
+                                server_cancel: shared.cancel.child_token(),
+                            };
+                            return match handoff.try_send(client) {
+                                Ok(()) => Ok(()),
+                                Err(e) => {
+                                    // The output is busy or gone: tell the player.
+                                    let mut client = match e {
+                                        mpsc::error::TrySendError::Full(c)
+                                        | mpsc::error::TrySendError::Closed(c) => c,
+                                    };
+                                    let log = format!(
+                                        "play of {} refused: the output is not ready",
+                                        shown(&client.name)
+                                    );
+                                    let _ = client.session.reject_play(
+                                        stream_id,
+                                        CODE_PLAY_NOT_FOUND,
+                                        PLAY_REFUSED_DESCRIPTION,
+                                    );
+                                    let _ = flush(&mut client.io, &mut client.session).await;
+                                    Err(log)
+                                }
+                            };
+                        }
+                        Err(refusal) => {
+                            session
+                                .reject_play(stream_id, refusal.code, &refusal.description)
+                                .map_err(|e| e.to_string())?;
+                            flush(&mut io, &mut session).await?;
+                            if refusal.notable {
+                                tracing::info!("RTMP client {peer}: {}", refusal.log);
+                            }
+                            return Err(refusal.log);
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -538,6 +620,88 @@ async fn flush(io: &mut Box<dyn RtmpIo>, session: &mut ServerSession) -> Result<
             .map_err(|e| format!("write failed: {e}"))?;
     }
     Ok(())
+}
+
+/// An admitted player.
+pub(crate) struct PlayAdmitted {
+    pub(crate) handoff: mpsc::Sender<PlayClient>,
+    /// The play name without its query.
+    pub(crate) name: String,
+    pub(crate) access: AccessRequest,
+    pub(crate) decision: gammity_core::access::Decision,
+}
+
+/// The admission of a `play` of `raw_name` (name plus query); see the module docs.
+pub(crate) async fn decide_play(
+    registry: &RtmpRegistry,
+    gate: &AccessGate,
+    failures: &FailedPublishes,
+    peer: SocketAddr,
+    app: &str,
+    raw_name: &str,
+) -> Result<PlayAdmitted, Refusal> {
+    let (name, query) = split_stream_name(raw_name);
+    let name = name.trim_matches('/');
+    let shown_name = shown(name);
+    let now = Instant::now();
+    let refuse = |log: String, notable: bool| Refusal {
+        notable,
+        ..Refusal::new(CODE_PLAY_NOT_FOUND, PLAY_REFUSED_DESCRIPTION, log)
+    };
+    if failures.blocked(peer.ip(), now) {
+        return Err(refuse(
+            format!("play of {shown_name} refused: too many failed plays, backing off"),
+            false,
+        ));
+    }
+    // Counts a failed play; the one that starts a backoff is worth an info line.
+    let fail = |log: String, notable: bool| {
+        if failures.fail(peer.ip(), now) {
+            tracing::info!(
+                "RTMP client {peer}: {MAX_FAILED_PUBLISHES} failed plays, refusing its network for up to {} s",
+                FAILED_PUBLISH_WINDOW.as_secs()
+            );
+        }
+        refuse(log, notable)
+    };
+    let Some(target) = registry.plays().lookup(name) else {
+        return Err(fail(
+            format!("play of unknown name {shown_name} refused"),
+            false,
+        ));
+    };
+    if !target.ready {
+        // Not the player's fault (the stream has codecs RTMP cannot carry): no strike.
+        return Err(refuse(
+            format!("play of {shown_name} refused: the output cannot send this stream"),
+            false,
+        ));
+    }
+    let mut request = AccessRequest::new(
+        target.stream.clone(),
+        OutputId::new(&target.output),
+        AccessProtocol::Rtmp,
+    );
+    request.ip = Some(peer.ip().to_canonical());
+    request.query = query_pairs(query.unwrap_or(""));
+    request.token = request.query_param("token").map(str::to_owned);
+    request.path = Some(format!("/{}/{name}", app.trim_matches('/')));
+    let decision = gate.decide(&request).await;
+    if !decision.allow {
+        let reason = decision
+            .reason
+            .unwrap_or_else(|| "access denied".to_owned());
+        return Err(fail(
+            format!("play of {shown_name} refused by the access policy: {reason}"),
+            true,
+        ));
+    }
+    Ok(PlayAdmitted {
+        handoff: target.handoff,
+        name: name.to_owned(),
+        access: request,
+        decision,
+    })
 }
 
 /// An admitted publisher.
@@ -745,6 +909,7 @@ mod tests {
     use gammity_core::StreamId;
     use gammity_core::access::{AccessDecider, Decision};
 
+    use super::super::PlayRegistration;
     use super::super::registry::Registration;
     use super::*;
 
@@ -1144,5 +1309,103 @@ mod tests {
         // A new window starts from scratch.
         assert!(!failures.fail(ip, later));
         assert!(!failures.blocked(ip, later));
+    }
+
+    fn registry_with_play(ready: bool) -> (RtmpRegistry, impl Sized) {
+        let registry = RtmpRegistry::default();
+        let guard = registry.plays().register(
+            "tv",
+            PlayRegistration {
+                stream: StreamId::new("s1"),
+                output: "rtmp-out".into(),
+                ready: Arc::new(std::sync::atomic::AtomicBool::new(ready)),
+            },
+        );
+        (registry, guard)
+    }
+
+    #[tokio::test]
+    async fn a_player_is_admitted_through_the_gate_with_protocol_rtmp() {
+        let (registry, _guard) = registry_with_play(true);
+        let (gate, fixed) = Fixed::gate(Decision::allow(Some("ann".into())));
+        let admitted = decide_play(
+            &registry,
+            &gate,
+            &FailedPublishes::default(),
+            peer(),
+            "live",
+            "/tv?token=abc&expires=12",
+        )
+        .await
+        .expect("admitted");
+        assert_eq!(admitted.name, "tv");
+        assert_eq!(admitted.decision.user.as_deref(), Some("ann"));
+        let seen = fixed.1.lock().unwrap();
+        let request = &seen[0];
+        assert_eq!(request.protocol, AccessProtocol::Rtmp);
+        assert_eq!(request.stream.as_str(), "s1");
+        assert_eq!(request.output.as_str(), "rtmp-out");
+        assert_eq!(request.token.as_deref(), Some("abc"));
+        assert_eq!(request.query_param("expires"), Some("12"));
+        assert_eq!(request.path.as_deref(), Some("/live/tv"));
+        assert_eq!(request.ip, Some("192.0.2.7".parse().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn every_refused_play_looks_the_same_and_failures_back_off() {
+        let (registry, _guard) = registry_with_play(true);
+        let (denied, _) = Fixed::gate(Decision::forbidden("country_not_allowed"));
+        let (open, _) = Fixed::gate(Decision::allow(None));
+        let failures = FailedPublishes::default();
+        let play = |gate: &AccessGate, name: &'static str| {
+            let (registry, gate) = (registry.clone(), gate.clone());
+            let failures = &failures;
+            async move {
+                decide_play(&registry, &gate, failures, peer(), "live", name)
+                    .await
+                    .err()
+                    .expect("refused")
+            }
+        };
+        let unknown = play(&open, "nope?token=t").await;
+        let forbidden = play(&denied, "tv?token=t").await;
+        for r in [&unknown, &forbidden] {
+            assert_eq!(r.code, CODE_PLAY_NOT_FOUND);
+            assert_eq!(r.description, PLAY_REFUSED_DESCRIPTION);
+        }
+        // The log tells them apart, without the token.
+        assert!(unknown.log.contains("unknown name"), "{}", unknown.log);
+        assert!(
+            forbidden.log.contains("country_not_allowed"),
+            "{}",
+            forbidden.log
+        );
+        assert!(!forbidden.log.contains("token"), "{}", forbidden.log);
+        // After enough failures the network is refused even for a good play.
+        for _ in 0..MAX_FAILED_PUBLISHES {
+            let _ = play(&denied, "tv").await;
+        }
+        let blocked = play(&open, "tv").await;
+        assert!(blocked.log.contains("backing off"), "{}", blocked.log);
+        // Publishers have a counter of their own.
+        assert!(
+            !FailedPublishes::default().blocked(peer().ip(), Instant::now()),
+            "separate counters"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_player_is_refused_while_the_output_cannot_send_the_stream() {
+        let (registry, _guard) = registry_with_play(false);
+        let (gate, fixed) = Fixed::gate(Decision::allow(None));
+        let failures = FailedPublishes::default();
+        let r = decide_play(&registry, &gate, &failures, peer(), "live", "tv")
+            .await
+            .err()
+            .expect("refused");
+        assert_eq!(r.code, CODE_PLAY_NOT_FOUND);
+        // The gate was not asked, and it is no strike against the player.
+        assert!(fixed.1.lock().unwrap().is_empty());
+        assert!(!failures.blocked(peer().ip(), Instant::now()));
     }
 }

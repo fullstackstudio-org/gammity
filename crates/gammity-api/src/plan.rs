@@ -1291,15 +1291,21 @@ impl Ctx<'_> {
             }
             (Section::Rtmp, SectionAction::RestartRtmpServer) => {
                 // Streams with an RTMP listener input lose their publisher until it
-                // reconnects.
+                // reconnects; streams with a listener output lose their players.
                 let mut users = Vec::new();
                 for config in [self.after, self.before] {
                     for st in config.streams.iter().filter(|st| st.enabled) {
-                        if st.inputs.iter().any(|i| {
+                        let publishers = st.inputs.iter().any(|i| {
                             matches!(i, gammity_config::model::Input::Rtmp(r)
                                 if r.mode == gammity_config::model::RtmpMode::Listener)
                                 && i.enabled()
-                        }) {
+                        });
+                        let players = st.outputs.iter().any(|o| {
+                            matches!(o, gammity_config::model::Output::Rtmp(r)
+                                if r.mode == gammity_config::model::RtmpOutputMode::Listener)
+                                && o.enabled()
+                        });
+                        if publishers || players {
                             users.push(st.id.clone());
                         }
                     }
@@ -1313,12 +1319,13 @@ impl Ctx<'_> {
                 };
                 item.description = if users.is_empty() {
                     "The RTMP server restarts with the new settings; no stream has an RTMP \
-                     listener input."
+                     listener input or output."
                         .to_owned()
                 } else {
                     format!(
-                        "The RTMP server restarts with the new settings: the publishers of {} \
-                         are disconnected and must reconnect (the streams keep running).",
+                        "The RTMP server restarts with the new settings: the publishers and \
+                         players of {} are disconnected and must reconnect (the streams keep \
+                         running).",
                         list(&users)
                     )
                 };

@@ -455,24 +455,8 @@ fn server_rejections_reach_the_client() {
     )));
     assert!(c.send_audio(0, &[0xaf, 1]).is_err());
 
-    // Play is refused by the publish server.
-    let url = RtmpUrl::parse("rtmp://example.net/live/cam1").expect("url");
-    let mut c = ClientSession::new(ClientConfig::from_url(&url, ClientRole::Play).expect("cfg"))
-        .expect("client");
-    let mut s = ServerSession::new(ServerConfig::default());
-    let mut client_events = Vec::new();
-    pump(
-        &mut c,
-        &mut s,
-        &mut Collected::default(),
-        &mut client_events,
-    );
-    assert!(client_events.iter().any(|e| matches!(
-        e,
-        SessionEvent::Rejected { status } if status.code == "NetStream.Play.Failed"
-    )));
-
     // Rejected connect.
+    let url = RtmpUrl::parse("rtmp://example.net/live/cam1").expect("url");
     let mut c = ClientSession::new(ClientConfig::from_url(&url, ClientRole::Publish).expect("cfg"))
         .expect("client");
     let mut s = ServerSession::new(ServerConfig::default());
@@ -692,4 +676,181 @@ proptest! {
             }
         }
     }
+}
+
+/// Runs a play client against a server session that accepts or refuses the play.
+fn play_pump(
+    c: &mut ClientSession,
+    s: &mut ServerSession,
+    refuse: bool,
+    server_events: &mut Vec<SessionEvent>,
+    client_events: &mut Vec<SessionEvent>,
+) {
+    for _ in 0..32 {
+        let to_server = c.take_output();
+        let mut moved = !to_server.is_empty();
+        s.push(&to_server).expect("server");
+        while let Some(ev) = s.poll_event() {
+            match &ev {
+                SessionEvent::ConnectRequest { .. } => s.accept_connect().expect("accept"),
+                SessionEvent::PlayRequest { stream_id, .. } if refuse => s
+                    .reject_play(*stream_id, session::CODE_PLAY_NOT_FOUND, "no such stream")
+                    .expect("reject"),
+                SessionEvent::PlayRequest { stream_id, .. } => {
+                    s.accept_play(*stream_id).expect("accept");
+                }
+                _ => {}
+            }
+            server_events.push(ev);
+        }
+        let to_client = s.take_output();
+        moved |= !to_client.is_empty();
+        c.push(&to_client).expect("client");
+        while let Some(ev) = c.poll_event() {
+            client_events.push(ev);
+        }
+        if !moved {
+            return;
+        }
+    }
+    panic!("sessions did not settle");
+}
+
+#[test]
+fn server_plays_metadata_media_and_cue_points_to_a_client() {
+    let url = RtmpUrl::parse("rtmp://example.net/live/cam1?token=abc").expect("url");
+    let mut c = ClientSession::new(ClientConfig::from_url(&url, ClientRole::Play).expect("cfg"))
+        .expect("client");
+    let mut s = ServerSession::new(ServerConfig::default());
+    let (mut server_events, mut client_events) = (Vec::new(), Vec::new());
+    play_pump(
+        &mut c,
+        &mut s,
+        false,
+        &mut server_events,
+        &mut client_events,
+    );
+
+    let Some(SessionEvent::PlayRequest {
+        stream_id, name, ..
+    }) = server_events
+        .iter()
+        .find(|e| matches!(e, SessionEvent::PlayRequest { .. }))
+        .cloned()
+    else {
+        panic!("play request");
+    };
+    assert_eq!(name, "cam1?token=abc");
+    assert!(client_events.contains(&SessionEvent::Playing { stream_id }));
+    assert!(s.is_playing(stream_id));
+    // The description of the start does not repeat the query (it carries credentials).
+    let started = client_events
+        .iter()
+        .find_map(|e| match e {
+            SessionEvent::Status { status, .. } if status.code == "NetStream.Play.Start" => {
+                Some(status.description.clone())
+            }
+            _ => None,
+        })
+        .expect("start");
+    assert!(
+        started.contains("cam1") && !started.contains("abc"),
+        "{started}"
+    );
+
+    let meta = Amf0Value::EcmaArray(vec![("width".into(), Amf0Value::Number(160.0))]);
+    s.send_play_data(stream_id, &DataMessage::OnMetaData(meta.clone()))
+        .expect("metadata");
+    let video = VideoPacket::CodedFrames {
+        codec: VideoCodec::Avc,
+        frame_type: VideoFrameType::Key,
+        composition_time_ms: 0,
+        data: Bytes::from(vec![0x11; 9000]),
+    }
+    .to_vec(false)
+    .expect("flv");
+    s.send_play_video(stream_id, 0, &video).expect("video");
+    s.send_play_audio(stream_id, 20, &[0xaf, 1, 2, 3])
+        .expect("audio");
+    s.send_play_data(
+        stream_id,
+        &DataMessage::Other {
+            name: "onCuePoint".into(),
+            values: vec![Amf0Value::Object(vec![(
+                "name".into(),
+                Amf0Value::string("scte35"),
+            )])],
+        },
+    )
+    .expect("cue");
+    s.end_play(stream_id).expect("end");
+    play_pump(
+        &mut c,
+        &mut s,
+        false,
+        &mut server_events,
+        &mut client_events,
+    );
+
+    assert!(client_events.contains(&SessionEvent::Metadata {
+        stream_id,
+        value: meta
+    }));
+    let media: Vec<&Media> = client_events
+        .iter()
+        .filter_map(|e| match e {
+            SessionEvent::Media(m) => Some(m),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(media.len(), 2);
+    assert_eq!(media[0].kind, MediaKind::Video);
+    assert_eq!(media[0].data[..], video[..]);
+    assert_eq!(media[1].timestamp_ms, 20);
+    assert!(client_events.iter().any(|e| matches!(
+        e,
+        SessionEvent::Data { name, .. } if name == "onCuePoint"
+    )));
+    assert!(client_events.contains(&SessionEvent::StreamEnded { stream_id }));
+    assert!(!s.is_playing(stream_id));
+}
+
+#[test]
+fn refused_play_reaches_the_client_and_media_cannot_be_sent() {
+    let url = RtmpUrl::parse("rtmp://example.net/live/cam1").expect("url");
+    let mut c = ClientSession::new(ClientConfig::from_url(&url, ClientRole::Play).expect("cfg"))
+        .expect("client");
+    let mut s = ServerSession::new(ServerConfig::default());
+    let (mut server_events, mut client_events) = (Vec::new(), Vec::new());
+    play_pump(&mut c, &mut s, true, &mut server_events, &mut client_events);
+    assert!(client_events.iter().any(|e| matches!(
+        e,
+        SessionEvent::Rejected { status } if status.code == session::CODE_PLAY_NOT_FOUND
+    )));
+    assert!(s.send_play_audio(1, 0, &[0xaf, 1]).is_err());
+}
+
+#[test]
+fn play_client_is_held_to_the_small_limits() {
+    // A play client has no business sending large messages: the limits of an
+    // unauthenticated peer stay in force after the play was accepted.
+    let url = RtmpUrl::parse("rtmp://example.net/live/cam1").expect("url");
+    let mut c = ClientSession::new(ClientConfig::from_url(&url, ClientRole::Play).expect("cfg"))
+        .expect("client");
+    let mut s = ServerSession::new(ServerConfig::default());
+    let (mut server_events, mut client_events) = (Vec::new(), Vec::new());
+    play_pump(
+        &mut c,
+        &mut s,
+        false,
+        &mut server_events,
+        &mut client_events,
+    );
+    assert!(s.is_playing(1));
+    let mut w = ChunkWriter::new();
+    let mut bytes = Vec::new();
+    let big = vec![0u8; session::PRE_PUBLISH_MAX_MESSAGE as usize + 1];
+    w.write_parts(6, 0, message_type::VIDEO, 1, &big, &mut bytes)
+        .expect("write");
+    assert!(s.push(&bytes).is_err());
 }

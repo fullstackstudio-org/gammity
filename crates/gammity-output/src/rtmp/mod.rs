@@ -1,5 +1,8 @@
-//! RTMP push output (AD-24): publishes the stream to an RTMP(S) server (YouTube, Twitch,
-//! another gammity) as H.264/H.265 and AAC.
+//! RTMP output (AD-24, AD-69): publishes the stream to an RTMP(S) server (YouTube, Twitch,
+//! another gammity) as H.264/H.265 and AAC (`push` mode), or serves it to players of the RTMP
+//! server of gammity (`listener` mode, see [`play`]).
+//!
+//! Push mode:
 //!
 //! - One TCP connection per output (TLS for `rtmps://`, through rustls with the platform
 //!   verifier), one publish on it. The stream is converted from TS to FLV tags by
@@ -18,18 +21,24 @@
 //! - The stream key never appears in a log line, a status or an error: logs name the server
 //!   and application (`rtmp://host/app`), and text that comes back from the server is cleaned
 //!   of the stream name.
+//!
+//! Both modes convert with the same [`convert::Converter`] (one tag builder); with
+//! `ad_markers` it also turns SCTE-35 cues into `onCuePoint` data messages.
 
 mod convert;
+mod play;
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use gammity_config::model::RtmpOutput;
+use gammity_config::model::{RtmpAdMarkers, RtmpOutput, RtmpOutputMode};
 use gammity_core::repeat::RepeatedFailure;
+use gammity_core::rtmp_play::RtmpPlayRegistry;
 use gammity_core::stats::Counter;
 use gammity_core::{
-    Output, OutputCtx, OutputError, OutputEvent, OutputFactory, OutputId, OutputStatus, StreamId,
+    Output, OutputCtx, OutputError, OutputEvent, OutputFactory, OutputId, OutputStatus,
+    SessionRegistry, StreamId,
 };
 use gammity_rtmp::{ClientConfig, ClientRole, ClientSession, RtmpUrl, SessionEvent};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -77,6 +86,12 @@ pub struct RtmpOutputStats {
     pub sequence_headers: Counter,
     /// 1 while the stream has codecs RTMP cannot carry (gauge).
     pub unsupported: Counter,
+    /// Listener mode: players that started playing.
+    pub players: Counter,
+    /// Listener mode: players connected right now (gauge).
+    pub connected: Counter,
+    /// SCTE-35 cue points sent (to the server, or to the players).
+    pub cue_points: Counter,
     last_error: Mutex<Option<String>>,
 }
 
@@ -104,40 +119,70 @@ impl RtmpOutputStats {
 #[derive(Debug, Clone)]
 pub struct RtmpOutputFactory {
     cfg: RtmpOutput,
-    url: RtmpUrl,
+    /// Push mode: the target.
+    url: Option<RtmpUrl>,
+    /// Listener mode: the play name.
+    play_name: String,
+    /// Listener mode: where the play name is registered and the sessions are recorded.
+    play: Option<(RtmpPlayRegistry, SessionRegistry)>,
     stream: StreamId,
     output: OutputId,
     stats: Arc<RtmpOutputStats>,
 }
 
 impl RtmpOutputFactory {
-    /// Validates the output configuration and builds the factory.
+    /// Validates the output configuration and builds the factory. A listener output also
+    /// needs [`RtmpOutputFactory::with_play`].
     pub fn new(stream_id: &str, cfg: &RtmpOutput) -> Result<Self, OutputBuildError> {
-        let url = RtmpUrl::parse(&cfg.url)
-            .map_err(|e| OutputBuildError::Invalid(format!("RTMP url: {e}")))?;
-        match (&cfg.key, &url.stream) {
-            (Some(_), Some(_)) => {
-                return Err(OutputBuildError::Invalid(
-                    "RTMP url must not name the stream when `key` is set".into(),
-                ));
+        let url = match cfg.mode {
+            RtmpOutputMode::Listener => {
+                let name = cfg.play_name(stream_id);
+                if name.is_empty() || name.contains(['/', '?', '&']) {
+                    return Err(OutputBuildError::Invalid(format!(
+                        "invalid RTMP play name {name:?}"
+                    )));
+                }
+                None
             }
-            (None, None) => {
-                return Err(OutputBuildError::Invalid(
-                    "RTMP output needs a `key` or a stream name in the url".into(),
-                ));
+            RtmpOutputMode::Push => {
+                let url = RtmpUrl::parse(&cfg.url)
+                    .map_err(|e| OutputBuildError::Invalid(format!("RTMP url: {e}")))?;
+                match (&cfg.key, &url.stream) {
+                    (Some(_), Some(_)) => {
+                        return Err(OutputBuildError::Invalid(
+                            "RTMP url must not name the stream when `key` is set".into(),
+                        ));
+                    }
+                    (None, None) => {
+                        return Err(OutputBuildError::Invalid(
+                            "RTMP output needs a `key` or a stream name in the url".into(),
+                        ));
+                    }
+                    _ => {}
+                }
+                if url.tls {
+                    install_crypto_provider();
+                }
+                Some(url)
             }
-            _ => {}
-        }
-        if url.tls {
-            install_crypto_provider();
-        }
+        };
         Ok(Self {
             cfg: cfg.clone(),
             url,
+            play_name: cfg.play_name(stream_id).to_owned(),
+            play: None,
             stream: StreamId::new(stream_id),
             output: OutputId::new(&cfg.id),
             stats: Arc::new(RtmpOutputStats::default()),
         })
+    }
+
+    /// Listener mode: registers the play name in `registry` while the output runs and
+    /// records the players in `sessions`.
+    #[must_use]
+    pub fn with_play(mut self, registry: RtmpPlayRegistry, sessions: SessionRegistry) -> Self {
+        self.play = Some((registry, sessions));
+        self
     }
 
     /// Counters shared by every output this factory creates.
@@ -148,6 +193,24 @@ impl RtmpOutputFactory {
 
 impl OutputFactory for RtmpOutputFactory {
     fn create(&self) -> Result<Box<dyn Output>, OutputError> {
+        let cues = self.cfg.ad_markers == RtmpAdMarkers::CuePoint;
+        let Some(target) = &self.url else {
+            let Some((registry, sessions)) = &self.play else {
+                return Err(OutputError::Other(
+                    "the RTMP server is not available for a listener output".into(),
+                ));
+            };
+            return Ok(Box::new(play::PlayTask {
+                name: self.play_name.clone(),
+                max_clients: self.cfg.max_clients.map(|n| n as usize),
+                cues,
+                registry: registry.clone(),
+                sessions: sessions.clone(),
+                stream: self.stream.clone(),
+                output: self.output.clone(),
+                stats: Arc::clone(&self.stats),
+            }));
+        };
         // The key is resolved on every (re)start, so a changed environment variable is
         // picked up at the next restart.
         let stream_name = match &self.cfg.key {
@@ -155,12 +218,13 @@ impl OutputFactory for RtmpOutputFactory {
                 .resolve()
                 .map_err(|e| OutputError::Other(format!("key: {e}")))?
                 .into_owned(),
-            None => self.url.stream.clone().unwrap_or_default(),
+            None => target.stream.clone().unwrap_or_default(),
         };
-        let mut url = self.url.clone();
+        let mut url = target.clone();
         url.stream = Some(stream_name);
         Ok(Box::new(RtmpOutputTask {
             url,
+            cues,
             base_delay: Duration::from_secs(u64::from(self.cfg.reconnect_s.max(1))),
             stream: self.stream.clone(),
             output: self.output.clone(),
@@ -182,6 +246,8 @@ fn install_crypto_provider() {
 struct RtmpOutputTask {
     /// The target; its `stream` holds the stream name with the key: never log it.
     url: RtmpUrl,
+    /// Send SCTE-35 cues as `onCuePoint`.
+    cues: bool,
     base_delay: Duration,
     stream: StreamId,
     output: OutputId,
@@ -205,7 +271,7 @@ enum End {
 #[async_trait]
 impl Output for RtmpOutputTask {
     async fn run(self: Box<Self>, mut ctx: OutputCtx) -> Result<(), OutputError> {
-        let mut conv = Converter::new();
+        let mut conv = Converter::new().with_cues(self.cues);
         let mut delay = self.base_delay;
         let mut repeated = RepeatedFailure::new();
         let mut connected_before = false;
@@ -440,7 +506,7 @@ impl RtmpOutputTask {
                             tracing::info!(stream = %self.stream, output = %self.output, "RTMP output stopped: {reason}");
                             break End::Unsupported;
                         }
-                        if let Err(e) = send_tags(&mut session, &mut tags) {
+                        if let Err(e) = send_tags(&mut session, &mut tags, stats) {
                             break End::Lost { reason: format!("protocol error: {e}"), carried };
                         }
                         enqueue(&mut pending, &session.take_output(), &mut last_progress);
@@ -500,12 +566,17 @@ fn clean(stream: Option<&str>, text: &str) -> String {
 fn send_tags(
     session: &mut ClientSession,
     tags: &mut Vec<Tag>,
+    stats: &RtmpOutputStats,
 ) -> Result<(), gammity_rtmp::RtmpError> {
     for tag in tags.drain(..) {
         match tag {
             Tag::Metadata(value) => session.send_metadata(value)?,
             Tag::Video { ts, body } => session.send_video(ts, &body)?,
             Tag::Audio { ts, body } => session.send_audio(ts, &body)?,
+            Tag::Cue { cue, .. } => {
+                session.send_data(&cue.data(0))?;
+                stats.cue_points.inc();
+            }
         }
     }
     Ok(())

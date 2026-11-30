@@ -22,7 +22,7 @@ pub struct Filter {
     pub users: Vec<String>,
     /// Packages (a record matches when any of its packages is listed).
     pub packages: Vec<String>,
-    /// Protocols (`http_ts`, `hls`, `dash`, `srt`).
+    /// Protocols (`http_ts`, `hls`, `dash`, `srt`, `rtmp`).
     pub protocols: Vec<String>,
     /// Country codes (upper case); an empty string stands for sessions without a known
     /// country.

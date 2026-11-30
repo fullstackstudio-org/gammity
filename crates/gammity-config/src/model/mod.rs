@@ -76,9 +76,9 @@ pub use output::{
     DashAdMarkers, DashOutput, HlsAdMarkers, HlsContainer, HlsEncryption, HlsEncryptionMethod,
     HlsLowLatency, HlsOutput, HttpTsOutput, IcecastOutput, ModulatorBackendKind,
     ModulatorModulation, ModulatorOutput, ModulatorStandard, Output, PreviewMode, PreviewOutput,
-    RtmpOutput, SrtOutput, SubtitleConfig, SubtitleFormat, SubtitleInsert, SubtitleMode,
-    SubtitleTrack, SubtitleTracks, Subtitles, TsSubtitles, UdpOutput, check_packetfilter,
-    parse_hhmm,
+    RtmpAdMarkers, RtmpOutput, RtmpOutputMode, SrtOutput, SubtitleConfig, SubtitleFormat,
+    SubtitleInsert, SubtitleMode, SubtitleTrack, SubtitleTracks, Subtitles, TsSubtitles, UdpOutput,
+    check_packetfilter, parse_hhmm,
 };
 pub use packages::Package;
 pub use pid::{CODEC_NAMES, MAX_PID, PidSelector};

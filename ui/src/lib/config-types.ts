@@ -2152,22 +2152,37 @@ export type Output = {
   /** Image width in pixels. */
   width?: number;
 } | {
+  /** SCTE-35 ad cues as `onCuePoint` data messages, to players and to the server a push
+   * output publishes to. Default: `none`. */
+  ad_markers?: RtmpAdMarkers;
   /** Disabled outputs are not started. */
   enabled?: boolean;
   /** Output id, unique within the stream. */
   id: string;
-  /** The stream key, sent as the stream name (YouTube and Twitch call it that). To publish
+  /** `push`: the stream key, sent as the stream name (YouTube and Twitch call it that). To publish
    * to a gammity listener with a key, use `<name>?key=<key>`. */
   key?: Secret | null;
+  /** `listener`: maximum number of simultaneous players. Default: unlimited. */
+  max_clients?: number | null;
+  /** `push` (the default): publish to the server at `url`. `listener`: wait for players on
+   * the RTMP server of gammity (`rtmp.listeners`). */
+  mode?: RtmpOutputMode;
+  /** `listener`: the play name, the last part of the RTMP URL. Default: the stream id.
+   * Letters, digits, `.`, `_` and `-`; unique over all RTMP listener outputs. */
+  name?: string | null;
+  /** `listener`: access policy for players of this output; replaces the stream's `play` and
+   * `auth.play`. `allow`, `deny`, `backend` and `require` (`token`) apply to RTMP players;
+   * the token comes from `?token=` (and `&expires=`) in the stream name. */
+  play?: PlayPolicy | null;
   /** Seconds to wait before reconnecting after the connection was lost or refused; the
    * wait doubles up to 30 seconds (or this value, if larger) while the server stays
    * unavailable. Default: 5. */
   reconnect_s?: number;
   type: "rtmp";
-  /** Where to publish: `rtmp://host[:port]/app` or `rtmps://...` (default ports 1935 and
-   * 443), for example `rtmp://a.rtmp.youtube.com/live2`. With `key` the URL names no
-   * stream; without `key` it ends in the stream name (and its query). */
-  url: string;
+  /** `push`: where to publish, `rtmp://host[:port]/app` or `rtmps://...` (default ports
+   * 1935 and 443), for example `rtmp://a.rtmp.youtube.com/live2`. With `key` the URL names
+   * no stream; without `key` it ends in the stream name (and its query). */
+  url?: string;
 } | {
   /** Output attenuation in dB, 0 to 31 (switched resistor network). */
   attenuation_db?: number | null;
@@ -2500,6 +2515,9 @@ export type RollOff = "0.35" | "0.25" | "0.20";
 /** Roll-off factor. */
 export type Rolloff = "auto" | "35" | "25" | "20";
 
+/** How an RTMP output carries SCTE-35 ad cues. */
+export type RtmpAdMarkers = "none" | "cue_point";
+
 /** The RTMP server. Off until `listeners` has an entry. */
 export interface RtmpConfig {
   /** Application name publishers connect to: `rtmp://host/<app>/<name>`. */
@@ -2523,6 +2541,9 @@ export interface RtmpListener {
 
 /** How an RTMP input gets its stream. */
 export type RtmpMode = "listener" | "caller";
+
+/** How an RTMP output delivers the stream. */
+export type RtmpOutputMode = "push" | "listener";
 
 /** `"auto"` detects RTP, `true` always expects RTP, `false` never. */
 export type RtpMode = "auto" | boolean;

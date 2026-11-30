@@ -33,7 +33,7 @@ export const PRIMARY: Record<string, string[]> = {
   'PushAuth:bearer': ['token'],
   'PushAuth:sigv4': ['region', 'service', 'access_key', 'secret_key', 'session_token'],
   'Output:srt': ['id', 'mode', 'host', 'port', 'passphrase', 'streamid', 'latency_ms', 'max_clients', 'subtitles'],
-  'Output:rtmp': ['id', 'url', 'key', 'reconnect_s'],
+  'Output:rtmp': ['id', 'mode', 'url', 'key', 'reconnect_s', 'name', 'max_clients', 'play', 'ad_markers'],
   'Output:preview': ['id', 'mode', 'path', 'interval_s', 'width'],
   'Output:modulator': ['id', 'device', 'standard', 'frequency_mhz', 'modulation', 'symbol_rate_kbd', 'bandwidth_mhz', 'attenuation_db', 'gain', 'input_bitrate_kbps'],
   // Descrambling of an input: the key or the softcams first; secrets are write-only fields.

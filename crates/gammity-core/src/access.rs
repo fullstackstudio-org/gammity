@@ -50,6 +50,10 @@ pub enum AccessProtocol {
     /// the stream key (`name?key=..&token=..`), which fills [`AccessRequest::query`] and
     /// [`AccessRequest::token`].
     RtmpPublish,
+    /// RTMP or RTMPS client playing a listener output (`rtmp://host/<app>/<name>?token=..`).
+    /// Its credentials come from the query of the stream name, which fills
+    /// [`AccessRequest::query`] and [`AccessRequest::token`].
+    Rtmp,
     /// A client fetching an XMLTV export (`/epg/{id}.xml`). The request's stream is the
     /// fixed name `epg` (so a play token signed for `epg` opens every export) and its output
     /// is the export id.
@@ -58,7 +62,7 @@ pub enum AccessProtocol {
 
 impl AccessProtocol {
     /// Stable lowercase name (`http_ts`, `hls`, `dash`, `icecast`, `srt`, `srt_publish`,
-    /// `rtmp_publish`, `epg`).
+    /// `rtmp_publish`, `rtmp`, `epg`).
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -69,6 +73,7 @@ impl AccessProtocol {
             Self::Srt => "srt",
             Self::SrtPublish => "srt_publish",
             Self::RtmpPublish => "rtmp_publish",
+            Self::Rtmp => "rtmp",
             Self::Epg => "epg",
         }
     }
@@ -83,10 +88,11 @@ impl AccessProtocol {
     }
 
     /// Whether the client's credentials arrive as URL query parameters (percent-encoded in
-    /// [`AccessRequest::query`]): HTTP clients and RTMP publishers (the stream key's query).
+    /// [`AccessRequest::query`]): HTTP clients, RTMP publishers (the stream key's query) and
+    /// RTMP play clients (the stream name's query).
     #[must_use]
     pub fn has_query(self) -> bool {
-        self.is_http() || self == Self::RtmpPublish
+        self.is_http() || matches!(self, Self::RtmpPublish | Self::Rtmp)
     }
 
     /// Whether the client publishes to an input rather than receiving a stream.
@@ -430,6 +436,7 @@ impl AccessGate {
                     | AccessProtocol::Dash
                     | AccessProtocol::Icecast
                     | AccessProtocol::Srt
+                    | AccessProtocol::Rtmp
             )
             && let Some(hook) = (**self.demand.load()).clone()
         {

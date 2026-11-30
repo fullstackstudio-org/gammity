@@ -23,6 +23,10 @@
 //!   the offset between audio and video of the new input is kept (lip sync). Late frames of
 //!   the old timeline (the other track has not switched yet) stay on the old one. Every
 //!   track's time stamps never decrease, which is all RTMP asks.
+//! - **Cue points**: with [`Converter::with_cues`], every SCTE-35 cue of the stream
+//!   ([`CueTracker`]) that arrives after the start becomes a [`Tag::Cue`] in front of the
+//!   frames of the same chunk: an `onCuePoint` data message (name `scte35`) with the splice
+//!   time on the timeline of the frames and the section in base64.
 //! - **Unsupported codecs**: video other than H.264/H.265 and audio other than AAC (MPEG-2,
 //!   MP2, AC-3, ...) make [`Converter::readiness`] return [`Readiness::Unsupported`]; nothing
 //!   is converted until the PMT changes.
@@ -30,14 +34,16 @@
 //! Nothing here does I/O or panics on broken input; damaged PES packets are dropped.
 
 use bytes::Bytes;
-use gammity_rtmp::{Amf0Value, AudioPacket, VideoCodec, VideoFrameType, VideoPacket};
+use gammity_rtmp::{Amf0Value, AudioPacket, DataMessage, VideoCodec, VideoFrameType, VideoPacket};
 use gammity_segment::cmaf::audio::{AudioCodec, AudioConfig, Parsed, parse_frame};
 use gammity_segment::cmaf::h264::{self, AvcConfig, AvcParams};
 use gammity_segment::cmaf::hevc::{self, HevcConfig, HevcParams};
 use gammity_segment::cmaf::nal::split_annex_b;
 use gammity_segment::demux::{Pes, PesDemux};
 use gammity_segment::psi::PsiTracker;
+use gammity_segment::scte35::{CueTracker, SegmentCue, base64};
 use gammity_ts::packet::TS_PACKET_SIZE;
+use gammity_ts::scte35::Cue;
 use gammity_ts::{Codec, Pmt, StreamKind};
 
 /// Largest video PES accepted (an I frame of a high-bitrate stream).
@@ -66,6 +72,70 @@ pub(crate) enum Tag {
     Video { ts: u32, body: Vec<u8> },
     /// An audio tag body at `ts` milliseconds.
     Audio { ts: u32, body: Vec<u8> },
+    /// An SCTE-35 cue (`onCuePoint`), sent after the frames up to `ts` milliseconds.
+    Cue { ts: u32, cue: CuePoint },
+}
+
+/// What a cue is for an ad break.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CueKind {
+    /// A break starts.
+    Out,
+    /// A break ends.
+    In,
+    /// Neither (a time signal for something else).
+    Other,
+}
+
+/// An SCTE-35 cue, ready to be sent as an `onCuePoint` data message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CuePoint {
+    /// The splice time on the timeline of the frames, in milliseconds.
+    pub(crate) time_ms: u32,
+    /// The event id of the cue, if it has one.
+    pub(crate) event_id: Option<u32>,
+    pub(crate) kind: CueKind,
+    /// The planned duration of a break that starts, in milliseconds.
+    pub(crate) duration_ms: Option<u32>,
+    /// The cue had no splice time and applies now.
+    pub(crate) immediate: bool,
+    /// The raw `splice_info_section`.
+    pub(crate) section: Vec<u8>,
+}
+
+impl CuePoint {
+    /// The data message: `onCuePoint({ name: "scte35", type: "event", time: <seconds>,
+    /// parameters: { ... } })`. `rebase_ms` is subtracted from the time (a player that joined
+    /// later counts from its own start).
+    pub(crate) fn data(&self, rebase_ms: u32) -> DataMessage {
+        let time = f64::from(self.time_ms.saturating_sub(rebase_ms)) / 1000.0;
+        let mut parameters: Vec<(String, Amf0Value)> = Vec::new();
+        if let Some(id) = self.event_id {
+            parameters.push(("event_id".into(), Amf0Value::Number(f64::from(id))));
+        }
+        parameters.push((
+            "cue".into(),
+            Amf0Value::string(match self.kind {
+                CueKind::Out => "out",
+                CueKind::In => "in",
+                CueKind::Other => "other",
+            }),
+        ));
+        if let Some(ms) = self.duration_ms {
+            parameters.push(("duration".into(), Amf0Value::Number(f64::from(ms) / 1000.0)));
+        }
+        parameters.push(("immediate".into(), Amf0Value::Boolean(self.immediate)));
+        parameters.push(("scte35".into(), Amf0Value::string(base64(&self.section))));
+        DataMessage::Other {
+            name: "onCuePoint".into(),
+            values: vec![Amf0Value::Object(vec![
+                ("name".into(), Amf0Value::string("scte35")),
+                ("type".into(), Amf0Value::string("event")),
+                ("time".into(), Amf0Value::Number(time)),
+                ("parameters".into(), Amf0Value::Object(parameters)),
+            ])],
+        }
+    }
 }
 
 /// Whether the stream can be sent.
@@ -246,6 +316,19 @@ impl Clock {
         ext
     }
 
+    /// The millisecond value of the 90 kHz time stamp `raw` on the timeline of the frames
+    /// (extrapolated from the latest frame of the video, else the audio track).
+    fn splice_ms(&self, raw: u64) -> Option<u32> {
+        let (last_raw, last_ext) = self.tracks[0].or(self.tracks[1])?;
+        let ext = last_ext + signed33(raw.wrapping_sub(last_raw));
+        Some(u32::try_from(ext.max(0) / 90).unwrap_or(u32::MAX))
+    }
+
+    /// The largest millisecond value handed out so far.
+    fn now_ms(&self) -> u32 {
+        u32::try_from(self.last_ms.into_iter().max().unwrap_or(0).max(0)).unwrap_or(u32::MAX)
+    }
+
     /// The millisecond value of a place, never smaller than the track's previous one.
     fn ms(&mut self, t: usize, ext: i64) -> u32 {
         let ms = (ext.max(0) / 90).max(self.last_ms[t]);
@@ -270,6 +353,9 @@ pub(crate) struct Converter {
     /// Only the PAT and PMT are followed (no connection to send to).
     idle: bool,
     pes: Vec<Pes>,
+    /// Finds the SCTE-35 cues of the stream (set with [`Self::with_cues`]).
+    cues: Option<CueTracker>,
+    cue_buf: Vec<SegmentCue>,
     /// Video frames converted since creation.
     pub(crate) video_frames: u64,
     /// Audio frames converted since creation.
@@ -298,10 +384,19 @@ impl Converter {
             started: false,
             idle: false,
             pes: Vec::new(),
+            cues: None,
+            cue_buf: Vec::new(),
             video_frames: 0,
             audio_frames: 0,
             sequence_headers: 0,
         }
+    }
+
+    /// The same converter, sending the SCTE-35 cues of the stream as [`Tag::Cue`].
+    #[must_use]
+    pub(crate) fn with_cues(mut self, on: bool) -> Self {
+        self.cues = on.then(CueTracker::new);
+        self
     }
 
     /// Whether the stream can be sent, as far as the PMT says.
@@ -339,6 +434,23 @@ impl Converter {
 
     /// Feeds whole TS packets; the tags that became ready are appended to `out`.
     pub(crate) fn push(&mut self, data: &[u8], out: &mut Vec<Tag>) {
+        if let Some(tracker) = &mut self.cues {
+            tracker.push(data, &mut self.cue_buf);
+            if !self.cue_buf.is_empty() {
+                let cues = std::mem::take(&mut self.cue_buf);
+                if self.started && !self.idle {
+                    let ts = self.clock.now_ms();
+                    for cue in &cues {
+                        out.push(Tag::Cue {
+                            ts,
+                            cue: self.cue_point(cue),
+                        });
+                    }
+                }
+                self.cue_buf = cues;
+                self.cue_buf.clear();
+            }
+        }
         for raw in data.as_chunks::<TS_PACKET_SIZE>().0 {
             let pid = (u16::from(raw[1] & 0x1F) << 8) | u16::from(raw[2]);
             if self.psi.is_psi_pid(pid) {
@@ -353,6 +465,28 @@ impl Converter {
             }
             self.demux.push(raw, &mut self.pes);
             self.drain(out);
+        }
+    }
+
+    fn cue_point(&self, cue: &SegmentCue) -> CuePoint {
+        let (kind, duration_ms) = match cue.kind {
+            Some(Cue::Out { duration }) => (
+                CueKind::Out,
+                duration.map(|d| u32::try_from(d / 90).unwrap_or(u32::MAX)),
+            ),
+            Some(Cue::In) => (CueKind::In, None),
+            None => (CueKind::Other, None),
+        };
+        CuePoint {
+            time_ms: self
+                .clock
+                .splice_ms(cue.pts)
+                .unwrap_or_else(|| self.clock.now_ms()),
+            event_id: cue.event_id,
+            kind,
+            duration_ms,
+            immediate: cue.immediate,
+            section: cue.raw.clone(),
         }
     }
 
@@ -686,6 +820,70 @@ mod tests {
         let mut out = Vec::new();
         c.push(&fixture(name), &mut out);
         (c, out)
+    }
+
+    #[test]
+    fn scte35_cues_become_cue_points_on_the_timeline_of_the_frames() {
+        let mut c = Converter::new().with_cues(true);
+        let mut tags = Vec::new();
+        // The fixture is cut into small pieces, as the bus delivers it.
+        let data = fixture("scte35_spts.ts");
+        for piece in data.chunks(7 * TS_PACKET_SIZE) {
+            c.push(piece, &mut tags);
+        }
+        let cues: Vec<&CuePoint> = tags
+            .iter()
+            .filter_map(|t| match t {
+                Tag::Cue { cue, .. } => Some(cue),
+                _ => None,
+            })
+            .collect();
+        assert!(!cues.is_empty());
+        let find = |id: u32, kind: CueKind| {
+            cues.iter()
+                .find(|c| c.event_id == Some(id) && c.kind == kind)
+                .copied()
+        };
+        let (Some(cue_in), Some(cue_out)) = (find(100, CueKind::In), find(200, CueKind::Out))
+        else {
+            panic!("{cues:?}");
+        };
+        // The splice points of the fixture: 667920 and 847920 on the 90 kHz clock.
+        assert_eq!(cue_out.time_ms - cue_in.time_ms, 2000);
+        assert_eq!(cue_out.duration_ms, Some(2000));
+        assert!(!cue_out.immediate);
+        // The data message carries the time in seconds, rebased for a later player.
+        let DataMessage::Other { name, values } = cue_out.data(1000) else {
+            panic!("data message");
+        };
+        assert_eq!(name, "onCuePoint");
+        let Amf0Value::Object(o) = &values[0] else {
+            panic!("{values:?}");
+        };
+        let time = o
+            .iter()
+            .find(|(k, _)| k == "time")
+            .unwrap()
+            .1
+            .as_number()
+            .unwrap();
+        assert!((time - (f64::from(cue_out.time_ms) - 1000.0) / 1000.0).abs() < 1e-9);
+        // Cues come after the frames that were converted before them: the tag order is
+        // the order of the stream, and nothing is sent before the start.
+        let first_cue = tags
+            .iter()
+            .position(|t| matches!(t, Tag::Cue { .. }))
+            .unwrap();
+        let first_video = tags
+            .iter()
+            .position(|t| matches!(t, Tag::Video { .. }))
+            .unwrap();
+        assert!(first_video < first_cue);
+        // Without `with_cues` there are none.
+        let mut plain = Converter::new();
+        let mut tags = Vec::new();
+        plain.push(&data, &mut tags);
+        assert!(!tags.iter().any(|t| matches!(t, Tag::Cue { .. })));
     }
 
     #[test]

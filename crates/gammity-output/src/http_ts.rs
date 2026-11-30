@@ -350,6 +350,7 @@ pub struct PlayRegistry {
     previews: PreviewRegistry,
     pushes: PushRegistry,
     sessions: SessionRegistry,
+    rtmp: gammity_core::rtmp_play::RtmpPlayRegistry,
 }
 
 impl PlayRegistry {
@@ -364,7 +365,22 @@ impl PlayRegistry {
             previews: PreviewRegistry::default(),
             pushes: PushRegistry::default(),
             sessions,
+            rtmp: gammity_core::rtmp_play::RtmpPlayRegistry::default(),
         }
+    }
+
+    /// The registry of the RTMP server, where the RTMP listener outputs register their play
+    /// name.
+    pub fn rtmp(&self) -> &gammity_core::rtmp_play::RtmpPlayRegistry {
+        &self.rtmp
+    }
+
+    /// The same registry with the RTMP registry of the process (the one its RTMP server
+    /// admits players from).
+    #[must_use]
+    pub fn with_rtmp(mut self, rtmp: gammity_core::rtmp_play::RtmpPlayRegistry) -> Self {
+        self.rtmp = rtmp;
+        self
     }
 
     /// The status of the HTTP pushes of the running outputs.

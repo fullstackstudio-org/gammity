@@ -14,10 +14,10 @@ use crate::{
         AuthBackend, Config, CountryRules, EpgChannels, EpgDefaults, EpgExport, EpgServices,
         EpgSource, EpgSourceType, FileInput, HlsContainer, HlsInput, HlsLowLatency, HlsOutput,
         HttpAuthBackend, HttpInput, Input, ListenerRole, MiddlewareAuthBackend, Output, PidLayout,
-        PlayPolicy, PlayRequire, PreviewMode, Processing, Promo, PsiMode, RtspInput, RtspTransport,
-        SCHEMA_VERSION, ServiceInfo, SrtInput, SrtMode, SrtOutput, StaticAuthBackend, Stream,
-        StreamEpg, SubtitleFormat, SubtitleInsert, SubtitleTrack, SubtitleTracks, Subtitles,
-        UdpInput, UdpOutput,
+        PlayPolicy, PlayRequire, PreviewMode, Processing, Promo, PsiMode, RtmpOutputMode,
+        RtspInput, RtspTransport, SCHEMA_VERSION, ServiceInfo, SrtInput, SrtMode, SrtOutput,
+        StaticAuthBackend, Stream, StreamEpg, SubtitleFormat, SubtitleInsert, SubtitleTrack,
+        SubtitleTracks, Subtitles, UdpInput, UdpOutput,
     },
     secret::{Secret, SecretKind},
 };
@@ -1233,7 +1233,7 @@ impl Validator {
                 let kind = match o {
                     Output::Udp(_) => "udp",
                     Output::Srt(srt) if srt.mode == SrtMode::Caller => "srt caller",
-                    Output::Rtmp(_) => "rtmp",
+                    Output::Rtmp(r) if r.mode == RtmpOutputMode::Push => "rtmp",
                     Output::HttpPush(_) => "http_push",
                     Output::Hls(h) if h.push.is_some() => "hls push",
                     Output::Dash(d) if d.push.is_some() => "dash push",
