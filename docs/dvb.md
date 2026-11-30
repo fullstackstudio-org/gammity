@@ -32,6 +32,9 @@ Everything is configured in the config file or in the dashboard (Adapters); the 
 LNB, DiSEqC and Unicable settings only apply to the satellite systems; the other systems reject them. T2-MI is not
 supported.
 
+LNB and DiSEqC settings only apply to the satellite systems; the other systems reject them. Unicable (EN 50494)
+is not supported. T2-MI feeds are handled with the `t2mi` setting (see [T2-MI](#t2-mi)).
+
 ## Configuration
 
 ### DVB-S2 with an LNB and a DiSEqC switch
@@ -180,9 +183,73 @@ the rest out to let the frontend detect them. Use `plp_id` for a multiplex with 
 | `dvr_buffer_kb` | `4096` | Size of the kernel buffer of the DVR device. |
 | `descramble` | none | Default descrambling of the adapter's `dvb` inputs (`biss`, `biss_e`, `ci`); see [cas.md](cas.md). |
 | `ci` | none | The CAM in the CI slot (`device`, `max_services`, `ca_delay_s`); without it `/dev/dvb/adapterN/caM` is never opened. See [cas.md](cas.md#dvb-ci). |
+| `t2mi` | none | Take the inner stream of one PLP out of a T2-MI feed, `{ "pid", "plp" }`; see [T2-MI](#t2-mi). Not allowed on `ci` adapters. |
 | `multiplex`, `bitrate_mbps` | none | `ci` adapters only: the multiplex written through the card and the most the card takes. |
 
 Two adapters cannot use the same frontend or the same `device_path`; the config is refused and the message names the other entry.
+
+## T2-MI
+
+A DVB-T2 multiplex is sometimes delivered as a T2-MI feed (ETSI TS 102 773): the baseband frames of the
+multiplex travel inside an ordinary transport stream, on one PID of it, and the transport stream you want is the
+one inside a PLP. gammity takes it out itself. `t2mi` on an adapter or on a `udp`, `http`, `srt` or `file`
+input makes the source publish the inner transport stream of one PLP instead of the outer one.
+
+```json
+{
+  "adapters": [
+    { "id": "t2mi", "tune": { "system": "dvbs2", "frequency_mhz": 11778, "polarization": "h", "symbol_rate": 30000 },
+      "t2mi": { "pid": 4096, "plp": 0 } }
+  ],
+  "streams": [
+    { "id": "from-ip",
+      "inputs": [{ "id": "feed", "type": "udp", "address": "239.255.0.1", "port": 1234,
+                   "t2mi": { "pid": 4096, "plp": 0 } }],
+      "outputs": [{ "id": "ts", "type": "http_ts" }] }
+  ]
+}
+```
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `t2mi.pid` | required | PID of the outer transport stream that carries the T2-MI packets, 32 to 8190. |
+| `t2mi.plp` | `0` | PLP to extract, 0 to 255. |
+
+What you get:
+
+- Normal mode (CRC-8 in the sync byte position) and high efficiency mode, with or without ISSY and null packet
+  deletion (deleted null packets are put back), and user packets that are split over two baseband frames.
+  Other T2-MI packet types (L1, timestamps, ...) are counted and skipped.
+- The inner stream is what the source puts on the bus: an `http_ts` output, the analyzer, the PSI and the program
+  selection (`pnr`) all see the inner services. The packets are cut in chunks of at most 7 packets as for every
+  other source. A source without `t2mi` is not touched.
+- On an adapter the hardware filter passes only the PAT and the `t2mi.pid` (or everything with `pid_filter: "off"`
+  while a stream reads it): the subscribers' programs are inside the inner stream and cannot be filtered by the
+  card. The service list of the adapter, a `current` scan and the SI monitor read the inner stream. The outer
+  PMT is not read: the PID is configured, not discovered.
+- Two inputs with the same address but another `t2mi` are two sources; the same address with the same `t2mi`
+  shares one source.
+- A changed `t2mi` on an adapter retunes it (the tables of the inner stream replace those of the outer one); on an
+  input it restarts the stream.
+- `file` inputs are paced on the PCR of the inner stream.
+- A scan (`nit` or `list`) of an adapter with `t2mi` reads every transponder it visits as T2-MI on the same PID;
+  scan such an adapter with `current` or with a list of T2-MI transponders only.
+
+The status (adapter page, input panel of the stream page, `GET /adapters/{id}`, the stream detail) shows the
+PLPs seen in the feed with their frame counts, the T2-MI packets that passed their CRC-32, CRC errors, gaps in
+the T2-MI packet counter (with the packets lost), dropped outer packets and baseband frames, and the inner packets
+delivered. When the selected PLP is not among the PLPs seen, the setting is wrong; when the PID carries no T2-MI
+packets at all, the panel says so.
+
+**Untested on real feeds and hardware.** No T2-MI feed or T2-MI capable hardware was available when this was
+written. The decapsulator is built from ETSI TS 102 773 and EN 302 755 and tested with a synthetic encapsulator
+(round trips in both modes, several PLPs, split packets, corrupted and lost packets), and the high efficiency
+mode without ISSY and null packet deletion is cross-checked against TSDuck (`scripts/t2mi-crosscheck.sh`, see
+[testing.md](testing.md)). The width of the ISSY field and the CRC-8 chaining across deleted null packets follow
+a reading of the standard that no independent decoder confirmed. The adapter path (Linux DVB device) is exercised
+with the fake backend only. Before relying on it, try it against your own feed: if `crc_errors` stays 0, the
+PLP list matches your multiplex and the inner stream shows its services without continuity errors, it works for
+that feed; if not, please report the feed's settings (never the stream itself).
 
 ## PID filter modes
 

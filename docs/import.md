@@ -174,7 +174,8 @@ converts such an entry into one normal stream:
 | `#cam` (no value, DVB input) | `descramble: { "type": "ci" }` and the adapter's `ci` section |
 | `#biss=<key>`, `#no_checksum` | `descramble: { "type": "biss", "key", "checksum": "none" }` |
 | `#no_analyze`, `#sync`, `#no_sync`, `#buffer_time`, `#bitrate_limit`, `#no_reload`, `#order`, `#pass_data`, `#debug` | info: not needed in gammity |
-| `t2mi://`, `#t2mi` | unsupported: decapsulate T2-MI upstream |
+| `#t2mi_pid=<pid>`, `#t2mi=<pid>`, `#plp=` (udp, http, srt, file) | `t2mi: { "pid", "plp" }` (warning: only tested with synthetic streams); without a PID, or on a `dvb://` input, the input is not imported: set `t2mi` on the input or the adapter by hand |
+| `t2mi://` | unsupported: set `t2mi` on the adapter or input that carries the feed |
 | `#cas` | unsupported (`processing.ca: "pass"` forwards CA signalling) |
 
 A softcam that is not defined (or could not be converted) leaves the input without descrambling,
@@ -257,7 +258,7 @@ imported config never opens a login that someone could guess.
 | `settings.http_keep_active` | the default of the streams' `http_keep_active` |
 | `log`, `interface`, `gid`, `servers`, `xmltv_address`, `tsdb_interval` | info: not converted |
 | `cas` (Simulcrypt) | unsupported: configure `cas` and `scramble` by hand ([cas.md](cas.md)) |
-| `make_t2mi_decap` | unsupported |
+| `make_t2mi_decap` | unsupported, with the suggestion to set `t2mi` on the adapter or input (see [dvb.md](dvb.md#t2-mi)) |
 
 The converted config has no `http.listeners`; a standalone import therefore warns that the API
 and dashboard would be unreachable. Add a listener, or merge the import into your existing config.

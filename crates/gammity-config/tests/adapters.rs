@@ -935,6 +935,78 @@ fn ci_config() -> serde_json::Value {
 }
 
 #[test]
+fn t2mi_on_an_adapter_and_on_network_inputs() {
+    // Valid on a linux adapter; the plp defaults to 0 and is left out when written back.
+    let c = sat_with(|a| a["t2mi"] = json!({ "pid": 4096 }));
+    assert_valid(&c);
+    let config = parse_value(&c).unwrap();
+    let t = config.adapters[0].t2mi.unwrap();
+    assert_eq!((t.pid, t.plp), (4096, 0));
+    let written = serde_json::to_value(&config).unwrap();
+    assert_eq!(written["adapters"][0]["t2mi"], json!({ "pid": 4096 }));
+
+    // The PID range: 32 to 8190.
+    for pid in [0, 31, 8191, 9000] {
+        let c = sat_with(|a| a["t2mi"] = json!({ "pid": pid, "plp": 1 }));
+        assert_error(&c, "adapters[0].t2mi.pid", "between 32 and 8190");
+    }
+    for pid in [32, 8190] {
+        assert_valid(&sat_with(|a| a["t2mi"] = json!({ "pid": pid })));
+    }
+    // The plp is a byte and unknown keys are refused.
+    let (path, _) = parse_error(&sat_with(|a| a["t2mi"] = json!({ "pid": 100, "plp": 256 })));
+    assert!(path.contains("t2mi"), "{path}");
+    let (path, _) = parse_error(&sat_with(|a| {
+        a["t2mi"] = json!({ "pid": 100, "mode": "x" })
+    }));
+    assert!(path.contains("t2mi"), "{path}");
+
+    // Network and file inputs take it as well; the others do not know the key.
+    for input in [
+        json!({ "id": "n", "type": "udp", "address": "239.255.1.1", "port": 5000 }),
+        json!({ "id": "n", "type": "http", "url": "http://example.test/feed.ts" }),
+        json!({ "id": "n", "type": "srt", "mode": "caller", "host": "198.51.100.7", "port": 9000 }),
+        json!({ "id": "n", "type": "file", "path": "/srv/feed.ts" }),
+    ] {
+        let mut ok = base();
+        let mut with_t2mi = input;
+        with_t2mi["t2mi"] = json!({ "pid": 4096, "plp": 3 });
+        ok["streams"][0]["inputs"] = json!([with_t2mi.clone()]);
+        assert_valid(&ok);
+        let config = parse_value(&ok).unwrap();
+        let t = config.streams[0].inputs[0].t2mi().unwrap();
+        assert_eq!((t.pid, t.plp), (4096, 3));
+
+        with_t2mi["t2mi"]["pid"] = json!(5);
+        let mut bad = base();
+        bad["streams"][0]["inputs"] = json!([with_t2mi]);
+        assert_error(&bad, "streams[0].inputs[0].t2mi.pid", "between 32 and 8190");
+    }
+    let mut hls = base();
+    hls["streams"][0]["inputs"] = json!([{ "id": "h", "type": "hls", "url": "http://example.test/a.m3u8", "t2mi": { "pid": 100 } }]);
+    assert!(parse_value(&hls).is_err(), "hls has no t2mi");
+}
+
+#[test]
+fn t2mi_is_not_allowed_on_a_ci_adapter() {
+    let mut c = ci_config();
+    c["adapters"][0]["t2mi"] = json!({ "pid": 4096 });
+    assert_error(&c, "adapters[0].t2mi", "not allowed on a ci adapter");
+}
+
+#[test]
+fn a_changed_t2mi_setting_retunes_the_adapter() {
+    let with_t2mi = |a: &mut Value| a["t2mi"] = json!({ "pid": 4096, "plp": 0 });
+    assert_eq!(change_of(with_t2mi), Some(AdapterChange::Retune));
+    let old = parse_config(json!([adapter_json(with_t2mi)]));
+    let new = parse_config(json!([adapter_json(
+        |a| a["t2mi"] = json!({ "pid": 4096, "plp": 1 })
+    )]));
+    assert_eq!(diff(&old, &new).adapter("a1"), Some(AdapterChange::Retune));
+    assert_eq!(diff(&old, &old.clone()).adapter("a1"), None);
+}
+
+#[test]
 fn a_ci_adapter_reads_a_multiplex_and_needs_no_tuning() {
     let c = ci_config();
     support::assert_valid(&c);

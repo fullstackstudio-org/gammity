@@ -773,6 +773,50 @@ pub struct InputInfo {
     /// Descrambling of this input, when it has `descramble`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub descramble: Option<DescrambleInfo>,
+    /// T2-MI decapsulation of this input, when it has `t2mi`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub t2mi: Option<T2miInfo>,
+}
+
+/// The T2-MI decapsulation of a source (an adapter or a udp, http, srt or file input with a
+/// `t2mi` setting): the counters since the source started and the PLPs seen in the feed.
+/// Untested on real feeds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct T2miInfo {
+    /// The PID of the outer stream that carries the T2-MI packets.
+    pub pid: u16,
+    /// The PLP that is extracted.
+    pub plp: u8,
+    /// The PLPs seen in baseband frames, sorted by id. When `plp` is not among them, the
+    /// setting is wrong.
+    pub plps: Vec<T2miPlp>,
+    /// Packets of the T2-MI PID received.
+    pub ts_packets: u64,
+    /// Packets of the T2-MI PID dropped (continuity jump, transport error).
+    pub ts_errors: u64,
+    /// T2-MI packets that passed the CRC-32.
+    pub t2mi_packets: u64,
+    /// T2-MI packets whose CRC-32 failed.
+    pub crc_errors: u64,
+    /// Times the T2-MI packet counter did not continue.
+    pub count_gaps: u64,
+    /// T2-MI packets lost, as the packet counter jumps tell.
+    pub lost_packets: u64,
+    /// Baseband frames of the selected PLP that were decoded.
+    pub frames: u64,
+    /// Baseband frames dropped for a header error or an unsupported format.
+    pub bad_frames: u64,
+    /// Inner transport stream packets delivered.
+    pub inner_packets: u64,
+}
+
+/// A PLP seen in a T2-MI feed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct T2miPlp {
+    /// PLP id.
+    pub plp: u8,
+    /// Baseband frames seen.
+    pub frames: u64,
 }
 
 /// Health of an input as the failover controller sees it.
@@ -2461,6 +2505,9 @@ pub struct AdapterStatusInfo {
     /// The CI module, for adapters with an enabled `ci` section and `ci` adapters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ci: Option<AdapterCi>,
+    /// The T2-MI decapsulation, for adapters with a `t2mi` setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t2mi: Option<T2miInfo>,
     /// The Unicable setup, for adapters behind a Unicable LNB or multiswitch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unicable: Option<AdapterUnicable>,

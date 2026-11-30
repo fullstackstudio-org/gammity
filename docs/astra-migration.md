@@ -58,6 +58,7 @@ canonical form and win over URL options.
 | SRT `#latency=`, `#passphrase=`, `#streamid=`, `#packetfilter=`, `#statsout=` | `latency_ms`, `passphrase`, `streamid`, `packetfilter`, `statsout_s` | |
 | `file://` | `{ "type": "file", "path": ..., "loop": true }` | paced on the PCR, continuous counters at the wrap |
 | `dvb://<adapter>` | `{ "type": "dvb", "adapter": "<id>" }` | |
+| T2-MI (`make_t2mi_decap`, `t2mi://`, `#t2mi_pid=`) | `t2mi: { "pid", "plp" }` on the adapter or on a `udp`, `http`, `srt` or `file` input | gammity decapsulates inside the source ([dvb.md](dvb.md#t2-mi)); the importer converts `#t2mi_pid=` and `#plp=` on network and file inputs and points at the setting for the rest. Untested on real feeds |
 | RTSP | `{ "type": "rtsp", ... }` | when the RTSP input is part of your build; see the input reference |
 | Image to Stream | `{ "type": "image", "path": ..., "text": "No signal" }` | rendered once by ffmpeg, then looped on a continuous clock ([operations.md](operations.md#no-signal-slate-the-image-input)) |
 

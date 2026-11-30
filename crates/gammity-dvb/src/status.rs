@@ -126,6 +126,8 @@ pub struct AdapterStatus {
     pub dvr_overflows: u64,
     /// The CI module, for adapters with an enabled `ci` section.
     pub ci: Option<CiStatus>,
+    /// The T2-MI decapsulation, for adapters with a `t2mi` setting.
+    pub t2mi: Option<gammity_core::T2miReport>,
     /// The Unicable setup, for adapters behind a Unicable LNB or multiswitch.
     pub unicable: Option<UnicableStatus>,
 }
@@ -249,6 +251,7 @@ impl AdapterStatus {
             dvr_overflows: 0,
             ci: None,
             unicable: None,
+            t2mi: None,
         }
     }
 }

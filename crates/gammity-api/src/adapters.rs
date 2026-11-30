@@ -129,6 +129,7 @@ pub fn status_info(status: &AdapterStatus) -> AdapterStatusInfo {
                 user_band_mhz: u.user_band_mhz,
                 last_command: u.last_command.clone(),
             }),
+        t2mi: status.t2mi.as_ref().map(crate::convert::t2mi_info),
     }
 }
 
@@ -191,6 +192,7 @@ fn idle_status(adapter: &Adapter) -> AdapterStatusInfo {
         dvr_overflows: 0,
         ci: None,
         unicable: None,
+        t2mi: None,
     }
 }
 

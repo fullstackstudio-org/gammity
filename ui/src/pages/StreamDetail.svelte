@@ -26,6 +26,7 @@
   import Chart, { type ChartSeries } from '../lib/components/Chart.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
   import DescramblePanel from '../lib/components/DescramblePanel.svelte';
+  import T2miPanel from '../lib/components/T2miPanel.svelte';
   import EditBar from '../lib/components/EditBar.svelte';
   import EditNotices from '../lib/components/EditNotices.svelte';
   import Icon from '../lib/components/Icon.svelte';
@@ -688,6 +689,9 @@
           {/each}
         {/if}
         {#if detail}
+          {#each detail.inputs.filter((i) => i.t2mi) as input (input.id)}
+            {#if input.t2mi}<T2miPanel t2mi={input.t2mi} subject="input {input.id}" />{/if}
+          {/each}
           {#each detail.inputs.filter((i) => i.descramble) as input (input.id)}
             {#if input.descramble}<DescramblePanel input={input.id} d={input.descramble} active={input.active} />{/if}
           {/each}

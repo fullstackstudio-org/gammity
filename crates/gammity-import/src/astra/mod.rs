@@ -431,8 +431,8 @@ fn lua_call(
         }
         "make_t2mi_decap" => {
             report
-                .unsupported(&path, "T2-MI decapsulation is not supported by gammity")
-                .hint("decapsulate T2-MI upstream (for example with TSDuck `t2mi`) and feed gammity the inner transport stream");
+                .unsupported(&path, "`make_t2mi_decap` is not converted: gammity decapsulates T2-MI inside the source")
+                .hint("set `t2mi: { \"pid\": ..., \"plp\": ... }` on the adapter (`adapters[].t2mi`) or on the udp, http, srt or file input that carries the T2-MI feed");
             true
         }
         "cccam" | "camd35" | "cs378x" => {

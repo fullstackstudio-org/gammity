@@ -292,6 +292,8 @@ export interface AdapterStatusInfo {
   state: AdapterRunState;
   /** Sources attached to the adapter (all streams of an adapter share one source). */
   subscribers: number;
+  /** The T2-MI decapsulation, for adapters with a `t2mi` setting. */
+  t2mi?: T2miInfo | null;
   /** The Unicable setup, for adapters behind a Unicable LNB or multiswitch. */
   unicable?: AdapterUnicable | null;
 }
@@ -1717,6 +1719,8 @@ export interface InputInfo {
   running: boolean;
   /** Data arrives on this input. */
   signal: boolean;
+  /** T2-MI decapsulation of this input, when it has `t2mi`. */
+  t2mi?: T2miInfo | null;
   /** Address, URL (without credentials) or path. */
   target?: string | null;
 }
@@ -3697,6 +3701,45 @@ export interface SystemStats {
   update?: UpdateNotice | null;
   /** Seconds since gammity started. */
   uptime_s: number;
+}
+
+/** The T2-MI decapsulation of a source (an adapter or a udp, http, srt or file input with a
+ * `t2mi` setting): the counters since the source started and the PLPs seen in the feed.
+ * Untested on real feeds. */
+export interface T2miInfo {
+  /** Baseband frames dropped for a header error or an unsupported format. */
+  bad_frames: number;
+  /** Times the T2-MI packet counter did not continue. */
+  count_gaps: number;
+  /** T2-MI packets whose CRC-32 failed. */
+  crc_errors: number;
+  /** Baseband frames of the selected PLP that were decoded. */
+  frames: number;
+  /** Inner transport stream packets delivered. */
+  inner_packets: number;
+  /** T2-MI packets lost, as the packet counter jumps tell. */
+  lost_packets: number;
+  /** The PID of the outer stream that carries the T2-MI packets. */
+  pid: number;
+  /** The PLP that is extracted. */
+  plp: number;
+  /** The PLPs seen in baseband frames, sorted by id. When `plp` is not among them, the
+   * setting is wrong. */
+  plps: T2miPlp[];
+  /** T2-MI packets that passed the CRC-32. */
+  t2mi_packets: number;
+  /** Packets of the T2-MI PID dropped (continuity jump, transport error). */
+  ts_errors: number;
+  /** Packets of the T2-MI PID received. */
+  ts_packets: number;
+}
+
+/** A PLP seen in a T2-MI feed. */
+export interface T2miPlp {
+  /** Baseband frames seen. */
+  frames: number;
+  /** PLP id. */
+  plp: number;
 }
 
 /** Modulation of a terrestrial channel. */

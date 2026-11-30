@@ -32,6 +32,7 @@
   import Icon from '../lib/components/Icon.svelte';
   import Meter from '../lib/components/Meter.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
+  import T2miPanel from '../lib/components/T2miPanel.svelte';
   import Tabs from '../lib/components/Tabs.svelte';
   import AdvancedJson from '../lib/components/AdvancedJson.svelte';
   import EditBar from '../lib/components/EditBar.svelte';
@@ -423,6 +424,8 @@
         </div>
       </section>
 
+        {#if status.t2mi}<T2miPanel t2mi={status.t2mi} subject="adapter {id}" />{/if}
+
         {#if status.ci}
         {@const ci = status.ci}
         <section class="panel" aria-label="CI module">
@@ -507,6 +510,9 @@
               <Field node={s.props.frontend} bind:value={s.draft.frontend} path="frontend" />
               <Field node={s.props.device_path} bind:value={s.draft.device_path} path="device_path" />
             </div>
+          </SettingsPanel>
+          <SettingsPanel title="T2-MI" intro="For a transponder that carries a T2-MI feed: take the inner stream of one PLP out of it. The services of this adapter are then those of the inner stream. Not verified on real hardware.">
+            <Field node={s.props.t2mi} bind:value={s.draft.t2mi} path="t2mi" label="T2-MI decapsulation" />
           </SettingsPanel>
         {/if}
       {/snippet}

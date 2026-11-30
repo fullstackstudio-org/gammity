@@ -958,6 +958,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "t2mi": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/T2miInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The T2-MI decapsulation, for adapters with a `t2mi` setting."
+        },
         "unicable": {
           "anyOf": [
             {
@@ -5588,6 +5599,17 @@
         "signal": {
           "description": "Data arrives on this input.",
           "type": "boolean"
+        },
+        "t2mi": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/T2miInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "T2-MI decapsulation of this input, when it has `t2mi`."
         },
         "target": {
           "description": "Address, URL (without credentials) or path.",
@@ -12361,6 +12383,124 @@
         "sessions",
         "in_bps",
         "out_bps"
+      ],
+      "type": "object"
+    },
+    "T2miInfo": {
+      "description": "The T2-MI decapsulation of a source (an adapter or a udp, http, srt or file input with a\n`t2mi` setting): the counters since the source started and the PLPs seen in the feed.\nUntested on real feeds.",
+      "properties": {
+        "bad_frames": {
+          "description": "Baseband frames dropped for a header error or an unsupported format.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "count_gaps": {
+          "description": "Times the T2-MI packet counter did not continue.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "crc_errors": {
+          "description": "T2-MI packets whose CRC-32 failed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "frames": {
+          "description": "Baseband frames of the selected PLP that were decoded.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "inner_packets": {
+          "description": "Inner transport stream packets delivered.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lost_packets": {
+          "description": "T2-MI packets lost, as the packet counter jumps tell.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pid": {
+          "description": "The PID of the outer stream that carries the T2-MI packets.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "plp": {
+          "description": "The PLP that is extracted.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "plps": {
+          "description": "The PLPs seen in baseband frames, sorted by id. When `plp` is not among them, the\nsetting is wrong.",
+          "items": {
+            "$ref": "#/$defs/T2miPlp"
+          },
+          "type": "array"
+        },
+        "t2mi_packets": {
+          "description": "T2-MI packets that passed the CRC-32.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ts_errors": {
+          "description": "Packets of the T2-MI PID dropped (continuity jump, transport error).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ts_packets": {
+          "description": "Packets of the T2-MI PID received.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pid",
+        "plp",
+        "plps",
+        "ts_packets",
+        "ts_errors",
+        "t2mi_packets",
+        "crc_errors",
+        "count_gaps",
+        "lost_packets",
+        "frames",
+        "bad_frames",
+        "inner_packets"
+      ],
+      "type": "object"
+    },
+    "T2miPlp": {
+      "description": "A PLP seen in a T2-MI feed.",
+      "properties": {
+        "frames": {
+          "description": "Baseband frames seen.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "plp": {
+          "description": "PLP id.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "plp",
+        "frames"
       ],
       "type": "object"
     },

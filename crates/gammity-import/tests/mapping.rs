@@ -480,6 +480,48 @@ make_channel({ name = "One", input = { "dvb://sat#pnr=1&cam=cam" }, output = { "
 }
 
 #[test]
+fn t2mi_options_become_the_t2mi_setting_of_network_and_file_inputs() {
+    let r = import(&stream(
+        &[
+            "udp://239.255.1.1:5000#t2mi_pid=4096&plp=2",
+            "http://cdn.example.com/feed.ts#t2mi_pid=100",
+            "file:///srv/feed.ts#t2mi=4096",
+        ],
+        &[],
+    ));
+    let inputs = &config(&r)["streams"][0]["inputs"];
+    assert_eq!(inputs[0]["t2mi"], json!({ "pid": 4096, "plp": 2 }));
+    assert_eq!(inputs[1]["t2mi"], json!({ "pid": 100 }));
+    assert_eq!(inputs[2]["t2mi"], json!({ "pid": 4096 }));
+    assert!(has(&r, ReportSeverity::Warning, "synthetic streams"));
+    // Nothing of the options is left over as "not converted".
+    assert!(!has(&r, ReportSeverity::Unsupported, "input option"));
+}
+
+#[test]
+fn t2mi_without_a_pid_or_on_a_dvb_input_is_not_imported() {
+    let r = import(&stream(
+        &["udp://239.255.1.1:5000#t2mi", "udp://239.255.1.2:5000"],
+        &[],
+    ));
+    let inputs = &config(&r)["streams"][0]["inputs"];
+    assert_eq!(inputs.as_array().unwrap().len(), 1, "{inputs}");
+    assert!(has(&r, ReportSeverity::Unsupported, "needs the PID"));
+
+    let source = json!({
+        "dvb_tune": [ { "id": "sat", "type": "S2", "tp": "11778:v:27500", "lof1": 9750 } ],
+        "make_stream": [ { "id": "s", "name": "S",
+            "input": ["dvb://sat#t2mi_pid=4096", "udp://239.255.1.2:5000"] } ],
+    });
+    let r = import(&source);
+    assert!(has(
+        &r,
+        ReportSeverity::Unsupported,
+        "only converted on udp, http, srt and file"
+    ));
+}
+
+#[test]
 fn unreadable_input_is_an_error() {
     assert!(gammity_import::import(Platform::Astra, b"").is_err());
     let err = gammity_import::import(Platform::Astra, b"{ \"make_stream\": [ }").unwrap_err();

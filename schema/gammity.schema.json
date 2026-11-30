@@ -149,6 +149,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "t2mi": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/T2mi"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Take the inner transport stream out of a T2-MI feed: the tuned transponder carries T2-MI\non `pid` and the adapter delivers the stream of PLP `plp`. Not allowed on `ci` adapters.\nUntested on real hardware; see docs/dvb.md."
+        },
         "tune": {
           "anyOf": [
             {
@@ -4238,6 +4249,17 @@
                 "null"
               ]
             },
+            "t2mi": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/T2mi"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Take the inner transport stream out of a T2-MI feed on this input. Untested on real\nfeeds; see docs/dvb.md."
+            },
             "timeout_s": {
               "description": "Seconds without data before the input counts as failed. Default: 5.",
               "format": "uint32",
@@ -4326,6 +4348,17 @@
               "format": "uint32",
               "minimum": 0,
               "type": "integer"
+            },
+            "t2mi": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/T2mi"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Take the inner transport stream out of a T2-MI feed on this input. Untested on real\nfeeds; see docs/dvb.md."
             },
             "timeout_s": {
               "description": "Seconds without data before the input counts as failed. Default: 5.",
@@ -4601,6 +4634,17 @@
                 "string",
                 "null"
               ]
+            },
+            "t2mi": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/T2mi"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Take the inner transport stream out of a T2-MI feed on this input. Untested on real\nfeeds; see docs/dvb.md."
             },
             "timeout_s": {
               "description": "Seconds without data before the input counts as failed. Default: 5.",
@@ -4891,6 +4935,17 @@
                 "integer",
                 "null"
               ]
+            },
+            "t2mi": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/T2mi"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Take the inner transport stream out of a T2-MI feed on this input. Untested on real\nfeeds; see docs/dvb.md."
             },
             "timeout_s": {
               "description": "Seconds without data before the input counts as failed. Default: 5.",
@@ -9667,6 +9722,30 @@
           "type": "string"
         }
       ]
+    },
+    "T2mi": {
+      "additionalProperties": false,
+      "description": "Take the inner transport stream out of a T2-MI feed (ETSI TS 102 773): the source delivers\nthe stream that is carried in one PLP of a DVB-T2 multiplex instead of the outer stream.\n\nUntested on real feeds: only synthetic fixtures were available when this was written.",
+      "properties": {
+        "pid": {
+          "description": "PID of the outer transport stream that carries the T2-MI packets (32 to 8190).",
+          "format": "uint16",
+          "maximum": 8190,
+          "minimum": 32,
+          "type": "integer"
+        },
+        "plp": {
+          "description": "PLP to extract (0 to 255). Default: 0.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pid"
+      ],
+      "type": "object"
     },
     "TdtMode": {
       "description": "Handling of the time tables (TDT/TOT).",
