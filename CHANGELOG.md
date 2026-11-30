@@ -7,6 +7,23 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Added
+
+- Subscriber store (first part of subscribers and Xtream): `"subscribers": { "enabled": true }` opens a store of
+  subscriber accounts in `<data_dir>/subscribers/` (a snapshot plus an append log, files mode 0600, every change synced
+  before it is acknowledged, an interrupted write is dropped on the next start). `on_limit`, `recheck_s` and
+  `trial_hours` set how connection limits, re-checks and trials will behave. Managing subscribers and using them for
+  access follow in the next releases.
+- Low-latency HLS, first part: `"low_latency": { "part_ms": 500 }` on an `hls` output with TS segments also cuts
+  every segment into parts (a part ends at the first video frame at or after `part_ms`, radio at audio frames, and
+  always with its segment), served as `{sequence}.{part}.ts` and listed in a version 9 playlist with
+  `EXT-X-PART` (`INDEPENDENT=YES` from a keyframe), `EXT-X-PART-INF`, `EXT-X-SERVER-CONTROL`
+  (`CAN-BLOCK-RELOAD=YES`, `PART-HOLD-BACK`), `EXT-X-PRELOAD-HINT` and `EXT-X-PROGRAM-DATE-TIME`. Parts are slices
+  of the segment buffers (no copies); the parts of the open segment and of the newest three segments are kept.
+  Segment boundaries, files and the playlists of outputs without `low_latency` do not change. The validation
+  checks `part_ms` (200 to 2000, at most half of `segment_s`) and refuses `low_latency` together with
+  `encryption` or `container: "fmp4"`. Blocking playlist reloads follow. See docs/hls.md.
+
 ## [0.3.0] - 2026-11-30
 
 ### Added
@@ -49,20 +66,6 @@ All notable changes to gammity are documented in this file. The format is based 
   test encode per device and encoder with a 5 s timeout, and whether AV1 can be muxed into MPEG-TS; it needs no GPU,
   a failing device does not hide the others, and `POST .../refresh` probes again. Hardware paths are untested on
   hardware. See docs/transcoding.md and examples/transcode.json.
-- Subscriber store (first part of subscribers and Xtream): `"subscribers": { "enabled": true }` opens a store of
-  subscriber accounts in `<data_dir>/subscribers/` (a snapshot plus an append log, files mode 0600, every change synced
-  before it is acknowledged, an interrupted write is dropped on the next start). `on_limit`, `recheck_s` and
-  `trial_hours` set how connection limits, re-checks and trials will behave. Managing subscribers and using them for
-  access follow in the next releases.
-- Low-latency HLS, first part: `"low_latency": { "part_ms": 500 }` on an `hls` output with TS segments also cuts
-  every segment into parts (a part ends at the first video frame at or after `part_ms`, radio at audio frames, and
-  always with its segment), served as `{sequence}.{part}.ts` and listed in a version 9 playlist with
-  `EXT-X-PART` (`INDEPENDENT=YES` from a keyframe), `EXT-X-PART-INF`, `EXT-X-SERVER-CONTROL`
-  (`CAN-BLOCK-RELOAD=YES`, `PART-HOLD-BACK`), `EXT-X-PRELOAD-HINT` and `EXT-X-PROGRAM-DATE-TIME`. Parts are slices
-  of the segment buffers (no copies); the parts of the open segment and of the newest three segments are kept.
-  Segment boundaries, files and the playlists of outputs without `low_latency` do not change. The validation
-  checks `part_ms` (200 to 2000, at most half of `segment_s`) and refuses `low_latency` together with
-  `encryption` or `container: "fmp4"`. Blocking playlist reloads follow. See docs/hls.md.
 - AES-128 encryption of HLS outputs: `"encryption": { "method": "aes-128", "rotate_s": 3600 }` on an `hls` output
   encrypts every TS segment, or every fMP4 media segment, once when it is made (AES-128-CBC, PKCS#7, the media
   sequence number as IV) and keeps only the ciphertext; init and WebVTT segments stay clear. Keys rotate by time
