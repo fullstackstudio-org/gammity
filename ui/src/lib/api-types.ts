@@ -1998,6 +1998,8 @@ export interface OutputInfo {
   id: string;
   /** Output type. */
   kind: string;
+  /** Low-latency HLS figures of a running HLS output with `low_latency`. */
+  low_latency?: OutputLowLatency | null;
   /** Why it failed or could not start. */
   reason?: string | null;
   /** Client sessions on this output. */
@@ -2006,6 +2008,18 @@ export interface OutputInfo {
   state: OutputState;
   /** Destination address or path. */
   target?: string | null;
+}
+
+/** The low-latency HLS state of a running output, in the stream detail. */
+export interface OutputLowLatency {
+  /** Estimated latency of a player that keeps the `PART-HOLD-BACK` of the playlist
+   * (three part targets) behind the live edge, plus the one part that is always in
+   * progress, in milliseconds. */
+  latency_ms: number;
+  /** The `PART-TARGET` the playlist announces now, in milliseconds: the configured part
+   * length, or the longest listed part when that is longer (a part ends at the first
+   * frame at or after the target). */
+  part_target_ms: number;
 }
 
 /** State of an output. */

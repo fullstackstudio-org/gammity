@@ -19,7 +19,7 @@ use gammity_core::{
     StreamStatus as CoreStatus,
 };
 use gammity_output::quality::QualityRegistry;
-use gammity_output::{PreviewRegistry, PreviewState as EpState};
+use gammity_output::{HlsRegistry, PreviewRegistry, PreviewState as EpState};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
@@ -98,6 +98,8 @@ struct Inner {
     rates: Mutex<sys::Rates>,
     /// The preview outputs, once the server has set them up.
     previews: OnceLock<PreviewRegistry>,
+    /// The running HLS outputs, once the server has set them up (low-latency figures).
+    hls: OnceLock<HlsRegistry>,
     /// Conditional access, once the server has set it up.
     cas: OnceLock<crate::CasHub>,
     /// Quality monitoring, once the server has set it up.
@@ -129,6 +131,7 @@ impl StatsHub {
                 state: RwLock::new(HubState::default()),
                 rates: Mutex::new(sys::Rates::new()),
                 previews: OnceLock::new(),
+                hls: OnceLock::new(),
                 cas: OnceLock::new(),
                 quality: OnceLock::new(),
                 mux_trees: Mutex::new(HashMap::new()),
@@ -141,6 +144,12 @@ impl StatsHub {
     /// `ffmpeg` in use. Only the first registry set counts.
     pub fn set_previews(&self, previews: PreviewRegistry) {
         let _ = self.inner.previews.set(previews);
+    }
+
+    /// Lets the stream status show the low-latency figures of running HLS outputs. Only the
+    /// first registry set counts.
+    pub fn set_hls(&self, hls: HlsRegistry) {
+        let _ = self.inner.hls.set(hls);
     }
 
     /// Lets the rows show the `ca` badge and the stream status the `descramble` blocks. Only
@@ -735,6 +744,7 @@ impl StatsHub {
                     failures: stats.map_or(0, |s| s.failures),
                     sessions: count(sessions.iter().filter(|s| s.output == oid).count()),
                     encryption: output_encryption(output, SystemTime::now()),
+                    low_latency: self.output_low_latency(output, id),
                 }
             })
             .collect();
@@ -902,6 +912,27 @@ fn empty_system() -> SystemStats {
         in_bps: 0,
         out_bps: 0,
         update: None,
+    }
+}
+
+impl StatsHub {
+    /// The low-latency figures of a running HLS output of stream `stream` with
+    /// `low_latency`.
+    fn output_low_latency(
+        &self,
+        output: &gammity_config::model::Output,
+        stream: &str,
+    ) -> Option<crate::dto::OutputLowLatency> {
+        let gammity_config::model::Output::Hls(o) = output else {
+            return None;
+        };
+        o.low_latency.as_ref()?;
+        let endpoint = self.inner.hls.get()?.find(stream, &o.id)?;
+        let (part, latency) = endpoint.low_latency_status()?;
+        Some(crate::dto::OutputLowLatency {
+            part_target_ms: u64::try_from(part.as_millis()).unwrap_or(u64::MAX),
+            latency_ms: u64::try_from(latency.as_millis()).unwrap_or(u64::MAX),
+        })
     }
 }
 

@@ -60,7 +60,16 @@ All notable changes to gammity are documented in this file. The format is based 
   of the segment buffers (no copies); the parts of the open segment and of the newest three segments are kept.
   Segment boundaries, files and the playlists of outputs without `low_latency` do not change. The validation
   checks `part_ms` (200 to 2000, at most half of `segment_s`) and refuses `low_latency` together with
-  `encryption` or `container: "fmp4"`. Blocking playlist reloads follow. See docs/hls.md.
+  `encryption` or `container: "fmp4"`. See docs/hls.md.
+- Low-latency HLS, blocking requests: a playlist request with `_HLS_msn` (and `_HLS_part`) is held until that
+  segment (part) exists, and a request for the hinted part until it is complete, then served; the wait is on the
+  output's part counter (no polling), at most three segment durations (`503`), and ends with a `404` when the
+  output stops. Malformed directives, `_HLS_part` without `_HLS_msn` and `_HLS_msn` more than two segments ahead
+  of the live edge are a `400`; a client has at most `window` waiting requests (`429`); a waiting request keeps
+  the client's session alive; `_HLS_` parameters are no longer copied into the URIs of the playlist. Error
+  answers are `no-store`. Stream status: `low_latency` (part target and latency estimate) for running LL outputs,
+  shown in the dashboard; the HLS output form has `low_latency`. The playlist renderer can write
+  `EXT-X-RENDITION-REPORT` (TS outputs have no other media rendition, so they write none). See docs/hls.md.
 - AES-128 encryption of HLS outputs: `"encryption": { "method": "aes-128", "rotate_s": 3600 }` on an `hls` output
   encrypts every TS segment, or every fMP4 media segment, once when it is made (AES-128-CBC, PKCS#7, the media
   sequence number as IV) and keeps only the ciphertext; init and WebVTT segments stay clear. Keys rotate by time

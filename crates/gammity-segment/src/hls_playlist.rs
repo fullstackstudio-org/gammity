@@ -274,6 +274,37 @@ pub fn render_low_latency(
     out
 }
 
+/// Where another rendition of a multivariant playlist stands, for its
+/// `EXT-X-RENDITION-REPORT` in a low-latency media playlist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenditionReport {
+    /// URI of the other media playlist, relative to this one (no query string).
+    pub uri: String,
+    /// Media sequence number of its last segment or partial segment.
+    pub last_msn: u64,
+    /// Index of its last partial segment (of the segment `last_msn`), if it lists parts.
+    pub last_part: Option<u32>,
+}
+
+/// The `EXT-X-RENDITION-REPORT` lines for `reports` (appended to a low-latency media
+/// playlist); `uri_suffix` is appended to every URI.
+#[must_use]
+pub fn rendition_reports(reports: &[RenditionReport], uri_suffix: &str) -> String {
+    let mut out = String::new();
+    for r in reports {
+        let _ = write!(
+            out,
+            "#EXT-X-RENDITION-REPORT:URI=\"{}{uri_suffix}\",LAST-MSN={}",
+            r.uri, r.last_msn
+        );
+        if let Some(part) = r.last_part {
+            let _ = write!(out, ",LAST-PART={part}");
+        }
+        out.push('\n');
+    }
+    out
+}
+
 /// Name of the HLS media playlist of a CMAF track (`{name}.m3u8`).
 #[must_use]
 pub fn cmaf_playlist_name(track_name: &str) -> String {
@@ -947,5 +978,27 @@ mod tests {
              #EXT-X-DISCONTINUITY-SEQUENCE:0\n#EXTINF:1.000,\n11.ts?t=1\n#EXTINF:1.000,\n\
              12.ts?t=1\n#EXTINF:1.000,\n13.ts?t=1\n"
         );
+    }
+
+    #[test]
+    fn rendition_reports_name_the_last_segment_and_part() {
+        let reports = [
+            RenditionReport {
+                uri: "audio1.m3u8".into(),
+                last_msn: 41,
+                last_part: Some(3),
+            },
+            RenditionReport {
+                uri: "video.m3u8".into(),
+                last_msn: 40,
+                last_part: None,
+            },
+        ];
+        assert_eq!(
+            rendition_reports(&reports, "?t=1"),
+            "#EXT-X-RENDITION-REPORT:URI=\"audio1.m3u8?t=1\",LAST-MSN=41,LAST-PART=3\n\
+             #EXT-X-RENDITION-REPORT:URI=\"video.m3u8?t=1\",LAST-MSN=40\n"
+        );
+        assert_eq!(rendition_reports(&[], ""), "");
     }
 }

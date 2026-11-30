@@ -79,7 +79,8 @@ The policy of a client is the most specific of `outputs[].play` (HTTP-TS and SRT
 - `token`: `?token=<hex>&expires=<unix seconds>` with `token = hex(HMAC-SHA256(token_secret, "<stream id>|<expires>"))`,
   or `"<stream id>|<expires>|<client ip>"` with `token_bind_ip`. One token covers every URL of the stream,
   including the AES-128 key of an HLS output with `encryption` (`{base}/key/{period}.key`, checked like a segment;
-  see [hls.md](hls.md#aes-128-encryption)).
+  see [hls.md](hls.md#aes-128-encryption)). The `_HLS_msn`/`_HLS_part` parameters of a low-latency playlist
+  request do not affect the token check.
   `GAMMITY_TOKEN_SECRET=... gammity token sign --stream a --ttl 3600 [--ip 192.0.2.1]` prints the query string.
 
 `require` applies to HTTP protocols only; SRT callers are checked by `allow`/`deny` (a refused caller is
@@ -136,7 +137,7 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `DELETE /users/{name}` | remove a user |
 | `POST /users/{name}/password` | `{ "password" }`: set a user's password |
 | `POST /auth/password` | `{ "current_password", "new_password" }`: change your own password (dashboard session; revision optional) |
-| `GET /streams/{id}/status` | inputs (priority, health, on air), failover state, outputs (an HLS output with `encryption` adds `encryption`: `method`, `rotate_s` and the current `key_period`, never key material; see [hls.md](hls.md#aes-128-encryption)), analyzer numbers, PID table, PAT/PMT model, sessions |
+| `GET /streams/{id}/status` | inputs (priority, health, on air), failover state, outputs (an HLS output with `encryption` adds `encryption`: `method`, `rotate_s` and the current `key_period`, never key material; see [hls.md](hls.md#aes-128-encryption); a running HLS output with `low_latency` adds `low_latency`: `part_target_ms` (the `PART-TARGET` of its playlist) and `latency_ms` (the estimated latency of a player at `PART-HOLD-BACK`), see [hls.md](hls.md#low-latency-hls)), analyzer numbers, PID table, PAT/PMT model, sessions |
 | `GET /streams/{id}/quality` | quality monitoring: current state, the last 50 incidents and five minutes of short-term loudness per audio track; `404 not_monitored` without monitoring (see [Quality monitoring](#quality-monitoring)) |
 | `POST /streams/{id}/restart` | restart a stream (writes nothing) |
 | `POST /streams/{id}/input` | `{"input": "<id>"}` puts an input on air by hand; `{"input": null}` or `{"auto": true}` returns to automatic selection (runtime only, writes nothing) |

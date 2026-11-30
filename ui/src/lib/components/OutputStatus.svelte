@@ -50,6 +50,11 @@
         <span class="k">Encryption</span> {output.encryption.method}, key {output.encryption.key_period}
       </span>
     {/if}
+    {#if output.low_latency}
+      <span class="fact num" title="Part target the playlist announces, and the latency of a player that keeps the part hold-back (three part targets) plus the part in progress">
+        <span class="k">Low latency</span> parts {int(output.low_latency.part_target_ms)} ms, about {(output.low_latency.latency_ms / 1000).toFixed(1)} s behind live
+      </span>
+    {/if}
     {#if output.reason}<span class="bad reason" title={output.reason}>{output.reason}</span>{/if}
   </div>
 {/if}

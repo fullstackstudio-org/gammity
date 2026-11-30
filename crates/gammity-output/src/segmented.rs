@@ -136,6 +136,29 @@ pub(crate) struct ClientSessions {
     stats: Arc<OutputStats>,
     sessions: SessionRegistry,
     clients: Mutex<HashMap<ClientKey, Entry>>,
+    /// Requests waiting (LL-HLS blocking requests) per client key. A client with a waiting
+    /// request is active: its session does not expire meanwhile.
+    waiters: Mutex<HashMap<ClientKey, usize>>,
+}
+
+/// One waiting request of a client, counted in [`ClientSessions::begin_wait`]; dropping it
+/// (the answer is ready, or the client went away) ends the wait.
+#[derive(Debug)]
+pub(crate) struct WaitGuard<'a> {
+    sessions: &'a ClientSessions,
+    key: ClientKey,
+}
+
+impl Drop for WaitGuard<'_> {
+    fn drop(&mut self) {
+        let mut waiters = self.sessions.lock_waiters();
+        if let Some(n) = waiters.get_mut(&self.key) {
+            *n -= 1;
+            if *n == 0 {
+                waiters.remove(&self.key);
+            }
+        }
+    }
 }
 
 impl ClientSessions {
@@ -158,7 +181,40 @@ impl ClientSessions {
             stats,
             sessions,
             clients: Mutex::default(),
+            waiters: Mutex::default(),
         }
+    }
+
+    fn lock_waiters(&self) -> std::sync::MutexGuard<'_, HashMap<ClientKey, usize>> {
+        self.waiters.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Starts a waiting request of `client`, unless it already has `cap` of them (then
+    /// `None`). The wait counts as activity of the client until the guard is dropped.
+    pub(crate) fn begin_wait(&self, client: &SegmentClient, cap: usize) -> Option<WaitGuard<'_>> {
+        let key = client_key(client);
+        let mut waiters = self.lock_waiters();
+        let n = waiters.entry(key.clone()).or_insert(0);
+        if *n >= cap {
+            if *n == 0 {
+                waiters.remove(&key);
+            }
+            return None;
+        }
+        *n += 1;
+        Some(WaitGuard {
+            sessions: self,
+            key,
+        })
+    }
+
+    /// Requests of `client` waiting now.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self, client: &SegmentClient) -> usize {
+        self.lock_waiters()
+            .get(&client_key(client))
+            .copied()
+            .unwrap_or(0)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<ClientKey, Entry>> {
@@ -264,12 +320,19 @@ impl ClientSessions {
         let wall = SystemTime::now();
         let segment = Duration::from_secs(u64::from(self.segment_s.max(1)));
         let mut clients = self.lock();
-        clients.retain(|_, entry| match entry {
+        // Lock order: clients, then waiters (`begin_wait` and `WaitGuard` take only waiters).
+        let waiters = self.lock_waiters();
+        clients.retain(|key, entry| match entry {
             Entry::Live { guard, last_seen } => {
                 if guard.session().is_closed() {
                     *entry = Entry::Closed {
                         last_seen: *last_seen,
                     };
+                    return true;
+                }
+                if waiters.contains_key(key) {
+                    // A request of the client is waiting: it is still watching.
+                    *last_seen = now;
                     return true;
                 }
                 let idle = now.saturating_duration_since(*last_seen);

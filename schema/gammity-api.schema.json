@@ -6523,6 +6523,17 @@
           "description": "Output type.",
           "type": "string"
         },
+        "low_latency": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OutputLowLatency"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Low-latency HLS figures of a running HLS output with `low_latency`."
+        },
         "reason": {
           "description": "Why it failed or could not start.",
           "type": [
@@ -6556,6 +6567,28 @@
         "dropped_chunks",
         "failures",
         "sessions"
+      ],
+      "type": "object"
+    },
+    "OutputLowLatency": {
+      "description": "The low-latency HLS state of a running output, in the stream detail.",
+      "properties": {
+        "latency_ms": {
+          "description": "Estimated latency of a player that keeps the `PART-HOLD-BACK` of the playlist\n(three part targets) behind the live edge, plus the one part that is always in\nprogress, in milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "part_target_ms": {
+          "description": "The `PART-TARGET` the playlist announces now, in milliseconds: the configured part\nlength, or the longest listed part when that is longer (a part ends at the first\nframe at or after the target).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "part_target_ms",
+        "latency_ms"
       ],
       "type": "object"
     },

@@ -67,12 +67,24 @@
 //! With `low_latency: { "part_ms": 500 }` (AD-28, TS segments) the cutter also closes parts
 //! of about `part_ms` at video frame starts (radio: audio frame starts); they are kept for
 //! the open segment and the newest three complete segments and served as
-//! `{base}/{sequence}.{part}.ts` (immutable, like segments; a part that does not exist
-//! (yet) is a 404). The media playlist becomes a version 9 low-latency playlist with
+//! `{base}/{sequence}.{part}.ts` (immutable, like segments; a part that does not exist,
+//! other than the hinted one, is a 404). The media playlist becomes a version 9 low-latency playlist with
 //! `EXT-X-PART`, `EXT-X-PRELOAD-HINT`, `EXT-X-SERVER-CONTROL` and
 //! `EXT-X-PROGRAM-DATE-TIME` (see [`hls_playlist::render_low_latency`]); the segments
-//! themselves are cut exactly as without it. Blocking playlist reloads (`_HLS_msn`) are
-//! not answered yet: the playlist is always served at once.
+//! themselves are cut exactly as without it.
+//!
+//! Blocking requests ([`HlsEndpoint::serve_async`]): a request for the low-latency media
+//! playlist with `_HLS_msn=M` waits until segment `M` is complete, with `_HLS_part=N` as
+//! well until part `N` of segment `M` (or a later part) exists; a request for the hinted
+//! part (the next part of the open segment) waits until that part is complete and then
+//! serves it. The wait is on the store's generation counter (no polling), at most three
+//! segment durations (then `503`); the output stopping ends it with a 404. `_HLS_msn` more
+//! than two segments ahead of the live edge, `_HLS_part` without `_HLS_msn` and values that
+//! are not numbers are a 400. A client (session key) has at most `window` waiting requests
+//! at once (more: 429); a client with a waiting request counts as active, so its session
+//! does not expire meanwhile. The `_HLS_` directives are not copied into the URIs of the
+//! playlist. A TS output has a single media rendition (subtitle renditions do not get
+//! `EXT-X-RENDITION-REPORT`), so its playlists carry no rendition reports.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -88,8 +100,8 @@ use gammity_core::{
 };
 use gammity_segment::subtitles::{Selection, SubtitlePipeline, SubtitleStore, webvtt};
 use gammity_segment::{
-    CmafStore, CmafStoreConfig, Cut, Cutter, CutterConfig, HlsKey, KeyDeriver, PTS_HZ, Segment,
-    SegmentCipher, SegmentStore, StoreConfig, hls_playlist,
+    CmafStore, CmafStoreConfig, Cut, Cutter, CutterConfig, HlsKey, KeyDeriver, LiveEdge, PTS_HZ,
+    Segment, SegmentCipher, SegmentStore, StoreConfig, hls_playlist,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -115,6 +127,88 @@ pub const MIN_SEGMENTS: usize = 2;
 const SWEEP_INTERVAL: Duration = Duration::from_secs(1);
 /// Path element of the keys below the base path (`{base}/key/{period}.key`).
 pub const KEY_DIR: &str = "key";
+/// A blocking request waits at most this many segment durations (AD-28), then gets a 503.
+pub const BLOCK_TIMEOUT_SEGMENTS: u32 = 3;
+/// `_HLS_msn` may be at most this many segments ahead of the newest complete segment.
+pub const MAX_MSN_AHEAD: u64 = 2;
+
+/// The delivery directives of a blocking playlist request (`_HLS_msn`, `_HLS_part`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockingRequest {
+    /// `_HLS_msn`: the media sequence number the playlist must contain.
+    pub msn: u64,
+    /// `_HLS_part`: the part of segment `msn` it must contain.
+    pub part: Option<u32>,
+}
+
+impl BlockingRequest {
+    /// Reads the directives from a raw query string: `Ok(None)` without them, `Err` (the
+    /// reason, for a 400) for a value that is not a decimal number or `_HLS_part` without
+    /// `_HLS_msn`. The first occurrence of a directive counts.
+    ///
+    /// # Errors
+    ///
+    /// The directives are malformed (see above).
+    pub fn parse(raw_query: Option<&str>) -> Result<Option<Self>, &'static str> {
+        fn number<T: std::str::FromStr>(value: &str) -> Option<T> {
+            (!value.is_empty() && value.len() <= 20 && value.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| value.parse().ok())
+                .flatten()
+        }
+        let mut msn = None;
+        let mut part = None;
+        for pair in raw_query.unwrap_or("").split('&') {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            match key {
+                "_HLS_msn" if msn.is_none() => {
+                    msn = Some(number(value).ok_or("_HLS_msn must be a media sequence number")?);
+                }
+                "_HLS_part" if part.is_none() => {
+                    part = Some(number(value).ok_or("_HLS_part must be a part index")?);
+                }
+                _ => {}
+            }
+        }
+        match (msn, part) {
+            (None, None) => Ok(None),
+            (None, Some(_)) => Err("_HLS_part needs _HLS_msn"),
+            (Some(msn), part) => Ok(Some(Self { msn, part })),
+        }
+    }
+
+    /// Whether the live edge has reached what the request waits for.
+    #[must_use]
+    pub fn reached(&self, edge: &LiveEdge) -> bool {
+        match self.part {
+            None => edge.has_segment(self.msn),
+            Some(part) => edge.has_part(self.msn, part),
+        }
+    }
+}
+
+/// The raw query without the `_HLS_` delivery directives (they belong to one playlist
+/// request, not to the URIs it lists); `None` when nothing is left.
+#[must_use]
+pub fn strip_directives(raw_query: &str) -> Option<String> {
+    let kept: Vec<&str> = raw_query
+        .split('&')
+        .filter(|pair| !pair.is_empty() && !pair.starts_with("_HLS_"))
+        .collect();
+    (!kept.is_empty()).then(|| kept.join("&"))
+}
+
+/// How a wait for the live edge ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitEnd {
+    /// The condition holds.
+    Reached,
+    /// The output stopped.
+    Stopped,
+    /// The timeout passed first.
+    TimedOut,
+    /// The client already has the most waiting requests allowed.
+    Busy,
+}
 
 /// Where encrypted HLS outputs get their key deriver: the secret in `<data_dir>/keys/hls.key`,
 /// loaded (or created) the first time an output with `encryption` is built. Cheap to clone;
@@ -302,6 +396,13 @@ pub enum HlsReply {
     NotFound,
     /// The client's session was closed by an administrator.
     SessionClosed,
+    /// Malformed or impossible delivery directives (`_HLS_msn`, `_HLS_part`); the reason.
+    BadRequest(&'static str),
+    /// A blocking request waited for [`BLOCK_TIMEOUT_SEGMENTS`] segment durations without
+    /// the live edge getting there.
+    BlockTimeout,
+    /// The client already has `window` waiting requests.
+    TooManyWaiters,
 }
 
 /// The fMP4 state of an endpoint.
@@ -386,6 +487,34 @@ impl HlsEndpoint {
             .map(|t| Duration::from_micros(t * 1_000_000 / PTS_HZ))
     }
 
+    /// The low-latency figures of the live playlist: the `PART-TARGET` it announces (the
+    /// configured part length, or the longest listed part when longer) and the latency a
+    /// player at `PART-HOLD-BACK` has behind the input: the hold-back (three part targets)
+    /// plus one part target, since a part is published only once complete. `None` without
+    /// `low_latency`.
+    pub fn low_latency_status(&self) -> Option<(Duration, Duration)> {
+        let configured = self.part_target_90k?;
+        let ms = hls_playlist::part_target_ms(&self.store.part_window(), configured);
+        Some((Duration::from_millis(ms), Duration::from_millis(ms * 4)))
+    }
+
+    /// The longest a blocking request waits.
+    fn block_timeout(&self) -> Duration {
+        Duration::from_secs(u64::from(self.segment_s.max(1)) * u64::from(BLOCK_TIMEOUT_SEGMENTS))
+    }
+
+    /// Whether `resource` is the low-latency media playlist (TS segments with
+    /// `low_latency`; `index.m3u8` unless it is the multivariant playlist of subtitles).
+    fn is_low_latency_media(&self, resource: &HlsResource) -> bool {
+        self.part_target_90k.is_some()
+            && self.fmp4.is_none()
+            && match resource {
+                HlsResource::TsMedia => true,
+                HlsResource::Playlist => self.subtitle_tracks().is_empty(),
+                _ => false,
+            }
+    }
+
     /// Whether the output runs on demand (see the module documentation).
     pub fn on_demand(&self) -> bool {
         self.gate.is_some()
@@ -426,6 +555,128 @@ impl HlsEndpoint {
     fn not_ready(&self) -> HlsReply {
         HlsReply::NotReady {
             retry_after_s: self.segment_s.max(1),
+        }
+    }
+
+    /// Answers one request, waiting where low-latency HLS asks for it (see the module
+    /// documentation): a blocking playlist reload (`_HLS_msn`, `_HLS_part`) waits until the
+    /// playlist has what it asks for, a request for the hinted part until that part is
+    /// complete. Everything else is answered at once, exactly as [`Self::serve`] does.
+    /// Dropping the future (the client went away) ends the wait at once; nothing of the
+    /// segment data is held while waiting.
+    pub async fn serve_async(
+        &self,
+        resource: HlsResource,
+        mut client: HlsClient,
+        head: bool,
+    ) -> HlsReply {
+        if self.cancel.is_cancelled() {
+            return HlsReply::NotFound;
+        }
+        if self.part_target_90k.is_none() || self.fmp4.is_some() {
+            return self.serve(resource, client, head);
+        }
+        if let HlsResource::Part(sequence, index) = resource {
+            return self.serve_part(sequence, index, client, head).await;
+        }
+        if !resource.is_playlist() {
+            return self.serve(resource, client, head);
+        }
+        let directives = BlockingRequest::parse(client.raw_query.as_deref());
+        client.raw_query = client.raw_query.as_deref().and_then(strip_directives);
+        if !self.is_low_latency_media(&resource) {
+            return self.serve(resource, client, head);
+        }
+        let request = match directives {
+            Ok(Some(request)) => request,
+            Ok(None) => return self.serve(resource, client, head),
+            Err(reason) => return HlsReply::BadRequest(reason),
+        };
+        let edge = self.store.live_edge();
+        let live = edge.latest.unwrap_or(edge.open_sequence.saturating_sub(1));
+        if request.msn > live.saturating_add(MAX_MSN_AHEAD) {
+            return HlsReply::BadRequest(
+                "_HLS_msn is more than two segments ahead of the live edge",
+            );
+        }
+        if let Some(reply) = self.closed_session(&client) {
+            return reply;
+        }
+        match self
+            .wait_for(&client, |e| request.reached(e) && self.can_answer())
+            .await
+        {
+            WaitEnd::Reached => self.serve(resource, client, head),
+            WaitEnd::Stopped => HlsReply::NotFound,
+            WaitEnd::TimedOut => HlsReply::BlockTimeout,
+            WaitEnd::Busy => HlsReply::TooManyWaiters,
+        }
+    }
+
+    /// A part; the hinted one (the next part of the open segment) is waited for.
+    async fn serve_part(
+        &self,
+        sequence: u64,
+        index: u32,
+        client: HlsClient,
+        head: bool,
+    ) -> HlsReply {
+        let edge = self.store.live_edge();
+        if edge.open_sequence == sequence && edge.open_parts == index {
+            if let Some(reply) = self.closed_session(&client) {
+                return reply;
+            }
+            // Done once the part exists, or the segment closed without it (then a 404).
+            match self
+                .wait_for(&client, |e| {
+                    e.open_sequence != sequence || e.open_parts > index
+                })
+                .await
+            {
+                WaitEnd::Reached => {}
+                WaitEnd::Stopped => return HlsReply::NotFound,
+                WaitEnd::TimedOut => return HlsReply::BlockTimeout,
+                WaitEnd::Busy => return HlsReply::TooManyWaiters,
+            }
+        }
+        self.serve(HlsResource::Part(sequence, index), client, head)
+    }
+
+    /// `SessionClosed` for a client whose session an administrator closed (marking a known
+    /// client as seen: a blocking request is activity).
+    fn closed_session(&self, client: &HlsClient) -> Option<HlsReply> {
+        matches!(self.clients.touch_existing(client), KnownClient::Closed)
+            .then_some(HlsReply::SessionClosed)
+    }
+
+    /// Waits until `done` holds for the live edge, the output stops or the block timeout
+    /// passes. Wakes on every move of the store's generation; between checks it holds no
+    /// lock and no segment data. A request that has to wait counts against the client's
+    /// cap of `window` waiting requests.
+    async fn wait_for(&self, client: &HlsClient, done: impl Fn(&LiveEdge) -> bool) -> WaitEnd {
+        let mut generation = self.store.subscribe();
+        generation.borrow_and_update();
+        if done(&self.store.live_edge()) {
+            return WaitEnd::Reached;
+        }
+        let Some(_waiting) = self.clients.begin_wait(client, self.store.config().window) else {
+            return WaitEnd::Busy;
+        };
+        let deadline = tokio::time::Instant::now() + self.block_timeout();
+        loop {
+            tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => return WaitEnd::Stopped,
+                changed = generation.changed() => {
+                    if changed.is_err() {
+                        return WaitEnd::Stopped;
+                    }
+                }
+                () = tokio::time::sleep_until(deadline) => return WaitEnd::TimedOut,
+            }
+            if done(&self.store.live_edge()) {
+                return WaitEnd::Reached;
+            }
         }
     }
 
@@ -708,6 +959,20 @@ impl HlsRegistry {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .get(base)
+            .cloned()
+    }
+
+    /// The running endpoint of output `output` of stream `stream`.
+    pub fn find(&self, stream: &str, output: &str) -> Option<Arc<HlsEndpoint>> {
+        self.endpoints
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .find(|e| {
+                e.stream.as_str() == stream
+                    && e.output.as_str() == output
+                    && !e.cancel.is_cancelled()
+            })
             .cloned()
     }
 
