@@ -73,8 +73,8 @@ pub use runtime::{
     InputRuntime, OutputProblem, RuntimeRegistry, SelectInputError, StreamRuntime, StreamStatus,
 };
 pub use session::{
-    NewSession, Session, SessionEnd, SessionError, SessionGuard, SessionId, SessionObserver,
-    SessionProtocol, SessionRegistry, SessionSnapshot,
+    CountryLookup, NewSession, Session, SessionEnd, SessionError, SessionGuard, SessionId,
+    SessionObserver, SessionProtocol, SessionRegistry, SessionSnapshot,
 };
 pub use source::{
     AirState, Demand, Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus,

@@ -24,6 +24,9 @@ pub struct Filter {
     pub packages: Vec<String>,
     /// Protocols (`http_ts`, `hls`, `dash`, `srt`).
     pub protocols: Vec<String>,
+    /// Country codes (upper case); an empty string stands for sessions without a known
+    /// country.
+    pub countries: Vec<String>,
 }
 
 impl Filter {
@@ -38,6 +41,11 @@ impl Filter {
                     .any(|u| Some(u.as_str()) == r.user.as_deref()))
             && (self.packages.is_empty() || self.packages.iter().any(|p| r.packages.contains(p)))
             && (self.protocols.is_empty() || self.protocols.contains(&r.protocol))
+            && (self.countries.is_empty()
+                || self
+                    .countries
+                    .iter()
+                    .any(|c| c.eq_ignore_ascii_case(r.country.as_deref().unwrap_or(""))))
     }
 }
 
@@ -54,6 +62,8 @@ pub enum Dim {
     Package,
     /// The delivery protocol.
     Protocol,
+    /// The country of the client address.
+    Country,
 }
 
 impl Dim {
@@ -66,6 +76,7 @@ impl Dim {
             Self::User => "user",
             Self::Package => "package",
             Self::Protocol => "protocol",
+            Self::Country => "country",
         }
     }
 
@@ -78,6 +89,7 @@ impl Dim {
             "user" => Self::User,
             "package" => Self::Package,
             "protocol" => Self::Protocol,
+            "country" => Self::Country,
             _ => return None,
         })
     }
@@ -95,6 +107,7 @@ fn keys(r: &SessionRecord, end_ms: i64, dims: &[Dim]) -> Vec<Vec<String>> {
             Dim::Package if r.packages.is_empty() => vec![String::new()],
             Dim::Package => r.packages.clone(),
             Dim::Protocol => vec![r.protocol.clone()],
+            Dim::Country => vec![r.country.clone().unwrap_or_default()],
         };
         out = out
             .into_iter()
@@ -198,6 +211,7 @@ pub fn summarize(dir: &Path, select: &Select, dims: &[Dim]) -> io::Result<(Sessi
                 user: None,
                 package: None,
                 protocol: None,
+                country: None,
                 sessions: acc.sessions,
                 unique_users: acc.users.len() as u64,
                 watch_seconds: acc.watch_seconds,
@@ -212,6 +226,7 @@ pub fn summarize(dir: &Path, select: &Select, dims: &[Dim]) -> io::Result<(Sessi
                     Dim::User => row.user = Some(value),
                     Dim::Package => row.package = Some(value),
                     Dim::Protocol => row.protocol = Some(value),
+                    Dim::Country => row.country = Some(value),
                 }
             }
             row
@@ -276,6 +291,7 @@ mod tests {
             users: u.iter().map(|x| (*x).to_owned()).collect(),
             packages: p.iter().map(|x| (*x).to_owned()).collect(),
             protocols: pr.iter().map(|x| (*x).to_owned()).collect(),
+            countries: Vec::new(),
         };
         assert!(f(&[], &[], &[], &[]).matches(&r));
         assert!(f(&["x", "news"], &[], &[], &[]).matches(&r));
@@ -284,6 +300,64 @@ mod tests {
         assert!(!f(&[], &["bob"], &[], &[]).matches(&r));
         assert!(!f(&[], &[], &["silver"], &[]).matches(&r));
         assert!(!f(&[], &[], &[], &["hls"]).matches(&r));
+    }
+
+    #[test]
+    fn the_country_filter_matches_a_code_or_no_country() {
+        let mut nl = record("news", "ann", 1_000_000, 10);
+        nl.country = Some("NL".into());
+        let unknown = record("news", "bob", 1_000_000, 10);
+        let by = |codes: &[&str]| Filter {
+            countries: codes.iter().map(|c| (*c).to_owned()).collect(),
+            ..Filter::default()
+        };
+        assert!(by(&[]).matches(&nl) && by(&[]).matches(&unknown));
+        assert!(by(&["NL"]).matches(&nl));
+        assert!(by(&["nl", "BE"]).matches(&nl), "case does not matter");
+        assert!(!by(&["BE"]).matches(&nl));
+        assert!(!by(&["NL"]).matches(&unknown));
+        // An empty code selects the sessions whose country is unknown.
+        assert!(by(&[""]).matches(&unknown));
+        assert!(!by(&[""]).matches(&nl));
+    }
+
+    #[test]
+    fn a_summary_groups_by_country() {
+        let dir = temp_dir("summary-country");
+        let base = 20_400 * DAY;
+        let mut nl1 = record("news", "ann", base + 100_000, 60);
+        let mut nl2 = record("news", "bob", base + 200_000, 40);
+        let mut be = record("sport", "ann", base + 300_000, 30);
+        let unknown = record("news", "cy", base + 400_000, 20);
+        nl1.country = Some("NL".into());
+        nl2.country = Some("NL".into());
+        be.country = Some("BE".into());
+        write(&dir, &[nl1, nl2, be, unknown]);
+        let mut sel = Select {
+            from_ms: base,
+            to_ms: base + DAY,
+            filter: Filter::default(),
+        };
+        let (by_country, _) = summarize(&dir, &sel, &[Dim::Country]).unwrap();
+        assert_eq!(by_country.group_by, ["country"]);
+        let row = |c: &str| {
+            by_country
+                .rows
+                .iter()
+                .find(|r| r.country.as_deref() == Some(c))
+                .unwrap()
+        };
+        assert_eq!(row("NL").sessions, 2);
+        assert_eq!(row("NL").watch_seconds, 100);
+        assert_eq!(row("NL").unique_users, 2);
+        assert_eq!(row("BE").sessions, 1);
+        assert_eq!(row("").sessions, 1);
+        assert_eq!(by_country.totals.sessions, 4);
+
+        sel.filter.countries = vec!["NL".into()];
+        let (only_nl, _) = summarize(&dir, &sel, &[Dim::Stream]).unwrap();
+        assert_eq!(only_nl.totals.sessions, 2);
+        assert_eq!(only_nl.rows.len(), 1);
     }
 
     fn write(dir: &Path, records: &[crate::dto::SessionRecord]) {

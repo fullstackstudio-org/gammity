@@ -225,6 +225,7 @@ pub fn router_with_api(
                     "/monitoring/exporters/{id}/test",
                     post(routes::monitoring::test),
                 )
+                .route("/geoip", get(routes::geoip::get))
                 .route("/rtmp", get(routes::rtmp::get))
                 .route("/rtmp/publishers/{id}", delete(routes::rtmp::disconnect))
                 .route(

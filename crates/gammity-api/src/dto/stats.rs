@@ -30,6 +30,11 @@ pub struct SessionRecord {
     /// is off.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub ip: Option<String>,
+    /// Country of the client address (ISO 3166-1 alpha-2) from the GeoIP database when the
+    /// session started; absent when unknown or without a database. Kept also when
+    /// `settings.sessions.record_ip` is off.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub country: Option<String>,
     /// Client `User-Agent` (HTTP protocols).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub user_agent: Option<String>,
@@ -74,6 +79,10 @@ pub struct SummaryRow {
     /// Protocol; present when grouped by `protocol`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub protocol: Option<String>,
+    /// Country code (empty for sessions without a known country); present when grouped by
+    /// `country`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub country: Option<String>,
     /// Sessions in the group.
     pub sessions: u64,
     /// Distinct users (sessions without a user are not counted).

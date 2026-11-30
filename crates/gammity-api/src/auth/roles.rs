@@ -198,6 +198,7 @@ mod tests {
             required(&Method::POST, "/monitoring/exporters/chat/test"),
             Level::Admin
         );
+        assert_eq!(required(&Method::GET, "/geoip"), Level::Read);
         assert_eq!(required(&Method::POST, "/bulk/sessions"), Level::Operate);
         assert_eq!(
             required(&Method::POST, "/bulk/streams/plan"),

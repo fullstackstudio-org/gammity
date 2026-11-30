@@ -11,7 +11,7 @@
   import SelectCheck from './SelectCheck.svelte';
   import { api, errorText } from '../api';
   import { auth } from '../auth.svelte';
-  import { bitrate, bytes, dateTime, duration, int } from '../format';
+  import { bitrate, bytes, countryName, dateTime, duration, int } from '../format';
   import { live } from '../live.svelte';
   import { streamHref } from '../router.svelte';
   import { toasts } from '../toast.svelte';
@@ -49,6 +49,7 @@
       s.output,
       protocolName(s.protocol),
       s.ip ?? s.remote ?? '',
+      s.country ?? '',
       s.user_agent ?? '',
       s.peer_info ?? '',
       s.user ?? '',
@@ -87,7 +88,7 @@
   const totalBytes = $derived(visible.reduce((sum, s) => sum + s.bytes_sent, 0));
   const totalRate = $derived(visible.reduce((sum, s) => sum + s.bitrate_bps, 0));
   const filtering = $derived(search.trim() !== '' || streamFilter !== '' || protocolFilter !== '' || !!userFilter);
-  const columns = $derived((streamId ? 10 : 11) + (auth.canOperate ? 1 : 0));
+  const columns = $derived((streamId ? 11 : 12) + (auth.canOperate ? 1 : 0));
 
   const streamChoices = $derived(streamCounts.map(([id, n]) => ({ value: id, detail: `${names[id] ?? id}, ${countOf(n, 'session')}` })));
   const userChoices = $derived(
@@ -156,7 +157,7 @@
       <input
         type="search"
         bind:value={search}
-        placeholder={streamId ? 'Search by IP, player or user' : 'Search by stream, IP, player or user'}
+        placeholder={streamId ? 'Search by IP, country, player or user' : 'Search by stream, IP, country, player or user'}
         class="field"
       />
     </label>
@@ -234,7 +235,7 @@
         <tr>
           {#if auth.canOperate}<th class="chk"><SelectCheck selection={sel} {order} label="Select all listed sessions" /></th>{/if}
           {#if !streamId}<th>Stream</th>{/if}
-          <th>Protocol</th><th>Address</th><th class="r">Transmitted</th><th class="r">Rate</th><th class="r">Duration</th>
+          <th>Protocol</th><th>Address</th><th>Country</th><th class="r">Transmitted</th><th class="r">Rate</th><th class="r">Duration</th>
           <th>Token</th><th>User</th><th>User agent</th><th>Output</th><th class="r">Action</th>
         </tr>
       </thead>
@@ -264,6 +265,7 @@
               {/if}
               <td><span class="tag kind">{protocolName(s.protocol)}</span></td>
               <td class="mono" title={queryText(s) ? `Request parameters: ${queryText(s)}` : ''}>{s.ip ?? s.remote ?? '-'}</td>
+              <td class="mono" title={s.country ? countryName(s.country) : 'Unknown country'}>{s.country ?? '-'}</td>
               <td class="r num">{bytes(s.bytes_sent)}</td>
               <td class="r num">{s.bitrate_bps > 0 ? bitrate(s.bitrate_bps) : '-'}</td>
               <td class="r num" title={dateTime(s.started_at_ms)}>{duration(age(s))}</td>

@@ -348,6 +348,18 @@ export type CodeRate = "1/2" | "2/3" | "3/4" | "5/6" | "7/8";
 /** Terrestrial constellation. */
 export type Constellation = "qpsk" | "16qam" | "64qam";
 
+/** Country rules of a policy or a package, by ISO 3166-1 alpha-2 code in upper case. A
+ * client whose country is in `deny` is refused (wins); when `allow` is not empty the client's
+ * country must be in it. A client with an unknown country follows `unknown` alone. */
+export interface CountryRules {
+  /** Countries that may play. Empty means every country (subject to `deny`). */
+  allow?: string[];
+  /** Countries that may never play. Wins over `allow`. */
+  deny?: string[];
+  /** What to do with a client whose country is unknown. Default: admit. */
+  unknown?: UnknownCountry;
+}
+
 /** How a DASH output carries SCTE-35 ad cues. */
 export type DashAdMarkers = "none" | "event_stream";
 
@@ -876,6 +888,16 @@ export type FilePace = "pcr";
 export interface FreezeCheck {
   /** Seconds of an unchanged picture before it is reported. Default: 5. */
   min_duration_s?: number | null;
+}
+
+/** `settings.geoip`. gammity ships no database and never downloads one: you supply a MaxMind
+ * DB file (GeoLite2-Country or GeoLite2-City from MaxMind, which needs a free account and
+ * accepts a licence, or the DB-IP Lite country database, licensed CC BY). */
+export interface GeoIpSettings {
+  /** Path of the `.mmdb` file, for example `/var/lib/gammity/GeoLite2-Country.mmdb`. A
+   * relative path is resolved against the directory of the config file. The file is read into
+   * memory and read again when it changes (checked every 10 minutes and on every config reload). */
+  database?: string | null;
 }
 
 /** OFDM guard interval. */
@@ -1759,6 +1781,20 @@ export type OutputScramble = {
   type: "biss";
 };
 
+/** A package (subscription group). Streams join a package by listing its id in
+ * `streams[].packages`; that works without an entry here too (a plain name). An entry adds a
+ * display name and country rules. */
+export interface Package {
+  /** Country rules of the package (GeoIP, see `settings.geoip`). When at least one package
+   * of a stream defines rules, the client must pass the rules of at least one of them, on
+   * top of the country rules of the stream's access policy. */
+  countries?: CountryRules;
+  /** The package name `streams[].packages` and the access backends use. Unique. */
+  id: string;
+  /** Display name for the dashboard. */
+  name?: string | null;
+}
+
 /** Pass or drop a table. */
 export type PassDrop = "pass" | "drop";
 
@@ -1792,6 +1828,9 @@ export interface PlayPolicy {
   /** Id of an entry in `auth.backends` that must also admit the client. It is asked after
    * the address lists and `require` admitted the client. */
   backend?: string | null;
+  /** Country rules, checked with the address lists (GeoIP; needs `settings.geoip`). See
+   * `docs/auth-backend.md`. */
+  countries?: CountryRules;
   /** Networks that may never play. Wins over `allow`. */
   deny?: Cidr[];
   /** Where a refused HTTP client (HTTP-TS, HLS, DASH) is sent instead of getting a 401 or
@@ -2074,6 +2113,9 @@ export interface Settings {
   ffmpeg_path?: string | null;
   /** Flush an incomplete chunk after this many milliseconds. */
   flush_ms?: number;
+  /** GeoIP: the country of a client, for the country rules of access policies and the
+   * statistics. See `docs/auth-backend.md`. */
+  geoip?: GeoIpSettings;
   /** Allow operators to start and end ad breaks by hand: the "Ad break now" and "Return now"
    * controls on a stream page and `POST /api/v1/streams/{id}/scte35`. Off by default; a
    * stream also needs `processing.scte35.insert`. Applies live. */
@@ -2544,6 +2586,10 @@ export interface UiServer {
   /** Base URL of the remote server's API listener, for example `https://tv2.example.net:8000`. */
   url: string;
 }
+
+/** What happens to a client whose country is not known: a private or loopback address, an
+ * address the GeoIP database does not list, or no GeoIP database at all. */
+export type UnknownCountry = "allow" | "deny";
 
 /** A dashboard/API user. */
 export interface User {

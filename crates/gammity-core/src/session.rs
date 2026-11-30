@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
@@ -215,6 +215,7 @@ pub struct Session {
     stream: StreamId,
     output: OutputId,
     remote: Option<SocketAddr>,
+    country: Option<String>,
     user_agent: Option<String>,
     protocol: SessionProtocol,
     peer_info: Option<String>,
@@ -260,6 +261,12 @@ impl Session {
     /// Client address.
     pub fn remote(&self) -> Option<SocketAddr> {
         self.remote
+    }
+
+    /// Country of the client address (ISO 3166-1 alpha-2, upper case), when a GeoIP lookup
+    /// is installed ([`SessionRegistry::set_country_lookup`]) and knows the address.
+    pub fn country(&self) -> Option<&str> {
+        self.country.as_deref()
     }
 
     /// Client `User-Agent`.
@@ -371,6 +378,7 @@ impl Session {
             stream: self.stream.clone(),
             output: self.output.clone(),
             remote: self.remote,
+            country: self.country.clone(),
             user_agent: self.user_agent.clone(),
             protocol: self.protocol,
             peer_info: self.peer_info.clone(),
@@ -397,6 +405,8 @@ pub struct SessionSnapshot {
     pub output: OutputId,
     /// Client address.
     pub remote: Option<SocketAddr>,
+    /// Country of the client address (ISO 3166-1 alpha-2), when known.
+    pub country: Option<String>,
     /// Client `User-Agent`.
     pub user_agent: Option<String>,
     /// How the client receives the stream.
@@ -446,7 +456,12 @@ struct Inner {
     sessions: Mutex<BTreeMap<SessionId, Arc<Session>>>,
     access: AccessGate,
     observer: ArcSwap<Option<Arc<dyn SessionObserver>>>,
+    country: ArcSwap<Option<CountryLookup>>,
 }
+
+/// Finds the country of a client address (GeoIP). Called once per session, when it opens: it
+/// must answer from memory and never block.
+pub type CountryLookup = Arc<dyn Fn(IpAddr) -> Option<String> + Send + Sync>;
 
 impl Default for Inner {
     fn default() -> Self {
@@ -455,6 +470,7 @@ impl Default for Inner {
             sessions: Mutex::default(),
             access: AccessGate::default(),
             observer: ArcSwap::from_pointee(None),
+            country: ArcSwap::from_pointee(None),
         }
     }
 }
@@ -507,6 +523,12 @@ impl SessionRegistry {
         self.inner.observer.store(Arc::new(Some(observer)));
     }
 
+    /// Installs the lookup that gives every session that opens afterwards its country
+    /// ([`Session::country`]). It replaces an earlier one.
+    pub fn set_country_lookup(&self, lookup: CountryLookup) {
+        self.inner.country.store(Arc::new(Some(lookup)));
+    }
+
     /// Ends the story of every session that is still open: each gets `reason` (when it has no
     /// reason yet) and is reported to the observer now, instead of when its task notices.
     /// Used at shutdown, so no running session is lost from the records.
@@ -538,11 +560,16 @@ impl SessionRegistry {
             }
         }
         let id = SessionId(self.inner.next_id.fetch_add(1, Ordering::Relaxed) + 1);
+        let country = match (&**self.inner.country.load(), new.remote) {
+            (Some(lookup), Some(remote)) => lookup(remote.ip()),
+            _ => None,
+        };
         let session = Arc::new(Session {
             id,
             stream: new.stream,
             output: new.output,
             remote: new.remote,
+            country,
             user_agent: new.user_agent,
             protocol: new.protocol,
             peer_info: new.peer_info,
@@ -712,6 +739,33 @@ mod tests {
         assert_eq!(reg.len(), 1);
         drop(b);
         assert!(reg.is_empty());
+    }
+
+    #[test]
+    fn sessions_get_their_country_from_the_lookup_when_they_open() {
+        let reg = SessionRegistry::new();
+        let root = CancellationToken::new();
+        // Without a lookup: no country.
+        let before = reg.open(new("s1", "o1", &root), None).unwrap();
+        assert_eq!(before.session().country(), None);
+        reg.set_country_lookup(Arc::new(|ip: IpAddr| {
+            ip.is_loopback().then(|| "NL".to_owned())
+        }));
+        let nl = reg.open(new("s1", "o1", &root), None).unwrap();
+        assert_eq!(nl.session().country(), Some("NL"));
+        assert_eq!(
+            reg.snapshots().last().unwrap().country.as_deref(),
+            Some("NL")
+        );
+        // A client without an address, or one the lookup does not know, has none.
+        let mut no_addr = new("s1", "o1", &root);
+        no_addr.remote = None;
+        assert_eq!(reg.open(no_addr, None).unwrap().session().country(), None);
+        let mut abroad = new("s1", "o1", &root);
+        abroad.remote = Some("203.0.113.9:5000".parse().unwrap());
+        assert_eq!(reg.open(abroad, None).unwrap().session().country(), None);
+        // The session that opened earlier keeps what it had.
+        assert_eq!(before.session().country(), None);
     }
 
     #[test]

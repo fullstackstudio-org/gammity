@@ -110,6 +110,10 @@ pub struct AccessRequest {
     pub protocol: AccessProtocol,
     /// Client address (after trusted-proxy handling); `None` when unknown.
     pub ip: Option<IpAddr>,
+    /// ISO 3166-1 alpha-2 country of [`AccessRequest::ip`] (GeoIP), upper case. Filled in by
+    /// the policy decider, never by the caller: `None` when the address has no known country
+    /// (private, not listed) or no GeoIP database is loaded.
+    pub country: Option<String>,
     /// `User-Agent` of an HTTP client.
     pub user_agent: Option<String>,
     /// Value of the `token` query parameter, if any.
@@ -142,6 +146,7 @@ impl AccessRequest {
             output,
             protocol,
             ip: None,
+            country: None,
             user_agent: None,
             token: None,
             query: Vec::new(),
@@ -194,6 +199,7 @@ impl fmt::Debug for AccessRequest {
             .field("output", &self.output)
             .field("protocol", &self.protocol)
             .field("ip", &self.ip)
+            .field("country", &self.country)
             .field("user", &self.user)
             .field("token", &self.token.as_ref().map(|_| "***"))
             .field("session_id", &self.session_id)

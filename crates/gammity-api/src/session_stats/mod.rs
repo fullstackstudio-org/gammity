@@ -61,6 +61,8 @@ pub struct SessionStart {
     pub user: Option<String>,
     /// Client address (the network only when `record_ip` is off).
     pub ip: Option<String>,
+    /// Country of the client address (ISO 3166-1 alpha-2), when known.
+    pub country: Option<String>,
     /// Start, RFC 3339.
     pub started_at: String,
     /// Start, Unix milliseconds.
@@ -237,6 +239,7 @@ impl SessionObserver for SessionStats {
             ip: session
                 .remote()
                 .map(|a| stored_ip(a.ip(), settings.record_ip)),
+            country: session.country().map(str::to_owned),
             started_at: rfc3339_ms(started_ms),
             started_at_ms: started_ms,
         };
@@ -520,6 +523,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_country_of_a_session_is_recorded_even_when_the_address_is_cut() {
+        let dir = temp_dir("country");
+        let stats = SessionStats::new(store(&dir, r#""sessions": { "record_ip": false }"#));
+        let registry = SessionRegistry::new();
+        registry.set_country_lookup(Arc::new(|ip| {
+            (ip.to_string() == "203.0.113.5").then(|| "NL".to_owned())
+        }));
+        stats.start(&registry);
+        let mut events = stats.subscribe();
+        let root = CancellationToken::new();
+        drop(registry.open(new_session("news", &root), None).unwrap());
+        // A client the lookup does not know.
+        let mut other = new_session("news", &root);
+        other.remote = Some("198.51.100.5:4000".parse().unwrap());
+        drop(registry.open(other, None).unwrap());
+        stats.flush().await;
+
+        let Ok(SessionEvent::Started(start)) = events.try_recv() else {
+            panic!("a start event first");
+        };
+        assert_eq!(start.country.as_deref(), Some("NL"));
+        assert_eq!(start.ip.as_deref(), Some("203.0.113.0"));
+        let Ok(SessionEvent::Ended(end)) = events.try_recv() else {
+            panic!("then the end");
+        };
+        assert_eq!(end.country.as_deref(), Some("NL"));
+        assert_eq!(end.ip.as_deref(), Some("203.0.113.0"));
+
+        let written = lines(&dir);
+        assert_eq!(written.len(), 2);
+        let parsed: Vec<SessionRecord> = written
+            .iter()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(parsed[0].country.as_deref(), Some("NL"));
+        assert_eq!(parsed[1].country, None);
+        // The unknown country is not written at all, so old readers see the old shape.
+        assert!(!written[1].contains("country"));
+        stats.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn disabled_statistics_stay_silent() {
         let dir = temp_dir("off");
         let stats = SessionStats::new(store(&dir, r#""sessions": { "enabled": false }"#));
@@ -575,6 +621,7 @@ pub(crate) mod testutil {
             user: (!user.is_empty()).then(|| user.to_owned()),
             packages: Vec::new(),
             ip: Some("203.0.113.9".into()),
+            country: None,
             user_agent: None,
             started_at: rfc3339_ms(start),
             ended_at: rfc3339_ms(ended_ms),

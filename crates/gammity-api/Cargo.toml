@@ -32,6 +32,7 @@ gammity-segment.workspace = true
 gammity-ts.workspace = true
 getrandom.workspace = true
 lettre.workspace = true
+maxminddb.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 rust-embed.workspace = true

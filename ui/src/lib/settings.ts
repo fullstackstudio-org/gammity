@@ -102,6 +102,12 @@ export const MENU: { title: string; sections: Section[] }[] = [
           { path: 'auth', title: 'Playback', intro: 'The default for every stream. A stream can override it on its own Access tab.', only: ['play'] },
           { path: 'auth', title: 'Publishing', only: ['publish'] },
           { path: 'auth', title: 'Access backends', only: ['backends'] },
+          {
+            path: '',
+            title: 'Packages',
+            intro: 'Give a package (subscription group) a name and country rules. Streams join a package on their Access tab. Country rules need a GeoIP database under General.',
+            only: ['packages'],
+          },
           { path: 'auth', title: 'Revoked tokens', only: ['token_deny'] },
           { path: 'auth', title: 'Dashboard sessions', only: ['login_rate_limit', 'session_ttl_s'] },
         ],

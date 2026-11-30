@@ -7,7 +7,7 @@
 use crate::dto::SessionRecord;
 
 /// The columns, in order.
-pub const COLUMNS: [&str; 14] = [
+pub const COLUMNS: [&str; 15] = [
     "id",
     "stream",
     "stream_name",
@@ -22,6 +22,7 @@ pub const COLUMNS: [&str; 14] = [
     "duration_s",
     "bytes",
     "end_reason",
+    "country",
 ];
 
 /// Whether a spreadsheet would read the text as a formula.
@@ -72,7 +73,7 @@ pub fn row(r: &SessionRecord) -> String {
     let packages = r.packages.join(";");
     let duration = r.duration_s.to_string();
     let bytes = r.bytes.to_string();
-    let fields: [&str; 14] = [
+    let fields: [&str; 15] = [
         &r.id,
         &r.stream,
         r.stream_name.as_deref().unwrap_or(""),
@@ -87,6 +88,7 @@ pub fn row(r: &SessionRecord) -> String {
         &duration,
         &bytes,
         &r.end_reason,
+        r.country.as_deref().unwrap_or(""),
     ];
     for (i, f) in fields.iter().enumerate() {
         if i > 0 {
@@ -153,8 +155,12 @@ mod tests {
         assert!(line.contains("gold;sport"));
         assert!(line.contains("\"Player, \"\"v2\"\"\""));
         assert!(line.contains("\"News, live\""));
-        assert!(line.contains(",90,1000,client_closed\r\n"));
+        assert!(line.contains(",90,1000,client_closed,\r\n"));
+        r.country = Some("NL".into());
+        assert!(row(&r).ends_with(",90,1000,client_closed,NL\r\n"));
         assert_eq!(header().matches(',').count(), COLUMNS.len() - 1);
         assert!(header().starts_with("id,stream,stream_name"));
+        // The country is the last column, so older readers of the file keep their positions.
+        assert!(header().ends_with(",end_reason,country\r\n"));
     }
 }

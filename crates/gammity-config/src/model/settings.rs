@@ -92,6 +92,24 @@ pub struct Settings {
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<SubtitleSettings>)]
     pub subtitles: SubtitleSettings,
+    /// GeoIP: the country of a client, for the country rules of access policies and the
+    /// statistics. See `docs/auth-backend.md`.
+    #[serde(skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<GeoIpSettings>)]
+    pub geoip: GeoIpSettings,
+}
+
+/// `settings.geoip`. gammity ships no database and never downloads one: you supply a MaxMind
+/// DB file (GeoLite2-Country or GeoLite2-City from MaxMind, which needs a free account and
+/// accepts a licence, or the DB-IP Lite country database, licensed CC BY).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct GeoIpSettings {
+    /// Path of the `.mmdb` file, for example `/var/lib/gammity/GeoLite2-Country.mmdb`. A
+    /// relative path is resolved against the directory of the config file. The file is read into
+    /// memory and read again when it changes (checked every 10 minutes and on every config reload).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
 }
 
 /// What gammity records about the viewing sessions of its clients (HTTP-TS, HLS, DASH, SRT).
@@ -171,6 +189,7 @@ impl Default for Settings {
             manual_ad_breaks: false,
             sessions: SessionStats::default(),
             subtitles: SubtitleSettings::default(),
+            geoip: GeoIpSettings::default(),
         }
     }
 }

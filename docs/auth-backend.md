@@ -220,6 +220,65 @@ the `s` field of an SRT stream id). The list is read on every decision, so a con
 client at once; a client that is already connected is closed at its next re-check (`recheck_s` of the backend), or when
 the token expires. Entries may use `${env:NAME}`.
 
+## Countries
+
+A policy can admit or refuse clients by the country of their address (GeoIP). gammity ships no database and never
+downloads one: you supply a MaxMind-format `.mmdb` file with the country of every network, and name it in
+`settings.geoip.database`. Where to get one:
+
+- **GeoLite2 Country** (or City) from MaxMind: free, but it needs an account and acceptance of the GeoLite2 licence.
+  Update it with MaxMind's `geoipupdate`.
+- **DB-IP Lite Country** from db-ip.com: free, licensed CC BY (you must credit DB-IP), no account needed for the
+  monthly download.
+
+```json
+{
+  "settings": { "geoip": { "database": "/var/lib/gammity/GeoLite2-Country.mmdb" } },
+  "auth": { "play": { "countries": { "allow": ["NL", "BE"], "deny": [], "unknown": "allow" } } }
+}
+```
+
+`countries` has three keys, with ISO 3166-1 alpha-2 codes in upper case (`NL`, not `nl`):
+
+| Key | Meaning |
+| --- | --- |
+| `deny` | Countries that are refused. Wins over `allow`. |
+| `allow` | When not empty, the client's country must be in it. Empty means every country. |
+| `unknown` | `allow` (default) or `deny`: what happens to a client whose country is unknown. |
+
+A country is **unknown** for a private, loopback, link-local or carrier-grade NAT address, for an address the database
+does not list, for a client without an address, and for every client when no database is loaded (`settings.geoip`
+unset, or the file cannot be read). An unknown country skips `allow` and `deny` and follows `unknown` alone. Rules
+without a database are valid but give a validation warning; with `unknown: "allow"` they let everybody in, with
+`unknown: "deny"` they refuse everybody, so check `GET /api/v1/geoip` after you set them.
+
+The country rules are step 1b of the [precedence](#precedence): after the address lists, before `require` and the
+backend. A refused client gets `403` with the reason `country_not_allowed`, and the policy's `promo` still applies. The
+address used is the client address after `http.trusted_proxies`, the same one the address lists see. It is looked up
+once per decision and once per session, never per packet.
+
+**Packages.** A package can carry country rules too. Declare it in the top-level `packages` list (a plain name in
+`streams[].packages` keeps working without an entry):
+
+```json
+{
+  "packages": [
+    { "id": "gold", "name": "Gold", "countries": { "allow": ["NL"] } },
+    { "id": "silver", "name": "Silver", "countries": { "allow": ["BE"] } }
+  ],
+  "streams": [ { "id": "movies", "packages": ["gold", "silver"], "inputs": [], "outputs": [] } ]
+}
+```
+
+When at least one of a stream's packages defines country rules, the client must pass the rules of **at least one** of
+those packages, on top of the rules of the stream's policy. Here `movies` is open to the Netherlands and Belgium. A
+package without rules does not lift the rules of another one. A package no stream is in gives a validation warning.
+
+The database file is read into memory and read again when it changes (checked every 10 minutes and on every config
+reload), so a cron job that replaces it needs no restart. A file that cannot be read or parsed never replaces a working
+database. The country is recorded in each session record (also when `record_ip` is off, see
+[statistics.md](statistics.md#privacy)), shown in the dashboard, and sent to HTTP and middleware backends.
+
 ## Precedence
 
 A policy is the most specific of `outputs[].play`, `streams[].play` and `auth.play` (for SRT and RTMP publishers:
@@ -228,6 +287,8 @@ checks run in this order and the first refusal wins:
 
 0. `auth.token_deny`: a revoked token is refused first;
 1. `deny` (always wins), then a non-empty `allow` must contain the client address;
+1b. the [country rules](#countries): `countries` of the policy, then, when a package of the stream defines rules, one
+   of those packages (`403`, `country_not_allowed`);
 2. `require` (`none`, `token`, `user`), for HTTP protocols only;
 3. the backend named in `backend`.
 
@@ -245,6 +306,7 @@ present (empty when unknown), so a script can read them without `isset` checks.
 | `output` | Output id. For `srt_publish` and `rtmp_publish` the input id. |
 | `protocol` | `http_ts`, `hls`, `dash`, `srt` (caller of a listener output), `srt_publish` (sender to a listener input), `rtmp_publish` (RTMP publisher of a listener input, see [rtmp.md](rtmp.md)) or `epg` (a client fetching an XMLTV export; `stream` is then `epg` and `output` the export id). |
 | `ip` | Client address (after `http.trusted_proxies` for HTTP). |
+| `country` | ISO 3166-1 alpha-2 country of `ip` (`NL`), from the GeoIP database; empty when unknown or without a database. Also sent as the `X-Gammity-Country` header to middleware backends. |
 | `ua` | `User-Agent` of an HTTP client. |
 | `token` | HTTP: the `token` query parameter (decoded). SRT: the `s` field of the stream id. RTMP: the `token` parameter of the stream key's query (decoded). |
 | `user` | A gammity user the transport already authenticated (dashboard session or API token), else empty. |

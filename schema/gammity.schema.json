@@ -1215,6 +1215,32 @@
         }
       ]
     },
+    "CountryRules": {
+      "additionalProperties": false,
+      "description": "Country rules of a policy or a package, by ISO 3166-1 alpha-2 code in upper case. A\nclient whose country is in `deny` is refused (wins); when `allow` is not empty the client's\ncountry must be in it. A client with an unknown country follows `unknown` alone.",
+      "properties": {
+        "allow": {
+          "description": "Countries that may play. Empty means every country (subject to `deny`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "deny": {
+          "description": "Countries that may never play. Wins over `allow`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "unknown": {
+          "$ref": "#/$defs/UnknownCountry",
+          "default": "allow",
+          "description": "What to do with a client whose country is unknown. Default: admit."
+        }
+      },
+      "type": "object"
+    },
     "DashAdMarkers": {
       "description": "How a DASH output carries SCTE-35 ad cues.",
       "oneOf": [
@@ -3038,6 +3064,20 @@
           "minimum": 0.1,
           "type": [
             "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "GeoIpSettings": {
+      "additionalProperties": false,
+      "description": "`settings.geoip`. gammity ships no database and never downloads one: you supply a MaxMind\nDB file (GeoLite2-Country or GeoLite2-City from MaxMind, which needs a free account and\naccepts a licence, or the DB-IP Lite country database, licensed CC BY).",
+      "properties": {
+        "database": {
+          "description": "Path of the `.mmdb` file, for example `/var/lib/gammity/GeoLite2-Country.mmdb`. A\nrelative path is resolved against the directory of the config file. The file is read into\nmemory and read again when it changes (checked every 10 minutes and on every config reload).",
+          "type": [
+            "string",
             "null"
           ]
         }
@@ -6116,6 +6156,32 @@
         }
       ]
     },
+    "Package": {
+      "additionalProperties": false,
+      "description": "A package (subscription group). Streams join a package by listing its id in\n`streams[].packages`; that works without an entry here too (a plain name). An entry adds a\ndisplay name and country rules.",
+      "properties": {
+        "countries": {
+          "$ref": "#/$defs/CountryRules",
+          "default": {},
+          "description": "Country rules of the package (GeoIP, see `settings.geoip`). When at least one package\nof a stream defines rules, the client must pass the rules of at least one of them, on\ntop of the country rules of the stream's access policy."
+        },
+        "id": {
+          "description": "The package name `streams[].packages` and the access backends use. Unique.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Display name for the dashboard.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
     "PassDrop": {
       "description": "Pass or drop a table.",
       "oneOf": [
@@ -6254,6 +6320,11 @@
             "string",
             "null"
           ]
+        },
+        "countries": {
+          "$ref": "#/$defs/CountryRules",
+          "default": {},
+          "description": "Country rules, checked with the address lists (GeoIP; needs `settings.geoip`). See\n`docs/auth-backend.md`."
         },
         "deny": {
           "description": "Networks that may never play. Wins over `allow`.",
@@ -7183,6 +7254,11 @@
           "maximum": 1000,
           "minimum": 1,
           "type": "integer"
+        },
+        "geoip": {
+          "$ref": "#/$defs/GeoIpSettings",
+          "default": {},
+          "description": "GeoIP: the country of a client, for the country rules of access policies and the\nstatistics. See `docs/auth-backend.md`."
         },
         "manual_ad_breaks": {
           "description": "Allow operators to start and end ad breaks by hand: the \"Ad break now\" and \"Return now\"\ncontrols on a stream page and `POST /api/v1/streams/{id}/scte35`. Off by default; a\nstream also needs `processing.scte35.insert`. Applies live.",
@@ -8778,6 +8854,21 @@
       ],
       "type": "object"
     },
+    "UnknownCountry": {
+      "description": "What happens to a client whose country is not known: a private or loopback address, an\naddress the GeoIP database does not list, or no GeoIP database at all.",
+      "oneOf": [
+        {
+          "const": "allow",
+          "description": "Admit the client.",
+          "type": "string"
+        },
+        {
+          "const": "deny",
+          "description": "Refuse the client.",
+          "type": "string"
+        }
+      ]
+    },
     "User": {
       "additionalProperties": false,
       "description": "A dashboard/API user.",
@@ -9011,6 +9102,13 @@
       "description": "Multiplexes: several streams combined into one constant-bitrate MPTS.",
       "items": {
         "$ref": "#/$defs/Multiplex"
+      },
+      "type": "array"
+    },
+    "packages": {
+      "description": "Packages (subscription groups): a display name and country rules for the names that\n`streams[].packages` use. Optional: a package name works without an entry here.",
+      "items": {
+        "$ref": "#/$defs/Package"
       },
       "type": "array"
     },

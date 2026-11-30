@@ -11,9 +11,9 @@ use std::{
 
 use crate::{
     model::{
-        AuthBackend, Config, EpgChannels, EpgDefaults, EpgExport, EpgServices, EpgSource,
-        EpgSourceType, FileInput, HlsContainer, HlsInput, HttpAuthBackend, HttpInput, Input,
-        ListenerRole, MiddlewareAuthBackend, Output, PidLayout, PlayPolicy, PlayRequire,
+        AuthBackend, Config, CountryRules, EpgChannels, EpgDefaults, EpgExport, EpgServices,
+        EpgSource, EpgSourceType, FileInput, HlsContainer, HlsInput, HttpAuthBackend, HttpInput,
+        Input, ListenerRole, MiddlewareAuthBackend, Output, PidLayout, PlayPolicy, PlayRequire,
         PreviewMode, Processing, Promo, PsiMode, RtspInput, RtspTransport, SCHEMA_VERSION,
         ServiceInfo, SrtInput, SrtMode, SrtOutput, StaticAuthBackend, Stream, StreamEpg,
         SubtitleFormat, SubtitleInsert, SubtitleTrack, SubtitleTracks, Subtitles, UdpInput,
@@ -165,6 +165,8 @@ struct Validator {
     promo_targets: Vec<(String, Option<String>)>,
     /// `(id, enabled)` of `adapters`, for the `adapter` references of `dvb` inputs.
     adapter_ids: Vec<(String, bool)>,
+    /// Whether `settings.geoip.database` is set (country rules need it).
+    geoip_configured: bool,
 }
 
 impl Validator {
@@ -323,6 +325,7 @@ impl Validator {
                 ),
             );
         }
+        self.geoip_configured = c.settings.geoip.database.is_some();
         self.settings(c);
         self.http(c);
         self.auth(c);
@@ -333,6 +336,7 @@ impl Validator {
         self.adapter_descrambles(c);
         self.softcams(c);
         self.streams(c);
+        self.packages(c);
         self.multiplexes(c);
         self.ui(c);
         self.outputs_across_streams(c);
@@ -353,6 +357,13 @@ impl Validator {
         self.min("settings.preview_concurrency", s.preview_concurrency, 1);
         if s.ffmpeg_path.as_deref().is_some_and(str::is_empty) {
             self.error("settings.ffmpeg_path", "must not be empty");
+        }
+        if s.geoip
+            .database
+            .as_deref()
+            .is_some_and(|d| d.trim().is_empty())
+        {
+            self.error("settings.geoip.database", "must not be empty");
         }
         let f = &s.failover;
         self.min("settings.failover.down_after_s", f.down_after_s, 1);
@@ -738,6 +749,85 @@ impl Validator {
         }
         if let Some(promo) = &p.promo {
             self.promo(&format!("{base}.promo"), promo);
+        }
+        self.country_rules(&format!("{base}.countries"), &p.countries);
+    }
+
+    /// Checks the country codes of `rules` and warns when they cannot work.
+    fn country_rules(&mut self, base: &str, rules: &CountryRules) {
+        for (name, list) in [("allow", &rules.allow), ("deny", &rules.deny)] {
+            let mut seen: Vec<&str> = Vec::new();
+            for (k, code) in list.iter().enumerate() {
+                let path = format!("{base}.{name}[{k}]");
+                if code.len() != 2 || !code.bytes().all(|b| b.is_ascii_uppercase()) {
+                    self.error(
+                        &path,
+                        format!(
+                            "{code:?} is not a country code: use the two upper case letters of ISO 3166-1 alpha-2, for example \"NL\""
+                        ),
+                    );
+                } else if seen.contains(&code.as_str()) {
+                    self.error(&path, format!("country {code} is listed twice"));
+                } else {
+                    seen.push(code);
+                }
+            }
+        }
+        for (k, code) in rules.allow.iter().enumerate() {
+            if rules.deny.contains(code) {
+                self.warn(
+                    &format!("{base}.allow[{k}]"),
+                    format!("country {code} is also in deny, which wins"),
+                );
+            }
+        }
+        if !rules.is_empty() && !self.geoip_configured {
+            self.warn(
+                base,
+                "country rules need settings.geoip.database: without a GeoIP database every client counts as unknown",
+            );
+        }
+    }
+
+    /// `packages[]`: unique ids, country rules, and a warning for a package no stream uses.
+    fn packages(&mut self, c: &Config) {
+        let mut seen: Vec<&str> = Vec::new();
+        for (i, package) in c.packages.iter().enumerate() {
+            let base = format!("packages[{i}]");
+            let id = package.id.as_str();
+            if id.is_empty()
+                || id.len() > 64
+                || id.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+            {
+                self.error(
+                    &format!("{base}.id"),
+                    "must be 1 to 64 characters without spaces or control characters",
+                );
+            } else if seen.contains(&id) {
+                self.error(
+                    &format!("{base}.id"),
+                    format!("package {id:?} is listed twice"),
+                );
+            } else {
+                seen.push(id);
+                if !self.stream_packages.iter().any(|p| p == id) {
+                    self.warn(
+                        &format!("{base}.id"),
+                        format!("no stream is in package {id:?}; add it to streams[].packages"),
+                    );
+                }
+            }
+            if package
+                .name
+                .as_deref()
+                .is_some_and(|n| n.trim().is_empty() || n.len() > 128)
+            {
+                self.error(
+                    &format!("{base}.name"),
+                    "must be 1 to 128 characters when set",
+                );
+            }
+            self.country_rules(&format!("{base}.countries"), &package.countries);
         }
     }
 

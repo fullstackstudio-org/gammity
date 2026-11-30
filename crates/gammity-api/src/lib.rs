@@ -15,6 +15,7 @@ mod convert;
 pub mod cors;
 pub mod dto;
 mod epg_http;
+pub mod geoip;
 pub mod history;
 pub mod logs;
 pub mod metrics;
@@ -106,6 +107,7 @@ struct ApiInner {
     auth: AuthState,
     metrics: metrics::Metrics,
     session_stats: session_stats::SessionStats,
+    geoip: geoip::GeoIp,
     rtmp: Option<gammity_input::rtmp::RtmpRegistry>,
     monitoring: monitoring::Board,
 }
@@ -130,6 +132,7 @@ impl ApiState {
         let hub = StatsHub::new(runtime.clone(), config.clone());
         let auth = AuthState::new(config.clone());
         let session_stats = session_stats::SessionStats::new(config.clone());
+        let geoip = geoip::GeoIp::new(config.clone());
         let scte35 = scte35::Scte35Hub::new(runtime.clone());
         let state = Self {
             inner: Arc::new(ApiInner {
@@ -148,6 +151,7 @@ impl ApiState {
                 auth,
                 metrics: metrics::Metrics::default(),
                 session_stats,
+                geoip,
                 rtmp: None,
                 monitoring: monitoring::Board::default(),
             }),
@@ -176,6 +180,7 @@ impl ApiState {
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
+                geoip: inner.geoip.clone(),
                 rtmp: inner.rtmp.clone(),
                 monitoring: inner.monitoring.clone(),
             }),
@@ -203,6 +208,7 @@ impl ApiState {
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
+                geoip: inner.geoip.clone(),
                 rtmp: inner.rtmp.clone(),
                 monitoring: inner.monitoring.clone(),
             }),
@@ -232,6 +238,7 @@ impl ApiState {
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
+                geoip: inner.geoip.clone(),
                 rtmp: inner.rtmp.clone(),
                 monitoring: inner.monitoring.clone(),
             }),
@@ -259,6 +266,7 @@ impl ApiState {
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
+                geoip: inner.geoip.clone(),
                 rtmp: inner.rtmp.clone(),
                 monitoring: inner.monitoring.clone(),
             }),
@@ -287,6 +295,7 @@ impl ApiState {
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
+                geoip: inner.geoip.clone(),
                 rtmp: Some(registry),
                 monitoring: inner.monitoring.clone(),
             }),
@@ -337,6 +346,7 @@ impl ApiState {
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
+                geoip: inner.geoip.clone(),
                 rtmp: inner.rtmp.clone(),
                 monitoring: inner.monitoring.clone(),
             }),
@@ -375,6 +385,14 @@ impl ApiState {
 
     /// Starts the stats hub task; it ends with the state's cancellation token.
     pub fn start(&self) -> tokio::task::JoinHandle<()> {
+        // Sessions learn their country when they open; the database loads in the background
+        // and follows the config (until then every client has an unknown country).
+        let geoip = self.inner.geoip.clone();
+        self.inner
+            .runtime
+            .session_registry()
+            .set_country_lookup(Arc::new(move |ip| geoip.lookup(ip)));
+        self.inner.geoip.spawn(self.inner.cancel.clone());
         self.inner
             .session_stats
             .start(self.inner.runtime.session_registry());
@@ -389,6 +407,13 @@ impl ApiState {
         }
         self.inner.scte35.spawn(self.inner.cancel.clone());
         self.inner.hub.spawn(self.inner.cancel.clone())
+    }
+
+    /// The GeoIP service: the country of a client address, from the database of
+    /// `settings.geoip`.
+    #[must_use]
+    pub fn geoip(&self) -> &geoip::GeoIp {
+        &self.inner.geoip
     }
 
     /// The statistics of finished client sessions (records, events, counters).
