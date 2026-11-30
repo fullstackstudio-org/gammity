@@ -1688,3 +1688,22 @@ fn hls_encryption_method_must_be_known() {
     };
     assert_eq!(o.encryption.as_ref().unwrap().rotate_s, 3600, "default");
 }
+
+#[test]
+fn subscriber_backends_warn_while_the_store_is_off_and_never_admit_publishers() {
+    let mut c = base();
+    c["auth"] = json!({
+        "backends": [{ "type": "subscribers", "id": "lines" }],
+        "play": { "backend": "lines" },
+        "publish": { "backend": "lines" }
+    });
+    assert_warning(&c, "auth.backends[0]", "subscriber store is off");
+    assert_error(&c, "auth.publish.backend", "cannot publish");
+    c["subscribers"] = json!({ "enabled": true });
+    assert!(
+        !warnings(&c).iter().any(|w| w.path == "auth.backends[0]"),
+        "no warning once the store is on"
+    );
+    c["auth"]["publish"] = json!({});
+    assert_valid(&c);
+}

@@ -115,8 +115,15 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     );
     // Stream access: the built-in policy decides for every output that records sessions
     // (HTTP-TS, SRT listeners); play requests resolve their user with the API's sessions.
+    // The `subscribers` backend limits and re-checks subscriber sessions; it follows the
+    // store the engine opens and closes.
+    let subscriber_access = api.auth().subscriber_access().clone();
+    subscriber_access.attach(engine.subscribers().clone(), engine.play().sessions());
+    let _subscriber_watcher = subscriber_access.spawn_watcher(cancel.child_token());
     engine.play().sessions().access().set(Arc::new(
-        gammity_api::PolicyDecider::new(store.clone()).with_geoip(api.geoip().clone()),
+        gammity_api::PolicyDecider::new(store.clone())
+            .with_geoip(api.geoip().clone())
+            .with_subscribers(subscriber_access),
     ));
     // The EPG sources load and refresh on their own; the API serves their store. Sources of
     // type `eit` tap the inputs of running streams (or the transponder of a DVB adapter)

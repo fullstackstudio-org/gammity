@@ -982,6 +982,25 @@
             "url"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The subscribers of the subscriber store (`subscribers`): the client presents\n`?username=&password=` (or `user`/`password`; `u=` and `s=` in an SRT stream id) and\nis admitted with the subscriber's expiry, address and user agent rules, packages and\nconnection limit.",
+          "properties": {
+            "id": {
+              "description": "Unique backend id.",
+              "type": "string"
+            },
+            "type": {
+              "const": "subscribers",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
         }
       ]
     },

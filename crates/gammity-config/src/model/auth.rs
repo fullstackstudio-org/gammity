@@ -281,6 +281,11 @@ pub enum AuthBackend {
     Smarty(MiddlewareAuthBackend),
     /// An IPTVPORTAL server checking the client's stream token.
     Iptvportal(MiddlewareAuthBackend),
+    /// The subscribers of the subscriber store (`subscribers`): the client presents
+    /// `?username=&password=` (or `user`/`password`; `u=` and `s=` in an SRT stream id) and
+    /// is admitted with the subscriber's expiry, address and user agent rules, packages and
+    /// connection limit.
+    Subscribers(SubscribersAuthBackend),
 }
 
 impl AuthBackend {
@@ -291,18 +296,30 @@ impl AuthBackend {
             Self::Http(b) => &b.id,
             Self::Static(b) => &b.id,
             Self::Ministra(b) | Self::Smarty(b) | Self::Iptvportal(b) => &b.id,
+            Self::Subscribers(b) => &b.id,
         }
     }
 
-    /// Seconds between re-checks of running sessions (0 = off).
+    /// Seconds between re-checks of running sessions (0 = off). A `subscribers` backend
+    /// re-checks every `subscribers.recheck_s` instead (0 here).
     #[must_use]
     pub fn recheck_s(&self) -> u32 {
         match self {
             Self::Http(b) => b.recheck_s,
             Self::Static(b) => b.recheck_s,
             Self::Ministra(b) | Self::Smarty(b) | Self::Iptvportal(b) => b.recheck_s,
+            Self::Subscribers(_) => 0,
         }
     }
+}
+
+/// The subscriber access backend: checks clients against the subscriber store. Its
+/// behaviour (connection limit action, re-check interval) is set in `subscribers`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SubscribersAuthBackend {
+    /// Unique backend id.
+    pub id: String,
 }
 
 /// HTTP method of an HTTP access backend.

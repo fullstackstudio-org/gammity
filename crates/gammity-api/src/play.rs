@@ -179,6 +179,8 @@ pub(crate) async fn serve(
         .and_then(|v| v.to_str().ok())
         .map(|h| h.chars().take(MAX_USER_AGENT).collect());
     access.token = access.query_param("token").map(str::to_owned);
+    // A `HEAD` request opens no session (no connection slot is taken).
+    access.probe = head;
     access.user = state
         .auth
         .as_ref()

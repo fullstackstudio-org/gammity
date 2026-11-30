@@ -66,6 +66,37 @@ fn crash_image(from: &Path, tag: &str) -> PathBuf {
 }
 
 #[test]
+fn committed_changes_are_broadcast_with_before_and_after() {
+    let dir = temp_dir("changes");
+    let rt = rt();
+    rt.block_on(async {
+        let store = open(&dir);
+        let mut changes = store.changes();
+        let ann = store.create(new("ann")).await.unwrap();
+        let patch = SubscriberPatch {
+            enabled: Some(false),
+            ..SubscriberPatch::default()
+        };
+        store.update(ann.id, patch).await.unwrap();
+        // A refused mutation reports nothing.
+        assert!(store.create(new("ann")).await.is_err());
+        store.delete(ann.id).await.unwrap();
+
+        let created = changes.recv().await.unwrap();
+        assert_eq!(created.id, ann.id);
+        assert!(created.before.is_none());
+        assert!(created.after.as_ref().unwrap().enabled);
+        let updated = changes.recv().await.unwrap();
+        assert!(updated.before.as_ref().unwrap().enabled);
+        assert!(!updated.after.as_ref().unwrap().enabled);
+        let deleted = changes.recv().await.unwrap();
+        assert!(deleted.before.is_some());
+        assert!(deleted.after.is_none());
+        assert!(changes.try_recv().is_err());
+    });
+}
+
+#[test]
 fn mutations_persist_across_reopen() {
     let dir = temp_dir("persist");
     let rt = rt();

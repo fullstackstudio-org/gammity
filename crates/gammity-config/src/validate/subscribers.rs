@@ -1,7 +1,7 @@
 //! Validation of the subscriber store switch (`subscribers`, AD-30).
 
 use super::Validator;
-use crate::model::Config;
+use crate::model::{AuthBackend, Config};
 
 /// Longest re-check interval in seconds.
 const MAX_RECHECK_S: u64 = 3600;
@@ -23,5 +23,15 @@ impl Validator {
             1,
             MAX_TRIAL_HOURS,
         );
+        if !s.enabled {
+            for (i, b) in c.auth.backends.iter().enumerate() {
+                if matches!(b, AuthBackend::Subscribers(_)) {
+                    self.warn(
+                        &format!("auth.backends[{i}]"),
+                        "the subscriber store is off (subscribers.enabled): every client of a policy that uses this backend is refused",
+                    );
+                }
+            }
+        }
     }
 }
