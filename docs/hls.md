@@ -132,10 +132,49 @@ player can stay a few parts instead of a few segments behind the live edge. Pres
 - **Parts as resources.** `{base}/{sequence}.{part}.ts` serves a part with the same access check, session
   accounting and cache headers as a segment (`immutable`: a name never refers to other content). A part that does
   not exist, or no longer, is a `404`.
-- **Not yet.** Blocking playlist reloads (`_HLS_msn`, `_HLS_part`) and a request for the hinted part that waits
-  until it is complete come next; until then the playlist is answered at once and players poll it, which works but
-  gives away part of the latency gain. Rendition reports, the dashboard form and LL with fMP4 (CMAF chunks)
-  follow as well.
+- **Blocking playlist reloads.** A request for the low-latency media playlist with `_HLS_msn=M` is held until
+  segment `M` is complete; with `_HLS_part=N` as well, until part `N` of segment `M` exists (a part index past the
+  last part of a segment that closed means the first part of the next segment). The answer is the playlist of
+  that moment, so a player that always asks for the hinted part gets each new part the moment it is cut. A
+  request that is already satisfied is answered at once. The wait follows the output's own counter of new parts
+  and segments (no polling) and lasts at most three segment durations; then the answer is
+  `503 Service Unavailable`. When the output stops, waiting requests get a `404`. Directives that are not
+  decimal numbers, `_HLS_part` without `_HLS_msn` and an `_HLS_msn` more than two segments ahead of the newest
+  complete segment are a `400 Bad Request`. Other playlists (the multivariant `index.m3u8` of an output with
+  subtitle renditions, the subtitle playlists) and the playlists of outputs without `low_latency` ignore the
+  directives. The `_HLS_` parameters are never copied into the URIs of the playlist (the token is).
+- **The hinted part.** A request for the part named in `EXT-X-PRELOAD-HINT` (the next part of the segment in
+  progress) is held until that part is complete and then answered in full, with a `Content-Length`. If the
+  segment closes without that part (rare: it can only happen when the playlist was read in the instant between
+  the last part and the end of its segment), the answer is a `404`. Parts further ahead than the hint are a `404`
+  at once.
+- **Limits and sessions.** One client (its session key: the `token`, else address plus `User-Agent`) can have at
+  most `window` requests waiting at once; more are refused with `429 Too Many Requests`. A client that closes the
+  connection while waiting frees its place at once, and a waiting request holds no segment data. A waiting
+  request counts as activity: the session does not expire while a request of the client waits, and the
+  answered playlist or part is accounted as usual. Errors (`400`, `429`, `503`) are `no-store`; the blocked
+  playlist is `no-cache` like every playlist, parts are `immutable` like segments.
+- **Rendition reports.** `EXT-X-RENDITION-REPORT` describes the other media renditions of a multivariant
+  playlist. An output with TS segments has a single media playlist (the subtitle renditions do not get rendition
+  reports), so its playlists carry none; LL with fMP4 (CMAF chunks, separate audio renditions) follows.
+- **Latency.** A player that keeps `PART-HOLD-BACK` (three part targets) behind the live edge plays about four
+  part targets behind the input: the hold-back plus the part in progress, so about 2 s with `part_ms: 500`. The
+  stream status in the dashboard shows the part target the playlist announces and this estimate for every
+  running low-latency output (`low_latency` of the output in `GET /api/v1/streams/{id}/status`).
+- **Players.** hls.js (`lowLatencyMode: true`, the default) and Apple's players use blocking reloads and preload
+  hints; players without LL-HLS support (ffmpeg, older players) ignore the parts and play the segments as before.
+  The dashboard form has `low_latency` with the part length next to the segment length.
+
+### Checking a low-latency output
+
+- Apple's `mediastreamvalidator` (HTTP Live Streaming Tools, macOS) checks a live LL playlist:
+  `mediastreamvalidator -t 60 http://<host>:<port>/hls/<stream>/index.m3u8`. It is not run automatically (macOS
+  only); a run should report no errors for the playlist, the parts and the blocking reloads.
+- hls.js smoke test: a page with hls.js (1.5 or newer) and
+  `new Hls({ lowLatencyMode: true }).loadSource('http://<host>:<port>/hls/<stream>/index.m3u8')`; once playing,
+  `hls.latency` (seconds behind the live edge) should stay under 3 s on a LAN with `part_ms: 500`, and the network
+  tab should show playlist requests with `_HLS_msn`/`_HLS_part` that each return after about one part.
+- `crates/gammity-e2e` `tests/ll_hls.rs` runs the automatic check (docs/testing.md).
 
 ### What it protects, and what not
 

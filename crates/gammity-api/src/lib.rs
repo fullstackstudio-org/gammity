@@ -379,6 +379,14 @@ impl ApiState {
         self.inner.rtmp.as_ref()
     }
 
+    /// The same state with the low-latency figures of the running HLS outputs of `registry`
+    /// (the engine's) in the stream status.
+    #[must_use]
+    pub fn with_hls(&self, registry: gammity_output::HlsRegistry) -> Self {
+        self.inner.hub.set_hls(registry);
+        self.clone()
+    }
+
     /// The same state with the quality monitoring of `registry` (the engine's) in the stream
     /// rows, the stream status, `GET /streams/{id}/quality` and the metrics.
     #[must_use]

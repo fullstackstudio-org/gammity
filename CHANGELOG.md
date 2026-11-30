@@ -53,6 +53,29 @@ All notable changes to gammity are documented in this file. The format is based 
   (`auth.login_rate_limit`). New metrics `gammity_subscriber_denials_total{reason}` and
   `gammity_subscriber_connections`. Session records show the username only; the `s` field of an SRT stream id is now
   redacted in session details. See docs/auth-backend.md.
+- Subscriber store (first part of subscribers and Xtream): `"subscribers": { "enabled": true }` opens a store of
+  subscriber accounts in `<data_dir>/subscribers/` (a snapshot plus an append log, files mode 0600, every change synced
+  before it is acknowledged, an interrupted write is dropped on the next start). `on_limit`, `recheck_s` and
+  `trial_hours` set how connection limits, re-checks and trials will behave. Managing subscribers and using them for
+  access follow in the next releases.
+- Low-latency HLS, first part: `"low_latency": { "part_ms": 500 }` on an `hls` output with TS segments also cuts
+  every segment into parts (a part ends at the first video frame at or after `part_ms`, radio at audio frames, and
+  always with its segment), served as `{sequence}.{part}.ts` and listed in a version 9 playlist with
+  `EXT-X-PART` (`INDEPENDENT=YES` from a keyframe), `EXT-X-PART-INF`, `EXT-X-SERVER-CONTROL`
+  (`CAN-BLOCK-RELOAD=YES`, `PART-HOLD-BACK`), `EXT-X-PRELOAD-HINT` and `EXT-X-PROGRAM-DATE-TIME`. Parts are slices
+  of the segment buffers (no copies); the parts of the open segment and of the newest three segments are kept.
+  Segment boundaries, files and the playlists of outputs without `low_latency` do not change. The validation
+  checks `part_ms` (200 to 2000, at most half of `segment_s`) and refuses `low_latency` together with
+  `encryption` or `container: "fmp4"`. See docs/hls.md.
+- Low-latency HLS, blocking requests: a playlist request with `_HLS_msn` (and `_HLS_part`) is held until that
+  segment (part) exists, and a request for the hinted part until it is complete, then served; the wait is on the
+  output's part counter (no polling), at most three segment durations (`503`), and ends with a `404` when the
+  output stops. Malformed directives, `_HLS_part` without `_HLS_msn` and `_HLS_msn` more than two segments ahead
+  of the live edge are a `400`; a client has at most `window` waiting requests (`429`); a waiting request keeps
+  the client's session alive; `_HLS_` parameters are no longer copied into the URIs of the playlist. Error
+  answers are `no-store`. Stream status: `low_latency` (part target and latency estimate) for running LL outputs,
+  shown in the dashboard; the HLS output form has `low_latency`. The playlist renderer can write
+  `EXT-X-RENDITION-REPORT` (TS outputs have no other media rendition, so they write none). See docs/hls.md.
 
 ## [0.3.0] - 2026-11-30
 

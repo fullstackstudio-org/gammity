@@ -48,6 +48,6 @@ pub use cutter::{Cut, Cutter, CutterConfig, PTS_HZ, Part, Segment};
 pub use grab::KeyframeGrabber;
 pub use psi::{ProgramInfo, PsiTracker};
 pub use store::{
-    DEFAULT_MARGIN, PART_SEGMENTS, PartWindow, SegmentParts, SegmentStore, StoreConfig, StoredPart,
-    StoredSegment,
+    DEFAULT_MARGIN, LiveEdge, PART_SEGMENTS, PartWindow, SegmentParts, SegmentStore, StoreConfig,
+    StoredPart, StoredSegment,
 };

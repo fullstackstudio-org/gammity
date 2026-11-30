@@ -211,6 +211,42 @@ impl PartWindow {
     }
 }
 
+/// Where the live edge of a store is, in numbers only (no segment data): what a blocking
+/// playlist request (`_HLS_msn`, `_HLS_part`) or a request for the hinted part waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveEdge {
+    /// Sequence number of the newest complete segment, if any is kept.
+    pub latest: Option<u64>,
+    /// Number of parts of that segment, when its parts are kept.
+    pub latest_parts: Option<u32>,
+    /// Sequence number of the segment in progress.
+    pub open_sequence: u64,
+    /// Parts of the segment in progress so far.
+    pub open_parts: u32,
+}
+
+impl LiveEdge {
+    /// Whether segment `msn` (or a later one) is complete.
+    #[must_use]
+    pub fn has_segment(&self, msn: u64) -> bool {
+        self.latest.is_some_and(|l| l >= msn)
+    }
+
+    /// Whether part `part` of segment `msn`, or a later part, exists: a part index beyond
+    /// the last part of a complete segment stands for the first part of the next one.
+    #[must_use]
+    pub fn has_part(&self, msn: u64, part: u32) -> bool {
+        if self.latest.is_some_and(|l| l > msn) {
+            return true;
+        }
+        if self.latest == Some(msn) && self.latest_parts.is_none_or(|n| part < n) {
+            return true;
+        }
+        self.open_parts > 0
+            && (self.open_sequence > msn || (self.open_sequence == msn && self.open_parts > part))
+    }
+}
+
 impl StoredSegment {
     /// The data, as zero-copy parts.
     #[must_use]
@@ -569,6 +605,23 @@ impl SegmentStore {
         }
     }
 
+    /// The live edge, in numbers (no segment data is held by the answer).
+    #[must_use]
+    pub fn live_edge(&self) -> LiveEdge {
+        let inner = self.read();
+        let latest = inner.segments.back().map(|s| s.sequence);
+        LiveEdge {
+            latest,
+            latest_parts: inner
+                .complete
+                .back()
+                .filter(|p| Some(p.sequence) == latest)
+                .map(|p| u32::try_from(p.parts.len()).unwrap_or(u32::MAX)),
+            open_sequence: inner.open.sequence,
+            open_parts: u32::try_from(inner.open.parts.len()).unwrap_or(u32::MAX),
+        }
+    }
+
     /// The generation: moves on with every part and segment pushed and every clear.
     #[must_use]
     pub fn generation(&self) -> u64 {
@@ -899,5 +952,53 @@ mod tests {
             open.program_time.unwrap(),
             store.latest().unwrap().program_end()
         );
+    }
+
+    #[test]
+    fn live_edge_answers_what_blocking_requests_wait_for() {
+        let store = SegmentStore::new(StoreConfig::new(3, 100));
+        let edge = store.live_edge();
+        assert_eq!(
+            edge,
+            LiveEdge {
+                latest: None,
+                latest_parts: None,
+                open_sequence: 100,
+                open_parts: 0
+            }
+        );
+        assert!(!edge.has_segment(100));
+        assert!(!edge.has_part(100, 0));
+        store.push_part(part(0, 1, 45_000));
+        let edge = store.live_edge();
+        assert!(edge.has_part(100, 0));
+        assert!(!edge.has_part(100, 1));
+        assert!(!edge.has_segment(100));
+        store.push_part(part(1, 1, 45_000));
+        let mut s = seg(376, false);
+        s.duration_90k = 90_000;
+        store.push(s);
+        let edge = store.live_edge();
+        assert_eq!(edge.latest, Some(100));
+        assert_eq!(edge.latest_parts, Some(2));
+        assert!(edge.has_segment(100));
+        assert!(!edge.has_segment(101));
+        assert!(edge.has_part(100, 1));
+        // Part 2 of a segment that closed with two parts is part 0 of the next one.
+        assert!(!edge.has_part(100, 2));
+        assert!(!edge.has_part(101, 0));
+        store.push_part(part(0, 1, 45_000));
+        let edge = store.live_edge();
+        assert!(edge.has_part(100, 2));
+        assert!(edge.has_part(101, 0));
+        assert!(edge.has_part(99, 7), "older segments are complete");
+        // After a clear the numbering moves on; old positions count as reached once new
+        // parts arrive.
+        store.clear();
+        assert!(!store.live_edge().has_part(101, 0));
+        store.push_part(part(0, 1, 45_000));
+        let edge = store.live_edge();
+        assert_eq!(edge.open_sequence, 101);
+        assert!(edge.has_part(101, 0));
     }
 }

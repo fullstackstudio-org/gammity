@@ -259,6 +259,29 @@ On the VM, with an output `{ "type": "hls", "id": "x", "segment_s": 2, "encrypti
 `ffmpeg -i "http://127.0.0.1:<port>/hls/<stream>/index.m3u8?token=..." -t 20 -c copy out.ts` must record 20 seconds
 across at least one key rotation, and the same command without the token must fail on the key request.
 
+### Low-latency HLS (`tests/ll_hls.rs`)
+
+The unit tests of the blocking requests (`crates/gammity-output/src/hls_tests.rs`) run on tokio's paused clock
+against an endpoint whose store the test fills part by part: a blocking reload is answered the moment its part (or
+segment) arrives, times out with `BlockTimeout` (503) after exactly three segment durations, rejects bad
+directives (and live edge + 3) while live edge + 2 waits, one part wakes every waiter waiting for it while a waiter
+for the next part keeps waiting, the hinted part waits and is served (a 404 when its segment closes without it),
+the `window` cap per client gives `TooManyWaiters` (429) and an aborted request frees its place, stopping the
+output answers waiting requests with a 404, and a waiting client's session does not expire.
+`crates/gammity-segment/src/store.rs` checks the live edge (`LiveEdge`) and `hls_playlist.rs` the rendition report
+lines. `crates/gammity-api/tests/play_ll_hls.rs` does a blocking reload and fetches the hinted part over HTTP
+(status, `no-cache`, `immutable`, no `_HLS_` in the URIs), checks the 400s and that stopping the stream answers a
+waiting request with a 404.
+
+The end-to-end test starts the real binary with a UDP input fed by `ffmpeg -re` (`testsrc`, 2 s GOP) and an LL
+output (`segment_s: 4`, `part_ms: 500`). For 60 s a small client asks for every hinted part with a blocking
+reload (`_HLS_msn`/`_HLS_part`) and fetches the hinted part next to it, like hls.js. Every reload must arrive
+well before the block timeout (the slowest under 2 s), contain the part it asked for, keep the parts contiguous
+over all playlists, and every hinted part must arrive in whole TS packets (or, after its segment closed without
+it, as a 404). It prints the number of reloads and the latency of the newest listed part behind the wall clock
+(from `EXT-X-PROGRAM-DATE-TIME`), and finally lets ffmpeg (no LL support) record from the same playlist. Apple's
+`mediastreamvalidator` and an hls.js player are manual checks (docs/hls.md).
+
 ### HLS input (`crates/gammity-input/tests/hls.rs`, `crates/gammity/tests/hls_loop.rs`)
 
 `hls.rs` runs the HLS input against a small local HTTP server (hand-written responses) that serves

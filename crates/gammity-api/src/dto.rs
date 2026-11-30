@@ -955,6 +955,22 @@ pub struct OutputInfo {
     /// Segment encryption of an HLS output with `encryption` (never any key material).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub encryption: Option<OutputEncryption>,
+    /// Low-latency HLS figures of a running HLS output with `low_latency`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub low_latency: Option<OutputLowLatency>,
+}
+
+/// The low-latency HLS state of a running output, in the stream detail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OutputLowLatency {
+    /// The `PART-TARGET` the playlist announces now, in milliseconds: the configured part
+    /// length, or the longest listed part when that is longer (a part ends at the first
+    /// frame at or after the target).
+    pub part_target_ms: u64,
+    /// Estimated latency of a player that keeps the `PART-HOLD-BACK` of the playlist
+    /// (three part targets) behind the live edge, plus the one part that is always in
+    /// progress, in milliseconds.
+    pub latency_ms: u64,
 }
 
 /// The segment encryption of an output, in the stream detail.
