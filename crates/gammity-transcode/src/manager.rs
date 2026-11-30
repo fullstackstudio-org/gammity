@@ -612,10 +612,9 @@ impl TranscoderManager {
             .inner
             .entries()
             .drain()
-            .filter_map(|(_, mut e)| {
-                e.shared.renditions.store(Arc::new(Vec::new()));
-                e.task.take()
-            })
+            // The rendition buses stay open: the streams that read them stop on their own
+            // (closing the buses would make their sources report a removed rendition).
+            .filter_map(|(_, mut e)| e.task.take())
             .collect();
         for task in tasks {
             if tokio::time::timeout(SHUTDOWN_WAIT, task).await.is_err() {
