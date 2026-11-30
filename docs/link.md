@@ -143,8 +143,8 @@ The descriptor tells the subscriber what it gets: with the `ts` share it carries
 `removed_tables` lists the table kinds that never arrive, so a subscriber that needs EIT knows it has to generate it.
 `service.tracks` leaves out the tracks a filter removes. `epg.eit_in_ts` is false when the filter removes either EIT
 kind and `epg.tot_in_ts` when it removes both time tables (a filter only ever clears these flags). A subscriber that
-mirrors the guide ([the guide](#the-guide-the-epg-of-a-linked-stream), task 15L.6) then generates the whole EIT itself from the
-guide, so EIT that the publisher filters away comes back at the edge, generated there. A filter change gives the descriptor a new `ETag`.
+mirrors the guide ([the guide](#the-guide-the-epg-of-a-linked-stream), task 15L.6) then generates the whole EIT
+itself from the guide, so EIT that the publisher filters away comes back at the edge, generated there. A filter change gives the descriptor a new `ETag`.
 
 **The TS filter is not the metadata share.** `share` (`ts`, `meta`, `epg`, `preview`, `dvr`, ...) decides which
 *facilities* a peer may read next to the stream: the `epg` share is the XMLTV guide that the subscriber can mirror,

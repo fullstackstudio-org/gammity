@@ -726,7 +726,10 @@ mod tests {
             serde_json::from_value(serde_json::json!({ "drop": ["tdt"] })).unwrap();
         apply_filter(&mut tdt_only, &[&tdt]);
         assert!(tdt_only.epg.as_ref().unwrap().eit_in_ts);
-        assert!(tdt_only.epg.as_ref().unwrap().tot_in_ts, "the TOT still arrives");
+        assert!(
+            tdt_only.epg.as_ref().unwrap().tot_in_ts,
+            "the TOT still arrives"
+        );
         let pf: ComponentFilter =
             serde_json::from_value(serde_json::json!({ "drop": ["eit_pf"] })).unwrap();
         apply_filter(&mut carried, &[&pf]);
