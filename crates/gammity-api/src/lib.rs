@@ -63,7 +63,7 @@ pub use auth::{AuthState, PolicyDecider, Principal};
 pub use axum::Router;
 pub use cas::CasHub;
 pub use logs::{LogBuffer, LogFilter, LogLayer};
-pub use play::PlayState;
+pub use play::{PlayMiss, PlayState};
 pub use router::{
     AUTH_IMPLEMENTED, Roles, loopback_only, router, router_with_api, router_with_play,
     router_with_roles,
@@ -535,6 +535,7 @@ impl ApiState {
         self.inner.scte35.spawn(self.inner.cancel.clone());
         self.inner.link.spawn(self.inner.cancel.clone());
         self.inner.link.state().spawn(self.inner.cancel.clone());
+        self.inner.link.deriver().spawn(self.inner.cancel.clone());
         self.inner
             .link
             .spawn_tick(self.clone(), self.inner.cancel.clone());

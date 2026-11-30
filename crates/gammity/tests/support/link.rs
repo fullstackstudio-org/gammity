@@ -86,6 +86,19 @@ impl LinkNode {
     /// Writes `link` and `streams` into a config and starts the process; waits until the
     /// API answers.
     pub fn start(root: &Path, name: &str, ports: Ports, link: Value, streams: Value) -> Self {
+        Self::start_with_roles(root, name, ports, link, streams, &json!(["api"]))
+    }
+
+    /// Like [`LinkNode::start`], with the roles of the API listener (for example
+    /// `["api", "play"]` to serve play paths on it too).
+    pub fn start_with_roles(
+        root: &Path,
+        name: &str,
+        ports: Ports,
+        link: Value,
+        streams: Value,
+        api_roles: &Value,
+    ) -> Self {
         let dir = root.join(name);
         std::fs::create_dir_all(&dir).unwrap();
         let mut link = link;
@@ -94,7 +107,7 @@ impl LinkNode {
             "version": 1,
             "settings": { "data_dir": dir.join("data") },
             "http": { "listeners": [
-                { "bind": format!("127.0.0.1:{}", ports.api), "roles": ["api"] },
+                { "bind": format!("127.0.0.1:{}", ports.api), "roles": api_roles },
                 { "bind": format!("127.0.0.1:{}", ports.link), "roles": ["link"] }
             ] },
             "link": link,
@@ -111,7 +124,13 @@ impl LinkNode {
         node
     }
 
-    fn config_path(&self) -> PathBuf {
+    /// The data directory of the node.
+    pub fn data_dir(&self) -> PathBuf {
+        self.dir.join("data")
+    }
+
+    /// The config file of the node.
+    pub fn config_path(&self) -> PathBuf {
         self.dir.join("gammity.json")
     }
 

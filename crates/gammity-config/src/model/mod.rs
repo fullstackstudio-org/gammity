@@ -63,9 +63,9 @@ pub use input::{
     StreamInput, TranscodeInput, UdpInput, inline_upstream_id,
 };
 pub use link::{
-    Link, LinkOutput, LinkPeer, LinkPull, LinkSelector, LinkShare, LinkStreams, LinkStreamsKeyword,
-    LinkTransport, LinkUpstream, MAX_LINK_HOPS, MAX_LINK_PEERS, MAX_LINK_UPSTREAMS,
-    MIN_LINK_KEY_LEN,
+    Link, LinkMirror, LinkOutput, LinkPeer, LinkPull, LinkSelector, LinkShare, LinkStreams,
+    LinkStreamsKeyword, LinkTransport, LinkUpstream, MAX_LINK_HOPS, MAX_LINK_MIRRORS,
+    MAX_LINK_PEERS, MAX_LINK_UPSTREAMS, MIN_LINK_KEY_LEN, MirrorOnDemand,
 };
 pub use monitoring::{
     AlertRouting, EmailExporter, EmailTls, Exporter, InfluxApi, InfluxExporter, Monitoring,

@@ -110,7 +110,7 @@ impl PolicyDecider {
 #[async_trait]
 impl AccessDecider for PolicyDecider {
     async fn decide(&self, request: &AccessRequest) -> Decision {
-        let config = self.config.config();
+        let config = self.config.effective();
         let policy = request_policy(&config, request);
         // The country is looked up once per decision and travels in the request: the country
         // rules and the backends see the same answer.

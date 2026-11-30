@@ -48,7 +48,7 @@ impl RadioTitles {
 
 impl gammity_output::TitleSource for RadioTitles {
     fn now_playing(&self, stream: &str) -> Option<String> {
-        let config = self.config.config();
+        let config = self.config.effective();
         let epg = config.stream(stream)?.epg.as_ref()?;
         let at = SystemClock.now_ms() / 1000;
         let now_next = self.store.now_next(&epg.source, &epg.channel, at)?;

@@ -70,6 +70,8 @@ pub struct PlayState {
     cors_origin: Arc<arc_swap::ArcSwapOption<HeaderValue>>,
     /// The DVR catch-up routes (`/dvr/{stream}/...`), see [`PlayState::with_dvr`].
     dvr: Option<Arc<dvr::DvrPlay>>,
+    /// Asked once before a play path answers `404`, see [`PlayState::with_miss`].
+    miss: Option<Arc<dyn PlayMiss>>,
 }
 
 impl PlayState {
@@ -87,6 +89,7 @@ impl PlayState {
                 HeaderValue::from_static("*"),
             )),
             dvr: None,
+            miss: None,
         }
     }
 
@@ -140,9 +143,45 @@ impl PlayState {
     }
 }
 
+/// What a play request for a path nobody serves may try before its `404`: the gammity link
+/// reads the catalogues of its mirror rules again and derives a stream that just appeared
+/// upstream (task 15L.5).
+#[async_trait::async_trait]
+pub trait PlayMiss: Send + Sync + std::fmt::Debug {
+    /// True when the request is worth serving again (something new is applied).
+    async fn refresh(&self) -> bool;
+}
+
+impl PlayState {
+    /// Asks `miss` once before answering `404` to a play path nobody serves.
+    #[must_use]
+    pub fn with_miss(mut self, miss: Arc<dyn PlayMiss>) -> Self {
+        self.miss = Some(miss);
+        self
+    }
+}
+
 /// Serves `uri` if it is a play path. Returns `None` when it is not (the caller goes on with
-/// the rest of the router).
+/// the rest of the router). A `404` of a play path asks the [`PlayMiss`] hook once and is
+/// tried again when it found something.
 pub(crate) async fn serve(
+    state: &PlayState,
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+) -> Option<Response> {
+    let answer = serve_once(state, method, uri, headers, peer).await;
+    if let (Some(miss), Some(r)) = (&state.miss, &answer)
+        && r.status() == StatusCode::NOT_FOUND
+        && miss.refresh().await
+    {
+        return serve_once(state, method, uri, headers, peer).await;
+    }
+    answer
+}
+
+async fn serve_once(
     state: &PlayState,
     method: &Method,
     uri: &Uri,

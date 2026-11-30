@@ -463,6 +463,16 @@
       <div class="panel warnbox">Could not load the details: {failure}. Check that gammity is still running.</div>
     {/if}
     {#if settingsTab}<EditNotices {s} />{/if}
+    {#if row?.origin}
+      <div class="panel muted derivednote" role="note">
+        Derived by {row.origin.reason} of the gammity link{row.origin.providers?.length ? ` from ${row.origin.providers.join(', ')}` : ''}. It is not in the config file and is read-only here: change the rule, or add a stream with the same id to override it.
+      </div>
+    {:else if row?.derived?.length}
+      <div class="panel muted derivednote" role="note">
+        Taken over from the gammity link (read-only, not in the config file):
+        {row.derived.map((p) => `${p.kind} ${p.id} (${p.origin.reason})`).join('; ')}.
+      </div>
+    {/if}
     <StreamSuggestions {s} {tab} pids={detail?.output_analyzer.pids.map((p) => String(p.pid)) ?? []} />
 
     {#snippet settingsOnly(body: import('svelte').Snippet)}

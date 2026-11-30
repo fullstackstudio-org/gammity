@@ -1,0 +1,525 @@
+//! The derivation of the effective config from the link state (AD-72 points 7 and 8, task
+//! 15L.5).
+//!
+//! ```text
+//! overlay = derive(file config, LinkSnapshot, extra)        pure, no I/O
+//! effective config = merge(file config, overlay)             gammity_config::effective
+//! ```
+//!
+//! [`derive`] builds:
+//!
+//! - one **derived stream** per stream of a mirrored upstream's catalogue that a mirror rule
+//!   (`link.mirrors[]`) matches: one `gammity` input with every matching upstream of the
+//!   rule's `from` (in that order), the rule's outputs, play policy, archive and on-demand
+//!   setting, and the upstream's metadata. The first rule that matches an id derives it; a
+//!   configured stream with the same id wins (the merge warns);
+//! - the **metadata** of the upstream for configured streams with a `gammity` input whose
+//!   `mirror.meta` is on: the fields the stream leaves unset;
+//! - whatever the [`PartDeriver`]s of `extra` add: the extension point of the mirrored
+//!   facilities (EPG, preview, catch-up) and of the cluster's assignments.
+//!
+//! [`Deriver`] runs it: at once when the config file changed (the run loop calls
+//! [`Deriver::refresh_now`] before it applies), and when the link state moved, debounced to
+//! at most once a second; it also wakes when a stream that left an upstream's catalogue
+//! reaches the end of its grace period. A server without mirror rules, `gammity` inputs or
+//! a `cluster` section derives nothing and never builds a snapshot.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use gammity_config::model::{
+    Config, GammityInput, Input, LinkMirror, LinkSelector, Stream, inline_upstream_id,
+};
+use gammity_config::{ConfigStore, DerivedPart, DerivedStream, MetaFill, Origin, Overlay, Part};
+use tokio::sync::watch;
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+
+use super::state::LinkState;
+use crate::dto::{LinkCatalogueEntry, LinkDescriptor, LinkStreamMeta};
+
+/// Shortest time between two derivations caused by the link state.
+pub const DEBOUNCE: Duration = Duration::from_secs(1);
+/// The id of the one input of a derived stream.
+pub const DERIVED_INPUT: &str = "link";
+
+/// What derivation knows of one upstream.
+#[derive(Debug, Clone, Default)]
+pub struct UpstreamSnapshot {
+    /// `hello` worked and the watch runs.
+    pub up: bool,
+    /// The catalogue (only while a mirror rule names the upstream), including the streams
+    /// that left it less than the grace period ago.
+    pub catalogue: Option<Vec<LinkCatalogueEntry>>,
+    /// The descriptors cached from it, by stream id at the upstream.
+    pub descriptors: BTreeMap<String, Arc<LinkDescriptor>>,
+}
+
+/// What derivation knows of the link: one entry per running upstream.
+#[derive(Debug, Clone, Default)]
+pub struct LinkSnapshot {
+    /// The upstreams, by id.
+    pub upstreams: BTreeMap<String, UpstreamSnapshot>,
+    /// When the first stream that left a catalogue reaches the end of its grace period.
+    pub next_expiry: Option<Duration>,
+}
+
+impl LinkSnapshot {
+    /// The descriptor of `stream` at the first of `providers` that has one.
+    fn descriptor(&self, providers: &[String], stream: &str) -> Option<&LinkDescriptor> {
+        providers.iter().find_map(|p| {
+            self.upstreams
+                .get(p)
+                .and_then(|u| u.descriptors.get(stream))
+                .map(AsRef::as_ref)
+        })
+    }
+}
+
+/// Adds derived parts: the mirrored facilities (later packages) and the cluster's
+/// assignments plug in here. Must be pure and fast.
+pub trait PartDeriver: Send + Sync + fmt::Debug {
+    /// The parts derived from `file` and `link`.
+    fn derive(&self, file: &Config, link: &LinkSnapshot) -> Vec<DerivedPart>;
+}
+
+/// The extra input of [`derive`] besides the config and the link state.
+#[derive(Debug, Clone, Default)]
+pub struct DeriveExtra {
+    /// Derivers of parts, in order.
+    pub parts: Vec<Arc<dyn PartDeriver>>,
+}
+
+/// Whether `file` can derive anything at all: a mirror rule, an enabled `gammity` input or a
+/// cluster. When it cannot, no snapshot is built and the overlay stays empty.
+#[must_use]
+pub fn is_active(file: &Config) -> bool {
+    file.cluster.is_some()
+        || file.link.enabled_mirrors().next().is_some()
+        || file
+            .streams
+            .iter()
+            .filter(|s| s.enabled)
+            .flat_map(|s| &s.inputs)
+            .any(|i| matches!(i, Input::Gammity(g) if g.enabled))
+}
+
+/// `^[a-z0-9][a-z0-9_-]{0,63}$`, the rule for stream ids.
+fn valid_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_lowercase() || c.is_ascii_digit())
+        && id.len() <= 64
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
+/// Whether a catalogue entry is one rule `m` mirrors.
+fn rule_matches(m: &LinkMirror, e: &LinkCatalogueEntry) -> bool {
+    let hit = |s: &LinkSelector| s.matches(&e.id, e.category.as_deref(), &e.tags, &e.packages);
+    m.include.as_ref().is_none_or(hit) && !hit(&m.exclude)
+}
+
+/// The overlay of `file` with the link state `link`. Pure: no I/O, no clock.
+#[must_use]
+pub fn derive(file: &Config, link: &LinkSnapshot, extra: &DeriveExtra) -> Overlay {
+    let mut overlay = Overlay::default();
+    if is_active(file) {
+        mirror_streams(file, link, &mut overlay);
+        meta_parts(file, link, &mut overlay);
+    }
+    for d in &extra.parts {
+        overlay.parts.extend(d.derive(file, link));
+    }
+    overlay
+}
+
+/// The streams of the mirror rules.
+fn mirror_streams(file: &Config, link: &LinkSnapshot, overlay: &mut Overlay) {
+    struct Found<'a> {
+        rule: &'a LinkMirror,
+        providers: Vec<String>,
+        entry: &'a LinkCatalogueEntry,
+    }
+    let mut found: BTreeMap<&str, Found<'_>> = BTreeMap::new();
+    let mut refused: HashSet<&str> = HashSet::new();
+    for rule in file.link.enabled_mirrors() {
+        for upstream in &rule.from {
+            let Some(catalogue) = link
+                .upstreams
+                .get(upstream)
+                .and_then(|u| u.catalogue.as_ref())
+            else {
+                continue;
+            };
+            for entry in catalogue {
+                if !rule_matches(rule, entry) {
+                    continue;
+                }
+                if !valid_id(&entry.id) {
+                    if refused.insert(&entry.id) {
+                        overlay.warnings.push(format!(
+                            "mirror rule \"{}\": the stream id {:?} of upstream \"{upstream}\" cannot be used here",
+                            rule.id, entry.id
+                        ));
+                    }
+                    continue;
+                }
+                match found.get_mut(entry.id.as_str()) {
+                    Some(f) if std::ptr::eq(f.rule, rule) => {
+                        if !f.providers.contains(upstream) {
+                            f.providers.push(upstream.clone());
+                        }
+                    }
+                    // An earlier rule derives it.
+                    Some(_) => {}
+                    None => {
+                        found.insert(
+                            &entry.id,
+                            Found {
+                                rule,
+                                providers: vec![upstream.clone()],
+                                entry,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+    overlay.streams.reserve(found.len());
+    for (id, f) in found {
+        let descriptor = link.descriptor(&f.providers, id).map(|d| &d.stream);
+        let stream = derived_stream(id, f.rule, f.providers.clone(), f.entry, descriptor);
+        overlay.streams.push(DerivedStream {
+            stream,
+            origin: Origin::link(
+                format!("mirror rule \"{}\"", f.rule.id),
+                f.providers,
+                Some(f.rule.id.clone()),
+            ),
+        });
+    }
+}
+
+/// An absolute `http(s)` URL, the only kind of logo that travels.
+fn web_url(url: Option<&String>) -> Option<String> {
+    url.filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+        .cloned()
+}
+
+/// One derived stream.
+fn derived_stream(
+    id: &str,
+    rule: &LinkMirror,
+    providers: Vec<String>,
+    entry: &LinkCatalogueEntry,
+    meta: Option<&LinkStreamMeta>,
+) -> Stream {
+    let input = GammityInput {
+        id: DERIVED_INPUT.to_owned(),
+        enabled: true,
+        pnr: None,
+        priority: None,
+        timeout_s: None,
+        from: providers,
+        stream: None,
+        transport: gammity_config::model::LinkPull::Auto,
+        latency_ms: None,
+        mirror: rule.mirror,
+        url: None,
+        peer: None,
+        key: None,
+        previous_key: None,
+        publisher: None,
+        allow_plaintext: false,
+        ca: None,
+    };
+    let pick = |a: Option<&String>, b: &Option<String>| a.cloned().or_else(|| b.clone());
+    Stream {
+        id: id.to_owned(),
+        name: pick(meta.and_then(|m| m.name.as_ref()), &entry.name),
+        description: meta.and_then(|m| m.description.clone()),
+        tags: if entry.tags.is_empty() {
+            meta.map(|m| m.tags.clone()).unwrap_or_default()
+        } else {
+            entry.tags.clone()
+        },
+        category: pick(meta.and_then(|m| m.category.as_ref()), &entry.category),
+        logo: web_url(meta.and_then(|m| m.logo_url.as_ref())),
+        image: None,
+        tvg_id: meta.and_then(|m| m.tvg_id.clone()),
+        enabled: true,
+        on_demand: rule.on_demand.resolve(),
+        inputs: vec![Input::Gammity(input)],
+        backup: Default::default(),
+        processing: Default::default(),
+        epg: None,
+        dvr: rule.dvr.clone(),
+        quality: Default::default(),
+        outputs: rule.outputs.clone(),
+        scramble: None,
+        play: rule.play.clone(),
+        packages: if entry.packages.is_empty() {
+            meta.map(|m| m.packages.clone()).unwrap_or_default()
+        } else {
+            entry.packages.clone()
+        },
+    }
+}
+
+/// The upstream's metadata for configured streams that pull over the link.
+fn meta_parts(file: &Config, link: &LinkSnapshot, overlay: &mut Overlay) {
+    for stream in file.streams.iter().filter(|s| s.enabled) {
+        let Some(g) = stream.inputs.iter().find_map(|i| match i {
+            Input::Gammity(g) if g.enabled && g.mirror.meta => Some(g),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let providers = g.providers(&stream.id);
+        let at = g.upstream_stream(&stream.id);
+        let Some((provider, d)) = providers.iter().find_map(|p| {
+            link.upstreams
+                .get(p)
+                .and_then(|u| u.descriptors.get(at))
+                .map(|d| (p, d))
+        }) else {
+            continue;
+        };
+        let m = &d.stream;
+        let fill = MetaFill {
+            name: m.name.clone(),
+            description: m.description.clone(),
+            category: m.category.clone(),
+            tags: m.tags.clone(),
+            tvg_id: m.tvg_id.clone(),
+            logo: web_url(m.logo_url.as_ref()),
+            packages: m.packages.clone(),
+        };
+        if fill == MetaFill::default() {
+            continue;
+        }
+        let shown =
+            if provider.starts_with('@') && *provider == inline_upstream_id(&stream.id, &g.id) {
+                "the inline upstream".to_owned()
+            } else {
+                format!("upstream \"{provider}\"")
+            };
+        overlay.parts.push(DerivedPart {
+            stream: stream.id.clone(),
+            part: Part::Meta(fill),
+            origin: Origin::link(format!("metadata of {shown}"), vec![provider.clone()], None),
+        });
+    }
+}
+
+// ---- the task -------------------------------------------------------------------------
+
+struct DeriverInner {
+    store: ConfigStore,
+    link: LinkState,
+    extra: Mutex<DeriveExtra>,
+    /// Serialises derivations.
+    running: Mutex<()>,
+    /// The overlay counter the runtime has applied last.
+    applied: watch::Sender<u64>,
+}
+
+impl fmt::Debug for DeriverInner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DeriverInner")
+    }
+}
+
+/// Keeps the store's overlay in line with the config and the link state. Cheap to clone.
+#[derive(Debug, Clone)]
+pub struct Deriver {
+    inner: Arc<DeriverInner>,
+}
+
+impl Deriver {
+    /// A deriver for the config of `store` and the link state `link`.
+    #[must_use]
+    pub fn new(store: ConfigStore, link: LinkState) -> Self {
+        Self {
+            inner: Arc::new(DeriverInner {
+                store,
+                link,
+                extra: Mutex::new(DeriveExtra::default()),
+                running: Mutex::new(()),
+                applied: watch::channel(0).0,
+            }),
+        }
+    }
+
+    /// Replaces the extra derivers (the mirrored facilities, the cluster, tests).
+    pub fn set_extra(&self, extra: DeriveExtra) {
+        *self
+            .inner
+            .extra
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = extra;
+    }
+
+    /// Derives now and sets the overlay. Returns whether the overlay changed and when the
+    /// next stream that left a catalogue expires. Pure computation plus one swap; safe to
+    /// call from the run loop.
+    pub fn refresh_now(&self) -> (bool, Option<Duration>) {
+        let _running = self
+            .inner
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let store = &self.inner.store;
+        let file = store.config();
+        let extra = self
+            .inner
+            .extra
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if !is_active(&file) && extra.parts.is_empty() {
+            let current = store.overlay();
+            if current.is_empty() && current.warnings.is_empty() {
+                return (false, None);
+            }
+            return (store.set_overlay(Overlay::default()), None);
+        }
+        let snap = self.inner.link.snapshot();
+        let overlay = derive(&file, &snap, &extra);
+        let before = store.overlay();
+        for w in &overlay.warnings {
+            if !before.warnings.contains(w) {
+                tracing::warn!("link: {w}");
+            }
+        }
+        let (streams, parts) = (overlay.streams.len(), overlay.parts.len());
+        let changed = store.set_overlay(overlay);
+        if changed {
+            let state = store.effective_state();
+            for w in &state.markers.warnings {
+                if !before.warnings.contains(w) {
+                    tracing::warn!("link: {w}");
+                }
+            }
+            tracing::info!(
+                derived_streams = streams,
+                derived_parts = parts,
+                "derived config changed"
+            );
+        }
+        (changed, snap.next_expiry)
+    }
+
+    /// The runtime applied the effective config of overlay counter `generation`.
+    pub fn mark_applied(&self, generation: u64) {
+        self.inner
+            .applied
+            .send_modify(|n| *n = (*n).max(generation));
+    }
+
+    /// Waits until the runtime applied overlay counter `generation` (false after `timeout`).
+    pub async fn wait_applied(&self, generation: u64, timeout: Duration) -> bool {
+        let mut rx = self.inner.applied.subscribe();
+        tokio::time::timeout(timeout, rx.wait_for(|n| *n >= generation))
+            .await
+            .is_ok_and(|r| r.is_ok())
+    }
+
+    /// A play request for a path nobody serves: reads the mirrored catalogues again (at
+    /// most once a second), derives, and waits until the runtime applied a changed overlay.
+    /// True when the request is worth trying again.
+    pub async fn play_miss(&self) -> bool {
+        if self
+            .inner
+            .store
+            .config()
+            .link
+            .enabled_mirrors()
+            .next()
+            .is_none()
+        {
+            return false;
+        }
+        if !self
+            .inner
+            .link
+            .refresh_mirrors(Duration::from_secs(2))
+            .await
+        {
+            return false;
+        }
+        if !self.refresh_now().0 {
+            return false;
+        }
+        let generation = *self.inner.store.overlay_changes().borrow();
+        self.wait_applied(generation, Duration::from_secs(3)).await
+    }
+
+    /// Follows the link state until `cancel`: derives when it moved (at most once per
+    /// [`DEBOUNCE`]) and when a stream that left a catalogue expires.
+    pub fn spawn(&self, cancel: CancellationToken) {
+        let this = self.clone();
+        let mut changes = self.inner.link.changes();
+        tokio::spawn(async move {
+            let mut last: Option<Instant> = None;
+            let mut expiry: Option<Instant> = None;
+            loop {
+                tokio::select! {
+                    () = cancel.cancelled() => return,
+                    changed = changes.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                    }
+                    () = sleep_until(expiry) => {}
+                }
+                if let Some(at) = last {
+                    let wait = DEBOUNCE.saturating_sub(at.elapsed());
+                    if !wait.is_zero() {
+                        tokio::select! {
+                            () = cancel.cancelled() => return,
+                            () = tokio::time::sleep(wait) => {}
+                        }
+                    }
+                }
+                changes.borrow_and_update();
+                let (_, next) = this.refresh_now();
+                last = Some(Instant::now());
+                expiry = next.map(|d| Instant::now() + d + Duration::from_millis(50));
+            }
+        });
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::play::PlayMiss for Deriver {
+    async fn refresh(&self) -> bool {
+        self.play_miss().await
+    }
+}
+
+/// Sleeps until `at`, or forever without one.
+async fn sleep_until(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Counts how many streams each rule derives, for `GET /api/v1/link`.
+#[must_use]
+pub fn streams_per_rule(markers: &gammity_config::Markers) -> HashMap<String, usize> {
+    let mut out = HashMap::new();
+    for origin in markers.streams.values() {
+        if let Some(rule) = &origin.rule {
+            *out.entry(rule.clone()).or_insert(0) += 1;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;

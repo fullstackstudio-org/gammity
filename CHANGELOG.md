@@ -11,6 +11,20 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- The effective config and mirror rules of the gammity link (task 15L.5, AD-72 points 7 and 8): the server now runs
+  `config file + derived overlay`, where the overlay is a pure function of the config and the link state, applied
+  through the normal diff and apply path (a change starts or stops only what it changes; a derived output of a
+  running stream restarts neither the stream nor its input). `link.mirrors[]` (`id`, `from`, `include`/`exclude` by
+  ids, categories, tags and packages, `on_demand` or `false`, `outputs` without addresses or paths, `play`, `dvr`,
+  `mirror`, `enabled`) derives one stream per matching catalogue entry of the named upstreams, with one `gammity`
+  input over every upstream that offers it; the catalogue is followed by generation, a play request for an unknown
+  path reads it again first (at most once a second), and a stream that left it is stopped after 10 s. A configured
+  stream with a `gammity` input takes over the upstream's metadata for the fields it leaves unset. Derived streams
+  and parts are marked in `GET /streams` (`origin`, `derived`), shown read-only in the dashboard, refused with
+  `409 derived_stream` by every stream mutation, and never reach the config file, `GET`/`PUT /config`, the config
+  versions or the audit log; `GET /link` shows `mirrors` and `derived_warnings`. Without mirror rules, `gammity`
+  inputs or a `cluster` section the effective config is the config file itself.
+
 - Cluster controller election (AD-44): the nodes with the `controller` role (1, 3 or 5) elect one controller by
   leases with terms, without an external service. A candidate grants each term once and writes the grant to
   `<data_dir>/cluster/term.json` (synced) before it answers; a controller holds grants from a majority, renews them

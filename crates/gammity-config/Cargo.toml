@@ -23,4 +23,5 @@ serde_json.workspace = true
 serde_path_to_error.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 tokio = { workspace = true, features = ["sync", "rt", "macros", "time"] }

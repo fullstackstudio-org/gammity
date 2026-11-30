@@ -22,7 +22,7 @@ pub(crate) async fn get(
     method: Method,
     headers: HeaderMap,
 ) -> Response {
-    let config = api.config().config();
+    let config = api.config().effective();
     let Some(stream) = config.stream(&id) else {
         return fail(
             StatusCode::NOT_FOUND,

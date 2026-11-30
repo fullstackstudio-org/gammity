@@ -17,7 +17,7 @@
 //! Nothing here changes the config: facilities that the stream takes over come with later
 //! packages. A `gammity` input works alone as a plain TS source on top of this.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
@@ -35,8 +35,8 @@ use super::PROTOCOL;
 use super::client::{Connector, HelloAnswer, HttpConnector, UpstreamApi};
 use super::source::GammityStats;
 use crate::dto::{
-    LinkDescriptor, LinkInputView, LinkProviderView, LinkUpstreamCatalogue, LinkUpstreamStream,
-    LinkUpstreamView,
+    LinkCatalogueEntry, LinkDescriptor, LinkInputView, LinkProviderView, LinkUpstreamCatalogue,
+    LinkUpstreamStream, LinkUpstreamView,
 };
 use crate::peer::auth::now_ms;
 use crate::peer::client::FetchError;
@@ -54,6 +54,10 @@ const STABLE: Duration = Duration::from_secs(30);
 const PICKER_TTL: Duration = Duration::from_secs(5);
 /// Most streams the picker lists (and pages read for it).
 const PICKER_MAX_STREAMS: usize = 5000;
+/// How long a stream that left the catalogue of a mirrored upstream is still derived.
+pub const CATALOGUE_GRACE: Duration = Duration::from_secs(10);
+/// Shortest time between two refreshes of the mirrored catalogues for play requests.
+const REFRESH_EVERY: Duration = Duration::from_secs(1);
 /// Clock difference above which the state shows a hint (the window of a signature is 30 s).
 const SKEW_HINT_MS: i64 = 10_000;
 
@@ -148,6 +152,11 @@ struct Shared {
     hello: Option<HelloAnswer>,
     descriptors: HashMap<String, Slot>,
     api: Option<Arc<dyn UpstreamApi>>,
+    /// The catalogue, read while a mirror rule names the upstream: its generation and
+    /// entries.
+    catalogue: Option<(u64, Vec<LinkCatalogueEntry>)>,
+    /// Entries that left the catalogue, with when they left (kept for the grace period).
+    gone: HashMap<String, (LinkCatalogueEntry, Instant)>,
 }
 
 /// One upstream: its entry, its state and the descriptors cached from it.
@@ -158,6 +167,12 @@ pub struct Upstream {
     shared: Mutex<Shared>,
     /// The streams the `gammity` inputs pull from it.
     wanted: watch::Sender<BTreeSet<String>>,
+    /// Whether a mirror rule names the upstream (its catalogue is read and followed).
+    mirrored: watch::Sender<bool>,
+    /// Asks for a fresh read of the catalogue (a play request for an unknown stream).
+    refresh: watch::Sender<u64>,
+    /// The last refresh request that was answered.
+    refreshed: watch::Sender<u64>,
     cancel: CancellationToken,
     fetches: AtomicU64,
     hub: Arc<watch::Sender<u64>>,
@@ -172,6 +187,7 @@ impl Upstream {
         id: String,
         spec: LinkUpstream,
         wanted: BTreeSet<String>,
+        mirrored: bool,
         parent: &CancellationToken,
         hub: Arc<watch::Sender<u64>>,
     ) -> Arc<Self> {
@@ -185,8 +201,13 @@ impl Upstream {
                 hello: None,
                 descriptors: HashMap::new(),
                 api: None,
+                catalogue: None,
+                gone: HashMap::new(),
             }),
             wanted: watch::channel(wanted).0,
+            mirrored: watch::channel(mirrored).0,
+            refresh: watch::channel(0).0,
+            refreshed: watch::channel(0).0,
             cancel: parent.child_token(),
             fetches: AtomicU64::new(0),
             hub,
@@ -237,6 +258,74 @@ impl Upstream {
         match self.slot(stream)? {
             Slot::Present(c) => Some(c.descriptor),
             Slot::Absent => None,
+        }
+    }
+
+    /// The catalogue as the derivation sees it: the entries read last plus the ones that left
+    /// less than [`CATALOGUE_GRACE`] ago, and when the first of those expires. `None` while
+    /// it was not read.
+    pub fn catalogue_view(&self) -> (Option<Vec<LinkCatalogueEntry>>, Option<Duration>) {
+        let s = lock(&self.shared);
+        let Some((_, entries)) = &s.catalogue else {
+            return (None, None);
+        };
+        let mut out = entries.clone();
+        let mut next: Option<Duration> = None;
+        for (entry, since) in s.gone.values() {
+            let age = since.elapsed();
+            if age < CATALOGUE_GRACE {
+                out.push(entry.clone());
+                let left = CATALOGUE_GRACE - age;
+                next = Some(next.map_or(left, |n| n.min(left)));
+            }
+        }
+        out.sort_by(|a, b| a.id.cmp(&b.id));
+        (Some(out), next)
+    }
+
+    /// The catalogue generation read last.
+    fn catalogue_generation(&self) -> Option<u64> {
+        lock(&self.shared).catalogue.as_ref().map(|(g, _)| *g)
+    }
+
+    /// Takes a freshly read catalogue: entries that left it are kept as gone (for the grace
+    /// period), entries that came back are no longer gone.
+    fn set_catalogue(&self, generation: u64, entries: Vec<LinkCatalogueEntry>) {
+        let changed = {
+            let mut s = lock(&self.shared);
+            let now = Instant::now();
+            let old = s.catalogue.take().map(|(_, e)| e).unwrap_or_default();
+            let ids: HashSet<&str> = entries.iter().map(|e| e.id.as_str()).collect();
+            let mut gone_changed = false;
+            for e in &old {
+                if !ids.contains(e.id.as_str()) && !s.gone.contains_key(&e.id) {
+                    s.gone.insert(e.id.clone(), (e.clone(), now));
+                    gone_changed = true;
+                }
+            }
+            let before = s.gone.len();
+            s.gone.retain(|id, (_, since)| {
+                !ids.contains(id.as_str()) && since.elapsed() < CATALOGUE_GRACE * 2
+            });
+            gone_changed |= s.gone.len() != before;
+            let changed = old != entries || gone_changed;
+            s.catalogue = Some((generation, entries));
+            changed
+        };
+        if changed {
+            self.bump();
+        }
+    }
+
+    /// Forgets the catalogue (no mirror rule names the upstream any more).
+    fn forget_catalogue(&self) {
+        let had = {
+            let mut s = lock(&self.shared);
+            s.gone.clear();
+            s.catalogue.take().is_some()
+        };
+        if had {
+            self.bump();
         }
     }
 
@@ -429,6 +518,15 @@ fn wanted_streams(config: &Config) -> HashMap<String, BTreeSet<String>> {
     wanted
 }
 
+/// The upstreams named by an enabled mirror rule: their catalogue is read and followed.
+fn mirrored_upstreams(config: &Config) -> HashSet<String> {
+    config
+        .link
+        .enabled_mirrors()
+        .flat_map(|m| m.from.iter().cloned())
+        .collect()
+}
+
 /// The upstreams of `config` that are contacted: the enabled entries of `link.upstreams` and
 /// the anonymous upstream of every enabled inline `gammity` input.
 #[must_use]
@@ -470,6 +568,7 @@ struct StateInner {
     picker: Mutex<HashMap<String, (Instant, Arc<LinkUpstreamCatalogue>)>>,
     parent: Mutex<CancellationToken>,
     applied: Mutex<Option<Arc<Config>>>,
+    last_refresh: Mutex<Option<Instant>>,
 }
 
 impl std::fmt::Debug for StateInner {
@@ -507,6 +606,7 @@ impl LinkState {
                 picker: Mutex::new(HashMap::new()),
                 parent: Mutex::new(CancellationToken::new()),
                 applied: Mutex::new(None),
+                last_refresh: Mutex::new(None),
             }),
         }
     }
@@ -538,9 +638,11 @@ impl LinkState {
     /// the config changes.
     pub fn spawn(&self, cancel: CancellationToken) {
         *lock(&self.inner.parent) = cancel.clone();
-        self.apply(&self.inner.store.config());
+        // The effective config: the `gammity` inputs of derived streams pull too.
+        self.apply(&self.inner.store.effective());
         let this = self.clone();
         let mut events = self.inner.store.subscribe();
+        let mut overlay = self.inner.store.overlay_changes();
         tokio::spawn(async move {
             loop {
                 let event = tokio::select! {
@@ -548,11 +650,18 @@ impl LinkState {
                         this.stop_all();
                         return;
                     }
+                    changed = overlay.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        this.apply(&this.inner.store.effective());
+                        continue;
+                    }
                     e = events.recv() => e,
                 };
                 match event {
                     Ok(ConfigEvent::Changed { .. }) | Err(RecvError::Lagged(_)) => {
-                        this.apply(&this.inner.store.config());
+                        this.apply(&this.inner.store.effective());
                     }
                     Ok(ConfigEvent::Invalid { .. }) => {}
                     Err(RecvError::Closed) => return,
@@ -580,6 +689,7 @@ impl LinkState {
         }
         let specs = upstreams_of(config);
         let mut wanted = wanted_streams(config);
+        let mirrored = mirrored_upstreams(config);
         let parent = lock(&self.inner.parent).clone();
         let mut running = lock(&self.inner.upstreams);
         running.retain(|id, up| {
@@ -591,6 +701,7 @@ impl LinkState {
         });
         for (id, spec) in specs {
             let want = wanted.remove(&id).unwrap_or_default();
+            let mirror = mirrored.contains(&id);
             if let Some(up) = running.get(&id) {
                 up.wanted.send_if_modified(|w| {
                     if *w == want {
@@ -600,12 +711,20 @@ impl LinkState {
                         true
                     }
                 });
+                if up
+                    .mirrored
+                    .send_if_modified(|m| std::mem::replace(m, mirror) != mirror)
+                    && !mirror
+                {
+                    up.forget_catalogue();
+                }
                 continue;
             }
             let up = Upstream::new(
                 id.clone(),
                 spec,
                 want,
+                mirror,
                 &parent,
                 Arc::clone(&self.inner.changed),
             );
@@ -742,6 +861,73 @@ impl LinkState {
             })
             .collect();
         (upstreams, inputs)
+    }
+
+    /// What the derivation reads: per running upstream whether it is up, its catalogue (when
+    /// a mirror rule names it) and the cached descriptors.
+    #[must_use]
+    pub fn snapshot(&self) -> super::derive::LinkSnapshot {
+        let upstreams: Vec<Arc<Upstream>> = lock(&self.inner.upstreams).values().cloned().collect();
+        let mut snap = super::derive::LinkSnapshot::default();
+        for up in upstreams {
+            let (catalogue, next) = up.catalogue_view();
+            if let Some(n) = next {
+                snap.next_expiry = Some(snap.next_expiry.map_or(n, |m: Duration| m.min(n)));
+            }
+            let descriptors = {
+                let s = lock(&up.shared);
+                s.descriptors
+                    .iter()
+                    .filter_map(|(id, slot)| match slot {
+                        Slot::Present(c) => Some((id.clone(), Arc::clone(&c.descriptor))),
+                        Slot::Absent => None,
+                    })
+                    .collect()
+            };
+            snap.upstreams.insert(
+                up.id.clone(),
+                super::derive::UpstreamSnapshot {
+                    up: up.state().0 == UpstreamState::Up,
+                    catalogue,
+                    descriptors,
+                },
+            );
+        }
+        snap
+    }
+
+    /// Reads the catalogues of the mirrored upstreams that are up again (for a play request
+    /// for a stream that is not derived yet), at most once per second. Returns after every
+    /// read finished, or after `timeout`; false when nothing was asked (too soon, or no
+    /// mirrored upstream is up).
+    pub async fn refresh_mirrors(&self, timeout: Duration) -> bool {
+        {
+            let mut last = lock(&self.inner.last_refresh);
+            if last.is_some_and(|t| t.elapsed() < REFRESH_EVERY) {
+                return false;
+            }
+            *last = Some(Instant::now());
+        }
+        let ups: Vec<Arc<Upstream>> = lock(&self.inner.upstreams)
+            .values()
+            .filter(|u| *u.mirrored.borrow() && u.state().0 == UpstreamState::Up)
+            .cloned()
+            .collect();
+        if ups.is_empty() {
+            return false;
+        }
+        let waits = ups.into_iter().map(|up| async move {
+            let mut target = 0;
+            up.refresh.send_modify(|n| {
+                *n += 1;
+                target = *n;
+            });
+            let mut done = up.refreshed.subscribe();
+            let _ = done.wait_for(|n| *n >= target).await;
+        });
+        tokio::time::timeout(timeout, futures_util::future::join_all(waits))
+            .await
+            .is_ok()
     }
 
     /// The streams upstream `id` offers this server (cached for 5 s), for the stream picker.
@@ -910,6 +1096,8 @@ async fn session(
     up.set_up(hello, Arc::clone(api));
     *up_since = Some(Instant::now());
     let mut wanted_rx = up.wanted.subscribe();
+    let mut mirrored_rx = up.mirrored.subscribe();
+    let mut refresh_rx = up.refresh.subscribe();
     loop {
         // The cursor to follow from: one entry of the catalogue is all that is needed.
         let mut cursor = match up.guarded(api.catalogue(None, 1)).await {
@@ -924,6 +1112,14 @@ async fn session(
             wanted.into_iter().collect()
         };
         match up.guarded(fetch_descriptors(up, api, all)).await {
+            None => return Ended::Cancelled,
+            Some(Err(e)) => return Ended::from_error(&e),
+            Some(Ok(())) => {}
+        }
+        // The catalogue of a mirrored upstream is read in full once, then whenever its
+        // generation moves (and when a play request asks for it).
+        mirrored_rx.borrow_and_update();
+        match up.guarded(sync_catalogue(up, api, &mut refresh_rx)).await {
             None => return Ended::Cancelled,
             Some(Err(e)) => return Ended::from_error(&e),
             Some(Ok(())) => {}
@@ -974,8 +1170,36 @@ async fn session(
                             Some(Ok(())) => {}
                         }
                     }
+                    changed = mirrored_rx.changed() => {
+                        if changed.is_err() {
+                            return Ended::Cancelled;
+                        }
+                        mirrored_rx.borrow_and_update();
+                        if let Some(Err(e)) = up.guarded(sync_catalogue(up, api, &mut refresh_rx)).await {
+                            watching.abort();
+                            return Ended::from_error(&e);
+                        }
+                    }
+                    changed = refresh_rx.changed() => {
+                        if changed.is_err() {
+                            return Ended::Cancelled;
+                        }
+                        if let Some(Err(e)) = up.guarded(sync_catalogue(up, api, &mut refresh_rx)).await {
+                            watching.abort();
+                            return Ended::from_error(&e);
+                        }
+                    }
                 }
             };
+            if *up.mirrored.borrow()
+                && up.catalogue_generation() != Some(answer.catalogue_generation)
+            {
+                match up.guarded(sync_catalogue(up, api, &mut refresh_rx)).await {
+                    None => return Ended::Cancelled,
+                    Some(Err(e)) => return Ended::from_error(&e),
+                    Some(Ok(())) => {}
+                }
+            }
             if answer.reset {
                 // The publisher no longer remembers this cursor: start over.
                 break;
@@ -1000,6 +1224,44 @@ async fn session(
             }
         }
     }
+}
+
+/// Reads the whole catalogue of a mirrored upstream (at most [`PICKER_MAX_STREAMS`] entries)
+/// into it, then answers every refresh request seen so far. Reads nothing when no mirror
+/// rule names the upstream.
+async fn sync_catalogue(
+    up: &Arc<Upstream>,
+    api: &Arc<dyn UpstreamApi>,
+    refresh_rx: &mut watch::Receiver<u64>,
+) -> Result<(), FetchError> {
+    let asked = *refresh_rx.borrow_and_update();
+    if *up.mirrored.borrow() {
+        let mut streams = Vec::new();
+        let mut next: Option<String> = None;
+        let mut generation = 0;
+        loop {
+            let page = api.catalogue(next.as_deref(), 500).await?;
+            if next.is_none() {
+                generation = page.catalogue_generation;
+            }
+            streams.extend(page.streams);
+            if streams.len() >= PICKER_MAX_STREAMS {
+                streams.truncate(PICKER_MAX_STREAMS);
+                tracing::warn!(
+                    upstream = %up.id,
+                    "the upstream offers more than {PICKER_MAX_STREAMS} streams: only the first are mirrored"
+                );
+                break;
+            }
+            match page.next {
+                Some(n) => next = Some(n),
+                None => break,
+            }
+        }
+        up.set_catalogue(generation, streams);
+    }
+    up.refreshed.send_modify(|n| *n = (*n).max(asked));
+    Ok(())
 }
 
 /// Fetches the descriptors of `ids` (at most [`FETCH_CONCURRENCY`] at a time, conditional on
@@ -1070,6 +1332,10 @@ pub(crate) mod testing {
         pub descriptors: HashMap<String, LinkDescriptor>,
         /// What the watch answers, one per call; when empty the watch waits a long time.
         pub watches: VecDeque<Result<LinkWatchAnswer, FetchError>>,
+        /// The entries of the catalogue and its generation.
+        pub catalogue: Vec<LinkCatalogueEntry>,
+        /// The generation of the catalogue.
+        pub catalogue_generation: u64,
         /// The cursor of the catalogue.
         pub cursor: u64,
         /// The chunks `open_ts` hands out, per call; `None` is a stream that never ends or
@@ -1170,8 +1436,11 @@ pub(crate) mod testing {
             _cursor: Option<&str>,
             _limit: usize,
         ) -> Result<LinkCataloguePage, FetchError> {
+            let s = lock(&self.script);
             Ok(LinkCataloguePage {
-                cursor: lock(&self.script).cursor,
+                streams: s.catalogue.clone(),
+                catalogue_generation: s.catalogue_generation,
+                cursor: s.cursor,
                 ..LinkCataloguePage::default()
             })
         }
@@ -1235,6 +1504,12 @@ pub(crate) mod testing {
     /// whose `gammity` input pulls from both (`input_extra` is added to the input's keys, for
     /// example `, "timeout_s": 3`), reaching the fakes of the returned connector.
     pub fn test_state(input_extra: &str) -> (LinkState, Arc<FakeConnector>) {
+        test_state_with("", input_extra)
+    }
+
+    /// Like [`test_state`], with `link_extra` added to the keys of `link` (for example
+    /// `, "mirrors": [...]`).
+    pub fn test_state_with(link_extra: &str, input_extra: &str) -> (LinkState, Arc<FakeConnector>) {
         static N: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
             "gammity-link-state-{}-{}",
@@ -1251,7 +1526,7 @@ pub(crate) mod testing {
                     "http": {{ "listeners": [{{ "bind": "127.0.0.1:8000" }}] }},
                     "link": {{ "upstreams": [
                         {{ "id": "hq", "url": "https://hq.example.net", "peer": "edge", "key": "{key}" }},
-                        {{ "id": "hq2", "url": "https://hq2.example.net", "peer": "edge", "key": "{key}" }} ] }},
+                        {{ "id": "hq2", "url": "https://hq2.example.net", "peer": "edge", "key": "{key}" }} ] {link_extra} }},
                     "streams": [ {{ "id": "ch1", "inputs": [
                         {{ "type": "gammity", "id": "g", "from": ["hq", "hq2"] {input_extra} }} ] }} ] }}"#,
                 dir.join("data").display()
@@ -1551,5 +1826,103 @@ mod tests {
             state.upstream("hq").unwrap().spec().url,
             "https://elsewhere.example.net"
         );
+    }
+
+    fn entry(id: &str) -> LinkCatalogueEntry {
+        LinkCatalogueEntry {
+            id: id.to_owned(),
+            generation: 1,
+            on_air: true,
+            ..LinkCatalogueEntry::default()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_mirrored_catalogue_is_followed_and_a_stream_that_left_it_has_a_grace_period() {
+        let (state, connector) = super::testing::test_state_with(
+            r#", "mirrors": [{ "id": "all", "from": ["hq"], "outputs": [{ "type": "hls", "id": "hls" }] }]"#,
+            "",
+        );
+        let store = state.inner.store.clone();
+        let deriver = super::super::derive::Deriver::new(store.clone(), state.clone());
+        let hq = connector.fake("hq");
+        {
+            let mut s = hq.script.lock().unwrap();
+            s.hello = Some(hello(1, 0));
+            s.catalogue = vec![entry("a"), entry("b")];
+            s.catalogue_generation = 1;
+        }
+        connector.fake("hq2").script.lock().unwrap().hello = Some(hello(1, 0));
+        settle().await;
+        let snap = state.snapshot();
+        assert_eq!(snap.upstreams["hq"].catalogue.as_ref().unwrap().len(), 2);
+        assert!(
+            snap.upstreams["hq2"].catalogue.is_none(),
+            "only mirrored upstreams are read"
+        );
+        assert!(deriver.refresh_now().0);
+        let effective = store.effective();
+        assert!(effective.stream("a").is_some() && effective.stream("b").is_some());
+        assert!(
+            store.config().stream("a").is_none(),
+            "never in the file config"
+        );
+        // The derived streams' inputs make the state want their descriptors.
+        state.apply(&effective);
+        assert!(state.upstream("hq").unwrap().wanted.borrow().contains("a"));
+
+        // `b` leaves the catalogue: the watch says the catalogue moved.
+        {
+            let mut s = hq.script.lock().unwrap();
+            s.catalogue = vec![entry("a")];
+            s.catalogue_generation = 2;
+            s.watches.push_back(Ok(crate::dto::LinkWatchAnswer {
+                cursor: 1,
+                catalogue_generation: 2,
+                ..crate::dto::LinkWatchAnswer::default()
+            }));
+        }
+        // The watch that runs now ends after its wait; the next one gets the answer.
+        tokio::time::sleep(WATCH_WAIT + Duration::from_secs(1)).await;
+        settle().await;
+        let (_, next) = deriver.refresh_now();
+        assert!(
+            store.effective().stream("b").is_some(),
+            "still in its grace period"
+        );
+        let next = next.expect("an expiry is scheduled");
+        assert!(next <= CATALOGUE_GRACE);
+        tokio::time::sleep(next + Duration::from_millis(10)).await;
+        assert!(deriver.refresh_now().0);
+        assert!(
+            store.effective().stream("b").is_none(),
+            "gone after the grace period"
+        );
+        assert!(store.effective().stream("a").is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refresh_rereads_the_mirrored_catalogues_at_most_once_a_second() {
+        let (state, connector) = super::testing::test_state_with(
+            r#", "mirrors": [{ "id": "all", "from": ["hq"] }]"#,
+            "",
+        );
+        let hq = connector.fake("hq");
+        {
+            let mut s = hq.script.lock().unwrap();
+            s.hello = Some(hello(1, 0));
+            s.catalogue = vec![entry("a")];
+        }
+        settle().await;
+        hq.script.lock().unwrap().catalogue = vec![entry("a"), entry("new")];
+        assert!(state.refresh_mirrors(Duration::from_secs(2)).await);
+        let snap = state.snapshot();
+        assert_eq!(snap.upstreams["hq"].catalogue.as_ref().unwrap().len(), 2);
+        assert!(
+            !state.refresh_mirrors(Duration::from_secs(2)).await,
+            "too soon"
+        );
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert!(state.refresh_mirrors(Duration::from_secs(2)).await);
     }
 }

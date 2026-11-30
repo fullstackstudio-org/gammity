@@ -8,6 +8,7 @@
 
 pub mod alert_template;
 pub mod diff;
+pub mod effective;
 pub mod history;
 pub mod load;
 pub mod model;
@@ -23,6 +24,9 @@ pub mod write;
 pub use diff::{
     AdapterChange, AdapterDiff, ConfigDiff, MuxChange, MuxDiff, Section, SectionAction,
     SectionDiff, ServiceChange, ServiceDiff, StreamChange, StreamDiff, diff,
+};
+pub use effective::{
+    DerivedPart, DerivedStream, Effective, Markers, MetaFill, Origin, Overlay, Part, PartMarker,
 };
 pub use history::{ConfigHistory, NewVersion, Version, VersionSource, VersionSummary, data_dir};
 pub use load::{ConfigError, Loaded, load_file, load_str, load_value, parse_str, parse_value};

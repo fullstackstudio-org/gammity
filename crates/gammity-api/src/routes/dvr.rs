@@ -18,7 +18,7 @@ use crate::session_stats::record::parse_rfc3339;
 
 /// `GET /dvr`.
 pub(crate) async fn get(State(api): State<ApiState>) -> Response {
-    let config = api.config().config();
+    let config = api.config().effective();
     ok(
         &api,
         &crate::dvr::overview(
@@ -32,7 +32,7 @@ pub(crate) async fn get(State(api): State<ApiState>) -> Response {
 
 /// `GET /streams/{id}/dvr`.
 pub(crate) async fn get_stream(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
-    let config = api.config().config();
+    let config = api.config().effective();
     let stream = config.stream(&id);
     let manager = api.dvr().and_then(gammity_dvr::DvrHandle::get);
     let info = match manager {

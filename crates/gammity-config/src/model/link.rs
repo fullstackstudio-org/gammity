@@ -79,9 +79,20 @@ pub struct Link {
     /// the SRT transport of the link comes with a later version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub srt_port: Option<u16>,
+    /// Mirror rules (AD-72 point 8): for every stream in the catalogue of the named upstreams
+    /// that matches, this server derives a stream with one `gammity` input and the rule's
+    /// outputs and policy. Derived streams are never written to this file and are read-only
+    /// in the API; a configured stream with the same id wins.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mirrors: Vec<LinkMirror>,
 }
 
 impl Link {
+    /// The enabled mirror rules.
+    pub fn enabled_mirrors(&self) -> impl Iterator<Item = &LinkMirror> {
+        self.mirrors.iter().filter(|m| m.enabled)
+    }
+
     /// The peer `id`.
     #[must_use]
     pub fn peer(&self, id: &str) -> Option<&LinkPeer> {
@@ -322,6 +333,113 @@ pub struct LinkSelector {
     pub packages: Vec<String>,
 }
 
+/// Most mirror rules of one server.
+pub const MAX_LINK_MIRRORS: usize = 64;
+
+/// Whether the streams a mirror rule derives run on demand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum MirrorOnDemand {
+    /// `false`: the derived streams always run (they pull from the upstream all the time);
+    /// `true` is the same as `{}`.
+    Switch(bool),
+    /// The derived streams start at the first play request and stop after `idle_timeout_s`
+    /// without viewers.
+    On(super::OnDemand),
+}
+
+impl Default for MirrorOnDemand {
+    fn default() -> Self {
+        Self::On(super::OnDemand::default())
+    }
+}
+
+impl MirrorOnDemand {
+    /// The on-demand setting of a derived stream: `None` when the streams always run.
+    #[must_use]
+    pub fn resolve(&self) -> Option<super::OnDemand> {
+        match self {
+            Self::Switch(false) => None,
+            Self::Switch(true) => Some(super::OnDemand::default()),
+            Self::On(od) => Some(od.clone()),
+        }
+    }
+}
+
+/// A mirror rule: whole servers without per-stream config (AD-72 point 8, AD-51). Every
+/// stream that one of the upstreams in `from` offers this server and that matches `include`
+/// and not `exclude` becomes a derived stream: one `gammity` input with every matching
+/// upstream of `from` (in that order, with failover), the rule's `outputs`, `play` and `dvr`,
+/// and the metadata of the upstream.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LinkMirror {
+    /// Rule id, unique among the mirror rules (a-z, 0-9, `_`, `-`); shown as the reason of
+    /// every stream it derives.
+    pub id: String,
+    /// The upstreams (ids of `link.upstreams`) whose catalogue is mirrored, best first.
+    pub from: Vec<String>,
+    /// Only streams that match this selector (by id, category, tag or package name; a stream
+    /// matches when any list names it). Absent: every stream of the catalogue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include: Option<LinkSelector>,
+    /// Streams that match this selector are left out (applied after `include`).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub exclude: LinkSelector,
+    /// Whether the derived streams run on demand: `{ "idle_timeout_s": n }` (default, with
+    /// the usual idle timeout) or `false` (always running).
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<MirrorOnDemand>)]
+    pub on_demand: MirrorOnDemand,
+    /// The outputs of every derived stream. Only outputs without an address of their own:
+    /// `http_ts`, `hls`, `dash`, `icecast`, `preview` and `link`, without `path` (each derived
+    /// stream gets the default path of its id).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<super::Output>,
+    /// The play policy of every derived stream (like `streams[].play`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play: Option<super::PlayPolicy>,
+    /// The archive of every derived stream (like `streams[].dvr`): it records locally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dvr: Option<super::StreamDvr>,
+    /// Which facilities of the upstream the derived streams take over (like the `mirror` of
+    /// a `gammity` input).
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<super::GammityMirror>)]
+    pub mirror: super::GammityMirror,
+    /// A disabled rule derives nothing.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+}
+
+impl LinkSelector {
+    /// Whether a stream with these properties matches any list of the selector (an empty
+    /// selector matches nothing).
+    #[must_use]
+    pub fn matches(
+        &self,
+        id: &str,
+        category: Option<&str>,
+        tags: &[String],
+        packages: &[String],
+    ) -> bool {
+        self.ids.iter().any(|i| i == id)
+            || category.is_some_and(|c| self.categories.iter().any(|x| x == c))
+            || tags.iter().any(|t| self.tags.contains(t))
+            || packages.iter().any(|p| self.packages.contains(p))
+    }
+
+    /// Whether every list is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+            && self.categories.is_empty()
+            && self.tags.is_empty()
+            && self.packages.is_empty()
+    }
+}
+
 /// A transport the `link` output offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -395,6 +513,47 @@ mod tests {
         assert!(matches!(sel, LinkStreams::Selector(_)));
         assert!(serde_json::from_str::<LinkStreams>(r#""some""#).is_err());
         assert!(serde_json::from_str::<LinkStreams>(r#"{ "idz": [] }"#).is_err());
+    }
+
+    #[test]
+    fn a_mirror_rule_has_quiet_defaults_and_takes_on_demand_false() {
+        let m: LinkMirror = serde_json::from_str(r#"{ "id": "all", "from": ["hq"] }"#).unwrap();
+        assert!(m.enabled && m.include.is_none() && m.exclude.is_empty());
+        assert_eq!(
+            m.on_demand.resolve(),
+            Some(crate::model::OnDemand::default())
+        );
+        assert_eq!(
+            serde_json::to_string(&m).unwrap(),
+            r#"{"id":"all","from":["hq"]}"#
+        );
+        let off: LinkMirror =
+            serde_json::from_str(r#"{ "id": "all", "from": ["hq"], "on_demand": false }"#).unwrap();
+        assert_eq!(off.on_demand.resolve(), None);
+        let idle: LinkMirror = serde_json::from_str(
+            r#"{ "id": "all", "from": ["hq"], "on_demand": { "idle_timeout_s": 7 } }"#,
+        )
+        .unwrap();
+        assert_eq!(idle.on_demand.resolve().unwrap().idle_timeout_s, 7);
+        assert!(
+            serde_json::from_str::<LinkMirror>(r#"{ "id": "x", "from": [], "f": 1 }"#).is_err()
+        );
+    }
+
+    #[test]
+    fn a_selector_matches_any_list() {
+        let sel = LinkSelector {
+            ids: vec!["a".into()],
+            categories: vec!["news".into()],
+            tags: vec!["hd".into()],
+            packages: vec!["basic".into()],
+        };
+        assert!(sel.matches("a", None, &[], &[]));
+        assert!(sel.matches("b", Some("news"), &[], &[]));
+        assert!(sel.matches("b", None, &["hd".into()], &[]));
+        assert!(sel.matches("b", None, &[], &["basic".into()]));
+        assert!(!sel.matches("b", Some("sport"), &["sd".into()], &[]));
+        assert!(!LinkSelector::default().matches("a", None, &[], &[]));
     }
 
     #[test]

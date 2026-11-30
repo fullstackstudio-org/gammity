@@ -26,6 +26,13 @@
 //! - After every swap (mutation, reload) and at start the store saves the file bytes as a
 //!   version ([`crate::history`], AD-42). That never fails or delays the change: an error is
 //!   a log line.
+//! - Besides the file config the store holds the *effective* config
+//!   ([`ConfigStore::effective`], [`crate::effective`]): the file config merged with an overlay
+//!   of derived config that the gammity link (and later the cluster) sets with
+//!   [`ConfigStore::set_overlay`]. Every swap of the file config recomputes it before its
+//!   event goes out; a change of the overlay moves [`ConfigStore::overlay_changes`]. The
+//!   overlay never reaches the file, the versions or the audit log. Without an overlay the
+//!   effective config is the file config itself.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -33,9 +40,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use arc_swap::ArcSwap;
 use sha2::{Digest, Sha256};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 use crate::diff::{self, ConfigDiff};
+use crate::effective::{self, Effective, Overlay};
 use crate::history::{ConfigHistory, NewVersion, VersionSource, VersionSummary};
 use crate::load::{ConfigError, finish, load_str};
 use crate::model::{Config, Settings};
@@ -337,6 +345,13 @@ struct Inner {
     /// hash of the store's own last write.
     state: Mutex<ReloadState>,
     events: broadcast::Sender<ConfigEvent>,
+    /// The effective config: the running file config merged with `overlay`
+    /// ([`crate::effective`]). The file config itself while the overlay is empty.
+    effective: ArcSwap<Effective>,
+    /// The derived overlay; also serialises every recomputation of `effective`.
+    overlay: Mutex<Arc<Overlay>>,
+    /// Moves on every change of the overlay (not on changes of the file).
+    overlay_changes: watch::Sender<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -368,8 +383,12 @@ impl ConfigStore {
             warnings: loaded.warnings.into(),
         };
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
+        let effective = Effective::of_file(Arc::clone(&snapshot.config));
         let store = Self {
             inner: Arc::new(Inner {
+                effective: ArcSwap::from_pointee(effective),
+                overlay: Mutex::new(Arc::new(Overlay::default())),
+                overlay_changes: watch::channel(0).0,
                 path,
                 current: ArcSwap::from_pointee(snapshot),
                 status: ArcSwap::from_pointee(ConfigStatus::Valid),
@@ -475,6 +494,77 @@ impl ConfigStore {
         self.inner.events.subscribe()
     }
 
+    /// The effective config: the running config merged with the derived overlay
+    /// ([`crate::effective`]). This is what the runtime applies and what lists streams; the
+    /// file config ([`ConfigStore::config`]) is what is edited, written and versioned. The
+    /// same `Arc` as [`ConfigStore::config`] while nothing is derived.
+    #[must_use]
+    pub fn effective(&self) -> Arc<Config> {
+        Arc::clone(&self.inner.effective.load().config)
+    }
+
+    /// The effective config with what is derived in it (the markers of the API).
+    #[must_use]
+    pub fn effective_state(&self) -> Arc<Effective> {
+        self.inner.effective.load_full()
+    }
+
+    /// The overlay in use.
+    #[must_use]
+    pub fn overlay(&self) -> Arc<Overlay> {
+        Arc::clone(&self.lock_overlay())
+    }
+
+    /// `file` merged with the overlay in use (for plans of a change: what the change does at
+    /// runtime). `file` itself while nothing is derived.
+    #[must_use]
+    pub fn effective_of(&self, file: &Arc<Config>) -> Arc<Config> {
+        let overlay = self.overlay();
+        effective::merge(file, &overlay).config
+    }
+
+    /// A counter that moves whenever the overlay changes (a change of the file is a
+    /// [`ConfigEvent`] instead; it also recomputes the effective config).
+    #[must_use]
+    pub fn overlay_changes(&self) -> watch::Receiver<u64> {
+        self.inner.overlay_changes.subscribe()
+    }
+
+    /// Replaces the derived overlay and recomputes the effective config. Returns false (and
+    /// changes nothing) when it equals the overlay in use. Never touches the file, the
+    /// history or the audit log.
+    pub fn set_overlay(&self, overlay: Overlay) -> bool {
+        let mut current = self.lock_overlay();
+        if **current == overlay {
+            return false;
+        }
+        *current = Arc::new(overlay);
+        let file = Arc::clone(&self.inner.current.load().config);
+        self.inner
+            .effective
+            .store(Arc::new(effective::merge(&file, &current)));
+        drop(current);
+        self.inner.overlay_changes.send_modify(|n| *n += 1);
+        true
+    }
+
+    /// Merges the running file config with the overlay in use (after every swap of the
+    /// file config, before its event goes out).
+    fn refresh_effective(&self) {
+        let overlay = self.lock_overlay();
+        let file = Arc::clone(&self.inner.current.load().config);
+        self.inner
+            .effective
+            .store(Arc::new(effective::merge(&file, &overlay)));
+    }
+
+    fn lock_overlay(&self) -> MutexGuard<'_, Arc<Overlay>> {
+        self.inner
+            .overlay
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn lock(&self) -> MutexGuard<'_, ReloadState> {
         // The state is two plain values; recovering from poisoning is safe.
         self.inner
@@ -545,6 +635,7 @@ impl ConfigStore {
             revision: revision.clone(),
             warnings: loaded.warnings.into(),
         }));
+        self.refresh_effective();
         self.inner.status.store(Arc::new(ConfigStatus::Valid));
         tracing::info!(
             revision = %revision,
@@ -693,6 +784,7 @@ impl ConfigStore {
             revision: revision.clone(),
             warnings: loaded.warnings.into(),
         }));
+        self.refresh_effective();
         self.inner.status.store(Arc::new(ConfigStatus::Valid));
         tracing::info!(
             revision = %revision,

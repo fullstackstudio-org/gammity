@@ -257,7 +257,7 @@ fn quality_sample(q: &gammity_output::quality::QualitySnapshot) -> QualitySample
 /// Reads the current state.
 #[must_use]
 pub fn collect(api: &ApiState) -> Snapshot {
-    let config = api.config().config();
+    let config = api.config().effective();
     let runtime = api.runtime();
     let hub = api.hub();
     let rows: HashMap<String, crate::dto::StreamRow> =

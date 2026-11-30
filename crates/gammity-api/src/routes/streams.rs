@@ -191,14 +191,47 @@ async fn write(
 }
 
 /// `GET /streams/{id}`: the configuration of one stream, secrets redacted.
+///
+/// A configured stream is answered as it is in the config file (what an editor saves back;
+/// derived parts are listed in `GET /streams`). A derived stream (a mirror rule of the gammity
+/// link) is answered from the effective config with its `origin`: it is read-only.
 pub(crate) async fn get(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
     let config = api.config().config();
     let Some(stream) = config.stream(&id) else {
+        let state = api.config().effective_state();
+        if let (Some(origin), Some(stream)) = (state.markers.stream(&id), state.config.stream(&id))
+        {
+            let mut value = serde_json::to_value(stream).unwrap_or(Value::Null);
+            redact::redact(&mut value);
+            value["origin"] = serde_json::to_value(crate::dto::DerivedOrigin::from(origin))
+                .unwrap_or(Value::Null);
+            return ok(&api, &value);
+        }
         return mutate::error_response(&not_found(&id));
     };
     let mut value = serde_json::to_value(stream).unwrap_or(Value::Null);
     redact::redact(&mut value);
     ok(&api, &value)
+}
+
+/// `409 derived_stream` for a stream that is not in the config file but derived (a mirror
+/// rule of the gammity link): it cannot be edited, renamed, switched or deleted.
+pub(crate) fn derived_conflict(api: &ApiState, id: &str) -> Option<Response> {
+    if api.config().config().stream(id).is_some() {
+        return None;
+    }
+    let state = api.config().effective_state();
+    let origin = state.markers.stream(id)?;
+    Some(fail(
+        StatusCode::CONFLICT,
+        "derived_stream",
+        &format!(
+            "stream '{id}' is derived by {} of the gammity link and is not in the config file: \
+             change the rule, or add a stream with the same id to the config to override it",
+            origin.reason
+        ),
+        &[],
+    ))
 }
 
 /// `POST /streams`: adds a stream at the end of the list.
@@ -259,6 +292,9 @@ async fn replace_with(
     id: String,
     stream: Value,
 ) -> Response {
+    if let Some(r) = derived_conflict(api, &id) {
+        return r;
+    }
     let target = id.clone();
     write(api, mode, id, sources, move |streams| {
         let i = position(streams, &target).ok_or_else(|| not_found(&target))?;
@@ -289,6 +325,9 @@ async fn patch_with(
     id: String,
     patch: Value,
 ) -> Response {
+    if let Some(r) = derived_conflict(api, &id) {
+        return r;
+    }
     let target = id.clone();
     write(api, mode, id, sources, move |streams| {
         let i = position(streams, &target).ok_or_else(|| not_found(&target))?;
@@ -319,6 +358,9 @@ pub(crate) async fn delete(
 }
 
 async fn delete_with(api: &ApiState, mode: Mode, id: String) -> Response {
+    if let Some(r) = derived_conflict(api, &id) {
+        return r;
+    }
     let target = id.clone();
     write(api, mode, id, Vec::new(), move |streams| {
         let i = position(streams, &target).ok_or_else(|| not_found(&target))?;
@@ -354,6 +396,9 @@ async fn rename_with(
     old: String,
     body: Value,
 ) -> Response {
+    if let Some(r) = derived_conflict(api, &old) {
+        return r;
+    }
     let Some(new) = body.get("id").and_then(Value::as_str).map(str::to_owned) else {
         return fail(
             StatusCode::BAD_REQUEST,
@@ -541,6 +586,9 @@ async fn set_enabled(
     body: &Bytes,
     enabled: bool,
 ) -> Response {
+    if let Some(r) = derived_conflict(api, &id) {
+        return r;
+    }
     let mut body = match mutate::json_body(body) {
         Ok(v) => v,
         Err(r) => return r,

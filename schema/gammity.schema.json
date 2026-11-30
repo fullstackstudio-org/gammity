@@ -5821,6 +5821,13 @@
             "null"
           ]
         },
+        "mirrors": {
+          "description": "Mirror rules (AD-72 point 8): for every stream in the catalogue of the named upstreams\nthat matches, this server derives a stream with one `gammity` input and the rule's\noutputs and policy. Derived streams are never written to this file and are read-only\nin the API; a configured stream with the same id wins.",
+          "items": {
+            "$ref": "#/$defs/LinkMirror"
+          },
+          "type": "array"
+        },
         "peers": {
           "description": "The peers that may read streams of this server (default closed: without peers,\n`/link/v1/` answers 404 on every listener). Served on listeners with the `link` role.",
           "items": {
@@ -5846,6 +5853,87 @@
           "type": "array"
         }
       },
+      "type": "object"
+    },
+    "LinkMirror": {
+      "additionalProperties": false,
+      "description": "A mirror rule: whole servers without per-stream config (AD-72 point 8, AD-51). Every\nstream that one of the upstreams in `from` offers this server and that matches `include`\nand not `exclude` becomes a derived stream: one `gammity` input with every matching\nupstream of `from` (in that order, with failover), the rule's `outputs`, `play` and `dvr`,\nand the metadata of the upstream.",
+      "properties": {
+        "dvr": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StreamDvr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The archive of every derived stream (like `streams[].dvr`): it records locally."
+        },
+        "enabled": {
+          "default": true,
+          "description": "A disabled rule derives nothing.",
+          "type": "boolean"
+        },
+        "exclude": {
+          "$ref": "#/$defs/LinkSelector",
+          "description": "Streams that match this selector are left out (applied after `include`)."
+        },
+        "from": {
+          "description": "The upstreams (ids of `link.upstreams`) whose catalogue is mirrored, best first.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "Rule id, unique among the mirror rules (a-z, 0-9, `_`, `-`); shown as the reason of\nevery stream it derives.",
+          "type": "string"
+        },
+        "include": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkSelector"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only streams that match this selector (by id, category, tag or package name; a stream\nmatches when any list names it). Absent: every stream of the catalogue."
+        },
+        "mirror": {
+          "$ref": "#/$defs/GammityMirror",
+          "default": {},
+          "description": "Which facilities of the upstream the derived streams take over (like the `mirror` of\na `gammity` input)."
+        },
+        "on_demand": {
+          "$ref": "#/$defs/MirrorOnDemand",
+          "default": {},
+          "description": "Whether the derived streams run on demand: `{ \"idle_timeout_s\": n }` (default, with\nthe usual idle timeout) or `false` (always running)."
+        },
+        "outputs": {
+          "description": "The outputs of every derived stream. Only outputs without an address of their own:\n`http_ts`, `hls`, `dash`, `icecast`, `preview` and `link`, without `path` (each derived\nstream gets the default path of its id).",
+          "items": {
+            "$ref": "#/$defs/Output"
+          },
+          "type": "array"
+        },
+        "play": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlayPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The play policy of every derived stream (like `streams[].play`)."
+        }
+      },
+      "required": [
+        "id",
+        "from"
+      ],
       "type": "object"
     },
     "LinkPeer": {
@@ -6551,6 +6639,19 @@
         }
       },
       "type": "object"
+    },
+    "MirrorOnDemand": {
+      "anyOf": [
+        {
+          "description": "`false`: the derived streams always run (they pull from the upstream all the time);\n`true` is the same as `{}`.",
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/$defs/OnDemand",
+          "description": "The derived streams start at the first play request and stop after `idle_timeout_s`\nwithout viewers."
+        }
+      ],
+      "description": "Whether the streams a mirror rule derives run on demand."
     },
     "ModulatorBackendKind": {
       "description": "Which modulator driver an output uses.",

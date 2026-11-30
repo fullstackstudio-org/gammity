@@ -31,6 +31,26 @@ pub struct LinkOverview {
     /// The `gammity` inputs of the running streams.
     #[serde(default)]
     pub inputs: Vec<LinkInputView>,
+    /// The mirror rules (`link.mirrors`) and how many streams each derives now.
+    #[serde(default)]
+    pub mirrors: Vec<LinkMirrorView>,
+    /// What the derivation wants an operator to know (a configured stream that wins over a
+    /// derived one, an id that cannot be used, ...).
+    #[serde(default)]
+    pub derived_warnings: Vec<String>,
+}
+
+/// One mirror rule as `GET /link` shows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LinkMirrorView {
+    /// Rule id.
+    pub id: String,
+    /// The rule is enabled.
+    pub enabled: bool,
+    /// The upstreams whose catalogue it mirrors.
+    pub from: Vec<String>,
+    /// Streams it derives now.
+    pub streams: usize,
 }
 
 /// One peer as `GET /link` shows it.
