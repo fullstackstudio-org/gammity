@@ -1,0 +1,919 @@
+//! The `gammity` input (AD-72 point 6, task 15L.4): a stream of another gammity, pulled over
+//! the signed link as a plain transport stream source.
+//!
+//! The input lives here and not in `gammity-input` because it speaks the peer protocol of
+//! this crate; the byte-stream reading is the one of the HTTP-TS input
+//! ([`gammity_input::TsBodyReader`]).
+//!
+//! **Providers and failover.** `from` lists the upstreams that provide the stream. A
+//! [`ProviderResolver`] ranks them; the source stays with one while data flows and moves on
+//!
+//! - after `timeout_s` without data,
+//! - when the connection ends or fails,
+//! - when the provider withdraws the stream (its descriptor is `removed`) or goes off air
+//!   while another provider is on air,
+//! - when the stream turns out to loop back through this server.
+//!
+//! A provider that failed is not tried again for a growing pause (1 s doubling to 30 s), and
+//! the source does **not** return to a higher-ranked provider while the current one works: a
+//! provider is only left when it fails, so a flapping primary cannot make the stream flap.
+//!
+//! **Loops.** The descriptor of every stream lists the instance ids it passed through (`via`).
+//! A provider whose stream already passed through this server, or through more than eight
+//! servers, is never pulled from; when nothing else can be pulled the input fails with
+//! `link_loop` and shows it in its status.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::hash::{BuildHasher, Hash, Hasher, RandomState};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use gammity_config::model::{GammityInput, LinkUpstream};
+use gammity_core::stats::Counter;
+use gammity_core::{
+    ProviderChoice, ProviderResolver, ProviderState, Source, SourceCtx, SourceError, SourceFactory,
+    SourceKey, SourceStatus,
+};
+use gammity_input::{AlignStats, TsBodyReader};
+use tokio::sync::watch;
+use tokio::time::Instant;
+
+use super::client::TsFeed;
+use super::resolver::StandaloneResolver;
+use super::state::{LinkState, provider_name};
+use crate::dto::LinkDescriptor;
+use crate::peer::client::FetchError;
+
+/// Seconds without data before a provider counts as failed, when neither the input nor the
+/// upstream says.
+const DEFAULT_TIMEOUT_S: u32 = 10;
+/// Shortest and longest pause before a provider that failed is tried again.
+const COOLDOWN_MIN: Duration = Duration::from_secs(1);
+const COOLDOWN_MAX: Duration = Duration::from_secs(30);
+
+/// What the input shows of itself (`GET /api/v1/link`).
+#[derive(Debug, Clone)]
+pub struct GammityInfo {
+    /// `idle`, `connecting`, `running` or `failed`.
+    pub state: &'static str,
+    /// Why it failed, or what it waits for.
+    pub reason: Option<String>,
+    /// The upstream it pulls from now.
+    pub provider: Option<String>,
+    /// How it pulls.
+    pub transport: &'static str,
+    /// The generation of the provider's descriptor when the pull started.
+    pub generation: Option<u64>,
+    /// The servers the stream passed through before this one, the provider's own last.
+    pub via: Vec<String>,
+}
+
+/// Counters and state of one `gammity` input; they survive restarts of the source.
+#[derive(Debug)]
+pub struct GammityStats {
+    /// Bytes received.
+    pub bytes: Counter,
+    /// Pulls that ended and were started again.
+    pub reconnects: Counter,
+    /// TS alignment counters.
+    pub align: AlignStats,
+    info: Mutex<GammityInfo>,
+}
+
+impl Default for GammityStats {
+    fn default() -> Self {
+        Self {
+            bytes: Counter::default(),
+            reconnects: Counter::default(),
+            align: AlignStats::default(),
+            info: Mutex::new(GammityInfo {
+                state: "idle",
+                reason: None,
+                provider: None,
+                transport: "http",
+                generation: None,
+                via: Vec::new(),
+            }),
+        }
+    }
+}
+
+impl GammityStats {
+    fn guard(&self) -> MutexGuard<'_, GammityInfo> {
+        self.info.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the input shows of itself.
+    #[must_use]
+    pub fn info(&self) -> GammityInfo {
+        self.guard().clone()
+    }
+
+    fn set_state(&self, state: &'static str, reason: Option<String>) {
+        let mut i = self.guard();
+        i.state = state;
+        i.reason = reason;
+    }
+
+    fn set_provider(&self, provider: &str, descriptor: Option<&LinkDescriptor>) {
+        let mut i = self.guard();
+        i.provider = Some(provider.to_owned());
+        i.generation = descriptor.map(|d| d.generation);
+        i.via = descriptor.map(|d| d.via.clone()).unwrap_or_default();
+    }
+
+    fn clear_provider(&self) {
+        let mut i = self.guard();
+        i.provider = None;
+        i.generation = None;
+        i.via.clear();
+    }
+}
+
+/// A hasher for secret values that go into a [`SourceKey`] as an identity token: keyed with
+/// random bytes drawn once per process, so it reveals nothing about the secret.
+fn secret_hasher() -> std::hash::DefaultHasher {
+    static STATE: OnceLock<RandomState> = OnceLock::new();
+    STATE.get_or_init(RandomState::new).build_hasher()
+}
+
+/// Creates the source of a `gammity` input.
+pub struct GammityFactory {
+    /// The id of the stream at the upstream.
+    stream: String,
+    providers: Vec<String>,
+    timeout_s: Option<u32>,
+    key: SourceKey,
+    state: LinkState,
+    resolver: Arc<dyn ProviderResolver>,
+    stats: Arc<GammityStats>,
+}
+
+impl fmt::Debug for GammityFactory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GammityFactory")
+            .field("key", &self.key)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GammityFactory {
+    /// The factory of `input` of the stream `own_stream`; `upstreams` is `link.upstreams` of
+    /// the config being applied (an input's identity includes what its upstreams are, so a
+    /// changed upstream restarts the source).
+    #[must_use]
+    pub fn new(
+        own_stream: &str,
+        input: &GammityInput,
+        upstreams: &[LinkUpstream],
+        state: &LinkState,
+    ) -> Self {
+        let providers = input.providers(own_stream);
+        let stream = input.upstream_stream(own_stream).to_owned();
+        let mut hasher = secret_hasher();
+        for id in &providers {
+            let inline = input.inline_upstream(own_stream);
+            let spec = upstreams
+                .iter()
+                .find(|u| &u.id == id)
+                .or(inline.as_ref().filter(|u| &u.id == id));
+            match spec {
+                Some(u) => {
+                    u.id.hash(&mut hasher);
+                    u.url.hash(&mut hasher);
+                    u.peer.hash(&mut hasher);
+                    u.audience().hash(&mut hasher);
+                    u.key.raw().hash(&mut hasher);
+                    u.previous_key.as_ref().map(|k| k.raw()).hash(&mut hasher);
+                    u.transport.as_str().hash(&mut hasher);
+                    u.allow_plaintext.hash(&mut hasher);
+                    u.ca.hash(&mut hasher);
+                    u.enabled.hash(&mut hasher);
+                }
+                None => id.hash(&mut hasher),
+            }
+        }
+        input.timeout_s.hash(&mut hasher);
+        input.transport.as_str().hash(&mut hasher);
+        let shown: Vec<String> = providers
+            .iter()
+            .map(|p| p.trim_start_matches('@').replace('/', ":"))
+            .collect();
+        let key = SourceKey::new(format!(
+            "gammity://{}/{stream} #{:016x}",
+            shown.join(","),
+            hasher.finish()
+        ));
+        let stats = state.input_stats(own_stream, &input.id, &stream, &providers);
+        Self {
+            stream,
+            providers,
+            timeout_s: input.timeout_s,
+            key,
+            state: state.clone(),
+            resolver: Arc::new(StandaloneResolver::new(state.clone())),
+            stats,
+        }
+    }
+
+    /// Counters and state shared by every source this factory creates.
+    #[must_use]
+    pub fn stats(&self) -> Arc<GammityStats> {
+        Arc::clone(&self.stats)
+    }
+
+    /// The factory with another resolver (the cluster's, or a test's).
+    #[must_use]
+    pub fn with_resolver(mut self, resolver: Arc<dyn ProviderResolver>) -> Self {
+        self.resolver = resolver;
+        self
+    }
+}
+
+impl SourceFactory for GammityFactory {
+    fn key(&self) -> SourceKey {
+        self.key.clone()
+    }
+
+    fn create(&self) -> Result<Box<dyn Source>, SourceError> {
+        Ok(Box::new(GammitySource {
+            stream: self.stream.clone(),
+            providers: self.providers.clone(),
+            timeout_s: self.timeout_s,
+            state: self.state.clone(),
+            resolver: Arc::clone(&self.resolver),
+            stats: Arc::clone(&self.stats),
+            reader: TsBodyReader::default(),
+            fails: HashMap::new(),
+        }))
+    }
+}
+
+/// A provider that failed: when it may be tried again.
+#[derive(Debug, Clone, Copy)]
+struct Fail {
+    count: u32,
+    until: Instant,
+}
+
+/// The pause before a provider that failed `count` times in a row is tried again.
+fn cooldown(count: u32) -> Duration {
+    COOLDOWN_MIN
+        .saturating_mul(1u32 << count.saturating_sub(1).min(5))
+        .min(COOLDOWN_MAX)
+}
+
+/// How a pull from one provider ended.
+enum Pulled {
+    Cancelled,
+    /// The resolver says the stream should come from elsewhere.
+    Moved,
+    Failed {
+        reason: String,
+        got_data: bool,
+    },
+}
+
+struct GammitySource {
+    stream: String,
+    providers: Vec<String>,
+    timeout_s: Option<u32>,
+    state: LinkState,
+    resolver: Arc<dyn ProviderResolver>,
+    stats: Arc<GammityStats>,
+    reader: TsBodyReader,
+    fails: HashMap<String, Fail>,
+}
+
+/// A failure of a request, in words.
+fn describe(e: &FetchError) -> String {
+    match e {
+        FetchError::Refused(code) => format!("refused by the upstream ({code})"),
+        FetchError::BadSignature => "the answer is not signed by the upstream".to_owned(),
+        FetchError::Busy => "the upstream is busy".to_owned(),
+        FetchError::Unreachable(reason) => reason.clone(),
+    }
+}
+
+/// What the input waits for, when it has nothing to pull from.
+fn waiting_reason(ranked: &[ProviderChoice]) -> String {
+    if ranked.is_empty() {
+        return "no upstream to pull from".to_owned();
+    }
+    if let Some(looped) = ranked.iter().find(|c| c.state == ProviderState::Loop) {
+        return format!(
+            "link_loop: the stream from {} already passed through this server",
+            looped.provider
+        );
+    }
+    ranked
+        .iter()
+        .map(|c| {
+            let p = &c.provider;
+            match &c.state {
+                ProviderState::Ready => format!("{p}: waiting before trying again"),
+                ProviderState::Standby => format!("{p}: the stream is off air"),
+                ProviderState::Pending => format!("{p}: waiting for the upstream"),
+                ProviderState::Down(e) => format!("{p}: {e}"),
+                ProviderState::Unauthorized => format!("{p}: unauthorized"),
+                ProviderState::Incompatible => format!("{p}: incompatible protocol"),
+                ProviderState::Missing => format!("{p}: does not offer the stream"),
+                other => format!("{p}: {}", provider_name(other)),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+impl GammitySource {
+    fn set_status(&self, ctx: &SourceCtx, status: SourceStatus) {
+        match &status {
+            SourceStatus::Idle => self.stats.set_state("idle", None),
+            SourceStatus::Connecting => self.stats.set_state("connecting", None),
+            SourceStatus::Running => self.stats.set_state("running", None),
+            SourceStatus::Failed { reason } => self.stats.set_state("failed", Some(reason.clone())),
+            _ => {}
+        }
+        ctx.set_status(status);
+    }
+
+    /// The seconds without data that end a pull, and how long the answer may take to start.
+    fn timeouts(&self, descriptor: Option<&LinkDescriptor>) -> (Duration, Duration) {
+        let hints = descriptor.and_then(|d| d.hints.as_ref());
+        let start = u64::from(hints.map_or(0, |h| h.start_s));
+        let idle = match self.timeout_s {
+            Some(t) => u64::from(t),
+            None => {
+                u64::from(hints.map_or(DEFAULT_TIMEOUT_S, |h| h.timeout_s.max(1))).max(start + 5)
+            }
+        };
+        (
+            Duration::from_secs(idle),
+            Duration::from_secs(idle.max(start + 5)),
+        )
+    }
+
+    /// Whether the pull from `provider` should end because the stream should come from
+    /// elsewhere: the provider withdrew it or the stream loops back, or it is off air while
+    /// another provider is ready.
+    fn should_leave(&self, provider: &str, fails: &HashMap<String, Fail>) -> bool {
+        let ranked = self.resolver.rank(&self.stream, &self.providers);
+        let Some(current) = ranked.iter().find(|c| c.provider == provider) else {
+            return true;
+        };
+        match current.state {
+            ProviderState::Missing | ProviderState::Loop => true,
+            ProviderState::Standby => {
+                let now = Instant::now();
+                ranked.iter().any(|c| {
+                    c.state == ProviderState::Ready
+                        && c.provider != provider
+                        && fails.get(&c.provider).is_none_or(|f| f.until <= now)
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// One pull from `provider`, until it ends, fails or is cancelled.
+    async fn pull(
+        &mut self,
+        provider: &str,
+        ctx: &SourceCtx,
+        changes: &mut watch::Receiver<u64>,
+    ) -> Pulled {
+        let failed = |reason: String, got_data: bool| Pulled::Failed { reason, got_data };
+        let Some(upstream) = self.state.upstream(provider) else {
+            return failed("the upstream is not configured".to_owned(), false);
+        };
+        let Some(api) = upstream.api() else {
+            return failed("the upstream is not connected".to_owned(), false);
+        };
+        let descriptor = upstream.descriptor(&self.stream);
+        let (idle, head) = self.timeouts(descriptor.as_deref());
+        self.stats.set_provider(provider, descriptor.as_deref());
+        self.set_status(ctx, SourceStatus::Connecting);
+        let opened = tokio::select! {
+            biased;
+            () = ctx.cancel.cancelled() => return Pulled::Cancelled,
+            r = api.open_ts(&self.stream, head, idle + Duration::from_secs(5)) => r,
+        };
+        let mut feed: Box<dyn TsFeed> = match opened {
+            Ok(feed) => feed,
+            Err(e) => return failed(describe(&e), false),
+        };
+        self.reader.reset();
+        self.set_status(ctx, SourceStatus::Running);
+        let mut got_data = false;
+        let mut watching = true;
+        let mut deadline = Instant::now() + idle;
+        loop {
+            tokio::select! {
+                biased;
+                () = ctx.cancel.cancelled() => return Pulled::Cancelled,
+                () = tokio::time::sleep_until(deadline) => {
+                    return failed(format!("no data for {} s", idle.as_secs()), got_data);
+                }
+                changed = changes.changed(), if watching => {
+                    if changed.is_err() {
+                        watching = false;
+                    } else if self.should_leave(provider, &self.fails) {
+                        return Pulled::Moved;
+                    }
+                }
+                next = feed.next_chunk() => match next {
+                    Ok(Some(bytes)) => {
+                        got_data = true;
+                        deadline = Instant::now() + idle;
+                        self.stats.bytes.add(bytes.len() as u64);
+                        self.reader.feed(&bytes, ctx, &self.stats.align);
+                    }
+                    Ok(None) => {
+                        return failed("the upstream ended the stream".to_owned(), got_data);
+                    }
+                    Err(e) => return failed(describe(&e), got_data),
+                },
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl Source for GammitySource {
+    async fn run(mut self: Box<Self>, ctx: SourceCtx) -> Result<(), SourceError> {
+        let mut changes = self.resolver.changes();
+        let mut last_logged: Option<String> = None;
+        loop {
+            if ctx.cancel.is_cancelled() {
+                return Ok(());
+            }
+            changes.borrow_and_update();
+            let ranked = self.resolver.rank(&self.stream, &self.providers);
+            let now = Instant::now();
+            let pick = ranked.iter().find(|c| {
+                c.state == ProviderState::Ready
+                    && self.fails.get(&c.provider).is_none_or(|f| f.until <= now)
+            });
+            if let Some(choice) = pick {
+                let provider = choice.provider.clone();
+                match self.pull(&provider, &ctx, &mut changes).await {
+                    Pulled::Cancelled => return Ok(()),
+                    Pulled::Moved => {
+                        self.stats.reconnects.inc();
+                        self.stats.clear_provider();
+                        tracing::info!(
+                            source = %ctx.key,
+                            "link provider {provider} withdrew the stream, moving on"
+                        );
+                    }
+                    Pulled::Failed { reason, got_data } => {
+                        let fail = self.fails.entry(provider.clone()).or_insert(Fail {
+                            count: 0,
+                            until: now,
+                        });
+                        fail.count = if got_data { 1 } else { fail.count + 1 };
+                        fail.until = Instant::now() + cooldown(fail.count);
+                        self.stats.reconnects.inc();
+                        self.stats.clear_provider();
+                        let line = format!("{provider}: {reason}");
+                        if last_logged.as_deref() != Some(line.as_str()) || got_data {
+                            crate::link::source::note(&ctx, &line);
+                            last_logged = Some(line);
+                        }
+                        self.set_status(
+                            &ctx,
+                            SourceStatus::Failed {
+                                reason: format!("{provider}: {reason}"),
+                            },
+                        );
+                    }
+                }
+                continue;
+            }
+            // Nothing to pull from right now: say why, and wait for a change, the end of a
+            // pause, or the end of the input.
+            let reason = waiting_reason(&ranked);
+            if last_logged.as_deref() != Some(reason.as_str()) {
+                crate::link::source::note(&ctx, &reason);
+                last_logged = Some(reason.clone());
+            }
+            self.set_status(&ctx, SourceStatus::Failed { reason });
+            let next_try = ranked
+                .iter()
+                .filter(|c| c.state == ProviderState::Ready)
+                .filter_map(|c| self.fails.get(&c.provider).map(|f| f.until))
+                .min();
+            tokio::select! {
+                biased;
+                () = ctx.cancel.cancelled() => return Ok(()),
+                changed = changes.changed() => {
+                    if changed.is_err() {
+                        // The state is gone: nothing can change any more.
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                    }
+                }
+                () = async {
+                    match next_try {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                } => {}
+            }
+        }
+    }
+}
+
+/// Logs a line about the input: a warning while it is on air, else debug.
+fn note(ctx: &SourceCtx, line: &str) {
+    if ctx.on_air() {
+        tracing::warn!(source = %ctx.key, "gammity input: {line}");
+    } else {
+        tracing::debug!(source = %ctx.key, "gammity input: {line}");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use gammity_config::ConfigStore;
+
+    use super::*;
+
+    #[test]
+    fn the_pause_before_trying_a_provider_again_doubles_to_a_cap() {
+        let pauses: Vec<u64> = (1..=8).map(|n| cooldown(n).as_secs()).collect();
+        assert_eq!(pauses, vec![1, 2, 4, 8, 16, 30, 30, 30]);
+    }
+
+    #[test]
+    fn the_idle_timeout_follows_the_input_then_the_hints_then_the_default() {
+        let mut source = GammitySource {
+            stream: "ch1".into(),
+            providers: vec![],
+            timeout_s: None,
+            state: dummy_state(),
+            resolver: Arc::new(NoResolver),
+            stats: Arc::default(),
+            reader: TsBodyReader::default(),
+            fails: HashMap::new(),
+        };
+        let secs = |s: &GammitySource, d: Option<&LinkDescriptor>| {
+            let (idle, head) = s.timeouts(d);
+            (idle.as_secs(), head.as_secs())
+        };
+        assert_eq!(secs(&source, None), (10, 10));
+        let mut d = descriptor("ch1", 1, true, &[]);
+        d.hints = Some(crate::dto::LinkHints {
+            timeout_s: 7,
+            start_s: 0,
+            ..crate::dto::LinkHints::default()
+        });
+        assert_eq!(secs(&source, Some(&d)), (7, 7));
+        d.hints.as_mut().unwrap().start_s = 10;
+        assert_eq!(secs(&source, Some(&d)), (15, 15), "never below start + 5");
+        source.timeout_s = Some(3);
+        assert_eq!(
+            secs(&source, Some(&d)),
+            (3, 15),
+            "local wins, the head still waits"
+        );
+    }
+
+    #[derive(Debug)]
+    struct NoResolver;
+
+    impl ProviderResolver for NoResolver {
+        fn rank(&self, _: &str, _: &[String]) -> Vec<ProviderChoice> {
+            Vec::new()
+        }
+
+        fn changes(&self) -> watch::Receiver<u64> {
+            watch::channel(0).1
+        }
+    }
+
+    fn dummy_state() -> LinkState {
+        let dir = std::env::temp_dir().join(format!("gammity-link-src-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("gammity.json");
+        std::fs::write(&path, r#"{ "version": 1 }"#).unwrap();
+        let store = ConfigStore::open(&path).unwrap();
+        LinkState::new(
+            store.clone(),
+            Arc::new(crate::link::InstanceCell::new(store)),
+        )
+    }
+
+    #[test]
+    fn the_source_key_names_the_providers_and_hides_the_keys() {
+        let state = dummy_state();
+        let input: GammityInput =
+            serde_json::from_str(r#"{ "id": "g", "from": ["hq", "hq2"], "stream": "news" }"#)
+                .unwrap();
+        let upstream = |id: &str, key: &str| -> LinkUpstream {
+            serde_json::from_str(&format!(
+                r#"{{ "id": "{id}", "url": "https://{id}.example.net", "peer": "e", "key": "{key}" }}"#
+            ))
+            .unwrap()
+        };
+        let a = [
+            upstream("hq", "0123456789abcdef0123456789abcdef"),
+            upstream("hq2", "0123456789abcdef0123456789abcdef"),
+        ];
+        let k1 = GammityFactory::new("ch1", &input, &a, &state).key();
+        assert!(
+            k1.to_string().starts_with("gammity://hq,hq2/news #"),
+            "{k1}"
+        );
+        assert!(!k1.to_string().contains("0123456789abcdef"));
+        // The same config: one shared source; another key or url: another source.
+        assert_eq!(GammityFactory::new("ch1", &input, &a, &state).key(), k1);
+        let b = [
+            upstream("hq", "fedcba9876543210fedcba9876543210"),
+            upstream("hq2", "0123456789abcdef0123456789abcdef"),
+        ];
+        assert_ne!(GammityFactory::new("ch1", &input, &b, &state).key(), k1);
+        // The inline form names its anonymous upstream.
+        let inline: GammityInput = serde_json::from_str(
+            r#"{ "id": "i", "url": "https://x.example.net", "peer": "e", "key": "0123456789abcdef0123456789abcdef" }"#,
+        )
+        .unwrap();
+        let k = GammityFactory::new("ch1", &inline, &[], &state).key();
+        assert!(k.to_string().starts_with("gammity://ch1:i/ch1 #"), "{k}");
+    }
+
+    // ---- failover, on paused time, against fake upstreams -----------------------------
+
+    use axum::body::Bytes;
+    use gammity_core::{Demand, RegistryConfig, SourceRegistry, TaskTracker, TsChunk};
+
+    use crate::link::state::testing::{Fake, descriptor, hello, test_state};
+
+    /// 60 packets on `pid`.
+    fn ts(pid: u16, first: u64) -> Bytes {
+        let mut v = Vec::new();
+        for i in 0..60 {
+            v.extend_from_slice(&gammity_core::mock::packet(pid, first + i));
+        }
+        Bytes::from(v)
+    }
+
+    fn pid_of(chunk: &TsChunk) -> u16 {
+        let b = chunk.data();
+        (u16::from(b[1] & 0x1F) << 8) | u16::from(b[2])
+    }
+
+    const HQ: u16 = 0x100;
+    const HQ2: u16 = 0x200;
+
+    /// A running source over the `ch1` input of `state`, and the fakes behind it.
+    struct Rig {
+        sub: gammity_core::SourceSubscription,
+        stats: Arc<GammityStats>,
+        hq: Arc<Fake>,
+        hq2: Arc<Fake>,
+        state: LinkState,
+        _registry: SourceRegistry,
+    }
+
+    async fn settle() {
+        for _ in 0..30 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Both upstreams up with `ch1` on air; the scripts add the feeds.
+    async fn rig(input_extra: &str, script: impl FnOnce(&Fake, &Fake)) -> Rig {
+        let (state, connector) = test_state(input_extra);
+        let hq = connector.fake("hq");
+        let hq2 = connector.fake("hq2");
+        for fake in [&hq, &hq2] {
+            let mut s = fake.script.lock().unwrap();
+            s.hello = Some(hello(1, 0));
+            s.descriptors
+                .insert("ch1".into(), descriptor("ch1", 1, true, &["origin"]));
+        }
+        script(&hq, &hq2);
+        settle().await;
+        let config = state.inner_store_config();
+        let Input::Gammity(input) = &config.streams[0].inputs[0] else {
+            panic!("a gammity input")
+        };
+        let factory = GammityFactory::new("ch1", input, &config.link.upstreams, &state);
+        let stats = factory.stats();
+        let registry = SourceRegistry::with_config(TaskTracker::new(), RegistryConfig::default());
+        let sub = registry
+            .subscribe(
+                &(Arc::new(factory) as Arc<dyn SourceFactory>),
+                Demand::all(),
+            )
+            .unwrap();
+        Rig {
+            sub,
+            stats,
+            hq,
+            hq2,
+            state,
+            _registry: registry,
+        }
+    }
+
+    impl Rig {
+        /// The pid of the next chunk on the bus.
+        async fn next_pid(&mut self) -> u16 {
+            let chunk = tokio::time::timeout(Duration::from_secs(120), self.sub.rx().recv())
+                .await
+                .expect("a chunk in time")
+                .expect("the bus is open");
+            pid_of(&chunk)
+        }
+    }
+
+    use gammity_config::model::Input;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_plain_pull_publishes_the_stream_and_names_the_provider() {
+        let mut rig = rig("", |hq, _| {
+            hq.script
+                .lock()
+                .unwrap()
+                .ts
+                .entry("ch1".into())
+                .or_default()
+                .push_back(vec![Ok(Some(ts(HQ, 0)))]);
+        })
+        .await;
+        assert_eq!(rig.next_pid().await, HQ);
+        let info = rig.stats.info();
+        assert_eq!(info.state, "running");
+        assert_eq!(info.provider.as_deref(), Some("hq"));
+        assert_eq!(info.via, vec!["origin".to_owned()]);
+        assert_eq!(rig.stats.bytes.get(), 60 * 188);
+        // The overview names the provider and ranks both.
+        let (_, inputs) = rig.state.overview();
+        assert_eq!(inputs[0].provider.as_deref(), Some("hq"));
+        assert_eq!(inputs[0].providers.len(), 2);
+        assert_eq!(rig.hq2.opens.load(Ordering::Relaxed), 0);
+    }
+
+    use std::sync::atomic::Ordering;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_provider_hands_over_and_the_source_does_not_flap_back() {
+        let mut rig = rig(r#", "timeout_s": 3"#, |hq, hq2| {
+            // hq delivers, then the connection resets; the second time it works.
+            let mut s = hq.script.lock().unwrap();
+            let q = s.ts.entry("ch1".into()).or_default();
+            q.push_back(vec![
+                Ok(Some(ts(HQ, 0))),
+                Err(FetchError::Unreachable("connection reset".into())),
+            ]);
+            q.push_back(vec![Ok(Some(ts(HQ, 100)))]);
+            // hq2 delivers once and then goes quiet.
+            hq2.script
+                .lock()
+                .unwrap()
+                .ts
+                .entry("ch1".into())
+                .or_default()
+                .push_back(vec![Ok(Some(ts(HQ2, 0)))]);
+        })
+        .await;
+        assert_eq!(rig.next_pid().await, HQ);
+        // The reset moves the source to the next provider at once.
+        assert_eq!(rig.next_pid().await, HQ2);
+        assert_eq!(rig.stats.info().provider.as_deref(), Some("hq2"));
+        // hq could be tried again after its pause (1 s), but hq2 works: no flapping back.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(rig.hq.opens.load(Ordering::Relaxed), 1);
+        assert_eq!(rig.hq2.opens.load(Ordering::Relaxed), 1);
+        // hq2 stops delivering: after timeout_s (3 s) it counts as failed, and the source
+        // returns to hq.
+        assert_eq!(rig.next_pid().await, HQ);
+        assert_eq!(rig.hq.opens.load(Ordering::Relaxed), 2);
+        assert_eq!(rig.stats.reconnects.get(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_provider_without_data_is_left_after_the_timeout() {
+        let mut rig = rig(r#", "timeout_s": 4"#, |hq, hq2| {
+            // hq opens but never delivers.
+            hq.script
+                .lock()
+                .unwrap()
+                .ts
+                .entry("ch1".into())
+                .or_default()
+                .push_back(vec![]);
+            hq2.script
+                .lock()
+                .unwrap()
+                .ts
+                .entry("ch1".into())
+                .or_default()
+                .push_back(vec![Ok(Some(ts(HQ2, 0)))]);
+        })
+        .await;
+        let started = tokio::time::Instant::now();
+        assert_eq!(rig.next_pid().await, HQ2);
+        let waited = started.elapsed();
+        assert!(
+            waited >= Duration::from_secs(4) && waited < Duration::from_secs(5),
+            "{waited:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_that_loops_back_is_never_pulled_and_says_link_loop() {
+        let (state, connector) = test_state("");
+        let own = state.own_instance();
+        for id in ["hq", "hq2"] {
+            let fake = connector.fake(id);
+            let mut s = fake.script.lock().unwrap();
+            s.hello = Some(hello(1, 0));
+            s.descriptors
+                .insert("ch1".into(), descriptor("ch1", 1, true, &["x", &own, "y"]));
+        }
+        settle().await;
+        let config = state.inner_store_config();
+        let Input::Gammity(input) = &config.streams[0].inputs[0] else {
+            panic!("a gammity input")
+        };
+        let factory = GammityFactory::new("ch1", input, &config.link.upstreams, &state);
+        let stats = factory.stats();
+        let registry = SourceRegistry::with_config(TaskTracker::new(), RegistryConfig::default());
+        let _sub = registry
+            .subscribe(
+                &(Arc::new(factory) as Arc<dyn SourceFactory>),
+                Demand::all(),
+            )
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(40)).await;
+        let info = stats.info();
+        assert_eq!(info.state, "failed");
+        assert!(info.reason.unwrap().starts_with("link_loop"), "named");
+        for id in ["hq", "hq2"] {
+            assert_eq!(connector.fake(id).opens.load(Ordering::Relaxed), 0);
+        }
+        // Nothing is retried: the loop costs no request at all.
+        assert_eq!(connector.fake("hq").hellos.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_withdrawn_stream_moves_the_source_and_an_off_air_one_waits() {
+        let mut rig = rig(r#", "timeout_s": 120"#, |hq, hq2| {
+            hq.script
+                .lock()
+                .unwrap()
+                .ts
+                .entry("ch1".into())
+                .or_default()
+                .push_back(vec![Ok(Some(ts(HQ, 0)))]);
+            hq2.script
+                .lock()
+                .unwrap()
+                .ts
+                .entry("ch1".into())
+                .or_default()
+                .push_back(vec![Ok(Some(ts(HQ2, 0)))]);
+        })
+        .await;
+        assert_eq!(rig.next_pid().await, HQ);
+        // hq stops offering the stream to us: the watch says `removed`.
+        rig.hq
+            .script
+            .lock()
+            .unwrap()
+            .watches
+            .push_back(Ok(crate::link::state::testing::changed(
+                9,
+                &[("ch1", None)],
+            )));
+        assert_eq!(rig.next_pid().await, HQ2);
+        assert_eq!(rig.stats.info().provider.as_deref(), Some("hq2"));
+        // Now hq2 goes off air with nobody else to take over: the pull stays (it may still
+        // deliver); only a ready alternative makes it leave.
+        let mut off = descriptor("ch1", 2, false, &["origin"]);
+        off.state.on_demand = false;
+        rig.hq2
+            .script
+            .lock()
+            .unwrap()
+            .descriptors
+            .insert("ch1".into(), off);
+        rig.hq2
+            .script
+            .lock()
+            .unwrap()
+            .watches
+            .push_back(Ok(crate::link::state::testing::changed(
+                9,
+                &[("ch1", Some(2))],
+            )));
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(rig.stats.info().provider.as_deref(), Some("hq2"));
+        assert_eq!(rig.hq2.opens.load(Ordering::Relaxed), 1);
+    }
+}

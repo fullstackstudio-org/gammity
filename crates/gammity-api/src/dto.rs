@@ -3190,6 +3190,7 @@ struct ApiTypes {
     link_descriptor: LinkDescriptor,
     link_catalogue: LinkCataloguePage,
     link_watch: LinkWatchAnswer,
+    link_upstream_catalogue: LinkUpstreamCatalogue,
 }
 
 /// The JSON schema of all API types (REST data and WebSocket messages).

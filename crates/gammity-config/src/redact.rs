@@ -600,6 +600,38 @@ mod tests {
     }
 
     #[test]
+    fn upstream_keys_and_the_inline_key_are_redacted_and_restored() {
+        let original = json!({
+            "link": { "upstreams": [
+                { "id": "hq", "url": "https://hq.example.net:8443", "peer": "edge",
+                  "key": "up-key-0123456789abcdef0123456789", "previous_key": "old-key-0123456789abcdef0123456789" },
+                { "id": "env", "url": "https://env.example.net", "peer": "edge", "key": "${env:HQ_KEY}" }
+            ] },
+            "streams": [ { "id": "ch1", "inputs": [
+                { "type": "gammity", "id": "g", "url": "https://o.example.net", "peer": "edge",
+                  "key": "inline-key-0123456789abcdef012345", "previous_key": "inline-old-0123456789abcdef0123" }
+            ] } ]
+        });
+        let mut v = original.clone();
+        redact(&mut v);
+        assert_eq!(v["link"]["upstreams"][0]["key"], REDACTED);
+        assert_eq!(v["link"]["upstreams"][0]["previous_key"], REDACTED);
+        assert_eq!(
+            v["link"]["upstreams"][0]["url"],
+            "https://hq.example.net:8443"
+        );
+        assert_eq!(v["link"]["upstreams"][1]["key"], "${env:HQ_KEY}");
+        let input = &v["streams"][0]["inputs"][0];
+        assert_eq!(input["key"], REDACTED);
+        assert_eq!(input["previous_key"], REDACTED);
+        assert_eq!(input["peer"], "edge");
+        assert!(!v.to_string().contains("0123456789abcdef"));
+        let issues = restore(&mut v, &original, "");
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(v, original);
+    }
+
+    #[test]
     fn restore_undoes_redact() {
         let original = sample();
         let mut v = original.clone();

@@ -53,6 +53,19 @@ pub enum FetchError {
     Unreachable(String),
 }
 
+impl FetchError {
+    /// The HTTP status of an error answer the peer signed (`404` for a stream outside the
+    /// grant, `403` for a share that is not given, ...); `None` for every other failure,
+    /// including an unsigned answer.
+    #[must_use]
+    pub fn signed_status(&self) -> Option<u16> {
+        match self {
+            Self::Unreachable(text) => text.strip_prefix("HTTP ")?.parse().ok(),
+            _ => None,
+        }
+    }
+}
+
 /// A successful, verified answer.
 #[derive(Debug, Clone)]
 pub struct Fetched {
@@ -183,6 +196,18 @@ impl PeerClient {
     /// A client of `domain` for the side `own_id`; with `tls` it speaks mutual TLS. The error
     /// is a message for people.
     pub fn new(domain: Domain, own_id: &str, tls: Option<TlsClientCert>) -> Result<Self, String> {
+        Self::with_server_ca(domain, own_id, tls, None)
+    }
+
+    /// Like [`PeerClient::new`], and with `server_ca` (the PEM of one or more CA certificates)
+    /// only certificates that chain to it are accepted from the peer, instead of the system
+    /// roots: for a peer with a private CA.
+    pub fn with_server_ca(
+        domain: Domain,
+        own_id: &str,
+        tls: Option<TlsClientCert>,
+        server_ca: Option<&[u8]>,
+    ) -> Result<Self, String> {
         crate::auth::backend::install_crypto_provider();
         let agent = format!(
             "gammity-{}/{}",
@@ -197,6 +222,14 @@ impl PeerClient {
             .http1_only();
         if let Some(tls) = &tls {
             builder = builder.tls_backend_preconfigured(tls.client_config());
+        }
+        if let Some(pem) = server_ca {
+            let certs = reqwest::Certificate::from_pem_bundle(pem)
+                .map_err(|e| format!("the CA file holds no usable certificate: {e}"))?;
+            if certs.is_empty() {
+                return Err("the CA file holds no certificate".to_owned());
+            }
+            builder = builder.tls_certs_only(certs);
         }
         let http = builder
             .build()

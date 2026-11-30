@@ -22,13 +22,17 @@
 //! logs, errors or the audit log.
 
 pub mod catalogue;
+pub mod client;
 pub mod descriptor;
 pub mod facts;
 pub mod generation;
 pub mod grants;
 pub mod guard;
+pub mod resolver;
 pub mod serve_ts;
 pub mod sessions;
+pub mod source;
+pub mod state;
 pub mod watch;
 
 use std::collections::{HashMap, HashSet};
@@ -105,6 +109,55 @@ impl KeyRing for LinkRing {
     }
 }
 
+/// The instance id of this server, shared by the publisher (descriptors) and the subscriber
+/// (loop detection): `cluster.id`, else the id kept in `<data_dir>/link/instance.json`.
+#[derive(Debug)]
+pub(crate) struct InstanceCell {
+    store: ConfigStore,
+    cached: Mutex<Option<String>>,
+}
+
+impl InstanceCell {
+    fn new(store: ConfigStore) -> Self {
+        Self {
+            store,
+            cached: Mutex::new(None),
+        }
+    }
+
+    /// The instance id (created on first use; an in-memory id when the file cannot be
+    /// written).
+    pub(crate) fn get(&self, config: &Config) -> String {
+        if let Some(cluster) = &config.cluster {
+            return cluster.id.clone();
+        }
+        let mut cached = self.cached.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(id) = cached.as_ref() {
+            return id.clone();
+        }
+        let file = gammity_config::data_dir(config, self.store.path())
+            .join("link")
+            .join("instance.json");
+        let id = load_instance(&file).unwrap_or_else(|e| {
+            tracing::warn!(
+                file = %file.display(),
+                "cannot keep the link instance id ({e}); using a temporary one until the next start"
+            );
+            random_id()
+        });
+        *cached = Some(id.clone());
+        id
+    }
+
+    /// The id when it was already needed.
+    pub(crate) fn peek(&self) -> Option<String> {
+        self.cached
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
 /// The endpoint for one link id.
 #[derive(Debug)]
 struct Published {
@@ -120,7 +173,9 @@ struct Inner {
     /// The config the ring was built from (compared by pointer).
     seen: Mutex<Option<Arc<Config>>>,
     published: Mutex<Option<Published>>,
-    instance: Mutex<Option<String>>,
+    instance: Arc<InstanceCell>,
+    /// The subscriber side: upstreams, their descriptors, the `gammity` inputs (task 15L.4).
+    state: state::LinkState,
     sessions: PeerSessions,
     refusals: [AtomicU64; REFUSAL_REASONS.len()],
     limiter: guard::RateLimiter,
@@ -238,14 +293,16 @@ impl LinkPublisher {
     /// The publisher of the config in `store`, reading the streams of `runtime`.
     #[must_use]
     pub fn new(store: ConfigStore, runtime: RuntimeRegistry) -> Self {
+        let instance = Arc::new(InstanceCell::new(store.clone()));
         Self {
             inner: Arc::new(Inner {
+                state: state::LinkState::new(store.clone(), Arc::clone(&instance)),
+                instance,
                 store,
                 runtime,
                 ring: Arc::new(LinkRing::default()),
                 seen: Mutex::new(None),
                 published: Mutex::new(None),
-                instance: Mutex::new(None),
                 sessions: PeerSessions::default(),
                 refusals: Default::default(),
                 limiter: guard::RateLimiter::default(),
@@ -274,25 +331,14 @@ impl LinkPublisher {
     /// on first use; an in-memory id when the file cannot be written).
     #[must_use]
     pub fn instance(&self, config: &Config) -> String {
-        if let Some(cluster) = &config.cluster {
-            return cluster.id.clone();
-        }
-        let mut cached = Self::lock(&self.inner.instance);
-        if let Some(id) = cached.as_ref() {
-            return id.clone();
-        }
-        let file = gammity_config::data_dir(config, self.inner.store.path())
-            .join("link")
-            .join("instance.json");
-        let id = load_instance(&file).unwrap_or_else(|e| {
-            tracing::warn!(
-                file = %file.display(),
-                "cannot keep the link instance id ({e}); using a temporary one until the next start"
-            );
-            random_id()
-        });
-        *cached = Some(id.clone());
-        id
+        self.inner.instance.get(config)
+    }
+
+    /// The subscriber side: the upstreams this server pulls from and the `gammity` inputs
+    /// that use them.
+    #[must_use]
+    pub fn state(&self) -> &state::LinkState {
+        &self.inner.state
     }
 
     /// The link id peers sign to: `link.id`, else the instance id.
@@ -424,6 +470,7 @@ impl LinkPublisher {
         if publishing {
             self.refresh(&config);
         }
+        let (upstreams, inputs) = self.inner.state.overview();
         let ring = self.inner.ring.state.load();
         let sessions = self.inner.sessions.list();
         let bytes = self.inner.sessions.bytes_by_peer();
@@ -459,7 +506,7 @@ impl LinkPublisher {
                 .cluster
                 .as_ref()
                 .map(|c| c.id.clone())
-                .or_else(|| Self::lock(&self.inner.instance).clone()),
+                .or_else(|| self.inner.instance.peek()),
             protocol: PROTOCOL,
             peers,
             sessions: sessions
@@ -482,6 +529,8 @@ impl LinkPublisher {
                     count,
                 })
                 .collect(),
+            upstreams,
+            inputs,
         }
     }
 

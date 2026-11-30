@@ -68,6 +68,12 @@ pub struct WiringCtx<'a> {
     /// The transcoders `transcode` inputs read from (none in unit tests of the wiring: such
     /// inputs then fail).
     pub transcode: Option<&'a gammity_transcode::TranscoderManager>,
+    /// The subscriber side of the gammity link, which `gammity` inputs pull through (none in
+    /// unit tests of the wiring: such inputs then fail).
+    pub link: Option<&'a gammity_api::link::state::LinkState>,
+    /// `link.upstreams` of the config being applied (they are part of the identity of a
+    /// `gammity` input).
+    pub link_upstreams: &'a [gammity_config::model::LinkUpstream],
 }
 
 /// Live handles of a stream, kept by the caller across restarts so counters do not reset on a
@@ -286,6 +292,16 @@ pub fn build_stream(
                     ))
                         as Arc<dyn gammity_core::SourceFactory>),
                     None => Err("the transcoders are not available".to_owned()),
+                },
+                Input::Gammity(g) => match ctx.link {
+                    Some(state) => Ok(Arc::new(gammity_api::link::source::GammityFactory::new(
+                        &stream.id,
+                        g,
+                        ctx.link_upstreams,
+                        state,
+                    ))
+                        as Arc<dyn gammity_core::SourceFactory>),
+                    None => Err("the gammity link is not available".to_owned()),
                 },
                 other => gammity_input::factory_for_stream(
                     &stream.id,
@@ -927,6 +943,8 @@ mod tests {
             ffmpeg: None,
             dvr: None,
             transcode: None,
+            link: None,
+            link_upstreams: &[],
         };
         let mut analyzers = StreamAnalyzers::default();
         let a = stream(
@@ -961,6 +979,8 @@ mod tests {
             ffmpeg: None,
             dvr: None,
             transcode: None,
+            link: None,
+            link_upstreams: &[],
         };
         let s = stream(
             r#"{ "id": "a",
@@ -1032,6 +1052,8 @@ mod tests {
                 ffmpeg: None,
                 dvr: None,
                 transcode: None,
+                link: None,
+                link_upstreams: &[],
             };
             let mut analyzers = StreamAnalyzers::default();
             let _ = build_stream(s, ctx, &mut analyzers);
@@ -1154,6 +1176,8 @@ mod tests {
             ffmpeg: None,
             dvr: None,
             transcode: None,
+            link: None,
+            link_upstreams: &[],
         };
         let mut analyzers = StreamAnalyzers::default();
         let _ = build_stream(&over, ctx, &mut analyzers);

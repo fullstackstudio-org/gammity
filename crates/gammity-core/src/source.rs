@@ -305,6 +305,56 @@ pub trait SourceFactory: Send + Sync + fmt::Debug + 'static {
     }
 }
 
+/// What a provider of a stream is worth to a source right now (AD-72 point 6). The resolver
+/// that ranks the providers knows the facts; the source decides what to do with them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ProviderState {
+    /// Reachable, knows the stream and has it on air (or can start it on demand): the source
+    /// may pull from it.
+    Ready,
+    /// Reachable and knows the stream, but it is off air and does not start on demand: the
+    /// source waits for it instead of pulling.
+    Standby,
+    /// Not known yet (connecting, or the stream was not fetched yet).
+    Pending,
+    /// Not reachable; the text is the last error.
+    Down(String),
+    /// The provider refused our credentials.
+    Unauthorized,
+    /// The provider speaks a protocol this server does not.
+    Incompatible,
+    /// The provider does not have the stream (any more).
+    Missing,
+    /// The stream already passed through this server (or went through too many servers):
+    /// pulling it would close a loop.
+    Loop,
+}
+
+/// One provider as ranked by a [`ProviderResolver`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderChoice {
+    /// The provider's id (an upstream id; a cluster node id with a cluster resolver).
+    pub provider: String,
+    /// What it is worth right now.
+    pub state: ProviderState,
+}
+
+/// Ranks the providers of a stream for a source with several of them, and tells when the
+/// ranking may have changed (AD-72 point 6).
+///
+/// The standalone resolver ranks the upstreams of a `gammity` input in their configured
+/// order; the cluster resolver ranks nodes by who runs the stage and how loaded they are. The
+/// source asks again after every notification and stays with a provider that works.
+pub trait ProviderResolver: Send + Sync + fmt::Debug + 'static {
+    /// Every provider of `from` for `stream`, best first: the ones the source may pull from
+    /// ([`ProviderState::Ready`]) before the rest, each group in its own preference order.
+    fn rank(&self, stream: &str, from: &[String]) -> Vec<ProviderChoice>;
+
+    /// A counter that moves whenever a ranking may have changed.
+    fn changes(&self) -> watch::Receiver<u64>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

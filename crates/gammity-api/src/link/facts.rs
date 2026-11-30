@@ -213,6 +213,15 @@ impl LinkPublisher {
             }
             dynamic.service = c.service.get(&stream.id).and_then(|(_, s)| s.clone());
             dynamic.epg_revision = c.epg_revisions.get(&stream.id).cloned();
+            // The servers the stream passed through before this one: what the `gammity`
+            // input on air received (the next server uses it to refuse a loop).
+            if let Some(active) = self
+                .runtime()
+                .active_input(&gammity_core::StreamId::new(&stream.id))
+                && active.kind == "gammity"
+            {
+                dynamic.via = self.inner.state.via_of(&stream.id, &active.id);
+            }
             let mut ranges = None;
             if fixed.dvr.is_some() {
                 dynamic.dvr_state = dvr_state(api, stream);

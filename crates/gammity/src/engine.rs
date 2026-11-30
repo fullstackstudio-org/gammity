@@ -80,6 +80,8 @@ pub struct Engine {
     transcode_sources: Arc<crate::transcode::EngineSources>,
     /// The config file, for the data directory of the transcoder sockets.
     config_path: Option<std::path::PathBuf>,
+    /// The subscriber side of the gammity link (`gammity` inputs pull through it).
+    link: Option<gammity_api::link::state::LinkState>,
     cancel: CancellationToken,
     wake_rx: Option<tokio::sync::mpsc::Receiver<Wake>>,
 }
@@ -168,6 +170,7 @@ impl Engine {
             transcoders,
             transcode_sources,
             config_path: None,
+            link: None,
             cancel: CancellationToken::new(),
             wake_rx,
         }
@@ -242,6 +245,12 @@ impl Engine {
     pub fn set_config_path(&mut self, path: &std::path::Path) {
         self.dvr.set_config_path(path);
         self.config_path = Some(path.to_path_buf());
+    }
+
+    /// The subscriber side of the gammity link, which `gammity` inputs pull through. Call
+    /// before the first [`Engine::apply`].
+    pub fn set_link(&mut self, link: gammity_api::link::state::LinkState) {
+        self.link = Some(link);
     }
 
     /// The transcoders (for the API and the `transcode` inputs).
@@ -563,6 +572,8 @@ impl Engine {
             ffmpeg: config.settings.ffmpeg_path.as_deref(),
             dvr: Some(self.dvr.handle()),
             transcode: Some(&self.transcoders),
+            link: self.link.as_ref(),
+            link_upstreams: &config.link.upstreams,
         };
         let b = wiring::build_stream(stream, ctx, &mut extras.analyzers);
         self.cas.set_stream(&stream.id, b.cas);

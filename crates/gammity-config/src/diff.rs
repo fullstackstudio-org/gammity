@@ -28,7 +28,10 @@
 //! `dvr`, [`StreamChange::ReconcileOutputs`]); `settings.dvr` needs a process restart.
 //!
 //! `link` (the peers of the gammity link) is applied live: a removed or disabled peer loses
-//! its running pulls, nothing restarts. A `link` output starts no task, so a change of one
+//! its running pulls, nothing restarts. The upstreams of the link are
+//! live as well (a changed entry restarts the task of that upstream), but a changed upstream
+//! restarts the streams with a `gammity` input that pulls from it, and the `mirror` setting
+//! of such an input restarts nothing. A `link` output starts no task, so a change of one
 //! is [`StreamChange::UpdateMeta`] (unless other outputs changed as well).
 //!
 //! `rtmp` restarts only the RTMP server ([`SectionAction::RestartRtmpServer`]): connected
@@ -360,6 +363,7 @@ pub fn diff(old: &Config, new: &Config) -> ConfigDiff {
         .any(|s| s.action == SectionAction::RestartStreams);
 
     let descramble_adapters = adapters_with_new_descramble(old, new);
+    let changed_upstreams = changed_upstreams(old, new);
     let mut streams = Vec::new();
     for o in old.streams.iter().filter(|s| s.enabled) {
         if !new.streams.iter().any(|n| n.id == o.id && n.enabled) {
@@ -374,7 +378,8 @@ pub fn diff(old: &Config, new: &Config) -> ConfigDiff {
             None => StreamChange::Add,
             Some(o) => {
                 let change = stream_change(o, n);
-                let adapter_default = uses_adapter_default(n, &descramble_adapters);
+                let adapter_default = uses_adapter_default(n, &descramble_adapters)
+                    || uses_upstream(n, &changed_upstreams);
                 if (restart_all || adapter_default) && change != StreamChange::Restart {
                     StreamChange::Restart
                 } else {
@@ -520,6 +525,8 @@ fn datapath(s: &Stream) -> Stream {
         quality: crate::model::StreamQuality::default(),
         outputs: Vec::new(),
         processing,
+        // What the stream takes over of its upstream follows live (AD-72 point 7).
+        inputs: s.inputs.iter().map(without_mirror).collect(),
         ..s.clone()
     }
 }
@@ -702,6 +709,37 @@ fn softcam_fields(old: &Config, new: &Config) -> Vec<String> {
         }
     }
     out
+}
+
+/// The input as the datapath sees it: a `gammity` input without its `mirror` setting, which
+/// adds or removes derived parts of the stream without restarting it.
+fn without_mirror(input: &Input) -> Input {
+    match input {
+        Input::Gammity(g) => Input::Gammity(crate::model::GammityInput {
+            mirror: crate::model::GammityMirror::default(),
+            ..g.clone()
+        }),
+        other => other.clone(),
+    }
+}
+
+/// Ids of the upstreams (`link.upstreams`) whose entry changed or is gone: the streams with a
+/// `gammity` input that pulls from one restart (their provider is another one now).
+fn changed_upstreams(old: &Config, new: &Config) -> Vec<String> {
+    old.link
+        .upstreams
+        .iter()
+        .filter(|o| new.link.upstream(&o.id) != Some(*o))
+        .map(|o| o.id.clone())
+        .collect()
+}
+
+/// Whether `stream` has a `gammity` input that pulls from one of `upstreams`.
+fn uses_upstream(stream: &Stream, upstreams: &[String]) -> bool {
+    stream.inputs.iter().any(|i| match i {
+        Input::Gammity(g) => g.from.iter().any(|f| upstreams.contains(f)),
+        _ => false,
+    })
 }
 
 /// Ids of the adapters whose default `descramble` differs between the configs.
@@ -924,6 +962,62 @@ mod tests {
         let changed = diff(&d, &e);
         assert_eq!(changes(&changed), vec![("a", StreamChange::Unchanged)]);
         assert_eq!(changed.sections[0].action, SectionAction::Live);
+    }
+
+    /// A stream with one `gammity` input pulling from upstream `hq`.
+    fn pulled(id: &str, mirror: &str) -> String {
+        format!(
+            r#"{{ "id": "{id}", "inputs": [{{ "type": "gammity", "id": "g", "from": ["hq"] {mirror} }}] }}"#
+        )
+    }
+
+    fn upstream(url: &str) -> String {
+        format!(
+            r#""link": {{ "upstreams": [{{ "id": "hq", "url": "{url}", "peer": "edge", "key": "0123456789abcdef0123456789abcdef" }}] }},"#
+        )
+    }
+
+    #[test]
+    fn a_changed_upstream_restarts_the_streams_that_pull_from_it() {
+        let a = config(
+            &format!("{}, {}", pulled("p", ""), stream("other", OUT_UDP)),
+            &upstream("https://hq.example.net:8443"),
+        );
+        let b = config(
+            &format!("{}, {}", pulled("p", ""), stream("other", OUT_UDP)),
+            &upstream("https://hq.example.net:9443"),
+        );
+        let d = diff(&a, &b);
+        assert_eq!(
+            changes(&d),
+            vec![
+                ("p", StreamChange::Restart),
+                ("other", StreamChange::Unchanged)
+            ]
+        );
+        // The link section itself is live: the upstream's task restarts, nothing else.
+        assert_eq!(d.sections.len(), 1);
+        assert_eq!(d.sections[0].section, Section::Link);
+        assert_eq!(d.sections[0].action, SectionAction::Live);
+        // The same upstream again changes nothing.
+        assert!(diff(&a, &a.clone()).is_empty());
+    }
+
+    #[test]
+    fn the_mirror_setting_of_a_gammity_input_restarts_nothing() {
+        let up = upstream("https://hq.example.net:8443");
+        let a = config(&pulled("p", ""), &up);
+        let b = config(
+            &pulled("p", r#", "mirror": { "preview": false, "dvr": "off" }"#),
+            &up,
+        );
+        assert_eq!(
+            changes(&diff(&a, &b)),
+            vec![("p", StreamChange::UpdateMeta)]
+        );
+        // Another stream id or timeout is a datapath change.
+        let c = config(&pulled("p", r#", "timeout_s": 3"#), &up);
+        assert_eq!(changes(&diff(&a, &c)), vec![("p", StreamChange::Restart)]);
     }
 
     #[test]

@@ -2021,11 +2021,41 @@ export interface LinkHints {
   timeout_s?: number;
 }
 
+/** One `gammity` input of a stream. */
+export interface LinkInputView {
+  /** Bytes received. */
+  bytes: number;
+  /** The generation of the descriptor of the stream at the provider when the pull started. */
+  generation?: number | null;
+  /** The input id. */
+  input: string;
+  /** The upstream it pulls from now. */
+  provider?: string | null;
+  /** The providers in `from`, best first, with what each is worth now. */
+  providers: LinkProviderView[];
+  /** Why it failed, or what it waits for. */
+  reason?: string | null;
+  /** Times the pull ended and was started again (at the same or the next provider). */
+  reconnects: number;
+  /** `idle`, `connecting`, `running` or `failed`. */
+  state: string;
+  /** The stream it belongs to. */
+  stream: string;
+  /** How it pulls: `http`. */
+  transport: string;
+  /** The id of the stream at the upstream. */
+  upstream_stream: string;
+  /** The servers the stream passed through, the provider's own last. */
+  via: string[];
+}
+
 /** Answer of `GET /link`. */
 export interface LinkOverview {
   /** The link id peers sign their requests to (`link.id`, else `cluster.id`, else the
    * instance id); `None` while nothing is published and no id is configured. */
   id?: string | null;
+  /** The `gammity` inputs of the running streams. */
+  inputs?: LinkInputView[];
   /** The instance id of this server (`cluster.id` or `<data_dir>/link/instance.json`);
    * `None` until the publisher first needed it. */
   instance?: string | null;
@@ -2039,6 +2069,9 @@ export interface LinkOverview {
   refusals: LinkRefusalCount[];
   /** The running pulls of every peer. */
   sessions: LinkSessionView[];
+  /** The servers this one pulls from (`link.upstreams`, and the inline form of `gammity`
+   * inputs), with their state. */
+  upstreams?: LinkUpstreamView[];
 }
 
 /** One peer as `GET /link` shows it. */
@@ -2072,6 +2105,17 @@ export interface LinkPreviewBlock {
   path?: string;
   /** Picture width in pixels. */
   width?: number;
+}
+
+/** One provider of a `gammity` input. */
+export interface LinkProviderView {
+  /** The last error, for `down`. */
+  error?: string | null;
+  /** The upstream id. */
+  id: string;
+  /** `ready`, `standby`, `pending`, `down`, `unauthorized`, `incompatible`, `missing` or
+   * `loop`. */
+  state: string;
 }
 
 /** Refused requests of one reason. */
@@ -2179,6 +2223,65 @@ export interface LinkTransportOffer {
   port?: number | null;
   /** `http_ts` or `srt`. */
   type?: string;
+}
+
+/** Answer of `GET /link/upstreams/{id}/catalogue`: the streams an upstream offers this
+ * server, for the stream picker of the dashboard. */
+export interface LinkUpstreamCatalogue {
+  /** The streams (at most 5000). */
+  streams: LinkCatalogueEntry[];
+  /** The upstream has more streams than listed. */
+  truncated: boolean;
+  /** The upstream id. */
+  upstream: string;
+}
+
+/** One stream pulled from an upstream, as the cached descriptor shows it. */
+export interface LinkUpstreamStream {
+  /** Generation of the descriptor. */
+  generation?: number | null;
+  /** The id of the stream at the upstream. */
+  id: string;
+  /** The name at the upstream (with the `meta` share). */
+  name?: string | null;
+  /** On air at the upstream. */
+  on_air?: boolean | null;
+  /** `present`, `absent` (the upstream does not have it for this server) or `pending`. */
+  state: string;
+  /** The servers the stream passed through, the upstream's own last. */
+  via: string[];
+}
+
+/** One upstream as `GET /link` shows it (never its key). */
+export interface LinkUpstreamView {
+  /** The upstream's clock minus this server's, in milliseconds (from `hello`). */
+  clock_skew_ms?: number | null;
+  /** Descriptor requests since the start. */
+  descriptor_fetches: number;
+  /** The last error, when the state is not `up`. */
+  error?: string | null;
+  /** A hint when the clocks differ enough to endanger the signatures. */
+  hint?: string | null;
+  /** Upstream id (`@<stream>/<input>` for the inline form of a `gammity` input). */
+  id: string;
+  /** The instance id of the upstream. */
+  instance?: string | null;
+  /** The id this server has at the upstream. */
+  peer: string;
+  /** The link id requests are signed to. */
+  publisher: string;
+  /** What the upstream lets this server read. */
+  share: string[];
+  /** Since when the state holds, Unix milliseconds. */
+  since_ms: number;
+  /** `connecting`, `up`, `unauthorized`, `incompatible` or `down`. */
+  state: string;
+  /** The streams the `gammity` inputs pull from this upstream, with what is known of them. */
+  streams: LinkUpstreamStream[];
+  /** The base URL of its link listener. */
+  url: string;
+  /** The gammity version of the upstream. */
+  version?: string | null;
 }
 
 /** Answer of `GET /link/v1/watch`. */

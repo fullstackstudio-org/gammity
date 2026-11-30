@@ -368,7 +368,7 @@ impl Backup {
 #[must_use]
 pub fn default_initial_delay_s(kind: &str) -> u32 {
     match kind {
-        "http" | "hls" | "rtsp" => 10,
+        "http" | "hls" | "rtsp" | "gammity" => 10,
         "dvb" => 120,
         _ => 5,
     }
@@ -379,7 +379,7 @@ pub fn default_initial_delay_s(kind: &str) -> u32 {
 #[must_use]
 pub fn default_no_data_after_ms(kind: &str) -> u32 {
     match kind {
-        "http" | "hls" | "srt" | "rtsp" | "rtmp" => 2000,
+        "http" | "hls" | "srt" | "rtsp" | "rtmp" | "gammity" => 2000,
         _ => 1000,
     }
 }

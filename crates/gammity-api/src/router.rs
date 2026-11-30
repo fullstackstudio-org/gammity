@@ -259,6 +259,10 @@ pub fn router_with_api(
                 )
                 .route("/link", get(routes::link::get))
                 .route("/link/sessions/{id}", delete(routes::link::close))
+                .route(
+                    "/link/upstreams/{id}/catalogue",
+                    get(routes::link::upstream_catalogue),
+                )
                 .route("/rtmp", get(routes::rtmp::get))
                 .route("/rtmp/publishers/{id}", delete(routes::rtmp::disconnect))
                 .route(

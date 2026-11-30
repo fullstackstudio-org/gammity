@@ -24,6 +24,13 @@ pub struct LinkOverview {
     pub sessions: Vec<LinkSessionView>,
     /// Refused requests since the start, per reason.
     pub refusals: Vec<LinkRefusalCount>,
+    /// The servers this one pulls from (`link.upstreams`, and the inline form of `gammity`
+    /// inputs), with their state.
+    #[serde(default)]
+    pub upstreams: Vec<LinkUpstreamView>,
+    /// The `gammity` inputs of the running streams.
+    #[serde(default)]
+    pub inputs: Vec<LinkInputView>,
 }
 
 /// One peer as `GET /link` shows it.
@@ -77,4 +84,107 @@ pub struct LinkRefusalCount {
     pub reason: String,
     /// Refusals since the start.
     pub count: u64,
+}
+
+/// One upstream as `GET /link` shows it (never its key).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LinkUpstreamView {
+    /// Upstream id (`@<stream>/<input>` for the inline form of a `gammity` input).
+    pub id: String,
+    /// The base URL of its link listener.
+    pub url: String,
+    /// The id this server has at the upstream.
+    pub peer: String,
+    /// The link id requests are signed to.
+    pub publisher: String,
+    /// `connecting`, `up`, `unauthorized`, `incompatible` or `down`.
+    pub state: String,
+    /// The last error, when the state is not `up`.
+    pub error: Option<String>,
+    /// Since when the state holds, Unix milliseconds.
+    pub since_ms: u64,
+    /// The upstream's clock minus this server's, in milliseconds (from `hello`).
+    pub clock_skew_ms: Option<i64>,
+    /// A hint when the clocks differ enough to endanger the signatures.
+    pub hint: Option<String>,
+    /// The gammity version of the upstream.
+    pub version: Option<String>,
+    /// The instance id of the upstream.
+    pub instance: Option<String>,
+    /// What the upstream lets this server read.
+    pub share: Vec<String>,
+    /// Descriptor requests since the start.
+    pub descriptor_fetches: u64,
+    /// The streams the `gammity` inputs pull from this upstream, with what is known of them.
+    pub streams: Vec<LinkUpstreamStream>,
+}
+
+/// One stream pulled from an upstream, as the cached descriptor shows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LinkUpstreamStream {
+    /// The id of the stream at the upstream.
+    pub id: String,
+    /// `present`, `absent` (the upstream does not have it for this server) or `pending`.
+    pub state: String,
+    /// Generation of the descriptor.
+    pub generation: Option<u64>,
+    /// On air at the upstream.
+    pub on_air: Option<bool>,
+    /// The name at the upstream (with the `meta` share).
+    pub name: Option<String>,
+    /// The servers the stream passed through, the upstream's own last.
+    pub via: Vec<String>,
+}
+
+/// One `gammity` input of a stream.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LinkInputView {
+    /// The stream it belongs to.
+    pub stream: String,
+    /// The input id.
+    pub input: String,
+    /// The id of the stream at the upstream.
+    pub upstream_stream: String,
+    /// `idle`, `connecting`, `running` or `failed`.
+    pub state: String,
+    /// Why it failed, or what it waits for.
+    pub reason: Option<String>,
+    /// The upstream it pulls from now.
+    pub provider: Option<String>,
+    /// How it pulls: `http`.
+    pub transport: String,
+    /// The generation of the descriptor of the stream at the provider when the pull started.
+    pub generation: Option<u64>,
+    /// The servers the stream passed through, the provider's own last.
+    pub via: Vec<String>,
+    /// Times the pull ended and was started again (at the same or the next provider).
+    pub reconnects: u64,
+    /// Bytes received.
+    pub bytes: u64,
+    /// The providers in `from`, best first, with what each is worth now.
+    pub providers: Vec<LinkProviderView>,
+}
+
+/// One provider of a `gammity` input.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LinkProviderView {
+    /// The upstream id.
+    pub id: String,
+    /// `ready`, `standby`, `pending`, `down`, `unauthorized`, `incompatible`, `missing` or
+    /// `loop`.
+    pub state: String,
+    /// The last error, for `down`.
+    pub error: Option<String>,
+}
+
+/// Answer of `GET /link/upstreams/{id}/catalogue`: the streams an upstream offers this
+/// server, for the stream picker of the dashboard.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LinkUpstreamCatalogue {
+    /// The upstream id.
+    pub upstream: String,
+    /// The streams (at most 5000).
+    pub streams: Vec<crate::dto::LinkCatalogueEntry>,
+    /// The upstream has more streams than listed.
+    pub truncated: bool,
 }

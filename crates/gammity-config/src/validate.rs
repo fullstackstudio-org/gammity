@@ -174,6 +174,8 @@ struct Validator {
     geoip_configured: bool,
     /// `(id, rendition ids, enabled)` of `transcoders`, for the `transcode` inputs.
     transcoders: Vec<(String, Vec<String>, bool)>,
+    /// `(id, enabled)` of `link.upstreams`, for the `from` of `gammity` inputs.
+    link_upstreams: Vec<(String, bool)>,
 }
 
 impl Validator {
@@ -343,6 +345,7 @@ impl Validator {
         self.adapter_descrambles(c);
         self.softcams(c);
         self.transcoder_index(c);
+        self.link_upstream_index(c);
         self.streams(c);
         self.packages(c);
         self.multiplexes(c);
@@ -1465,6 +1468,7 @@ impl Validator {
             Input::Dvb(i) => self.dvb_input(base, i),
             Input::Image(i) => self.image_input(base, i),
             Input::Transcode(i) => self.transcode_input(base, i),
+            Input::Gammity(i) => self.gammity_input(base, i),
             Input::Stream(_) => self.error(
                 &format!("{base}.type"),
                 format!("input type \"stream\" is {NOT_SUPPORTED}"),

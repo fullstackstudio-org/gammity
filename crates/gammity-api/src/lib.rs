@@ -534,6 +534,7 @@ impl ApiState {
         }
         self.inner.scte35.spawn(self.inner.cancel.clone());
         self.inner.link.spawn(self.inner.cancel.clone());
+        self.inner.link.state().spawn(self.inner.cancel.clone());
         self.inner
             .link
             .spawn_tick(self.clone(), self.inner.cancel.clone());

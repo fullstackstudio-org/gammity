@@ -80,7 +80,8 @@ pub use session::{
     SessionObserver, SessionProtocol, SessionRegistry, SessionSnapshot,
 };
 pub use source::{
-    AirState, Demand, Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus,
+    AirState, Demand, ProviderChoice, ProviderResolver, ProviderState, Source, SourceCtx,
+    SourceError, SourceFactory, SourceKey, SourceStatus,
 };
 pub use stream::backup::{BackupMode, BackupPolicy, Health};
 pub use stream::control::{

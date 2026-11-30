@@ -1162,6 +1162,23 @@ export interface FreezeCheck {
   min_duration_s?: number | null;
 }
 
+/** What happens to the catch-up archive of a stream that arrives over the gammity link. */
+export type GammityDvrMirror = "proxy" | "mirror" | "off";
+
+/** Which facilities of the upstream's stream this server takes over (AD-72 point 7). An
+ * explicit local setting of the stream always wins. */
+export interface GammityMirror {
+  /** What to do with the catch-up archive. Default: `proxy`. */
+  dvr?: GammityDvrMirror;
+  /** Take over the programme guide of the stream. */
+  epg?: boolean;
+  /** Fill name, description, category, tags, guide id and logo that the stream leaves
+   * unset. */
+  meta?: boolean;
+  /** Take over the preview picture. */
+  preview?: boolean;
+}
+
 /** `settings.geoip`. gammity ships no database and never downloads one: you supply a MaxMind
  * DB file (GeoLite2-Country or GeoLite2-City from MaxMind, which needs a free account and
  * accepts a licence, or the DB-IP Lite country database, licensed CC BY). */
@@ -1602,6 +1619,45 @@ export type Input = {
   /** Id of the transcoder (`transcoders[]`). */
   transcoder: string;
   type: "transcode";
+} | {
+  /** Inline form: allow an `http://` URL. */
+  allow_plaintext?: boolean;
+  /** Inline form: a PEM file with the CA certificates to trust for this upstream. */
+  ca?: string | null;
+  /** Disabled inputs are ignored. */
+  enabled?: boolean;
+  /** The upstreams (ids of `link.upstreams`) that provide the stream, best first. Exactly
+   * one of `from` and the inline `url` is given. */
+  from?: string[];
+  /** Input id, unique within the stream. */
+  id: string;
+  /** Inline form: the key of that peer entry. */
+  key?: Secret | null;
+  /** SRT latency in milliseconds (only for the SRT transport, which comes with a later
+   * version). Default: what the upstream offers. */
+  latency_ms?: number | null;
+  /** Which facilities of the stream to take over. */
+  mirror?: GammityMirror;
+  /** Inline form: the id this server has at the other one (its `link.peers[].id`). */
+  peer?: string | null;
+  /** Program number to select from a multi-program source. */
+  pnr?: number | null;
+  /** Inline form: the key before a rotation. */
+  previous_key?: Secret | null;
+  /** Failover priority, 1 = highest. Default: the position in the stream's input list. */
+  priority?: number | null;
+  /** Inline form: the link id of the other server. Default: `inline`. */
+  publisher?: string | null;
+  /** The id of the stream at the upstream. Default: the id of this stream. */
+  stream?: string | null;
+  /** Seconds without data before the provider counts as failed and the next one is used.
+   * Default: what the upstream suggests (its `hints`), else 10. */
+  timeout_s?: number | null;
+  /** How the transport stream is pulled. Default: `auto`. */
+  transport?: LinkPull;
+  type: "gammity";
+  /** Inline form: base URL of the other server's link listener, instead of `from`. */
+  url?: string | null;
 };
 
 /** Interlaced output. */
@@ -1635,6 +1691,10 @@ export interface Link {
   /** UDP port of the SRT listener of the link (one listener for every peer). Not used yet:
    * the SRT transport of the link comes with a later version. */
   srt_port?: number | null;
+  /** The servers this one pulls streams from (`gammity` inputs name them in `from`). Every
+   * enabled upstream is contacted (`hello`, then one long-poll for changes) even while no
+   * input uses it, so its state shows in `GET /api/v1/link`. */
+  upstreams?: LinkUpstream[];
 }
 
 /** One peer: another gammity (or anything speaking the link protocol) that may read streams
@@ -1665,6 +1725,9 @@ export interface LinkPeer {
   streams?: LinkStreams;
 }
 
+/** Which transport a subscriber pulls the transport stream over. */
+export type LinkPull = "auto" | "http" | "srt";
+
 /** Streams by id, category, tag or package: a stream matches when any list names it. An
  * empty selector matches nothing. */
 export interface LinkSelector {
@@ -1689,6 +1752,38 @@ export type LinkStreamsKeyword = "linked" | "all";
 
 /** A transport the `link` output offers. */
 export type LinkTransport = "http" | "srt";
+
+/** One upstream: another gammity this server pulls streams from (AD-72 point 1). The other
+ * side must list this server as a peer (`link.peers[]`) with the same key. */
+export interface LinkUpstream {
+  /** Allow an `http://` URL. Requests and answers are signed either way, but over plain
+   * HTTP anyone on the path can read the streams. */
+  allow_plaintext?: boolean;
+  /** A PEM file with the CA certificates that sign the other server's certificate (for a
+   * private CA); only these are trusted for this upstream. Default: the system roots. */
+  ca?: string | null;
+  /** A disabled upstream is not contacted. */
+  enabled?: boolean;
+  /** Upstream id, unique among the upstreams (a-z, 0-9, `_`, `-`); `gammity` inputs name
+   * it in `from`. */
+  id: string;
+  /** The key of that peer entry (`${env:NAME}` recommended), at least 32 characters. */
+  key: Secret;
+  /** The id this server has at the other one: the `id` of its entry in the other server's
+   * `link.peers`. Sent as `X-Gammity-Node`. */
+  peer: string;
+  /** The key before a rotation: tried once when the current key is refused, so either
+   * side can be switched first. */
+  previous_key?: Secret | null;
+  /** The link id of the other server (its `link.id`): what every request is signed to.
+   * Default: the upstream's own `id`. */
+  publisher?: string | null;
+  /** How the transport stream is pulled. Default: `auto`. */
+  transport?: LinkPull;
+  /** Base URL of the other server's link listener: `https://host:port`, without user info,
+   * path or query. `http://` needs `allow_plaintext`. */
+  url: string;
+}
 
 /** One HTTP listener. */
 export interface Listener {

@@ -3978,6 +3978,53 @@
       },
       "type": "object"
     },
+    "GammityDvrMirror": {
+      "description": "What happens to the catch-up archive of a stream that arrives over the gammity link.",
+      "oneOf": [
+        {
+          "const": "proxy",
+          "description": "Catch-up is relayed from the upstream (this server keeps no archive).",
+          "type": "string"
+        },
+        {
+          "const": "mirror",
+          "description": "A byte-identical copy of the upstream's archive is kept (needs the `dvr_mirror` share).",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "No catch-up from the upstream.",
+          "type": "string"
+        }
+      ]
+    },
+    "GammityMirror": {
+      "additionalProperties": false,
+      "description": "Which facilities of the upstream's stream this server takes over (AD-72 point 7). An\nexplicit local setting of the stream always wins.",
+      "properties": {
+        "dvr": {
+          "$ref": "#/$defs/GammityDvrMirror",
+          "default": "proxy",
+          "description": "What to do with the catch-up archive. Default: `proxy`."
+        },
+        "epg": {
+          "default": true,
+          "description": "Take over the programme guide of the stream.",
+          "type": "boolean"
+        },
+        "meta": {
+          "default": true,
+          "description": "Fill name, description, category, tags, guide id and logo that the stream leaves\nunset.",
+          "type": "boolean"
+        },
+        "preview": {
+          "default": true,
+          "description": "Take over the preview picture.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "GeoIpSettings": {
       "additionalProperties": false,
       "description": "`settings.geoip`. gammity ships no database and never downloads one: you supply a MaxMind\nDB file (GeoLite2-Country or GeoLite2-City from MaxMind, which needs a free account and\naccepts a licence, or the DB-IP Lite country database, licensed CC BY).",
@@ -5554,6 +5601,146 @@
             "rendition"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A stream of another gammity, pulled over the signed gammity link (`link.upstreams`).",
+          "properties": {
+            "allow_plaintext": {
+              "description": "Inline form: allow an `http://` URL.",
+              "type": "boolean"
+            },
+            "ca": {
+              "description": "Inline form: a PEM file with the CA certificates to trust for this upstream.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled inputs are ignored.",
+              "type": "boolean"
+            },
+            "from": {
+              "description": "The upstreams (ids of `link.upstreams`) that provide the stream, best first. Exactly\none of `from` and the inline `url` is given.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "id": {
+              "description": "Input id, unique within the stream.",
+              "type": "string"
+            },
+            "key": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Inline form: the key of that peer entry."
+            },
+            "latency_ms": {
+              "description": "SRT latency in milliseconds (only for the SRT transport, which comes with a later\nversion). Default: what the upstream offers.",
+              "format": "uint32",
+              "maximum": 10000,
+              "minimum": 20,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "mirror": {
+              "$ref": "#/$defs/GammityMirror",
+              "default": {},
+              "description": "Which facilities of the stream to take over."
+            },
+            "peer": {
+              "description": "Inline form: the id this server has at the other one (its `link.peers[].id`).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pnr": {
+              "description": "Program number to select from a multi-program source.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "previous_key": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Inline form: the key before a rotation."
+            },
+            "priority": {
+              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "publisher": {
+              "description": "Inline form: the link id of the other server. Default: `inline`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "stream": {
+              "description": "The id of the stream at the upstream. Default: the id of this stream.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "timeout_s": {
+              "description": "Seconds without data before the provider counts as failed and the next one is used.\nDefault: what the upstream suggests (its `hints`), else 10.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "transport": {
+              "$ref": "#/$defs/LinkPull",
+              "default": "auto",
+              "description": "How the transport stream is pulled. Default: `auto`."
+            },
+            "type": {
+              "const": "gammity",
+              "type": "string"
+            },
+            "url": {
+              "description": "Inline form: base URL of the other server's link listener, instead of `from`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -5650,6 +5837,13 @@
             "integer",
             "null"
           ]
+        },
+        "upstreams": {
+          "description": "The servers this one pulls streams from (`gammity` inputs name them in `from`). Every\nenabled upstream is contacted (`hello`, then one long-poll for changes) even while no\ninput uses it, so its state shows in `GET /api/v1/link`.",
+          "items": {
+            "$ref": "#/$defs/LinkUpstream"
+          },
+          "type": "array"
         }
       },
       "type": "object"
@@ -5721,6 +5915,26 @@
         "key"
       ],
       "type": "object"
+    },
+    "LinkPull": {
+      "description": "Which transport a subscriber pulls the transport stream over.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "HTTP-TS today; the best offered transport once more exist.",
+          "type": "string"
+        },
+        {
+          "const": "http",
+          "description": "HTTP-TS under `/link/v1/streams/{id}/ts`.",
+          "type": "string"
+        },
+        {
+          "const": "srt",
+          "description": "SRT (comes with a later version; not accepted yet).",
+          "type": "string"
+        }
+      ]
     },
     "LinkSelector": {
       "additionalProperties": false,
@@ -5839,6 +6053,74 @@
           "type": "string"
         }
       ]
+    },
+    "LinkUpstream": {
+      "additionalProperties": false,
+      "description": "One upstream: another gammity this server pulls streams from (AD-72 point 1). The other\nside must list this server as a peer (`link.peers[]`) with the same key.",
+      "properties": {
+        "allow_plaintext": {
+          "description": "Allow an `http://` URL. Requests and answers are signed either way, but over plain\nHTTP anyone on the path can read the streams.",
+          "type": "boolean"
+        },
+        "ca": {
+          "description": "A PEM file with the CA certificates that sign the other server's certificate (for a\nprivate CA); only these are trusted for this upstream. Default: the system roots.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "default": true,
+          "description": "A disabled upstream is not contacted.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "Upstream id, unique among the upstreams (a-z, 0-9, `_`, `-`); `gammity` inputs name\nit in `from`.",
+          "type": "string"
+        },
+        "key": {
+          "$ref": "#/$defs/Secret",
+          "description": "The key of that peer entry (`${env:NAME}` recommended), at least 32 characters."
+        },
+        "peer": {
+          "description": "The id this server has at the other one: the `id` of its entry in the other server's\n`link.peers`. Sent as `X-Gammity-Node`.",
+          "type": "string"
+        },
+        "previous_key": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The key before a rotation: tried once when the current key is refused, so either\nside can be switched first."
+        },
+        "publisher": {
+          "description": "The link id of the other server (its `link.id`): what every request is signed to.\nDefault: the upstream's own `id`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "transport": {
+          "$ref": "#/$defs/LinkPull",
+          "default": "auto",
+          "description": "How the transport stream is pulled. Default: `auto`."
+        },
+        "url": {
+          "description": "Base URL of the other server's link listener: `https://host:port`, without user info,\npath or query. `http://` needs `allow_plaintext`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "url",
+        "peer",
+        "key"
+      ],
+      "type": "object"
     },
     "Listener": {
       "additionalProperties": false,
