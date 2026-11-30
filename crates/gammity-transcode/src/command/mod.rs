@@ -27,6 +27,7 @@ mod input;
 mod mapping;
 mod metadata;
 mod output;
+mod overlay;
 mod video;
 
 use gammity_config::model::{AudioCodec, Fps, RateControl, Video, VideoCodec};
@@ -123,6 +124,19 @@ pub struct SourceTracks {
     pub subtitles: Vec<SourceSubtitle>,
     /// Data tracks (SCTE-35 and other private data), by PID.
     pub data: Vec<u16>,
+}
+
+impl SourceTracks {
+    /// Every PID the tracks name.
+    #[must_use]
+    pub fn pids(&self) -> Vec<u16> {
+        self.video_pid
+            .into_iter()
+            .chain(self.audio.iter().map(|a| a.pid))
+            .chain(self.subtitles.iter().map(|s| s.pid))
+            .chain(self.data.iter().copied())
+            .collect()
+    }
 }
 
 /// One audio track of the source.
@@ -405,6 +419,12 @@ pub enum BuildError {
         /// The PID.
         pid: u16,
     },
+    /// The overlays cannot be planned (task 13.7).
+    #[error("overlays: {0}")]
+    Overlay(#[from] crate::overlay::plan::OverlayError),
+    /// The filter graph has a shape the overlay stage does not know (a bug).
+    #[error("overlays: {0}")]
+    OverlayGraph(&'static str),
 }
 
 /// Builds the argument vector.
@@ -413,6 +433,19 @@ pub enum BuildError {
 /// [`BuildError`] for configurations that cannot work: a missing encoder or filter, settings
 /// the codec does not have, an unusable output target or a ladder with open GOPs.
 pub fn build(req: &BuildRequest<'_>) -> Result<FfmpegCommand, BuildError> {
+    build_with(req, None)
+}
+
+/// [`build`] with the overlays of task 13.7: the logos and burn-in planes `overlays` plans go
+/// into the filter graph (see [`crate::overlay`]). Without a plan the logo and burn-in settings
+/// of the transcoder are not applied.
+///
+/// # Errors
+/// [`BuildError`], as [`build`]; an overlay plan that does not fit the graph is an error too.
+pub fn build_with(
+    req: &BuildRequest<'_>,
+    overlays: Option<&crate::overlay::plan::OverlayPlan>,
+) -> Result<FfmpegCommand, BuildError> {
     let t = req.transcoder;
     if t.renditions.is_empty() {
         return Err(BuildError::NoRenditions);
@@ -433,6 +466,18 @@ pub fn build(req: &BuildRequest<'_>) -> Result<FfmpegCommand, BuildError> {
         Pipeline::Hardware(hw) => hw::video(req, hw)?,
     };
     let plans = video_part.plans;
+    let mut video_part_summary = video_part.summary;
+    // Logos and burn-in planes (task 13.7).
+    let mut graph = video_part.graph;
+    let mut logo_inputs: Vec<String> = Vec::new();
+    if let (Some(overlays), Some(g)) = (overlays, graph.as_deref())
+        && !overlays.is_empty()
+    {
+        let applied = overlay::apply(g, overlays, req)?;
+        graph = Some(applied.graph);
+        logo_inputs = applied.inputs;
+        video_part_summary.sw_hops.extend(applied.hops);
+    }
 
     // Audio is planned for all renditions at once: a source track that needs filters (volume,
     // loudness, layout, channel split) is filtered once and fanned out to the renditions.
@@ -442,8 +487,19 @@ pub fn build(req: &BuildRequest<'_>) -> Result<FfmpegCommand, BuildError> {
         source: req.source,
     })?;
 
+    let plane_pids: Vec<u16> = overlays
+        .map(|o| o.planes().map(|(_, p)| p.pid).collect())
+        .unwrap_or_default();
     let mut args = input::args(&video_part.input);
-    if let Some(graph) = video_part.graph {
+    if let Some((w, h)) = overlays.and_then(|o| o.canvas()) {
+        // The canvas the plane streams (DVB subtitles of the input) are drawn on: ffmpeg
+        // would otherwise take the size of the source video and scale the planes to it. It
+        // is an input option, so it goes in front of `-f mpegts -i pipe:0`.
+        let at = args.len() - 4;
+        args.splice(at..at, ["-canvas_size".to_owned(), format!("{w}x{h}")]);
+    }
+    args.extend(logo_inputs);
+    if let Some(graph) = graph {
         args.push("-filter_complex".into());
         args.push(graph);
     }
@@ -471,6 +527,7 @@ pub fn build(req: &BuildRequest<'_>) -> Result<FfmpegCommand, BuildError> {
             video_copy: plan.is_none(),
             frame_size_changes: mapping::changes_frame_size(t, &rendition.video, req.source),
             audio: tracks,
+            exclude: &plane_pids,
         })?;
         args.extend(streams.args);
         args.extend(output::muxer(
@@ -496,7 +553,7 @@ pub fn build(req: &BuildRequest<'_>) -> Result<FfmpegCommand, BuildError> {
     Ok(FfmpegCommand {
         args,
         renditions,
-        pipeline: video_part.summary,
+        pipeline: video_part_summary,
     })
 }
 

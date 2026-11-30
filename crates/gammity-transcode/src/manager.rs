@@ -60,6 +60,7 @@ use crate::command::{
     BuildNote, BuildRequest, FfmpegCommand, MAX_SOCKET_PATH, OutputTarget, SourceFacts,
 };
 use crate::gpu::{FaultKind, GpuManager, PlaceError, Reservation, UsageSources};
+use crate::overlay::{OverlayState, TextError};
 use crate::probe::{Capabilities, ProbeCache, ProbeOptions};
 use crate::profile::{ResolvedTranscoder, resolve};
 use crate::source::{SourceLookup, SourceView};
@@ -188,11 +189,24 @@ pub enum SubscribeError {
     },
 }
 
+/// Why [`TranscoderManager::set_burn_text`] failed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum BurnTextError {
+    /// No transcoder has this id.
+    #[error("transcoder {0:?} does not exist")]
+    NoTranscoder(String),
+    /// The burn-in or the text is not usable.
+    #[error(transparent)]
+    Text(#[from] TextError),
+}
+
 /// Node settings every worker uses.
 #[derive(Debug, Clone, PartialEq)]
 struct Settings {
     probe: ProbeOptions,
     run_dir: PathBuf,
+    /// `settings.data_dir`: logos and fonts of the overlays live below it.
+    data_dir: PathBuf,
     nice: u32,
 }
 
@@ -224,6 +238,8 @@ struct Shared {
     status: StatusLock,
     stats: TranscoderStats,
     desired: ArcSwap<Desired>,
+    /// The texts of the burn-ins the API can change (task 13.7).
+    overlay: Arc<OverlayState>,
 }
 
 impl Shared {
@@ -458,6 +474,7 @@ impl TranscoderManager {
         let settings = Arc::new(Settings {
             probe: ProbeOptions::detect(config.settings.ffmpeg_path.as_deref()),
             run_dir,
+            data_dir: data_dir.to_path_buf(),
             nice: t.nice.min(19),
         });
         self.inner.gpus.set_limits(&t.gpus);
@@ -484,6 +501,10 @@ impl TranscoderManager {
                 .as_ref()
                 .ok()
                 .map(|r| r.renditions.iter().map(|r| r.id.clone()).collect());
+            let text_defaults = resolved
+                .as_ref()
+                .map(crate::overlay::plan::text_defaults)
+                .unwrap_or_default();
             let desired = Arc::new(Desired {
                 enabled: tc.enabled,
                 source: tc.source.clone(),
@@ -492,6 +513,7 @@ impl TranscoderManager {
             });
             match entries.get_mut(&tc.id) {
                 Some(entry) => {
+                    entry.shared.overlay.configure(text_defaults);
                     if let Some(ids) = &ids {
                         update_renditions(&entry.shared, ids);
                     }
@@ -514,7 +536,9 @@ impl TranscoderManager {
                         status: StatusLock::default(),
                         stats: TranscoderStats::default(),
                         desired: ArcSwap::new(Arc::clone(&desired)),
+                        overlay: OverlayState::new(),
                     });
+                    shared.overlay.configure(text_defaults);
                     update_renditions(&shared, ids.as_deref().unwrap_or_default());
                     let (tx, rx) = watch::channel(desired);
                     let cancel = self.inner.cancel.child_token();
@@ -601,6 +625,34 @@ impl TranscoderManager {
             demand: Arc::clone(&slot.demand),
             shared,
         })
+    }
+
+    /// Changes the text of the burn-in `name` of transcoder `id` while its worker runs; shown
+    /// within a tenth of a second and kept while the configured text stays the same (task
+    /// 13.7). Writes nothing to the config.
+    ///
+    /// # Errors
+    /// [`BurnTextError`] for an unknown transcoder or burn-in, or an unusable text.
+    pub fn set_burn_text(&self, id: &str, name: &str, text: &str) -> Result<(), BurnTextError> {
+        let overlay = self
+            .inner
+            .entries()
+            .get(id)
+            .map(|e| Arc::clone(&e.shared.overlay))
+            .ok_or_else(|| BurnTextError::NoTranscoder(id.to_owned()))?;
+        overlay.set_text(name, text).map_err(BurnTextError::Text)
+    }
+
+    /// The text burn-ins of transcoder `id` with their current text and whether the API
+    /// changed them.
+    #[must_use]
+    pub fn burn_texts(&self, id: &str) -> Option<Vec<(String, String, bool)>> {
+        let overlay = self
+            .inner
+            .entries()
+            .get(id)
+            .map(|e| Arc::clone(&e.shared.overlay))?;
+        Some(overlay.texts())
     }
 
     /// Restarts the worker of `id` now (also out of `backoff`, `failed` or `unavailable`).
@@ -1140,13 +1192,26 @@ async fn attempt(
             }
         }
     };
-    let cmd = match crate::command::build(&BuildRequest {
-        transcoder: resolved,
-        capabilities: &caps,
-        source: &facts,
-        outputs: &outputs,
-        pipeline: placement.pipeline,
-    }) {
+    // Logos and burn-ins (task 13.7): the plane PIDs avoid the PIDs of the source service.
+    let source_pids: Vec<u16> = facts.tracks.iter().flat_map(|t| t.pids()).collect();
+    let overlay_plan = match crate::overlay::plan(
+        resolved,
+        &want.settings.data_dir.join("overlays"),
+        &source_pids,
+    ) {
+        Ok(p) => p,
+        Err(e) => return Outcome::Permanent(format!("cannot plan the overlays: {e}")),
+    };
+    let cmd = match crate::command::build_with(
+        &BuildRequest {
+            transcoder: resolved,
+            capabilities: &caps,
+            source: &facts,
+            outputs: &outputs,
+            pipeline: placement.pipeline,
+        },
+        Some(&overlay_plan),
+    ) {
         Ok(cmd) => cmd,
         Err(e) => return Outcome::Permanent(format!("cannot build the ffmpeg command: {e}")),
     };
@@ -1164,6 +1229,7 @@ async fn attempt(
         facts,
         notes: placement.notes,
         reservation: placement.reservation,
+        overlay_plan,
     };
     // The run releases the GPU sessions once the worker has exited.
     let outcome = run.run(desired, cancel).await;
@@ -1196,6 +1262,8 @@ struct WorkerRun<'a> {
     notes: Vec<String>,
     /// The GPU sessions of this worker; released when the run ends (after the exit).
     reservation: Option<Reservation>,
+    /// The logos and burn-ins of this run.
+    overlay_plan: crate::overlay::OverlayPlan,
 }
 
 /// Why the watch loop of a running worker ended.
@@ -1285,6 +1353,12 @@ impl WorkerRun<'_> {
         let permanent: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let fault: Arc<Mutex<Option<(FaultKind, String)>>> = Arc::new(Mutex::new(None));
         let last_input = Arc::new(AtomicU64::new(0));
+        // The overlay planes are drawn by their own thread and reach ffmpeg through the feed.
+        let overlay = crate::overlay::Runtime::start(
+            &self.overlay_plan,
+            self.want.settings.data_dir.join("fonts"),
+            &shared.overlay,
+        );
         if let Some(stdin) = process.take_stdin() {
             let (queue_tx, queue_rx) = mpsc::channel::<TsChunk>(FEED_QUEUE);
             tasks.spawn(pump(
@@ -1293,6 +1367,7 @@ impl WorkerRun<'_> {
                 queue_tx,
                 Arc::clone(shared),
                 token.clone(),
+                overlay.as_ref().map(crate::overlay::Runtime::feed),
             ));
             tasks.spawn(write_stdin(
                 queue_rx,
@@ -1646,9 +1721,20 @@ async fn pump(
     queue: mpsc::Sender<TsChunk>,
     shared: Arc<Shared>,
     token: CancellationToken,
+    mut feed: Option<crate::overlay::Feed>,
 ) {
+    // With overlays the chunks pass the feed, which adds the plane streams (task 13.7).
+    let mut scratch = Vec::new();
+    let mut through = |chunk: TsChunk| -> TsChunk {
+        let Some(feed) = feed.as_mut() else {
+            return chunk;
+        };
+        scratch.clear();
+        feed.push(chunk.data(), &mut scratch);
+        TsChunk::new_unchecked(Bytes::copy_from_slice(&scratch), chunk.recv())
+    };
     for chunk in psi {
-        if queue.try_send(chunk).is_err() {
+        if queue.try_send(through(chunk)).is_err() {
             break;
         }
     }
@@ -1658,7 +1744,7 @@ async fn pump(
             r = rx.recv() => r,
         };
         match r {
-            Ok(chunk) => match queue.try_send(chunk) {
+            Ok(chunk) => match queue.try_send(through(chunk)) {
                 Ok(()) => {}
                 Err(mpsc::error::TrySendError::Full(_)) => shared.stats.input_dropped.inc(),
                 Err(mpsc::error::TrySendError::Closed(_)) => return,

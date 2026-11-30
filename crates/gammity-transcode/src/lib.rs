@@ -14,6 +14,7 @@
 pub mod command;
 pub mod gpu;
 pub mod manager;
+pub mod overlay;
 pub mod probe;
 pub mod profile;
 pub mod source;
@@ -25,14 +26,16 @@ pub use command::{
     BuildError, BuildNote, BuildRequest, Candidate, Choice, CpuRendition, DecodeOn, FfmpegCommand,
     FieldOrder, HwDevice, HwFamily, HwPipeline, OutputTarget, Pipeline, PipelineSummary,
     RenditionCommand, SelectError, Selection, SourceAudio, SourceCodec, SourceFacts,
-    SourceSubtitle, SourceTracks, SplitDevice, SubtitleKind, SwHop, build, candidates, select,
+    SourceSubtitle, SourceTracks, SplitDevice, SubtitleKind, SwHop, build, build_with, candidates,
+    select,
 };
 pub use gpu::{
     FaultKind, GpuManager, GpuStatus, GpuUsage, PlaceError, Placement, Reservation, UsageSources,
     classify_failure,
 };
 pub use manager::{
-    ManagerOptions, RenditionLease, SubscribeError, Timing, TranscoderManager, socket_base,
+    BurnTextError, ManagerOptions, RenditionLease, SubscribeError, Timing, TranscoderManager,
+    socket_base,
 };
 pub use probe::{
     Av1TsMux, Av1TsStatus, Capabilities, CodecEntry, CodecKind, DeviceTest, DeviceTestKind,

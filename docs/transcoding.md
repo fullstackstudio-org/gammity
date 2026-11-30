@@ -69,7 +69,7 @@ row is accepted and validated now.
 | Extra encoder options | `encoder_options` | 13.2 |
 | Hardware | `hw`: `auto`, `none`, `nvenc`, `qsv`, `vaapi`, `amf`; `device`; `decode`: `auto`, `hw`, `sw` | 13.5 |
 | GPU selection and limits | `device`: `auto`, an index or a render node; `settings.transcoding.gpus[]`; `on_full`: `cpu`, `split`, `fail` | 13.6 |
-| Logo | `logo { file, when, position, offset, opacity }`, per rendition too | 13.7 |
+| Logo | `logo { file, when, position, offset, opacity }`, per rendition too ([Overlays](#overlays-logo-text-clock-and-subtitles-task-137)) | 13.7 |
 | Burn-in | `burn[]`: `text` (changeable through the API), `time` (`format`, `timezone`), `subtitles` (`track`); `font`, `size`, `color`, `position`, `offset`, `box` | 13.7 |
 | Audio settings | `audio { codec, bitrate_kbps, sample_rate, channels or layout, volume_db or volume, loudness, split_channels }` | 13.3 |
 | Track mapping | `audio_tracks[]`: select by `index`, `language` or `pid`, `out_pid`, `out_language`, its own `audio` | 13.3 |
@@ -368,6 +368,131 @@ recorded stderr lines, a fake `nvidia-smi` and a fake sysfs) and `tests/manager.
 worker to the other GPU and raises `gpu_degraded`; on the only GPU it restarts on the CPU; sessions are held while a
 worker runs and released after it exits; a full GPU moves renditions to the CPU; `on_full: "fail"` waits until the
 other ladder stops).
+
+## Overlays: logo, text, clock and subtitles (task 13.7)
+
+A transcoder can put a logo, a text, a clock and the subtitles of the source into the picture of its renditions.
+Everything is drawn by gammity; the ffmpeg of the node needs no `drawtext`, `freetype`, `libass` or `libzvbi`, only
+the overlay filters every build has (`overlay`, and on a GPU `overlay_cuda`, `overlay_vaapi` or `overlay_qsv`).
+
+```json
+{ "id": "main", "source": "news", "hw": "none",
+  "logo": { "file": "station.png", "position": "top_right", "offset": { "x": 24, "y": 18 }, "opacity": 0.9 },
+  "burn": [
+    { "type": "text", "name": "bug", "text": "LIVE", "position": "top_left", "color": "#ffcc00", "size": 40,
+      "box": { "color": "#000000", "opacity": 0.6, "padding": 8 } },
+    { "type": "time", "name": "clock", "format": "%H:%M:%S", "timezone": "Europe/Amsterdam", "position": "bottom_right" },
+    { "type": "subtitles", "track": "nld", "size": 44, "position": "bottom", "offset": { "x": 0, "y": 40 } }
+  ],
+  "renditions": [
+    { "id": "hd", "video": { "codec": "h264", "width": 1920, "height": 1080, "bitrate_kbps": 5000 } },
+    { "id": "sd", "video": { "codec": "h264", "width": 640, "height": 360, "bitrate_kbps": 800,
+        "logo": { "file": "station-small.png", "position": "top_right", "offset": { "x": 8, "y": 6 } } } }
+  ] }
+```
+
+### Logos
+
+- `logo.file` is a PNG with alpha in `<data_dir>/overlays/` (upload it with
+  `PUT /api/v1/transcoding/overlays/{name}`, see [api.md](api.md)). The file is read when a worker starts, so a new
+  file is used at the next start (`POST /transcoders/{id}/restart`).
+- `position` is one of nine points (`top_left`, `top`, `top_right`, `left`, `center`, `right`, `bottom_left`,
+  `bottom`, `bottom_right`; default `top_right`), `offset` the distance from the edge the position names in pixels
+  of the output picture (for a centred axis it shifts the logo), `opacity` 0 to 1.
+- `when: "after_resize"` (default) draws the logo on every rendition at its final size, without scaling it: a
+  rendition can name its own, smaller file (`video.logo` replaces the logo of the transcoder). `when:
+  "before_resize"` draws it once on the decoded picture, in front of crop, deinterlacing and the split, so it
+  shrinks with the picture; the same logo then covers every rendition and a rendition cannot set its own
+  (`cannot plan the overlays` in the status of the transcoder).
+- On a hardware path the logo is uploaded once and blended by the device's overlay filter.
+
+### Burn-ins
+
+`burn[]` lists what is drawn into the picture of a rendition (`video.burn` replaces the list of the transcoder).
+`type` is `text`, `time` or `subtitles`; every item has `font`, `size`, `color`, `position`, `offset` and `box`.
+
+| Field | Meaning |
+| --- | --- |
+| `text` | The text of a `text` item, 1 to 200 characters. Changeable at run time (below). |
+| `format`, `timezone` | The clock of a `time` item: `%H %M %S %Y %m %d %y %e %j %a %A %b %B %p %I %Z %z %%`, and `utc`, `local` or an IANA name. The clock is redrawn once a second. |
+| `track` | The subtitles of a `subtitles` item: `auto` (the first teletext or DVB subtitle track, else CC1) or a language code of three letters that the PMT gives a track. |
+| `font` | A TTF or OTF file in `<data_dir>/fonts/`. Default: a Latin subset of DejaVu Sans Bold that comes with gammity (Bitstream Vera licence, `crates/gammity-transcode/assets/fonts/LICENSE-DejaVu`). A missing or unusable file falls back to it with a warning. |
+| `size` | Text height in pixels of a 1080-line picture (default 36), scaled to the height of the rendition. |
+| `color` | Text colour (`#rrggbb`, default white). Without a `box` the text gets a dark outline. |
+| `box` | A box behind the text: `color`, `opacity` (default 0.5), `padding` in pixels (default 4). |
+| `position`, `offset` | As for a logo (default `bottom`). A teletext screen that the source shows in the top half (and a DVB subtitle bitmap, which keeps its own place) is not moved to the bottom. |
+| `name` | Lowercase letters, digits, `_` and `-`, unique in the list. Names a `text` item for the API. |
+
+A rendition that burns text needs `width` and `height` (the plane is drawn for that size); without them the
+transcoder is `failed` with `cannot plan the overlays: rendition "x": burn-ins need both width and height`.
+
+Subtitles come from the cues gammity already extracts: teletext pages and CEA-608 (CC1) as styled text drawn with
+the font of the item (accented letters included, the colours of the page kept, white follows `color`), DVB bitmap
+subtitles as the bitmaps of the source, scaled from their display to the picture, without OCR. Lines wrap at 90 % of
+the width. A cue shows from its own PTS to the PTS of its erase (a DVB page also ends at its time-out).
+
+### Changing a text at run time
+
+`PUT /api/v1/transcoders/{id}/burn/{name}` with `{ "text": "..." }` (operator) changes a `text` item; the new text is
+on the picture within about a tenth of a second and ffmpeg is not restarted. The change is kept across restarts of
+the worker until the configured text of the item changes; it is never written to the config. `GET
+/api/v1/transcoders/{id}/burn` lists the text items with their current text and whether the API changed them.
+
+### How a plane reaches ffmpeg
+
+Text, clock and subtitles of a rendition are drawn on one transparent plane of the size of its picture. A plane
+travels as a DVB subtitle stream (EN 300 743) that gammity adds to the MPEG-TS on ffmpeg's stdin, with a rewritten
+PMT, on a PID taken from `0x1F40` upward that the source does not use. ffmpeg decodes it like any subtitle stream and,
+in the filter graph, turns it into video frames that the `overlay` filter blends over the rendition:
+
+```text
+[oa0]            the scaled picture of rendition 0
+[0:#8000]        the plane stream (PID 8000)
+[oa0][0:#8000]overlay=x=0:y=0:format=auto:shortest=1[oc0]
+```
+
+Because the plane is part of the input, its timestamps are the source PTS: a change shows from the PTS gammity
+stamps on it (the clock and API texts: the next frame, a subtitle cue: its own PTS), whatever latency the worker has.
+The rendering runs on its own thread, never on a stream worker or the stream bus, and redraws a plane only when
+something changed, at most ten times a second. A failure of the renderer takes the overlays off every plane and
+leaves the rendition running. The decision and what was measured are in
+[decisions/transcode-overlay.md](decisions/transcode-overlay.md).
+
+- A plane is drawn with at most 15 colours plus transparent per item (median cut over the colours the item really
+  uses), which is enough for anti-aliased text with a box or an outline.
+- All planes of a transcoder share one canvas, the size of the largest plane (`-canvas_size` in front of the input);
+  a smaller rendition uses its top-left part, so ffmpeg never scales a plane.
+- **Subtitles add one second of latency.** Teletext pages and DVB subtitles often reach gammity after the video of
+  their PTS (video is sent ahead of its presentation time). While a transcoder burns subtitles in, the stream is
+  held back for one second after the cues have been read, so each cue is in front of its pictures. A cue that is
+  more than about one second later than its picture shows from the moment it arrives. A transcoder without a
+  `subtitles` item adds no latency.
+- On every plane update ffmpeg's `sub2video` sends the current plane again with each video frame; on a hardware
+  path every one of them is uploaded to the device with the plane. That is a copy of one RGBA picture per frame
+  (about 8 MB at 1080p), the one cost of burn-ins on a GPU; it is untested on real hardware.
+
+### Hardware
+
+The logo and the plane are uploaded (`format=yuva420p`, `hwupload`) and blended by the overlay filter of the
+family, after the device's scaler and before the encoder: `overlay_cuda` (NVIDIA), `overlay_vaapi` (VAAPI and the AMF
+path, which filters through VAAPI) and `overlay_qsv` (Quick Sync). A build without that filter downloads the picture
+(`hwdownload`), blends on the CPU and uploads it again; this is a software hop and shows in `sw_hops` as
+`overlay (rendition): this ffmpeg has no overlay_cuda filter: download, overlay on the CPU, upload`. Renditions that
+are encoded on the CPU inside a hardware pipeline, and everything after software decoding, are blended on the CPU. A
+`before_resize` logo on device-decoded frames is blended on the device, or downloaded as `nv12` when the filter is
+missing (a 10-bit source loses its depth in that case). The golden vectors in
+`crates/gammity-transcode/tests/goldens/overlay.golden` cover every overlay type on the software path and on every
+family; like the rest of the hardware graphs they follow the option tables of the ffmpeg 8.0 filters and have not
+run on a GPU.
+
+### Tests
+
+`cargo test -p gammity-transcode --test overlay_goldens --test overlay_runtime` runs the golden argument vectors,
+the injection of the planes, the clock, runtime text changes and a teletext cue with a fake worker (a synthetic
+transport stream). `cargo test -p gammity --test transcode_overlay` runs a transcoder with burn-ins on the real
+ffmpeg of the machine and changes a text through the API. `scripts/transcode-overlay-e2e.sh` (Linux VM) runs four
+cases through a real ffmpeg and checks pixels: logo position and opacity, the clock, the teletext and DVB subtitles of
+the fixtures within 200 ms of their cue times, and a text changed at 4 s.
 
 ## The capability probe
 

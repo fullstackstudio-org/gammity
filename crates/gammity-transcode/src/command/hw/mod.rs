@@ -113,7 +113,7 @@ impl HwFamily {
 
     /// The API that decodes and filters for this family (`None`: AMF with software decoding,
     /// which filters on the CPU).
-    fn api(self, decode: DecodeOn) -> Option<HwApi> {
+    pub(in crate::command) fn api(self, decode: DecodeOn) -> Option<HwApi> {
         match self {
             Self::Nvidia => Some(HwApi::Cuda),
             Self::Qsv => Some(HwApi::Qsv),

@@ -312,6 +312,30 @@ Validation rejects an insert that re-encodes a track into its own format (telete
 source PID already passes through), inserts on outputs that cannot carry them (DASH, HLS with fMP4), teletext pages
 outside 100..899, a page or PID used twice, and invalid PIDs and languages.
 
+## Burning subtitles into transcoded video
+
+A transcoder can draw the subtitles of its source into the picture of its renditions (`burn[]` of type
+`subtitles`, see [transcoding.md](transcoding.md#overlays-logo-text-clock-and-subtitles-task-137)):
+
+```json
+{ "type": "subtitles", "track": "nld", "size": 44, "position": "bottom", "offset": { "x": 0, "y": 40 },
+  "box": { "color": "#000000", "opacity": 0.5, "padding": 6 } }
+```
+
+| Source | What is drawn |
+| --- | --- |
+| Teletext subtitle page | The page as styled text, with the font, `size` and `color` of the item (white follows `color`, the other teletext colours are kept; accented letters, also those of the X/26 enhancements, are drawn), wrapped at 90 % of the picture width. A page that the source shows in the top half goes to the top. |
+| CEA-608 (CC1) | The same, from the decoded caption screens (pop-on, roll-up and paint-on). Used when `track` is `auto` and the source has no teletext or DVB subtitles. |
+| DVB bitmap subtitles | The bitmaps of the source, scaled from the display of the subtitle stream (720x576 unless it says otherwise) to the rendition, at the place the source puts them. No OCR is needed and `settings.subtitles.ocr` is not used. |
+
+`track` is `auto` (the first teletext or DVB subtitle track of the PMT, else CC1) or a language code of three letters
+that one of the tracks has. A cue shows from its PTS to the PTS of its erase (a DVB page also ends at its time-out),
+on the frame of that PTS; the fixtures `subtitles_spts.ts` and `dvbsub_spts.ts` come out within 20 ms of their cue
+times in `scripts/transcode-overlay-e2e.sh`. Burning subtitles holds the stream back for one second (cues often reach
+gammity after the video of their PTS); a transcoder without a `subtitles` burn-in has no such delay. The renditions
+still carry the subtitle tracks of the source when `subtitles` is `copy` (DVB subtitles only when the size does not
+change), whether or not they are also burned in.
+
 ## Dashboard and API
 
 The Analysis tab of a stream lists the subtitle tracks the analyzer found (teletext pages with language, caption
