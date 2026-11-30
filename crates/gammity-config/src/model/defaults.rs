@@ -134,6 +134,7 @@ default_value!(dvr_max_exports: u32 = 4);
 // softcam
 default_value!(softcam_timeout_s: u32 = 8);
 default_value!(softcam_ecm_timeout_ms: u32 = 3000);
+default_value!(softcam_max_ecm_per_s: u32 = 50);
 default_value!(softcam_reconnect_delay_s: u32 = 5);
 
 // cas

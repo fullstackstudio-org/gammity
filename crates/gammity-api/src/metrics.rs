@@ -839,6 +839,10 @@ fn render_cas(cas: &crate::CasHub, out: &mut String) {
         "gammity_softcam_ecm_failures_total",
         "ECM requests that failed, by reason (empty answer or timeout).",
     );
+    let mut not_sent = counter(
+        "gammity_softcam_ecm_not_sent_total",
+        "ECMs not sent to the softcam, by reason: deduped (already answered, in flight or waiting), suppressed (backoff, demotion, or another ECM channel delivers), capped (waited for max_ecm_per_s).",
+    );
     let mut resp = gauge(
         "gammity_softcam_ecm_response_seconds",
         "ECM response time of the softcam: last answer, mean, and 95th percentile of the last 128.",
@@ -857,6 +861,13 @@ fn render_cas(cas: &crate::CasHub, out: &mut String) {
             &[("softcam", s.id.as_str()), ("reason", "timeout")],
             s.ecm.timeouts,
         );
+        for (reason, v) in [
+            ("deduped", s.ecm.deduped),
+            ("suppressed", s.ecm.suppressed),
+            ("capped", s.ecm.capped),
+        ] {
+            not_sent.add(&[("softcam", s.id.as_str()), ("reason", reason)], v);
+        }
         if s.ecm.last_ms.is_some() {
             resp.add(
                 &[("softcam", s.id.as_str()), ("stat", "last")],
@@ -914,6 +925,7 @@ fn render_cas(cas: &crate::CasHub, out: &mut String) {
         &requests,
         &ok,
         &failures,
+        &not_sent,
         &resp,
         &state,
         &cw,

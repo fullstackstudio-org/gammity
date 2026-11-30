@@ -96,6 +96,27 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Fixed
 
+- Softcam ECM storm: a program with several ECM channels for the card's CAID (seen with Irdeto, where several ChIDs
+  share one ECM PID) of which the card is subscribed to one made gammity send every repetition of the unsubscribed
+  channels' ECMs to the softcam again (about 16 requests per second to an OSCam reader that production shares), and a
+  softcam that answered every ECM empty was asked in a tight loop. Empty answers were not remembered, the next ECM
+  candidate was asked at once after each empty answer, failed requests were retried at once, and an ECM that could
+  not be asked was asked again every 250 ms. Now an ECM is asked once per content per channel (a channel is an ECM
+  PID, or an Irdeto ChID on it); an ECM already answered, with or without control words, in flight or waiting is not
+  sent again while it is current; the channel that returns control words is kept and is the only one asked; a channel
+  that fails while another may deliver is left alone for 60 s, otherwise it backs off 1, 2, 4 .. 10 s (reset by an
+  answer with control words); the channel in charge gets one retry after a passing empty answer; only inputs on air
+  ask, and an ECM that timed out is retried for at most 30 s. Empty answers on unsubscribed channels are no softcam
+  failures (so two softcams that lack the same channels no longer bench each other), and only channels of a CAID a
+  softcam accepts count as alternatives. A timeout still fails over to the next softcam of `cams` after three in a
+  row; what the channels learned is kept per softcam. A new softcam setting `max_ecm_per_s` (default 50, 1..1000)
+  caps the requests of one connection; requests beyond it wait (new ECMs of working channels first), and a full
+  queue no longer pushes out older requests. A connection that is closed answers every request it holds.
+  The softcam status, the input's descrambling status and the metrics
+  (`gammity_softcam_ecm_not_sent_total{reason="deduped"|"suppressed"|"capped"}`) count the ECMs that were not sent;
+  the input's status says why it has no control words (`not_found`, `timeout`, `connection_lost`, `rejected`,
+  `no_softcam`) and the dashboard shows it. The log has one warning when an input loses its control words, a summary
+  every five minutes while it lasts, and one line when they are back, instead of a warning per request.
 - The shipped systemd unit could not open DVB adapters: `ProtectClock=` and `ProtectKernelLogs=` turn on a device
   allow list, so opening `/dev/dvb/adapterN/frontend0` failed with `Operation not permitted`. The unit now has
   `DeviceAllow=char-DVB rw`. Existing installs: add that line to `/etc/systemd/system/gammity.service` (or a drop-in)

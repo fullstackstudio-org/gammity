@@ -46,6 +46,12 @@ impl Validator {
         }
         self.min(&format!("{base}.timeout_s"), s.timeout_s, 1);
         self.min(&format!("{base}.ecm_timeout_ms"), s.ecm_timeout_ms, 100);
+        self.range(
+            &format!("{base}.max_ecm_per_s"),
+            s.max_ecm_per_s.into(),
+            1,
+            1000,
+        );
         self.cam_tunables(base, Some(s.shift_ms), Some(s.skip_ecm));
     }
 

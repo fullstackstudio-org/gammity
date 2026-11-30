@@ -9797,6 +9797,14 @@
           "description": "Softcam id, unique in the config; `descramble.cams` refers to it.",
           "type": "string"
         },
+        "max_ecm_per_s": {
+          "default": 50,
+          "description": "Most ECM requests per second over one connection, across every input that uses it. A\nsafety cap that protects the card: requests beyond it wait (the newest ECM of a key\nslot replaces an older one that still waits; new ECMs of working channels go before\nprobes and retries). Size it at about twice the programs on the connection divided by\ntheir crypto period in seconds (100 programs at 10 s: 20); start-up and reconnects ask\nevery program at once. Default: 50.",
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer"
+        },
         "name": {
           "description": "Free-form display name.",
           "type": [

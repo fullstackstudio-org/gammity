@@ -54,6 +54,14 @@ pub fn decode_test_ecm(section: &[u8]) -> Option<[u8; 16]> {
     Some(cw)
 }
 
+/// The channel number of a test ECM section: the top byte of its nonce. Tests use it to
+/// play several ECM channels (like the ChIDs of Irdeto) that a card may or may not be
+/// subscribed to.
+pub fn test_ecm_channel(section: &[u8]) -> Option<u8> {
+    decode_test_ecm(section)?;
+    section.get(7).copied()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,5 +75,7 @@ mod tests {
         assert_ne!(test_ecm(0x81, &cw, 8), s);
         assert_eq!(decode_test_ecm(&[0x80, 0x70, 0x02, 1, 2]), None);
         assert_eq!(decode_test_ecm(&s[..10]), None);
+        assert_eq!(test_ecm_channel(&test_ecm(0x80, &cw, 0x0500_0001)), Some(5));
+        assert_eq!(test_ecm_channel(&[0x80, 0x70, 0x02, 1, 2]), None);
     }
 }

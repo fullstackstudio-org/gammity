@@ -1,7 +1,7 @@
 <script lang="ts">
   // The descrambling of one input: mode, state, trust in the key, the packet counters and, for
   // a softcam input, the ECM numbers. Only counters and states reach the browser; keys never do.
-  import type { DescrambleInfo, DescrambleStateInfo, KeyStateInfo } from '../api-types';
+  import type { DescrambleInfo, DescrambleStateInfo, EcmFailureInfo, KeyStateInfo } from '../api-types';
   import { duration, hex, int } from '../format';
   import { live } from '../live.svelte';
   import { adapterHref } from '../router.svelte';
@@ -30,7 +30,19 @@
     verified: 'Confirmed',
     bad: 'Wrong',
   };
+  // newcamd answers carry no reason text: this is the kind of answer the softcam gave.
+  const failureText: Record<EcmFailureInfo, string> = {
+    not_found: 'the softcam answered "not found" (empty answer: no subscription for this channel, or no matching reader)',
+    timeout: 'the softcam did not answer in time',
+    connection_lost: 'the connection to the softcam was lost',
+    rejected: 'the ECM could not be sent to the softcam',
+    no_softcam: 'no softcam is connected for this CAID',
+  };
   const advice = $derived.by(() => {
+    const failure = d.mode === 'cam' ? d.ecm?.failure : undefined;
+    if (failure && d.state !== 'descrambling') {
+      return `No control words: ${failureText[failure]}. Check the softcam on the Softcams page.`;
+    }
     if (d.state === 'bad_key') {
       return d.mode === 'cam'
         ? 'The control words do not descramble this input. gammity asks the softcam again; check that the card has the rights for this service.'
@@ -140,6 +152,12 @@
           <div>
             <dt>Last answer</dt>
             <dd class="num">{d.ecm.last_ms != null ? `${d.ecm.last_ms} ms` : '-'} <span class="t-small">{int(d.ecm.cam_switches)} softcam switches</span></dd>
+          </div>
+          <div>
+            <dt>ECMs not sent</dt>
+            <dd class="num">
+              {int(d.ecm.deduped + d.ecm.suppressed)} <span class="t-small">{int(d.ecm.deduped)} repeats, {int(d.ecm.suppressed)} waiting or another ECM in charge</span>
+            </dd>
           </div>
         {/if}
       {/if}

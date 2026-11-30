@@ -54,11 +54,39 @@ pub enum KeyStateInfo {
     Bad,
 }
 
+/// Why a `cam` input has no control words. newcamd answers carry no reason text, so this is
+/// the kind of answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EcmFailureInfo {
+    /// The softcam answered without control words (OSCam: not found, an unsubscribed channel,
+    /// a rejected group, no matching reader).
+    NotFound,
+    /// No answer within `ecm_timeout_ms`.
+    Timeout,
+    /// The connection went down before the answer.
+    ConnectionLost,
+    /// The ECM could not be sent.
+    Rejected,
+    /// No connected softcam accepts the CAID.
+    NoSoftcam,
+}
+
 /// Softcam numbers of one `cam` input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DescrambleEcmInfo {
     /// Requests sent to a softcam (retries included).
     pub requests: u64,
+    /// ECMs not sent because the same ECM was answered, in flight or waiting already.
+    pub deduped: u64,
+    /// ECMs not sent (yet) because their channel waited (backoff or demotion) or another
+    /// channel delivered.
+    pub suppressed: u64,
+    /// Requests a full softcam connection queue did not take (asked again shortly).
+    pub busy: u64,
+    /// Why the input has no control words now (absent while they arrive).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub failure: Option<EcmFailureInfo>,
     /// Answers with control words (cache hits included).
     pub ok: u64,
     /// Empty answers.
@@ -192,6 +220,13 @@ pub struct SoftcamEcmStats {
     pub empty: u64,
     /// Requests without an answer in time.
     pub timeouts: u64,
+    /// ECMs not sent because the same ECM was answered, in flight or waiting already.
+    pub deduped: u64,
+    /// ECMs not sent (yet) because their channel waited (backoff or demotion) or another
+    /// channel delivered.
+    pub suppressed: u64,
+    /// Requests that had to wait for the cap `max_ecm_per_s` of the connection.
+    pub capped: u64,
     /// Response time of the last answer, in ms.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub last_ms: Option<u32>,

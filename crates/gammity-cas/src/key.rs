@@ -136,6 +136,9 @@ pub trait KeyProvider: Send + Sync + fmt::Debug + 'static {
     /// The input went on air (start, or an input switch to it).
     fn on_activate(&self) {}
 
+    /// The input left the air (an input switch away from it, or the stage stops using it).
+    fn on_deactivate(&self) {}
+
     /// Whether the stage should assemble ECM sections for [`KeyProvider::on_ecm`].
     fn wants_ecm(&self) -> bool {
         false

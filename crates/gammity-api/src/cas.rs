@@ -18,7 +18,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use gammity_cas::cam::SoftcamSnapshot;
+use gammity_cas::cam::{EcmFailure, SoftcamSnapshot};
 use gammity_cas::newcamd::CamState;
 use gammity_cas::scramble::CasStatus;
 use gammity_cas::simulcrypt::EcmgLink;
@@ -35,8 +35,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::dto::{
     CaBadge, CasSnapshot, CasSystemInfo, CasUser, DescrambleEcmInfo, DescrambleInfo,
-    DescrambleModeInfo, DescrambleSourceInfo, DescrambleStateInfo, EcmgChannelInfo, EcmgInfo,
-    EcmgStateInfo, EmmgClientDto, EmmgInfo, KeyStateInfo, ScrambleCasInfo, ScrambleInfo,
+    DescrambleModeInfo, DescrambleSourceInfo, DescrambleStateInfo, EcmFailureInfo, EcmgChannelInfo,
+    EcmgInfo, EcmgStateInfo, EmmgClientDto, EmmgInfo, KeyStateInfo, ScrambleCasInfo, ScrambleInfo,
     ScrambleStateInfo, SoftcamEcmStats, SoftcamInfo, SoftcamState, SoftcamUser, StreamEventInfo,
 };
 
@@ -93,6 +93,16 @@ fn softcam_state(state: Option<CamState>, enabled: bool) -> SoftcamState {
     }
 }
 
+fn failure_info(f: EcmFailure) -> EcmFailureInfo {
+    match f {
+        EcmFailure::NotFound => EcmFailureInfo::NotFound,
+        EcmFailure::Timeout => EcmFailureInfo::Timeout,
+        EcmFailure::ConnectionLost => EcmFailureInfo::ConnectionLost,
+        EcmFailure::Rejected => EcmFailureInfo::Rejected,
+        EcmFailure::NoSoftcam => EcmFailureInfo::NoSoftcam,
+    }
+}
+
 /// The API form of one input's descrambling. `before`/`after`: the raw input and the
 /// outgoing stream carry scrambled packets.
 #[must_use]
@@ -130,6 +140,10 @@ pub fn descramble_info(input: &InputCas, before: bool, after: bool) -> Descrambl
         },
         ecm: cam.map(|c| DescrambleEcmInfo {
             requests: c.requests,
+            deduped: c.deduped,
+            suppressed: c.suppressed,
+            busy: c.busy,
+            failure: c.failure.map(failure_info),
             ok: c.ok,
             empty: c.empty,
             timeouts: c.timeouts,
@@ -416,6 +430,9 @@ impl CasHub {
                         ok: stats.ecm_ok,
                         empty: stats.ecm_empty,
                         timeouts: stats.ecm_timeouts,
+                        deduped: snap.map_or(0, |s| s.ecm_deduped),
+                        suppressed: snap.map_or(0, |s| s.ecm_suppressed),
+                        capped: stats.ecm_capped,
                         last_ms: stats.last_ms,
                         avg_ms: stats.avg_ms,
                         p95_ms: stats.p95_ms,

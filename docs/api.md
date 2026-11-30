@@ -576,18 +576,21 @@ and `stream.detail`:
   "scrambled_packets": 120345, "descrambled_packets": 120300, "missing_key_packets": 45, "dropped_packets": 45,
   "bad_key": 0, "cw_changes": 61, "provisional_keys": 60, "ecm_sections": 61, "last_cw_change_ms": 1767225600000,
   "ecm_pid": 496, "caid": 32513, "active_cam": "cam1", "cams": ["cam1", "cam2"],
-  "ecm": { "requests": 61, "ok": 61, "empty": 0, "timeouts": 0, "failed": 0, "no_cam": 0,
+  "ecm": { "requests": 61, "deduped": 240, "suppressed": 0, "busy": 0, "ok": 61, "empty": 0, "timeouts": 0, "failed": 0, "no_cam": 0,
            "cache_hits": 0, "joined": 0, "skipped": 0, "cam_switches": 0, "last_ms": 42 } }
 ```
 
 `mode` is `biss`, `biss_e`, `cam` or `ci`; `state` is `off`, `waiting_key`, `descrambling`, `bad_key` or
 `not_supported`; `key` (trust in the key of the packets last seen scrambled) is `missing`, `unverified`,
-`provisional`, `verified` or `bad`. The ECM fields are only there for `cam` inputs. Stream rows have `ca`
+`provisional`, `verified` or `bad`. The ECM fields are only there for `cam` inputs; `ecm.failure` (`not_found`,
+`timeout`, `connection_lost`, `rejected`, `no_softcam`) says why the input has no control words and is absent while
+they arrive (see [cas.md](cas.md#softcam-newcamd) for `deduped` and `suppressed`). Stream rows have `ca`
 (`clear`, `descrambled`, `scrambled_out`, `key_problem`) while an input is on air.
 
 `GET /softcams` returns one entry per softcam: `id`, `name`, `enabled`, `kind`, `host`, `port`, `state`
 (`connecting`, `connected`, `login_failed`, `down`, `disabled`), `connections`, `split_cam`, `caid`, `providers`,
-`connects`, `ecm` (`requests`, `ok`, `empty`, `timeouts`, `last_ms`, `avg_ms`, `p95_ms`), `emm_sent`,
+`connects`, `ecm` (`requests`, `ok`, `empty`, `timeouts`, `deduped`, `suppressed`, `capped`, `last_ms`, `avg_ms`,
+`p95_ms`), `emm_sent`,
 `ecm_ms_history` (the response time of the last answer in each of the last 60 seconds, 0 for none), `users`
 (`stream`, `input`, `rank` in the input's `cams`, `active`, `failed_over`) and `last_error`. The topic `cas` sends
 `cas.snapshot` (`time_ms`, `softcams`, `systems`) after subscribing and `cas.update` with the same shape once per second while
@@ -626,6 +629,7 @@ Passwords, DES keys, BISS keys, control words and ECM/EMM content appear in no a
 
 Prometheus families: `gammity_softcam_up`, `gammity_softcam_connects_total`, `gammity_softcam_ecm_requests_total`,
 `gammity_softcam_ecm_ok_total`, `gammity_softcam_ecm_failures_total{reason="empty"|"timeout"}`,
+`gammity_softcam_ecm_not_sent_total{reason="deduped"|"suppressed"|"capped"}`,
 `gammity_softcam_ecm_response_seconds{stat="last"|"mean"|"p95"}` (label `softcam`; gauges, the client keeps the last
 128 answers rather than a histogram), and per `stream` and `input`: `gammity_descramble_descrambling`,
 `gammity_descramble_cw_changes_total`, `gammity_descramble_missing_key_packets_total`,

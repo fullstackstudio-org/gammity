@@ -61,6 +61,7 @@ fn client_cfg(addr: std::net::SocketAddr, password: &str) -> ClientConfig {
         ecm_timeout: Duration::from_millis(300),
         reconnect_delay: Duration::from_millis(100),
         keepalive: Duration::from_secs(30),
+        max_ecm_per_s: 0,
     }
 }
 
@@ -80,6 +81,7 @@ fn job(id: u64, tag: u64, cw: &[u8; 16]) -> EcmJob {
     EcmJob {
         id,
         tag,
+        urgent: false,
         route: Route {
             sid: 0x0101,
             caid: 0x7F01,

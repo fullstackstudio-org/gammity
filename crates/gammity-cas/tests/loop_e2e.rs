@@ -254,6 +254,7 @@ fn softcam(port: u16) -> Softcam {
         emm: false,
         shift_ms: 0,
         skip_ecm: 0,
+        max_ecm_per_s: 10,
     }
 }
 
