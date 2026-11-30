@@ -115,10 +115,6 @@ default_value!(srt_latency_ms: u32 = 120);
 default_value!(srt_connect_timeout_s: u32 = 5);
 default_value!(rtsp_connect_timeout_s: u32 = 5);
 
-// subscribers
-default_value!(subscribers_recheck_s: u32 = 60);
-default_value!(subscribers_trial_hours: u32 = 24);
-
 // rtmp
 default_value!(rtmp_app: String = "live".to_owned());
 default_value!(rtmp_max_connections: u32 = 256);

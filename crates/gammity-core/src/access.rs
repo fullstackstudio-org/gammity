@@ -149,7 +149,7 @@ pub struct AccessRequest {
     pub recheck: bool,
     /// True when the caller only asks whether the client *could* receive the stream and no
     /// session follows (an M3U playlist filtering its entries, a preview image, an HTTP
-    /// `HEAD`). Deciders that count connections (the subscriber limit) do not reserve one.
+    /// `HEAD`). Deciders that count connections (a connection limit) do not reserve one.
     pub probe: bool,
 }
 

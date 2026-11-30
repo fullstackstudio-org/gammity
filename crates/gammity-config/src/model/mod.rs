@@ -20,7 +20,6 @@ mod quality;
 mod rtmp;
 mod settings;
 mod stream;
-mod subscribers;
 mod t2mi;
 mod transcode;
 mod ui;
@@ -100,7 +99,6 @@ pub use stream::{
     parse_fixed_offset,
 };
 
-pub use subscribers::{OnLimit, SubscribersConfig};
 pub use t2mi::{T2MI_PID_MAX, T2MI_PID_MIN, T2mi};
 pub use transcode::{
     AudioCodec, AudioLoudness, AudioProfile, AudioTrack, Burn, BurnBox, BurnKind, ChannelLayout,
@@ -159,11 +157,6 @@ pub struct Config {
     /// `streams[].packages` use. Optional: a package name works without an entry here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub packages: Vec<Package>,
-    /// Subscribers (Xtream lines): switches the subscriber store on. The subscribers
-    /// themselves live in `<data_dir>/subscribers/` and are managed through the API.
-    #[serde(default, skip_serializing_if = "defaults::is_default")]
-    #[schemars(transform = defaults::default_schema::<SubscribersConfig>)]
-    pub subscribers: SubscribersConfig,
     /// DVB adapters.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub adapters: Vec<Adapter>,
@@ -214,7 +207,6 @@ impl Default for Config {
             monitoring: Monitoring::default(),
             streams: Vec::new(),
             packages: Vec::new(),
-            subscribers: SubscribersConfig::default(),
             adapters: Vec::new(),
             softcam: Vec::new(),
             cas: Vec::new(),

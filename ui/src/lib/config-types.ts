@@ -307,10 +307,6 @@ export type AuthBackend = {
   /** `http://` or `https://` URL of the portal. When it has no path (or only `/`) the
    * default check path of the backend type is appended. */
   url: string;
-} | {
-  /** Unique backend id. */
-  id: string;
-  type: "subscribers";
 };
 
 /** Body format of a `POST` to an HTTP access backend. */
@@ -1943,9 +1939,6 @@ export interface OnDemand {
 /** What happens to renditions that do not fit on the GPUs. */
 export type OnFull = "cpu" | "split" | "fail";
 
-/** What to do with a connection beyond a subscriber's `max_connections`. */
-export type OnLimit = "deny" | "kick_oldest";
-
 /** What to do with the data of an encrypted packet when no control word is available. */
 export type OnMissingKey = "drop" | "pass";
 
@@ -2979,22 +2972,6 @@ export interface StreamTot {
   /** IANA time zone, for example `Europe/Amsterdam`. Required with `offset: "auto"`, not
    * allowed with a fixed offset. */
   timezone?: string | null;
-}
-
-/** Subscribers (Xtream "lines"): accounts with a password, an expiry, a connection limit and
- * packages. They are kept in `<data_dir>/subscribers/` and managed through the API; this
- * section only switches the feature on and sets how it behaves. */
-export interface SubscribersConfig {
-  /** Open the subscriber store. Off by default. */
-  enabled?: boolean;
-  /** What happens when a subscriber at the connection limit opens one more connection:
-   * `deny` refuses the new one, `kick_oldest` closes the oldest and admits the new one. */
-  on_limit?: OnLimit;
-  /** Seconds between re-checks of a running subscriber session, so that disabling,
-   * expiry or a changed address rule closes it. */
-  recheck_s?: number;
-  /** Hours a trial subscriber runs when it is created without an explicit expiry. */
-  trial_hours?: number;
 }
 
 /** The long form of [`Subtitles`]. */

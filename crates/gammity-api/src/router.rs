@@ -273,24 +273,6 @@ pub fn router_with_api(
                 .route("/stats/sessions", get(routes::stats::sessions))
                 .route("/stats/summary", get(routes::stats::summary))
                 .route("/stats/export.csv", get(routes::stats::export_csv))
-                .route(
-                    "/subscribers",
-                    get(routes::subscribers::list).post(routes::subscribers::create),
-                )
-                .route("/subscribers/bulk", post(routes::subscribers::bulk))
-                .route("/subscribers/export", get(routes::subscribers::export))
-                .route("/subscribers/import", post(routes::subscribers::import))
-                .route(
-                    "/subscribers/{id}",
-                    get(routes::subscribers::get)
-                        .put(routes::subscribers::update)
-                        .delete(routes::subscribers::delete),
-                )
-                .route("/subscribers/{id}/kick", post(routes::subscribers::kick))
-                .route(
-                    "/subscribers/{id}/sessions",
-                    get(routes::subscribers::sessions),
-                )
                 .route("/packages", get(routes::packages::list))
                 .route("/sessions", get(list_sessions))
                 .route("/sessions/{id}", delete(close_session))

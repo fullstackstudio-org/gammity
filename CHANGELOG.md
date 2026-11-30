@@ -9,6 +9,8 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- `GET /api/v1/packages` lists the packages that `packages[]` declares and the names `streams[].packages` use, with the
+  streams of each (observer role). See docs/api.md.
 - SAT>IP client: an adapter of `type: "satip"` with a `satip` section (`host`, `port`, `source`, `fe`, `transport`
   `udp` or `tcp`, `username`, `password`, `timeout_s`) uses a frontend of a SAT>IP server as a tuner. The tuning
   becomes the RTSP `SETUP` query (DVB-S/S2, DVB-T/T2, DVB-C), the PID plan becomes `PLAY` with `pids`, `addpids`
@@ -97,21 +99,6 @@ All notable changes to gammity are documented in this file. The format is based 
   inner packets); the importer converts `#t2mi_pid=` and `#plp=` on network and file inputs. **Untested on real feeds and
   hardware**: it was tested with a synthetic encapsulator, the fake DVB backend and a TSDuck cross-check only. See
   docs/dvb.md.
-- Subscriber and package admin API: `GET`/`POST /api/v1/subscribers`, `GET`/`PUT`/`DELETE /api/v1/subscribers/{id}`,
-  `POST /api/v1/subscribers/bulk` (create N with a prefix, extend, set expiry, enable/disable, add/remove package,
-  delete; by ids or filter, up to 10,000 per call as one batch), `POST /api/v1/subscribers/{id}/kick`,
-  `GET /api/v1/subscribers/{id}/sessions`, `GET /api/v1/subscribers/export` and `POST /api/v1/subscribers/import`
-  (JSON Lines, administrators; every line is checked first and errors are reported per line, `mode=skip|replace`), and
-  `GET /api/v1/packages` (declared packages, names used by streams and names held by subscribers, with counts). The list
-  has search, state and package filters, sorting by username, expiry or creation time, and cursor paging that stays
-  stable while subscribers change. A subscriber created without credentials gets a generated username and password;
-  `trial: true` sets the default trial expiry. Passwords are left out of the answers for the observer role and never
-  reach an audit record (actions `subscriber.*`). See docs/api.md.
-- Subscriber store (first part of subscribers and Xtream): `"subscribers": { "enabled": true }` opens a store of
-  subscriber accounts in `<data_dir>/subscribers/` (a snapshot plus an append log, files mode 0600, every change synced
-  before it is acknowledged, an interrupted write is dropped on the next start). `on_limit`, `recheck_s` and
-  `trial_hours` set how connection limits, re-checks and trials will behave. Managing subscribers and using them for
-  access follow in the next releases.
 - Low-latency HLS, first part: `"low_latency": { "part_ms": 500 }` on an `hls` output with TS segments also cuts
   every segment into parts (a part ends at the first video frame at or after `part_ms`, radio at audio frames, and
   always with its segment), served as `{sequence}.{part}.ts` and listed in a version 9 playlist with
@@ -149,24 +136,7 @@ All notable changes to gammity are documented in this file. The format is based 
   events `dvr_disk_full` and `dvr_recording`. The dashboard has a DVR column in the stream table and a DVR tab on the
   stream page (state, ranges, size, settings, delete before a time). Playing the archive back follows in later
   changes. See docs/dvr.md.
-- Subscriber access: an access backend `{ "type": "subscribers", "id": "..." }` checks play clients against the
-  subscriber store. Subscribers present `?username=&password=` (or `user`/`password`; `u=` and `s=` in an SRT stream
-  id) on HTTP-TS, HLS, DASH and SRT; the check runs after the policy's address, country and `require` steps and
-  refuses with stable reasons (`invalid_credentials` for an unknown user and a wrong password alike, with equal work
-  and a constant-time comparison; `disabled`, `expired`, `ip_not_allowed`, `user_agent_not_allowed`, `not_entitled`,
-  `too_many_connections`, `too_many_failed_attempts`). Entitlement follows the stream's `packages` (or `"*"`). The
-  connection limit counts distinct client sessions (an HLS or DASH player is one), taken at admission, confirmed when
-  the session opens and freed when it ends; `subscribers.on_limit` refuses or closes the oldest session. Sessions are
-  re-checked every `subscribers.recheck_s`, and at once when a store change disables, deletes or changes the password,
-  address rules or packages of their subscriber. Failed credentials are rate limited per address
-  (`auth.login_rate_limit`). New metrics `gammity_subscriber_denials_total{reason}` and
-  `gammity_subscriber_connections`. Session records show the username only; the `s` field of an SRT stream id is now
-  redacted in session details. See docs/auth-backend.md.
-- Subscriber store (first part of subscribers and Xtream): `"subscribers": { "enabled": true }` opens a store of
-  subscriber accounts in `<data_dir>/subscribers/` (a snapshot plus an append log, files mode 0600, every change synced
-  before it is acknowledged, an interrupted write is dropped on the next start). `on_limit`, `recheck_s` and
-  `trial_hours` set how connection limits, re-checks and trials will behave. Managing subscribers and using them for
-  access follow in the next releases.
+- The `s` field of an SRT stream id is redacted in session details.
 - Low-latency HLS, first part: `"low_latency": { "part_ms": 500 }` on an `hls` output with TS segments also cuts
   every segment into parts (a part ends at the first video frame at or after `part_ms`, radio at audio frames, and
   always with its segment), served as `{sequence}.{part}.ts` and listed in a version 9 playlist with
@@ -204,11 +174,6 @@ All notable changes to gammity are documented in this file. The format is based 
   tracks explicitly, filters and encodes them (`aac`, `mp2`, `ac3`, `eac3`, `opus`, G.711), keeps the PIDs of
   copied tracks, the program number and the service name, and copies teletext, DVB subtitle and data tracks;
   the Opus streams of an input are recognised and packaged for HLS and DASH (`Opus`/`dOps`).
-- Subscriber store (first part of subscribers and Xtream): `"subscribers": { "enabled": true }` opens a store of
-  subscriber accounts in `<data_dir>/subscribers/` (a snapshot plus an append log, files mode 0600, every change synced
-  before it is acknowledged, an interrupted write is dropped on the next start). `on_limit`, `recheck_s` and
-  `trial_hours` set how connection limits, re-checks and trials will behave. Managing subscribers and using them for
-  access follow in the next releases.
 - Low-latency HLS, first part: `"low_latency": { "part_ms": 500 }` on an `hls` output with TS segments also cuts
   every segment into parts (a part ends at the first video frame at or after `part_ms`, radio at audio frames, and
   always with its segment), served as `{sequence}.{part}.ts` and listed in a version 9 playlist with

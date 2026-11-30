@@ -35,7 +35,6 @@ pub mod scte35;
 pub mod session_stats;
 pub mod snapshot;
 pub mod stats_hub;
-pub mod subscribers;
 mod sys;
 pub mod tls;
 mod ui;
