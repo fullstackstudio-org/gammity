@@ -7,6 +7,8 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-30
+
 ### Added
 
 - Cluster controller election (AD-44): the nodes with the `controller` role (1, 3 or 5) elect one controller by
