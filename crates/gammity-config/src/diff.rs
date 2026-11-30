@@ -1080,6 +1080,18 @@ mod tests {
     }
 
     #[test]
+    fn variants_change_only_reconciles_outputs() {
+        let plain = r#", "outputs": [{ "type": "hls", "id": "h" }]"#;
+        let ladder = r#", "outputs": [{ "type": "hls", "id": "h", "variants": ["b"] }]"#;
+        let other = stream("b", plain);
+        let a = config(&format!("{},{other}", stream("a", plain)), "");
+        let b = config(&format!("{},{other}", stream("a", ladder)), "");
+        for (x, y) in [(&a, &b), (&b, &a)] {
+            assert_eq!(diff(x, y).stream("a"), Some(StreamChange::ReconcileOutputs));
+        }
+    }
+
+    #[test]
     fn hls_low_latency_change_only_reconciles_outputs() {
         let plain = r#", "outputs": [{ "type": "hls", "id": "h" }]"#;
         let ll = r#", "outputs": [{ "type": "hls", "id": "h", "low_latency": {} }]"#;

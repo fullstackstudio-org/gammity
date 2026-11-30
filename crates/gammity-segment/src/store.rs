@@ -297,6 +297,8 @@ struct Inner {
     open_broken: bool,
     /// The parts of the newest complete segments, oldest first.
     complete: VecDeque<SegmentParts>,
+    /// The program time the next segment gets ([`SegmentStore::set_program_time`]).
+    pinned_time: Option<SystemTime>,
 }
 
 impl Inner {
@@ -342,6 +344,7 @@ impl SegmentStore {
                 open: SegmentParts::empty(cfg.first_sequence),
                 open_broken: false,
                 complete: VecDeque::with_capacity(PART_SEGMENTS + 1),
+                pinned_time: None,
             }),
             cfg,
             cipher: None,
@@ -407,11 +410,12 @@ impl SegmentStore {
             key_period = Some(period);
         }
         let mut inner = self.write();
-        let program_time = program_time(
+        let computed = program_time(
             now,
             segment.duration_90k,
             inner.follows(inner.next_sequence, segment.discontinuity),
         );
+        let program_time = inner.pinned_time.take().unwrap_or(computed);
         if std::mem::take(&mut inner.pending_discontinuity) {
             segment.discontinuity = true;
         }
@@ -484,7 +488,8 @@ impl SegmentStore {
         let sequence = inner.open.sequence;
         if part.index == 0 {
             let follows = inner.follows(sequence, part.discontinuity);
-            inner.open.program_time = Some(program_time(now, part.duration_90k, follows));
+            let computed = program_time(now, part.duration_90k, follows);
+            inner.open.program_time = Some(inner.pinned_time.unwrap_or(computed));
             inner.open.discontinuity = part.discontinuity || inner.pending_discontinuity;
         }
         inner
@@ -511,8 +516,57 @@ impl SegmentStore {
         inner.open = SegmentParts::empty(next);
         inner.open_broken = false;
         inner.complete.clear();
+        inner.pinned_time = None;
         drop(inner);
         self.bump();
+    }
+
+    /// Flags the next segment pushed as a discontinuity (the output left media out).
+    pub fn mark_discontinuity(&self) {
+        self.write().pending_discontinuity = true;
+    }
+
+    /// Sets the program time of the next segment (the one whose parts are about to be
+    /// pushed), instead of the one the store would derive: the members of an ABR ladder date
+    /// equal segments alike (AD-36).
+    pub fn set_program_time(&self, time: SystemTime) {
+        self.write().pinned_time = Some(time);
+    }
+
+    /// The sequence number the next segment pushed gets.
+    #[must_use]
+    pub fn next_sequence(&self) -> u64 {
+        self.read().next_sequence
+    }
+
+    /// Makes the next segment (the one whose parts are about to be pushed) number
+    /// `sequence`, for outputs whose numbering is shared with other renditions of a ladder
+    /// (AD-36). An empty store simply starts there (also below its own next number: it
+    /// never served those numbers for other media, they come from the same numbering). A
+    /// store that holds segments never goes back (a lower `sequence` changes nothing) and is
+    /// cleared before it moves forward (the media sequence moves on with a discontinuity,
+    /// as after [`Self::clear`]), because a media playlist cannot skip numbers. Returns
+    /// true when it cleared.
+    pub fn align(&self, sequence: u64) -> bool {
+        let mut inner = self.write();
+        let empty = inner.segments.is_empty() && inner.open.parts.is_empty();
+        if sequence == inner.next_sequence || (!empty && sequence < inner.next_sequence) {
+            return false;
+        }
+        inner.pinned_time = None;
+        let cleared = !empty;
+        if !inner.segments.is_empty() {
+            inner.pending_discontinuity = true;
+        }
+        inner.segments.clear();
+        inner.memory = 0;
+        inner.next_sequence = sequence;
+        inner.open = SegmentParts::empty(sequence);
+        inner.open_broken = false;
+        inner.complete.clear();
+        drop(inner);
+        self.bump();
+        cleared
     }
 
     /// The segment with this sequence number, while it is kept.
@@ -678,6 +732,28 @@ mod tests {
     }
 
     #[test]
+    fn align_starts_an_empty_store_anywhere_and_clears_a_full_one_forward_only() {
+        let store = SegmentStore::new(StoreConfig::new(3, 100));
+        assert!(!store.align(500), "empty: nothing to clear");
+        assert_eq!(store.push(seg(188, false)), 500);
+        assert_eq!(store.push(seg(188, false)), 501);
+        assert!(!store.align(502), "already next");
+        assert!(!store.align(10), "never back");
+        assert_eq!(store.next_sequence(), 502);
+        assert!(store.align(510));
+        assert!(store.is_empty());
+        let s = store.push(seg(188, false));
+        assert_eq!(s, 510);
+        assert!(store.get(510).unwrap().segment.discontinuity);
+        // Emptied, it starts anywhere, also lower; a pinned date does not outlive a clear.
+        store.set_program_time(std::time::UNIX_EPOCH);
+        store.clear();
+        assert!(!store.align(400));
+        assert_eq!(store.push(seg(188, false)), 400);
+        assert_ne!(store.get(400).unwrap().program_time, std::time::UNIX_EPOCH);
+    }
+
+    #[test]
     fn counts_discontinuities() {
         let store = SegmentStore::new(StoreConfig::new(2, 0));
         store.push(seg(188, false));
@@ -769,6 +845,7 @@ mod tests {
             duration_90k,
             independent: index == 0,
             discontinuity: false,
+            segment_start_pts: None,
         }
     }
 

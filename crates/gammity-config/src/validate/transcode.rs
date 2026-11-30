@@ -410,7 +410,7 @@ impl Validator {
             );
         }
         // `open_gop` is also refused for a transcoder that feeds `variants` of an HLS or DASH
-        // output (AD-36); the rule joins this check when outputs get `variants` (task 13.9).
+        // output (AD-36): see `ladders`.
     }
 
     /// A transcoder whose source depends, through `transcode` inputs, on one of its own

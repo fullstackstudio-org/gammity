@@ -2210,6 +2210,13 @@ export type Output = {
   /** Subtitle renditions (WebVTT). Default: `"auto"`. */
   subtitles?: Subtitles;
   type: "hls";
+  /** ABR ladder: ids of streams whose HLS output (same container) is offered in this
+   * output's multivariant playlist next to this stream's own rendition, ordered by
+   * measured bandwidth. Their playlists and segments are served below this output's path
+   * (`{path}/v/{stream}/...`) with this output's access check and session. Meant for the
+   * renditions of one transcoder, whose keyframes and segments are aligned; another
+   * stream (the untranscoded source) is allowed but not aligned. Default: none. */
+  variants?: string[];
   /** Number of segments in the playlist. */
   window?: number;
 } | {
@@ -2240,6 +2247,11 @@ export type Output = {
   /** Subtitle adaptation sets (WebVTT in fMP4). Default: `"auto"`. */
   subtitles?: Subtitles;
   type: "dash";
+  /** ABR ladder: ids of streams whose DASH output is offered as further representations
+   * of this manifest's video adaptation set (`{path}/v/{stream}/...`, this output's access
+   * check and session). They and this stream must be renditions of the same transcoder.
+   * Default: none. */
+  variants?: string[];
   /** Number of segments in the manifest. */
   window?: number;
 } | {

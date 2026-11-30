@@ -9,7 +9,9 @@ stream through an input of type `transcode`.
 > builder for software video pipelines (task 13.2) and its audio, track mapping, ancillary track and
 > identity part (task 13.3), the process supervision with the `transcode` source (task 13.4), the hardware
 > pipelines for NVENC/CUDA, QSV, VAAPI and AMF (task 13.5) and the GPU manager (placement, session accounting, CPU
-> fallback per rendition and device failure, task 13.6): transcoders run and their renditions are streams.
+> fallback per rendition and device failure, task 13.6): transcoders run and their renditions are streams. The
+> renditions of one transcoder form ABR ladders behind one HLS playlist or DASH manifest
+> ([Adaptive bitrate](#adaptive-bitrate-task-139), task 13.9).
 > **Every hardware family is untested on real hardware**: the command lines are checked against the option tables
 > of the ffmpeg 8.0 filters and encoders and against fake probe scripts, and the VAAPI failure path ran on a render
 > node without a working driver, but no GPU has encoded a frame for gammity yet. A family loses this label when a
@@ -714,3 +716,105 @@ and filter tests with the fake ffmpeg (the sample arrives on stdin; failing QSV 
 recorded) and the selection from a fake probe. `tests/hw_real.rs` runs on a machine with a render node and ffmpeg:
 with a working VAAPI driver it runs the VAAPI command and checks the output; without one (the test VM) it checks the
 failure path with the real ffmpeg (skipped with a message when there is no render node).
+
+## Adaptive bitrate (task 13.9)
+
+A ladder is one URL with a multivariant HLS playlist, or one DASH manifest, over the renditions of one transcoder.
+Every rendition is an ordinary stream with a `transcode` input and its own HLS or DASH output; the output of one of
+them (usually the highest) lists the others as `variants`:
+
+```json
+"streams": [
+  { "id": "tv1-hd", "inputs": [{ "id": "t", "type": "transcode", "transcoder": "tv1", "rendition": "hd" }],
+    "outputs": [
+      { "type": "hls", "id": "hls", "variants": ["tv1-sd", "tv1-ld"] },
+      { "type": "dash", "id": "dash", "variants": ["tv1-sd", "tv1-ld"] } ] },
+  { "id": "tv1-sd", "inputs": [{ "id": "t", "type": "transcode", "transcoder": "tv1", "rendition": "sd" }],
+    "outputs": [{ "type": "hls", "id": "hls" }, { "type": "dash", "id": "dash" }] },
+  { "id": "tv1-ld", "inputs": [{ "id": "t", "type": "transcode", "transcoder": "tv1", "rendition": "ld" }],
+    "outputs": [{ "type": "hls", "id": "hls" }, { "type": "dash", "id": "dash" }] }
+]
+```
+
+Players open `/hls/tv1-hd/index.m3u8` or `/dash/tv1-hd/manifest.mpd`. The members' playlists, segments, parts and
+keys are served below the ladder output's path, `{path}/v/{stream}/...` (for example `/hls/tv1-hd/v/tv1-sd/media.m3u8`),
+with the access check, token and session of the ladder output: one token opens the whole ladder and the viewer is
+one session of `tv1-hd`, whichever rendition the player picks. The members' own paths keep working as before.
+
+**Alignment.** Players switch renditions at segment boundaries, which must be the same in every rendition:
+
+1. The transcoder forces a keyframe every `gop_s` on the source timeline, with scene-cut keyframes off, and passes
+   the timestamps through (`-copyts`) on the continuous timeline the feeder makes of the source, so every rendition
+   has its keyframes at the same PTS.
+2. The HLS and DASH outputs of a stream whose first input (by priority) is a `transcode` input cut in **grid mode**:
+   at the first keyframe in the next cell of a `segment_s` grid on the PTS timeline (cell = PTS / `segment_s`), not
+   `segment_s` after the previous cut. Equal keyframes give equal cut points, whatever chunks each output read and
+   whenever it started. The grid restarts at the 33-bit PTS wrap (every 26.5 hours): that segment is shorter, in
+   every rendition alike.
+3. A `SegmentSync` per transcoder and segment length numbers and dates the segments by their start PTS: a segment
+   gets the number of the segment before it plus the grid cells between them (at least one: a segment split at an
+   SCTE-35 cue with `split_at_cues` is a segment of its own, the same in every member), and the date of its
+   neighbour plus the PTS distance (the reference moves on with every segment, so an epoch can run for weeks over
+   the 33-bit PTS wrap). An output that holds no segment (it just started, minutes after the others, woke on
+   demand or came back up) takes the shared number at once. Its first segment, when it starts mid-cell, is left out
+   (it is only the end of a segment the others have whole). A member that lost data numbers its partial segment
+   after the gap like the whole one; one that is up to three numbers ahead leaves segments out until it is aligned
+   again (the next one is marked as a discontinuity, with fMP4 and DASH a new period); one that is more than
+   three numbers ahead keeps its own numbers (and its own dates) until its store is empty again (after an
+   on-demand stop or a restart of the output); one whose media misses whole segments has its window cleared
+   once, as a playlist cannot skip a number.
+4. With fMP4 and DASH the CMAF packagers of the ladder also share one timeline: the same segment gets the same
+   decode time (`tfdt`) and the same availability start in every member.
+5. When the worker restarts, the manager flags the first PCR of the new worker in every rendition; the outputs close
+   their segment there and mark the next one as a discontinuity. A member whose timeline broke by no fault of its
+   own (a worker restart, an input switch) joins the newest epoch that knows its first segment, or that it continues
+   (at most four cells after its newest segment), else it opens a new epoch numbered above every number given out
+   (a new period in fMP4 and DASH). So a member that fails over to an unaligned backup numbers on in its own epoch
+   at about the pace of the others and joins their epoch again when it is back; numbers only grow. A gap an output
+   caused itself (it fell behind the stream bus) does not start an epoch.
+6. Outputs that split at SCTE-35 cues (`split_at_cues`) and outputs that do not cut differently around a cue, so
+   they are numbered apart (one `SegmentSync` per transcoder, segment length and `split_at_cues`); the validation
+   warns when the members of one ladder differ.
+
+**HLS.** `index.m3u8` of the ladder output becomes a multivariant playlist with one `EXT-X-STREAM-INF` per member
+(its own rendition first in the configuration, listed from the highest bandwidth down): `BANDWIDTH` is the peak and
+`AVERAGE-BANDWIDTH` the mean bit rate over the window, `CODECS`, `RESOLUTION` and `FRAME-RATE` come from the decoder
+configurations of the newest segments. With TS segments every variant is a TS media playlist with its audio muxed in
+(the ladder output's own media playlist is `media.m3u8`). With `container: "fmp4"` every variant is a member's video
+playlist and the audio renditions (every audio track and language) are those of the ladder output, shared through
+the group `aud`. Subtitle renditions are those of the ladder output. With `low_latency` every main media playlist of
+the ladder carries an `EXT-X-RENDITION-REPORT` for every other member; with `encryption` every member keeps its own
+keys, served below its `v/{stream}/key/` path.
+
+**DASH.** The manifest has one video adaptation set with `segmentAlignment="true"` and one representation per member
+(`id` `{stream}.{track key}`, files below `v/{stream}/`), on the ladder output's periods and timeline; the audio and
+text adaptation sets (one per track and language) are the ladder output's.
+
+**Members that are down** (stopped, no segments yet, codecs that cannot be remuxed) are left out of the playlist or
+manifest until they are back; their paths answer 404 meanwhile. An idle on-demand member is woken when the ladder is
+requested.
+
+**Validation.** Every variant must be another existing stream with an enabled output of the same type (HLS: also the
+same container), listed once. For DASH, the ladder stream and every variant must be renditions of the same
+transcoder with the same `segment_s` (else an error); for HLS a variant that is not (the untranscoded source, for
+example) is allowed with a warning: its keyframes and segments are not aligned with the others, which players
+tolerate with a short stall when they switch to or from it. A transcoder whose renditions are in a ladder must not
+use `open_gop`.
+
+Limits: HTTP push uploads the ladder output's own files only (the members can push theirs from their own outputs);
+the ladder membership (grid cuts, shared numbering) follows the stream's first input at the time its outputs start,
+and while a member runs on an unaligned backup its segments are not aligned with the others; a member with several
+matching outputs is served from the one with the first path in sort order; AV1 renditions are not part of this
+wave.
+
+Tests: `crates/gammity-segment/src/cutter_grid_tests.rs` (grid cuts with other start times, frame rates and
+chunking, over the wrap and after a discontinuity), `cmaf/anchor_tests.rs` (shared timeline and periods),
+`crates/gammity-output/src/sync.rs` (numbering), `crates/gammity-output/src/ladder_tests.rs` (TS, fMP4, low-latency,
+encrypted and DASH ladders: aligned numbers, durations and start times, the playlist and manifest goldens, one
+session for all variants, a variant that goes down and comes back), `crates/gammity-config/tests/ladder.rs`
+(validation) and the VM end-to-end test `crates/gammity/tests/abr_ladder_e2e.rs` (a real ffmpeg 3-rendition ladder:
+equal segment boundaries, sequence numbers and program date times in every media playlist; ffprobe and
+`ffmpeg -i master.m3u8 -map 0 -c copy` read every variant of the playlist and the manifest). Switching under
+throttling in hls.js and Shaka is checked by hand: open the master playlist in the hls.js demo page and the manifest
+in the Shaka demo, throttle the browser's network to a rate between two renditions and watch the level switch
+without a stall.

@@ -7549,6 +7549,13 @@
               "const": "hls",
               "type": "string"
             },
+            "variants": {
+              "description": "ABR ladder: ids of streams whose HLS output (same container) is offered in this\noutput's multivariant playlist next to this stream's own rendition, ordered by\nmeasured bandwidth. Their playlists and segments are served below this output's path\n(`{path}/v/{stream}/...`) with this output's access check and session. Meant for the\nrenditions of one transcoder, whose keyframes and segments are aligned; another\nstream (the untranscoded source) is allowed but not aligned. Default: none.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "window": {
               "default": 5,
               "description": "Number of segments in the playlist.",
@@ -7628,6 +7635,13 @@
             "type": {
               "const": "dash",
               "type": "string"
+            },
+            "variants": {
+              "description": "ABR ladder: ids of streams whose DASH output is offered as further representations\nof this manifest's video adaptation set (`{path}/v/{stream}/...`, this output's access\ncheck and session). They and this stream must be renditions of the same transcoder.\nDefault: none.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             },
             "window": {
               "default": 5,

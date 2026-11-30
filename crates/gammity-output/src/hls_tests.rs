@@ -1736,6 +1736,10 @@ impl LlEndpoint {
             gate: None,
             cipher: None,
             part_target_90k: Some(45_000),
+            registry: play.hls().clone(),
+            variants: Vec::new(),
+            container: HlsContainer::Ts,
+            ts_info: Arc::default(),
         });
         Self { ep, cancel, play }
     }
@@ -1748,6 +1752,7 @@ impl LlEndpoint {
             duration_90k: 45_000,
             independent: index == 0,
             discontinuity: false,
+            segment_start_pts: None,
         });
     }
 
@@ -2092,6 +2097,7 @@ async fn low_latency_status_follows_the_longest_part() {
         duration_90k: 48_600, // 540 ms: a frame over
         independent: true,
         discontinuity: false,
+        segment_start_pts: None,
     });
     assert_eq!(
         ll.ep.low_latency_status(),

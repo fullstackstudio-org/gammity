@@ -108,6 +108,7 @@ use gammity_core::{
     Output, OutputCtx, OutputError, OutputFactory, OutputId, OutputStatus, RecvError,
     SessionProtocol, StreamId,
 };
+use gammity_segment::ladder::{self, VariantInfo};
 use gammity_segment::subtitles::{Selection, SubtitlePipeline, SubtitleStore, webvtt};
 use gammity_segment::{
     CmafStore, CmafStoreConfig, Cut, Cutter, CutterConfig, HlsKey, KeyDeriver, LiveEdge, PTS_HZ,
@@ -126,6 +127,7 @@ use crate::segmented::{
     srt_download, subtitle_pipeline, subtitle_selection, subtitle_store, ts_window,
     valid_subtitle_name, valid_track_key,
 };
+use crate::sync::{LadderNumbering, SegmentSync};
 use crate::{OutputBuildError, PlayRegistry};
 use gammity_segment::scte35::HlsMarkers;
 
@@ -309,6 +311,8 @@ pub enum HlsResource {
     FragmentPart(String, u64, u32),
     /// `key/{period}.key`: the AES-128 key of a period (outputs with `encryption`).
     Key(u64),
+    /// `v/{stream}/...`: a resource of variant `stream` of an ABR ladder (`variants`).
+    Variant(String, Box<HlsResource>),
 }
 
 impl HlsResource {
@@ -316,10 +320,32 @@ impl HlsResource {
     /// on-demand output).
     #[must_use]
     pub fn is_playlist(&self) -> bool {
-        matches!(
-            self,
-            Self::Playlist | Self::TsMedia | Self::MediaPlaylist(_)
-        )
+        match self {
+            Self::Playlist | Self::TsMedia | Self::MediaPlaylist(_) => true,
+            Self::Variant(_, inner) => inner.is_playlist(),
+            _ => false,
+        }
+    }
+
+    /// Parses what follows `v/` below a base path: `{stream}/{name}` or
+    /// `{stream}/{track}/{name}` (a resource of a variant of a ladder).
+    #[must_use]
+    pub fn parse_variant(rest: &str) -> Option<Self> {
+        let (stream, rest) = rest.split_once('/')?;
+        let valid = !stream.is_empty()
+            && stream.len() <= 64
+            && stream
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.');
+        if !valid {
+            return None;
+        }
+        let inner = match rest.split_once('/') {
+            None => Self::parse(rest)?,
+            Some((track, name)) if !name.contains('/') => Self::parse_nested(track, name)?,
+            Some(_) => return None,
+        };
+        Some(Self::Variant(stream.to_owned(), Box::new(inner)))
     }
 
     /// Parses the last path element.
@@ -461,6 +487,26 @@ pub struct HlsEndpoint {
     cipher: Option<Arc<SegmentCipher>>,
     /// The part target (90 kHz) of an output with `low_latency`.
     part_target_90k: Option<u64>,
+    /// Where the outputs of the variants are found.
+    registry: HlsRegistry,
+    /// Stream ids of the variants of an ABR ladder (`variants`).
+    variants: Vec<String>,
+    container: HlsContainer,
+    /// TS: the decoder configurations of the newest segments (codecs, resolution, frame
+    /// rate), for the multivariant playlist of a ladder.
+    ts_info: Arc<RwLock<Option<VariantInfo>>>,
+}
+
+/// The query string (without the `_HLS_` directives) appended to the URIs of rendition
+/// reports.
+fn report_suffix(client: &HlsClient) -> String {
+    client
+        .raw_query
+        .as_deref()
+        .and_then(strip_directives)
+        .filter(|q| !q.is_empty())
+        .map(|q| format!("?{q}"))
+        .unwrap_or_default()
 }
 
 impl HlsEndpoint {
@@ -557,7 +603,9 @@ impl HlsEndpoint {
         self.part_target_90k.is_some()
             && match (resource, &self.fmp4) {
                 (HlsResource::TsMedia, None) => true,
-                (HlsResource::Playlist, None) => self.subtitle_tracks().is_empty(),
+                (HlsResource::Playlist, None) => {
+                    self.subtitle_tracks().is_empty() && self.variants.is_empty()
+                }
                 (HlsResource::MediaPlaylist(name), Some(_)) => !name.starts_with("sub"),
                 _ => false,
             }
@@ -609,6 +657,11 @@ impl HlsEndpoint {
     /// Does nothing for an output that is not on demand. Call it once the request is
     /// admitted and before [`Self::serve`].
     pub async fn demand(&self, resource: &HlsResource) {
+        if let HlsResource::Variant(stream, inner) = resource
+            && let Some(member) = self.member(stream)
+        {
+            Box::pin(member.demand(inner)).await;
+        }
         if let Some(gate) = &self.gate {
             gate.touch();
             if resource.is_playlist() {
@@ -629,40 +682,240 @@ impl HlsEndpoint {
     /// complete. Everything else is answered at once, exactly as [`Self::serve`] does.
     /// Dropping the future (the client went away) ends the wait at once; nothing of the
     /// segment data is held while waiting.
+    ///
+    /// A resource of a variant (`v/{stream}/...`) is answered by that variant's output, with
+    /// this output's sessions; the main media playlists of a low-latency ladder get the
+    /// rendition reports of the other members.
     pub async fn serve_async(
+        &self,
+        resource: HlsResource,
+        client: HlsClient,
+        head: bool,
+    ) -> HlsReply {
+        let suffix = report_suffix(&client);
+        match resource {
+            HlsResource::Variant(stream, inner) => {
+                let Some(member) = self.member(&stream) else {
+                    return HlsReply::NotFound;
+                };
+                if matches!(*inner, HlsResource::Variant(..)) {
+                    return HlsReply::NotFound;
+                }
+                let main = member.ladder_media(&inner);
+                let reply =
+                    Box::pin(member.serve_async_with(*inner, client, head, &self.clients)).await;
+                self.with_reports(reply, main, Some(&stream), &suffix)
+            }
+            resource => {
+                let main = !self.variants.is_empty() && self.ladder_media(&resource);
+                let reply = self
+                    .serve_async_with(resource, client, head, &self.clients)
+                    .await;
+                self.with_reports(reply, main, None, &suffix)
+            }
+        }
+    }
+
+    /// Answers one request. `head` requests get the same answer but count no bytes. A
+    /// resource of a variant (`v/{stream}/...`) is answered by that variant's output, with
+    /// this output's sessions.
+    pub fn serve(&self, resource: HlsResource, client: HlsClient, head: bool) -> HlsReply {
+        let suffix = report_suffix(&client);
+        match resource {
+            HlsResource::Variant(stream, inner) => {
+                let Some(member) = self.member(&stream) else {
+                    return HlsReply::NotFound;
+                };
+                if matches!(*inner, HlsResource::Variant(..)) {
+                    return HlsReply::NotFound;
+                }
+                let main = member.ladder_media(&inner);
+                let reply = member.serve_with(*inner, client, head, &self.clients);
+                self.with_reports(reply, main, Some(&stream), &suffix)
+            }
+            resource => {
+                let main = !self.variants.is_empty() && self.ladder_media(&resource);
+                let reply = self.serve_with(resource, client, head, &self.clients);
+                self.with_reports(reply, main, None, &suffix)
+            }
+        }
+    }
+
+    /// The running output of variant `stream` of this ladder, if it is listed in
+    /// `variants` and runs.
+    fn member(&self, stream: &str) -> Option<Arc<HlsEndpoint>> {
+        if !self.variants.iter().any(|v| v == stream) {
+            return None;
+        }
+        self.registry.member(stream, self.container)
+    }
+
+    /// Whether `resource` is this output's main low-latency media playlist (the one a ladder
+    /// lists): TS: `media.m3u8`; fMP4: `video.m3u8`.
+    fn ladder_media(&self, resource: &HlsResource) -> bool {
+        self.part_target_90k.is_some()
+            && match (resource, &self.fmp4) {
+                (HlsResource::TsMedia, None) => true,
+                (HlsResource::MediaPlaylist(name), Some(_)) => name == "video",
+                _ => false,
+            }
+    }
+
+    /// The variants of this ladder that can be listed now (running, with segments), with
+    /// their stream ids, in the order of `variants`.
+    fn ladder_members(&self) -> Vec<(String, Arc<HlsEndpoint>)> {
+        self.variants
+            .iter()
+            .filter_map(|v| self.member(v).map(|m| (v.clone(), m)))
+            .filter(|(_, m)| {
+                // An idle on-demand variant starts when its ladder is watched.
+                if let Some(gate) = &m.gate {
+                    gate.touch();
+                }
+                m.can_answer() && !m.unsupported()
+            })
+            .collect()
+    }
+
+    fn unsupported(&self) -> bool {
+        self.fmp4.as_ref().is_some_and(|f| {
+            f.unsupported
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some()
+        })
+    }
+
+    /// Appends to a low-latency media playlist of the ladder (`main`) the rendition reports
+    /// of the other members' main playlists, relative to the playlist of member `from`
+    /// (`None`: this output's own).
+    fn with_reports(
+        &self,
+        reply: HlsReply,
+        main: bool,
+        from: Option<&str>,
+        suffix: &str,
+    ) -> HlsReply {
+        let HlsReply::Playlist(mut text) = reply else {
+            return reply;
+        };
+        if !main {
+            return HlsReply::Playlist(text);
+        }
+        let name = match &self.fmp4 {
+            None => hls_playlist::TS_MEDIA_PLAYLIST.to_owned(),
+            Some(_) => hls_playlist::cmaf_playlist_name("video"),
+        };
+        let mut reports = Vec::new();
+        if from.is_some() {
+            reports.extend(self.rendition_report(format!("../../{name}")));
+        }
+        for (stream, m) in self.ladder_members() {
+            if from == Some(stream.as_str()) {
+                continue;
+            }
+            let uri = match from {
+                Some(_) => format!("../{stream}/{name}"),
+                None => format!("v/{stream}/{name}"),
+            };
+            reports.extend(m.rendition_report(uri));
+        }
+        text.push_str(&hls_playlist::rendition_reports(&reports, suffix));
+        HlsReply::Playlist(text)
+    }
+
+    /// Where this output's main media playlist stands, as a rendition report under `uri`.
+    fn rendition_report(&self, uri: String) -> Option<hls_playlist::RenditionReport> {
+        let edge = self.live_edge(self.fmp4.as_ref().map(|_| "video"));
+        let (last_msn, last_part) = if edge.open_parts > 0 {
+            (edge.open_sequence, Some(edge.open_parts - 1))
+        } else {
+            (
+                edge.latest?,
+                edge.latest_parts.and_then(|n| n.checked_sub(1)),
+            )
+        };
+        Some(hls_playlist::RenditionReport {
+            uri,
+            last_msn,
+            last_part,
+        })
+    }
+
+    /// The variants of the multivariant playlist of a ladder: this output and its running
+    /// variants (`None` until this output has segments).
+    fn ladder_variants(&self) -> Option<Vec<ladder::LadderVariant>> {
+        let mut out = vec![self.ladder_variant("")?];
+        for (stream, m) in self.ladder_members() {
+            if let Some(v) = m.ladder_variant(&format!("v/{stream}/")) {
+                out.push(v);
+            }
+        }
+        Some(out)
+    }
+
+    /// This output as a variant of a ladder, its playlist below `prefix`.
+    fn ladder_variant(&self, prefix: &str) -> Option<ladder::LadderVariant> {
+        match &self.fmp4 {
+            None => {
+                let segments = self.store.playlist_segments();
+                (segments.len() >= MIN_SEGMENTS).then(|| {
+                    ladder::ts_variant(
+                        format!("{prefix}{}", hls_playlist::TS_MEDIA_PLAYLIST),
+                        &segments,
+                        self.ts_info
+                            .read()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .clone(),
+                    )
+                })
+            }
+            Some(fmp4) => {
+                let segments = ready_segments(&fmp4.store, MIN_SEGMENTS)?;
+                ladder::cmaf_variant(prefix, &segments)
+            }
+        }
+    }
+
+    /// [`Self::serve_async`] of a resource of this endpoint, with the sessions of `clients`
+    /// (this output's own, or those of the ladder output that serves it as a variant).
+    async fn serve_async_with(
         &self,
         resource: HlsResource,
         mut client: HlsClient,
         head: bool,
+        clients: &ClientSessions,
     ) -> HlsReply {
         if self.cancel.is_cancelled() {
             return HlsReply::NotFound;
         }
         if self.part_target_90k.is_none() {
-            return self.serve(resource, client, head);
+            return self.serve_with(resource, client, head, clients);
         }
         match resource {
             HlsResource::Part(sequence, index) if self.fmp4.is_none() => {
-                return self.serve_part(sequence, index, client, head).await;
+                return self
+                    .serve_part(sequence, index, client, head, clients)
+                    .await;
             }
             HlsResource::FragmentPart(key, sequence, index) if self.fmp4.is_some() => {
                 return self
-                    .serve_cmaf_part(key, sequence, index, client, head)
+                    .serve_cmaf_part(key, sequence, index, client, head, clients)
                     .await;
             }
             _ => {}
         }
         if !resource.is_playlist() {
-            return self.serve(resource, client, head);
+            return self.serve_with(resource, client, head, clients);
         }
         let directives = BlockingRequest::parse(client.raw_query.as_deref());
         client.raw_query = client.raw_query.as_deref().and_then(strip_directives);
         if !self.is_low_latency_media(&resource) {
-            return self.serve(resource, client, head);
+            return self.serve_with(resource, client, head, clients);
         }
         let request = match directives {
             Ok(Some(request)) => request,
-            Ok(None) => return self.serve(resource, client, head),
+            Ok(None) => return self.serve_with(resource, client, head, clients),
             Err(reason) => return HlsReply::BadRequest(reason),
         };
         let track = match &resource {
@@ -676,17 +929,17 @@ impl HlsEndpoint {
                 "_HLS_msn is more than two segments ahead of the live edge",
             );
         }
-        if let Some(reply) = self.closed_session(&client) {
+        if let Some(reply) = self.closed_session(&client, clients) {
             return reply;
         }
         let track = track.map(str::to_owned);
         match self
-            .wait_for(&client, track.as_deref(), |e| {
+            .wait_for(&client, clients, track.as_deref(), |e| {
                 request.reached(e) && self.can_answer()
             })
             .await
         {
-            WaitEnd::Reached => self.serve(resource, client, head),
+            WaitEnd::Reached => self.serve_with(resource, client, head, clients),
             WaitEnd::Stopped => HlsReply::NotFound,
             WaitEnd::TimedOut => HlsReply::BlockTimeout,
             WaitEnd::Busy => HlsReply::TooManyWaiters,
@@ -700,15 +953,16 @@ impl HlsEndpoint {
         index: u32,
         client: HlsClient,
         head: bool,
+        clients: &ClientSessions,
     ) -> HlsReply {
         let edge = self.store.live_edge();
         if edge.open_sequence == sequence && edge.open_parts == index {
-            if let Some(reply) = self.closed_session(&client) {
+            if let Some(reply) = self.closed_session(&client, clients) {
                 return reply;
             }
             // Done once the part exists, or the segment closed without it (then a 404).
             match self
-                .wait_for(&client, None, |e| {
+                .wait_for(&client, clients, None, |e| {
                     e.open_sequence != sequence || e.open_parts > index
                 })
                 .await
@@ -719,7 +973,7 @@ impl HlsEndpoint {
                 WaitEnd::Busy => return HlsReply::TooManyWaiters,
             }
         }
-        self.serve(HlsResource::Part(sequence, index), client, head)
+        self.serve_with(HlsResource::Part(sequence, index), client, head, clients)
     }
 
     /// A part of an fMP4 track (`{key}/{sequence}.{part}.m4s`); the hinted one (the track's
@@ -731,6 +985,7 @@ impl HlsEndpoint {
         index: u32,
         client: HlsClient,
         head: bool,
+        clients: &ClientSessions,
     ) -> HlsReply {
         let Some(name) = self.fmp4.as_ref().and_then(|f| {
             let period = f.store.period_of(&key)?;
@@ -740,11 +995,11 @@ impl HlsEndpoint {
         };
         let edge = self.live_edge(Some(&name));
         if edge.open_sequence == sequence && edge.open_parts == index {
-            if let Some(reply) = self.closed_session(&client) {
+            if let Some(reply) = self.closed_session(&client, clients) {
                 return reply;
             }
             match self
-                .wait_for(&client, Some(&name), |e| {
+                .wait_for(&client, clients, Some(&name), |e| {
                     e.open_sequence != sequence || e.open_parts > index
                 })
                 .await
@@ -755,17 +1010,18 @@ impl HlsEndpoint {
                 WaitEnd::Busy => return HlsReply::TooManyWaiters,
             }
         }
-        self.serve(
+        self.serve_with(
             HlsResource::FragmentPart(key, sequence, index),
             client,
             head,
+            clients,
         )
     }
 
     /// `SessionClosed` for a client whose session an administrator closed (marking a known
     /// client as seen: a blocking request is activity).
-    fn closed_session(&self, client: &HlsClient) -> Option<HlsReply> {
-        matches!(self.clients.touch_existing(client), KnownClient::Closed)
+    fn closed_session(&self, client: &HlsClient, clients: &ClientSessions) -> Option<HlsReply> {
+        matches!(clients.touch_existing(client), KnownClient::Closed)
             .then_some(HlsReply::SessionClosed)
     }
 
@@ -776,6 +1032,7 @@ impl HlsEndpoint {
     async fn wait_for(
         &self,
         client: &HlsClient,
+        clients: &ClientSessions,
         track: Option<&str>,
         done: impl Fn(&LiveEdge) -> bool,
     ) -> WaitEnd {
@@ -784,7 +1041,7 @@ impl HlsEndpoint {
         if done(&self.live_edge(track)) {
             return WaitEnd::Reached;
         }
-        let Some(_waiting) = self.clients.begin_wait(client, self.store.config().window) else {
+        let Some(_waiting) = clients.begin_wait(client, self.store.config().window) else {
             return WaitEnd::Busy;
         };
         let deadline = tokio::time::Instant::now() + self.block_timeout();
@@ -805,8 +1062,15 @@ impl HlsEndpoint {
         }
     }
 
-    /// Answers one request. `head` requests get the same answer but count no bytes.
-    pub fn serve(&self, resource: HlsResource, client: HlsClient, head: bool) -> HlsReply {
+    /// [`Self::serve`] of a resource of this endpoint, with the sessions of `clients` (this
+    /// output's own, or those of the ladder output that serves this one as a variant).
+    fn serve_with(
+        &self,
+        resource: HlsResource,
+        client: HlsClient,
+        head: bool,
+        clients: &ClientSessions,
+    ) -> HlsReply {
         if self.cancel.is_cancelled() {
             return HlsReply::NotFound;
         }
@@ -814,7 +1078,7 @@ impl HlsEndpoint {
             gate.touch();
         }
         if let HlsResource::Key(period) = resource {
-            return self.serve_key(period, &client, head);
+            return self.serve_key(period, &client, head, clients);
         }
         let reply = match &self.fmp4 {
             None => self.serve_ts(&resource, &client),
@@ -830,15 +1094,15 @@ impl HlsEndpoint {
         ) {
             return reply;
         }
-        let Some(session) = self.clients.touch(client) else {
+        let Some(session) = clients.touch(client) else {
             return HlsReply::SessionClosed;
         };
         if !head {
             match &reply {
-                HlsReply::Segment { len, .. } => self.clients.sent(&session, *len),
-                HlsReply::Mp4(data) => self.clients.sent(&session, data.len()),
+                HlsReply::Segment { len, .. } => clients.sent(&session, *len),
+                HlsReply::Mp4(data) => clients.sent(&session, data.len()),
                 HlsReply::WebVtt(text) | HlsReply::Srt(text) => {
-                    self.clients.sent(&session, text.len());
+                    clients.sent(&session, text.len());
                 }
                 _ => {}
             }
@@ -848,7 +1112,13 @@ impl HlsEndpoint {
 
     /// The key of `period`, if a kept segment uses it. Counts towards the client's session
     /// (16 bytes) without opening one.
-    fn serve_key(&self, period: u64, client: &HlsClient, head: bool) -> HlsReply {
+    fn serve_key(
+        &self,
+        period: u64,
+        client: &HlsClient,
+        head: bool,
+        clients: &ClientSessions,
+    ) -> HlsReply {
         let Some(cipher) = &self.cipher else {
             return HlsReply::NotFound;
         };
@@ -860,10 +1130,10 @@ impl HlsEndpoint {
             return HlsReply::NotFound;
         }
         let key = cipher.key(period);
-        match self.clients.touch_existing(client) {
+        match clients.touch_existing(client) {
             KnownClient::Closed => return HlsReply::SessionClosed,
             KnownClient::Live(session) if !head => {
-                self.clients.sent(&session, key.as_bytes().len());
+                clients.sent(&session, key.as_bytes().len());
             }
             KnownClient::Live(_) | KnownClient::Unknown => {}
         }
@@ -943,6 +1213,15 @@ impl HlsEndpoint {
                 let subs = self.subtitle_tracks();
                 if segments.len() < MIN_SEGMENTS {
                     self.not_ready()
+                } else if *resource == HlsResource::Playlist && !self.variants.is_empty() {
+                    match self.ladder_variants() {
+                        Some(variants) => HlsReply::Playlist(ladder::render_ts_master(
+                            variants,
+                            &subs,
+                            &client.uri_suffix(),
+                        )),
+                        None => self.not_ready(),
+                    }
                 } else if *resource == HlsResource::Playlist && !subs.is_empty() {
                     HlsReply::Playlist(hls_playlist::render_ts_master(
                         &segments,
@@ -1012,6 +1291,21 @@ impl HlsEndpoint {
             return HlsReply::Unsupported(reason);
         }
         match resource {
+            HlsResource::Playlist if !self.variants.is_empty() => {
+                match (
+                    ready_segments(&fmp4.store, MIN_SEGMENTS),
+                    self.ladder_variants(),
+                ) {
+                    (Some(own), Some(variants)) => ladder::render_cmaf_master(
+                        &own,
+                        variants,
+                        &self.subtitle_tracks(),
+                        &client.uri_suffix(),
+                    )
+                    .map_or_else(|| self.not_ready(), HlsReply::Playlist),
+                    _ => self.not_ready(),
+                }
+            }
             HlsResource::Playlist => match ready_segments(&fmp4.store, MIN_SEGMENTS) {
                 Some(segments) => match segments.last() {
                     Some(latest) => HlsReply::Playlist(hls_playlist::render_cmaf_master(
@@ -1059,7 +1353,8 @@ impl HlsEndpoint {
             | HlsResource::TsMedia
             | HlsResource::WebVtt(..)
             | HlsResource::Srt(_)
-            | HlsResource::Key(_) => HlsReply::NotFound,
+            | HlsResource::Key(_)
+            | HlsResource::Variant(..) => HlsReply::NotFound,
         }
     }
 
@@ -1190,7 +1485,7 @@ impl PushSource for HlsEndpoint {
                         keys.push(p);
                     }
                 }
-                if !self.subtitle_tracks().is_empty() {
+                if !self.subtitle_tracks().is_empty() || !self.variants.is_empty() {
                     playlists.push(HlsResource::TsMedia);
                 }
             }
@@ -1304,9 +1599,41 @@ impl HlsRegistry {
         {
             return Some((endpoint, resource));
         }
-        let (base, track) = head.rsplit_once('/')?;
-        let resource = HlsResource::parse_nested(track, name)?;
-        Some((self.endpoint(base)?, resource))
+        if let Some((base, track)) = head.rsplit_once('/')
+            && let Some(resource) = HlsResource::parse_nested(track, name)
+            && let Some(endpoint) = self.endpoint(base)
+        {
+            return Some((endpoint, resource));
+        }
+        // A resource of a variant of a ladder: `{base}/v/{stream}/...`.
+        let mut from = path.len();
+        while let Some(at) = path[..from].rfind("/v/") {
+            if let Some(endpoint) = self.endpoint(&path[..at])
+                && !endpoint.variants.is_empty()
+                && let Some(resource) = HlsResource::parse_variant(&path[at + 3..])
+            {
+                return Some((endpoint, resource));
+            }
+            from = at;
+        }
+        None
+    }
+
+    /// The running output of stream `stream` with segments in `container`: a member of a
+    /// ladder whose playlist lists it as a variant.
+    pub fn member(&self, stream: &str, container: HlsContainer) -> Option<Arc<HlsEndpoint>> {
+        let map = self
+            .endpoints
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut found: Vec<&Arc<HlsEndpoint>> = map
+            .values()
+            .filter(|e| {
+                e.stream.as_str() == stream && e.container == container && !e.cancel.is_cancelled()
+            })
+            .collect();
+        found.sort_by(|a, b| a.base.cmp(&b.base));
+        found.first().map(|e| Arc::clone(e))
     }
 
     /// The endpoint registered at exactly this base path.
@@ -1408,9 +1735,22 @@ pub struct HlsFactory {
     push_stats: Arc<PushStats>,
     /// The part target of an output with `low_latency`.
     part: Option<Duration>,
+    /// The output of a rendition of a transcoder: grid cuts and the ladder's numbering.
+    ladder: Option<SegmentSync>,
+    /// Stream ids of the variants (`variants`).
+    variants: Vec<String>,
 }
 
 impl HlsFactory {
+    /// Makes the output a member of an ABR ladder (AD-36): it cuts in grid mode and numbers
+    /// its segments (and, with fMP4, places them on the timeline) with `sync`, shared by the
+    /// outputs of the other renditions of the same transcoder.
+    #[must_use]
+    pub fn with_ladder(mut self, sync: Option<SegmentSync>) -> Self {
+        self.ladder = sync;
+        self
+    }
+
     /// Validates the output configuration of stream `stream_id` and builds the factory. An
     /// output with `encryption` loads (or creates) the key secret of `registry` here.
     pub fn new(
@@ -1462,6 +1802,8 @@ impl HlsFactory {
                 .low_latency
                 .as_ref()
                 .map(|ll| Duration::from_millis(u64::from(ll.part_ms))),
+            ladder: None,
+            variants: cfg.variants.clone(),
         })
     }
 
@@ -1494,6 +1836,14 @@ struct HlsRun {
     pipeline: Option<CmafPipeline>,
     subs: Option<SubtitlePipeline>,
     ads: Option<AdMarkers>,
+    /// TS output of a ladder member: the shared numbering and this output's state in it.
+    ladder: Option<(SegmentSync, LadderNumbering)>,
+    /// The segment in progress already has its number (its first part was stored).
+    numbered: bool,
+    /// The segment in progress is a partial one of a ladder member: it is left out.
+    skip: bool,
+    /// Where the decoder configurations of the TS segments go (ladder playlists).
+    ts_info: Arc<RwLock<Option<VariantInfo>>>,
 }
 
 impl HlsRun {
@@ -1503,6 +1853,7 @@ impl HlsRun {
         sub_store: Option<&Arc<SubtitleStore>>,
         ad_timeline: Option<&SharedTimeline>,
         resume: CmafResume,
+        ts_info: Arc<RwLock<Option<VariantInfo>>>,
     ) -> Self {
         let mut subs = subtitle_pipeline(f.subtitles.as_ref(), sub_store, &f.stream);
         let mut ads = ad_timeline.map(|t| AdMarkers::resume(t.clone(), f.split_at_cues));
@@ -1516,18 +1867,81 @@ impl HlsRun {
             )
             .with_subtitles(subs.take())
             .with_ad_markers(ads.take())
+            .with_ladder(f.ladder.clone())
         });
         let mut cutter_cfg = CutterConfig::new(Duration::from_secs(u64::from(f.segment_s)));
         if let Some(part) = f.part.filter(|_| pipeline.is_none()) {
             cutter_cfg = cutter_cfg.with_part(part);
         }
+        if f.ladder.is_some() {
+            cutter_cfg = cutter_cfg.with_grid();
+        }
         Self {
             cuts: cutter_cfg.part.map(|_| Vec::new()),
             cutter: Cutter::new(cutter_cfg),
             finished: Vec::new(),
+            ladder: f
+                .ladder
+                .clone()
+                .filter(|_| pipeline.is_none())
+                .map(|s| (s, LadderNumbering::default())),
             pipeline,
             subs,
             ads,
+            numbered: false,
+            skip: false,
+            ts_info,
+        }
+    }
+
+    /// Numbers the TS segment that starts now (ladder members): its number comes from the
+    /// shared numbering, and the store moves on to it.
+    fn number(
+        ladder: &mut Option<(SegmentSync, LadderNumbering)>,
+        numbered: &mut bool,
+        skip: &mut bool,
+        store: &SegmentStore,
+        start_pts: Option<u64>,
+        discontinuity: bool,
+        duration_90k: u64,
+    ) {
+        if std::mem::replace(numbered, true) {
+            return;
+        }
+        if let Some((sync, numbering)) = ladder.as_mut() {
+            let next = store.next_sequence();
+            let now = std::time::SystemTime::now();
+            let started = now
+                .checked_sub(Duration::from_micros(duration_90k * 1_000_000 / PTS_HZ))
+                .unwrap_or(now);
+            let fresh = store.is_empty();
+            let a = numbering.number(sync, start_pts, discontinuity, next, fresh, started);
+            *skip = a.skip;
+            if a.gap {
+                store.mark_discontinuity();
+            }
+            if a.skip {
+                return;
+            }
+            store.align(a.sequence);
+            if let Some(time) = a.program_time {
+                store.set_program_time(time);
+            }
+        }
+    }
+
+    /// Notes the decoder configurations of a clear TS segment: for the first one and after
+    /// every discontinuity (the codecs can change only there).
+    fn note_info(&self, segment: &Segment) {
+        let known = self
+            .ts_info
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some();
+        if (!known || segment.discontinuity)
+            && let Some(info) = VariantInfo::from_ts(segment)
+        {
+            *self.ts_info.write().unwrap_or_else(PoisonError::into_inner) = Some(info);
         }
     }
 
@@ -1541,6 +1955,9 @@ impl HlsRun {
 
     /// Lost chunks: the cutter closes the segment in progress.
     fn discontinuity(&mut self) {
+        if let Some((_, numbering)) = self.ladder.as_mut() {
+            numbering.lagged();
+        }
         match self.cuts.as_mut() {
             Some(cuts) => self.cutter.discontinuity_cuts(cuts),
             None => self.cutter.discontinuity(&mut self.finished),
@@ -1553,26 +1970,53 @@ impl HlsRun {
             Some(p) => p.drain(status),
             None => {
                 // In the order the cutter reported them: a segment right after its last part.
-                if let Some(cuts) = self.cuts.as_mut() {
+                let mut cuts = self.cuts.take();
+                if let Some(cuts) = cuts.as_mut() {
                     for cut in cuts.drain(..) {
                         match cut {
                             Cut::Part(part) => {
-                                store.push_part(part);
+                                Self::number(
+                                    &mut self.ladder,
+                                    &mut self.numbered,
+                                    &mut self.skip,
+                                    store,
+                                    part.segment_start_pts,
+                                    part.discontinuity,
+                                    part.duration_90k,
+                                );
+                                if !self.skip {
+                                    store.push_part(part);
+                                }
                             }
-                            Cut::Segment(segment) => Self::store_segment(
-                                store,
-                                self.subs.as_mut(),
-                                self.ads.as_ref(),
-                                segment,
-                            ),
+                            Cut::Segment(segment) => self.finish_segment(store, segment),
                         }
                     }
                 }
-                for segment in self.finished.drain(..) {
-                    Self::store_segment(store, self.subs.as_mut(), self.ads.as_ref(), segment);
+                self.cuts = cuts;
+                for segment in std::mem::take(&mut self.finished) {
+                    self.finish_segment(store, segment);
                 }
             }
         }
+    }
+
+    /// A finished TS segment: numbered (ladder), noted (codecs) and stored.
+    fn finish_segment(&mut self, store: &SegmentStore, segment: Segment) {
+        Self::number(
+            &mut self.ladder,
+            &mut self.numbered,
+            &mut self.skip,
+            store,
+            segment.start_pts,
+            segment.discontinuity,
+            segment.duration_90k,
+        );
+        self.numbered = false;
+        if std::mem::take(&mut self.skip) {
+            return;
+        }
+        self.note_info(&segment);
+        Self::store_segment(store, self.subs.as_mut(), self.ads.as_ref(), segment);
     }
 
     fn store_segment(
@@ -1662,6 +2106,10 @@ impl Output for HlsTask {
             part_target_90k: f
                 .part
                 .map(|p| u64::try_from(p.as_micros()).unwrap_or(u64::MAX) * PTS_HZ / 1_000_000),
+            registry: f.registry.hls().clone(),
+            variants: f.variants.clone(),
+            container: f.container,
+            ts_info: Arc::default(),
             clients: ClientSessions::new(
                 f.stream.clone(),
                 f.output.clone(),
@@ -1702,6 +2150,7 @@ impl Output for HlsTask {
                 sub_store.as_ref(),
                 ad_timeline.as_ref(),
                 resume,
+                Arc::clone(&endpoint.ts_info),
             )
         };
         let mut resume = CmafResume::default();

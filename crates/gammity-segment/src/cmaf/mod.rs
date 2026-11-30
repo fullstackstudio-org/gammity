@@ -572,6 +572,87 @@ impl Track {
     }
 }
 
+/// The timeline shared by the packagers of the members of an ABR ladder (AD-36); see
+/// [`Packager::with_anchor`]. Cheap to clone; clones share state.
+#[derive(Debug, Clone, Default)]
+pub struct TimelineAnchor(Arc<std::sync::Mutex<AnchorPoints>>);
+
+/// Epochs whose mapping a [`TimelineAnchor`] keeps (members that lag behind a worker restart
+/// still find theirs).
+const ANCHOR_EPOCHS: usize = 8;
+
+impl TimelineAnchor {
+    fn lock(&self) -> std::sync::MutexGuard<'_, AnchorPoints> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The shared availability start time, once a member finished a segment.
+    pub fn availability_start(&self) -> Option<SystemTime> {
+        self.lock().availability_start
+    }
+}
+
+#[derive(Debug, Default)]
+struct AnchorPoints {
+    /// The mapping of the newest epochs.
+    epochs: Vec<AnchorPoint>,
+    availability_start: Option<SystemTime>,
+}
+
+impl AnchorPoints {
+    /// The place on the timeline of raw DTS `dts` of `epoch`, if that epoch is known. The
+    /// reference moves on to the newest placed timestamp, so two timestamps are never
+    /// compared over more than the distance between members (not over the whole epoch,
+    /// which may run for longer than half the 33-bit clock).
+    fn follow(&mut self, epoch: u64, dts: u64) -> Option<i64> {
+        let p = self.epochs.iter_mut().find(|p| p.epoch == epoch)?;
+        let target = p.at + wrap_delta(dts, p.dts);
+        if target > p.at {
+            p.dts = dts;
+            p.at = target;
+        }
+        Some(target)
+    }
+
+    /// Adds the mapping of a new epoch, forgetting the lowest epoch beyond
+    /// [`ANCHOR_EPOCHS`].
+    fn insert(&mut self, point: AnchorPoint) {
+        if self.epochs.len() >= ANCHOR_EPOCHS
+            && let Some(i) = self
+                .epochs
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, p)| p.epoch)
+                .map(|(i, _)| i)
+        {
+            self.epochs.remove(i);
+        }
+        self.epochs.push(point);
+    }
+}
+
+/// Where a source timestamp of one epoch lies on the shared timeline.
+#[derive(Debug, Clone, Copy)]
+struct AnchorPoint {
+    epoch: u64,
+    /// Raw 33-bit DTS.
+    dts: u64,
+    /// Its place on the timeline (90 kHz).
+    at: i64,
+}
+
+/// `to - from` on the 33-bit clock, within half the clock range either way.
+fn wrap_delta(to: u64, from: u64) -> i64 {
+    let d = to.wrapping_sub(from) % WRAP;
+    if d >= WRAP / 2 {
+        d as i64 - WRAP as i64
+    } else {
+        d as i64
+    }
+}
+
 /// Unwraps 33-bit timestamps and maps them onto the continuous timeline.
 #[derive(Debug, Default)]
 struct Clock {
@@ -599,6 +680,15 @@ impl Clock {
         self.last_raw = Some(raw);
         self.last_unwrapped = u;
         u
+    }
+
+    /// A copy to try mappings on without moving this clock's unwrap state.
+    fn probe(&self) -> Self {
+        Self {
+            last_raw: self.last_raw,
+            last_unwrapped: self.last_unwrapped,
+            offset: self.offset,
+        }
     }
 
     /// Timeline time of `raw`.
@@ -693,6 +783,14 @@ pub struct Packager {
     open: Option<OpenSegment>,
     /// Low latency: the `mfhd` sequence number of the latest part's chunks.
     chunk_number: u32,
+    /// The timeline shared with the other packagers of an ABR ladder.
+    anchor: Option<TimelineAnchor>,
+    /// The ladder epoch of the segments being packaged ([`Self::set_epoch`]).
+    epoch: u64,
+    /// The epoch of the last segment placed on the timeline.
+    seen_epoch: Option<u64>,
+    /// The next segment starts a new period ([`Self::force_period`]).
+    force_next_period: bool,
 }
 
 impl Packager {
@@ -715,7 +813,33 @@ impl Packager {
             timeline_end: None,
             open: None,
             chunk_number: 0,
+            anchor: None,
+            epoch: 0,
+            seen_epoch: None,
+            force_next_period: false,
         }
+    }
+
+    /// Makes the next segment start a new period: the output left media out before it (an
+    /// ABR ladder member catching up with the shared numbering), which a player must see as
+    /// a break.
+    pub fn force_period(&mut self) {
+        self.force_next_period = true;
+    }
+
+    /// Shares the timeline (and the availability start time) with the other packagers of
+    /// an ABR ladder (AD-36): segments that start at the same source timestamps get the same
+    /// decode times in every member, so their media segments line up for HLS and DASH.
+    #[must_use]
+    pub fn with_anchor(mut self, anchor: TimelineAnchor) -> Self {
+        self.anchor = Some(anchor);
+        self
+    }
+
+    /// The ladder epoch of the next segments (it moves on when the transcoder's worker
+    /// restarts); a new epoch starts a new period, at the same segment in every member.
+    pub fn set_epoch(&mut self, epoch: u64) {
+        self.epoch = epoch;
     }
 
     /// Continues the timeline of an earlier packager (an output that stopped and started
@@ -938,7 +1062,46 @@ impl Packager {
     /// wall clock when the timeline fell behind it. `first_90k` is how long the segment (or
     /// its first part) lasts, `now` when it ended. Returns true when the timeline jumped to
     /// the wall clock (a new period is due).
+    ///
+    /// With a shared [`TimelineAnchor`] (ABR ladders) the timeline of every packager of the
+    /// ladder is the same function of the source timestamps: the first packager to place a
+    /// segment of an epoch decides as above and publishes the mapping; every other one (and
+    /// every later segment of that epoch) follows it. A new epoch starts a new period.
     fn place_timeline(&mut self, anchor: usize, first_90k: u64, now: SystemTime) -> bool {
+        let forced = std::mem::take(&mut self.force_next_period);
+        self.place_shared_timeline(anchor, first_90k, now) || forced
+    }
+
+    fn place_shared_timeline(&mut self, anchor: usize, first_90k: u64, now: SystemTime) -> bool {
+        let Some(shared) = self.anchor.clone() else {
+            return self.place_own_timeline(anchor, first_90k, now);
+        };
+        let anchor_dts = self.tracks[anchor].samples[0].dts;
+        let new_epoch = self.seen_epoch.is_some_and(|e| e != self.epoch);
+        self.seen_epoch = Some(self.epoch);
+        let mut points = shared.lock();
+        if let Some(ast) = points.availability_start {
+            self.availability_start = Some(ast);
+        }
+        if let Some(target) = points.follow(self.epoch, anchor_dts) {
+            let mut probe = self.clock.probe();
+            if self.rebase || probe.map(anchor_dts) != target {
+                self.clock.rebase(anchor_dts, target);
+                self.rebase = false;
+            }
+            return new_epoch;
+        }
+        let force = self.place_own_timeline(anchor, first_90k, now) || new_epoch;
+        let at = self.clock.probe().map(anchor_dts);
+        points.insert(AnchorPoint {
+            epoch: self.epoch,
+            dts: anchor_dts,
+            at,
+        });
+        force
+    }
+
+    fn place_own_timeline(&mut self, anchor: usize, first_90k: u64, now: SystemTime) -> bool {
         let anchor_dts = self.tracks[anchor].samples[0].dts;
         let mut force_period = false;
         let previous_end_90k = {
@@ -1051,10 +1214,17 @@ impl Packager {
     /// Notes the end of a finished segment and returns the availability start time.
     fn segment_done(&mut self, start_90k: u64, duration_90k: u64, now: SystemTime) -> SystemTime {
         self.timeline_end = Some((start_90k + duration_90k) as i64);
-        *self.availability_start.get_or_insert_with(|| {
+        let ast = *self.availability_start.get_or_insert_with(|| {
             let end = Duration::from_micros((start_90k + duration_90k) * 1_000_000 / PTS_HZ);
             now.checked_sub(end).unwrap_or(now)
-        })
+        });
+        if let Some(shared) = &self.anchor {
+            // The first availability start of the ladder is the one of every member.
+            let ast = *shared.lock().availability_start.get_or_insert(ast);
+            self.availability_start = Some(ast);
+            return ast;
+        }
+        ast
     }
 
     fn build(&mut self, segment: &Segment, sequence: u64, now: SystemTime) -> Packaged {
@@ -1682,3 +1852,7 @@ impl Run {
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "anchor_tests.rs"]
+mod anchor_tests;

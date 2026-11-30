@@ -32,6 +32,7 @@ pub mod cutter;
 pub mod demux;
 pub mod grab;
 pub mod hls_playlist;
+pub mod ladder;
 #[cfg(any(test, feature = "test-util"))]
 pub mod mp4check;
 pub mod mpd;
@@ -45,7 +46,8 @@ pub mod testing;
 pub use cmaf::thumb::{ThumbError, keyframe_mp4};
 pub use cmaf::{
     CmafChunk, CmafPart, CmafPartWindow, CmafSegment, CmafSegmentParts, CmafStore, CmafStoreConfig,
-    Packaged, Packager, PackagerConfig, PackagerResume, PartOutcome, PartPackaged, TrackChunk,
+    Packaged, Packager, PackagerConfig, PackagerResume, PartOutcome, PartPackaged, TimelineAnchor,
+    TrackChunk,
 };
 pub use crypto::{HlsKey, KeyDeriver, SegmentCipher};
 pub use cutter::{Cut, Cutter, CutterConfig, PTS_HZ, Part, Segment};

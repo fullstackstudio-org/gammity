@@ -55,6 +55,7 @@ mod sap;
 mod segmented;
 mod srt;
 pub mod subtitle_insert;
+pub mod sync;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
 mod udp;
@@ -91,6 +92,7 @@ pub use rtmp::{RtmpOutputFactory, RtmpOutputStats};
 pub use rtp::{RtpHeader, parse_rtp};
 pub use segmented::{ClientSessions, KnownClient, SegmentAdmission, SegmentClient};
 pub use srt::{SrtOutputFactory, SrtOutputStats};
+pub use sync::{Ladder, Numbered, SegmentSync, SyncCursor};
 pub use udp::{UdpOutputFactory, UdpOutputStats, warn_without_kernel_pacing};
 
 /// Errors when building an output factory from configuration.
@@ -115,17 +117,47 @@ pub fn factory_for(
     output: &Output,
     play: &PlayRegistry,
 ) -> Result<Arc<dyn OutputFactory>, OutputBuildError> {
-    factory_with_name(stream_id, None, output, play)
+    factory_with_name(stream_id, None, None, output, play)
 }
 
 /// Like [`factory_for`], with the whole stream: its `name` becomes the SAP session name of
-/// UDP outputs with `sap` (default: the stream id).
+/// UDP outputs with `sap` (default: the stream id), and the HLS and DASH outputs of a stream
+/// fed by a transcoder (its first input by priority is a `transcode` input) are members of
+/// that transcoder's ABR ladder: grid cuts and shared numbering (AD-36).
 pub fn factory_for_stream(
     stream: &Stream,
     output: &Output,
     play: &PlayRegistry,
 ) -> Result<Arc<dyn OutputFactory>, OutputBuildError> {
-    factory_with_name(&stream.id, stream.name.as_deref(), output, play)
+    factory_with_name(
+        &stream.id,
+        stream.name.as_deref(),
+        ladder_transcoder(stream),
+        output,
+        play,
+    )
+}
+
+/// The transcoder that feeds `stream`: the one of its first enabled input by priority, when
+/// that is a `transcode` input.
+#[must_use]
+pub fn ladder_transcoder(stream: &Stream) -> Option<&str> {
+    stream
+        .inputs
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| i.enabled())
+        .min_by_key(|(n, i)| {
+            (
+                i.priority()
+                    .unwrap_or(u32::try_from(*n + 1).unwrap_or(u32::MAX)),
+                *n,
+            )
+        })
+        .and_then(|(_, i)| match i {
+            gammity_config::model::Input::Transcode(t) => Some(t.transcoder.as_str()),
+            _ => None,
+        })
 }
 
 /// Builds the factory of one output of multiplex `mux_id` (display name `name`) that sends a
@@ -144,7 +176,7 @@ pub fn factory_for_mux(
                 .with_pre_shaped(bitrate_bps)
                 .with_session_name(name.map(str::to_owned)),
         )),
-        Output::HttpTs(_) | Output::Srt(_) => factory_with_name(mux_id, name, output, play),
+        Output::HttpTs(_) | Output::Srt(_) => factory_with_name(mux_id, name, None, output, play),
         Output::Hls(_) => Err(OutputBuildError::Unsupported("hls on a multiplex")),
         Output::Dash(_) => Err(OutputBuildError::Unsupported("dash on a multiplex")),
         Output::Icecast(_) => Err(OutputBuildError::Unsupported("icecast on a multiplex")),
@@ -159,10 +191,11 @@ pub fn factory_for_mux(
 fn factory_with_name(
     stream_id: &str,
     stream_name: Option<&str>,
+    transcoder: Option<&str>,
     output: &Output,
     play: &PlayRegistry,
 ) -> Result<Arc<dyn OutputFactory>, OutputBuildError> {
-    let inner = plain_factory(stream_id, stream_name, output, play)?;
+    let inner = plain_factory(stream_id, stream_name, transcoder, output, play)?;
     // `subtitles.insert`: the output reads the stream through a subtitle inserter.
     let inserts = match output {
         Output::Udp(o) => o.subtitles.insert.as_slice(),
@@ -182,16 +215,25 @@ fn factory_with_name(
 fn plain_factory(
     stream_id: &str,
     stream_name: Option<&str>,
+    transcoder: Option<&str>,
     output: &Output,
     play: &PlayRegistry,
 ) -> Result<Arc<dyn OutputFactory>, OutputBuildError> {
+    let ladder =
+        |segment_s: u32, split: bool| transcoder.map(|t| play.segment_sync(t, segment_s, split));
     match output {
         Output::Udp(o) => Ok(Arc::new(
             UdpOutputFactory::new(o)?.with_session_name(stream_name.map(str::to_owned)),
         )),
         Output::HttpTs(o) => Ok(Arc::new(HttpTsFactory::new(stream_id, o, play.clone())?)),
-        Output::Hls(o) => Ok(Arc::new(HlsFactory::new(stream_id, o, play.clone())?)),
-        Output::Dash(o) => Ok(Arc::new(DashFactory::new(stream_id, o, play.clone())?)),
+        Output::Hls(o) => Ok(Arc::new(
+            HlsFactory::new(stream_id, o, play.clone())?
+                .with_ladder(ladder(o.segment_s, o.split_at_cues)),
+        )),
+        Output::Dash(o) => Ok(Arc::new(
+            DashFactory::new(stream_id, o, play.clone())?
+                .with_ladder(ladder(o.segment_s, o.split_at_cues)),
+        )),
         Output::Icecast(o) => Ok(Arc::new(IcecastFactory::new(
             stream_id,
             stream_name,
@@ -221,3 +263,6 @@ fn plain_factory(
         )),
     }
 }
+
+#[cfg(test)]
+mod ladder_tests;
