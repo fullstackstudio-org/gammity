@@ -59,15 +59,20 @@ async fn a_rendition_is_a_clean_stream_and_a_dead_worker_fails_over() {
     assert_eq!(list.status, StatusCode::OK, "{}", list.text);
     assert_eq!(list.json()["data"][0]["id"], "t");
 
-    server
-        .wait_until("the transcoder runs", async |s| {
-            let t = transcoder(s).await;
-            if t["state"] != "running" {
-                eprintln!("{t}");
-            }
-            t["state"] == "running"
-        })
-        .await;
+    // The first start runs the capability probe (a test encode per encoder), which takes a
+    // while on a busy machine.
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        let t = transcoder(&server).await;
+        if t["state"] == "running" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the transcoder does not run: {t}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
     server
         .wait_until("out is on air from the rendition", async |s| {
             let row = s.row("out").await;
