@@ -9,6 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 mod cas;
+mod dvr;
 mod geoip;
 mod monitoring;
 mod mux;
@@ -16,6 +17,7 @@ mod rtmp;
 mod scte35;
 mod stats;
 pub use cas::*;
+pub use dvr::*;
 pub use geoip::*;
 pub use monitoring::*;
 pub use mux::*;
@@ -185,6 +187,9 @@ pub struct StreamRow {
     /// Picture and audio quality at a glance, when the stream is monitored.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub quality: Option<QualityBadge>,
+    /// The DVR archive of the stream, when it records or has recorded.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub dvr: Option<DvrBadge>,
 }
 
 /// Broad role of a PID, for the PID table.
@@ -1062,6 +1067,9 @@ pub struct StreamStatus {
     /// Picture and audio quality monitoring, when the stream is monitored.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub quality: Option<QualityInfo>,
+    /// The DVR archive of the stream, when it records or has recorded.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub dvr: Option<DvrStatus>,
 }
 
 /// Network interface rates.
@@ -2999,6 +3007,9 @@ struct ApiTypes {
     scte35_insert_result: Scte35InsertResult,
     scte35: Scte35Response,
     rtmp: RtmpOverview,
+    dvr_overview: DvrOverview,
+    stream_dvr: StreamDvrInfo,
+    dvr_deleted: DvrDeleted,
     monitoring_status: MonitoringStatus,
     exporter_test: ExporterTestResult,
     geoip: GeoIpStatus,

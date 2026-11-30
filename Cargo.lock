@@ -825,6 +825,7 @@ dependencies = [
  "gammity-core",
  "gammity-csa",
  "gammity-dvb",
+ "gammity-dvr",
  "gammity-epg",
  "gammity-import",
  "gammity-input",
@@ -866,6 +867,7 @@ dependencies = [
  "gammity-config",
  "gammity-core",
  "gammity-dvb",
+ "gammity-dvr",
  "gammity-epg",
  "gammity-import",
  "gammity-input",
@@ -987,8 +989,11 @@ dependencies = [
 name = "gammity-dvr"
 version = "0.2.0"
 dependencies = [
+ "async-trait",
  "bytes",
  "crc32fast",
+ "gammity-core",
+ "gammity-segment",
  "proptest",
  "rustix",
  "serde",
@@ -996,6 +1001,7 @@ dependencies = [
  "sha2",
  "thiserror",
  "tokio",
+ "tokio-util",
  "tracing",
 ]
 

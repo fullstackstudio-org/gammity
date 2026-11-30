@@ -11,6 +11,7 @@ const STREAM_TAB_OF: Record<string, StreamTab> = {
   outputs: 'outputs',
   epg: 'epg',
   scramble: 'cas',
+  dvr: 'dvr',
   play: 'access',
 };
 

@@ -9,6 +9,23 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- DVR recorder: a stream with `"dvr": { "retention_h": 168, "max_size_gb": 200 }` records its outgoing transport
+  stream into an archive of immutable 10-minute files (`settings.dvr.dir`, default `<data_dir>/dvr`), written by a pool
+  of I/O threads (`settings.dvr.io_threads`, default half the cores, 2 to 8) through a bounded queue per archive: a slow
+  or full disk drops segments (counted) and never slows the stream or its other outputs. The recorder is an output of
+  its own with the reserved id `dvr` and restarts alone when `streams[].dvr` changes; `segment_s` (default 6) sets the
+  segment length. Retention per stream (`retention_h`, `max_size_gb`) and over all archives (`settings.dvr.min_free_gb`,
+  `max_size_gb`, `on_full`: `delete_oldest` or `pause`) is applied by a janitor every minute; a full disk puts the
+  archive in `disk_full`, retried every 10 s. After a crash the archive is truncated to its last good record and shows
+  one range up to about two seconds before the crash and a new range after the restart; archives are recovered in the
+  background at start so streams start at once. A renamed stream takes its archive along; archives of removed streams
+  stay on disk and show in `GET /dvr`. `GET /api/v1/streams/{id}/dvr` (state, recorded ranges, size, dropped segments),
+  `GET /api/v1/dvr` (all archives and the disk), `DELETE /api/v1/streams/{id}/dvr?before=` (administrators, audited as
+  `dvr.delete`), a `dvr` block in the stream rows and status, the metrics `gammity_dvr_bytes`, `gammity_dvr_seconds`,
+  `gammity_dvr_dropped_segments_total`, `gammity_dvr_state` and `gammity_dvr_disk_free_bytes`, and the opt-in alert
+  events `dvr_disk_full` and `dvr_recording`. The dashboard has a DVR column in the stream table and a DVR tab on the
+  stream page (state, ranges, size, settings, delete before a time). Playing the archive back follows in later
+  changes. See docs/dvr.md.
 - Config versions and rollback: every accepted change of the config (API, dashboard, an edit of the file, a restore)
   and the config gammity starts with is kept as a full copy of the config file in `<data_dir>/config-history/`
   (`<unix_ms>-<revision>.json` plus an `index.jsonl` with time, revision, source, actor and what the change touched;

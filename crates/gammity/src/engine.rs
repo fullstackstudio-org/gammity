@@ -73,6 +73,8 @@ pub struct Engine {
     mux_ca: HashMap<String, crate::mux::MuxCaStats>,
     /// The RTMP server and the publish names of the RTMP listener inputs.
     rtmp: crate::rtmp::RtmpService,
+    /// The DVR manager and its archives (AD-16, AD-18).
+    dvr: crate::dvr::DvrService,
     cancel: CancellationToken,
     wake_rx: Option<tokio::sync::mpsc::Receiver<Wake>>,
 }
@@ -148,6 +150,7 @@ impl Engine {
             cas: gammity_cas::CasRegistry::new(),
             mux_ca: HashMap::new(),
             rtmp,
+            dvr: crate::dvr::DvrService::new(),
             cancel: CancellationToken::new(),
             wake_rx,
         }
@@ -210,6 +213,17 @@ impl Engine {
     /// The publish names and publishers of the RTMP listener inputs.
     pub fn rtmp(&self) -> &gammity_input::rtmp::RtmpRegistry {
         self.rtmp.registry()
+    }
+
+    /// The DVR manager (once it is ready), for the API.
+    pub fn dvr(&self) -> &gammity_dvr::DvrHandle {
+        self.dvr.handle()
+    }
+
+    /// The config file that relative paths in `settings` (`settings.dvr.dir`) are resolved
+    /// against. Call before the first [`Engine::apply`].
+    pub fn set_config_path(&mut self, path: &std::path::Path) {
+        self.dvr.set_config_path(path);
     }
 
     /// The quality monitors.
@@ -317,6 +331,9 @@ impl Engine {
         self.dvb.apply_before_streams(&diff, &config).await;
         self.apply_cam(&config);
         self.apply_simulcrypt(&config).await;
+        // The DVR manager builds (and recovers the archives) in the background; recorders
+        // pick it up when it is ready.
+        self.dvr.apply(&config);
         // `rtmp` restarts only the RTMP server; listener inputs wait for their publishers.
         self.rtmp.apply(&config.rtmp).await;
         // `settings.ffmpeg_path` and `settings.preview_concurrency` apply live; the preview
@@ -505,6 +522,7 @@ impl Engine {
             cam: self.cam.as_ref(),
             simulcrypt: self.simulcrypt.as_ref(),
             ffmpeg: config.settings.ffmpeg_path.as_deref(),
+            dvr: Some(self.dvr.handle()),
         };
         let b = wiring::build_stream(stream, ctx, &mut extras.analyzers);
         self.cas.set_stream(&stream.id, b.cas);
@@ -563,6 +581,8 @@ impl Engine {
             self.sessions.close_stream(id, REASON_SHUTDOWN);
         }
         self.supervisor.shutdown().await;
+        // The recorders are gone: seal the archives.
+        self.dvr.shutdown().await;
         if let Some(cam) = self.cam.take() {
             cam.shutdown();
         }

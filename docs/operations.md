@@ -66,7 +66,8 @@ the old URLs lose it. The plan shows it as one `rename` item (`local`, or `wide`
 | `rtmp` | `restart_rtmp_server`: the RTMP server restarts with the new settings; connected publishers are disconnected and reconnect, the streams keep running | `wide` with RTMP inputs, else `local` |
 | `settings.flush_ms` | `restart_streams`: every running stream restarts | `global` |
 | `http` | `rebind_listeners`: changed listeners are rebound, their viewers and dashboard users reconnect | `global` |
-| `settings.threads`, `settings.source_bus_chunks`, `settings.stream_bus_chunks` | `process_restart_required`: takes effect after a restart of gammity; `GET /config` lists them under the restart needed | `process_restart` |
+| `streams[].dvr` (added, removed or changed) | `reconcile_outputs`: only the recorder of the stream (the output `dvr`) starts, stops or restarts; the stream and its viewers are not affected, and a restart starts a new archive file | `local` |
+| `settings.threads`, `settings.source_bus_chunks`, `settings.stream_bus_chunks`, `settings.dvr` | `process_restart_required`: takes effect after a restart of gammity; `GET /config` lists them under the restart needed | `process_restart` |
 
 ## Installing as a service
 
@@ -552,6 +553,7 @@ One JSON object per event is posted (`Content-Type: application/json`):
 | `black_start`, `black_end`, `freeze_start`, `freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range`, `loudness_in_range` | quality monitoring of a stream found or lost a problem (see [quality.md](quality.md)) | `reason` |
 | `session_start`, `session_end` | a client session started or ended (only when listed in `events`) | `session` |
 | `rtmp_publish_start`, `rtmp_publish_end` | a publisher connected to or left an RTMP listener input (only when listed in `events`) | `input`, `reason` |
+| `dvr_disk_full`, `dvr_recording` | the DVR archive of a stream stopped recording because the disk is full, and records again (only when listed in `events`; see [dvr.md](dvr.md)) | `reason` |
 
 `events` selects what is sent (default: all, except the per-viewer and per-publisher events above). `cooldown_s`
 limits an event to once per that many seconds per stream, `template` and `content_type` change the body

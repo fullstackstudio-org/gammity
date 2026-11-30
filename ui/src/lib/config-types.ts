@@ -504,6 +504,32 @@ export interface Diseqc {
 /** The order of the committed and uncommitted switch. */
 export type DiseqcOrder = "uncommitted_first" | "committed_first";
 
+/** What to do when the archive disk is full and nothing is old enough to delete. */
+export type DvrOnFull = "delete_oldest" | "pause";
+
+/** `settings.dvr`: where the archives live and the limits that apply to all of them. These
+ * settings are read when gammity starts; a change shows up in `restart_required` and takes
+ * effect after a restart. */
+export interface DvrSettings {
+  /** Directory holding one archive per stream. A relative path is resolved against the
+   * directory of the config file. Default: `dvr` inside `settings.data_dir`. Put it on a
+   * disk of its own: a full archive disk must not take anything else down. It must not lie
+   * inside `sessions/`, `audit/` or `config-history/`. */
+  dir?: string | null;
+  /** Threads that write the archives (shared by all streams). Default: half the CPU cores,
+   * at least 2 and at most 8. Sealing an extent hashes it with SHA-256, which limits two
+   * threads to roughly 165 MB/s on a CPU without SHA extensions. */
+  io_threads?: number | null;
+  /** All archives together stay below this many GB (the oldest extents go first). Default:
+   * no limit besides `min_free_gb`. */
+  max_size_gb?: number | null;
+  /** Keep this many GB free on the archive disk. Below it the oldest extents are deleted
+   * (or the recorders pause, see `on_full`). */
+  min_free_gb?: number;
+  /** What happens when the disk is full and nothing is old enough to delete. */
+  on_full?: DvrOnFull;
+}
+
 /** The connection to the ECM generator (ECMG) of a CA system: ETSI TS 103 197 ECMG <=> SCS. */
 export interface Ecmg {
   /** `ECM_channel_id` of the channel gammity opens. */
@@ -706,8 +732,8 @@ export type Exporter = {
    * number. Without it `errors_high` is never sent. */
   errors_threshold?: number | null;
   /** Events to send. Default: all of them, except `session_start`, `session_end`,
-   * `rtmp_publish_start` and `rtmp_publish_end`, which are only sent when listed here (they
-   * are one event per viewer or publisher). */
+   * `rtmp_publish_start`, `rtmp_publish_end`, `dvr_disk_full` and `dvr_recording`, which are
+   * only sent when listed here (they are one event per viewer, publisher or archive). */
   events?: WebhookEvent[];
   /** Extra request headers (for example an `Authorization` header). */
   headers?: Record<string, Secret>;
@@ -2132,6 +2158,9 @@ export interface Settings {
    * (`images/`). A relative path is resolved against the directory of the config file.
    * Default: `data` next to the config file. */
   data_dir?: string | null;
+  /** The DVR archives of the streams: directory, writer threads and disk limits. See
+   * `docs/dvr.md`. */
+  dvr?: DvrSettings;
   /** Failover defaults for every stream; `streams[].backup` overrides them per stream.
    * Changes apply to running streams without a restart. */
   failover?: Failover;
@@ -2271,6 +2300,9 @@ export interface Stream {
   category?: string | null;
   /** Free-form description. */
   description?: string | null;
+  /** DVR: record the outgoing transport stream of this stream into an archive. A change
+   * restarts only the recorder. See `docs/dvr.md`. */
+  dvr?: StreamDvr | null;
   /** Disabled streams are not started. */
   enabled?: boolean;
   /** EPG for this stream. */
@@ -2313,6 +2345,25 @@ export interface Stream {
   /** Channel id of the stream in M3U playlists (`tvg-id`). Default: `epg.xmltv_id`, else
    * the stream id. */
   tvg_id?: string | null;
+}
+
+/** `streams[].dvr`: record the outgoing TS of the stream into an archive.
+ * 
+ * One archive per stream, kept on disk as immutable extents of raw TS. Either `retention_h`
+ * or `max_size_gb` (or both) must be set while the archive records, unless
+ * `settings.dvr.max_size_gb` bounds all archives. A change restarts only the recorder, never
+ * the stream or its other outputs. See `docs/dvr.md`. */
+export interface StreamDvr {
+  /** Record this stream. A disabled archive keeps its data until retention removes it. */
+  enabled?: boolean;
+  /** Keep the archive of this stream below this many GB (the oldest extents go first). */
+  max_size_gb?: number | null;
+  /** Keep the archive this many hours. Older extents (10 minutes each) are deleted whole,
+   * oldest first. */
+  retention_h?: number | null;
+  /** Target length of an archived segment in seconds. Segments end at a keyframe, so they
+   * can be longer. */
+  segment_s?: number;
 }
 
 /** Per-stream EPG settings; unset fields fall back to `epg.defaults`, then to built-in values. */
@@ -2635,7 +2686,7 @@ export interface User {
 export type VideoCheck = "off" | "keyframes" | "full";
 
 /** An event a webhook can be told about. */
-export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end";
+export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording";
 
 /** Orbital position side. */
 export type WestEast = "west" | "east";

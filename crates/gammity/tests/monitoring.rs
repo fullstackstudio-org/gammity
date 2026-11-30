@@ -421,6 +421,53 @@ async fn rtmp_publish_events_are_opt_in() {
 }
 
 #[tokio::test]
+async fn dvr_events_are_opt_in() {
+    let (listed_port, listed) = http_server(|_| 200).await;
+    let (default_port, default) = http_server(|_| 200).await;
+    let text = format!(
+        r#"{{ "version": 1,
+            "monitoring": {{ "exporters": [
+              {{ "type": "webhook", "id": "listed", "url": "http://127.0.0.1:{listed_port}/",
+                 "events": ["dvr_disk_full", "dvr_recording"] }},
+              {{ "type": "webhook", "id": "everything", "url": "http://127.0.0.1:{default_port}/" }}
+            ] }},
+            "streams": [{}] }}"#,
+        streams()
+    );
+    let s = Server::start("dvr-events", &text).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut full = rtmp_event(gammity_core::StreamEventKind::DvrDiskFull, "a");
+    full.input = None;
+    full.reason = "No space left on device".to_owned();
+    s.runtime.events().send(full);
+    let mut back = rtmp_event(gammity_core::StreamEventKind::DvrRecording, "a");
+    back.input = None;
+    back.reason = "recording again after a full disk".to_owned();
+    s.runtime.events().send(back);
+    let got = wait_for("both DVR events", || {
+        let seen = listed.lock().unwrap();
+        (seen.len() >= 2).then(|| seen.clone())
+    })
+    .await;
+    let events: Vec<Value> = got
+        .iter()
+        .map(|c| serde_json::from_slice(&c.body).unwrap())
+        .collect();
+    assert_eq!(events[0]["event"], "dvr_disk_full");
+    assert_eq!(events[0]["stream"], "a");
+    assert_eq!(events[0]["reason"], "No space left on device");
+    assert_eq!(events[1]["event"], "dvr_recording");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for c in default.lock().unwrap().iter() {
+        let event: Value = serde_json::from_slice(&c.body).unwrap();
+        assert!(
+            !event["event"].as_str().unwrap().starts_with("dvr_"),
+            "{event}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn slack_gets_failover_events_with_the_stream_name() {
     let (port, seen) = http_server(|_| 200).await;
     let text = format!(

@@ -151,6 +151,9 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `GET /softcams` | every softcam of `softcam[]`: connection state, card CAID and providers, ECM numbers and response times, the inputs that use it (see [Conditional access](#conditional-access)) |
 | `POST /softcams/{id}/reconnect` | drop the connection(s) of a softcam and connect again (writes nothing; operator) |
 | `GET /rtmp` | the RTMP server: `running`, `app`, `listeners` (`bind`, `tls`, `bound`, `error`), `names` (publish names of the running listener inputs: `name`, `stream`, `input`, `key_required`, `publisher`) and `publishers` (`id`, `name`, `stream`, `input`, `remote`, `tls`, `user`, `started_ms`, `video_codec`, `audio_codec`, `bytes`, `video_frames`, `audio_frames`, `keyframes`, `dropped_frames`, `discontinuities`); stream keys never appear. See [rtmp.md](rtmp.md) |
+| `GET /dvr` | the DVR archives (every dashboard role): `running`, `error`, `disk_free_bytes`, `min_free_bytes`, `total_bytes`, `on_full` and `archives` (`stream`, `configured`, `state`, `bytes`, `seconds`, `from_ms`, `to_ms`, `dropped_segments`), also for archives of streams that are gone. See [dvr.md](dvr.md) |
+| `GET /streams/{id}/dvr` | the archive of a stream: `state` (`recording`, `disk_full`, `error`, `paused`, `disabled`, `starting`), the recorded `ranges` (`from_ms`, `to_ms`), `from_ms`, `to_ms`, `bytes`, `seconds`, `extents`, `dropped_segments`, `queue_depth`, `last_error` and the limits of the stream; 404 `dvr_not_found` |
+| `DELETE /streams/{id}/dvr?before=` | admin: deletes the closed extents that ended at or before `before` (Unix seconds or RFC 3339, required; 400 without it); answers `{ extents, bytes }`; audited as `dvr.delete` (see [dvr.md](dvr.md#api)) |
 | `GET /geoip` | the GeoIP database of `settings.geoip` (every dashboard role): `state` (`not_configured`, `loaded` or `failed`), `database` (the resolved path), `database_type` (such as `GeoLite2-Country`), `build_date`, `loaded_at` and `error` (why the last read failed; with `loaded` the previous database keeps answering). It shows no client address or country. See [auth-backend.md](auth-backend.md#countries) |
 | `DELETE /rtmp/publishers/{id}` | disconnect an RTMP publisher (operator; writes nothing; it may reconnect); 404 `publisher_not_found` |
 | `GET /monitoring` | the monitoring exporters of the config (admin): `id`, `type`, `enabled`, `running`, `error` (why an enabled exporter does not run) and, for the alert exporters, `delivery` (`queued`, `sent`, `failed`, `dropped`, `suppressed`, `last_success`, `last_error` with `at` and `message`). No secrets or receiver addresses. See [alerts.md](alerts.md) |
@@ -182,7 +185,8 @@ Outside `/api/v1`:
 
 Stream rows also carry `category` and `image`: where the dashboard loads the stream picture from (the configured
 `http(s)://` URL, or `/api/v1/streams/{id}/image` for a local file), and `subtitles`: whether the outgoing stream
-carries subtitles.
+carries subtitles. They also carry `dvr` (`state`, `from_ms`) for a stream that records or has an archive, and the stream
+status `dvr` (`state`, `from_ms`, `to_ms`, `bytes`, `dropped_segments`); see [dvr.md](dvr.md).
 
 Every `AnalyzerInfo` (stream detail, `GET /streams/{id}/pids`) lists the subtitle tracks it found in `subtitles`:
 `kind` (`teletext`, `cea608`, `cea708`, `dvb_subtitle`), `program`, `pid`, the teletext `page` or caption `channel`,

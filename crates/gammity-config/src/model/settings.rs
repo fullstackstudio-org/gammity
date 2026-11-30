@@ -6,6 +6,7 @@ use std::net::SocketAddr;
 
 use super::{
     defaults::{self as d, is_default, is_false},
+    dvr::DvrSettings,
     net::Cidr,
     quality::QualityDefaults,
     stream::Failover,
@@ -108,6 +109,11 @@ pub struct Settings {
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<GeoIpSettings>)]
     pub geoip: GeoIpSettings,
+    /// The DVR archives of the streams: directory, writer threads and disk limits. See
+    /// `docs/dvr.md`.
+    #[serde(skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<DvrSettings>)]
+    pub dvr: DvrSettings,
 }
 
 /// `settings.geoip`. gammity ships no database and never downloads one: you supply a MaxMind
@@ -249,6 +255,7 @@ impl Default for Settings {
             config_history: ConfigHistorySettings::default(),
             subtitles: SubtitleSettings::default(),
             geoip: GeoIpSettings::default(),
+            dvr: DvrSettings::default(),
         }
     }
 }

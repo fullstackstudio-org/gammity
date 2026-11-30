@@ -1729,6 +1729,65 @@
         }
       ]
     },
+    "DvrOnFull": {
+      "description": "What to do when the archive disk is full and nothing is old enough to delete.",
+      "oneOf": [
+        {
+          "const": "delete_oldest",
+          "description": "Delete the globally oldest extents, even inside the retention of a stream.",
+          "type": "string"
+        },
+        {
+          "const": "pause",
+          "description": "Never delete inside the retention of a stream: pause the recorders instead.",
+          "type": "string"
+        }
+      ]
+    },
+    "DvrSettings": {
+      "additionalProperties": false,
+      "description": "`settings.dvr`: where the archives live and the limits that apply to all of them. These\nsettings are read when gammity starts; a change shows up in `restart_required` and takes\neffect after a restart.",
+      "properties": {
+        "dir": {
+          "description": "Directory holding one archive per stream. A relative path is resolved against the\ndirectory of the config file. Default: `dvr` inside `settings.data_dir`. Put it on a\ndisk of its own: a full archive disk must not take anything else down. It must not lie\ninside `sessions/`, `audit/` or `config-history/`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "io_threads": {
+          "description": "Threads that write the archives (shared by all streams). Default: half the CPU cores,\nat least 2 and at most 8. Sealing an extent hashes it with SHA-256, which limits two\nthreads to roughly 165 MB/s on a CPU without SHA extensions.",
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_size_gb": {
+          "description": "All archives together stay below this many GB (the oldest extents go first). Default:\nno limit besides `min_free_gb`.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "min_free_gb": {
+          "default": 5,
+          "description": "Keep this many GB free on the archive disk. Below it the oldest extents are deleted\n(or the recorders pause, see `on_full`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "on_full": {
+          "$ref": "#/$defs/DvrOnFull",
+          "description": "What happens when the disk is full and nothing is old enough to delete."
+        }
+      },
+      "type": "object"
+    },
     "Ecmg": {
       "additionalProperties": false,
       "description": "The connection to the ECM generator (ECMG) of a CA system: ETSI TS 103 197 ECMG <=> SCS.",
@@ -2386,7 +2445,7 @@
               ]
             },
             "events": {
-              "description": "Events to send. Default: all of them, except `session_start`, `session_end`,\n`rtmp_publish_start` and `rtmp_publish_end`, which are only sent when listed here (they\nare one event per viewer or publisher).",
+              "description": "Events to send. Default: all of them, except `session_start`, `session_end`,\n`rtmp_publish_start`, `rtmp_publish_end`, `dvr_disk_full` and `dvr_recording`, which are\nonly sent when listed here (they are one event per viewer, publisher or archive).",
               "items": {
                 "$ref": "#/$defs/WebhookEvent"
               },
@@ -7278,6 +7337,11 @@
             "null"
           ]
         },
+        "dvr": {
+          "$ref": "#/$defs/DvrSettings",
+          "default": {},
+          "description": "The DVR archives of the streams: directory, writer threads and disk limits. See\n`docs/dvr.md`."
+        },
         "failover": {
           "$ref": "#/$defs/Failover",
           "default": {},
@@ -7652,6 +7716,17 @@
             "null"
           ]
         },
+        "dvr": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StreamDvr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "DVR: record the outgoing transport stream of this stream into an archive. A change\nrestarts only the recorder. See `docs/dvr.md`."
+        },
         "enabled": {
           "default": true,
           "description": "Disabled streams are not started.",
@@ -7778,6 +7853,44 @@
         "id",
         "inputs"
       ],
+      "type": "object"
+    },
+    "StreamDvr": {
+      "additionalProperties": false,
+      "description": "`streams[].dvr`: record the outgoing TS of the stream into an archive.\n\nOne archive per stream, kept on disk as immutable extents of raw TS. Either `retention_h`\nor `max_size_gb` (or both) must be set while the archive records, unless\n`settings.dvr.max_size_gb` bounds all archives. A change restarts only the recorder, never\nthe stream or its other outputs. See `docs/dvr.md`.",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Record this stream. A disabled archive keeps its data until retention removes it.",
+          "type": "boolean"
+        },
+        "max_size_gb": {
+          "description": "Keep the archive of this stream below this many GB (the oldest extents go first).",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "retention_h": {
+          "description": "Keep the archive this many hours. Older extents (10 minutes each) are deleted whole,\noldest first.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "segment_s": {
+          "default": 6,
+          "description": "Target length of an archived segment in seconds. Segments end at a keyframe, so they\ncan be longer.",
+          "format": "uint32",
+          "maximum": 30,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
       "type": "object"
     },
     "StreamEpg": {
@@ -9064,6 +9177,16 @@
         {
           "const": "rtmp_publish_end",
           "description": "The RTMP publisher of a listener input went away. Only sent when listed in `events`.",
+          "type": "string"
+        },
+        {
+          "const": "dvr_disk_full",
+          "description": "The DVR archive of a stream ran out of disk space and stopped recording. Only sent\nwhen listed in `events`.",
+          "type": "string"
+        },
+        {
+          "const": "dvr_recording",
+          "description": "The DVR archive of a stream records (again): at the start of the recorder and when it\nrecovers from a full disk or a write error. Only sent when listed in `events`.",
           "type": "string"
         }
       ]

@@ -102,6 +102,8 @@ struct Inner {
     cas: OnceLock<crate::CasHub>,
     /// Quality monitoring, once the server has set it up.
     quality: OnceLock<QualityRegistry>,
+    /// The DVR archive writer, once the server has set it up.
+    dvr: OnceLock<gammity_dvr::DvrHandle>,
     /// Decoded PSI/SI trees of the multiplexes, by id, with the revision they were made from.
     mux_trees: Mutex<HashMap<String, (u64, Arc<PsiDetail>)>>,
     /// The result of the background update check (`settings.update_check`).
@@ -131,6 +133,7 @@ impl StatsHub {
                 previews: OnceLock::new(),
                 cas: OnceLock::new(),
                 quality: OnceLock::new(),
+                dvr: OnceLock::new(),
                 mux_trees: Mutex::new(HashMap::new()),
                 update: Mutex::new(None),
             }),
@@ -153,6 +156,12 @@ impl StatsHub {
     /// registry set counts.
     pub fn set_quality(&self, quality: QualityRegistry) {
         let _ = self.inner.quality.set(quality);
+    }
+
+    /// Lets the rows and the stream status show the DVR archive of a stream. Only the first
+    /// handle set counts.
+    pub fn set_dvr(&self, dvr: gammity_dvr::DvrHandle) {
+        let _ = self.inner.dvr.set(dvr);
     }
 
     /// The registry set with [`StatsHub::set_quality`].
@@ -400,9 +409,12 @@ impl StatsHub {
                 &runtime,
                 sessions,
                 now.saturating_duration_since(first_seen),
-                self.inner.previews.get(),
-                self.inner.cas.get(),
-                self.inner.quality.get(),
+                RowSources {
+                    previews: self.inner.previews.get(),
+                    cas: self.inner.cas.get(),
+                    quality: self.inner.quality.get(),
+                    dvr: self.inner.dvr.get(),
+                },
             );
             if row.status == StreamState::Onair {
                 row.online_since_ms = Some(
@@ -786,6 +798,7 @@ impl StatsHub {
                 .get()
                 .and_then(|q| q.snapshot(&StreamId::new(id)))
                 .map(|s| crate::quality::info(&s)),
+            dvr: crate::dvr::status(self.inner.dvr.get(), cfg),
         })
     }
 }
@@ -923,6 +936,15 @@ fn output_encryption(
     })
 }
 
+/// The optional subsystems the table rows read from.
+#[derive(Clone, Copy)]
+struct RowSources<'a> {
+    previews: Option<&'a PreviewRegistry>,
+    cas: Option<&'a crate::CasHub>,
+    quality: Option<&'a QualityRegistry>,
+    dvr: Option<&'a gammity_dvr::DvrHandle>,
+}
+
 /// Builds the table row of one configured stream and its total continuity error count.
 /// `cc_errors_1m` is filled in by the caller, which owns the history.
 fn build_row(
@@ -930,10 +952,14 @@ fn build_row(
     runtime: &RuntimeRegistry,
     sessions: u32,
     age: Duration,
-    previews: Option<&PreviewRegistry>,
-    cas: Option<&crate::CasHub>,
-    quality: Option<&QualityRegistry>,
+    sources: RowSources<'_>,
 ) -> (StreamRow, u64) {
+    let RowSources {
+        previews,
+        cas,
+        quality,
+        dvr,
+    } = sources;
     let sid = StreamId::new(&cfg.id);
     let rt = runtime.get(&sid);
     let info = runtime.supervised(&sid);
@@ -954,6 +980,7 @@ fn build_row(
     let outputs_running = info.as_ref().map_or(0, |i| {
         i.outputs
             .iter()
+            .filter(|o| o.id.as_str() != gammity_dvr::OUTPUT_ID)
             .filter(|o| *o.status.borrow() == gammity_core::OutputStatus::Running)
             .count()
     });
@@ -1045,6 +1072,7 @@ fn build_row(
         quality: quality
             .and_then(|q| q.snapshot(&sid))
             .map(|s| crate::quality::badge(&s)),
+        dvr: crate::dvr::badge(dvr, cfg),
     };
     (row, cc_total)
 }
