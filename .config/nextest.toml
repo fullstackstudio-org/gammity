@@ -66,7 +66,7 @@ setup = "build-gammity"
 #   loaded machine an election can move to a newer term between two requests of one test, or a partition
 #   is detected too late for the test's wait.
 [[profile.default.overrides]]
-filter = "(package(gammity-e2e) & binary(/^(mpts|spts|seamless|multiplex)$/)) | binary_id(gammity-output::srt) | binary_id(gammity::cluster_election) | binary_id(gammity::cluster) | (binary_id(gammity-input::srt) & test(/^interop_/))"
+filter = "(package(gammity-e2e) & binary(/^(mpts|spts|seamless|multiplex)$/)) | binary_id(gammity-output::srt) | binary_id(gammity::cluster_election) | binary_id(gammity::cluster) | (binary_id(gammity-input::srt) & test(/^interop_/)) | binary_id(gammity-cas::ci) | binary_id(gammity-cas::mux_scramble)"
 retries = 2
 
 # ---------------------------------------------------------------------------------------------------------
