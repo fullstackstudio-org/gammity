@@ -472,9 +472,11 @@ https://tv.example.net/hls/news/index.m3u8?token=...
   Paths follow the outputs' `path` setting.
 - **Attributes**: `tvg-id` is `streams[].tvg_id`, else `epg.xmltv_id`, else the stream id; `tvg-name` is the
   stream name; `tvg-logo` is `logo`; `group-title` is `category` (the attribute is omitted when not set).
-- **Token passthrough**: `token` and `expires` of the playlist request are appended to every URL
-  (`?token=..&expires=..`), so a player given a playlist URL with a token can play the entries. This suits per-user
-  tokens from a `static` or `http` access backend.
+- **Credential passthrough**: the `token` of the playlist request is appended to every URL (`?token=..`), and without
+  a token its `user` and `password` (`?user=..&password=..`), but only when they were given as query parameters; nothing
+  else of the query is passed on. A player given such a playlist URL can play the entries. This suits per-user tokens
+  from a `static` or `http` access backend. Entries the client may not play are left out, and that is not logged as a
+  blocked client.
 - The URLs use the `Host` of the request (and `https` on a TLS listener or behind a trusted proxy that sends
   `X-Forwarded-Proto: https`); without a `Host` header they are relative.
 - A playlist never starts an on-demand stream.

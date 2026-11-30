@@ -162,7 +162,11 @@ The body is optional. A JSON object refines the answer:
 { "allow": true, "user": "ann", "max_duration_s": 3600, "reason": "subscription active" }
 ```
 
-- `allow: false` on a `200` refuses the client (`403`); a `4xx` always refuses, whatever `allow` says;
+- `allow: false` on a `200` refuses the client (`403`); a `4xx` always refuses, whatever `allow` says. `allow` is a
+  boolean, `1`/`0` or the strings `"true"`/`"false"`;
+- a `200` whose body starts with `{` but is not valid JSON, is cut off at 64 KiB, or has another kind of `allow` is **not**
+  an admission: it follows `on_error` (so it is refused by default) and is logged with `status=error`. A body that does
+  not start with `{` (plain `OK`) is ignored;
 - `user`: the user recorded in the session (shown in the dashboard); the `X-Session-Name` response header does the same;
 - `max_duration_s`: close the session after this many seconds;
 - `reason`: shown to a refused HTTP client and logged (at most 200 characters).
@@ -224,11 +228,14 @@ WARN access refused source=http backend=php stream=news output=http protocol=htt
 | `cached` | The answer came from the backend's cache. |
 | `on_error` | The backend could not be asked and `on_error` decided. |
 | `recheck` | The refusal was of a re-check of a running session (it ends with `access_revoked`). |
-| `query` | The **names** of the query parameters of the request. |
+| `query` | The **names** of the query parameters of the request. A name that looks like a secret (longer than 24 characters, or 16 or more letters and digits mixed, such as a token sent as a bare key) is shown as `<redacted>`. |
 | `suppressed` | How many identical lines were left out since the previous one. |
+| `capped` | How many lines were left out by the global cap since the previous line (see below). |
 
 Identical refusals (same source, backend, stream, output, client address, status, reason and cached or fresh) are logged
-once per 30 seconds per client; the next line says how many were left out. Nothing secret is logged: not the token,
+once per 30 seconds per client; the next line says how many were left out. Over all clients at most 20 refusal lines are
+logged per second, so a scan from many addresses cannot flood the log either (`capped` counts what was left out).
+Refusals that only filter an M3U playlist (an entry the client may not play is left out) are not logged. Nothing secret is logged: not the token,
 passwords, the values of query parameters, an SRT stream id, the values of backend headers or the backend URL (transport
 errors are logged without it).
 

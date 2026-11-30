@@ -84,21 +84,6 @@
       }
     ],
     "auth": {
-      "backends": [
-        {
-          "id": "astra-users",
-          "tokens": [
-            {
-              "streams": [
-                "sport"
-              ],
-              "token": "example-token",
-              "user": "player"
-            }
-          ],
-          "type": "static"
-        }
-      ],
       "play": {
         "allow": [
           "192.0.2.0/24",
@@ -369,13 +354,13 @@
     {
       "message": "the IP deny list is not converted: gammity has only an allow list",
       "path_in_source": "settings.auth.http_ip_deny",
-      "severity": "warning",
+      "severity": "unsupported",
       "suggestion": "list the addresses that may connect in `auth.play.allow` (addresses, CIDR networks or ranges `a.b.c.d-e.f.g.h`), or decide in an `http` access backend; see docs/auth-backend.md"
     },
     {
       "message": "Astra securetoken is not converted: gammity has no signed tokens",
       "path_in_source": "settings.auth.securetoken",
-      "severity": "warning",
+      "severity": "unsupported",
       "suggestion": "list the tokens in a `static` backend (`auth.backends[].tokens`) or check them in an `http` backend, and point `auth.play.backend` at it; see docs/auth-backend.md"
     },
     {
@@ -548,6 +533,11 @@
       "suggestion": "set a new password (Settings > Users, `POST /api/v1/users/operator/password` or `gammity hash-password`), then enable the user"
     },
     {
+      "message": "user `player` is disabled in Astra: no play access (token or packages) was created for it",
+      "path_in_source": "users.player",
+      "severity": "info"
+    },
+    {
       "message": "user `player` is created disabled, with role `stream` and a placeholder password that matches no password (it was disabled in Astra too): Astra stores only a hash of the password, which cannot be turned into gammity's argon2id hash",
       "path_in_source": "users.player",
       "severity": "warning",
@@ -557,12 +547,6 @@
       "message": "stream users can only play streams on routes with `require: \"user\"`",
       "path_in_source": "users.player",
       "severity": "info"
-    },
-    {
-      "message": "user `player` became an entry of the static access backend `astra-users` (1 stream(s); packages were expanded to stream ids)",
-      "path_in_source": "users.player",
-      "severity": "info",
-      "suggestion": "name the backend in `auth.play.backend` (or on a stream) to enforce it; see docs/auth-backend.md"
     },
     {
       "message": "gammity warns: http.listeners: no listener with the api role: the API and the dashboard are unreachable",

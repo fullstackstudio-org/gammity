@@ -147,6 +147,9 @@ pub struct AccessRequest {
     /// session follows (an M3U playlist filtering its entries, a preview image, an HTTP
     /// `HEAD`). Deciders that count connections (a connection limit) do not reserve one.
     pub probe: bool,
+    /// True when the request only filters a listing (an M3U playlist): the answer decides what
+    /// is listed, so a refusal is the normal case and is not logged as a blocked client.
+    pub listing: bool,
 }
 
 impl AccessRequest {
@@ -168,6 +171,7 @@ impl AccessRequest {
             session_id: None,
             recheck: false,
             probe: false,
+            listing: false,
         }
     }
 
@@ -216,6 +220,7 @@ impl fmt::Debug for AccessRequest {
             .field("session_id", &self.session_id)
             .field("recheck", &self.recheck)
             .field("probe", &self.probe)
+            .field("listing", &self.listing)
             .finish_non_exhaustive()
     }
 }

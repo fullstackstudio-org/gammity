@@ -162,6 +162,19 @@ mod tests {
     }
 
     #[test]
+    fn the_removed_signing_fields_are_refused() {
+        // `ip` and `ttl_s` belonged to signed URLs; an old client gets a 400, not a silent
+        // answer without the signature it expects.
+        for body in [r#"{"ip":"192.0.2.1"}"#, r#"{"ttl_s":60}"#] {
+            assert!(
+                serde_json::from_str::<DvrUrlsRequest>(body).is_err(),
+                "{body}"
+            );
+        }
+        assert!(serde_json::from_str::<DvrUrlsRequest>(r#"{"from":"1796040000"}"#).is_ok());
+    }
+
+    #[test]
     fn url_sets_use_the_file_name_patterns() {
         let s = url_set("/dvr/news/", 1_796_040_000, 120, 60);
         assert_eq!(s.vod, "/dvr/news/index-1796040000-120.m3u8");

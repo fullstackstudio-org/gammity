@@ -31,7 +31,7 @@ use gammity_config::ConfigStore;
 use gammity_config::model::{Config, Input, Output, PlayPolicy, PlayRequire};
 use gammity_core::access::{AccessDecider, AccessProtocol, AccessRequest, Decision};
 
-use super::backend::BackendSet;
+use super::backend::{BackendSet, Detail};
 use super::refusal::{RefusalLog, Source};
 
 /// The output id of the archive of a stream: catch-up and timeshift requests are decided for
@@ -71,7 +71,7 @@ impl AccessDecider for PolicyDecider {
         let config = self.config.effective();
         let policy = request_policy(&config, request);
         let (answer, source) = self.decide_inner(&config, policy, request).await;
-        if !answer.allow {
+        if !answer.allow && !request.listing {
             self.refusals.log(request, &answer, &source);
         }
         answer
@@ -96,9 +96,11 @@ impl PolicyDecider {
         let Some(backend) = self.backends.get(config, id) else {
             // Validation refuses unknown ids; fail closed if one slips through.
             tracing::warn!(stream = %request.stream, backend = id, "access backend not defined; refusing the client");
+            let mut detail = Detail::new("broken", id);
+            detail.status = Some("error".to_owned());
             return (
                 Decision::forbidden("access backend not available"),
-                policy_source(),
+                Source::backend(detail),
             );
         };
         let (mut answer, detail) = backend.decide_detailed(request).await;

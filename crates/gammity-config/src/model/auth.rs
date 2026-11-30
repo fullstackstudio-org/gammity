@@ -200,8 +200,9 @@ pub enum AuthOnError {
     Allow,
 }
 
-/// An HTTP access backend: 200 admits, 401/403 refuse, anything else (or no answer within
-/// `timeout_ms`) follows `on_error`.
+/// An HTTP access backend: 200 admits and any 4xx refuses (the client gets 401, 403, 404 or
+/// 429 as sent, every other 4xx is a 403). A 5xx, a redirect, any other 2xx, an unreadable JSON
+/// body, a transport error or no answer within `timeout_ms` follows `on_error`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HttpAuthBackend {

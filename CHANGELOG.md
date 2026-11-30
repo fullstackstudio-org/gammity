@@ -112,6 +112,8 @@ All notable changes to gammity are documented in this file. The format is based 
 - HTTP access backend: `200` admits and any `4xx` refuses; the client gets `401`, `403`, `404` or `429` as sent and a
   `403` for every other `4xx`. A `5xx`, a redirect, any other `2xx`, a transport error and a timeout follow `on_error`
   (`deny` by default). A `4xx` always refuses, whatever `allow` in the JSON body says.
+- `POST /streams/{id}/dvr/urls` no longer takes `ip` and `ttl_s` (there are no signed URLs): a client that still sends
+  them gets `400`, and the answer has no `signed` and `expires`.
 - `allow` lists (policies, dashboard users, link peers) take single addresses, CIDR networks and ranges
   (`10.0.0.5-10.0.0.20`, IPv4 and IPv6); a range is validated (same family, start not above end).
 - Every refused client is logged at `warn` with the backend, stream, output, protocol, address, user agent, the backend's

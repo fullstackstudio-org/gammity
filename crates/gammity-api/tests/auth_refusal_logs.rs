@@ -218,6 +218,82 @@ async fn every_refusal_is_logged_with_its_details_and_no_secrets() {
     }
 }
 
+/// A playlist filters its entries with the same decider: an entry the client may not play is
+/// just left out, and that is not a blocked client.
+#[tokio::test]
+async fn listing_probes_log_nothing_but_a_real_request_does() {
+    let logs = LogBuffer::new(1000);
+    let subscriber = tracing_subscriber::registry().with(logs.layer());
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let addr = http_server(Arc::new(AtomicU16::new(403)), Duration::ZERO).await;
+    let decider = PolicyDecider::new(store(addr, "listing"));
+    // A token scoped to `s_static` fetching the playlist: every other entry is refused.
+    for stream in ["s_allow", "s_user", "s_http", "s_static"] {
+        let mut r = request(stream, "203.0.113.9");
+        r.probe = true;
+        r.listing = true;
+        let d = decider.decide(&r).await;
+        assert_eq!(d.allow, stream == "s_static", "{stream}");
+    }
+    assert!(refusals(&logs).is_empty(), "{:#?}", refusals(&logs));
+    // The same refusal of a real request is logged, and so is a HEAD probe.
+    assert!(
+        !decider
+            .decide(&request("s_allow", "203.0.113.9"))
+            .await
+            .allow
+    );
+    let mut head = request("s_user", "203.0.113.9");
+    head.probe = true;
+    assert!(!decider.decide(&head).await.allow);
+    assert_eq!(refusals(&logs).len(), 2);
+}
+
+/// Many clients cannot flood the log either: at most `MAX_PER_SECOND` lines per second, and the
+/// next line says how many were left out. A bare key that looks like a token is not logged.
+#[test]
+fn the_log_has_a_global_cap_and_hides_secret_looking_names() {
+    use gammity_api::auth::refusal::MAX_PER_SECOND;
+    let logs = LogBuffer::new(10_000);
+    let subscriber = tracing_subscriber::registry().with(logs.layer());
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let log = RefusalLog::default();
+    let denied = Decision::forbidden("address not allowed");
+    let source = Source::policy("allow_list");
+    // 100 different clients in the same instant.
+    for n in 0..100 {
+        log.log(
+            &request("s_allow", &format!("203.0.113.{n}")),
+            &denied,
+            &source,
+        );
+    }
+    let lines = refusals(&logs);
+    assert_eq!(
+        lines.len(),
+        MAX_PER_SECOND as usize,
+        "{} lines",
+        lines.len()
+    );
+
+    // A bare key that is a token, and a very long name, are not shown; normal names are.
+    let logs = LogBuffer::new(1000);
+    let subscriber = tracing_subscriber::registry().with(logs.layer());
+    let _inner = tracing::subscriber::set_default(subscriber);
+    let log = RefusalLog::default();
+    let mut r = request("s_allow", "203.0.113.9");
+    r.query = vec![
+        ("token".into(), "tok-secret-1".into()),
+        ("0f3a9c1d27b4e5f68a90b1c2d3e4f506".into(), String::new()),
+        ("x".repeat(60), String::new()),
+        ("box".into(), "7".into()),
+    ];
+    log.log(&r, &denied, &source);
+    let line = &refusals(&logs)[0];
+    assert!(has(line, "query=token,<redacted>,box"), "{line}");
+    assert!(!has(line, "0f3a9c1d27b4e5f6"), "{line}");
+}
+
 #[tokio::test]
 async fn a_slow_backend_is_logged_as_a_timeout() {
     let logs = LogBuffer::new(1000);

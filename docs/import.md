@@ -262,7 +262,7 @@ imported config never opens a login that someone could guess.
 | `settings.http_play_playlist` | `http.playlist.enabled` |
 | `settings.trusted_proxies` | `http.trusted_proxies` |
 | `settings.auth.http_ip_allow` (also `10.0.*.*` wildcards) | `auth.play.allow` |
-| `settings.auth.http_ip_deny`, `securetoken`, `http_token_deny` | warning: gammity has only an allow list, no signed tokens and no revoked-token list; the suggestion names the replacement |
+| `settings.auth.http_ip_deny`, `securetoken`, `http_token_deny` | unsupported: gammity has only an allow list, no signed tokens and no revoked-token list; the suggestion names the replacement |
 | `settings.auth.backend` | unsupported, with the `http` backend as suggestion |
 | `settings.http_port`, `control_port`, `crt_chain`, `crt_key` | info: configure `http.listeners` |
 | `settings.http_keep_active` | the default of the streams' `http_keep_active` |

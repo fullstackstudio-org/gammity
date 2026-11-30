@@ -182,13 +182,13 @@ impl Conv {
                 }
                 "http_ip_deny" => {
                     self.report
-                        .warn(&kpath, "the IP deny list is not converted: gammity has only an allow list")
+                        .unsupported(&kpath, "the IP deny list is not converted: gammity has only an allow list")
                         .hint("list the addresses that may connect in `auth.play.allow` (addresses, CIDR networks or ranges `a.b.c.d-e.f.g.h`), or decide in an `http` access backend; see docs/auth-backend.md");
                 }
                 "enable" => {}
                 "securetoken" => {
                     self.report
-                        .warn(&kpath, "Astra securetoken is not converted: gammity has no signed tokens")
+                        .unsupported(&kpath, "Astra securetoken is not converted: gammity has no signed tokens")
                         .hint("list the tokens in a `static` backend (`auth.backends[].tokens`) or check them in an `http` backend, and point `auth.play.backend` at it; see docs/auth-backend.md");
                 }
                 "backend" => {
@@ -198,7 +198,7 @@ impl Conv {
                 }
                 "http_token_deny" => {
                     self.report
-                        .warn(&kpath, "the token deny list is not converted: gammity has no revoked-token list")
+                        .unsupported(&kpath, "the token deny list is not converted: gammity has no revoked-token list")
                         .hint("a `static` backend only admits the tokens it lists, so a token that is not listed is refused; or refuse it in an `http` backend");
                 }
                 _ => {
@@ -367,7 +367,6 @@ impl Conv {
                 .unsupported(path, "a user without a name; not imported");
             return;
         }
-        self.access_users.push((name.to_owned(), entry.clone()));
         let kind = entry.get("type").and_then(as_u64).unwrap_or(1);
         let role = match kind {
             1 => "admin",
@@ -379,6 +378,18 @@ impl Conv {
                 return;
             }
         };
+        // Play access (a token or the packages of the user) only for users that are on and of
+        // a known type; the early returns above never get here.
+        if entry.get("enable").and_then(as_bool) == Some(false) {
+            if entry.get("packages").is_some() || entry.get("token").is_some() {
+                self.report.info(
+                    path,
+                    format!("user `{name}` is disabled in Astra: no play access (token or packages) was created for it"),
+                );
+            }
+        } else {
+            self.access_users.push((name.to_owned(), entry.clone()));
+        }
         let mut out = Map::new();
         out.insert("name".into(), json!(name));
         out.insert("password_hash".into(), json!(UNUSABLE_PASSWORD_HASH));
@@ -420,6 +431,8 @@ impl Conv {
                 "interface" => {}
                 // Read by `finish_access_users` after the streams are known.
                 "packages" | "token" => {}
+                // `expire` is read by `finish_access_users` (it needs a token or packages).
+                "expire" if entry.get("packages").is_some() || entry.get("token").is_some() => {}
                 "expire" | "conlimit" => {
                     self.report
                         .unsupported(&kpath, format!("user option `{key}` is not converted"))
@@ -452,15 +465,38 @@ impl Conv {
         let mut users = Vec::new();
         for (name, entry) in std::mem::take(&mut self.access_users) {
             let path = entry.path.as_str();
-            let packages: Vec<String> = match entry.get("packages") {
-                Some(Value::Array(items)) => items.iter().filter_map(as_text).collect(),
-                _ => Vec::new(),
+            // The key decides, not what could be parsed from it: a `packages` that is present
+            // but yields no stream must never turn into an entry without `streams`, which
+            // would admit every stream.
+            let packages_key = entry.get("packages");
+            let packages: Vec<String> = match packages_key {
+                Some(Value::Array(items)) => {
+                    let names: Vec<String> = items.iter().filter_map(as_text).collect();
+                    if names.len() != items.len() {
+                        self.report.warn(
+                            &format!("{path}.packages"),
+                            format!("user `{name}`: `packages` has entries that are not package names; they are left out"),
+                        );
+                    }
+                    names
+                }
+                Some(other) => {
+                    self.report.warn(
+                        &format!("{path}.packages"),
+                        format!(
+                            "user `{name}`: `packages` must be a list of package names (got {})",
+                            show(other)
+                        ),
+                    );
+                    Vec::new()
+                }
+                None => Vec::new(),
             };
             let token = entry
                 .get("token")
                 .and_then(as_text)
                 .filter(|t| !t.is_empty());
-            if packages.is_empty() && token.is_none() {
+            if packages_key.is_none() && token.is_none() {
                 continue;
             }
             let mut streams: Vec<String> = Vec::new();
@@ -481,13 +517,39 @@ impl Conv {
                     }
                 }
             }
-            if !packages.is_empty() && streams.is_empty() {
+            if packages_key.is_some() && streams.is_empty() {
                 self.report
                     .warn(
                         path,
                         format!("user `{name}` has packages but none of them lists a stream, so no play access was created (an empty list would admit every stream)"),
                     )
                     .hint("list the stream ids in `streams` of a token or user of a `static` backend by hand");
+                continue;
+            }
+            let expires = match entry.get("expire").and_then(as_u64) {
+                None | Some(0) => None,
+                // Milliseconds and seconds since 1970; anything smaller is not a date.
+                Some(t) if t >= 100_000_000_000 => Some(t / 1000),
+                Some(t) if t >= 946_684_800 => Some(t),
+                Some(_) => {
+                    self.report
+                        .warn(
+                            &format!("{path}.expire"),
+                            format!("user `{name}`: `expire` is not a Unix time, so it cannot be converted; no play access was created (it would never expire)"),
+                        )
+                        .hint("add `expires` (Unix seconds) to the token or user of a `static` backend by hand");
+                    continue;
+                }
+            };
+            if entry.get("expire").is_some()
+                && expires.is_none()
+                && entry.get("expire").and_then(as_u64).is_none()
+            {
+                self.report
+                    .warn(
+                        &format!("{path}.expire"),
+                        format!("user `{name}`: `expire` is not a number, so it cannot be converted; no play access was created (it would never expire)"),
+                    );
                 continue;
             }
             let is_token = token.is_some();
@@ -499,12 +561,18 @@ impl Conv {
                     if !streams.is_empty() {
                         t.insert("streams".into(), json!(streams));
                     }
+                    if let Some(e) = expires {
+                        t.insert("expires".into(), json!(e));
+                    }
                     tokens.push(Value::Object(t));
                 }
                 None => {
                     let mut u = Map::new();
                     u.insert("name".into(), json!(name));
                     u.insert("streams".into(), json!(streams));
+                    if let Some(e) = expires {
+                        u.insert("expires".into(), json!(e));
+                    }
                     users.push(Value::Object(u));
                 }
             }

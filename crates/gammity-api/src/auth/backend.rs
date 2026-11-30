@@ -33,7 +33,6 @@ use gammity_config::model::{
 };
 use gammity_core::access::{AccessRequest, Decision, DenyKind};
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
-use serde::Deserialize;
 use tokio::sync::Semaphore;
 
 use super::crypto::ct_eq;
@@ -223,7 +222,7 @@ pub struct Detail {
 }
 
 impl Detail {
-    fn new(kind: &'static str, backend: &str) -> Self {
+    pub(crate) fn new(kind: &'static str, backend: &str) -> Self {
         Self {
             kind,
             backend: backend.to_owned(),
@@ -260,7 +259,7 @@ struct HttpBackend {
 }
 
 /// The optional JSON answer of an HTTP backend.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default)]
 struct Answer {
     allow: Option<bool>,
     user: Option<String>,
@@ -275,6 +274,9 @@ enum AskError {
     Transport(String),
     /// A status that is neither 200 nor 4xx.
     Status(u16),
+    /// A 200 whose JSON body cannot be trusted (it is cut off, does not parse or has a wrong
+    /// `allow`): the client is not admitted on a guess.
+    Body(&'static str),
 }
 
 impl AskError {
@@ -282,7 +284,7 @@ impl AskError {
     fn label(&self) -> String {
         match self {
             Self::Timeout => "timeout".to_owned(),
-            Self::Transport(_) => "error".to_owned(),
+            Self::Transport(_) | Self::Body(_) => "error".to_owned(),
             Self::Status(s) => s.to_string(),
         }
     }
@@ -294,6 +296,7 @@ impl fmt::Display for AskError {
             Self::Timeout => f.write_str("no answer in time"),
             Self::Transport(e) => write!(f, "request failed: {e}"),
             Self::Status(s) => write!(f, "unexpected HTTP status {s}"),
+            Self::Body(why) => write!(f, "unusable answer body: {why}"),
         }
     }
 }
@@ -469,13 +472,22 @@ impl HttpBackend {
             other => return Err(AskError::Status(other)),
         };
         let mut body = Vec::new();
+        let mut truncated = false;
         while let Some(chunk) = response.chunk().await.map_err(transport)? {
             if body.len() + chunk.len() > MAX_BODY {
+                truncated = true;
                 break;
             }
             body.extend_from_slice(&chunk);
         }
-        let mut answer: Answer = parse_answer(&body);
+        // On a 4xx the client is refused whatever the body is; on a 200 a body that looks like
+        // JSON but cannot be read must not admit anybody (it could be a refusal that was cut
+        // off or a script that crashed halfway).
+        let mut answer = match parse_answer(&body, truncated) {
+            Ok(answer) => answer,
+            Err(_) if refusal.is_some() => Answer::default(),
+            Err(why) => return Err(AskError::Body(why)),
+        };
         if answer.user.is_none()
             && let Some(name) = response
                 .headers()
@@ -515,15 +527,50 @@ fn transport(e: reqwest::Error) -> AskError {
     }
 }
 
-/// The JSON answer, if the body is one (anything else counts as no body).
-fn parse_answer(body: &[u8]) -> Answer {
+/// The JSON answer, if the body is one: no body, or a body that does not start with `{`,
+/// counts as no answer fields. An object that is cut off, does not parse or has an `allow`
+/// that is not a boolean (`true`/`false`, `1`/`0` or the strings `"true"`/`"false"`/`"1"`/`"0"`)
+/// is an error.
+fn parse_answer(body: &[u8], truncated: bool) -> Result<Answer, &'static str> {
     let text = String::from_utf8_lossy(body);
     let trimmed = text.trim_start();
-    if trimmed.starts_with('{') {
-        serde_json::from_str(trimmed).unwrap_or_default()
-    } else {
-        Answer::default()
+    if !trimmed.starts_with('{') {
+        return Ok(Answer::default());
     }
+    if truncated {
+        return Err("the body is larger than 64 KiB");
+    }
+    let value: serde_json::Value =
+        serde_json::from_str(trimmed).map_err(|_| "the body is not valid JSON")?;
+    let allow = match value.get("allow") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::Bool(b)) => Some(*b),
+        Some(serde_json::Value::Number(n)) => match n.as_u64() {
+            Some(0) => Some(false),
+            Some(1) => Some(true),
+            _ => return Err("`allow` must be a boolean"),
+        },
+        Some(serde_json::Value::String(t)) => match t.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" => Some(true),
+            "false" | "0" => Some(false),
+            _ => return Err("`allow` must be a boolean"),
+        },
+        Some(_) => return Err("`allow` must be a boolean"),
+    };
+    Ok(Answer {
+        allow,
+        user: value
+            .get("user")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned),
+        max_duration_s: value
+            .get("max_duration_s")
+            .and_then(serde_json::Value::as_u64),
+        reason: value
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned),
+    })
 }
 
 /// A reason from a backend, safe to show to a client and to log: printable, bounded.
@@ -1242,6 +1289,58 @@ mod tests {
         let (_, second) = cached.decide_detailed(&r).await;
         assert!(!first.cached && second.cached);
         assert_eq!(second.status.as_deref(), Some("403"));
+    }
+
+    /// A 200 whose body looks like JSON but cannot be trusted never admits the client.
+    #[tokio::test]
+    async fn an_unreadable_json_answer_is_an_error_not_an_admission() {
+        let (srv, url) = server(Mode::Status(200, "")).await;
+        let deny = http_backend(&url, serde_json::json!({ "cache_s": 0, "deny_cache_s": 0 }));
+        let allow = http_backend(
+            &url,
+            serde_json::json!({ "cache_s": 0, "deny_cache_s": 0, "on_error": "allow" }),
+        );
+        let r = request(AccessProtocol::HttpTs);
+        let broken: [&'static str; 4] = [
+            r#"{"allow": false, "reason": "cut"#,
+            "{ not json",
+            r#"{"allow": "maybe"}"#,
+            r#"{"allow": 2}"#,
+        ];
+        for body in broken {
+            *srv.mode.lock().unwrap() = Mode::Status(200, body);
+            let (d, detail) = deny.decide_detailed(&r).await;
+            assert!(!d.allow, "{body}");
+            assert!(detail.on_error, "{body}");
+            assert_eq!(detail.status.as_deref(), Some("error"), "{body}");
+            // Only `on_error: allow` lets the client in.
+            assert!(allow.decide(&r).await.allow, "{body}");
+        }
+        // A body of more than 64 KiB that starts as JSON is cut off: not admitted.
+        let big: &'static str =
+            Box::leak(format!(r#"{{"reason":"{}"}}"#, "x".repeat(70_000)).into_boxed_str());
+        *srv.mode.lock().unwrap() = Mode::Status(200, big);
+        let (d, detail) = deny.decide_detailed(&r).await;
+        assert!(!d.allow && detail.on_error);
+        // A 4xx with a broken body is still the refusal of the status.
+        *srv.mode.lock().unwrap() = Mode::Status(403, "{ not json");
+        let (d, detail) = deny.decide_detailed(&r).await;
+        assert!(!d.allow && !detail.on_error);
+        assert_eq!(d.deny, DenyKind::Forbidden);
+        // Plain text bodies and the other spellings of `allow` work.
+        for (body, admitted) in [
+            ("OK", true),
+            (r#"{"allow":1}"#, true),
+            (r#"{"allow":0}"#, false),
+            (r#"{"allow":"true"}"#, true),
+            (r#"{"allow":"false"}"#, false),
+            (r#"{"allow":null,"user":"ann"}"#, true),
+        ] {
+            *srv.mode.lock().unwrap() = Mode::Status(200, body);
+            let (d, detail) = deny.decide_detailed(&r).await;
+            assert_eq!(d.allow, admitted, "{body}");
+            assert!(!detail.on_error, "{body}");
+        }
     }
 
     #[tokio::test]

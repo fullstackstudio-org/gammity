@@ -76,7 +76,7 @@ impl FromStr for Cidr {
                 .map_err(|_| format!("invalid prefix length in {s:?}"))?,
             None => max_prefix(addr),
         };
-        Self::new(addr, prefix).ok_or_else(|| format!("prefixlengte te groot in {s:?}"))
+        Self::new(addr, prefix).ok_or_else(|| format!("prefix length too large in {s:?}"))
     }
 }
 
@@ -160,14 +160,18 @@ impl FromStr for IpRule {
         let Some((a, b)) = s.split_once('-') else {
             return s.parse::<Cidr>().map(Self::Net);
         };
+        // An IPv4-mapped IPv6 address (`::ffff:10.0.0.1`) is the IPv4 address it wraps: clients
+        // are matched in that form too, so both ends are brought to it.
         let start: IpAddr = a
             .trim()
-            .parse()
-            .map_err(|_| format!("invalid start address in the range {s:?}"))?;
+            .parse::<IpAddr>()
+            .map_err(|_| format!("invalid start address in the range {s:?}"))?
+            .to_canonical();
         let end: IpAddr = b
             .trim()
-            .parse()
-            .map_err(|_| format!("invalid end address in the range {s:?}"))?;
+            .parse::<IpAddr>()
+            .map_err(|_| format!("invalid end address in the range {s:?}"))?
+            .to_canonical();
         if start.is_ipv4() != end.is_ipv4() {
             return Err(format!("the range {s:?} mixes an IPv4 and an IPv6 address"));
         }
@@ -333,6 +337,24 @@ mod tests {
         assert!(!v6.contains("10.0.0.6".parse().unwrap()));
         let v6net: IpRule = "2001:db8::/32".parse().unwrap();
         assert!(v6net.contains("2001:db8:5::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn mapped_range_ends_become_ipv4() {
+        let r: IpRule = "::ffff:10.0.0.5-::ffff:10.0.0.9".parse().unwrap();
+        assert_eq!(r.to_string(), "10.0.0.5-10.0.0.9");
+        assert!(r.contains("10.0.0.7".parse().unwrap()));
+        assert!(!r.contains("10.0.0.10".parse().unwrap()));
+        // One mapped end and one plain IPv4 end is one range; a mapped end with a real IPv6
+        // end mixes families and is refused.
+        assert!("::ffff:10.0.0.5-10.0.0.9".parse::<IpRule>().is_ok());
+        assert!("::ffff:10.0.0.5-2001:db8::1".parse::<IpRule>().is_err());
+    }
+
+    #[test]
+    fn ip_rule_errors_are_english() {
+        let e = "10.0.0.0/33".parse::<IpRule>().unwrap_err();
+        assert!(e.contains("prefix length too large"), "{e}");
     }
 
     #[test]

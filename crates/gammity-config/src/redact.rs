@@ -4,10 +4,10 @@
 //! `GET /config` (and every other API answer that carries a piece of the config) shows every
 //! secret as the placeholder [`REDACTED`] (`"***"`):
 //!
-//! - the values of the keys in [`SECRET_KEYS`] (`passphrase`, `password`,
+//! - the values of the keys in [`SECRET_KEYS`] (`passphrase`, `token_secret`, `password`,
 //!   `password_hash`, `token`, `token_hash`, `des_key`, `key`, `bot_token`, `secret`,
 //!   `previous_secret`, `next_secret`, `previous_key`), and every element
-//!   of a list under such a key; a `tls` object holds no secrets (its `key` is
+//!   of a list under such a key (`token_deny`); a `tls` object holds no secrets (its `key` is
 //!   a file path),
 //! - the `url` of a Slack exporter as a whole (the path of an incoming webhook is its secret),
 //! - the key material of `descramble` and `scramble` objects (`key`, `esw`, `id`; these names
@@ -48,6 +48,10 @@ pub const SECRET_KEYS: &[&str] = &[
     "token",
     "token_hash",
     "des_key",
+    // Removed settings: old config versions (history, audit diffs) are shown as raw JSON when
+    // they no longer load, and must not show their secrets.
+    "token_secret",
+    "token_deny",
     "key",
     "bot_token",
     "secret",
@@ -765,6 +769,21 @@ mod tests {
                 assert_eq!(v["auth"]["backends"][0]["url"], changed);
             }
         }
+    }
+
+    #[test]
+    fn secrets_of_removed_settings_stay_hidden_in_old_versions() {
+        let mut v = json!({ "auth": {
+            "token_deny": ["revoked-1", "${env:R}"],
+            "play": { "require": "token", "token_secret": "s3cret", "token_format": "gammity" },
+            "backends": [{ "type": "ministra", "id": "m", "url": "http://m.invalid/",
+                           "query": { "key": "k-1" }, "headers": { "X": "h" } }]
+        } });
+        redact(&mut v);
+        assert_eq!(v["auth"]["token_deny"], json!(["***", "${env:R}"]));
+        assert_eq!(v["auth"]["play"]["token_secret"], REDACTED);
+        assert_eq!(v["auth"]["backends"][0]["query"]["key"], REDACTED);
+        assert_eq!(v["auth"]["backends"][0]["headers"]["X"], REDACTED);
     }
 
     #[test]
