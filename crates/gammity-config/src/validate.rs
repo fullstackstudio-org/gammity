@@ -12,23 +12,25 @@ use std::{
 use crate::{
     model::{
         AuthBackend, Config, CountryRules, EpgChannels, EpgDefaults, EpgExport, EpgServices,
-        EpgSource, EpgSourceType, FileInput, HlsContainer, HlsInput, HttpAuthBackend, HttpInput,
-        Input, ListenerRole, MiddlewareAuthBackend, Output, PidLayout, PlayPolicy, PlayRequire,
-        PreviewMode, Processing, Promo, PsiMode, RtspInput, RtspTransport, SCHEMA_VERSION,
-        ServiceInfo, SrtInput, SrtMode, SrtOutput, StaticAuthBackend, Stream, StreamEpg,
-        SubtitleFormat, SubtitleInsert, SubtitleTrack, SubtitleTracks, Subtitles, UdpInput,
-        UdpOutput,
+        EpgSource, EpgSourceType, FileInput, HlsContainer, HlsInput, HlsLowLatency, HlsOutput,
+        HttpAuthBackend, HttpInput, Input, ListenerRole, MiddlewareAuthBackend, Output, PidLayout,
+        PlayPolicy, PlayRequire, PreviewMode, Processing, Promo, PsiMode, RtspInput, RtspTransport,
+        SCHEMA_VERSION, ServiceInfo, SrtInput, SrtMode, SrtOutput, StaticAuthBackend, Stream,
+        StreamEpg, SubtitleFormat, SubtitleInsert, SubtitleTrack, SubtitleTracks, Subtitles,
+        UdpInput, UdpOutput,
     },
     secret::{Secret, SecretKind},
 };
 
 mod adapters;
 mod cas;
+mod dvr;
 mod modulator;
 mod monitoring;
 mod push;
 mod rtmp;
 mod simulcrypt;
+mod subscribers;
 mod transcode;
 mod ui;
 
@@ -159,6 +161,8 @@ struct Validator {
     issues: Vec<Issue>,
     /// Ids of `auth.backends`, for the `backend` references of policies.
     backend_ids: Vec<String>,
+    /// Ids of the `subscribers` backends among them (they admit viewers, not publishers).
+    subscriber_backend_ids: Vec<String>,
     /// Stream ids, for the stream lists of static backends.
     stream_ids: Vec<String>,
     /// Packages declared by streams (`streams[].packages`).
@@ -342,6 +346,7 @@ impl Validator {
         self.transcoder_index(c);
         self.streams(c);
         self.packages(c);
+        self.subscribers(c);
         self.multiplexes(c);
         self.ui(c);
         self.outputs_across_streams(c);
@@ -349,6 +354,7 @@ impl Validator {
         self.scrambles(c);
         self.rtmp(c);
         self.transcoding(c);
+        self.dvr(c);
     }
 
     fn settings(&mut self, c: &Config) {
@@ -554,9 +560,15 @@ impl Validator {
                 AuthBackend::Ministra(m) | AuthBackend::Smarty(m) | AuthBackend::Iptvportal(m) => {
                     self.middleware_backend(&base, m);
                 }
+                AuthBackend::Subscribers(_) => {}
             }
         }
         self.backend_ids = backends.iter().map(|b| b.id().to_owned()).collect();
+        self.subscriber_backend_ids = backends
+            .iter()
+            .filter(|b| matches!(b, AuthBackend::Subscribers(_)))
+            .map(|b| b.id().to_owned())
+            .collect();
     }
 
     fn http_backend(&mut self, base: &str, h: &HttpAuthBackend) {
@@ -721,6 +733,14 @@ impl Validator {
     /// A policy for SRT and RTMP publishers: only `allow`, `deny` and `backend` apply.
     fn publish_policy(&mut self, base: &str, p: &PlayPolicy) {
         self.play_policy(base, p);
+        if let Some(id) = &p.backend
+            && self.subscriber_backend_ids.iter().any(|b| b == id)
+        {
+            self.error(
+                &format!("{base}.backend"),
+                format!("{id:?} is a subscribers backend: subscribers watch streams, they cannot publish"),
+            );
+        }
         if p.promo.is_some() {
             self.warn(
                 &format!("{base}.promo"),
@@ -1357,8 +1377,39 @@ impl Validator {
         }
     }
 
-    /// An HLS output with `encryption` (AD-25, AD-27). When HLS gets `low_latency`, the two
-    /// on one output are an error (partial segments cannot be encrypted whole).
+    /// `low_latency` of an HLS output (AD-28): the part length, its relation to the segment
+    /// length, and what it cannot be combined with yet (encryption, AD-25; the fMP4
+    /// container).
+    fn hls_low_latency(&mut self, base: &str, o: &HlsOutput, ll: &HlsLowLatency) {
+        let path = format!("{base}.low_latency.part_ms");
+        let part_ms = u64::from(ll.part_ms);
+        if !(200..=2000).contains(&part_ms) {
+            self.range(&path, part_ms, 200, 2000);
+        } else if o.segment_s >= 1 && part_ms * 2 > u64::from(o.segment_s) * 1000 {
+            self.error(
+                &path,
+                format!(
+                    "must be at most half of segment_s ({} ms), so a segment has at least two parts",
+                    u64::from(o.segment_s) * 500
+                ),
+            );
+        }
+        if o.encryption.is_some() {
+            self.error(
+                &format!("{base}.low_latency"),
+                "cannot be combined with encryption: parts are not encrypted; remove one of them",
+            );
+        }
+        if o.container != HlsContainer::Ts {
+            self.error(
+                &format!("{base}.low_latency"),
+                "needs container \"ts\": low latency with fMP4 segments is not available yet",
+            );
+        }
+    }
+
+    /// An HLS output with `encryption` (AD-25, AD-27). The combination with `low_latency` is
+    /// an error (see [`Self::hls_low_latency`]).
     fn hls_encryption(&mut self, c: &Config, path: &str) {
         let tls_play = c
             .http
@@ -1413,6 +1464,9 @@ impl Validator {
     }
 
     fn input(&mut self, base: &str, input: &Input) {
+        if let Some(t2mi) = input.t2mi() {
+            self.t2mi(&format!("{base}.t2mi"), t2mi);
+        }
         match input {
             Input::Udp(i) => self.udp_input(base, i),
             Input::Http(i) => self.http_input(base, i),
@@ -1803,6 +1857,9 @@ impl Validator {
                 if let Some(push) = &o.push {
                     self.http_push(&format!("{base}.push"), push);
                 }
+                if let Some(ll) = &o.low_latency {
+                    self.hls_low_latency(base, o, ll);
+                }
             }
             Output::Dash(o) => {
                 self.min(&format!("{base}.segment_s"), o.segment_s, 1);
@@ -1816,6 +1873,27 @@ impl Validator {
                 );
                 if let Some(push) = &o.push {
                     self.http_push(&format!("{base}.push"), push);
+                }
+            }
+            Output::Icecast(o) => {
+                if let Some(play) = &o.play {
+                    self.play_policy(&format!("{base}.play"), play);
+                }
+                if let Some(n) = o.max_clients {
+                    self.min(&format!("{base}.max_clients"), n, 1);
+                }
+                if let Some(lang) = &o.language
+                    && !(lang.len() == 3 && lang.bytes().all(|b| b.is_ascii_lowercase()))
+                {
+                    self.error(
+                        &format!("{base}.language"),
+                        "must be an ISO 639-2 code of three lowercase letters",
+                    );
+                }
+                for (field, value) in [("name", &o.name), ("genre", &o.genre)] {
+                    if value.as_deref().is_some_and(|v| v.contains(['\r', '\n'])) {
+                        self.error(&format!("{base}.{field}"), "must be a single line");
+                    }
                 }
             }
             Output::Srt(o) => {
@@ -2033,6 +2111,56 @@ impl Validator {
         }
     }
 
+    /// `psi.tot`: needs a generated TDT, a valid country, region and time zone or fixed offset.
+    fn stream_tot(&mut self, psi_base: &str, psi: &crate::model::Psi) {
+        let Some(tot) = &psi.tot else {
+            return;
+        };
+        let base = format!("{psi_base}.tot");
+        if psi.tdt != crate::model::TdtMode::Generate {
+            self.error(
+                &base,
+                "a TOT is only generated together with a generated TDT: set psi.tdt to \"generate\"",
+            );
+        }
+        if tot.country.len() != 3 || !tot.country.bytes().all(|b| b.is_ascii_uppercase()) {
+            self.error(
+                &format!("{base}.country"),
+                "must be an ISO 3166-1 alpha-3 country code of 3 uppercase letters, for example NLD",
+            );
+        }
+        self.range(&format!("{base}.region_id"), tot.region_id.into(), 0, 63);
+        if tot.is_auto() {
+            match tot.timezone.as_deref() {
+                None => self.error(
+                    &format!("{base}.timezone"),
+                    "offset \"auto\" needs an IANA time zone such as Europe/Amsterdam",
+                ),
+                Some(tz) if jiff::tz::TimeZone::get(tz).is_err() => self.error(
+                    &format!("{base}.timezone"),
+                    format!("unknown time zone {tz:?}: use an IANA name such as Europe/Amsterdam"),
+                ),
+                Some(_) => {}
+            }
+        } else {
+            if tot.fixed_minutes().is_none() {
+                self.error(
+                    &format!("{base}.offset"),
+                    format!(
+                        "{:?} is not \"auto\" or an offset like +01:00 or -03:30 (at most 14:00)",
+                        tot.offset
+                    ),
+                );
+            }
+            if tot.timezone.is_some() {
+                self.error(
+                    &format!("{base}.timezone"),
+                    "a fixed offset has no time zone: remove it or use offset \"auto\"",
+                );
+            }
+        }
+    }
+
     fn processing(&mut self, stream_base: &str, p: &Processing) {
         let base = format!("{stream_base}.processing");
         for (name, value) in [
@@ -2051,6 +2179,7 @@ impl Validator {
         ] {
             self.range(&format!("{base}.psi.{name}"), value.into(), 10, 10_000);
         }
+        self.stream_tot(&format!("{base}.psi"), &p.psi);
 
         for (k, entry) in p.pid_map.iter().enumerate() {
             let ebase = format!("{base}.pid_map[{k}]");

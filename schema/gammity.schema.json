@@ -149,6 +149,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "t2mi": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/T2mi"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Take the inner transport stream out of a T2-MI feed: the tuned transponder carries T2-MI\non `pid` and the adapter delivers the stream of PLP `plp`. Not allowed on `ci` adapters.\nUntested on real hardware; see docs/dvb.md."
+        },
         "tune": {
           "anyOf": [
             {
@@ -425,6 +436,13 @@
             }
           ],
           "description": "Output codec. Default: `aac`."
+        },
+        "encoder_options": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Private options of the audio encoder, passed as separate arguments scoped to this\noutput stream. The same rules as the video `encoder_options`: keys match\n`^[a-z0-9_-]{1,32}$` and must not be options that write files, add inputs, outputs or\nfilters; values use `A-Z a-z 0-9 _ . : + , -`. Not with `codec: \"copy\"`.",
+          "type": "object"
         },
         "layout": {
           "anyOf": [
@@ -980,6 +998,25 @@
             "type",
             "id",
             "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The subscribers of the subscriber store (`subscribers`): the client presents\n`?username=&password=` (or `user`/`password`; `u=` and `s=` in an SRT stream id) and\nis admitted with the subscriber's expiry, address and user agent rules, packages and\nconnection limit.",
+          "properties": {
+            "id": {
+              "description": "Unique backend id.",
+              "type": "string"
+            },
+            "type": {
+              "const": "subscribers",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
           ],
           "type": "object"
         }
@@ -2260,6 +2297,70 @@
         }
       ]
     },
+    "DvrOnFull": {
+      "description": "What to do when the archive disk is full and nothing is old enough to delete.",
+      "oneOf": [
+        {
+          "const": "delete_oldest",
+          "description": "Delete the globally oldest extents, even inside the retention of a stream.",
+          "type": "string"
+        },
+        {
+          "const": "pause",
+          "description": "Never delete inside the retention of a stream: pause the recorders instead.",
+          "type": "string"
+        }
+      ]
+    },
+    "DvrSettings": {
+      "additionalProperties": false,
+      "description": "`settings.dvr`: where the archives live and the limits that apply to all of them. These\nsettings are read when gammity starts; a change shows up in `restart_required` and takes\neffect after a restart.",
+      "properties": {
+        "dir": {
+          "description": "Directory holding one archive per stream. A relative path is resolved against the\ndirectory of the config file. Default: `dvr` inside `settings.data_dir`. Put it on a\ndisk of its own: a full archive disk must not take anything else down. It must not lie\ninside `sessions/`, `audit/` or `config-history/`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "flussonic_urls": {
+          "default": true,
+          "description": "Also answer the catch-up URLs in the Flussonic layout, `/{stream}/<file>` next to\n`/dvr/{stream}/<file>`. Only the exact DVR file names match there, so no other path is\nshadowed. Takes effect at once (no restart).",
+          "type": "boolean"
+        },
+        "io_threads": {
+          "description": "Threads that write the archives (shared by all streams). Default: half the CPU cores,\nat least 2 and at most 8. Sealing an extent hashes it with SHA-256, which limits two\nthreads to roughly 165 MB/s on a CPU without SHA extensions.",
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_size_gb": {
+          "description": "All archives together stay below this many GB (the oldest extents go first). Default:\nno limit besides `min_free_gb`.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "min_free_gb": {
+          "default": 5,
+          "description": "Keep this many GB free on the archive disk. Below it the oldest extents are deleted\n(or the recorders pause, see `on_full`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "on_full": {
+          "$ref": "#/$defs/DvrOnFull",
+          "description": "What happens when the disk is full and nothing is old enough to delete."
+        }
+      },
+      "type": "object"
+    },
     "Ecmg": {
       "additionalProperties": false,
       "description": "The connection to the ECM generator (ECMG) of a CA system: ETSI TS 103 197 ECMG <=> SCS.",
@@ -2917,7 +3018,7 @@
               ]
             },
             "events": {
-              "description": "Events to send. Default: all of them, except `session_start`, `session_end`,\n`rtmp_publish_start` and `rtmp_publish_end`, which are only sent when listed here (they\nare one event per viewer or publisher).",
+              "description": "Events to send. Default: all of them, except `session_start`, `session_end`,\n`rtmp_publish_start`, `rtmp_publish_end`, `dvr_disk_full` and `dvr_recording`, which are\nonly sent when listed here (they are one event per viewer, publisher or archive).",
               "items": {
                 "$ref": "#/$defs/WebhookEvent"
               },
@@ -3886,6 +3987,21 @@
       ],
       "type": "object"
     },
+    "HlsLowLatency": {
+      "additionalProperties": false,
+      "description": "Low-latency HLS of an output (AD-28): every segment is also offered as parts of about\n`part_ms` milliseconds (`{sequence}.{part}.ts`), listed with `EXT-X-PART` in a version 9\nplaylist, so a player can stay a few parts behind the live edge.",
+      "properties": {
+        "part_ms": {
+          "default": 500,
+          "description": "Target part duration in milliseconds (200 to 2000): a part ends at the first video\nframe at or after it (radio: the first audio frame). At most half of `segment_s`.\nDefault: 500.",
+          "format": "uint32",
+          "maximum": 2000,
+          "minimum": 200,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "HlsMaxBandwidth": {
       "additionalProperties": false,
       "description": "Pick the best variant up to a bandwidth.",
@@ -4188,6 +4304,17 @@
                 "null"
               ]
             },
+            "t2mi": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/T2mi"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Take the inner transport stream out of a T2-MI feed on this input. Untested on real\nfeeds; see docs/dvb.md."
+            },
             "timeout_s": {
               "description": "Seconds without data before the input counts as failed. Default: 5.",
               "format": "uint32",
@@ -4276,6 +4403,17 @@
               "format": "uint32",
               "minimum": 0,
               "type": "integer"
+            },
+            "t2mi": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/T2mi"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Take the inner transport stream out of a T2-MI feed on this input. Untested on real\nfeeds; see docs/dvb.md."
             },
             "timeout_s": {
               "description": "Seconds without data before the input counts as failed. Default: 5.",
@@ -4551,6 +4689,17 @@
                 "string",
                 "null"
               ]
+            },
+            "t2mi": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/T2mi"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Take the inner transport stream out of a T2-MI feed on this input. Untested on real\nfeeds; see docs/dvb.md."
             },
             "timeout_s": {
               "description": "Seconds without data before the input counts as failed. Default: 5.",
@@ -4841,6 +4990,17 @@
                 "integer",
                 "null"
               ]
+            },
+            "t2mi": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/T2mi"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Take the inner transport stream out of a T2-MI feed on this input. Untested on real\nfeeds; see docs/dvb.md."
             },
             "timeout_s": {
               "description": "Seconds without data before the input counts as failed. Default: 5.",
@@ -5333,6 +5493,17 @@
           "$ref": "#/$defs/LnbType",
           "default": "universal",
           "description": "LNB type. Default: `universal`."
+        },
+        "unicable": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Unicable"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Tune through a Unicable I (EN 50494) or Unicable II / JESS (EN 50607) LNB or multiswitch.\nExclusive with `diseqc`, `voltage` and `tone`."
         },
         "voltage": {
           "$ref": "#/$defs/LnbVoltage",
@@ -6254,6 +6425,21 @@
         }
       ]
     },
+    "OnLimit": {
+      "description": "What to do with a connection beyond a subscriber's `max_connections`.",
+      "oneOf": [
+        {
+          "const": "deny",
+          "description": "Refuse the new connection (403).",
+          "type": "string"
+        },
+        {
+          "const": "kick_oldest",
+          "description": "Close the oldest connection of the subscriber and admit the new one.",
+          "type": "string"
+        }
+      ]
+    },
     "OnMissingKey": {
       "description": "What to do with the data of an encrypted packet when no control word is available.",
       "oneOf": [
@@ -6519,6 +6705,17 @@
               "minimum": 1,
               "type": "integer"
             },
+            "low_latency": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HlsLowLatency"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Low-latency HLS (partial segments): present enables it. TS segments only for now;\ncannot be combined with `encryption`. Default: off."
+            },
             "on_demand": {
               "description": "Run the segmenter only while someone watches: it starts at the first request for the\nplaylist or a segment (which waits for the first segments) and stops, freeing every\nsegment, after `idle_s` seconds without a request. For outputs that are played only\nnow and then. Default: off (the segmenter always runs).",
               "type": "boolean"
@@ -6646,6 +6843,78 @@
               "format": "uint32",
               "minimum": 1,
               "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Internet radio: the audio of the stream over HTTP with ICY metadata (Icecast and\nSHOUTcast players).",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "description": "Disabled outputs are not started.",
+              "type": "boolean"
+            },
+            "genre": {
+              "description": "Genre sent as `icy-genre`. Default: none.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "Output id, unique within the stream.",
+              "type": "string"
+            },
+            "language": {
+              "description": "Audio language to serve (ISO 639-2, for example `nld`): the first audio track with\nthis language that the output can carry. Default (or when no track has the\nlanguage): the first audio track that can be carried.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "max_clients": {
+              "description": "Maximum number of simultaneous listeners. Default: unlimited.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "name": {
+              "description": "Station name sent as `icy-name`. Default: the name of the stream, else its id.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "URL path. Default: `/radio/{id}` with the stream id.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "play": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlayPolicy"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Access policy for this output; replaces the stream's `play` and `auth.play`."
+            },
+            "type": {
+              "const": "icecast",
+              "type": "string"
             }
           },
           "required": [
@@ -7788,6 +8057,17 @@
           "$ref": "#/$defs/TdtMode",
           "default": "pass",
           "description": "TDT/TOT handling. Default: `pass`."
+        },
+        "tot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StreamTot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "TOT generated next to the TDT, with the same interval. Needs `tdt: \"generate\"`. Without\nit only a TDT is sent. Replaces the `[tdt-tot]` country/offset of an Astra EIT helper."
         }
       },
       "type": "object"
@@ -8506,6 +8786,11 @@
             "null"
           ]
         },
+        "dvr": {
+          "$ref": "#/$defs/DvrSettings",
+          "default": {},
+          "description": "The DVR archives of the streams: directory, writer threads and disk limits. See\n`docs/dvr.md`."
+        },
         "failover": {
           "$ref": "#/$defs/Failover",
           "default": {},
@@ -8885,6 +9170,17 @@
             "null"
           ]
         },
+        "dvr": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StreamDvr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "DVR: record the outgoing transport stream of this stream into an archive. A change\nrestarts only the recorder. See `docs/dvr.md`."
+        },
         "enabled": {
           "default": true,
           "description": "Disabled streams are not started.",
@@ -9011,6 +9307,82 @@
         "id",
         "inputs"
       ],
+      "type": "object"
+    },
+    "StreamDvr": {
+      "additionalProperties": false,
+      "description": "`streams[].dvr`: record the outgoing TS of the stream into an archive.\n\nOne archive per stream, kept on disk as immutable extents of raw TS. Either `retention_h`\nor `max_size_gb` (or both) must be set while the archive records, unless\n`settings.dvr.max_size_gb` bounds all archives. A change restarts only the recorder, never\nthe stream or its other outputs. See `docs/dvr.md`.",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Record this stream. A disabled archive keeps its data until retention removes it.",
+          "type": "boolean"
+        },
+        "encryption": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HlsEncryption"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Encrypt archived segments with AES-128 when they are served over HLS. The archive on\ndisk stays clear; keys are derived from `<data_dir>/keys/hls.key` per key period and\nevery segment carries its own IV in the playlist."
+        },
+        "max_clip_h": {
+          "default": 6,
+          "description": "Longest range in hours of a catch-up (VOD) playlist and of a clip export.",
+          "format": "uint32",
+          "maximum": 168,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_event_h": {
+          "default": 6,
+          "description": "How far back in hours a growing (EVENT) playlist may start (`index-{from}-now.m3u8`,\n`timeshift_abs-{from}.m3u8`).",
+          "format": "uint32",
+          "maximum": 168,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_size_gb": {
+          "description": "Keep the archive of this stream below this many GB (the oldest extents go first).",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "play": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlayPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who may play the archive (catch-up and timeshift). Default: the normal precedence of\nthe stream (`streams[].play`, then `auth.play`). Changing it never restarts the\nrecorder."
+        },
+        "retention_h": {
+          "description": "Keep the archive this many hours. Older extents (10 minutes each) are deleted whole,\noldest first.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "segment_s": {
+          "default": 6,
+          "description": "Target length of an archived segment in seconds. Segments end at a keyframe, so they\ncan be longer.",
+          "format": "uint32",
+          "maximum": 30,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
       "type": "object"
     },
     "StreamEpg": {
@@ -9175,6 +9547,72 @@
             "integer",
             "null"
           ]
+        }
+      },
+      "type": "object"
+    },
+    "StreamTot": {
+      "additionalProperties": false,
+      "description": "The TOT (time offset table) that gammity generates next to a generated TDT. It carries one\n`local_time_offset_descriptor` (EN 300 468 section 5.2.6).",
+      "properties": {
+        "country": {
+          "description": "ISO 3166-1 alpha-3 country code, for example `NLD`.",
+          "pattern": "^[A-Z]{3}$",
+          "type": "string"
+        },
+        "offset": {
+          "default": "auto",
+          "description": "`auto` derives the current offset, the next daylight saving change and the offset after\nit from `timezone`. A fixed offset such as `+01:00` or `-03:30` is sent as is, without\na change. Default: `auto`.",
+          "type": "string"
+        },
+        "region_id": {
+          "description": "`country_region_id` (0..=63). Default: 0.",
+          "format": "uint8",
+          "maximum": 63,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "timezone": {
+          "description": "IANA time zone, for example `Europe/Amsterdam`. Required with `offset: \"auto\"`, not\nallowed with a fixed offset.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "country"
+      ],
+      "type": "object"
+    },
+    "SubscribersConfig": {
+      "additionalProperties": false,
+      "description": "Subscribers (Xtream \"lines\"): accounts with a password, an expiry, a connection limit and\npackages. They are kept in `<data_dir>/subscribers/` and managed through the API; this\nsection only switches the feature on and sets how it behaves.",
+      "properties": {
+        "enabled": {
+          "description": "Open the subscriber store. Off by default.",
+          "type": "boolean"
+        },
+        "on_limit": {
+          "$ref": "#/$defs/OnLimit",
+          "default": "deny",
+          "description": "What happens when a subscriber at the connection limit opens one more connection:\n`deny` refuses the new one, `kick_oldest` closes the oldest and admits the new one."
+        },
+        "recheck_s": {
+          "default": 60,
+          "description": "Seconds between re-checks of a running subscriber session, so that disabling,\nexpiry or a changed address rule closes it.",
+          "format": "uint32",
+          "maximum": 3600,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "trial_hours": {
+          "default": 24,
+          "description": "Hours a trial subscriber runs when it is created without an explicit expiry.",
+          "format": "uint32",
+          "maximum": 8760,
+          "minimum": 1,
+          "type": "integer"
         }
       },
       "type": "object"
@@ -9615,6 +10053,30 @@
         }
       ]
     },
+    "T2mi": {
+      "additionalProperties": false,
+      "description": "Take the inner transport stream out of a T2-MI feed (ETSI TS 102 773): the source delivers\nthe stream that is carried in one PLP of a DVB-T2 multiplex instead of the outer stream.\n\nUntested on real feeds: only synthetic fixtures were available when this was written.",
+      "properties": {
+        "pid": {
+          "description": "PID of the outer transport stream that carries the T2-MI packets (32 to 8190).",
+          "format": "uint16",
+          "maximum": 8190,
+          "minimum": 32,
+          "type": "integer"
+        },
+        "plp": {
+          "description": "PLP to extract (0 to 255). Default: 0.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pid"
+      ],
+      "type": "object"
+    },
     "TdtMode": {
       "description": "Handling of the time tables (TDT/TOT).",
       "oneOf": [
@@ -9630,7 +10092,7 @@
         },
         {
           "const": "generate",
-          "description": "Generate a TDT from the system clock (no TOT).",
+          "description": "Generate a TDT from the system clock. Add `psi.tot` to send a TOT as well.",
           "type": "string"
         }
       ]
@@ -10564,6 +11026,83 @@
       ],
       "type": "object"
     },
+    "Unicable": {
+      "additionalProperties": false,
+      "description": "Unicable (single cable distribution) settings of an adapter.\n\nThe adapter asks the ODU (outdoor unit) to put a transponder on a user band, then tunes to\nthe user band frequency. Untested on hardware.",
+      "properties": {
+        "frequency_mhz": {
+          "description": "The centre frequency of the user band in MHz (from the installation manual).",
+          "format": "double",
+          "type": "number"
+        },
+        "pin": {
+          "description": "The PIN of the user band, 0-255, if the ODU is protected with one.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "position": {
+          "$ref": "#/$defs/UnicablePosition",
+          "description": "The satellite position: `\"a\"` or `\"b\"` (version 1), or 1-64 (version 2; 1 and 2 also\nwork for version 1)."
+        },
+        "scr": {
+          "description": "The user band (SCR) number given to this tuner: 1-8 for version 1, 1-32 for version 2.",
+          "format": "uint8",
+          "maximum": 32,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "version": {
+          "description": "1 for Unicable I (EN 50494), 2 for Unicable II / JESS (EN 50607).",
+          "format": "uint8",
+          "maximum": 2,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "scr",
+        "frequency_mhz",
+        "position"
+      ],
+      "type": "object"
+    },
+    "UnicableLetter": {
+      "description": "Position A or B of a Unicable I ODU.",
+      "oneOf": [
+        {
+          "const": "a",
+          "description": "Position A (number 1).",
+          "type": "string"
+        },
+        {
+          "const": "b",
+          "description": "Position B (number 2).",
+          "type": "string"
+        }
+      ]
+    },
+    "UnicablePosition": {
+      "anyOf": [
+        {
+          "description": "A position number, 1-64.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "$ref": "#/$defs/UnicableLetter",
+          "description": "Position A or B."
+        }
+      ],
+      "description": "The satellite position of a Unicable tuner."
+    },
     "UnknownCountry": {
       "description": "What happens to a client whose country is not known: a private or loopback address, an\naddress the GeoIP database does not list, or no GeoIP database at all.",
       "oneOf": [
@@ -10986,6 +11525,16 @@
           "const": "rtmp_publish_end",
           "description": "The RTMP publisher of a listener input went away. Only sent when listed in `events`.",
           "type": "string"
+        },
+        {
+          "const": "dvr_disk_full",
+          "description": "The DVR archive of a stream ran out of disk space and stopped recording. Only sent\nwhen listed in `events`.",
+          "type": "string"
+        },
+        {
+          "const": "dvr_recording",
+          "description": "The DVR archive of a stream records (again): at the start of the recorder and when it\nrecovers from a full disk or a write error. Only sent when listed in `events`.",
+          "type": "string"
         }
       ]
     },
@@ -11099,6 +11648,11 @@
         "$ref": "#/$defs/Stream"
       },
       "type": "array"
+    },
+    "subscribers": {
+      "$ref": "#/$defs/SubscribersConfig",
+      "default": {},
+      "description": "Subscribers (Xtream lines): switches the subscriber store on. The subscribers\nthemselves live in `<data_dir>/subscribers/` and are managed through the API."
     },
     "transcode_profiles": {
       "description": "Reusable transcoder settings that `transcoders[].profile` points at.",

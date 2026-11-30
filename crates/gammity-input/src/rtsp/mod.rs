@@ -16,10 +16,8 @@
 //!   front of every keyframe);
 //! - other codecs (G.711, MJPEG, ...) are skipped with a warning.
 
-mod auth;
 mod clock;
 mod depack;
-mod proto;
 mod sdp;
 
 use std::collections::BTreeMap;
@@ -37,6 +35,8 @@ use gammity_core::stats::Counter;
 use gammity_core::{
     Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus, TsChunk,
 };
+use gammity_rtsp::auth::{self, Auth, Credentials, Retry};
+use gammity_rtsp::proto::{self, Item, Reader, Request, Response};
 use gammity_ts::aligner::{Aligned, TsAligner};
 use gammity_ts::es_mux::{self, AacConfig, EsCodec, EsFrame, EsMuxer, NalCodec};
 use reqwest::Url;
@@ -45,10 +45,8 @@ use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
-use self::auth::{Auth, Credentials, Retry};
 use self::clock::{Reception, Reorder, Rtcp, SessionClock};
 use self::depack::{AacDepack, AudioAu, RtpIn, VideoAu, VideoDepack};
-use self::proto::{Item, Reader, Request, Response};
 use self::sdp::{Codec, TrackSpec};
 use crate::rtp::{self, RtpStats, SeqTracker};
 use crate::{AlignStats, AlignerSync, InputError};

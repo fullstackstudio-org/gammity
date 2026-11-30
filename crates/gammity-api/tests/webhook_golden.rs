@@ -55,7 +55,7 @@ fn sample(kind: WebhookEvent) -> Event {
             e.reason = Some("quality monitor".into());
         }
         // Newer, opt-in event kinds; they are not part of the golden table.
-        K::RtmpPublishStart | K::RtmpPublishEnd => {}
+        K::RtmpPublishStart | K::RtmpPublishEnd | K::DvrDiskFull | K::DvrRecording => {}
     }
     e
 }
@@ -148,7 +148,10 @@ fn the_golden_table_covers_every_original_event() {
     for kind in WebhookEvent::ALL {
         if matches!(
             kind,
-            WebhookEvent::RtmpPublishStart | WebhookEvent::RtmpPublishEnd
+            WebhookEvent::RtmpPublishStart
+                | WebhookEvent::RtmpPublishEnd
+                | WebhookEvent::DvrDiskFull
+                | WebhookEvent::DvrRecording
         ) {
             continue;
         }

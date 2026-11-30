@@ -7,6 +7,7 @@
 //! - [`SegmentStore`]: the sliding window of finished segments (`window` + 2 margin), shared
 //!   between the output task and the HTTP handlers.
 //! - [`hls_playlist`]: renders the HLS media playlist for the window (TS and fMP4).
+//! - [`archive_playlist`]: renders the HLS playlists of recorded segments (DVR catch-up).
 //! - [`Packager`] ([`cmaf`]): remuxes the TS segments to CMAF (fragmented MP4, one track
 //!   per file) for DASH and HLS-fMP4 (AD-6), kept in a [`CmafStore`]; [`mpd`] renders the
 //!   dynamic DASH manifest.
@@ -24,6 +25,7 @@
 //! flags), so DASH and HLS segments line up.
 #![forbid(unsafe_code)]
 
+pub mod archive_playlist;
 pub mod cmaf;
 pub mod crypto;
 pub mod cutter;
@@ -40,11 +42,15 @@ pub mod subtitles;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
 
+pub use cmaf::thumb::{ThumbError, keyframe_mp4};
 pub use cmaf::{
     CmafSegment, CmafStore, CmafStoreConfig, Packaged, Packager, PackagerConfig, PackagerResume,
 };
 pub use crypto::{HlsKey, KeyDeriver, SegmentCipher};
-pub use cutter::{Cutter, CutterConfig, PTS_HZ, Segment};
-pub use grab::KeyframeGrabber;
+pub use cutter::{Cut, Cutter, CutterConfig, PTS_HZ, Part, Segment};
+pub use grab::{KeyframeGrabber, first_fragment};
 pub use psi::{ProgramInfo, PsiTracker};
-pub use store::{DEFAULT_MARGIN, SegmentStore, StoreConfig, StoredSegment};
+pub use store::{
+    DEFAULT_MARGIN, LiveEdge, PART_SEGMENTS, PartWindow, SegmentParts, SegmentStore, StoreConfig,
+    StoredPart, StoredSegment,
+};

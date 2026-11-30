@@ -1689,6 +1689,106 @@ fn hls_encryption_method_must_be_known() {
     assert_eq!(o.encryption.as_ref().unwrap().rotate_s, 3600, "default");
 }
 
+#[test]
+fn hls_low_latency_part_length_and_combinations() {
+    let mut c = base();
+    c["streams"][0]["outputs"] = json!([
+        { "type": "hls", "id": "h", "segment_s": 2, "low_latency": {} }
+    ]);
+    assert_valid(&c);
+    let parsed = gammity_config::parse_value(&c).unwrap();
+    let gammity_config::model::Output::Hls(o) = &parsed.streams[0].outputs[0] else {
+        panic!("hls output");
+    };
+    assert_eq!(o.low_latency.as_ref().unwrap().part_ms, 500, "default");
+    // The range.
+    c["streams"][0]["outputs"][0]["segment_s"] = json!(6);
+    for bad in [0, 199, 2001] {
+        c["streams"][0]["outputs"][0]["low_latency"] = json!({ "part_ms": bad });
+        assert_error(
+            &c,
+            "streams[0].outputs[0].low_latency.part_ms",
+            "between 200 and 2000",
+        );
+    }
+    // At most half a segment: 2 s segments allow 1000 ms parts, not 1001.
+    c["streams"][0]["outputs"][0]["segment_s"] = json!(2);
+    c["streams"][0]["outputs"][0]["low_latency"] = json!({ "part_ms": 1000 });
+    assert_valid(&c);
+    c["streams"][0]["outputs"][0]["low_latency"] = json!({ "part_ms": 1001 });
+    assert_error(
+        &c,
+        "streams[0].outputs[0].low_latency.part_ms",
+        "half of segment_s",
+    );
+    // Not with encryption, not with fMP4 (yet).
+    c["streams"][0]["outputs"][0]["low_latency"] = json!({ "part_ms": 500 });
+    c["streams"][0]["outputs"][0]["encryption"] = json!({ "method": "aes-128" });
+    assert_error(&c, "streams[0].outputs[0].low_latency", "encryption");
+    c["streams"][0]["outputs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("encryption");
+    c["streams"][0]["outputs"][0]["container"] = json!("fmp4");
+    assert_error(&c, "streams[0].outputs[0].low_latency", "container \"ts\"");
+    // Unknown fields are refused.
+    c["streams"][0]["outputs"][0]["container"] = json!("ts");
+    c["streams"][0]["outputs"][0]["low_latency"] = json!({ "part_ms": 500, "parts": 3 });
+    assert!(gammity_config::parse_value(&c).is_err());
+}
+
+#[test]
+fn subscriber_backends_warn_while_the_store_is_off_and_never_admit_publishers() {
+    let mut c = base();
+    c["auth"] = json!({
+        "backends": [{ "type": "subscribers", "id": "lines" }],
+        "play": { "backend": "lines" },
+        "publish": { "backend": "lines" }
+    });
+    assert_warning(&c, "auth.backends[0]", "subscriber store is off");
+    assert_error(&c, "auth.publish.backend", "cannot publish");
+    c["subscribers"] = json!({ "enabled": true });
+    assert!(
+        !warnings(&c).iter().any(|w| w.path == "auth.backends[0]"),
+        "no warning once the store is on"
+    );
+    c["auth"]["publish"] = json!({});
+    assert_valid(&c);
+}
+
+#[test]
+fn icecast_outputs_have_a_default_path_and_a_checked_language() {
+    let mut c = base();
+    stream(&mut c, 0)["outputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "id": "radio", "type": "icecast", "language": "nld", "genre": "Talk" }));
+    assert_valid(&c);
+
+    // The default path is /radio/<stream id>: a second one collides.
+    let mut dup = c.clone();
+    stream(&mut dup, 0)["outputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "id": "radio2", "type": "icecast" }));
+    assert_error(&dup, "streams[0].outputs[2].path", "/radio/a");
+
+    for bad in ["NL", "nl", "dutch", "n1d"] {
+        let mut c = c.clone();
+        stream(&mut c, 0)["outputs"][1]["language"] = json!(bad);
+        assert_error(&c, "streams[0].outputs[1].language", "ISO 639-2");
+    }
+    let mut c2 = c.clone();
+    stream(&mut c2, 0)["outputs"][1]["name"] = json!("two\nlines");
+    assert_error(&c2, "streams[0].outputs[1].name", "single line");
+    let mut c3 = c.clone();
+    stream(&mut c3, 0)["outputs"][1]["max_clients"] = json!(0);
+    assert_error(&c3, "streams[0].outputs[1].max_clients", "at least 1");
+    let mut c4 = c;
+    stream(&mut c4, 0)["outputs"][1]["bogus"] = json!(1);
+    assert!(gammity_config::parse_value(&c4).is_err());
+}
+
 // ---- HTTP push (task 16.7) ----
 
 fn push_config(output: Value) -> Value {

@@ -39,6 +39,7 @@ export type Kind =
   | 'enum'
   | 'pid'
   | 'rtp'
+  | 'unicable_position'
   | 'hls_variant'
   | 'subtitles'
   | 'ts_subtitles'
@@ -121,6 +122,7 @@ export class SchemaModel {
     if (ref === 'Secret') return { kind: 'secret', node, ref, nullable };
     if (ref === 'PidSelector') return { kind: 'pid', node, ref, nullable };
     if (ref === 'RtpMode') return { kind: 'rtp', node, ref, nullable };
+    if (ref === 'UnicablePosition') return { kind: 'unicable_position', node, ref, nullable };
     if (ref === 'HlsVariant') return { kind: 'hls_variant', node, ref, nullable };
     if (ref === 'Subtitles') return { kind: 'subtitles', node, ref, nullable };
     if (ref === 'TsSubtitles') return { kind: 'ts_subtitles', node, ref, nullable };
@@ -308,6 +310,11 @@ function walk(model: SchemaModel, input: Node, value: unknown, at: (string | num
     }
     case 'rtp':
       if (typeof value !== 'boolean' && value !== 'auto') add('Must be auto, true or false.');
+      return;
+    case 'unicable_position':
+      if (value !== 'a' && value !== 'b' && !(Number.isInteger(value) && (value as number) >= 1 && (value as number) <= 64)) {
+        add('Pick A, B or a position from 1 to 64.');
+      }
       return;
     case 'hls_variant':
       if (value !== 'highest' && value !== 'lowest' && typeof value !== 'object') add('Pick highest, lowest or a limit.');

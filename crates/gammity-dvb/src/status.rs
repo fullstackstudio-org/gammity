@@ -126,6 +126,23 @@ pub struct AdapterStatus {
     pub dvr_overflows: u64,
     /// The CI module, for adapters with an enabled `ci` section.
     pub ci: Option<CiStatus>,
+    /// The T2-MI decapsulation, for adapters with a `t2mi` setting.
+    pub t2mi: Option<gammity_core::T2miReport>,
+    /// The Unicable setup, for adapters behind a Unicable LNB or multiswitch.
+    pub unicable: Option<UnicableStatus>,
+}
+
+/// What an adapter behind a Unicable LNB or multiswitch is doing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnicableStatus {
+    /// Protocol version, 1 (EN 50494) or 2 (EN 50607).
+    pub version: u8,
+    /// The user band (SCR) number, one-based.
+    pub scr: u8,
+    /// The user band frequency in MHz.
+    pub user_band_mhz: f64,
+    /// The last channel change command sent, as hex bytes; `None` before the first one.
+    pub last_command: Option<String>,
 }
 
 /// The state of the CI slot of an adapter.
@@ -233,6 +250,8 @@ impl AdapterStatus {
             restarts: 0,
             dvr_overflows: 0,
             ci: None,
+            unicable: None,
+            t2mi: None,
         }
     }
 }

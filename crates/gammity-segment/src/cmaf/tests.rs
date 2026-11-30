@@ -298,6 +298,43 @@ fn hevc_ac3_eac3_remux_has_two_audio_tracks_and_composition_offsets() {
 }
 
 #[test]
+fn opus_audio_gets_an_opus_sample_entry_with_dops() {
+    let segs = segments(run_timed(
+        Looper::new(fixture("h264_opus_spts.ts"), PASS_90K, 0),
+        6,
+        1,
+        2.0,
+    ));
+    validate(&segs);
+    let p = &segs[0].period;
+    assert_eq!(p.tracks.len(), 2);
+    let audio = &p.tracks[1];
+    assert_eq!(audio.codecs, "opus");
+    assert_eq!(audio.language.as_deref(), Some("eng"));
+    assert_eq!(audio.timescale, 48_000);
+    assert_eq!(check_init(&audio.init).unwrap().sample_entry, "Opus");
+    // The `dOps` box: version 0, two channels, pre-skip 312, 48000 Hz, gain 0, family 0.
+    let at = audio
+        .init
+        .windows(4)
+        .position(|w| w == b"dOps")
+        .expect("dOps box");
+    assert_eq!(
+        audio.init[at + 4..at + 15],
+        [0, 2, 0x01, 0x38, 0, 0, 0xBB, 0x80, 0, 0, 0]
+    );
+    // Every sample is one Opus packet of 20 ms without the TS control header: the TOC byte of
+    // the first one says CELT full band stereo (libopus), so no `0x7F` prefix is left.
+    let frag = check_fragment(&segs[1].fragments[1].data).unwrap();
+    assert!(
+        frag.durations.iter().all(|d| *d == 960),
+        "{:?}",
+        frag.durations
+    );
+    assert!(frag.flags.iter().all(|f| *f == boxes::FLAGS_SYNC));
+}
+
+#[test]
 fn mpeg2_video_is_unsupported() {
     let results = run_timed(
         Looper::new(fixture("mpeg2_mp2_spts.ts"), PASS_90K, 0),

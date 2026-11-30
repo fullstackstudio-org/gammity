@@ -156,9 +156,10 @@
   }
   h1 {
     font-size: 20px;
-    font-weight: 600;
+    font-weight: 650;
     line-height: 1.25;
-    letter-spacing: 0;
+    letter-spacing: -0.012em;
+    color: var(--accent);
   }
   .crumbs {
     display: flex;
@@ -167,14 +168,19 @@
     gap: 2px 8px;
   }
   .crumbs a {
-    color: var(--accent);
+    color: var(--muted);
     text-decoration: none;
   }
   .crumbs a:hover {
+    color: var(--accent);
     text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .crumbs .last {
+    color: var(--accent);
   }
   .sep {
-    color: var(--muted);
+    color: var(--idle);
     font-weight: 400;
   }
   .context {
@@ -187,7 +193,7 @@
     width: 36px;
     height: 36px;
     border: 1px solid var(--line);
-    border-radius: 6px;
+    border-radius: var(--radius);
     background: var(--surface);
     color: var(--ink);
     cursor: pointer;
@@ -197,7 +203,7 @@
     align-items: flex-end;
     gap: 14px;
     margin-top: 12px;
-    border-bottom: 1px solid var(--line);
+    box-shadow: inset 0 -1px 0 var(--line);
   }
   .add {
     display: grid;
@@ -205,13 +211,13 @@
     width: 32px;
     height: 32px;
     margin-bottom: 6px;
-    border-radius: 4px;
+    border-radius: var(--radius);
     background: var(--accent);
     color: var(--on-accent);
     flex: none;
   }
   .add:hover {
-    background: color-mix(in srgb, var(--accent) 88%, black);
+    background: var(--accent-strong);
   }
   .tabs {
     display: flex;
@@ -220,13 +226,13 @@
   }
   .navtabs {
     display: flex;
-    gap: 2px;
+    gap: 4px;
   }
   .navtabs a {
     position: relative;
     display: inline-flex;
     align-items: center;
-    padding: 9px 14px 11px;
+    padding: 10px 12px 12px;
     color: var(--muted);
     font-size: 14px;
     font-weight: 500;
@@ -242,11 +248,15 @@
   .navtabs a.active::after {
     content: '';
     position: absolute;
-    left: 8px;
-    right: 8px;
+    left: 12px;
+    right: 12px;
     bottom: 0;
-    height: 2px;
+    height: 3px;
+    border-radius: 3px 3px 0 0;
     background: var(--accent);
+  }
+  .navtabs a.active {
+    font-weight: 600;
   }
   .cats {
     display: flex;
@@ -267,8 +277,8 @@
   }
   .cats a.active {
     border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 9%, var(--surface));
-    color: var(--accent);
+    background: var(--accent);
+    color: var(--on-accent);
     font-weight: 600;
   }
   .actions {

@@ -231,6 +231,30 @@ pub struct Eac3Descriptor {
     pub additional_info: Vec<u8>,
 }
 
+/// Extension tag of the Opus audio descriptor (ETSI TS 102 366 annex / "Opus in MPEG-TS"),
+/// carried in an extension descriptor (tag 0x7F).
+pub const EXT_TAG_OPUS_AUDIO: u8 = 0x80;
+
+/// Opus audio descriptor contents (extension descriptor, extension tag 0x80).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpusDescriptor {
+    /// `channel_config_code`: 1 to 8 name the Opus channel mapping family 0 and 1 layouts with
+    /// that many channels (1 mono, 2 stereo, 6 5.1, 8 7.1); `0x81` is a dual mono pair.
+    pub channel_config_code: u8,
+}
+
+impl OpusDescriptor {
+    /// The number of channels the code stands for, if it is one gammity knows.
+    #[must_use]
+    pub fn channels(self) -> Option<u8> {
+        match self.channel_config_code {
+            n @ 1..=8 => Some(n),
+            0x81 => Some(2),
+            _ => None,
+        }
+    }
+}
+
 /// One entry of a teletext descriptor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TeletextEntry {
@@ -726,6 +750,8 @@ pub enum KnownDescriptor {
     TerrestrialDelivery(TerrestrialDelivery),
     /// T2 delivery system descriptor (extension descriptor, tag 0x7F, extension tag 0x04).
     T2Delivery(T2Delivery),
+    /// Opus audio descriptor (extension descriptor, tag 0x7F, extension tag 0x80).
+    Opus(OpusDescriptor),
 }
 
 /// Reads optional fields in flag order from `data`, advancing it.
@@ -978,6 +1004,9 @@ impl KnownDescriptor {
             }
             tag::EXTENSION => match data.split_first() {
                 Some((&EXT_TAG_T2_DELIVERY, rest)) => Self::T2Delivery(T2Delivery::parse(rest)?),
+                Some((&EXT_TAG_OPUS_AUDIO, rest)) => Self::Opus(OpusDescriptor {
+                    channel_config_code: *rest.first().ok_or(PsiError::Truncated)?,
+                }),
                 // Other extension descriptors are not decoded.
                 Some(_) => return Ok(None),
                 None => return Err(PsiError::Truncated),
@@ -1012,7 +1041,7 @@ impl KnownDescriptor {
             Self::CableDelivery(_) => tag::CABLE_DELIVERY,
             Self::SatelliteDelivery(_) => tag::SATELLITE_DELIVERY,
             Self::TerrestrialDelivery(_) => tag::TERRESTRIAL_DELIVERY,
-            Self::T2Delivery(_) => tag::EXTENSION,
+            Self::T2Delivery(_) | Self::Opus(_) => tag::EXTENSION,
         }
     }
 
@@ -1153,6 +1182,10 @@ impl KnownDescriptor {
                 d.push(EXT_TAG_T2_DELIVERY);
                 t2.write(&mut d)?;
             }
+            Self::Opus(o) => {
+                d.push(EXT_TAG_OPUS_AUDIO);
+                d.push(o.channel_config_code);
+            }
         }
         Descriptor::new(self.tag(), d)
     }
@@ -1246,6 +1279,49 @@ mod tests {
             Descriptor {
                 tag: tag::CA,
                 data: vec![1, 2]
+            }
+            .known()
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn opus_audio_descriptor() {
+        roundtrip(&KnownDescriptor::Opus(OpusDescriptor {
+            channel_config_code: 2,
+        }));
+        let d = KnownDescriptor::Opus(OpusDescriptor {
+            channel_config_code: 6,
+        })
+        .to_descriptor()
+        .unwrap();
+        assert_eq!((d.tag, d.data.as_slice()), (tag::EXTENSION, &[0x80, 6][..]));
+        assert_eq!(
+            OpusDescriptor {
+                channel_config_code: 6
+            }
+            .channels(),
+            Some(6)
+        );
+        assert_eq!(
+            OpusDescriptor {
+                channel_config_code: 0x81
+            }
+            .channels(),
+            Some(2)
+        );
+        assert_eq!(
+            OpusDescriptor {
+                channel_config_code: 0x42
+            }
+            .channels(),
+            None
+        );
+        // The extension tag without its code.
+        assert!(
+            Descriptor {
+                tag: tag::EXTENSION,
+                data: vec![0x80]
             }
             .known()
             .is_err()

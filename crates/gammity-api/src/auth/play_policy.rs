@@ -34,13 +34,16 @@
 //!    `country_not_allowed` (403) and the `promo` still applies;
 //! 3. `require` (HTTP protocols);
 //! 4. the backend. Its answer supplies the session's user (else the user of step 3), the
-//!    `max_duration` and, with `recheck_s`, periodic re-checks of the running session.
+//!    `max_duration` and, with `recheck_s`, periodic re-checks of the running session. A
+//!    `subscribers` backend is decided by [`super::subscriber::SubscriberAccess`] (see there)
+//!    and re-checks every `subscribers.recheck_s`.
 //!
 //! XMLTV exports (protocol `epg`, the stream is the fixed name `epg`, the output the export
 //! id) use `auth.play` as it is: address lists, `require` and the backend. A signed token is
 //! made for the stream name `epg` and so opens every export.
 //!
-//! The most specific policy wins as a whole: output, then stream, then `auth.play`. For SRT
+//! The most specific policy wins as a whole: output, then stream, then `auth.play`. For the
+//! archive (output id `dvr`) the output step is `streams[].dvr.play`. For SRT
 //! and RTMP publishers (protocols `srt_publish` and `rtmp_publish`, where the request's output
 //! is the input id) the policy is the input's `publish`, else `auth.publish`; the stream's
 //! `play` never applies to publishers.
@@ -59,11 +62,16 @@ use gammity_core::access::{AccessDecider, AccessProtocol, AccessRequest, Decisio
 
 use super::backend::BackendSet;
 use super::crypto::{ct_eq, hex, hmac_sha256};
+use super::subscriber::{REASON_UNAVAILABLE, SubscriberAccess};
 use super::token_format;
 use crate::geoip::GeoIp;
 
 /// The reason of a refusal by the country rules.
 pub const REASON_COUNTRY: &str = "country_not_allowed";
+
+/// The output id of the archive of a stream: catch-up and timeshift requests are decided for
+/// it, with `streams[].dvr.play` as the most specific policy.
+pub const DVR_OUTPUT: &str = "dvr";
 
 /// The stream access policy, reading the current config on every decision (so a reload
 /// applies to the next client and to the next re-check).
@@ -72,6 +80,7 @@ pub struct PolicyDecider {
     config: ConfigStore,
     backends: Arc<BackendSet>,
     geoip: Option<GeoIp>,
+    subscribers: Option<SubscriberAccess>,
 }
 
 impl PolicyDecider {
@@ -82,7 +91,16 @@ impl PolicyDecider {
             config,
             backends: Arc::new(BackendSet::default()),
             geoip: None,
+            subscribers: None,
         }
+    }
+
+    /// The same decider with the subscriber store behind `subscribers` backends. Without it
+    /// a policy naming such a backend refuses every client.
+    #[must_use]
+    pub fn with_subscribers(mut self, subscribers: SubscriberAccess) -> Self {
+        self.subscribers = Some(subscribers);
+        self
     }
 
     /// The same decider with country lookups from `geoip`. Without it every client has an
@@ -154,6 +172,18 @@ impl PolicyDecider {
         let packages: &[String] = config
             .stream(request.stream.as_str())
             .map_or(&[], |s: &Stream| s.packages.as_slice());
+        if backend.is_subscribers() {
+            let Some(subscribers) = &self.subscribers else {
+                return Decision::forbidden(REASON_UNAVAILABLE);
+            };
+            let mut answer = subscribers.decide(request, packages, config);
+            if answer.allow {
+                answer.recheck = Some(std::time::Duration::from_secs(u64::from(
+                    config.subscribers.recheck_s.max(1),
+                )));
+            }
+            return answer;
+        }
         let mut answer = backend.decide(request, packages).await;
         if answer.allow {
             answer.user = answer.user.or(decision.user);
@@ -259,6 +289,12 @@ pub fn effective_policy<'a>(config: &'a Config, stream: &str, output: &str) -> &
     let Some(s) = config.stream(stream) else {
         return &config.auth.play;
     };
+    // The archive (output id `dvr`, AD-19): `streams[].dvr.play`, else the normal precedence.
+    if output == DVR_OUTPUT
+        && let Some(play) = s.dvr.as_ref().and_then(|d| d.play.as_ref())
+    {
+        return play;
+    }
     let from_output = s.outputs.iter().find_map(|o| match o {
         Output::HttpTs(h) if h.id == output => h.play.as_ref(),
         Output::Srt(r) if r.id == output => r.play.as_ref(),

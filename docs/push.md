@@ -62,6 +62,10 @@ segmenter keeps cutting when the destination is slow or down.
   (the playlists name them relatively). Protect the destination as you would protect the key endpoint: anyone who
   can read the origin can read the keys. Playlists carry no `token` suffix.
 - `ad_markers`, `split_at_cues` and subtitles work as on the play path.
+- `low_latency`: parts are **not** pushed and the pushed playlist is the plain one (no `EXT-X-PART`, preload hint
+  or blocking reload). A static origin or object store cannot answer a blocking reload, and a part per request
+  would mean several uploads a second. The play path of the output stays low-latency; put an LL-capable server in
+  front of the origin if you need that downstream.
 
 With `on_demand`, the segmenter starts at the first request to the output's own play path, as before; nothing is
 pushed while it is idle. When it goes idle and `delete_old` is on, the playlist and then the segments are deleted

@@ -24,7 +24,7 @@
     { key: 'protocol', label: 'Protocol' },
     { key: 'country', label: 'Country' },
   ];
-  const PROTOCOLS: Record<string, string> = { http_ts: 'HTTP-TS', hls: 'HLS', dash: 'DASH', srt: 'SRT' };
+  const PROTOCOLS: Record<string, string> = { http_ts: 'HTTP-TS', hls: 'HLS', dash: 'DASH', srt: 'SRT', icecast: 'Radio' };
   const REASONS: Record<string, string> = {
     client_closed: 'Client left',
     stream_stopped: 'Stream stopped',

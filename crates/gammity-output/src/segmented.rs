@@ -107,7 +107,7 @@ enum Entry {
 
 /// What [`ClientSessions::touch_existing`] found.
 #[derive(Debug)]
-pub(crate) enum KnownClient {
+pub enum KnownClient {
     /// A live session (now marked as seen).
     Live(Arc<Session>),
     /// Closed by an administrator.
@@ -127,7 +127,7 @@ fn client_key(client: &SegmentClient) -> ClientKey {
 /// query parameter, else by its address plus `User-Agent`; its session opens at the first
 /// request and ends after three segment durations without one.
 #[derive(Debug)]
-pub(crate) struct ClientSessions {
+pub struct ClientSessions {
     stream: StreamId,
     output: OutputId,
     protocol: SessionProtocol,
@@ -136,11 +136,36 @@ pub(crate) struct ClientSessions {
     stats: Arc<OutputStats>,
     sessions: SessionRegistry,
     clients: Mutex<HashMap<ClientKey, Entry>>,
+    /// Requests waiting (LL-HLS blocking requests) per client key. A client with a waiting
+    /// request is active: its session does not expire meanwhile.
+    waiters: Mutex<HashMap<ClientKey, usize>>,
+}
+
+/// One waiting request of a client, counted in [`ClientSessions::begin_wait`]; dropping it
+/// (the answer is ready, or the client went away) ends the wait.
+#[derive(Debug)]
+pub(crate) struct WaitGuard<'a> {
+    sessions: &'a ClientSessions,
+    key: ClientKey,
+}
+
+impl Drop for WaitGuard<'_> {
+    fn drop(&mut self) {
+        let mut waiters = self.sessions.lock_waiters();
+        if let Some(n) = waiters.get_mut(&self.key) {
+            *n -= 1;
+            if *n == 0 {
+                waiters.remove(&self.key);
+            }
+        }
+    }
 }
 
 impl ClientSessions {
+    /// Sessions of `output` of `stream` with `protocol`; they expire after three times
+    /// `segment_s` without a request and end when `cancel` fires.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(
+    pub fn new(
         stream: StreamId,
         output: OutputId,
         protocol: SessionProtocol,
@@ -158,15 +183,56 @@ impl ClientSessions {
             stats,
             sessions,
             clients: Mutex::default(),
+            waiters: Mutex::default(),
         }
+    }
+
+    fn lock_waiters(&self) -> std::sync::MutexGuard<'_, HashMap<ClientKey, usize>> {
+        self.waiters.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Starts a waiting request of `client`, unless it already has `cap` of them (then
+    /// `None`). The wait counts as activity of the client until the guard is dropped.
+    pub(crate) fn begin_wait(&self, client: &SegmentClient, cap: usize) -> Option<WaitGuard<'_>> {
+        let key = client_key(client);
+        let mut waiters = self.lock_waiters();
+        let n = waiters.entry(key.clone()).or_insert(0);
+        if *n >= cap {
+            if *n == 0 {
+                waiters.remove(&key);
+            }
+            return None;
+        }
+        *n += 1;
+        Some(WaitGuard {
+            sessions: self,
+            key,
+        })
+    }
+
+    /// Requests of `client` waiting now.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self, client: &SegmentClient) -> usize {
+        self.lock_waiters()
+            .get(&client_key(client))
+            .copied()
+            .unwrap_or(0)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<ClientKey, Entry>> {
         self.clients.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn len(&self) -> usize {
+    /// Number of known clients (live and recently closed).
+    #[must_use]
+    pub fn len(&self) -> usize {
         self.lock().len()
+    }
+
+    /// No client is known.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.lock().is_empty()
     }
 
     fn expire_after(&self) -> Duration {
@@ -175,7 +241,7 @@ impl ClientSessions {
 
     /// Finds or opens the session of `client` and marks it as seen. `None` when the session
     /// was closed by an administrator.
-    pub(crate) fn touch(&self, client: SegmentClient) -> Option<Arc<Session>> {
+    pub fn touch(&self, client: SegmentClient) -> Option<Arc<Session>> {
         let key = client_key(&client);
         let now = Instant::now();
         let admission = client.admission.clone();
@@ -228,7 +294,7 @@ impl ClientSessions {
 
     /// Marks the session of `client` as seen, if it has one; never opens a session (a key
     /// request belongs to the session its playlist and segments opened).
-    pub(crate) fn touch_existing(&self, client: &SegmentClient) -> KnownClient {
+    pub fn touch_existing(&self, client: &SegmentClient) -> KnownClient {
         let key = client_key(client);
         let now = Instant::now();
         let mut clients = self.lock();
@@ -250,7 +316,7 @@ impl ClientSessions {
     }
 
     /// Counts `len` bytes sent to `session` (and to the output).
-    pub(crate) fn sent(&self, session: &Session, len: usize) {
+    pub fn sent(&self, session: &Session, len: usize) {
         session.bytes_sent.add(len as u64);
         session.chunks_sent.inc();
         self.stats.bytes.add(len as u64);
@@ -259,17 +325,24 @@ impl ClientSessions {
 
     /// Ends the sessions of clients that made no request for three segment durations, and
     /// forgets refused clients after [`CLOSED_LINGER`].
-    pub(crate) fn expire(&self, now: Instant) {
+    pub fn expire(&self, now: Instant) {
         let expire = self.expire_after();
         let wall = SystemTime::now();
         let segment = Duration::from_secs(u64::from(self.segment_s.max(1)));
         let mut clients = self.lock();
-        clients.retain(|_, entry| match entry {
+        // Lock order: clients, then waiters (`begin_wait` and `WaitGuard` take only waiters).
+        let waiters = self.lock_waiters();
+        clients.retain(|key, entry| match entry {
             Entry::Live { guard, last_seen } => {
                 if guard.session().is_closed() {
                     *entry = Entry::Closed {
                         last_seen: *last_seen,
                     };
+                    return true;
+                }
+                if waiters.contains_key(key) {
+                    // A request of the client is waiting: it is still watching.
+                    *last_seen = now;
                     return true;
                 }
                 let idle = now.saturating_duration_since(*last_seen);
@@ -290,7 +363,7 @@ impl ClientSessions {
     }
 
     /// Ends every session (the output stops).
-    pub(crate) fn close_all(&self) {
+    pub fn close_all(&self) {
         let mut clients = self.lock();
         for entry in clients.values() {
             if let Entry::Live { guard, .. } = entry {

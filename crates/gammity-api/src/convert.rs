@@ -32,6 +32,7 @@ pub(crate) fn codec_name(codec: Codec) -> String {
         Codec::Ac3 => "AC-3".to_owned(),
         Codec::Eac3 => "E-AC-3".to_owned(),
         Codec::Dts => "DTS".to_owned(),
+        Codec::Opus => "Opus".to_owned(),
         Codec::DvbSubtitle => "DVB-subtitles".to_owned(),
         Codec::Teletext => "Teletext".to_owned(),
         Codec::Other(t) => format!("type 0x{t:02X}"),
@@ -432,6 +433,32 @@ pub fn output_state(status: &OutputStatus) -> (OutputState, Option<String>) {
             (OutputState::UnsupportedCodec, Some(reason.clone()))
         }
         _ => (OutputState::Idle, None),
+    }
+}
+
+/// The T2-MI decapsulation of a source as an API object.
+pub fn t2mi_info(report: &gammity_core::T2miReport) -> crate::dto::T2miInfo {
+    let s = &report.stats;
+    crate::dto::T2miInfo {
+        pid: report.pid,
+        plp: report.plp,
+        plps: report
+            .plps
+            .iter()
+            .map(|p| crate::dto::T2miPlp {
+                plp: p.plp,
+                frames: p.frames,
+            })
+            .collect(),
+        ts_packets: s.ts_packets,
+        ts_errors: s.ts_errors,
+        t2mi_packets: s.t2mi_packets,
+        crc_errors: s.crc_errors,
+        count_gaps: s.count_gaps,
+        lost_packets: s.lost_t2mi_packets,
+        frames: s.plp_frames,
+        bad_frames: s.bad_frames + s.unsupported_frames,
+        inner_packets: s.inner_packets,
     }
 }
 

@@ -5,6 +5,7 @@ mod adapter;
 mod auth;
 mod cas;
 mod defaults;
+mod dvr;
 mod epg;
 mod input;
 mod monitoring;
@@ -18,6 +19,8 @@ mod quality;
 mod rtmp;
 mod settings;
 mod stream;
+mod subscribers;
+mod t2mi;
 mod transcode;
 mod ui;
 
@@ -29,7 +32,8 @@ pub use adapter::{
     DiseqcOrder, DvbcTune, Dvbs2Tune, DvbsTune, Dvbt2Tune, DvbtTune, Fec, GuardInterval, Hierarchy,
     IF_MAX_MHZ, IF_MIN_MHZ, Lnb, LnbBands, LnbTone, LnbType, LnbVoltage, PLS_CODE_MAX,
     PidFilterMode, Pilot, Pls, PlsMode, Polarization, Rolloff, SatModulation, TerrModulation,
-    ToneBurst, TransmissionMode, Tune, parse_hex_command,
+    ToneBurst, TransmissionMode, Tune, Unicable, UnicableLetter, UnicablePosition,
+    parse_hex_command,
 };
 pub use auth::{
     ApiToken, Auth, AuthBackend, AuthFormat, AuthMethod, AuthOnError, CountryRules,
@@ -42,6 +46,7 @@ pub use cas::{
     Scramble, ScrambleAlgorithm, ScrambleCas, ScramblePids, Softcam, SoftcamType, SuperCasId,
     hex_bytes,
 };
+pub use dvr::{DvrOnFull, DvrSettings, StreamDvr};
 pub use epg::{
     AllKeyword, EpgChannels, EpgCharset, EpgConfig, EpgDefaults, EpgExport, EpgResolved,
     EpgServices, EpgSource, EpgSourceType, EpgTables, StreamEpg,
@@ -65,10 +70,11 @@ pub use multiplex::{
 pub use net::{Cidr, RtpMode};
 pub use output::{
     DashAdMarkers, DashOutput, HlsAdMarkers, HlsContainer, HlsEncryption, HlsEncryptionMethod,
-    HlsOutput, HttpTsOutput, ModulatorBackendKind, ModulatorModulation, ModulatorOutput,
-    ModulatorStandard, Output, PreviewMode, PreviewOutput, RtmpOutput, SrtOutput, SubtitleConfig,
-    SubtitleFormat, SubtitleInsert, SubtitleMode, SubtitleTrack, SubtitleTracks, Subtitles,
-    TsSubtitles, UdpOutput, check_packetfilter, parse_hhmm,
+    HlsLowLatency, HlsOutput, HttpTsOutput, IcecastOutput, ModulatorBackendKind,
+    ModulatorModulation, ModulatorOutput, ModulatorStandard, Output, PreviewMode, PreviewOutput,
+    RtmpOutput, SrtOutput, SubtitleConfig, SubtitleFormat, SubtitleInsert, SubtitleMode,
+    SubtitleTrack, SubtitleTracks, Subtitles, TsSubtitles, UdpOutput, check_packetfilter,
+    parse_hhmm,
 };
 pub use packages::Package;
 pub use pid::{CODEC_NAMES, MAX_PID, PidSelector};
@@ -86,9 +92,12 @@ pub use settings::{
 pub use stream::{
     Backup, BackupMode, EffectiveFailover, FailOn, Failover, Languages, OnAllFailed, OnDemand,
     PassDrop, PidLayout, PidMapEntry, Processing, Psi, PsiMode, Scte35, ServiceInfo, Stream,
-    TdtMode, Timestamps, default_initial_delay_s, default_no_data_after_ms,
+    StreamTot, TdtMode, Timestamps, default_initial_delay_s, default_no_data_after_ms,
+    parse_fixed_offset,
 };
 
+pub use subscribers::{OnLimit, SubscribersConfig};
+pub use t2mi::{T2MI_PID_MAX, T2MI_PID_MIN, T2mi};
 pub use transcode::{
     AudioCodec, AudioLoudness, AudioProfile, AudioTrack, Burn, BurnBox, BurnKind, ChannelLayout,
     CopyMarker, Crop, DecodeMode, Deinterlace, DeinterlaceRate, Fps, GpuLimit, HwKind, Interlace,
@@ -146,6 +155,11 @@ pub struct Config {
     /// `streams[].packages` use. Optional: a package name works without an entry here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub packages: Vec<Package>,
+    /// Subscribers (Xtream lines): switches the subscriber store on. The subscribers
+    /// themselves live in `<data_dir>/subscribers/` and are managed through the API.
+    #[serde(default, skip_serializing_if = "defaults::is_default")]
+    #[schemars(transform = defaults::default_schema::<SubscribersConfig>)]
+    pub subscribers: SubscribersConfig,
     /// DVB adapters.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub adapters: Vec<Adapter>,
@@ -192,6 +206,7 @@ impl Default for Config {
             monitoring: Monitoring::default(),
             streams: Vec::new(),
             packages: Vec::new(),
+            subscribers: SubscribersConfig::default(),
             adapters: Vec::new(),
             softcam: Vec::new(),
             cas: Vec::new(),

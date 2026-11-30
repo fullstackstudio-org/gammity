@@ -874,3 +874,38 @@ async fn a_push_with_an_unset_secret_fails_the_output_with_the_reason() {
     let err = result.unwrap_err().to_string();
     assert!(err.contains("GAMMITY_PUSH_TEST_UNSET_TOKEN_2"), "{err}");
 }
+
+#[tokio::test]
+async fn low_latency_output_pushes_plain_playlists_and_no_parts() {
+    let origin = FakeOrigin::start().await;
+    let out = Live::hls(serde_json::json!({
+        "segment_s": 2, "window": 3, "low_latency": { "part_ms": 500 },
+        "push": { "url": format!("{}/live", origin.url()) },
+    }))
+    .await;
+    let mut synth = Synth::video(25, 25);
+    out.send(&synth.frames(25 * 10)).await;
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            !put_index(&origin.seen(), "index.m3u8").is_empty()
+        })
+        .await,
+        "{:?}",
+        origin.calls()
+    );
+    let seen = origin.seen();
+    let playlist = &seen[*put_index(&seen, "index.m3u8").last().unwrap()];
+    let text = String::from_utf8(playlist.body.clone()).unwrap();
+    assert!(
+        !text.contains("EXT-X-PART") && !text.contains("PRELOAD-HINT"),
+        "{text}"
+    );
+    assert!(!text.contains("EXT-X-SERVER-CONTROL"), "{text}");
+    // Only whole segments: no `{sequence}.{part}.ts`.
+    assert!(seen.iter().all(|s| {
+        let name = s.path().rsplit('/').next().unwrap();
+        name.matches('.').count() == 1
+    }));
+    assert_segments_precede_playlists(&seen, "index.m3u8", ".ts");
+    out.stop().await;
+}

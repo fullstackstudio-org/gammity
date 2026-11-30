@@ -115,6 +115,10 @@ default_value!(srt_latency_ms: u32 = 120);
 default_value!(srt_connect_timeout_s: u32 = 5);
 default_value!(rtsp_connect_timeout_s: u32 = 5);
 
+// subscribers
+default_value!(subscribers_recheck_s: u32 = 60);
+default_value!(subscribers_trial_hours: u32 = 24);
+
 // rtmp
 default_value!(rtmp_app: String = "live".to_owned());
 default_value!(rtmp_max_connections: u32 = 256);
@@ -124,6 +128,12 @@ default_value!(image_width: u32 = 1280);
 default_value!(image_height: u32 = 720);
 default_value!(image_fps: u32 = 25);
 default_value!(image_video_bitrate_kbps: u32 = 300);
+
+// dvr
+default_value!(dvr_segment_s: u32 = 6);
+default_value!(dvr_min_free_gb: u32 = 5);
+default_value!(dvr_max_clip_h: u32 = 6);
+default_value!(dvr_max_event_h: u32 = 6);
 
 // softcam
 default_value!(softcam_timeout_s: u32 = 8);
@@ -149,6 +159,7 @@ default_value!(push_retries: u32 = 3);
 default_value!(push_queue: u32 = 64);
 default_value!(push_sigv4_service: String = "s3".to_owned());
 default_value!(http_push_method: crate::model::PushMethod = crate::model::PushMethod::Post);
+default_value!(hls_part_ms: u32 = 500);
 default_value!(preview_interval_s: u32 = 30);
 default_value!(preview_cache_s: u32 = 10);
 default_value!(preview_width: u32 = 480);

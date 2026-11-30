@@ -53,6 +53,7 @@ export type StreamTab =
   | 'epg'
   | 'access'
   | 'cas'
+  | 'dvr'
   | 'analysis'
   | 'sessions'
   | 'logs'
@@ -67,6 +68,7 @@ export const streamTabs: { key: StreamTab; label: string; settings?: boolean }[]
   { key: 'epg', label: 'EPG', settings: true },
   { key: 'access', label: 'Auth', settings: true },
   { key: 'cas', label: 'CAS', settings: true },
+  { key: 'dvr', label: 'DVR', settings: true },
   { key: 'analysis', label: 'Analysis' },
   { key: 'sessions', label: 'Play sessions' },
   { key: 'logs', label: 'Logs' },

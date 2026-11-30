@@ -5,10 +5,11 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
-use gammity_config::model::{RtpMode, UdpInput};
+use gammity_config::model::{RtpMode, T2mi, UdpInput};
 use gammity_core::stats::Counter;
 use gammity_core::{
-    Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus, TsChunk,
+    Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus, T2miSlot, T2miStage,
+    TsChunk,
 };
 use gammity_ts::aligner::{Aligned, TsAligner};
 use socket2::SockRef;
@@ -48,6 +49,7 @@ pub struct UdpFactory {
     renew: Option<Duration>,
     key: SourceKey,
     stats: Arc<UdpStats>,
+    t2mi: Option<(T2mi, Arc<T2miSlot>)>,
 }
 
 impl UdpFactory {
@@ -76,13 +78,14 @@ impl UdpFactory {
             buffer_kb: input.socket_buffer_kb,
         };
         Ok(Self {
-            key: key_of(&params, input.rtp),
+            key: key_of(&params, input.rtp, input.t2mi.as_ref()),
             params,
             rtp: input.rtp,
             renew: input
                 .igmp_renew_s
                 .map(|s| Duration::from_secs(u64::from(s.max(1)))),
             stats: Arc::new(UdpStats::default()),
+            t2mi: input.t2mi.map(|t| (t, T2miSlot::new())),
         })
     }
 
@@ -92,11 +95,11 @@ impl UdpFactory {
     }
 }
 
-/// Canonical key such as `udp://239.1.2.3:1234?iface=eth0&ssm=10.0.0.1&rtp=on`.
+/// Canonical key such as `udp://239.1.2.3:1234?iface=eth0&ssm=10.0.0.1&rtp=on&t2mi=4096:0`.
 ///
 /// Receive buffer and renew interval are left out: they do not change what is received, so
 /// inputs that only differ there share one socket.
-fn key_of(p: &UdpParams, rtp: RtpMode) -> SourceKey {
+fn key_of(p: &UdpParams, rtp: RtpMode, t2mi: Option<&T2mi>) -> SourceKey {
     let mut key = format!("udp://{}", std::net::SocketAddr::new(p.addr, p.port));
     let mut sep = '?';
     let mut add = |name: &str, value: &str| {
@@ -117,6 +120,9 @@ fn key_of(p: &UdpParams, rtp: RtpMode) -> SourceKey {
         RtpMode::On => add("rtp", "on"),
         RtpMode::Off => add("rtp", "off"),
     }
+    if let Some(t2mi) = t2mi {
+        add("t2mi", &t2mi.key());
+    }
     // Addresses and receive options only: nothing secret.
     SourceKey::public(key)
 }
@@ -136,7 +142,15 @@ impl SourceFactory for UdpFactory {
             aligner_sync: AlignerSync::default(),
             seq: SeqTracker::default(),
             slab: BytesMut::with_capacity(SLAB_SIZE),
+            t2mi: self
+                .t2mi
+                .as_ref()
+                .map(|(t, slot)| T2miStage::new(t.pid, t.plp, Arc::clone(slot))),
         }))
+    }
+
+    fn t2mi_slot(&self) -> Option<Arc<T2miSlot>> {
+        self.t2mi.as_ref().map(|(_, slot)| Arc::clone(slot))
     }
 }
 
@@ -149,6 +163,8 @@ struct UdpSource {
     aligner_sync: AlignerSync,
     seq: SeqTracker,
     slab: BytesMut,
+    /// Decapsulates T2-MI before publishing; `None` without a `t2mi` setting.
+    t2mi: Option<T2miStage>,
 }
 
 #[async_trait]
@@ -238,7 +254,14 @@ impl UdpSource {
                 }
             },
         };
+        let t2mi = &mut self.t2mi;
         self.aligner.push(&payload, |run| {
+            if let Some(stage) = t2mi {
+                stage.push_chunks(run.packets(), |inner| {
+                    ctx.publish(TsChunk::new_unchecked(inner, now));
+                });
+                return;
+            }
             let data = match run {
                 Aligned::Input { offset, packets } => payload.slice(offset..offset + packets.len()),
                 // Straddles two datagrams: the only copy, and rare for aligned senders.

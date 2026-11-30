@@ -825,6 +825,7 @@ dependencies = [
  "gammity-core",
  "gammity-csa",
  "gammity-dvb",
+ "gammity-dvr",
  "gammity-epg",
  "gammity-import",
  "gammity-input",
@@ -866,6 +867,7 @@ dependencies = [
  "gammity-config",
  "gammity-core",
  "gammity-dvb",
+ "gammity-dvr",
  "gammity-epg",
  "gammity-import",
  "gammity-input",
@@ -879,6 +881,7 @@ dependencies = [
  "lettre",
  "maxminddb",
  "md-5 0.11.0",
+ "proptest",
  "rcgen",
  "reqwest",
  "rust-embed",
@@ -988,8 +991,11 @@ dependencies = [
 name = "gammity-dvr"
 version = "0.3.0"
 dependencies = [
+ "async-trait",
  "bytes",
  "crc32fast",
+ "gammity-core",
+ "gammity-segment",
  "proptest",
  "rustix",
  "serde",
@@ -997,6 +1003,7 @@ dependencies = [
  "sha2",
  "thiserror",
  "tokio",
+ "tokio-util",
  "tracing",
 ]
 
@@ -1058,6 +1065,7 @@ dependencies = [
  "gammity-config",
  "gammity-core",
  "gammity-rtmp",
+ "gammity-rtsp",
  "gammity-srt",
  "gammity-ts",
  "getrandom 0.4.3",
@@ -1136,6 +1144,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "gammity-rtsp"
+version = "0.3.0"
+dependencies = [
+ "bytes",
+ "getrandom 0.4.3",
+ "md-5 0.11.0",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
 name = "gammity-segment"
 version = "0.3.0"
 dependencies = [
@@ -1149,6 +1168,8 @@ dependencies = [
  "quick-xml",
  "sha2",
  "swash",
+ "thiserror",
+ "tokio",
  "tracing",
  "zeroize",
 ]

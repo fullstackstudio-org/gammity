@@ -683,6 +683,57 @@ fn encoder_options_are_restricted() {
 }
 
 #[test]
+fn audio_encoder_options_follow_the_same_rules() {
+    let aud = "transcoders[0].audio";
+    let opts =
+        |k: &str, v: &str| with(aud, json!({ "codec": "opus", "encoder_options": { k: v } }));
+    assert_valid(&opts("application", "voip"));
+    assert_error(
+        &opts("Application", "voip"),
+        &format!("{aud}.encoder_options.Application"),
+        "^[a-z0-9_-]{1,32}$",
+    );
+    for denied in ["metadata", "af", "filter_complex", "passlogfile", "map"] {
+        assert_error(
+            &opts(denied, "1"),
+            &format!("{aud}.encoder_options.{denied}"),
+            "not allowed",
+        );
+    }
+    assert_error(
+        &opts("application", "/etc/passwd"),
+        &format!("{aud}.encoder_options.application"),
+        "the value must be",
+    );
+    // A copy passes the track through: it has no encoder.
+    assert_error(
+        &with(
+            aud,
+            json!({ "codec": "copy", "encoder_options": { "application": "voip" } }),
+        ),
+        &format!("{aud}.encoder_options"),
+        "copy",
+    );
+    // The per-track and per-rendition audio profiles are checked too.
+    assert_error(
+        &with(
+            "transcoders[0].audio_tracks",
+            json!([{ "index": 0, "audio": { "encoder_options": { "map": "1" } } }]),
+        ),
+        "transcoders[0].audio_tracks[0].audio.encoder_options.map",
+        "not allowed",
+    );
+    assert_error(
+        &with(
+            "transcoders[0].renditions[0].audio",
+            json!({ "encoder_options": { "i": "1" } }),
+        ),
+        "transcoders[0].renditions[0].audio.encoder_options.i",
+        "not allowed",
+    );
+}
+
+#[test]
 fn logo_and_font_files_stay_inside_the_data_dir() {
     let logo = |file: &str| with("transcoders[0].logo", json!({ "file": file }));
     assert_valid(&logo("brand/logo.png"));

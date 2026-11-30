@@ -935,6 +935,78 @@ fn ci_config() -> serde_json::Value {
 }
 
 #[test]
+fn t2mi_on_an_adapter_and_on_network_inputs() {
+    // Valid on a linux adapter; the plp defaults to 0 and is left out when written back.
+    let c = sat_with(|a| a["t2mi"] = json!({ "pid": 4096 }));
+    assert_valid(&c);
+    let config = parse_value(&c).unwrap();
+    let t = config.adapters[0].t2mi.unwrap();
+    assert_eq!((t.pid, t.plp), (4096, 0));
+    let written = serde_json::to_value(&config).unwrap();
+    assert_eq!(written["adapters"][0]["t2mi"], json!({ "pid": 4096 }));
+
+    // The PID range: 32 to 8190.
+    for pid in [0, 31, 8191, 9000] {
+        let c = sat_with(|a| a["t2mi"] = json!({ "pid": pid, "plp": 1 }));
+        assert_error(&c, "adapters[0].t2mi.pid", "between 32 and 8190");
+    }
+    for pid in [32, 8190] {
+        assert_valid(&sat_with(|a| a["t2mi"] = json!({ "pid": pid })));
+    }
+    // The plp is a byte and unknown keys are refused.
+    let (path, _) = parse_error(&sat_with(|a| a["t2mi"] = json!({ "pid": 100, "plp": 256 })));
+    assert!(path.contains("t2mi"), "{path}");
+    let (path, _) = parse_error(&sat_with(|a| {
+        a["t2mi"] = json!({ "pid": 100, "mode": "x" })
+    }));
+    assert!(path.contains("t2mi"), "{path}");
+
+    // Network and file inputs take it as well; the others do not know the key.
+    for input in [
+        json!({ "id": "n", "type": "udp", "address": "239.255.1.1", "port": 5000 }),
+        json!({ "id": "n", "type": "http", "url": "http://example.test/feed.ts" }),
+        json!({ "id": "n", "type": "srt", "mode": "caller", "host": "198.51.100.7", "port": 9000 }),
+        json!({ "id": "n", "type": "file", "path": "/srv/feed.ts" }),
+    ] {
+        let mut ok = base();
+        let mut with_t2mi = input;
+        with_t2mi["t2mi"] = json!({ "pid": 4096, "plp": 3 });
+        ok["streams"][0]["inputs"] = json!([with_t2mi.clone()]);
+        assert_valid(&ok);
+        let config = parse_value(&ok).unwrap();
+        let t = config.streams[0].inputs[0].t2mi().unwrap();
+        assert_eq!((t.pid, t.plp), (4096, 3));
+
+        with_t2mi["t2mi"]["pid"] = json!(5);
+        let mut bad = base();
+        bad["streams"][0]["inputs"] = json!([with_t2mi]);
+        assert_error(&bad, "streams[0].inputs[0].t2mi.pid", "between 32 and 8190");
+    }
+    let mut hls = base();
+    hls["streams"][0]["inputs"] = json!([{ "id": "h", "type": "hls", "url": "http://example.test/a.m3u8", "t2mi": { "pid": 100 } }]);
+    assert!(parse_value(&hls).is_err(), "hls has no t2mi");
+}
+
+#[test]
+fn t2mi_is_not_allowed_on_a_ci_adapter() {
+    let mut c = ci_config();
+    c["adapters"][0]["t2mi"] = json!({ "pid": 4096 });
+    assert_error(&c, "adapters[0].t2mi", "not allowed on a ci adapter");
+}
+
+#[test]
+fn a_changed_t2mi_setting_retunes_the_adapter() {
+    let with_t2mi = |a: &mut Value| a["t2mi"] = json!({ "pid": 4096, "plp": 0 });
+    assert_eq!(change_of(with_t2mi), Some(AdapterChange::Retune));
+    let old = parse_config(json!([adapter_json(with_t2mi)]));
+    let new = parse_config(json!([adapter_json(
+        |a| a["t2mi"] = json!({ "pid": 4096, "plp": 1 })
+    )]));
+    assert_eq!(diff(&old, &new).adapter("a1"), Some(AdapterChange::Retune));
+    assert_eq!(diff(&old, &old.clone()).adapter("a1"), None);
+}
+
+#[test]
 fn a_ci_adapter_reads_a_multiplex_and_needs_no_tuning() {
     let c = ci_config();
     support::assert_valid(&c);
@@ -1046,4 +1118,136 @@ fn ci_adapter_errors() {
         .unwrap()
         .remove("bitrate_mbps");
     support::assert_warning(&c, "adapters[0].bitrate_mbps", "is not set");
+}
+
+// -- Unicable ---------------------------------------------------------------------------------
+
+fn unicable(u: Value) -> Value {
+    sat_with(|a| a["lnb"] = json!({ "unicable": u }))
+}
+
+#[test]
+fn unicable_valid_forms() {
+    assert_valid(&unicable(
+        json!({ "version": 1, "scr": 1, "frequency_mhz": 1210, "position": "a" }),
+    ));
+    assert_valid(&unicable(
+        json!({ "version": 1, "scr": 8, "frequency_mhz": 2040, "position": 2, "pin": 0 }),
+    ));
+    assert_valid(&unicable(
+        json!({ "version": 2, "scr": 32, "frequency_mhz": 1210, "position": 64, "pin": 255 }),
+    ));
+    assert_valid(&unicable(
+        json!({ "version": 2, "scr": 1, "frequency_mhz": 1210, "position": "b" }),
+    ));
+}
+
+#[test]
+fn unicable_ranges_per_version() {
+    let base = json!({ "version": 1, "scr": 1, "frequency_mhz": 1210, "position": "a" });
+    let with = |k: &str, v: Value| {
+        let mut u = base.clone();
+        u[k] = v;
+        unicable(u)
+    };
+    assert_error(
+        &with("version", json!(3)),
+        "adapters[0].lnb.unicable.version",
+        "between 1 and 2",
+    );
+    assert_error(
+        &with("scr", json!(0)),
+        "adapters[0].lnb.unicable.scr",
+        "between 1 and 8",
+    );
+    assert_error(
+        &with("scr", json!(9)),
+        "adapters[0].lnb.unicable.scr",
+        "between 1 and 8",
+    );
+    assert_error(
+        &with("position", json!(3)),
+        "adapters[0].lnb.unicable.position",
+        "between 1 and 2",
+    );
+    assert_error(
+        &with("frequency_mhz", json!(500)),
+        "adapters[0].lnb.unicable.frequency_mhz",
+        "user band",
+    );
+    // Version 2 allows more.
+    let mut v2 = base.clone();
+    v2["version"] = json!(2);
+    v2["scr"] = json!(33);
+    assert_error(
+        &unicable(v2.clone()),
+        "adapters[0].lnb.unicable.scr",
+        "between 1 and 32",
+    );
+    v2["scr"] = json!(1);
+    v2["position"] = json!(65);
+    assert_error(
+        &unicable(v2),
+        "adapters[0].lnb.unicable.position",
+        "between 1 and 64",
+    );
+    // An unknown position text does not parse.
+    let c = with("position", json!("c"));
+    assert!(parse_value(&c).is_err());
+}
+
+#[test]
+fn unicable_is_exclusive_with_diseqc_voltage_and_tone() {
+    let u = json!({ "version": 1, "scr": 1, "frequency_mhz": 1210, "position": "a" });
+    let c = sat_with(|a| {
+        a["lnb"] = json!({ "unicable": u });
+        a["diseqc"] = json!({ "committed": 1 });
+    });
+    assert_error(
+        &c,
+        "adapters[0].lnb.unicable",
+        "cannot be combined with diseqc",
+    );
+    let c = sat_with(|a| a["lnb"] = json!({ "unicable": u, "voltage": "13" }));
+    assert_error(
+        &c,
+        "adapters[0].lnb.voltage",
+        "cannot be combined with unicable",
+    );
+    let c = sat_with(|a| a["lnb"] = json!({ "unicable": u, "tone": "off" }));
+    assert_error(
+        &c,
+        "adapters[0].lnb.tone",
+        "cannot be combined with unicable",
+    );
+}
+
+#[test]
+fn unicable_tuning_word_must_fit() {
+    // Version 2: IF above 2147 MHz does not fit (11 bits). 12747 - 10600 = 2147: fine;
+    // 12748 -> 2148: error.
+    let v2 = json!({ "version": 2, "scr": 1, "frequency_mhz": 1210, "position": 1 });
+    let c = |f: u32| {
+        sat_with(|a| {
+            a["tune"]["frequency_mhz"] = json!(f);
+            a["lnb"] = json!({ "unicable": v2 });
+        })
+    };
+    assert_valid(&c(12747));
+    assert_error(
+        &c(12748),
+        "adapters[0].tune.frequency_mhz",
+        "Unicable tuning word",
+    );
+}
+
+#[test]
+fn unicable_roundtrips_through_the_schema_types() {
+    let cfg = unicable(
+        json!({ "version": 2, "scr": 4, "frequency_mhz": 1400.5, "position": "a", "pin": 9 }),
+    );
+    let parsed = parse_value(&cfg).unwrap();
+    let again = serde_json::to_value(&parsed).unwrap();
+    assert_eq!(again["adapters"][0]["lnb"]["unicable"]["position"], "a");
+    assert_eq!(again["adapters"][0]["lnb"]["unicable"]["pin"], 9);
 }

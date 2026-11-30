@@ -14,6 +14,7 @@ An `hls` output cuts the stream into segments in memory and serves a live playli
 | `{track}.m3u8`, `{track}/init.mp4`, `{track}/{sequence}.m4s` | media playlists, init and media segments of `container: "fmp4"` |
 | `sub0.m3u8`, `sub0/{sequence}.vtt`, `sub0.srt` | subtitles, see [subtitles.md](subtitles.md) |
 | `key/{period}.key` | the AES-128 key of a period, with `encryption` (below) |
+| `{sequence}.{part}.ts` | a part of a TS segment, with `low_latency` (below) |
 
 Every request goes through the stream access policy (protocol `hls`, see [api.md](api.md#stream-access-authplay));
 the query string of the playlist (a `token`) is appended to every URI in it. Clients get one session per token,
@@ -78,8 +79,103 @@ More about HLS elsewhere:
   `play` role has `tls`.
 - With `on_demand` the keys follow the segments: after an idle stop no period is in use (keys are `404`), and the
   restarted segmenter uses the period of the current time again.
-- A future `low_latency` mode (partial segments) will not combine with `encryption` on the same output; the
-  validation will refuse the pair.
+- `low_latency` (partial segments, below) does not combine with `encryption` on the same output; the
+  validation refuses the pair.
+
+## Low-latency HLS
+
+```json
+{ "type": "hls", "id": "hls", "segment_s": 2, "low_latency": { "part_ms": 500 } }
+```
+
+With `low_latency` every segment is also offered in parts (LL-HLS, the partial segments of RFC 8216bis), so a
+player can stay a few parts instead of a few segments behind the live edge. Present enables it; `part_ms`
+(default 500) is the part target, 200 to 2000 and at most half of `segment_s`. TS segments only for now
+(`container: "fmp4"` with `low_latency` is a validation error), and not together with `encryption`.
+
+- **Where parts end.** A part ends at the first video frame start (a PES start on the video PID) at or after
+  `part_ms`, and always with its segment; radio streams end parts at audio frame starts. A part that starts with a
+  keyframe is `INDEPENDENT=YES` (radio: every part). Parts never move the segment boundaries: the segments, their
+  files and the playlist of an output without `low_latency` are exactly what they were.
+- **No copies.** A part is a list of slices of the same buffers the segment holds; the parts of a segment,
+  concatenated, are the segment byte for byte (part 0 starts with the PAT/PMT header). The output keeps the
+  parts of the segment in progress and of the newest three complete segments; that adds only bookkeeping to the
+  memory use.
+- **The playlist.** `index.m3u8` (or `media.m3u8` when there are subtitle renditions) becomes a version 9 playlist:
+
+  ```text
+  #EXTM3U
+  #EXT-X-VERSION:9
+  #EXT-X-TARGETDURATION:2
+  #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.560
+  #EXT-X-PART-INF:PART-TARGET=0.520
+  #EXT-X-MEDIA-SEQUENCE:1764300000
+  #EXT-X-DISCONTINUITY-SEQUENCE:0
+  #EXT-X-PROGRAM-DATE-TIME:2025-11-28T03:20:00.000Z
+  #EXTINF:2.000,
+  1764300000.ts
+  #EXT-X-PART:DURATION=0.520,URI="1764300001.0.ts",INDEPENDENT=YES
+  #EXT-X-PART:DURATION=0.520,URI="1764300001.1.ts"
+  #EXT-X-PART:DURATION=0.520,URI="1764300001.2.ts"
+  #EXT-X-PART:DURATION=0.440,URI="1764300001.3.ts"
+  #EXTINF:2.000,
+  1764300001.ts
+  #EXT-X-PART:DURATION=0.520,URI="1764300002.0.ts",INDEPENDENT=YES
+  #EXT-X-PRELOAD-HINT:TYPE=PART,URI="1764300002.1.ts"
+  ```
+
+  The parts of the newest three segments are listed before their `#EXTINF`, the parts of the segment in progress
+  after the last segment, followed by `EXT-X-PRELOAD-HINT` for the next part. Because a part ends at the first
+  frame at or after `part_ms`, a part can be up to a frame longer than the target: `PART-TARGET` is the
+  configured target or the longest listed part, whichever is longer (rounded up to the millisecond), and
+  `PART-HOLD-BACK` is three times that. `EXT-X-PROGRAM-DATE-TIME` is written before the first segment and after
+  every discontinuity. Every URI carries the client's query string (token), as usual.
+- **Parts as resources.** `{base}/{sequence}.{part}.ts` serves a part with the same access check, session
+  accounting and cache headers as a segment (`immutable`: a name never refers to other content). A part that does
+  not exist, or no longer, is a `404`.
+- **Blocking playlist reloads.** A request for the low-latency media playlist with `_HLS_msn=M` is held until
+  segment `M` is complete; with `_HLS_part=N` as well, until part `N` of segment `M` exists (a part index past the
+  last part of a segment that closed means the first part of the next segment). The answer is the playlist of
+  that moment, so a player that always asks for the hinted part gets each new part the moment it is cut. A
+  request that is already satisfied is answered at once. The wait follows the output's own counter of new parts
+  and segments (no polling) and lasts at most three segment durations; then the answer is
+  `503 Service Unavailable`. When the output stops, waiting requests get a `404`. Directives that are not
+  decimal numbers, `_HLS_part` without `_HLS_msn` and an `_HLS_msn` more than two segments ahead of the newest
+  complete segment are a `400 Bad Request`. Other playlists (the multivariant `index.m3u8` of an output with
+  subtitle renditions, the subtitle playlists) and the playlists of outputs without `low_latency` ignore the
+  directives. The `_HLS_` parameters are never copied into the URIs of the playlist (the token is).
+- **The hinted part.** A request for the part named in `EXT-X-PRELOAD-HINT` (the next part of the segment in
+  progress) is held until that part is complete and then answered in full, with a `Content-Length`. If the
+  segment closes without that part (rare: it can only happen when the playlist was read in the instant between
+  the last part and the end of its segment), the answer is a `404`. Parts further ahead than the hint are a `404`
+  at once.
+- **Limits and sessions.** One client (its session key: the `token`, else address plus `User-Agent`) can have at
+  most `window` requests waiting at once; more are refused with `429 Too Many Requests`. A client that closes the
+  connection while waiting frees its place at once, and a waiting request holds no segment data. A waiting
+  request counts as activity: the session does not expire while a request of the client waits, and the
+  answered playlist or part is accounted as usual. Errors (`400`, `429`, `503`) are `no-store`; the blocked
+  playlist is `no-cache` like every playlist, parts are `immutable` like segments.
+- **Rendition reports.** `EXT-X-RENDITION-REPORT` describes the other media renditions of a multivariant
+  playlist. An output with TS segments has a single media playlist (the subtitle renditions do not get rendition
+  reports), so its playlists carry none; LL with fMP4 (CMAF chunks, separate audio renditions) follows.
+- **Latency.** A player that keeps `PART-HOLD-BACK` (three part targets) behind the live edge plays about four
+  part targets behind the input: the hold-back plus the part in progress, so about 2 s with `part_ms: 500`. The
+  stream status in the dashboard shows the part target the playlist announces and this estimate for every
+  running low-latency output (`low_latency` of the output in `GET /api/v1/streams/{id}/status`).
+- **Players.** hls.js (`lowLatencyMode: true`, the default) and Apple's players use blocking reloads and preload
+  hints; players without LL-HLS support (ffmpeg, older players) ignore the parts and play the segments as before.
+  The dashboard form has `low_latency` with the part length next to the segment length.
+
+### Checking a low-latency output
+
+- Apple's `mediastreamvalidator` (HTTP Live Streaming Tools, macOS) checks a live LL playlist:
+  `mediastreamvalidator -t 60 http://<host>:<port>/hls/<stream>/index.m3u8`. It is not run automatically (macOS
+  only); a run should report no errors for the playlist, the parts and the blocking reloads.
+- hls.js smoke test: a page with hls.js (1.5 or newer) and
+  `new Hls({ lowLatencyMode: true }).loadSource('http://<host>:<port>/hls/<stream>/index.m3u8')`; once playing,
+  `hls.latency` (seconds behind the live edge) should stay under 3 s on a LAN with `part_ms: 500`, and the network
+  tab should show playlist requests with `_HLS_msn`/`_HLS_part` that each return after about one part.
+- `crates/gammity-e2e` `tests/ll_hls.rs` runs the automatic check (docs/testing.md).
 
 ### What it protects, and what not
 

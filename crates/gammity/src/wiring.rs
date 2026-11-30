@@ -27,6 +27,7 @@ use gammity_core::stream::stages::{
     CaMode, EitPolicy, Lang, Languages, LiveEit, LiveService, PidLayout, PidRef, ServiceSpec,
     SiPolicy, SiTables, TdtPolicy, Timestamps, codec_by_name,
 };
+use gammity_core::time_offset::{TotOffset, TotSpec};
 use gammity_core::{
     AnalyzerHandle, BackupHandle, CaSelect, Demand, HealthSignal, InputRuntime, InputSlotSpec,
     OutputFactory, OutputId, OutputProblem, OutputSpec, PidMapping, ProcessingSpec,
@@ -61,6 +62,9 @@ pub struct WiringCtx<'a> {
     pub simulcrypt: Option<&'a gammity_cas::scramble::SimulcryptService>,
     /// `settings.ffmpeg_path`, for `image` inputs.
     pub ffmpeg: Option<&'a str>,
+    /// The DVR manager the recorders of streams with `dvr` write through (none in unit tests
+    /// of the wiring: such streams then get no recorder).
+    pub dvr: Option<&'a gammity_dvr::DvrHandle>,
 }
 
 /// Live handles of a stream, kept by the caller across restarts so counters do not reset on a
@@ -194,6 +198,24 @@ pub fn with_scramble(
 #[must_use]
 pub fn output_fingerprint(output: &Output) -> u64 {
     let json = serde_json::to_string(output).unwrap_or_default();
+    let mut h = DefaultHasher::new();
+    json.hash(&mut h);
+    h.finish()
+}
+
+/// Fingerprint of the recording part of the `dvr` section: a change restarts the recorder (and
+/// only the recorder). The play-side settings (`play`, `max_clip_h`, `max_event_h`,
+/// `encryption`) are read per request and never restart it.
+#[must_use]
+pub fn dvr_fingerprint(dvr: &gammity_config::model::StreamDvr) -> u64 {
+    let recording = gammity_config::model::StreamDvr {
+        play: None,
+        max_clip_h: 0,
+        max_event_h: 0,
+        encryption: None,
+        ..dvr.clone()
+    };
+    let json = serde_json::to_string(&recording).unwrap_or_default();
     let mut h = DefaultHasher::new();
     json.hash(&mut h);
     h.finish()
@@ -496,6 +518,25 @@ pub fn build_stream(
         }
     }
 
+    // The recorder of the archive is an output of its own with the reserved id `dvr`.
+    if let Some(dvr) = stream.dvr.as_ref().filter(|d| d.enabled) {
+        match ctx.dvr {
+            Some(handle) => outputs.push(OutputSpec {
+                id: OutputId::new(crate::dvr::DVR_OUTPUT_ID),
+                fingerprint: dvr_fingerprint(dvr),
+                factory: Arc::new(gammity_dvr::DvrRecorderFactory::new(
+                    handle.clone(),
+                    crate::dvr::recorder_config(stream, dvr),
+                    analyzers.backup.events().clone(),
+                )),
+            }),
+            None => output_problems.push(OutputProblem {
+                id: OutputId::new(crate::dvr::DVR_OUTPUT_ID),
+                reason: "the DVR is not available".to_owned(),
+            }),
+        }
+    }
+
     let spec = StreamSpec {
         id: id.clone(),
         meta: StreamMeta {
@@ -713,6 +754,18 @@ pub fn processing_spec(
                 TdtMode::Drop => TdtPolicy::Drop,
                 TdtMode::Generate => TdtPolicy::Generate,
             },
+            tot: p.psi.tot.as_ref().and_then(|t| {
+                let offset = if t.is_auto() {
+                    TotOffset::Zone(t.timezone.clone()?)
+                } else {
+                    TotOffset::Fixed(t.fixed_minutes()?)
+                };
+                Some(TotSpec {
+                    country: t.country.as_bytes().try_into().ok()?,
+                    region_id: t.region_id,
+                    offset,
+                })
+            }),
         },
         pat_interval: Duration::from_millis(u64::from(p.psi.pat_interval_ms)),
         pmt_interval: Duration::from_millis(u64::from(p.psi.pmt_interval_ms)),
@@ -854,6 +907,7 @@ mod tests {
             cam: None,
             simulcrypt: None,
             ffmpeg: None,
+            dvr: None,
         };
         let mut analyzers = StreamAnalyzers::default();
         let a = stream(
@@ -886,6 +940,7 @@ mod tests {
             cam: None,
             simulcrypt: None,
             ffmpeg: None,
+            dvr: None,
         };
         let s = stream(
             r#"{ "id": "a",
@@ -955,6 +1010,7 @@ mod tests {
                 cam: None,
                 simulcrypt: None,
                 ffmpeg: None,
+                dvr: None,
             };
             let mut analyzers = StreamAnalyzers::default();
             let _ = build_stream(s, ctx, &mut analyzers);
@@ -1075,6 +1131,7 @@ mod tests {
             cam: None,
             simulcrypt: None,
             ffmpeg: None,
+            dvr: None,
         };
         let mut analyzers = StreamAnalyzers::default();
         let _ = build_stream(&over, ctx, &mut analyzers);

@@ -40,6 +40,8 @@ pub enum AccessProtocol {
     Hls,
     /// DASH manifest or segment.
     Dash,
+    /// Radio listener of an Icecast/SHOUTcast output (`/radio/{id}`).
+    Icecast,
     /// SRT caller connecting to a listener output.
     Srt,
     /// SRT caller publishing to a listener input.
@@ -55,7 +57,7 @@ pub enum AccessProtocol {
 }
 
 impl AccessProtocol {
-    /// Stable lowercase name (`http_ts`, `hls`, `dash`, `srt`, `srt_publish`,
+    /// Stable lowercase name (`http_ts`, `hls`, `dash`, `icecast`, `srt`, `srt_publish`,
     /// `rtmp_publish`, `epg`).
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -63,6 +65,7 @@ impl AccessProtocol {
             Self::HttpTs => "http_ts",
             Self::Hls => "hls",
             Self::Dash => "dash",
+            Self::Icecast => "icecast",
             Self::Srt => "srt",
             Self::SrtPublish => "srt_publish",
             Self::RtmpPublish => "rtmp_publish",
@@ -73,7 +76,10 @@ impl AccessProtocol {
     /// Whether the client presents an HTTP request (and can carry `?token=` or a cookie).
     #[must_use]
     pub fn is_http(self) -> bool {
-        matches!(self, Self::HttpTs | Self::Hls | Self::Dash | Self::Epg)
+        matches!(
+            self,
+            Self::HttpTs | Self::Hls | Self::Dash | Self::Icecast | Self::Epg
+        )
     }
 
     /// Whether the client's credentials arrive as URL query parameters (percent-encoded in
@@ -135,6 +141,10 @@ pub struct AccessRequest {
     /// True when a running session is re-checked ([`supervise`]) rather than a client
     /// connecting. Backends skip their cache for re-checks.
     pub recheck: bool,
+    /// True when the caller only asks whether the client *could* receive the stream and no
+    /// session follows (an M3U playlist filtering its entries, a preview image, an HTTP
+    /// `HEAD`). Deciders that count connections (the subscriber limit) do not reserve one.
+    pub probe: bool,
 }
 
 impl AccessRequest {
@@ -156,6 +166,7 @@ impl AccessRequest {
             user: None,
             session_id: None,
             recheck: false,
+            probe: false,
         }
     }
 
@@ -204,6 +215,7 @@ impl fmt::Debug for AccessRequest {
             .field("token", &self.token.as_ref().map(|_| "***"))
             .field("session_id", &self.session_id)
             .field("recheck", &self.recheck)
+            .field("probe", &self.probe)
             .finish_non_exhaustive()
     }
 }
@@ -231,6 +243,24 @@ pub fn parse_srt_streamid(raw: &str) -> Vec<(String, String)> {
             (!k.is_empty()).then(|| (k.to_owned(), v.to_owned()))
         })
         .collect()
+}
+
+/// The SRT stream id with the value of its `s` (session: a token or password) field replaced
+/// by `***`, for session records and logs. A stream id without the access control syntax is
+/// returned unchanged.
+#[must_use]
+pub fn redact_srt_streamid(raw: &str) -> String {
+    let Some(body) = raw.strip_prefix("#!::") else {
+        return raw.to_owned();
+    };
+    let fields: Vec<String> = body
+        .split(',')
+        .map(|p| match p.split_once('=') {
+            Some((k, v)) if k.trim() == "s" && !v.is_empty() => format!("{k}=***"),
+            _ => p.to_owned(),
+        })
+        .collect();
+    format!("#!::{}", fields.join(","))
 }
 
 /// Why a client was refused; maps onto the HTTP status of a refusal.
@@ -398,6 +428,7 @@ impl AccessGate {
                 AccessProtocol::HttpTs
                     | AccessProtocol::Hls
                     | AccessProtocol::Dash
+                    | AccessProtocol::Icecast
                     | AccessProtocol::Srt
             )
             && let Some(hook) = (**self.demand.load()).clone()
@@ -563,6 +594,16 @@ mod tests {
             .with_srt_streamid(Some("plain".into()));
         assert_eq!(r.token, None);
         assert_eq!(r.srt_streamid.as_deref(), Some("plain"));
+    }
+
+    #[test]
+    fn srt_streamid_redaction_hides_the_session_field() {
+        assert_eq!(
+            redact_srt_streamid("#!::r=live,u=ann,s=secret,m=request"),
+            "#!::r=live,u=ann,s=***,m=request"
+        );
+        assert_eq!(redact_srt_streamid("#!::r=live,s="), "#!::r=live,s=");
+        assert_eq!(redact_srt_streamid("plain"), "plain");
     }
 
     /// Admits until `revoked` is set; counts the re-checks.

@@ -9,7 +9,7 @@ export type PlayGroup = 'web' | 'srt' | 'push';
 
 export interface PlayUrl {
   group: PlayGroup;
-  /** Protocol badge: `HLS`, `DASH`, `HTTP-TS`, `JPEG`, `SRT`, `UDP`, `RTP`. */
+  /** Protocol badge: `HLS`, `DASH`, `HTTP-TS`, `Radio`, `JPEG`, `SRT`, `UDP`, `RTP`. */
   protocol: string;
   /** The output (`id` of the stream's `outputs[]`) the address belongs to. */
   output: string;
@@ -57,6 +57,7 @@ const DEFAULT_PATH: Record<string, string> = {
   http_ts: '/play/{id}',
   hls: '/hls/{id}',
   dash: '/dash/{id}',
+  icecast: '/radio/{id}',
   preview: '/preview/{id}.jpg',
 };
 
@@ -81,6 +82,9 @@ export function playUrls(stream: CfgStream, config: unknown, here: { protocol: s
         break;
       case 'http_ts':
         out.push({ group: 'web', protocol: 'HTTP-TS', output: o.id, url: `${base}${path()}`, enabled });
+        break;
+      case 'icecast':
+        out.push({ group: 'web', protocol: 'Radio', output: o.id, url: `${base}${path()}`, enabled });
         break;
       case 'preview':
         out.push({ group: 'web', protocol: 'JPEG', output: o.id, url: `${base}${path()}`, enabled });

@@ -61,6 +61,8 @@ pub(super) async fn serve(
     access.user_agent = user_agent;
     access.query = raw_query(uri.query());
     access.token = access.query_param("token").map(str::to_owned);
+    // A preview image opens no session (no connection slot is taken).
+    access.probe = true;
     access.user = state
         .auth
         .as_ref()
