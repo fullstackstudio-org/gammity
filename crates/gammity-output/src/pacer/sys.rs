@@ -288,9 +288,11 @@ const SO_TXTIME: libc::c_int = 61;
 const SOL_UDP: libc::c_int = 17;
 
 /// A control message: a `cmsghdr` followed by one value, as `CMSG_SPACE(size_of::<T>())`
-/// lays it out on Linux.
+/// lays it out on Linux. Aligned to 8 (the size of a C `long` on the 64-bit targets we build):
+/// musl's `cmsghdr` only has 4-byte alignment, which would make `Cmsg<u16>` shorter than
+/// `CMSG_SPACE(2)`; glibc's is already 8-aligned, so nothing changes there.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-#[repr(C)]
+#[repr(C, align(8))]
 #[derive(Clone, Copy)]
 pub(crate) struct Cmsg<T: Copy> {
     hdr: libc::cmsghdr,
