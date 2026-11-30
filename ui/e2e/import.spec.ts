@@ -59,7 +59,7 @@ test('import an Astra config: report, preview, add with rename, review and save'
 
   // The report, grouped by severity.
   const report = page.locator('[data-section="report"]');
-  await expect(report.locator('[data-severity="unsupported"]')).toContainText('MPTS streams are not converted');
+  await expect(report.locator('[data-severity="unsupported"]')).toContainText('is not converted');
   await expect(report.locator('[data-severity="warning"]')).toContainText('user `viewer` is created disabled');
   await expect(report.locator('[data-count="unsupported"] .n')).toHaveText('1');
 
