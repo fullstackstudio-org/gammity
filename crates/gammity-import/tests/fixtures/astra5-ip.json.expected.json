@@ -479,10 +479,10 @@
       "suggestion": "gammity's modulator output (`type: \"modulator\"`) is experimental; see docs/modulators.md"
     },
     {
-      "message": "MPTS streams are not converted",
+      "message": "MPTS without an `sdt` service is not converted",
       "path_in_source": "make_stream[4]",
       "severity": "unsupported",
-      "suggestion": "build the multiplex in `multiplexes[]` from single-program streams; see docs/multiplex.md"
+      "suggestion": "build the multiplex in `multiplexes[]` from single-program streams (it needs `bitrate_kbps`, `network_id` and a service per stream); see docs/multiplex.md"
     },
     {
       "message": "UDP address `not-an-ip` is not an IP address; not imported",

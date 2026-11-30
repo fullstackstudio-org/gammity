@@ -1,0 +1,35 @@
+{
+  "make_stream": [
+    {
+      "type": "mpts", "id": 3663, "name": "Channel One", "enable": true,
+      "tsid": 3663, "onid": 3663, "country": "NLD", "offset": "60",
+      "nit_version": 4, "pat_version": 4, "sdt_version": 4, "cat_version": 4, "nit_other": [],
+      "http_keep_active": "-1",
+      "sdt": [ { "type": 1, "name": "Channel One", "pnr": 3663 } ],
+      "input": [ "srt://192.0.2.10:3663#ua=headend&latency=3000", "udp://lo@239.255.9.1:3663" ],
+      "output": [ "udp://multicast@239.255.0.30:1234" ]
+    },
+    {
+      "type": "mpts", "id": 3664, "name": "Channel Two", "enable": true,
+      "tsid": 3664, "onid": 3664, "country": "NLD", "offset": "60",
+      "nit_version": 2, "pat_version": 2, "sdt_version": 2, "cat_version": 2, "nit_other": [],
+      "sdt": [ { "type": 1, "name": "Channel Two", "pnr": 3664 } ],
+      "input": [ "srt://192.0.2.11:3664#ua=headend&latency=2000", "udp://lo@239.255.9.2:3664" ],
+      "output": [ "udp://multicast@239.255.0.31:1234" ]
+    },
+    {
+      "type": "mpts", "id": 3665, "name": "Channel Three", "enable": false,
+      "tsid": 3665, "onid": 3665, "country": "NLD", "offset": "60",
+      "sdt": [ { "type": 1, "name": "Channel Three", "pnr": 3665 } ],
+      "input": [ "srt://192.0.2.12:3665#latency=1500" ],
+      "output": [ "udp://multicast@239.255.0.32:1234" ]
+    },
+    {
+      "type": "mpts", "id": "bouquet", "name": "Bouquet", "enable": true,
+      "tsid": 100, "onid": 100, "country": "NLD", "offset": "60",
+      "sdt": [ { "type": 1, "name": "News", "pnr": 1 }, { "type": 1, "name": "Sport", "pnr": 2 } ],
+      "input": [ "udp://239.255.1.1:1234", "udp://239.255.1.2:1234" ],
+      "output": [ "udp://multicast@239.255.0.99:1234" ]
+    }
+  ]
+}

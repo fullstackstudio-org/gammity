@@ -20,6 +20,7 @@ use crate::{
 struct Processing {
     set_pnr: Option<u64>,
     set_tsid: Option<u64>,
+    set_onid: Option<u64>,
     pid_map: Vec<(String, u64)>,
     drop_pids: Vec<String>,
     keep_pids: Vec<String>,
@@ -28,6 +29,7 @@ struct Processing {
     pass_sdt: bool,
     pass_eit: bool,
     no_tdt: bool,
+    tdt_generate: bool,
     cc_limit: Option<u64>,
     languages: Vec<String>,
     service_name: Option<String>,
@@ -73,6 +75,18 @@ const STREAM_KEYS: &[&str] = &[
     "timeout",
 ];
 
+/// Keys of an `mpts` entry that the single-service conversion reads itself.
+const MPTS_KEYS: &[&str] = &["sdt", "tsid", "onid", "country", "offset", "nit_other"];
+
+/// The one service of a single-service Astra MPTS (`sdt[0]`).
+#[derive(Debug, Default)]
+struct MptsService {
+    pnr: Option<u64>,
+    name: Option<String>,
+    provider: Option<String>,
+    service_type: Option<u64>,
+}
+
 /// Stream keys Astra maintains itself; they carry no settings.
 const STREAM_INTERNAL: &[&str] = &[
     "pmt_version",
@@ -114,11 +128,12 @@ impl Conv {
             .and_then(as_text)
             .unwrap_or_else(|| "spts".to_owned())
             .to_ascii_lowercase();
+        let mut mpts = None;
         if kind == "mpts" {
-            self.report
-                .unsupported(path, "MPTS streams are not converted")
-                .hint("build the multiplex in `multiplexes[]` from single-program streams; see docs/multiplex.md");
-            return;
+            match self.mpts_service(entry) {
+                Some(service) => mpts = Some(service),
+                None => return,
+            }
         }
         let source_id = entry
             .get("id")
@@ -143,7 +158,21 @@ impl Conv {
         let mut out_inputs = Vec::new();
         let mut input_paths = Vec::new();
         let mut primary: Option<Processing> = None;
-        for (ipath, value) in &inputs {
+        let eit_feeds = if mpts.is_some() {
+            eit_feed_inputs(&inputs)
+        } else {
+            Vec::new()
+        };
+        for (n, (ipath, value)) in inputs.iter().enumerate() {
+            if eit_feeds.contains(&n) {
+                self.report
+                    .info(
+                        ipath,
+                        "EIT feed not converted; use gammity EPG (epg.sources + streams[].epg) instead",
+                    )
+                    .hint("the helper that wrote the EIT into this MPTS is not needed: point an EPG source at the guide URL it read; see docs/astra-migration.md, section \"MPTS entries with an EIT helper\"");
+                continue;
+            }
             let index = out_inputs.len();
             if let Some((input, proc)) = self.input(ipath, value, index, &mut input_ids) {
                 match &primary {
@@ -186,6 +215,9 @@ impl Conv {
         // Stream keys override the input options.
         let mut proc = primary.unwrap_or_default();
         self.stream_processing(entry, &mut proc);
+        if let Some(service) = &mpts {
+            self.mpts_processing(entry, service, &mut proc);
+        }
         if let Some(p) = self.processing_json(path, &proc) {
             out.insert("processing".into(), p);
         }
@@ -245,7 +277,7 @@ impl Conv {
             .and_then(|i| i.get("pnr"))
             .and_then(Value::as_u64);
         self.epg_export(entry, &id, pnr);
-        self.stream_leftovers(entry);
+        self.stream_leftovers(entry, mpts.is_some());
 
         let mut item = Item::new(Value::Object(out), path);
         item.input_paths = input_paths;
@@ -316,6 +348,98 @@ impl Conv {
         }
     }
 
+    /// The single service of an MPTS entry. A multi-service MPTS is reported as unsupported and
+    /// yields `None`: a gammity multiplex needs a constant bitrate and network settings that an
+    /// Astra MPTS entry does not carry.
+    fn mpts_service(&mut self, entry: &Entry) -> Option<MptsService> {
+        let path = entry.path.as_str();
+        let list: &[Value] = match entry.get("sdt") {
+            Some(Value::Array(items)) => items,
+            _ => &[],
+        };
+        if list.len() != 1 {
+            let what = match list.len() {
+                0 => "MPTS without an `sdt` service is not converted".to_owned(),
+                n => format!("MPTS with {n} services is not converted"),
+            };
+            self.report.unsupported(path, what).hint(
+                "build the multiplex in `multiplexes[]` from single-program streams (it needs `bitrate_kbps`, `network_id` and a service per stream); see docs/multiplex.md",
+            );
+            return None;
+        }
+        let item = list[0].as_object().cloned().unwrap_or_default();
+        let get = |key: &str| item.get(key).filter(|v| !v.is_null());
+        let service = MptsService {
+            pnr: get("pnr").and_then(as_u64),
+            name: get("name").and_then(as_text).filter(|n| !n.is_empty()),
+            provider: get("provider")
+                .or_else(|| get("service_provider"))
+                .and_then(as_text)
+                .filter(|n| !n.is_empty()),
+            service_type: get("type").and_then(as_u64),
+        };
+        for key in item.keys() {
+            if !["pnr", "name", "provider", "service_provider", "type"].contains(&key.as_str()) {
+                self.report.unsupported(
+                    &format!("{path}.sdt[0].{key}"),
+                    format!("MPTS service option `{key}` is not converted"),
+                );
+            }
+        }
+        Some(service)
+    }
+
+    /// Maps the MPTS keys of a single-service entry onto the stream's processing.
+    fn mpts_processing(&mut self, entry: &Entry, service: &MptsService, proc: &mut Processing) {
+        let path = entry.path.as_str();
+        if let Some(n) = service.pnr {
+            proc.set_pnr = Some(n);
+        }
+        if let Some(n) = entry.get("tsid").and_then(as_u64) {
+            proc.set_tsid = Some(n);
+        }
+        if let Some(n) = entry.get("onid").and_then(as_u64) {
+            proc.set_onid = Some(n);
+        }
+        if service.name.is_some() {
+            proc.service_name.clone_from(&service.name);
+        }
+        if service.provider.is_some() {
+            proc.service_provider.clone_from(&service.provider);
+        }
+        if service.service_type.is_some() {
+            proc.service_type = service.service_type;
+        }
+        // An Astra MPTS writes its own TDT/TOT.
+        proc.tdt_generate = true;
+        if entry.get("country").is_some() || entry.get("offset").is_some() {
+            let shown = |key: &str| entry.get(key).map(show).unwrap_or_default();
+            self.report
+                .unsupported(
+                    path,
+                    format!(
+                        "TOT country `{}` and offset `{}` are not converted: gammity generates a TDT only, no TOT, for a stream",
+                        shown("country"),
+                        shown("offset"),
+                    ),
+                )
+                .hint("a TOT with a local time offset is written by a `multiplexes[]` entry (`time.tot`), see docs/multiplex.md");
+        }
+        match entry.get("nit_other") {
+            Some(Value::Array(a)) if a.is_empty() => {}
+            Some(v) => {
+                self.report.unsupported(
+                    &format!("{path}.nit_other"),
+                    format!(
+                        "`nit_other` ({}) is not converted: gammity does not write a NIT for a stream",
+                        show(v)
+                    ),
+                );
+            }
+            None => {}
+        }
+    }
+
     /// `map.<selector>=<pid>` pairs.
     fn pid_map(&mut self, path: &str, pairs: &[(String, Option<String>)], proc: &mut Processing) {
         for (from, to) in pairs {
@@ -378,6 +502,14 @@ impl Conv {
                     .warn(path, format!("set_tsid {n} is out of range; left out"));
             }
         }
+        if let Some(n) = proc.set_onid {
+            if (1..=65535).contains(&n) {
+                out.insert("set_onid".into(), json!(n));
+            } else {
+                self.report
+                    .warn(path, format!("onid {n} is out of range; left out"));
+            }
+        }
         let mut service = Map::new();
         if let Some(s) = &proc.service_name {
             service.insert("name".into(), json!(s));
@@ -424,6 +556,8 @@ impl Conv {
         }
         if proc.no_tdt {
             psi.insert("tdt".into(), json!("drop"));
+        } else if proc.tdt_generate {
+            psi.insert("tdt".into(), json!("generate"));
         }
         if !psi.is_empty() {
             out.insert("psi".into(), Value::Object(psi));
@@ -619,10 +753,13 @@ impl Conv {
         }
     }
 
-    fn stream_leftovers(&mut self, entry: &Entry) {
+    fn stream_leftovers(&mut self, entry: &Entry, mpts: bool) {
         for (key, value) in &entry.value {
             let kpath = format!("{}.{key}", entry.path);
             if STREAM_INTERNAL.contains(&key.as_str()) {
+                continue;
+            }
+            if mpts && MPTS_KEYS.contains(&key.as_str()) {
                 continue;
             }
             if key == "no_event" {
@@ -1418,6 +1555,41 @@ fn languages(text: &str) -> Vec<String> {
     text.split([',', ' '])
         .map(|l| l.trim().to_ascii_lowercase())
         .filter(|l| l.len() == 3 && l.bytes().all(|b| b.is_ascii_lowercase()))
+        .collect()
+}
+
+/// Indexes of the inputs of an MPTS entry that look like EIT-only feeds from a helper process:
+/// loopback UDP inputs (`udp://lo@...`, `udp://127.0.0.1:...`) next to at least one input that
+/// is not a loopback feed (the channel).
+fn eit_feed_inputs(inputs: &[(String, Value)]) -> Vec<usize> {
+    let loopback: Vec<bool> = inputs
+        .iter()
+        .map(|(_, value)| {
+            let text = match value {
+                Value::String(s) => Some(s.clone()),
+                Value::Object(o) => o.get("url").or_else(|| o.get("address")).and_then(as_text),
+                _ => None,
+            };
+            let Some(addr) = text.as_deref().and_then(Address::parse) else {
+                return false;
+            };
+            if addr.scheme != "udp" && addr.scheme != "rtp" {
+                return false;
+            }
+            let authority = addr.rest.split('/').next().unwrap_or_default();
+            let (iface, host, _) = split_endpoint(authority);
+            let lo_iface = iface.is_some_and(|i| i == "lo" || i == "lo0");
+            let lo_ip = host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
+            lo_iface || lo_ip
+        })
+        .collect();
+    if loopback.iter().all(|l| *l) {
+        return Vec::new();
+    }
+    loopback
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| l.then_some(i))
         .collect()
 }
 
