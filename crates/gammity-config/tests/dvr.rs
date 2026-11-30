@@ -155,3 +155,58 @@ fn the_example_config_loads() {
     assert_eq!(loaded.config.settings.dvr.min_free_gb, 20);
     assert!(loaded.warnings.iter().all(|w| !w.is_error()));
 }
+
+#[test]
+fn catch_up_settings_parse_with_defaults() {
+    let s = StreamDvr::default();
+    assert_eq!((s.max_clip_h, s.max_event_h), (6, 6));
+    assert!(s.play.is_none() && s.encryption.is_none());
+    assert!(DvrSettings::default().flussonic_urls);
+    let text = r#"{ "version": 1,
+        "settings": { "dvr": { "flussonic_urls": false } },
+        "streams": [{ "id": "a", "dvr": { "retention_h": 24, "max_clip_h": 2, "max_event_h": 12,
+                        "play": { "require": "token", "token_secret": "x" },
+                        "encryption": { "method": "aes-128", "rotate_s": 600 } },
+                      "inputs": [{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5000 }] }] }"#;
+    let config = load_str(text).unwrap().config;
+    assert!(!config.settings.dvr.flussonic_urls);
+    let dvr = config.streams[0].dvr.as_ref().unwrap();
+    assert_eq!((dvr.max_clip_h, dvr.max_event_h), (2, 12));
+    assert!(dvr.play.is_some());
+    assert_eq!(dvr.encryption.as_ref().unwrap().rotate_s, 600);
+    // Defaults stay out of the file.
+    let plain = serde_json::to_value(StreamDvr::default()).unwrap();
+    assert!(plain.get("max_clip_h").is_none() && plain.get("max_event_h").is_none());
+}
+
+#[test]
+fn catch_up_settings_are_validated() {
+    let mut c = base();
+    c["streams"][0]["dvr"] = json!({ "retention_h": 1, "max_clip_h": 0 });
+    assert_error(&c, "streams[0].dvr.max_clip_h", "between 1 and 168");
+    c["streams"][0]["dvr"] = json!({ "retention_h": 1, "max_event_h": 169 });
+    assert_error(&c, "streams[0].dvr.max_event_h", "between 1 and 168");
+    c["streams"][0]["dvr"] = json!({ "retention_h": 1, "play": { "require": "token" } });
+    assert_error(&c, "streams[0].dvr.play.token_secret", "required");
+    c["streams"][0]["dvr"] = json!({ "retention_h": 1, "play": { "backend": "nope" } });
+    assert_error(&c, "streams[0].dvr.play.backend", "nope");
+    c["streams"][0]["dvr"] = json!({ "retention_h": 1, "encryption": { "method": "aes-128" } });
+    assert_warning(&c, "streams[0].dvr.encryption", "HTTPS");
+}
+
+#[test]
+fn flussonic_urls_change_live() {
+    use gammity_config::diff::restart_required;
+    let a = load_str(r#"{ "version": 1 }"#).unwrap().config;
+    let b = load_str(r#"{ "version": 1, "settings": { "dvr": { "flussonic_urls": false } } }"#)
+        .unwrap()
+        .config;
+    assert!(restart_required(&a.settings, &b.settings).is_empty());
+    let c = load_str(r#"{ "version": 1, "settings": { "dvr": { "min_free_gb": 9 } } }"#)
+        .unwrap()
+        .config;
+    assert_eq!(
+        restart_required(&a.settings, &c.settings),
+        vec!["settings.dvr"]
+    );
+}

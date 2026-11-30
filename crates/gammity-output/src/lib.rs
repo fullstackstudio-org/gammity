@@ -71,7 +71,7 @@ pub use preview::{
 pub use rtmp::{RtmpOutputFactory, RtmpOutputStats};
 #[cfg(any(test, feature = "test-util"))]
 pub use rtp::{RtpHeader, parse_rtp};
-pub use segmented::{SegmentAdmission, SegmentClient};
+pub use segmented::{ClientSessions, KnownClient, SegmentAdmission, SegmentClient};
 pub use srt::{SrtOutputFactory, SrtOutputStats};
 pub use udp::{UdpOutputFactory, UdpOutputStats};
 

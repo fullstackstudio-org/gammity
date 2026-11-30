@@ -183,3 +183,58 @@ pub struct DvrDeleted {
     /// Bytes freed.
     pub bytes: u64,
 }
+
+/// Body of `POST /streams/{id}/dvr/urls`: what to build catch-up URLs for. Every field is
+/// optional.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct DvrUrlsRequest {
+    /// Start of the catch-up range: Unix seconds or an RFC 3339 timestamp. Default: one hour
+    /// before the end of the recording (or its start, when it is shorter).
+    pub from: Option<String>,
+    /// Length of the catch-up range in seconds. Default: 3600, at most `max_clip_h` hours.
+    pub duration_s: Option<u32>,
+    /// Delay of the timeshift playlist in seconds. Default: 60.
+    pub delay_s: Option<u32>,
+    /// Client address to bind the token to (required when the policy has `token_bind_ip`).
+    pub ip: Option<String>,
+    /// Token lifetime in seconds. Default: the policy's `token_ttl_s`.
+    pub ttl_s: Option<u32>,
+}
+
+/// One set of catch-up URLs (paths with the token query, relative to a play listener).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DvrUrlSet {
+    /// VOD playlist of the range (`index-{from}-{duration}.m3u8`).
+    pub vod: String,
+    /// Growing playlist from the start of the range to the live edge
+    /// (`index-{from}-now.m3u8`).
+    pub event: String,
+    /// Sliding playlist delayed by `delay_s` (`timeshift_rel-{delay}.m3u8`).
+    pub timeshift: String,
+}
+
+/// Answer of `POST /streams/{id}/dvr/urls`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DvrUrls {
+    /// The stream.
+    pub stream: String,
+    /// Start of the range, Unix seconds.
+    pub from: i64,
+    /// Length of the range, seconds.
+    pub duration_s: u32,
+    /// Delay of the timeshift playlist, seconds.
+    pub delay_s: u32,
+    /// The URLs carry a signed token (the effective policy has `require: "token"`).
+    pub signed: bool,
+    /// The token expires at this Unix time (signed URLs only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires: Option<u64>,
+    /// The policy needs a logged-in user: the URLs only work where that user is logged in.
+    pub requires_user: bool,
+    /// The URLs below `/dvr/{stream}/`.
+    pub urls: DvrUrlSet,
+    /// The same files at `/{stream}/` (`settings.dvr.flussonic_urls`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flussonic: Option<DvrUrlSet>,
+}

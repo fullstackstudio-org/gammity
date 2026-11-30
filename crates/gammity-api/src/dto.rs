@@ -3010,6 +3010,8 @@ struct ApiTypes {
     dvr_overview: DvrOverview,
     stream_dvr: StreamDvrInfo,
     dvr_deleted: DvrDeleted,
+    dvr_urls_request: DvrUrlsRequest,
+    dvr_urls: DvrUrls,
     monitoring_status: MonitoringStatus,
     exporter_test: ExporterTestResult,
     geoip: GeoIpStatus,

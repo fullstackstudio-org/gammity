@@ -132,7 +132,8 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     // The play listeners also serve the XMLTV exports with `http: true` (`/epg/{id}.xml`).
     let play = gammity_api::PlayState::new(engine.play().clone(), engine.view())
         .with_auth(api.auth().clone())
-        .with_exports(epg.exports().clone());
+        .with_exports(epg.exports().clone())
+        .with_dvr(engine.dvr().clone(), store.clone());
     let api = api
         .with_epg(epg.clone())
         .with_previews(engine.play().previews().clone())

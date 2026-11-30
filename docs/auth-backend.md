@@ -282,7 +282,9 @@ database. The country is recorded in each session record (also when `record_ip` 
 ## Precedence
 
 A policy is the most specific of `outputs[].play`, `streams[].play` and `auth.play` (for SRT and RTMP publishers:
-`inputs[].publish`, else `auth.publish`; the stream's `play` never applies to publishers). It is taken as a whole. The
+`inputs[].publish`, else `auth.publish`; the stream's `play` never applies to publishers). For the DVR archive
+(catch-up over HLS, output id `dvr`) the most specific step is `streams[].dvr.play`, then `streams[].play`, then
+`auth.play` (see [dvr.md](dvr.md#access)). It is taken as a whole. The
 checks run in this order and the first refusal wins:
 
 0. `auth.token_deny`: a revoked token is refused first;

@@ -3,8 +3,11 @@
   // size, dropped segments), the limits and, for administrators, deleting the archive up to a
   // time. The settings themselves are the form below it.
   import { api, errorText } from '../api';
-  import type { DvrDeleted, StreamDvrInfo } from '../api-types';
+  import type { DvrDeleted, DvrUrls, StreamDvrInfo } from '../api-types';
   import { auth } from '../auth.svelte';
+  import { copyText } from '../clipboard';
+  import { live } from '../live.svelte';
+  import { playBase } from '../playurls';
   import { bytes, dateTime, duration, int } from '../format';
   import { toasts } from '../toast.svelte';
   import ConfirmButton from './ConfirmButton.svelte';
@@ -75,6 +78,48 @@
       deleting = false;
     }
   }
+
+  // Playing from the archive: catch-up (VOD), from a time to now (EVENT) and timeshift URLs,
+  // signed by the server when the archive's policy needs a token.
+  let playFrom = $state('');
+  let playMinutes = $state(60);
+  let playDelay = $state(60);
+  let urls = $state<DvrUrls | null>(null);
+  let building = $state(false);
+  const base = $derived(
+    playBase(live.configRaw, { protocol: window.location.protocol, hostname: window.location.hostname, port: window.location.port }),
+  );
+  const playFromSeconds = $derived.by(() => {
+    if (!playFrom) return null;
+    const ms = new Date(playFrom).getTime();
+    return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
+  });
+
+  async function buildUrls() {
+    building = true;
+    try {
+      urls = await api.post<DvrUrls>(`${path}/urls`, {
+        from: playFromSeconds === null ? undefined : String(playFromSeconds),
+        duration_s: Math.max(1, Math.round(playMinutes * 60)),
+        delay_s: Math.max(0, Math.round(playDelay)),
+      });
+    } catch (e) {
+      urls = null;
+      toasts.show('bad', `No archive addresses: ${errorText(e)}`);
+    } finally {
+      building = false;
+    }
+  }
+
+  const playRows = $derived(
+    urls
+      ? [
+          { label: 'Catch-up', note: `${duration(urls.duration_s)} from ${dateTime(urls.from * 1000)}`, url: base + urls.urls.vod },
+          { label: 'From then to now', note: 'grows with the recording', url: base + urls.urls.event },
+          { label: 'Timeshift', note: `${duration(urls.delay_s)} behind live`, url: base + urls.urls.timeshift },
+        ]
+      : [],
+  );
 
   function untilNow() {
     const d = new Date();
@@ -154,6 +199,48 @@
         </table>
         {#if info.ranges.length > 1}
           <p class="t-small">Between two ranges nothing was recorded (the stream was off air, or gammity was stopped).</p>
+        {/if}
+      {/if}
+
+      {#if auth.canOperate && info.bytes > 0}
+        <h3>Play from archive</h3>
+        <div class="del">
+          <label>
+            <span class="t-label">From</span>
+            <input type="datetime-local" class="field" bind:value={playFrom} aria-label="Play the archive from" />
+          </label>
+          <label>
+            <span class="t-label">Minutes</span>
+            <input type="number" class="field num-field" min="1" bind:value={playMinutes} aria-label="Length in minutes" />
+          </label>
+          <label>
+            <span class="t-label">Timeshift (s)</span>
+            <input type="number" class="field num-field" min="0" bind:value={playDelay} aria-label="Timeshift delay in seconds" />
+          </label>
+          <button type="button" class="btn small" disabled={building} onclick={() => void buildUrls()}>Get addresses</button>
+        </div>
+        {#if !playFrom}<p class="t-small">Without a time: the last part of the recording.</p>{/if}
+        {#if urls}
+          <ul class="play-urls" data-testid="dvr-urls">
+            {#each playRows as row (row.label)}
+              <li>
+                <span class="t-label">{row.label} <span class="muted">({row.note})</span></span>
+                <span class="url-row">
+                  <input class="field mono" readonly value={row.url} onfocus={(e) => e.currentTarget.select()} aria-label="{row.label} address" />
+                  <button type="button" class="btn small" aria-label="Copy the {row.label} address" onclick={() => void copyText(row.url, 'Address copied.')}>
+                    <Icon name="copy" size={14} />
+                  </button>
+                  <a class="btn small" href={row.url} target="_blank" rel="noopener noreferrer">Open</a>
+                </span>
+              </li>
+            {/each}
+          </ul>
+          <p class="t-small">
+            {#if urls.signed}The addresses carry a token valid until {dateTime((urls.expires ?? 0) * 1000)}; anyone with them can watch until then.
+            {:else if urls.requires_user}The archive needs a logged-in user: the addresses work only where that user is logged in.
+            {:else}The archive is open to every client the access rules admit.{/if}
+            Play them in Safari, VLC or ffplay, or with an HLS player library such as hls.js.
+          </p>
         {/if}
       {/if}
 
@@ -245,5 +332,29 @@
   .del label {
     display: grid;
     gap: 3px;
+  }
+  .num-field {
+    width: 7em;
+  }
+  .play-urls {
+    list-style: none;
+    margin: 10px 0 6px;
+    padding: 0;
+    display: grid;
+    gap: 8px;
+    max-width: 760px;
+  }
+  .play-urls li {
+    display: grid;
+    gap: 3px;
+  }
+  .url-row {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .url-row input {
+    flex: 1;
+    min-width: 0;
   }
 </style>

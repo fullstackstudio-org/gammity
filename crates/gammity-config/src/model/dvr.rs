@@ -4,7 +4,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::auth::PlayPolicy;
 use super::defaults::{self as d, is_default};
+use super::output::HlsEncryption;
 
 /// `streams[].dvr`: record the outgoing TS of the stream into an archive.
 ///
@@ -37,6 +39,33 @@ pub struct StreamDvr {
     #[schemars(transform = d::dvr_segment_s::schema)]
     #[schemars(range(min = 1, max = 30))]
     pub segment_s: u32,
+    /// Who may play the archive (catch-up and timeshift). Default: the normal precedence of
+    /// the stream (`streams[].play`, then `auth.play`). Changing it never restarts the
+    /// recorder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play: Option<PlayPolicy>,
+    /// Longest range in hours of a catch-up (VOD) playlist and of a clip export.
+    #[serde(
+        default = "d::dvr_max_clip_h::get",
+        skip_serializing_if = "d::dvr_max_clip_h::is"
+    )]
+    #[schemars(transform = d::dvr_max_clip_h::schema)]
+    #[schemars(range(min = 1, max = 168))]
+    pub max_clip_h: u32,
+    /// How far back in hours a growing (EVENT) playlist may start (`index-{from}-now.m3u8`,
+    /// `timeshift_abs-{from}.m3u8`).
+    #[serde(
+        default = "d::dvr_max_event_h::get",
+        skip_serializing_if = "d::dvr_max_event_h::is"
+    )]
+    #[schemars(transform = d::dvr_max_event_h::schema)]
+    #[schemars(range(min = 1, max = 168))]
+    pub max_event_h: u32,
+    /// Encrypt archived segments with AES-128 when they are served over HLS. The archive on
+    /// disk stays clear; keys are derived from `<data_dir>/keys/hls.key` per key period and
+    /// every segment carries its own IV in the playlist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encryption: Option<HlsEncryption>,
 }
 
 impl Default for StreamDvr {
@@ -46,6 +75,10 @@ impl Default for StreamDvr {
             retention_h: None,
             max_size_gb: None,
             segment_s: d::dvr_segment_s::get(),
+            play: None,
+            max_clip_h: d::dvr_max_clip_h::get(),
+            max_event_h: d::dvr_max_event_h::get(),
+            encryption: None,
         }
     }
 }
@@ -92,6 +125,12 @@ pub struct DvrSettings {
     /// What happens when the disk is full and nothing is old enough to delete.
     #[serde(skip_serializing_if = "is_default")]
     pub on_full: DvrOnFull,
+    /// Also answer the catch-up URLs in the Flussonic layout, `/{stream}/<file>` next to
+    /// `/dvr/{stream}/<file>`. Only the exact DVR file names match there, so no other path is
+    /// shadowed. Takes effect at once (no restart).
+    #[serde(skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub flussonic_urls: bool,
 }
 
 impl Default for DvrSettings {
@@ -102,6 +141,7 @@ impl Default for DvrSettings {
             min_free_gb: d::dvr_min_free_gb::get(),
             max_size_gb: None,
             on_full: DvrOnFull::default(),
+            flussonic_urls: true,
         }
     }
 }

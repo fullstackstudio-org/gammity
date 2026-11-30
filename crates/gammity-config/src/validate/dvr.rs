@@ -85,6 +85,19 @@ impl Validator {
                 self.min(&format!("{base}.max_size_gb"), n, 1);
             }
             self.range(&format!("{base}.segment_s"), dvr.segment_s.into(), 1, 30);
+            self.range(&format!("{base}.max_clip_h"), dvr.max_clip_h.into(), 1, 168);
+            self.range(
+                &format!("{base}.max_event_h"),
+                dvr.max_event_h.into(),
+                1,
+                168,
+            );
+            if let Some(play) = &dvr.play {
+                self.play_policy(&format!("{base}.play"), play);
+            }
+            if dvr.encryption.is_some() {
+                self.hls_encryption(c, &format!("{base}.encryption"));
+            }
             if !dvr.enabled {
                 continue;
             }

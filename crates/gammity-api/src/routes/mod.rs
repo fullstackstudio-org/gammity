@@ -6,6 +6,7 @@ pub(crate) mod bulk;
 pub(crate) mod cas;
 pub(crate) mod config;
 pub(crate) mod dvr;
+pub(crate) mod dvr_urls;
 pub(crate) mod epg;
 pub(crate) mod geoip;
 pub(crate) mod history;

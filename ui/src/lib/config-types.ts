@@ -642,6 +642,10 @@ export interface DvrSettings {
    * disk of its own: a full archive disk must not take anything else down. It must not lie
    * inside `sessions/`, `audit/` or `config-history/`. */
   dir?: string | null;
+  /** Also answer the catch-up URLs in the Flussonic layout, `/{stream}/<file>` next to
+   * `/dvr/{stream}/<file>`. Only the exact DVR file names match there, so no other path is
+   * shadowed. Takes effect at once (no restart). */
+  flussonic_urls?: boolean;
   /** Threads that write the archives (shared by all streams). Default: half the CPU cores,
    * at least 2 and at most 8. Sealing an extent hashes it with SHA-256, which limits two
    * threads to roughly 165 MB/s on a CPU without SHA extensions. */
@@ -2591,8 +2595,21 @@ export interface Stream {
 export interface StreamDvr {
   /** Record this stream. A disabled archive keeps its data until retention removes it. */
   enabled?: boolean;
+  /** Encrypt archived segments with AES-128 when they are served over HLS. The archive on
+   * disk stays clear; keys are derived from `<data_dir>/keys/hls.key` per key period and
+   * every segment carries its own IV in the playlist. */
+  encryption?: HlsEncryption | null;
+  /** Longest range in hours of a catch-up (VOD) playlist and of a clip export. */
+  max_clip_h?: number;
+  /** How far back in hours a growing (EVENT) playlist may start (`index-{from}-now.m3u8`,
+   * `timeshift_abs-{from}.m3u8`). */
+  max_event_h?: number;
   /** Keep the archive of this stream below this many GB (the oldest extents go first). */
   max_size_gb?: number | null;
+  /** Who may play the archive (catch-up and timeshift). Default: the normal precedence of
+   * the stream (`streams[].play`, then `auth.play`). Changing it never restarts the
+   * recorder. */
+  play?: PlayPolicy | null;
   /** Keep the archive this many hours. Older extents (10 minutes each) are deleted whole,
    * oldest first. */
   retention_h?: number | null;

@@ -1,6 +1,7 @@
 //! The play router: serves the HTTP-TS outputs (`/play/{id}` by default), the HLS outputs
-//! (`/hls/{id}/index.m3u8` and `/hls/{id}/{n}.ts` by default, see [`hls`]) and the DASH
-//! outputs (`/dash/{id}/manifest.mpd` by default, see [`dash`]).
+//! (`/hls/{id}/index.m3u8` and `/hls/{id}/{n}.ts` by default, see [`hls`]), the DASH
+//! outputs (`/dash/{id}/manifest.mpd` by default, see [`dash`]) and DVR catch-up over HLS
+//! (`/dvr/{stream}/...`, see [`mod@dvr`]).
 //!
 //! HTTP-TS outputs register their URL path in a [`PlayRegistry`] while they run; this module
 //! looks the request path up there, finds the stream's bus through the [`SupervisorView`] and
@@ -38,6 +39,8 @@ use crate::auth::AuthState;
 
 #[path = "play_dash.rs"]
 mod dash;
+#[path = "play_dvr.rs"]
+mod dvr;
 #[path = "play_epg.rs"]
 mod epg;
 #[path = "play_hls.rs"]
@@ -62,6 +65,8 @@ pub struct PlayState {
     trusted_proxies: Arc<ArcSwap<Vec<Cidr>>>,
     /// `Access-Control-Allow-Origin` of HLS and DASH responses (`None`: no CORS header).
     cors_origin: Arc<arc_swap::ArcSwapOption<HeaderValue>>,
+    /// The DVR catch-up routes (`/dvr/{stream}/...`), see [`PlayState::with_dvr`].
+    dvr: Option<Arc<dvr::DvrPlay>>,
 }
 
 impl PlayState {
@@ -78,7 +83,21 @@ impl PlayState {
             cors_origin: Arc::new(arc_swap::ArcSwapOption::from_pointee(
                 HeaderValue::from_static("*"),
             )),
+            dvr: None,
         }
+    }
+
+    /// Serves DVR catch-up over HLS from the archives of `handle` (AD-19): `/dvr/{stream}/...`
+    /// and, with `settings.dvr.flussonic_urls`, `/{stream}/...`, for streams of `config` with a
+    /// `dvr` section (see [`mod@dvr`]).
+    #[must_use]
+    pub fn with_dvr(
+        mut self,
+        handle: gammity_dvr::DvrHandle,
+        config: gammity_config::ConfigStore,
+    ) -> Self {
+        self.dvr = Some(Arc::new(dvr::DvrPlay::new(handle, config)));
+        self
     }
 
     /// Sets the `Access-Control-Allow-Origin` value of HLS and DASH responses (default `*`, so
@@ -144,6 +163,10 @@ pub(crate) async fn serve(
             return Some(response);
         }
         if let Some(response) = dash::serve(state, method, uri, headers, peer).await {
+            return Some(response);
+        }
+        // Last: the Flussonic alias of the archive routes must never shadow another route.
+        if let Some(response) = dvr::serve(state, method, uri, headers, peer).await {
             return Some(response);
         }
         return path

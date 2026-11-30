@@ -40,7 +40,8 @@
 //! id) use `auth.play` as it is: address lists, `require` and the backend. A signed token is
 //! made for the stream name `epg` and so opens every export.
 //!
-//! The most specific policy wins as a whole: output, then stream, then `auth.play`. For SRT
+//! The most specific policy wins as a whole: output, then stream, then `auth.play`. For the
+//! archive (output id `dvr`) the output step is `streams[].dvr.play`. For SRT
 //! and RTMP publishers (protocols `srt_publish` and `rtmp_publish`, where the request's output
 //! is the input id) the policy is the input's `publish`, else `auth.publish`; the stream's
 //! `play` never applies to publishers.
@@ -64,6 +65,10 @@ use crate::geoip::GeoIp;
 
 /// The reason of a refusal by the country rules.
 pub const REASON_COUNTRY: &str = "country_not_allowed";
+
+/// The output id of the archive of a stream: catch-up and timeshift requests are decided for
+/// it, with `streams[].dvr.play` as the most specific policy.
+pub const DVR_OUTPUT: &str = "dvr";
 
 /// The stream access policy, reading the current config on every decision (so a reload
 /// applies to the next client and to the next re-check).
@@ -259,6 +264,12 @@ pub fn effective_policy<'a>(config: &'a Config, stream: &str, output: &str) -> &
     let Some(s) = config.stream(stream) else {
         return &config.auth.play;
     };
+    // The archive (output id `dvr`, AD-19): `streams[].dvr.play`, else the normal precedence.
+    if output == DVR_OUTPUT
+        && let Some(play) = s.dvr.as_ref().and_then(|d| d.play.as_ref())
+    {
+        return play;
+    }
     let from_output = s.outputs.iter().find_map(|o| match o {
         Output::HttpTs(h) if h.id == output => h.play.as_ref(),
         Output::Srt(r) if r.id == output => r.play.as_ref(),

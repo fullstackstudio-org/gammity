@@ -77,6 +77,9 @@ const MATRIX: &[(On, &str, Level)] = &[
     (On::Post, "/multiplexes/*/restart", Level::Operate),
     (On::Post, "/multiplexes/*/enable", Level::Operate),
     (On::Post, "/multiplexes/*/disable", Level::Operate),
+    // Catch-up URLs of an archive, signed when its policy needs a token: a signed URL admits
+    // whoever holds it, so building one is an operator action.
+    (On::Post, "/streams/*/dvr/urls", Level::Operate),
     (On::Delete, "/sessions/*", Level::Operate),
     // Disconnecting an RTMP publisher is a session action; it may reconnect.
     (On::Delete, "/rtmp/publishers/*", Level::Operate),
