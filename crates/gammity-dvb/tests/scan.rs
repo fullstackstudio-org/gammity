@@ -587,3 +587,70 @@ async fn a_scan_without_a_device_fails() {
     assert!(result.error.as_deref().unwrap().contains("not open"));
     manager.shutdown().await;
 }
+
+/// A scan through a Unicable LNB: every transponder sends its own channel change command
+/// and the frontend stays on the user band.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_scan_through_unicable_sends_a_command_per_transponder() {
+    use gammity_dvb::SecStep;
+
+    let backend = FakeBackend::new(Scenario {
+        cams: Vec::new(),
+        devices: vec![
+            DeviceScript::new(0, 0)
+                .with_transponder(transponder(10744.0, mpts(1, None, 40_000)))
+                .with_transponder(transponder(11778.0, mpts(2, None, 2_000))),
+        ],
+    });
+    let manager = AdapterManager::new(Arc::new(backend.clone()), options());
+    let adapter: Adapter = serde_json::from_value(serde_json::json!({
+        "id": "a1",
+        "adapter": 0,
+        "tune": { "system": "dvbs2", "frequency_mhz": 10744, "polarization": "h",
+                  "symbol_rate": 27500 },
+        "lnb": { "unicable": { "version": 2, "scr": 3, "frequency_mhz": 1400, "position": 5 } },
+        "relock_grace_s": 60,
+    }))
+    .unwrap();
+    manager.start(&adapter).unwrap();
+    locked(&manager).await;
+    backend.clear_log();
+
+    let mut request = scan_request(ScanMode::List);
+    request.transponders = ["10744:h", "11778:v"]
+        .iter()
+        .map(|t| {
+            let (f, p) = t.split_once(':').unwrap();
+            serde_json::from_value(serde_json::json!({
+                "system": "dvbs2", "frequency_mhz": f.parse::<f64>().unwrap(),
+                "polarization": p, "symbol_rate": 27500
+            }))
+            .unwrap()
+        })
+        .collect();
+    manager.start_scan("a1", request).unwrap();
+    let result = finished(&manager, Duration::from_secs(20)).await;
+    assert_eq!(result.state, ScanState::Completed);
+    assert!(result.transponders.iter().all(|t| t.locked));
+
+    let commands: Vec<Vec<u8>> = backend
+        .sec_log()
+        .into_iter()
+        .filter_map(|(_, step)| match step {
+            SecStep::Command(c) => Some(c.as_bytes().to_vec()),
+            _ => None,
+        })
+        .collect();
+    // EN 50607, user band 3 (index 2), position 5 (index 4):
+    // 10744 H low band: IF 994, T 894 = 0x37E -> d1 = 2 << 3 | 3, d3 = 4 << 2 | 2 | 0.
+    // 11778 V high band: IF 1178, T 1078 = 0x436 -> d1 = 2 << 3 | 4, d3 = 4 << 2 | 0 | 1.
+    assert!(
+        commands.contains(&vec![0x70, 0x13, 0x7E, 0x12]),
+        "{commands:02X?}"
+    );
+    assert!(
+        commands.contains(&vec![0x70, 0x14, 0x36, 0x11]),
+        "{commands:02X?}"
+    );
+    manager.shutdown().await;
+}

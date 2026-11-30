@@ -1066,6 +1066,7 @@ dependencies = [
  "gammity-config",
  "gammity-core",
  "gammity-rtmp",
+ "gammity-rtsp",
  "gammity-srt",
  "gammity-ts",
  "getrandom 0.4.3",
@@ -1117,11 +1118,15 @@ dependencies = [
  "gammity-srt",
  "gammity-ts",
  "getrandom 0.4.3",
+ "hmac",
+ "http-body",
  "jiff",
  "libc",
+ "reqwest",
  "rustls",
  "rustls-platform-verifier",
  "serde_json",
+ "sha2",
  "socket2",
  "thiserror",
  "tokio",
@@ -1140,6 +1145,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "gammity-rtsp"
+version = "0.3.0"
+dependencies = [
+ "bytes",
+ "getrandom 0.4.3",
+ "md-5 0.11.0",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
 name = "gammity-segment"
 version = "0.3.0"
 dependencies = [
@@ -1153,6 +1169,7 @@ dependencies = [
  "quick-xml",
  "sha2",
  "swash",
+ "thiserror",
  "tokio",
  "tracing",
  "zeroize",

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     cas::{CiDescramble, Descramble},
     defaults::{self as d, is_default},
+    t2mi::T2mi,
 };
 
 /// Generates `get()` / `is()` / `schema()` for one defaulted field, like `defaults.rs`.
@@ -139,6 +140,11 @@ pub struct Adapter {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1.0, max = 1000.0))]
     pub bitrate_mbps: Option<f64>,
+    /// Take the inner transport stream out of a T2-MI feed: the tuned transponder carries T2-MI
+    /// on `pid` and the adapter delivers the stream of PLP `plp`. Not allowed on `ci` adapters.
+    /// Untested on real hardware; see docs/dvb.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t2mi: Option<T2mi>,
 }
 
 /// The common interface of an adapter (DVB-CI, EN 50221).
@@ -827,6 +833,66 @@ pub struct Lnb {
     /// Add 1 V to the supply voltage, to compensate losses on long cables.
     #[serde(default, skip_serializing_if = "d::is_false")]
     pub high_voltage: bool,
+    /// Tune through a Unicable I (EN 50494) or Unicable II / JESS (EN 50607) LNB or multiswitch.
+    /// Exclusive with `diseqc`, `voltage` and `tone`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unicable: Option<Unicable>,
+}
+
+/// Unicable (single cable distribution) settings of an adapter.
+///
+/// The adapter asks the ODU (outdoor unit) to put a transponder on a user band, then tunes to
+/// the user band frequency. Untested on hardware.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Unicable {
+    /// 1 for Unicable I (EN 50494), 2 for Unicable II / JESS (EN 50607).
+    #[schemars(range(min = 1, max = 2))]
+    pub version: u8,
+    /// The user band (SCR) number given to this tuner: 1-8 for version 1, 1-32 for version 2.
+    #[schemars(range(min = 1, max = 32))]
+    pub scr: u8,
+    /// The centre frequency of the user band in MHz (from the installation manual).
+    pub frequency_mhz: f64,
+    /// The satellite position: `"a"` or `"b"` (version 1), or 1-64 (version 2; 1 and 2 also
+    /// work for version 1).
+    pub position: UnicablePosition,
+    /// The PIN of the user band, 0-255, if the ODU is protected with one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 255))]
+    pub pin: Option<u8>,
+}
+
+/// The satellite position of a Unicable tuner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum UnicablePosition {
+    /// A position number, 1-64.
+    Number(u8),
+    /// Position A or B.
+    Letter(UnicableLetter),
+}
+
+/// Position A or B of a Unicable I ODU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UnicableLetter {
+    /// Position A (number 1).
+    A,
+    /// Position B (number 2).
+    B,
+}
+
+impl UnicablePosition {
+    /// The position as a zero-based index (A and 1: 0, B and 2: 1).
+    #[must_use]
+    pub fn index(self) -> u8 {
+        match self {
+            Self::Number(n) => n.saturating_sub(1),
+            Self::Letter(UnicableLetter::A) => 0,
+            Self::Letter(UnicableLetter::B) => 1,
+        }
+    }
 }
 
 /// The kind of LNB.

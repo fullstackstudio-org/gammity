@@ -144,6 +144,7 @@ fn renamed_paths(stream: &Stream, old: &str, new: &str) -> Vec<(String, String)>
             Some("http_ts") => "/play/{id}",
             Some("hls") => "/hls/{id}",
             Some("dash") => "/dash/{id}",
+            Some("icecast") => "/radio/{id}",
             Some("preview") => "/preview/{id}.jpg",
             _ => continue,
         };

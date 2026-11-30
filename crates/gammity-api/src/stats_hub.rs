@@ -98,6 +98,8 @@ struct Inner {
     rates: Mutex<sys::Rates>,
     /// The preview outputs, once the server has set them up.
     previews: OnceLock<PreviewRegistry>,
+    /// The HTTP pushes of the outputs, once the server has set them up.
+    pushes: OnceLock<gammity_output::PushRegistry>,
     /// The running HLS outputs, once the server has set them up (low-latency figures).
     hls: OnceLock<HlsRegistry>,
     /// Conditional access, once the server has set it up.
@@ -133,6 +135,7 @@ impl StatsHub {
                 state: RwLock::new(HubState::default()),
                 rates: Mutex::new(sys::Rates::new()),
                 previews: OnceLock::new(),
+                pushes: OnceLock::new(),
                 hls: OnceLock::new(),
                 cas: OnceLock::new(),
                 quality: OnceLock::new(),
@@ -147,6 +150,12 @@ impl StatsHub {
     /// `ffmpeg` in use. Only the first registry set counts.
     pub fn set_previews(&self, previews: PreviewRegistry) {
         let _ = self.inner.previews.set(previews);
+    }
+
+    /// Lets the stream detail show the state of the HTTP pushes. Only the first registry set
+    /// counts.
+    pub fn set_pushes(&self, pushes: gammity_output::PushRegistry) {
+        let _ = self.inner.pushes.set(pushes);
     }
 
     /// Lets the stream status show the low-latency figures of running HLS outputs. Only the
@@ -714,6 +723,11 @@ impl StatsHub {
                         })
                     }),
                     analyzer,
+                    t2mi: irt
+                        .and_then(|i| i.factory.as_ref())
+                        .and_then(|f| f.t2mi_slot())
+                        .and_then(|slot| slot.get())
+                        .map(|r| convert::t2mi_info(&r)),
                 }
             })
             .collect();
@@ -756,6 +770,22 @@ impl StatsHub {
                     failures: stats.map_or(0, |s| s.failures),
                     sessions: count(sessions.iter().filter(|s| s.output == oid).count()),
                     encryption: output_encryption(output, SystemTime::now()),
+                    push: self.inner.pushes.get().and_then(|p| {
+                        let status = p.status(id, oid)?;
+                        Some(crate::dto::OutputPush {
+                            uploaded: status.uploaded,
+                            failed: status.failed,
+                            dropped: status.dropped,
+                            retried: status.retried,
+                            deleted: status.deleted,
+                            bytes: status.bytes,
+                            queued: status.queued,
+                            lag_ms: status.lag_ms,
+                            last_success_ms: status.last_success_ms,
+                            last_failure_ms: status.last_failure_ms,
+                            last_error: status.last_error,
+                        })
+                    }),
                     low_latency: self.output_low_latency(output, id),
                 }
             })
@@ -837,6 +867,7 @@ fn running_inputs(rt: &StreamRuntime) -> Vec<(String, gammity_core::AnalyzerHand
 fn default_play_path(output: &serde_json::Value, stream: &str) -> Option<String> {
     match output.get("type")?.as_str()? {
         "http_ts" => Some(format!("/play/{stream}")),
+        "icecast" => Some(format!("/radio/{stream}")),
         "preview" => Some(format!("/preview/{stream}.jpg")),
         _ => None,
     }

@@ -51,6 +51,10 @@ pub const SECRET_KEYS: &[&str] = &[
     "token_deny",
     "key",
     "bot_token",
+    // AWS SigV4 credentials of an HTTP push (`access_key` is not a key id of the config).
+    "access_key",
+    "secret_key",
+    "session_token",
 ];
 
 /// Keys whose object value holds no secret even where its fields share a name with

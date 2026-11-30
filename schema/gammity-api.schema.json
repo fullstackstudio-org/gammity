@@ -957,6 +957,28 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "t2mi": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/T2miInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The T2-MI decapsulation, for adapters with a `t2mi` setting."
+        },
+        "unicable": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdapterUnicable"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Unicable setup, for adapters behind a Unicable LNB or multiswitch."
         }
       },
       "required": [
@@ -969,6 +991,43 @@
         "retunes",
         "restarts",
         "dvr_overflows"
+      ],
+      "type": "object"
+    },
+    "AdapterUnicable": {
+      "description": "What an adapter behind a Unicable LNB or multiswitch is doing.",
+      "properties": {
+        "last_command": {
+          "description": "The last channel change command sent, as hex bytes; `null` before the first one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scr": {
+          "description": "The user band (SCR) number, from 1.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "user_band_mhz": {
+          "description": "The user band frequency in MHz, where the frontend tunes.",
+          "format": "double",
+          "type": "number"
+        },
+        "version": {
+          "description": "1 (EN 50494) or 2 (EN 50607).",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "scr",
+        "user_band_mhz"
       ],
       "type": "object"
     },
@@ -3284,6 +3343,18 @@
           "description": "Growing playlist from the start of the range to the live edge\n(`index-{from}-now.m3u8`).",
           "type": "string"
         },
+        "thumbnail": {
+          "description": "JPEG of the keyframe at the start of the range (`{from}-preview.jpg`).",
+          "type": "string"
+        },
+        "thumbnail_mp4": {
+          "description": "The same keyframe as a one-frame MP4 (`{from}-preview.mp4`).",
+          "type": "string"
+        },
+        "thumbnails": {
+          "description": "WebVTT thumbnail track of the range (`thumbnails-{from}-{duration}.vtt`), for players\nwith a scrub bar.",
+          "type": "string"
+        },
         "timeshift": {
           "description": "Sliding playlist delayed by `delay_s` (`timeshift_rel-{delay}.m3u8`).",
           "type": "string"
@@ -3302,7 +3373,10 @@
         "event",
         "timeshift",
         "clip",
-        "timeshift_ts"
+        "timeshift_ts",
+        "thumbnail",
+        "thumbnail_mp4",
+        "thumbnails"
       ],
       "type": "object"
     },
@@ -5536,6 +5610,17 @@
           "description": "Data arrives on this input.",
           "type": "boolean"
         },
+        "t2mi": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/T2miInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "T2-MI decapsulation of this input, when it has `t2mi`."
+        },
         "target": {
           "description": "Address, URL (without credentials) or path.",
           "type": [
@@ -6944,6 +7029,17 @@
           ],
           "description": "Low-latency HLS figures of a running HLS output with `low_latency`."
         },
+        "push": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OutputPush"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The state of the HTTP push of an `http_push` output or of an HLS or DASH output with\n`push` (never a URL or a credential)."
+        },
         "reason": {
           "description": "Why it failed or could not start.",
           "type": [
@@ -6999,6 +7095,95 @@
       "required": [
         "part_target_ms",
         "latency_ms"
+      ],
+      "type": "object"
+    },
+    "OutputPush": {
+      "description": "The state of an HTTP push, in the stream detail.",
+      "properties": {
+        "bytes": {
+          "description": "Bytes sent.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "deleted": {
+          "description": "Files deleted from the destination.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dropped": {
+          "description": "Uploads dropped because the destination was too slow (queue full).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "description": "Requests that failed for good, after their retries.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lag_ms": {
+          "description": "Milliseconds the latest finished upload waited and took.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_error": {
+          "description": "The last failure, without URLs or credentials.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_failure_ms": {
+          "description": "Unix time in milliseconds of the last failure.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "last_success_ms": {
+          "description": "Unix time in milliseconds of the last successful request.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "queued": {
+          "description": "Requests waiting (HLS and DASH) or chunks waiting for the connection (`http_push`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "retried": {
+          "description": "Attempts repeated after a failure.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "uploaded": {
+          "description": "Files uploaded (HLS and DASH).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "uploaded",
+        "failed",
+        "dropped",
+        "retried",
+        "deleted",
+        "bytes",
+        "queued",
+        "lag_ms"
       ],
       "type": "object"
     },
@@ -12308,6 +12493,124 @@
         "sessions",
         "in_bps",
         "out_bps"
+      ],
+      "type": "object"
+    },
+    "T2miInfo": {
+      "description": "The T2-MI decapsulation of a source (an adapter or a udp, http, srt or file input with a\n`t2mi` setting): the counters since the source started and the PLPs seen in the feed.\nUntested on real feeds.",
+      "properties": {
+        "bad_frames": {
+          "description": "Baseband frames dropped for a header error or an unsupported format.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "count_gaps": {
+          "description": "Times the T2-MI packet counter did not continue.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "crc_errors": {
+          "description": "T2-MI packets whose CRC-32 failed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "frames": {
+          "description": "Baseband frames of the selected PLP that were decoded.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "inner_packets": {
+          "description": "Inner transport stream packets delivered.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lost_packets": {
+          "description": "T2-MI packets lost, as the packet counter jumps tell.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pid": {
+          "description": "The PID of the outer stream that carries the T2-MI packets.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "plp": {
+          "description": "The PLP that is extracted.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "plps": {
+          "description": "The PLPs seen in baseband frames, sorted by id. When `plp` is not among them, the\nsetting is wrong.",
+          "items": {
+            "$ref": "#/$defs/T2miPlp"
+          },
+          "type": "array"
+        },
+        "t2mi_packets": {
+          "description": "T2-MI packets that passed the CRC-32.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ts_errors": {
+          "description": "Packets of the T2-MI PID dropped (continuity jump, transport error).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ts_packets": {
+          "description": "Packets of the T2-MI PID received.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pid",
+        "plp",
+        "plps",
+        "ts_packets",
+        "ts_errors",
+        "t2mi_packets",
+        "crc_errors",
+        "count_gaps",
+        "lost_packets",
+        "frames",
+        "bad_frames",
+        "inner_packets"
+      ],
+      "type": "object"
+    },
+    "T2miPlp": {
+      "description": "A PLP seen in a T2-MI feed.",
+      "properties": {
+        "frames": {
+          "description": "Baseband frames seen.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "plp": {
+          "description": "PLP id.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "plp",
+        "frames"
       ],
       "type": "object"
     },

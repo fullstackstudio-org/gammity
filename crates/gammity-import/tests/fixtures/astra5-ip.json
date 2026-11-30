@@ -15,7 +15,7 @@
     { "id": "ter1", "type": "T2", "adapter": 2, "frequency": 474, "bandwidth": "8MHz", "stream_id": 1, "guardinterval": "19/256", "transmitmode": "32K" },
     { "id": "cab1", "type": "C/B", "adapter": 3, "frequency": 610000, "symbolrate": 5361, "modulation": "QAM256", "ca_pmt_delay": 5 },
     { "id": "us1", "type": "ATSC", "adapter": 4, "frequency": 503 },
-    { "id": "uni", "type": "S2", "adapter": 5, "tp": "11954:H:27500", "unicable": "1:1210" }
+    { "id": "uni", "type": "S2", "adapter": 5, "tp": "11954:H:27500", "unicable": 1, "uni_scr": 2, "uni_frequency": 1280, "uni_pos": "b", "uni_pin": 12, "diseqc": 1 }
   ],
   "softcam": [
     { "id": "oscam", "type": "newcamd", "host": "cam.example.com", "port": 15000, "user": "u", "pass": "p", "key": "0102030405060708091011121314", "timeout": 5, "split_cam": true, "shift": 400 },

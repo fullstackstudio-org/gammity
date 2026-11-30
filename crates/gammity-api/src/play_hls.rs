@@ -22,8 +22,9 @@
 //! [`gammity_output::HlsEndpoint::serve_async`]). Malformed directives are a 400, a wait
 //! that times out a 503 and a client with too many waiting requests a 429, all `no-store`;
 //! the playlist of a blocking request is `no-cache` like any playlist, parts are immutable
-//! like segments. A client that goes away while waiting frees its waiter at once (the
-//! request future is dropped).
+//! like segments (with fMP4 also the CMAF chunks `{base}/{track}/{sequence}.{part}.m4s`). A
+//! client that goes away while waiting frees its waiter at once (the request future is
+//! dropped).
 
 use std::io;
 use std::net::SocketAddr;

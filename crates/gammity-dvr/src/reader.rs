@@ -281,6 +281,14 @@ impl ArchiveReader {
 
     /// Reads one segment. `None` when its extent was removed.
     pub fn read(&self, meta: &SegmentMeta) -> io::Result<Option<Bytes>> {
+        self.read_prefix(meta, usize::MAX)
+    }
+
+    /// Reads the first `max_len` bytes of one segment (the whole segment when it is
+    /// shorter), rounded down to whole TS packets when the segment was cut. For pictures
+    /// of the first keyframe, which should not load a whole segment. `None` when its extent
+    /// was removed.
+    pub fn read_prefix(&self, meta: &SegmentMeta, max_len: usize) -> io::Result<Option<Bytes>> {
         let path = extent_paths(&self.shared.dir(), meta.extent).ts;
         let f = match File::open(&path) {
             Ok(f) => f,
@@ -289,7 +297,11 @@ impl ArchiveReader {
         };
         let file_len = f.metadata()?.len();
         check_bounds(meta, file_len)?;
-        let mut buf = vec![0u8; meta.len as usize];
+        let mut len = meta.len as usize;
+        if max_len < len {
+            len = max_len / TS_PACKET * TS_PACKET;
+        }
+        let mut buf = vec![0u8; len];
         f.read_exact_at(&mut buf, meta.offset)?;
         Ok(Some(Bytes::from(buf)))
     }
@@ -323,6 +335,16 @@ impl ArchiveReader {
     pub async fn segment_at_async(&self, start_ms: i64) -> io::Result<Option<SegmentMeta>> {
         let r = self.clone();
         blocking(move || r.segment_at(start_ms)).await
+    }
+
+    /// [`ArchiveReader::read_prefix`] on the blocking pool.
+    pub async fn read_prefix_async(
+        &self,
+        meta: SegmentMeta,
+        max_len: usize,
+    ) -> io::Result<Option<Bytes>> {
+        let r = self.clone();
+        blocking(move || r.read_prefix(&meta, max_len)).await
     }
 
     /// [`ArchiveReader::read`] on the blocking pool.

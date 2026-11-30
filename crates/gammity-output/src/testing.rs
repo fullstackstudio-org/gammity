@@ -31,7 +31,28 @@ pub fn read_fixture(name: &str) -> Vec<u8> {
 
 /// Feeds `data` (whole TS packets) into the mock source in chunks of 7 packets, over and
 /// over, at roughly `kbps`. Waits for the source to run first. Abort the handle to stop.
+///
+/// The pacing follows an absolute schedule: a process that was descheduled catches up
+/// afterwards with a burst of everything it missed. See [`spawn_steady_feeder`] for a feeder
+/// that never exceeds `kbps`.
 pub fn spawn_feeder(source: MockSourceFactory, data: Vec<u8>, kbps: u64) -> JoinHandle<()> {
+    spawn_feeder_inner(source, data, kbps, true)
+}
+
+/// Like [`spawn_feeder`], but a feeder that fell behind (a starved test process, a loaded CI
+/// machine) does not catch up: the time is lost and the rate never goes above `kbps`. Use it
+/// where a burst would overrun the stream bus and make a healthy client look like a slow
+/// consumer.
+pub fn spawn_steady_feeder(source: MockSourceFactory, data: Vec<u8>, kbps: u64) -> JoinHandle<()> {
+    spawn_feeder_inner(source, data, kbps, false)
+}
+
+fn spawn_feeder_inner(
+    source: MockSourceFactory,
+    data: Vec<u8>,
+    kbps: u64,
+    catch_up: bool,
+) -> JoinHandle<()> {
     tokio::spawn(async move {
         while !source.is_running() {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -52,6 +73,9 @@ pub fn spawn_feeder(source: MockSourceFactory, data: Vec<u8>, kbps: u64) -> Join
                     source.feed(TsChunk::new_unchecked(bytes.clone(), Instant::now()));
                 }
                 next += per_burst;
+                if !catch_up {
+                    next = next.max(tokio::time::Instant::now());
+                }
                 tokio::time::sleep_until(next).await;
             }
         }

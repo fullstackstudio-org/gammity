@@ -149,6 +149,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "t2mi": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/T2mi"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Take the inner transport stream out of a T2-MI feed: the tuned transponder carries T2-MI\non `pid` and the adapter delivers the stream of PLP `plp`. Not allowed on `ci` adapters.\nUntested on real hardware; see docs/dvb.md."
+        },
         "tune": {
           "anyOf": [
             {
@@ -3986,7 +3997,7 @@
     },
     "HlsLowLatency": {
       "additionalProperties": false,
-      "description": "Low-latency HLS of an output (AD-28): every segment is also offered as parts of about\n`part_ms` milliseconds (`{sequence}.{part}.ts`), listed with `EXT-X-PART` in a version 9\nplaylist, so a player can stay a few parts behind the live edge.",
+      "description": "Low-latency HLS of an output (AD-28): every segment is also offered as parts of about\n`part_ms` milliseconds (`{sequence}.{part}.ts`; fMP4: one CMAF chunk per track,\n`{track}/{sequence}.{part}.m4s`), listed with `EXT-X-PART` in a version 9 playlist, so a\nplayer can stay a few parts behind the live edge.",
       "properties": {
         "part_ms": {
           "default": 500,
@@ -4082,6 +4093,61 @@
           "type": "array"
         }
       },
+      "type": "object"
+    },
+    "HttpPush": {
+      "additionalProperties": false,
+      "description": "Push delivery of an HLS or DASH output (AD-65): every new segment and init segment, then\nthe playlists or the manifest that name them, is uploaded to `url`, and optionally\ndeleted again when it leaves the window. The output still serves the same files on its\nown play path.",
+      "properties": {
+        "auth": {
+          "$ref": "#/$defs/PushAuth",
+          "description": "Authentication. Default: none."
+        },
+        "delete_old": {
+          "description": "Delete (`DELETE`) segments from the destination once they left the window. Default:\noff (leave that to a lifecycle rule of the store).",
+          "type": "boolean"
+        },
+        "headers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Secret"
+          },
+          "description": "Extra request headers. Values may be secrets.",
+          "type": "object"
+        },
+        "method": {
+          "$ref": "#/$defs/PushMethod",
+          "default": "PUT",
+          "description": "The method of the uploads. Default: `PUT`."
+        },
+        "queue": {
+          "default": 64,
+          "description": "Largest number of uploads waiting. When the destination is slower than the stream,\nthe oldest waiting upload is dropped (and counted). Default: 64.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "retries": {
+          "default": 3,
+          "description": "Retries of a failed upload (connection errors, 408, 429 and 5xx), with a growing\npause. Default: 3.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "timeout_s": {
+          "default": 10,
+          "description": "Timeout of one request in seconds. Default: 10.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "url": {
+          "description": "The destination directory: a file `{base}/index.m3u8` of the output is sent to\n`{url}/index.m3u8`. Must be `http://` or `https://`; a query is kept on every\nrequest. Redirects are followed only within the same host.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
       "type": "object"
     },
     "HwKind": {
@@ -4246,6 +4312,17 @@
                 "null"
               ]
             },
+            "t2mi": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/T2mi"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Take the inner transport stream out of a T2-MI feed on this input. Untested on real\nfeeds; see docs/dvb.md."
+            },
             "timeout_s": {
               "description": "Seconds without data before the input counts as failed. Default: 5.",
               "format": "uint32",
@@ -4334,6 +4411,17 @@
               "format": "uint32",
               "minimum": 0,
               "type": "integer"
+            },
+            "t2mi": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/T2mi"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Take the inner transport stream out of a T2-MI feed on this input. Untested on real\nfeeds; see docs/dvb.md."
             },
             "timeout_s": {
               "description": "Seconds without data before the input counts as failed. Default: 5.",
@@ -4609,6 +4697,17 @@
                 "string",
                 "null"
               ]
+            },
+            "t2mi": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/T2mi"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Take the inner transport stream out of a T2-MI feed on this input. Untested on real\nfeeds; see docs/dvb.md."
             },
             "timeout_s": {
               "description": "Seconds without data before the input counts as failed. Default: 5.",
@@ -4899,6 +4998,17 @@
                 "integer",
                 "null"
               ]
+            },
+            "t2mi": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/T2mi"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Take the inner transport stream out of a T2-MI feed on this input. Untested on real\nfeeds; see docs/dvb.md."
             },
             "timeout_s": {
               "description": "Seconds without data before the input counts as failed. Default: 5.",
@@ -5391,6 +5501,17 @@
           "$ref": "#/$defs/LnbType",
           "default": "universal",
           "description": "LNB type. Default: `universal`."
+        },
+        "unicable": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Unicable"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Tune through a Unicable I (EN 50494) or Unicable II / JESS (EN 50607) LNB or multiswitch.\nExclusive with `diseqc`, `voltage` and `tone`."
         },
         "voltage": {
           "$ref": "#/$defs/LnbVoltage",
@@ -6601,7 +6722,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Low-latency HLS (partial segments): present enables it. TS segments only for now;\ncannot be combined with `encryption`. Default: off."
+              "description": "Low-latency HLS (partial segments): present enables it, with TS and fMP4 segments;\ncannot be combined with `encryption`. Default: off."
             },
             "on_demand": {
               "description": "Run the segmenter only while someone watches: it starts at the first request for the\nplaylist or a segment (which waits for the first segments) and stops, freeing every\nsegment, after `idle_s` seconds without a request. For outputs that are played only\nnow and then. Default: off (the segmenter always runs).",
@@ -6613,6 +6734,17 @@
                 "string",
                 "null"
               ]
+            },
+            "push": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HttpPush"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Also upload the output to a server (origin, CDN ingest, S3-compatible store): see\n`docs/push.md`. Default: off."
             },
             "segment_s": {
               "default": 4,
@@ -6683,6 +6815,17 @@
                 "null"
               ]
             },
+            "push": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HttpPush"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Also upload the output to a server (origin, CDN ingest, S3-compatible store): see\n`docs/push.md`. Default: off."
+            },
             "segment_s": {
               "default": 4,
               "description": "Target segment duration in seconds.",
@@ -6708,6 +6851,78 @@
               "format": "uint32",
               "minimum": 1,
               "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Internet radio: the audio of the stream over HTTP with ICY metadata (Icecast and\nSHOUTcast players).",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "description": "Disabled outputs are not started.",
+              "type": "boolean"
+            },
+            "genre": {
+              "description": "Genre sent as `icy-genre`. Default: none.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "Output id, unique within the stream.",
+              "type": "string"
+            },
+            "language": {
+              "description": "Audio language to serve (ISO 639-2, for example `nld`): the first audio track with\nthis language that the output can carry. Default (or when no track has the\nlanguage): the first audio track that can be carried.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "max_clients": {
+              "description": "Maximum number of simultaneous listeners. Default: unlimited.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "name": {
+              "description": "Station name sent as `icy-name`. Default: the name of the stream, else its id.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "URL path. Default: `/radio/{id}` with the stream id.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "play": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlayPolicy"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Access policy for this output; replaces the stream's `play` and `auth.play`."
+            },
+            "type": {
+              "const": "icecast",
+              "type": "string"
             }
           },
           "required": [
@@ -7099,6 +7314,65 @@
             "id",
             "device",
             "frequency_mhz"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "MPEG-TS pushed over one long HTTP request to a server (`POST` or `PUT`).",
+          "properties": {
+            "auth": {
+              "$ref": "#/$defs/PushAuth",
+              "description": "Authentication. `sigv4` signs the request without hashing the payload\n(`UNSIGNED-PAYLOAD`). Default: none."
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled outputs are not started.",
+              "type": "boolean"
+            },
+            "headers": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Secret"
+              },
+              "description": "Extra request headers. Values may be secrets.",
+              "type": "object"
+            },
+            "id": {
+              "description": "Output id, unique within the stream.",
+              "type": "string"
+            },
+            "method": {
+              "$ref": "#/$defs/PushMethod",
+              "default": "POST",
+              "description": "The method. Default: `POST`."
+            },
+            "reconnect_s": {
+              "default": 5,
+              "description": "Seconds to wait before reconnecting; the wait doubles up to 30 seconds (or this\nvalue, if larger) while the server stays unavailable. Default: 5.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "timeout_s": {
+              "default": 10,
+              "description": "Seconds to wait for the connection and for each write. Default: 10.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": {
+              "const": "http_push",
+              "type": "string"
+            },
+            "url": {
+              "description": "The URL to send the stream to (`http://` or `https://`). Redirects are followed only\nwithin the same host.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "url"
           ],
           "type": "object"
         }
@@ -7791,6 +8065,17 @@
           "$ref": "#/$defs/TdtMode",
           "default": "pass",
           "description": "TDT/TOT handling. Default: `pass`."
+        },
+        "tot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StreamTot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "TOT generated next to the TDT, with the same interval. Needs `tdt: \"generate\"`. Without\nit only a TDT is sent. Replaces the `[tdt-tot]` country/offset of an Astra EIT helper."
         }
       },
       "type": "object"
@@ -7806,6 +8091,128 @@
         {
           "const": "passthrough",
           "description": "Pass PSI through; only `drop_pids` applies.",
+          "type": "string"
+        }
+      ]
+    },
+    "PushAuth": {
+      "description": "How an upload authenticates. The `type` key selects the variant.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "No `Authorization` header (put credentials in `headers` if the server wants another\nscheme).",
+          "properties": {
+            "type": {
+              "const": "none",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "HTTP basic authentication.",
+          "properties": {
+            "password": {
+              "$ref": "#/$defs/Secret",
+              "description": "Password."
+            },
+            "type": {
+              "const": "basic",
+              "type": "string"
+            },
+            "username": {
+              "description": "User name.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "username",
+            "password"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`Authorization: Bearer <token>`.",
+          "properties": {
+            "token": {
+              "$ref": "#/$defs/Secret",
+              "description": "The token."
+            },
+            "type": {
+              "const": "bearer",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "token"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "AWS Signature Version 4 (S3 and S3-compatible object stores). The payload is signed\nwith its SHA-256, so plain `http://` endpoints work too.",
+          "properties": {
+            "access_key": {
+              "$ref": "#/$defs/Secret",
+              "description": "The access key id."
+            },
+            "region": {
+              "description": "The region, for example `eu-west-1` (`auto` or `us-east-1` for most\nS3-compatible stores).",
+              "type": "string"
+            },
+            "secret_key": {
+              "$ref": "#/$defs/Secret",
+              "description": "The secret access key."
+            },
+            "service": {
+              "default": "s3",
+              "description": "The service in the credential scope. Default: `s3`.",
+              "type": "string"
+            },
+            "session_token": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The session token of temporary credentials (`x-amz-security-token`)."
+            },
+            "type": {
+              "const": "sigv4",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "region",
+            "access_key",
+            "secret_key"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PushMethod": {
+      "description": "HTTP method of an upload.",
+      "oneOf": [
+        {
+          "const": "PUT",
+          "description": "`PUT` (WebDAV, S3, nginx with `dav_methods`, most origins).",
+          "type": "string"
+        },
+        {
+          "const": "POST",
+          "description": "`POST`.",
           "type": "string"
         }
       ]
@@ -9152,6 +9559,40 @@
       },
       "type": "object"
     },
+    "StreamTot": {
+      "additionalProperties": false,
+      "description": "The TOT (time offset table) that gammity generates next to a generated TDT. It carries one\n`local_time_offset_descriptor` (EN 300 468 section 5.2.6).",
+      "properties": {
+        "country": {
+          "description": "ISO 3166-1 alpha-3 country code, for example `NLD`.",
+          "pattern": "^[A-Z]{3}$",
+          "type": "string"
+        },
+        "offset": {
+          "default": "auto",
+          "description": "`auto` derives the current offset, the next daylight saving change and the offset after\nit from `timezone`. A fixed offset such as `+01:00` or `-03:30` is sent as is, without\na change. Default: `auto`.",
+          "type": "string"
+        },
+        "region_id": {
+          "description": "`country_region_id` (0..=63). Default: 0.",
+          "format": "uint8",
+          "maximum": 63,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "timezone": {
+          "description": "IANA time zone, for example `Europe/Amsterdam`. Required with `offset: \"auto\"`, not\nallowed with a fixed offset.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "country"
+      ],
+      "type": "object"
+    },
     "SubscribersConfig": {
       "additionalProperties": false,
       "description": "Subscribers (Xtream \"lines\"): accounts with a password, an expiry, a connection limit and\npackages. They are kept in `<data_dir>/subscribers/` and managed through the API; this\nsection only switches the feature on and sets how it behaves.",
@@ -9620,6 +10061,30 @@
         }
       ]
     },
+    "T2mi": {
+      "additionalProperties": false,
+      "description": "Take the inner transport stream out of a T2-MI feed (ETSI TS 102 773): the source delivers\nthe stream that is carried in one PLP of a DVB-T2 multiplex instead of the outer stream.\n\nUntested on real feeds: only synthetic fixtures were available when this was written.",
+      "properties": {
+        "pid": {
+          "description": "PID of the outer transport stream that carries the T2-MI packets (32 to 8190).",
+          "format": "uint16",
+          "maximum": 8190,
+          "minimum": 32,
+          "type": "integer"
+        },
+        "plp": {
+          "description": "PLP to extract (0 to 255). Default: 0.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pid"
+      ],
+      "type": "object"
+    },
     "TdtMode": {
       "description": "Handling of the time tables (TDT/TOT).",
       "oneOf": [
@@ -9635,7 +10100,7 @@
         },
         {
           "const": "generate",
-          "description": "Generate a TDT from the system clock (no TOT).",
+          "description": "Generate a TDT from the system clock. Add `psi.tot` to send a TOT as well.",
           "type": "string"
         }
       ]
@@ -10568,6 +11033,83 @@
         "url"
       ],
       "type": "object"
+    },
+    "Unicable": {
+      "additionalProperties": false,
+      "description": "Unicable (single cable distribution) settings of an adapter.\n\nThe adapter asks the ODU (outdoor unit) to put a transponder on a user band, then tunes to\nthe user band frequency. Untested on hardware.",
+      "properties": {
+        "frequency_mhz": {
+          "description": "The centre frequency of the user band in MHz (from the installation manual).",
+          "format": "double",
+          "type": "number"
+        },
+        "pin": {
+          "description": "The PIN of the user band, 0-255, if the ODU is protected with one.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "position": {
+          "$ref": "#/$defs/UnicablePosition",
+          "description": "The satellite position: `\"a\"` or `\"b\"` (version 1), or 1-64 (version 2; 1 and 2 also\nwork for version 1)."
+        },
+        "scr": {
+          "description": "The user band (SCR) number given to this tuner: 1-8 for version 1, 1-32 for version 2.",
+          "format": "uint8",
+          "maximum": 32,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "version": {
+          "description": "1 for Unicable I (EN 50494), 2 for Unicable II / JESS (EN 50607).",
+          "format": "uint8",
+          "maximum": 2,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "scr",
+        "frequency_mhz",
+        "position"
+      ],
+      "type": "object"
+    },
+    "UnicableLetter": {
+      "description": "Position A or B of a Unicable I ODU.",
+      "oneOf": [
+        {
+          "const": "a",
+          "description": "Position A (number 1).",
+          "type": "string"
+        },
+        {
+          "const": "b",
+          "description": "Position B (number 2).",
+          "type": "string"
+        }
+      ]
+    },
+    "UnicablePosition": {
+      "anyOf": [
+        {
+          "description": "A position number, 1-64.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "$ref": "#/$defs/UnicableLetter",
+          "description": "Position A or B."
+        }
+      ],
+      "description": "The satellite position of a Unicable tuner."
     },
     "UnknownCountry": {
       "description": "What happens to a client whose country is not known: a private or loopback address, an\naddress the GeoIP database does not list, or no GeoIP database at all.",

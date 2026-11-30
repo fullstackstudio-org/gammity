@@ -137,7 +137,7 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `DELETE /users/{name}` | remove a user |
 | `POST /users/{name}/password` | `{ "password" }`: set a user's password |
 | `POST /auth/password` | `{ "current_password", "new_password" }`: change your own password (dashboard session; revision optional) |
-| `GET /streams/{id}/status` | inputs (priority, health, on air), failover state, outputs (an HLS output with `encryption` adds `encryption`: `method`, `rotate_s` and the current `key_period`, never key material; see [hls.md](hls.md#aes-128-encryption); a running HLS output with `low_latency` adds `low_latency`: `part_target_ms` (the `PART-TARGET` of its playlist) and `latency_ms` (the estimated latency of a player at `PART-HOLD-BACK`), see [hls.md](hls.md#low-latency-hls)), analyzer numbers, PID table, PAT/PMT model, sessions |
+| `GET /streams/{id}/status` | inputs (priority, health, on air), failover state, outputs (an HLS output with `encryption` adds `encryption`: `method`, `rotate_s` and the current `key_period`, never key material; see [hls.md](hls.md#aes-128-encryption); a running HLS output with `low_latency` adds `low_latency`: `part_target_ms` (the `PART-TARGET` of its playlist) and `latency_ms` (the estimated latency of a player at `PART-HOLD-BACK`), see [hls.md](hls.md#low-latency-hls); an output that pushes over HTTP adds `push` with the counters and the last error, see [push.md](push.md#status)), analyzer numbers, PID table, PAT/PMT model, sessions |
 | `GET /streams/{id}/quality` | quality monitoring: current state, the last 50 incidents and five minutes of short-term loudness per audio track; `404 not_monitored` without monitoring (see [Quality monitoring](#quality-monitoring)) |
 | `POST /streams/{id}/restart` | restart a stream (writes nothing) |
 | `POST /streams/{id}/input` | `{"input": "<id>"}` puts an input on air by hand; `{"input": null}` or `{"auto": true}` returns to automatic selection (runtime only, writes nothing) |
@@ -155,7 +155,7 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `GET /transcoding/capabilities`, `POST /transcoding/capabilities/refresh` | what this node's ffmpeg and GPUs can do: `ffmpeg` (`path`, `version`, `error`), `encoders`, `decoders`, `filters`, `hwaccels`, `devices` (NVIDIA through `nvidia-smi`, DRM render nodes), `tests` (one short test encode per device and encoder) and `av1_ts`. The first call probes and caches the result; `refresh` probes again. See [transcoding.md](transcoding.md) |
 | `GET /dvr` | the DVR archives (every dashboard role): `running`, `error`, `disk_free_bytes`, `min_free_bytes`, `total_bytes`, `on_full` and `archives` (`stream`, `configured`, `state`, `bytes`, `seconds`, `from_ms`, `to_ms`, `dropped_segments`), also for archives of streams that are gone. See [dvr.md](dvr.md) |
 | `GET /streams/{id}/dvr` | the archive of a stream: `state` (`recording`, `disk_full`, `error`, `paused`, `disabled`, `starting`), the recorded `ranges` (`from_ms`, `to_ms`), `from_ms`, `to_ms`, `bytes`, `seconds`, `extents`, `dropped_segments`, `queue_depth`, `last_error` and the limits of the stream; 404 `dvr_not_found` |
-| `POST /streams/{id}/dvr/urls` | operator: catch-up (`vod`), `event`, `timeshift`, `clip` (a `.ts` download of the range) and `timeshift_ts` (HTTP-TS) addresses of the archive (paths relative to a play listener), signed when the archive's policy needs a token; body (optional) `from`, `duration_s`, `delay_s`, `ip`, `ttl_s`; answers `{ stream, from, duration_s, delay_s, signed, expires?, requires_user, urls, flussonic? }`; 404 `dvr_not_found`, 400 for a range over `max_clip_h`, 409 `token_unavailable` (see [dvr.md](dvr.md#access)) |
+| `POST /streams/{id}/dvr/urls` | operator: catch-up (`vod`), `event`, `timeshift`, `clip` (a `.ts` download of the range), `timeshift_ts` (HTTP-TS) and thumbnail (`thumbnail`, `thumbnail_mp4`, `thumbnails`) addresses of the archive (paths relative to a play listener), signed when the archive's policy needs a token; body (optional) `from`, `duration_s`, `delay_s`, `ip`, `ttl_s`; answers `{ stream, from, duration_s, delay_s, signed, expires?, requires_user, urls, flussonic? }`; 404 `dvr_not_found`, 400 for a range over `max_clip_h`, 409 `token_unavailable` (see [dvr.md](dvr.md#access)) |
 | `DELETE /streams/{id}/dvr?before=` | admin: deletes the closed extents that ended at or before `before` (Unix seconds or RFC 3339, required; 400 without it); answers `{ extents, bytes }`; audited as `dvr.delete` (see [dvr.md](dvr.md#api)) |
 | `GET /geoip` | the GeoIP database of `settings.geoip` (every dashboard role): `state` (`not_configured`, `loaded` or `failed`), `database` (the resolved path), `database_type` (such as `GeoLite2-Country`), `build_date`, `loaded_at` and `error` (why the last read failed; with `loaded` the previous database keeps answering). It shows no client address or country. See [auth-backend.md](auth-backend.md#countries) |
 | `DELETE /rtmp/publishers/{id}` | disconnect an RTMP publisher (operator; writes nothing; it may reconnect); 404 `publisher_not_found` |
@@ -462,6 +462,11 @@ adds `id`, `name`, `enabled`, `system`, `tune` (a short description such as `117
 the source of the adapter (the stream tasks and their input monitors), not the streams. Input rows of a stream
 (`GET /streams/{id}/status`) have an `adapter` field when the input is a `dvb` input.
 
+An adapter with `t2mi` adds `t2mi` to its status, and so does an input of a stream with `t2mi` (`udp`, `http`,
+`srt`, `file`) in the stream status: `{ "pid": 4096, "plp": 0, "plps": [{ "plp": 0, "frames": 812 }],
+"ts_packets", "ts_errors", "t2mi_packets", "crc_errors", "count_gaps", "lost_packets", "frames", "bad_frames",
+"inner_packets" }`: counters since the source started, and the PLPs seen in the feed (see [dvb.md](dvb.md#t2-mi)).
+
 `adapter.detail` (and `GET /adapters/{id}`) is the row plus `config`, `filters` (`mode`, `pids`), `services`
 (per `pnr`: name, provider, `service_type`, `scrambled`, CA system ids, PMT PID, PCR PID, elementary streams; names
 come from the air, show them as text), `streams` (stream, input and `pnr` of every `dvb` input on the adapter),
@@ -726,7 +731,7 @@ that keeps the queue full for 10 s (or whose socket accepts nothing for 15 s) is
 ## Sessions
 
 A session is one connected client: a viewer of an HTTP-TS output now, HLS, DASH and SRT callers later. Each
-`SessionInfo` has the stream and output, the `protocol` (`http_ts`, `hls`, `dash`, `srt`), the client `ip`
+`SessionInfo` has the stream and output, the `protocol` (`http_ts`, `hls`, `dash`, `srt`, `icecast`), the client `ip`
 (`remote` adds the port when it is known), the `user_agent` (HTTP) or `peer_info` (SRT stream id and peer version),
 the `user` (from the access decision), the `country` of the client address (ISO 3166-1 alpha-2, from the GeoIP database; absent when unknown), the request `query` parameters, `started_at_ms`, `age_s`, `bytes_sent` and
 `bitrate_bps` (the bytes of the last second, computed by the `StatsHub`).

@@ -25,7 +25,7 @@
   let userFilter = $state<string | undefined>(undefined);
   let grouped = $state(false);
 
-  const PROTOCOLS: Record<string, string> = { http_ts: 'HTTP-TS', hls: 'HLS', dash: 'DASH', srt: 'SRT' };
+  const PROTOCOLS: Record<string, string> = { http_ts: 'HTTP-TS', hls: 'HLS', dash: 'DASH', srt: 'SRT', icecast: 'Radio' };
   const protocolName = (p: string) => PROTOCOLS[p] ?? p;
 
   const names = $derived(Object.fromEntries(live.streams.map((s) => [s.id, s.name])) as Record<string, string>);

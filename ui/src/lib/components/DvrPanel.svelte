@@ -119,6 +119,9 @@
           { label: 'Timeshift', note: `${duration(urls.delay_s)} behind live`, url: base + urls.urls.timeshift },
           { label: 'Timeshift (TS)', note: `${duration(urls.delay_s)} behind live, plain HTTP-TS for VLC or ffplay`, url: base + urls.urls.timeshift_ts },
           { label: 'Download clip', note: `${duration(urls.duration_s)} from ${dateTime(urls.from * 1000)}, one .ts file`, url: base + urls.urls.clip, download: true },
+          { label: 'Picture', note: 'JPEG of the keyframe at the start', url: base + urls.urls.thumbnail },
+          { label: 'Picture (MP4)', note: 'the same keyframe as a one-frame video', url: base + urls.urls.thumbnail_mp4 },
+          { label: 'Thumbnail track', note: 'WebVTT for the scrub bar of a player', url: base + urls.urls.thumbnails },
         ]
       : [],
   );
@@ -223,6 +226,15 @@
         </div>
         {#if !playFrom}<p class="t-small">Without a time: the last part of the recording.</p>{/if}
         {#if urls}
+          <img
+            class="thumb"
+            src={base + urls.urls.thumbnail}
+            alt="Picture of {name} at {dateTime(urls.from * 1000)}"
+            width="320"
+            loading="lazy"
+            data-testid="dvr-thumbnail"
+            onerror={(e) => ((e.currentTarget as HTMLImageElement).hidden = true)}
+          />
           <ul class="play-urls" data-testid="dvr-urls">
             {#each playRows as row (row.label)}
               <li>
@@ -326,6 +338,15 @@
     font-size: 13px;
     font-weight: 600;
   }
+  .thumb {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    margin: var(--space-2, 0.5rem) 0;
+    border-radius: 4px;
+    background: var(--surface-2, transparent);
+  }
+
   .ranges {
     max-width: 520px;
   }

@@ -156,6 +156,7 @@ fn processing_spec(spec: &MuxServiceSpec, tsid: u16) -> ProcessingSpec {
             eit: EitPolicy::Drop,
             cat: SiPolicy::Drop,
             tdt: TdtPolicy::Drop,
+            tot: None,
         },
         // A scrambled service never forwards the CA data of its input: its own CA
         // descriptors (PMT hook) and ECMs replace them.

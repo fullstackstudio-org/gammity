@@ -218,6 +218,13 @@ pub struct DvrUrlSet {
     /// Continuous HTTP-TS stream delayed by `delay_s`, paced at real time
     /// (`timeshift_rel-{delay}.ts`).
     pub timeshift_ts: String,
+    /// JPEG of the keyframe at the start of the range (`{from}-preview.jpg`).
+    pub thumbnail: String,
+    /// The same keyframe as a one-frame MP4 (`{from}-preview.mp4`).
+    pub thumbnail_mp4: String,
+    /// WebVTT thumbnail track of the range (`thumbnails-{from}-{duration}.vtt`), for players
+    /// with a scrub bar.
+    pub thumbnails: String,
 }
 
 /// Answer of `POST /streams/{id}/dvr/urls`.

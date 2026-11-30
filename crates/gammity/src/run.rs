@@ -136,6 +136,14 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         engine.runtime(),
         Some(engine.adapters()),
     );
+    // The radio outputs title their stream with the programme on air in the EPG.
+    engine
+        .play()
+        .icecast()
+        .set_titles(Arc::new(epg::RadioTitles::new(
+            store.clone(),
+            epg.store().clone(),
+        )));
     // The play listeners also serve the XMLTV exports with `http: true` (`/epg/{id}.xml`).
     let play = gammity_api::PlayState::new(engine.play().clone(), engine.view())
         .with_auth(api.auth().clone())
@@ -150,6 +158,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         .with_cas(engine.cas().clone())
         .with_rtmp(engine.rtmp().clone())
         .with_dvr(engine.dvr().clone());
+    api.hub().set_pushes(engine.play().pushes().clone());
     let mut eit = epg::EitGenerators::new(epg.store().clone(), &tracker, &cancel);
     api.start();
     crate::update_check::spawn(

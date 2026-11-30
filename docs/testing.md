@@ -279,8 +279,19 @@ reload (`_HLS_msn`/`_HLS_part`) and fetches the hinted part next to it, like hls
 well before the block timeout (the slowest under 2 s), contain the part it asked for, keep the parts contiguous
 over all playlists, and every hinted part must arrive in whole TS packets (or, after its segment closed without
 it, as a 404). It prints the number of reloads and the latency of the newest listed part behind the wall clock
-(from `EXT-X-PROGRAM-DATE-TIME`), and finally lets ffmpeg (no LL support) record from the same playlist. Apple's
-`mediastreamvalidator` and an hls.js player are manual checks (docs/hls.md).
+(from `EXT-X-PROGRAM-DATE-TIME`, which must never put the newest part in the future), and finally lets ffmpeg
+(no LL support) record from the same playlist. `ll_hls_fmp4_blocking_reloads_for_a_minute` runs the same client
+against an output with `container: "fmp4"`: it follows `video.m3u8`, every hinted part must be a CMAF chunk
+(`moof` + `mdat`, `styp` in front of a segment's first part) and the playlist must report `audio0.m3u8`; at the end
+`ffprobe` (H.264 and AAC) and `ffmpeg -c copy` read the multivariant playlist. Apple's `mediastreamvalidator`,
+an hls.js player and the dash.js/Shaka smoke tests with a `low_latency` output are manual checks (docs/hls.md).
+
+The packager tests (`crates/gammity-segment/src/cmaf/tests.rs`) cover the chunks themselves: every segment of a
+low-latency run is byte for byte its chunks one after the other and passes `mp4check::check_chunked` (increasing
+`mfhd` numbers, `tfdt` of each chunk following on from the one before), every chunk alone is a valid fragment, the
+video samples (durations, sizes, flags, composition offsets) are exactly those of the same input packaged without
+parts, audio chunks end within one frame of their video part, and a decoder change within a segment closes it at
+the keyframe. The non-LL packager output is byte for byte what it was before chunks existed.
 
 ### HLS input (`crates/gammity-input/tests/hls.rs`, `crates/gammity/tests/hls_loop.rs`)
 
@@ -322,6 +333,19 @@ stream rows with the real engine. Without `ffmpeg` the tests that need it skip (
 `tests/harness.rs` tests the harness itself: the analysis must really see lost packets, broken sync bytes and
 unexplained PIDs, otherwise a passing scenario says nothing.
 
+### Internet radio (`crates/gammity-api/tests/play_icecast.rs`, `crates/gammity-output/src/icecast_tests.rs`)
+
+The unit tests cover the framing (ADTS and MPEG audio frames cut at every awkward offset of the PES payloads,
+junk and resynchronisation), the ICY metadata block maths (length byte in units of 16, padding, cleaning and
+the 255-unit cap, a block after exactly every `metaint` bytes however the audio is cut), the track choice by
+language, the burst of about two seconds, a stalled listener that is closed as `slow_consumer` while another
+keeps receiving, `unsupported_codec` for AC-3 and the close of listeners on a format change. The API test starts
+the real server with a mock source and reads the radio URL with raw HTTP/1.0 requests: headers, the `icecast`
+session, the access gate (`protocol: icecast`, a token, the decided user), `max_clients`, the `/<id>/shoutcast`
+alias and the `StreamTitle` block after 16000 bytes. With `ffprobe` installed it also runs
+`ffprobe http://127.0.0.1:<port>/radio/s1` (one `aac` stream) and `-show_entries format_tags` (`icy-name`,
+`icy-genre`); without it the test skips (or fails with `E2E_REQUIRE=all` or `E2E_REQUIRE=ffprobe`).
+
 ### File input with `loop`
 
 When the file wraps around, the first PCR packet of every PCR PID gets a `discontinuity_indicator`
@@ -329,6 +353,22 @@ When the file wraps around, the first PCR packet of every PCR PID gets a `discon
 source rewrites them after the first pass. To be safe, most file scenarios capture less than
 one pass (80 %); `file_loop_is_signalled_on_the_pcr_and_continuous` and
 `file_loop_of_program_102_is_continuous` loop 2.5 times and require 0 CC errors.
+
+### T2-MI (`crates/gammity-input/tests/t2mi.rs`, `crates/gammity-dvb/tests/t2mi.rs`)
+
+No T2-MI feed or T2-MI hardware exists for these tests; they use the synthetic encapsulator of
+`gammity_ts::t2mi::testing` (an h264+aac fixture in one PLP, another PLP beside it, both modes, null packet deletion,
+other PIDs interleaved), so they prove the wiring and self-consistency, not conformance to real feeds.
+
+- `udp` input on loopback and `file` input (paced on the PCR of the inner stream): the published stream is
+  byte-identical to the fixture, the analyzer finds its service and counts no continuity error, and the status lists
+  both PLPs; a PLP that is not in the feed and a stream without T2-MI deliver nothing; the source key follows the
+  `t2mi` setting.
+- Adapter on the fake DVB backend playing the outer stream: the demux filter is the PAT and the T2-MI PID, the
+  service list and a `current` scan are those of the inner stream, the bus carries inner PIDs only, and the status
+  has the counters. Without `t2mi` the same device delivers the outer stream and no services.
+- The independent check against TSDuck is `scripts/t2mi-crosscheck.sh` (VM only, see its header for what TSDuck can
+  and cannot confirm).
 
 ## Dashboard end-to-end tests (Playwright)
 
@@ -498,6 +538,40 @@ Not part of CI. On the Linux VM or a machine with a tuner, running gammity as a 
 
 The kernel's `vidtv` driver (a virtual DVB device) could replace the card for items 2 to 4 with real ioctls. It is not
 in the kernel of the test VM, so this is not set up.
+
+### Unicable on real hardware
+
+Not part of CI, and not done yet: no Unicable hardware was available when this was written, so everything below is
+untested on hardware (the command bytes are covered by unit tests against the formulas of EN 50494 and EN 50607, the
+sequence and the retry by the fake backend). With a Unicable LNB or multiswitch and the user band numbers and
+frequencies from its manual:
+
+1. Configure an adapter with `lnb.unicable` for a transponder you can receive. It locks, the adapter page shows the
+   version, user band, its frequency and the last command, and the signal values are plausible.
+2. Version 1: try both polarisations and both bands (a low band V and a high band H transponder), and position A and
+   B if the ODU has two satellites. Each locks on the right transponder (check the service names).
+3. Version 2 (JESS): the same, and a position above 2 when the ODU has them.
+4. With a PIN set on the user band, a wrong PIN does not lock and the right one does.
+5. Run a `list` or `nit` scan over transponders of both bands and polarisations; every one locks and gives services.
+6. Two adapters on two user bands of the same cable, started at the same moment: both lock, if necessary after a
+   retry (`Retunes` goes up by one or two; see the log for the repeated commands).
+7. Compare the last command shown with a capture of another receiver's command for the same transponder, if possible.
+8. Disconnect the cable and reconnect: the adapter relocks without a restart of the process.
+
+### T2-MI on a real feed
+
+Not part of CI, and not done yet: no T2-MI feed was available when the feature was written. With a T2-MI source (a
+modulator output or a DVB-S2 transponder that carries T2-MI) and the outer PID and PLP from its documentation:
+
+1. A `udp` (or `adapter`) with `t2mi: { "pid": <pid>, "plp": <plp> }` shows `Decapsulating` on its panel, `crc_errors`
+   stays 0 and `count_gaps` does not go up while the signal is good.
+2. The PLP list of the panel matches the PLPs of the multiplex; a wrong `plp` says so.
+3. The inner services appear (stream page: PSI tab; adapter: services, `current` scan), and a stream from one plays in
+   VLC without continuity errors on any PID for ten minutes.
+4. Compare with TSDuck on the same capture: `tsp -I file capture.ts -P t2mi --pid <pid> --plp <plp> -O file inner.ts`
+   and the inner stream of gammity (an `http_ts` output) should hold the same services and PIDs; report differences with
+   the settings of the feed, never the stream.
+5. Set `GAMMITY_T2MI_SAMPLE` to a capture to run the opt-in decoder test of `gammity-ts` on it.
 
 ### Softcam against a real newcamd server
 

@@ -116,7 +116,7 @@ pub enum AdapterChange {
     /// the adapter, which starts, stops or reconfigures its CAM.
     Live,
     /// The tuning or its monitoring changed (`tune`, `lnb`, `diseqc`, `lock_timeout_s`,
-    /// `relock_grace_s`, `no_data_restart_s`): retune in place. Streams do not restart; they
+    /// `relock_grace_s`, `no_data_restart_s`, `t2mi`): retune in place. Streams do not restart; they
     /// see new PSI or `no_data`.
     Retune,
     /// The device handling changed (`type`, `adapter`, `frontend`, `device_path`, `pid_filter`,
@@ -436,6 +436,7 @@ pub fn adapter_change(old: &Adapter, new: &Adapter) -> Option<AdapterChange> {
         || old.lock_timeout_s != new.lock_timeout_s
         || old.relock_grace_s != new.relock_grace_s
         || old.no_data_restart_s != new.no_data_restart_s
+        || old.t2mi != new.t2mi
     {
         Some(AdapterChange::Retune)
     } else {

@@ -292,6 +292,22 @@ export interface AdapterStatusInfo {
   state: AdapterRunState;
   /** Sources attached to the adapter (all streams of an adapter share one source). */
   subscribers: number;
+  /** The T2-MI decapsulation, for adapters with a `t2mi` setting. */
+  t2mi?: T2miInfo | null;
+  /** The Unicable setup, for adapters behind a Unicable LNB or multiswitch. */
+  unicable?: AdapterUnicable | null;
+}
+
+/** What an adapter behind a Unicable LNB or multiswitch is doing. */
+export interface AdapterUnicable {
+  /** The last channel change command sent, as hex bytes; `null` before the first one. */
+  last_command?: string | null;
+  /** The user band (SCR) number, from 1. */
+  scr: number;
+  /** The user band frequency in MHz, where the frontend tunes. */
+  user_band_mhz: number;
+  /** 1 (EN 50494) or 2 (EN 50607). */
+  version: number;
 }
 
 /** A stream input that reads from an adapter. */
@@ -1036,6 +1052,13 @@ export interface DvrUrlSet {
   /** Growing playlist from the start of the range to the live edge
    * (`index-{from}-now.m3u8`). */
   event: string;
+  /** JPEG of the keyframe at the start of the range (`{from}-preview.jpg`). */
+  thumbnail: string;
+  /** The same keyframe as a one-frame MP4 (`{from}-preview.mp4`). */
+  thumbnail_mp4: string;
+  /** WebVTT thumbnail track of the range (`thumbnails-{from}-{duration}.vtt`), for players
+   * with a scrub bar. */
+  thumbnails: string;
   /** Sliding playlist delayed by `delay_s` (`timeshift_rel-{delay}.m3u8`). */
   timeshift: string;
   /** Continuous HTTP-TS stream delayed by `delay_s`, paced at real time
@@ -1702,6 +1725,8 @@ export interface InputInfo {
   running: boolean;
   /** Data arrives on this input. */
   signal: boolean;
+  /** T2-MI decapsulation of this input, when it has `t2mi`. */
+  t2mi?: T2miInfo | null;
   /** Address, URL (without credentials) or path. */
   target?: string | null;
 }
@@ -2136,6 +2161,9 @@ export interface OutputInfo {
   kind: string;
   /** Low-latency HLS figures of a running HLS output with `low_latency`. */
   low_latency?: OutputLowLatency | null;
+  /** The state of the HTTP push of an `http_push` output or of an HLS or DASH output with
+   * `push` (never a URL or a credential). */
+  push?: OutputPush | null;
   /** Why it failed or could not start. */
   reason?: string | null;
   /** Client sessions on this output. */
@@ -2156,6 +2184,32 @@ export interface OutputLowLatency {
    * length, or the longest listed part when that is longer (a part ends at the first
    * frame at or after the target). */
   part_target_ms: number;
+}
+
+/** The state of an HTTP push, in the stream detail. */
+export interface OutputPush {
+  /** Bytes sent. */
+  bytes: number;
+  /** Files deleted from the destination. */
+  deleted: number;
+  /** Uploads dropped because the destination was too slow (queue full). */
+  dropped: number;
+  /** Requests that failed for good, after their retries. */
+  failed: number;
+  /** Milliseconds the latest finished upload waited and took. */
+  lag_ms: number;
+  /** The last failure, without URLs or credentials. */
+  last_error?: string | null;
+  /** Unix time in milliseconds of the last failure. */
+  last_failure_ms?: number | null;
+  /** Unix time in milliseconds of the last successful request. */
+  last_success_ms?: number | null;
+  /** Requests waiting (HLS and DASH) or chunks waiting for the connection (`http_push`). */
+  queued: number;
+  /** Attempts repeated after a failure. */
+  retried: number;
+  /** Files uploaded (HLS and DASH). */
+  uploaded: number;
 }
 
 /** State of an output. */
@@ -3682,6 +3736,45 @@ export interface SystemStats {
   update?: UpdateNotice | null;
   /** Seconds since gammity started. */
   uptime_s: number;
+}
+
+/** The T2-MI decapsulation of a source (an adapter or a udp, http, srt or file input with a
+ * `t2mi` setting): the counters since the source started and the PLPs seen in the feed.
+ * Untested on real feeds. */
+export interface T2miInfo {
+  /** Baseband frames dropped for a header error or an unsupported format. */
+  bad_frames: number;
+  /** Times the T2-MI packet counter did not continue. */
+  count_gaps: number;
+  /** T2-MI packets whose CRC-32 failed. */
+  crc_errors: number;
+  /** Baseband frames of the selected PLP that were decoded. */
+  frames: number;
+  /** Inner transport stream packets delivered. */
+  inner_packets: number;
+  /** T2-MI packets lost, as the packet counter jumps tell. */
+  lost_packets: number;
+  /** The PID of the outer stream that carries the T2-MI packets. */
+  pid: number;
+  /** The PLP that is extracted. */
+  plp: number;
+  /** The PLPs seen in baseband frames, sorted by id. When `plp` is not among them, the
+   * setting is wrong. */
+  plps: T2miPlp[];
+  /** T2-MI packets that passed the CRC-32. */
+  t2mi_packets: number;
+  /** Packets of the T2-MI PID dropped (continuity jump, transport error). */
+  ts_errors: number;
+  /** Packets of the T2-MI PID received. */
+  ts_packets: number;
+}
+
+/** A PLP seen in a T2-MI feed. */
+export interface T2miPlp {
+  /** Baseband frames seen. */
+  frames: number;
+  /** PLP id. */
+  plp: number;
 }
 
 /** Modulation of a terrestrial channel. */

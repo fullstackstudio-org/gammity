@@ -46,6 +46,10 @@ export interface Adapter {
   /** Seconds to wait after lock is lost before a full retune (the frontend searches by
    * itself meanwhile). Default: 5. */
   relock_grace_s?: number;
+  /** Take the inner transport stream out of a T2-MI feed: the tuned transponder carries T2-MI
+   * on `pid` and the adapter delivers the stream of PLP `plp`. Not allowed on `ci` adapters.
+   * Untested on real hardware; see docs/dvb.md. */
+  t2mi?: T2mi | null;
   /** What to tune to. Required for `linux` adapters; not allowed on `ci` adapters. */
   tune?: Tune | null;
   /** Backend kind. Default: `linux` (the DVB API of the Linux kernel). */
@@ -1139,8 +1143,9 @@ export interface HlsIndex {
 }
 
 /** Low-latency HLS of an output (AD-28): every segment is also offered as parts of about
- * `part_ms` milliseconds (`{sequence}.{part}.ts`), listed with `EXT-X-PART` in a version 9
- * playlist, so a player can stay a few parts behind the live edge. */
+ * `part_ms` milliseconds (`{sequence}.{part}.ts`; fMP4: one CMAF chunk per track,
+ * `{track}/{sequence}.{part}.m4s`), listed with `EXT-X-PART` in a version 9 playlist, so a
+ * player can stay a few parts behind the live edge. */
 export interface HlsLowLatency {
   /** Target part duration in milliseconds (200 to 2000): a part ends at the first video
    * frame at or after it (radio: the first audio frame). At most half of `segment_s`.
@@ -1179,6 +1184,34 @@ export interface HttpConfig {
   trusted_proxies?: Cidr[];
 }
 
+/** Push delivery of an HLS or DASH output (AD-65): every new segment and init segment, then
+ * the playlists or the manifest that name them, is uploaded to `url`, and optionally
+ * deleted again when it leaves the window. The output still serves the same files on its
+ * own play path. */
+export interface HttpPush {
+  /** Authentication. Default: none. */
+  auth?: PushAuth;
+  /** Delete (`DELETE`) segments from the destination once they left the window. Default:
+   * off (leave that to a lifecycle rule of the store). */
+  delete_old?: boolean;
+  /** Extra request headers. Values may be secrets. */
+  headers?: Record<string, Secret>;
+  /** The method of the uploads. Default: `PUT`. */
+  method?: PushMethod;
+  /** Largest number of uploads waiting. When the destination is slower than the stream,
+   * the oldest waiting upload is dropped (and counted). Default: 64. */
+  queue?: number;
+  /** Retries of a failed upload (connection errors, 408, 429 and 5xx), with a growing
+   * pause. Default: 3. */
+  retries?: number;
+  /** Timeout of one request in seconds. Default: 10. */
+  timeout_s?: number;
+  /** The destination directory: a file `{base}/index.m3u8` of the output is sent to
+   * `{url}/index.m3u8`. Must be `http://` or `https://`; a query is kept on every
+   * request. Redirects are followed only within the same host. */
+  url: string;
+}
+
 /** Hardware family of the video pipeline. */
 export type HwKind = "auto" | "none" | "nvenc" | "qsv" | "vaapi" | "amf";
 
@@ -1215,6 +1248,9 @@ export type Input = {
   socket_buffer_kb?: number | null;
   /** Source address for source-specific multicast (SSM). */
   source?: string | null;
+  /** Take the inner transport stream out of a T2-MI feed on this input. Untested on real
+   * feeds; see docs/dvb.md. */
+  t2mi?: T2mi | null;
   /** Seconds without data before the input counts as failed. Default: 5. */
   timeout_s?: number | null;
   type: "udp";
@@ -1238,6 +1274,9 @@ export type Input = {
   priority?: number | null;
   /** Seconds to wait before reconnecting. */
   reconnect_delay_s?: number;
+  /** Take the inner transport stream out of a T2-MI feed on this input. Untested on real
+   * feeds; see docs/dvb.md. */
+  t2mi?: T2mi | null;
   /** Seconds without data before the input counts as failed. Default: 5. */
   timeout_s?: number | null;
   /** Verify the server certificate. */
@@ -1313,6 +1352,9 @@ export type Input = {
   statsout_s?: number | null;
   /** SRT stream id (access control string). */
   streamid?: string | null;
+  /** Take the inner transport stream out of a T2-MI feed on this input. Untested on real
+   * feeds; see docs/dvb.md. */
+  t2mi?: T2mi | null;
   /** Seconds without data before the input counts as failed. Default: 5. */
   timeout_s?: number | null;
   type: "srt";
@@ -1397,6 +1439,9 @@ export type Input = {
   pnr?: number | null;
   /** Failover priority, 1 = highest. Default: the position in the stream's input list. */
   priority?: number | null;
+  /** Take the inner transport stream out of a T2-MI feed on this input. Untested on real
+   * feeds; see docs/dvb.md. */
+  t2mi?: T2mi | null;
   /** Seconds without data before the input counts as failed. Default: 5. */
   timeout_s?: number | null;
   type: "file";
@@ -1529,6 +1574,9 @@ export interface Lnb {
   tone?: LnbTone;
   /** LNB type. Default: `universal`. */
   type?: LnbType;
+  /** Tune through a Unicable I (EN 50494) or Unicable II / JESS (EN 50607) LNB or multiswitch.
+   * Exclusive with `diseqc`, `voltage` and `tone`. */
+  unicable?: Unicable | null;
   /** LNB supply voltage. Default: `auto` (13 V for V and R, 18 V for H and L). `off` is for
    * a multiswitch or a shared LNB. */
   voltage?: LnbVoltage;
@@ -1872,7 +1920,7 @@ export type Output = {
   /** With `on_demand`: seconds without a request after which the segmenter stops.
    * Default: 120. */
   idle_s?: number;
-  /** Low-latency HLS (partial segments): present enables it. TS segments only for now;
+  /** Low-latency HLS (partial segments): present enables it, with TS and fMP4 segments;
    * cannot be combined with `encryption`. Default: off. */
   low_latency?: HlsLowLatency | null;
   /** Run the segmenter only while someone watches: it starts at the first request for the
@@ -1882,6 +1930,9 @@ export type Output = {
   on_demand?: boolean;
   /** URL path. Default: `/hls/{id}` with the stream id. */
   path?: string | null;
+  /** Also upload the output to a server (origin, CDN ingest, S3-compatible store): see
+   * `docs/push.md`. Default: off. */
+  push?: HttpPush | null;
   /** Target segment duration in seconds. */
   segment_s?: number;
   /** Cut a segment at the splice point of an SCTE-35 cue when a keyframe is there (within
@@ -1910,6 +1961,9 @@ export type Output = {
   on_demand?: boolean;
   /** URL path. Default: `/dash/{id}` with the stream id. */
   path?: string | null;
+  /** Also upload the output to a server (origin, CDN ingest, S3-compatible store): see
+   * `docs/push.md`. Default: off. */
+  push?: HttpPush | null;
   /** Target segment duration in seconds. */
   segment_s?: number;
   /** Cut a segment at the splice point of an SCTE-35 cue when a keyframe is there (see the
@@ -1920,6 +1974,26 @@ export type Output = {
   type: "dash";
   /** Number of segments in the manifest. */
   window?: number;
+} | {
+  /** Disabled outputs are not started. */
+  enabled?: boolean;
+  /** Genre sent as `icy-genre`. Default: none. */
+  genre?: string | null;
+  /** Output id, unique within the stream. */
+  id: string;
+  /** Audio language to serve (ISO 639-2, for example `nld`): the first audio track with
+   * this language that the output can carry. Default (or when no track has the
+   * language): the first audio track that can be carried. */
+  language?: string | null;
+  /** Maximum number of simultaneous listeners. Default: unlimited. */
+  max_clients?: number | null;
+  /** Station name sent as `icy-name`. Default: the name of the stream, else its id. */
+  name?: string | null;
+  /** URL path. Default: `/radio/{id}` with the stream id. */
+  path?: string | null;
+  /** Access policy for this output; replaces the stream's `play` and `auth.play`. */
+  play?: PlayPolicy | null;
+  type: "icecast";
 } | {
   /** Connection timeout in seconds. */
   connect_timeout_s?: number;
@@ -2037,6 +2111,27 @@ export type Output = {
    * first generation only support 6900. */
   symbol_rate_kbd?: number | null;
   type: "modulator";
+} | {
+  /** Authentication. `sigv4` signs the request without hashing the payload
+   * (`UNSIGNED-PAYLOAD`). Default: none. */
+  auth?: PushAuth;
+  /** Disabled outputs are not started. */
+  enabled?: boolean;
+  /** Extra request headers. Values may be secrets. */
+  headers?: Record<string, Secret>;
+  /** Output id, unique within the stream. */
+  id: string;
+  /** The method. Default: `POST`. */
+  method?: PushMethod;
+  /** Seconds to wait before reconnecting; the wait doubles up to 30 seconds (or this
+   * value, if larger) while the server stays unavailable. Default: 5. */
+  reconnect_s?: number;
+  /** Seconds to wait for the connection and for each write. Default: 10. */
+  timeout_s?: number;
+  type: "http_push";
+  /** The URL to send the stream to (`http://` or `https://`). Redirects are followed only
+   * within the same host. */
+  url: string;
 };
 
 /** How an output is scrambled. The `type` key selects the variant. */
@@ -2229,10 +2324,44 @@ export interface Psi {
   sdt_interval_ms?: number;
   /** TDT/TOT handling. Default: `pass`. */
   tdt?: TdtMode;
+  /** TOT generated next to the TDT, with the same interval. Needs `tdt: "generate"`. Without
+   * it only a TDT is sent. Replaces the `[tdt-tot]` country/offset of an Astra EIT helper. */
+  tot?: StreamTot | null;
 }
 
 /** Whether PSI is rebuilt or passed through. */
 export type PsiMode = "regenerate" | "passthrough";
+
+/** How an upload authenticates. The `type` key selects the variant. */
+export type PushAuth = {
+  type: "none";
+} | {
+  /** Password. */
+  password: Secret;
+  type: "basic";
+  /** User name. */
+  username: string;
+} | {
+  /** The token. */
+  token: Secret;
+  type: "bearer";
+} | {
+  /** The access key id. */
+  access_key: Secret;
+  /** The region, for example `eu-west-1` (`auto` or `us-east-1` for most
+   * S3-compatible stores). */
+  region: string;
+  /** The secret access key. */
+  secret_key: Secret;
+  /** The service in the credential scope. Default: `s3`. */
+  service?: string;
+  /** The session token of temporary credentials (`x-amz-security-token`). */
+  session_token?: Secret | null;
+  type: "sigv4";
+};
+
+/** HTTP method of an upload. */
+export type PushMethod = "PUT" | "POST";
 
 /** Defaults of the quality monitoring for every stream (`settings.quality`);
  * `streams[].quality` overrides any of them per stream. Applies live. */
@@ -2681,6 +2810,22 @@ export interface StreamQuality {
   video_pid?: number | null;
 }
 
+/** The TOT (time offset table) that gammity generates next to a generated TDT. It carries one
+ * `local_time_offset_descriptor` (EN 300 468 section 5.2.6). */
+export interface StreamTot {
+  /** ISO 3166-1 alpha-3 country code, for example `NLD`. */
+  country: string;
+  /** `auto` derives the current offset, the next daylight saving change and the offset after
+   * it from `timezone`. A fixed offset such as `+01:00` or `-03:30` is sent as is, without
+   * a change. Default: `auto`. */
+  offset?: string;
+  /** `country_region_id` (0..=63). Default: 0. */
+  region_id?: number;
+  /** IANA time zone, for example `Europe/Amsterdam`. Required with `offset: "auto"`, not
+   * allowed with a fixed offset. */
+  timezone?: string | null;
+}
+
 /** Subscribers (Xtream "lines"): accounts with a password, an expiry, a connection limit and
  * packages. They are kept in `<data_dir>/subscribers/` and managed through the API; this
  * section only switches the feature on and sets how it behaves. */
@@ -2805,6 +2950,17 @@ export interface Syslog {
 
 /** Syslog facility. */
 export type SyslogFacility = "kern" | "user" | "mail" | "daemon" | "auth" | "syslog" | "lpr" | "news" | "uucp" | "cron" | "authpriv" | "ftp" | "local0" | "local1" | "local2" | "local3" | "local4" | "local5" | "local6" | "local7";
+
+/** Take the inner transport stream out of a T2-MI feed (ETSI TS 102 773): the source delivers
+ * the stream that is carried in one PLP of a DVB-T2 multiplex instead of the outer stream.
+ * 
+ * Untested on real feeds: only synthetic fixtures were available when this was written. */
+export interface T2mi {
+  /** PID of the outer transport stream that carries the T2-MI packets (32 to 8190). */
+  pid: number;
+  /** PLP to extract (0 to 255). Default: 0. */
+  plp?: number;
+}
 
 /** Handling of the time tables (TDT/TOT). */
 export type TdtMode = "pass" | "drop" | "generate";
@@ -3053,6 +3209,30 @@ export interface UiServer {
   /** Base URL of the remote server's API listener, for example `https://tv2.example.net:8000`. */
   url: string;
 }
+
+/** Unicable (single cable distribution) settings of an adapter.
+ * 
+ * The adapter asks the ODU (outdoor unit) to put a transponder on a user band, then tunes to
+ * the user band frequency. Untested on hardware. */
+export interface Unicable {
+  /** The centre frequency of the user band in MHz (from the installation manual). */
+  frequency_mhz: number;
+  /** The PIN of the user band, 0-255, if the ODU is protected with one. */
+  pin?: number | null;
+  /** The satellite position: `"a"` or `"b"` (version 1), or 1-64 (version 2; 1 and 2 also
+   * work for version 1). */
+  position: UnicablePosition;
+  /** The user band (SCR) number given to this tuner: 1-8 for version 1, 1-32 for version 2. */
+  scr: number;
+  /** 1 for Unicable I (EN 50494), 2 for Unicable II / JESS (EN 50607). */
+  version: number;
+}
+
+/** Position A or B of a Unicable I ODU. */
+export type UnicableLetter = "a" | "b";
+
+/** The satellite position of a Unicable tuner. */
+export type UnicablePosition = number | UnicableLetter;
 
 /** What happens to a client whose country is not known: a private or loopback address, an
  * address the GeoIP database does not list, or no GeoIP database at all. */

@@ -121,6 +121,7 @@ pub struct SrtFactory {
     key: SourceKey,
     stats: Arc<SrtStats>,
     access: Option<PublishAccess>,
+    t2mi: Option<(gammity_config::model::T2mi, Arc<gammity_core::T2miSlot>)>,
 }
 
 impl SrtFactory {
@@ -164,6 +165,7 @@ impl SrtFactory {
             input: input.clone(),
             stats: Arc::new(SrtStats::default()),
             access: None,
+            t2mi: input.t2mi.map(|t| (t, gammity_core::T2miSlot::new())),
         })
     }
 
@@ -206,6 +208,9 @@ fn key_of(input: &SrtInput, endpoint: &SrtEndpoint) -> SourceKey {
         key.push_str(&net::normalise_interface(iface));
     }
     key.push_str(&format!("&latency={}", input.latency_ms));
+    if let Some(t2mi) = &input.t2mi {
+        key.push_str(&format!("&t2mi={}", t2mi.key()));
+    }
     let mut hasher = crate::secret_hasher();
     let mut custom = false;
     if let Some(p) = &input.passphrase {
@@ -243,7 +248,15 @@ impl SourceFactory for SrtFactory {
             aligner: TsAligner::new(),
             aligner_sync: AlignerSync::default(),
             access: self.access.clone(),
+            t2mi: self
+                .t2mi
+                .as_ref()
+                .map(|(t, slot)| gammity_core::T2miStage::new(t.pid, t.plp, Arc::clone(slot))),
         }))
+    }
+
+    fn t2mi_slot(&self) -> Option<Arc<gammity_core::T2miSlot>> {
+        self.t2mi.as_ref().map(|(_, slot)| Arc::clone(slot))
     }
 }
 
@@ -275,6 +288,8 @@ struct SrtSource {
     aligner: TsAligner,
     aligner_sync: AlignerSync,
     access: Option<PublishAccess>,
+    /// Decapsulates T2-MI before publishing; `None` without a `t2mi` setting.
+    t2mi: Option<gammity_core::T2miStage>,
 }
 
 /// How one connection ended.
@@ -540,7 +555,14 @@ impl SrtSource {
     fn handle(&mut self, payload: &Bytes, ctx: &SourceCtx) {
         let now = std::time::Instant::now();
         self.stats.bytes.add(payload.len() as u64);
+        let t2mi = &mut self.t2mi;
         self.aligner.push(payload, |run| {
+            if let Some(stage) = t2mi {
+                stage.push_chunks(run.packets(), |inner| {
+                    ctx.publish(TsChunk::new_unchecked(inner, now));
+                });
+                return;
+            }
             let data = match run {
                 Aligned::Input { offset, packets } => payload.slice(offset..offset + packets.len()),
                 // Straddles two messages (a sender that does not send whole packets).

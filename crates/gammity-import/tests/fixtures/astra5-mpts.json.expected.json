@@ -1,0 +1,166 @@
+{
+  "config": {
+    "streams": [
+      {
+        "id": "3663",
+        "inputs": [
+          {
+            "host": "192.0.2.10",
+            "id": "main",
+            "latency_ms": 3000,
+            "mode": "caller",
+            "port": 3663,
+            "type": "srt"
+          }
+        ],
+        "name": "Channel One",
+        "outputs": [
+          {
+            "address": "239.255.0.30",
+            "id": "udp",
+            "interface": "multicast",
+            "port": 1234,
+            "type": "udp"
+          }
+        ],
+        "processing": {
+          "psi": {
+            "tdt": "generate",
+            "tot": {
+              "country": "NLD",
+              "offset": "+01:00"
+            }
+          },
+          "service": {
+            "name": "Channel One",
+            "type": 1
+          },
+          "set_onid": 3663,
+          "set_pnr": 3663,
+          "set_tsid": 3663
+        }
+      },
+      {
+        "id": "3664",
+        "inputs": [
+          {
+            "host": "192.0.2.11",
+            "id": "main",
+            "latency_ms": 2000,
+            "mode": "caller",
+            "port": 3664,
+            "type": "srt"
+          }
+        ],
+        "name": "Channel Two",
+        "outputs": [
+          {
+            "address": "239.255.0.31",
+            "id": "udp",
+            "interface": "multicast",
+            "port": 1234,
+            "type": "udp"
+          }
+        ],
+        "processing": {
+          "psi": {
+            "tdt": "generate",
+            "tot": {
+              "country": "NLD",
+              "offset": "+01:00"
+            }
+          },
+          "service": {
+            "name": "Channel Two",
+            "type": 1
+          },
+          "set_onid": 3664,
+          "set_pnr": 3664,
+          "set_tsid": 3664
+        }
+      },
+      {
+        "enabled": false,
+        "id": "3665",
+        "inputs": [
+          {
+            "host": "192.0.2.12",
+            "id": "main",
+            "latency_ms": 1500,
+            "mode": "caller",
+            "port": 3665,
+            "type": "srt"
+          }
+        ],
+        "name": "Channel Three",
+        "outputs": [
+          {
+            "address": "239.255.0.32",
+            "id": "udp",
+            "interface": "multicast",
+            "port": 1234,
+            "type": "udp"
+          }
+        ],
+        "processing": {
+          "psi": {
+            "tdt": "generate",
+            "tot": {
+              "country": "NLD",
+              "offset": "+01:00"
+            }
+          },
+          "service": {
+            "name": "Channel Three",
+            "type": 1
+          },
+          "set_onid": 3665,
+          "set_pnr": 3665,
+          "set_tsid": 3665
+        }
+      }
+    ],
+    "version": 1
+  },
+  "report": [
+    {
+      "message": "input option `ua=headend` is not converted",
+      "path_in_source": "make_stream[0].input[0]",
+      "severity": "unsupported"
+    },
+    {
+      "message": "EIT feed not converted; use gammity EPG (epg.sources + streams[].epg) instead",
+      "path_in_source": "make_stream[0].input[1]",
+      "severity": "info",
+      "suggestion": "the helper that wrote the EIT into this MPTS is not needed: point an EPG source at the guide URL it read; see docs/astra-migration.md, section \"MPTS entries with an EIT helper\""
+    },
+    {
+      "message": "TOT offsets are converted to a fixed `processing.psi.tot.offset`, which does not follow daylight saving (reported once)",
+      "path_in_source": "make_stream[0]",
+      "severity": "info",
+      "suggestion": "for daylight saving use `\"offset\": \"auto\"` with `\"timezone\"` (for example `Europe/Amsterdam`) in `processing.psi.tot`"
+    },
+    {
+      "message": "input option `ua=headend` is not converted",
+      "path_in_source": "make_stream[1].input[0]",
+      "severity": "unsupported"
+    },
+    {
+      "message": "EIT feed not converted; use gammity EPG (epg.sources + streams[].epg) instead",
+      "path_in_source": "make_stream[1].input[1]",
+      "severity": "info",
+      "suggestion": "the helper that wrote the EIT into this MPTS is not needed: point an EPG source at the guide URL it read; see docs/astra-migration.md, section \"MPTS entries with an EIT helper\""
+    },
+    {
+      "message": "MPTS with 2 services is not converted",
+      "path_in_source": "make_stream[3]",
+      "severity": "unsupported",
+      "suggestion": "build the multiplex in `multiplexes[]` from single-program streams (it needs `bitrate_kbps`, `network_id` and a service per stream); see docs/multiplex.md"
+    },
+    {
+      "message": "gammity warns: http.listeners: no listener with the api role: the API and the dashboard are unreachable",
+      "path_in_source": "",
+      "severity": "warning"
+    }
+  ]
+}

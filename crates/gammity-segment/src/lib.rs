@@ -42,12 +42,14 @@ pub mod subtitles;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
 
+pub use cmaf::thumb::{ThumbError, keyframe_mp4};
 pub use cmaf::{
-    CmafSegment, CmafStore, CmafStoreConfig, Packaged, Packager, PackagerConfig, PackagerResume,
+    CmafChunk, CmafPart, CmafPartWindow, CmafSegment, CmafSegmentParts, CmafStore, CmafStoreConfig,
+    Packaged, Packager, PackagerConfig, PackagerResume, PartOutcome, PartPackaged, TrackChunk,
 };
 pub use crypto::{HlsKey, KeyDeriver, SegmentCipher};
 pub use cutter::{Cut, Cutter, CutterConfig, PTS_HZ, Part, Segment};
-pub use grab::KeyframeGrabber;
+pub use grab::{KeyframeGrabber, first_fragment};
 pub use psi::{ProgramInfo, PsiTracker};
 pub use store::{
     DEFAULT_MARGIN, LiveEdge, PART_SEGMENTS, PartWindow, SegmentParts, SegmentStore, StoreConfig,
