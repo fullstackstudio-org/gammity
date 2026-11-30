@@ -76,6 +76,7 @@ impl Src {
                 fps,
                 sar: Some((1, 1)),
                 field_order: order.unwrap_or(FieldOrder::Progressive),
+                video_codec: None,
                 pnr: Some(77),
                 service_name: Some("Source News".into()),
                 service_provider: Some("SrcProv".into()),
@@ -112,6 +113,7 @@ impl Src {
                 fps,
                 sar: Some((1, 1)),
                 field_order: FieldOrder::Progressive,
+                video_codec: None,
                 pnr: Some(77),
                 service_name: Some("Source News".into()),
                 service_provider: Some("SrcProv".into()),
@@ -248,6 +250,7 @@ pub fn capabilities() -> Capabilities {
         hwaccels: Vec::new(),
         devices: Vec::new(),
         tests: Vec::new(),
+        device_tests: Vec::new(),
         av1_ts: Av1TsMux {
             status: Av1TsStatus::Supported,
             encoder: None,

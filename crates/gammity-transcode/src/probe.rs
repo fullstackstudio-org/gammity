@@ -7,6 +7,12 @@
 //! and never hides the others; without ffmpeg, without a GPU or without `nvidia-smi` the probe
 //! still reports what is present.
 //!
+//! For the hardware pipelines (task 13.5) it also runs, per device and hardware API, a decode
+//! test for every source codec it can make a sample of (a few frames encoded in software, fed on
+//! stdin, decoded on the device and downloaded) and a filter test for the device filters the
+//! pipelines use (upload, filter, download). The selection only puts work on a device whose
+//! tests did not fail.
+//!
 //! Everything here blocks (processes, files): callers run it through [`ProbeCache`], which uses
 //! `spawn_blocking`, never on a stream worker thread.
 
@@ -248,8 +254,40 @@ pub struct Capabilities {
     pub devices: Vec<GpuDevice>,
     /// One test per device and encoder.
     pub tests: Vec<EncodeTest>,
+    /// Decode and filter tests per device (task 13.5).
+    #[serde(default)]
+    pub device_tests: Vec<DeviceTest>,
     /// AV1 in MPEG-TS.
     pub av1_ts: Av1TsMux,
+}
+
+/// What a device test checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceTestKind {
+    /// Decoding a source codec on the device, frames staying on the device.
+    Decode,
+    /// A device filter (upload, filter, download).
+    Filter,
+}
+
+/// The result of one decode or filter test on a device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeviceTest {
+    /// `nvidia:<index>` or a render node path.
+    pub device: String,
+    /// The hardware API the test used: `nvenc` stands for CUDA, `qsv` and `vaapi` for theirs.
+    pub family: EncoderFamily,
+    /// Decode or filter.
+    pub kind: DeviceTestKind,
+    /// The codec (`h264`, `hevc`, `mpeg2`) or the filter (`scale_cuda`, `vpp_qsv`, ...).
+    pub name: String,
+    /// Whether the graph ran.
+    pub ok: bool,
+    /// What went wrong: the last line ffmpeg printed, or a timeout.
+    pub error: Option<String>,
+    /// Time the test took, in milliseconds.
+    pub took_ms: u64,
 }
 
 impl Capabilities {
@@ -265,6 +303,32 @@ impl Capabilities {
         self.tests
             .iter()
             .any(|t| t.device == device && t.encoder == encoder && t.ok)
+    }
+
+    /// Whether ffmpeg lists the filter.
+    #[must_use]
+    pub fn has_filter(&self, filter: &str) -> bool {
+        self.filters.iter().any(|f| f == filter)
+    }
+
+    /// Whether ffmpeg lists the decoder.
+    #[must_use]
+    pub fn has_decoder(&self, decoder: &str) -> bool {
+        self.decoders.iter().any(|d| d.name == decoder)
+    }
+
+    /// The decode or filter test of `name` on `device` through `family`, if one ran.
+    #[must_use]
+    pub fn device_test(
+        &self,
+        device: &str,
+        family: EncoderFamily,
+        kind: DeviceTestKind,
+        name: &str,
+    ) -> Option<&DeviceTest> {
+        self.device_tests
+            .iter()
+            .find(|t| t.device == device && t.family == family && t.kind == kind && t.name == name)
     }
 
     /// Whether any device runs the encoders of `codec` in `family`.
@@ -300,6 +364,7 @@ pub fn probe(opts: &ProbeOptions) -> Capabilities {
         hwaccels: Vec::new(),
         devices: Vec::new(),
         tests: Vec::new(),
+        device_tests: Vec::new(),
         av1_ts: Av1TsMux {
             status: Av1TsStatus::Untested,
             encoder: None,
@@ -326,6 +391,7 @@ pub fn probe(opts: &ProbeOptions) -> Capabilities {
                     &mut notes,
                 );
                 caps.tests = run_tests(ffmpeg, &caps.encoders, &devices, opts.timeout);
+                caps.device_tests = run_device_tests(ffmpeg, &caps, &devices, opts.timeout);
                 caps.av1_ts = test_av1_ts(ffmpeg, &caps.encoders, opts.timeout);
             }
         },
@@ -379,14 +445,48 @@ struct Finished {
 /// Runs `program args` without a shell: no stdin, both output pipes read to a limit, killed
 /// after `timeout`.
 fn run(program: &Path, args: &[OsString], timeout: Duration) -> Result<Finished, RunError> {
+    run_with_input(program, args, None, timeout)
+}
+
+/// [`run`] with `input` written to the process's stdin (then closed) on its own thread.
+fn run_with_input(
+    program: &Path,
+    args: &[OsString],
+    input: Option<Arc<Vec<u8>>>,
+    timeout: Duration,
+) -> Result<Finished, RunError> {
     let name = program.display().to_string();
-    let mut child = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| RunError::Spawn(name, e))?;
+    let spawn = || {
+        Command::new(program)
+            .args(args)
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+    };
+    // `ETXTBSY`: the executable was just written and another thread's fork still holds it open
+    // for writing; it clears within milliseconds.
+    let mut attempt = 0;
+    let mut child = loop {
+        match spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 5 => {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            other => break other.map_err(|e| RunError::Spawn(name, e))?,
+        }
+    };
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        // A process that stops reading ends the writer with a broken pipe; it is not joined.
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = stdin.write_all(&input);
+        });
+    }
     let out = spawn_reader(child.stdout.take());
     let err = spawn_reader(child.stderr.take());
     let deadline = Instant::now() + timeout;
@@ -445,6 +545,21 @@ fn last_line(bytes: &[u8], fallback: &str) -> String {
         .find(|l| !l.is_empty())
         .unwrap_or(fallback);
     line.chars().take(200).collect()
+}
+
+/// The line of a failed test graph that names the cause: the first line ffmpeg's error
+/// patterns recognise (a device that cannot be opened, a missing encoder), else the last line.
+/// ffmpeg often ends with a generic line (`Error parsing global options`) after the real one.
+fn reason_line(bytes: &[u8], fallback: &str) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    match text
+        .lines()
+        .map(str::trim)
+        .find(|l| crate::worker::is_permanent_error(l))
+    {
+        Some(line) => line.chars().take(200).collect(),
+        None => last_line(bytes, fallback),
+    }
 }
 
 /// The version in the first line of `ffmpeg -version`.
@@ -783,7 +898,7 @@ fn run_plan(ffmpeg: &Path, plan: Plan, timeout: Duration) -> EncodeTest {
     let started = Instant::now();
     let outcome = match run(ffmpeg, &plan.args, timeout) {
         Ok(done) if done.success => Ok(()),
-        Ok(done) => Err(last_line(&done.stderr, "ffmpeg failed")),
+        Ok(done) => Err(reason_line(&done.stderr, "ffmpeg failed")),
         Err(e) => Err(e.to_string()),
     };
     EncodeTest {
@@ -795,6 +910,318 @@ fn run_plan(ffmpeg: &Path, plan: Plan, timeout: Duration) -> EncodeTest {
         error: outcome.err(),
         took_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
     }
+}
+
+/// The hardware APIs the pipelines (task 13.5) use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HwApi {
+    /// CUDA (NVDEC, CUDA filters, NVENC).
+    Cuda,
+    /// Intel Quick Sync, initialised on top of VAAPI.
+    Qsv,
+    /// VAAPI.
+    Vaapi,
+}
+
+impl HwApi {
+    /// The encoder family the API belongs to, as the tests record it.
+    pub(crate) fn family(self) -> EncoderFamily {
+        match self {
+            Self::Cuda => EncoderFamily::Nvenc,
+            Self::Qsv => EncoderFamily::Qsv,
+            Self::Vaapi => EncoderFamily::Vaapi,
+        }
+    }
+
+    /// The `-hwaccel` and `-hwaccel_output_format` value.
+    pub(crate) fn hwaccel(self) -> &'static str {
+        match self {
+            Self::Cuda => "cuda",
+            Self::Qsv => "qsv",
+            Self::Vaapi => "vaapi",
+        }
+    }
+
+    /// The upload filter (QSV needs a fixed pool).
+    pub(crate) fn upload(self) -> &'static str {
+        match self {
+            Self::Qsv => "hwupload=extra_hw_frames=64",
+            Self::Cuda | Self::Vaapi => "hwupload",
+        }
+    }
+}
+
+/// The handle of a device as the hardware APIs take it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeviceHandle<'a> {
+    /// A CUDA device index.
+    Index(u32),
+    /// A DRM render node.
+    Node(&'a str),
+}
+
+/// The options that create the device `hw` (for QSV on top of the VAAPI device `va`) and make
+/// it the device of the filter graph; `None` when the API cannot use the handle. The builder
+/// emits exactly these, so a passing probe test means the same initialisation works in the
+/// worker.
+pub(crate) fn hw_device_args(api: HwApi, device: DeviceHandle<'_>) -> Option<Vec<String>> {
+    let mut args: Vec<String> = match (api, device) {
+        (HwApi::Cuda, DeviceHandle::Index(i)) => {
+            vec!["-init_hw_device".into(), format!("cuda=hw:{i}")]
+        }
+        (HwApi::Vaapi, DeviceHandle::Node(node)) => {
+            vec!["-init_hw_device".into(), format!("vaapi=hw:{node}")]
+        }
+        (HwApi::Qsv, DeviceHandle::Node(node)) => vec![
+            "-init_hw_device".into(),
+            format!("vaapi=va:{node}"),
+            "-init_hw_device".into(),
+            "qsv=hw@va".into(),
+        ],
+        _ => return None,
+    };
+    args.extend(["-filter_hw_device".into(), "hw".into()]);
+    Some(args)
+}
+
+/// The QSV decoder of a source codec (`h264`, `hevc`, `mpeg2`).
+pub(crate) fn qsv_decoder(codec: &str) -> Option<&'static str> {
+    match codec {
+        "h264" => Some("h264_qsv"),
+        "hevc" => Some("hevc_qsv"),
+        "mpeg2" => Some("mpeg2_qsv"),
+        _ => None,
+    }
+}
+
+/// Options that decode the input on the device `hw`, frames staying on the device.
+pub(crate) fn hw_decode_args(api: HwApi, codec: Option<&str>) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "-hwaccel",
+        api.hwaccel(),
+        "-hwaccel_device",
+        "hw",
+        "-hwaccel_output_format",
+        api.hwaccel(),
+    ]
+    .map(String::from)
+    .to_vec();
+    if api != HwApi::Cuda {
+        // VAAPI and QSV decoders have fixed surface pools; leave room for the filters, the
+        // split and the encoders' look-ahead.
+        args.extend(["-extra_hw_frames".into(), "16".into()]);
+    }
+    if api == HwApi::Qsv
+        && let Some(decoder) = codec.and_then(qsv_decoder)
+    {
+        args.extend(["-c:v".into(), decoder.into()]);
+    }
+    args
+}
+
+/// The source codecs a decode test covers and the software encoder that makes the sample.
+const DECODE_SAMPLES: [(&str, &str); 3] = [
+    ("h264", "libx264"),
+    ("hevc", "libx265"),
+    ("mpeg2", "mpeg2video"),
+];
+
+/// The device filters the pipelines use, per API, with the graph that tests each (between the
+/// upload and the download).
+fn filter_checks(api: HwApi) -> &'static [(&'static str, &'static str)] {
+    match api {
+        HwApi::Cuda => &[
+            ("scale_cuda", "scale_cuda=w=320:h=180:format=nv12"),
+            ("bwdif_cuda", "bwdif_cuda=deint=all"),
+            ("yadif_cuda", "yadif_cuda=deint=all"),
+            ("pad_cuda", "pad_cuda=w=704:h=396:x=32:y=18"),
+        ],
+        HwApi::Vaapi => &[
+            ("scale_vaapi", "scale_vaapi=w=320:h=180:format=nv12"),
+            ("deinterlace_vaapi", "deinterlace_vaapi"),
+            ("pad_vaapi", "pad_vaapi=w=704:h=396:x=32:y=18"),
+        ],
+        HwApi::Qsv => &[
+            ("vpp_qsv", "vpp_qsv=w=320:h=180:format=nv12"),
+            (
+                "hwmap",
+                "hwmap=derive_device=vaapi,scale_vaapi=w=320:h=180:format=nv12,hwmap=derive_device=qsv,format=qsv",
+            ),
+        ],
+    }
+}
+
+/// The hardware APIs worth testing on a device.
+fn apis_for(device: &GpuDevice) -> Vec<(HwApi, DeviceHandle<'_>)> {
+    match (device.vendor, device.index, device.render_node.as_deref()) {
+        (GpuVendor::Nvidia, Some(i), _) => vec![(HwApi::Cuda, DeviceHandle::Index(i))],
+        (GpuVendor::Intel, _, Some(node)) => vec![
+            (HwApi::Qsv, DeviceHandle::Node(node)),
+            (HwApi::Vaapi, DeviceHandle::Node(node)),
+        ],
+        (GpuVendor::Amd | GpuVendor::Other, _, Some(node)) => {
+            vec![(HwApi::Vaapi, DeviceHandle::Node(node))]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// One planned decode or filter test.
+struct DevicePlan {
+    device: String,
+    family: EncoderFamily,
+    kind: DeviceTestKind,
+    name: String,
+    args: Vec<OsString>,
+    input: Option<Arc<Vec<u8>>>,
+}
+
+/// A few frames of each codec the build can encode in software, as MPEG-TS.
+fn make_samples(
+    ffmpeg: &Path,
+    caps: &Capabilities,
+    timeout: Duration,
+) -> Vec<(&'static str, Arc<Vec<u8>>)> {
+    DECODE_SAMPLES
+        .iter()
+        .filter(|(_, encoder)| caps.has_encoder(encoder))
+        .filter_map(|(codec, encoder)| {
+            let mut args = test_input();
+            args.extend(os(&["-c:v", encoder, "-f", "mpegts", "pipe:1"]));
+            match run(ffmpeg, &args, timeout) {
+                Ok(done) if done.success && done.stdout.first() == Some(&0x47) => {
+                    Some((*codec, Arc::new(done.stdout)))
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+fn device_plans(
+    devices: &[GpuDevice],
+    caps: &Capabilities,
+    samples: &[(&'static str, Arc<Vec<u8>>)],
+) -> Vec<DevicePlan> {
+    let mut plans = Vec::new();
+    for device in devices {
+        for (api, handle) in apis_for(device) {
+            let Some(init) = hw_device_args(api, handle) else {
+                continue;
+            };
+            let base = || {
+                let mut args = os(&["-hide_banner", "-nostdin", "-loglevel", "error"]);
+                args.extend(init.iter().map(OsString::from));
+                args
+            };
+            for (codec, sample) in samples {
+                if api == HwApi::Qsv && !qsv_decoder(codec).is_some_and(|d| caps.has_decoder(d)) {
+                    continue;
+                }
+                let mut args = base();
+                args.extend(hw_decode_args(api, Some(codec)).iter().map(OsString::from));
+                // The download fails on software frames, so a decoder that silently fell back
+                // to the CPU does not pass.
+                args.extend(os(&[
+                    "-f",
+                    "mpegts",
+                    "-i",
+                    "pipe:0",
+                    "-vf",
+                    "hwdownload,format=nv12",
+                    "-f",
+                    "null",
+                    "-",
+                ]));
+                plans.push(DevicePlan {
+                    device: device.id.clone(),
+                    family: api.family(),
+                    kind: DeviceTestKind::Decode,
+                    name: (*codec).to_owned(),
+                    args,
+                    input: Some(Arc::clone(sample)),
+                });
+            }
+            for (filter, graph) in filter_checks(api) {
+                if !caps.has_filter(filter) {
+                    continue;
+                }
+                let mut args = base();
+                // The generated picture, without the leading log options.
+                args.extend(test_input().into_iter().skip(4));
+                let vf = format!(
+                    "format=nv12,{},{graph},hwdownload,format=nv12",
+                    api.upload()
+                );
+                args.extend(os(&["-vf", &vf, "-f", "null", "-"]));
+                plans.push(DevicePlan {
+                    device: device.id.clone(),
+                    family: api.family(),
+                    kind: DeviceTestKind::Filter,
+                    name: (*filter).to_owned(),
+                    args,
+                    input: None,
+                });
+            }
+        }
+    }
+    plans
+}
+
+fn run_device_plan(ffmpeg: &Path, plan: DevicePlan, timeout: Duration) -> DeviceTest {
+    let started = Instant::now();
+    let outcome = match run_with_input(ffmpeg, &plan.args, plan.input, timeout) {
+        Ok(done) if done.success => Ok(()),
+        Ok(done) => Err(reason_line(&done.stderr, "ffmpeg failed")),
+        Err(e) => Err(e.to_string()),
+    };
+    DeviceTest {
+        device: plan.device,
+        family: plan.family,
+        kind: plan.kind,
+        name: plan.name,
+        ok: outcome.is_ok(),
+        error: outcome.err(),
+        took_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+    }
+}
+
+/// Runs the decode and filter tests; devices in parallel, the tests of one device in turn.
+fn run_device_tests(
+    ffmpeg: &Path,
+    caps: &Capabilities,
+    devices: &[GpuDevice],
+    timeout: Duration,
+) -> Vec<DeviceTest> {
+    if devices.is_empty() {
+        return Vec::new();
+    }
+    let samples = make_samples(ffmpeg, caps, timeout);
+    let mut groups: Vec<(String, Vec<DevicePlan>)> = Vec::new();
+    for plan in device_plans(devices, caps, &samples) {
+        match groups.iter_mut().find(|(d, _)| *d == plan.device) {
+            Some((_, list)) => list.push(plan),
+            None => groups.push((plan.device.clone(), vec![plan])),
+        }
+    }
+    let results: Vec<Vec<DeviceTest>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = groups
+            .into_iter()
+            .map(|(_, plans)| {
+                scope.spawn(move || {
+                    plans
+                        .into_iter()
+                        .map(|plan| run_device_plan(ffmpeg, plan, timeout))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_default())
+            .collect()
+    });
+    results.into_iter().flatten().collect()
 }
 
 /// Test-muxes a few AV1 frames into MPEG-TS (AD-64).
@@ -895,6 +1322,7 @@ impl ProbeCache {
                     hwaccels: Vec::new(),
                     devices: Vec::new(),
                     tests: Vec::new(),
+                    device_tests: Vec::new(),
                     av1_ts: Av1TsMux {
                         status: Av1TsStatus::Untested,
                         encoder: None,

@@ -21,7 +21,9 @@ use gammity_core::{
 };
 use gammity_ts::psi::pmt::{PmtStream, StreamKind};
 
-use crate::command::{SourceAudio, SourceFacts, SourceSubtitle, SourceTracks, SubtitleKind};
+use crate::command::{
+    SourceAudio, SourceCodec, SourceFacts, SourceSubtitle, SourceTracks, SubtitleKind,
+};
 use crate::manager::TranscoderManager;
 
 /// A source stream as the manager sees it.
@@ -61,11 +63,13 @@ pub fn facts_from_psi(psi: &AnalyzerPsi, pnr: Option<u16>) -> Option<SourceFacts
     };
     let pmt = &entry.pmt;
     let mut tracks = SourceTracks::default();
+    let mut video_codec = None;
     for stream in &pmt.streams {
         match stream.kind() {
             StreamKind::Video => {
                 if tracks.video_pid.is_none() {
                     tracks.video_pid = Some(stream.pid);
+                    video_codec = Some(source_codec(stream.codec()));
                 }
             }
             StreamKind::Audio => tracks.audio.push(SourceAudio {
@@ -86,9 +90,21 @@ pub fn facts_from_psi(psi: &AnalyzerPsi, pnr: Option<u16>) -> Option<SourceFacts
     }
     Some(SourceFacts {
         pnr: Some(pmt.program_number),
+        video_codec,
         tracks: Some(tracks),
         ..SourceFacts::default()
     })
+}
+
+/// The decoder-relevant codec of a PMT video stream.
+fn source_codec(codec: gammity_ts::psi::pmt::Codec) -> SourceCodec {
+    use gammity_ts::psi::pmt::Codec;
+    match codec {
+        Codec::Mpeg1Video | Codec::Mpeg2Video => SourceCodec::Mpeg2,
+        Codec::H264 => SourceCodec::H264,
+        Codec::Hevc => SourceCodec::Hevc,
+        _ => SourceCodec::Other,
+    }
 }
 
 /// The ISO 639-2 code of a stream, if it is three lowercase ASCII letters.

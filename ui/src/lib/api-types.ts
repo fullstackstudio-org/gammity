@@ -590,6 +590,8 @@ export interface Capabilities {
   av1_ts: Av1TsMux;
   /** Decoders, as `ffmpeg -decoders` lists them. */
   decoders: CodecEntry[];
+  /** Decode and filter tests per device (task 13.5). */
+  device_tests?: DeviceTest[];
   /** GPUs. */
   devices: GpuDevice[];
   /** Encoders, as `ffmpeg -encoders` lists them. */
@@ -1068,6 +1070,27 @@ export interface DescriptorInfo {
   /** Descriptor tag. */
   tag: number;
 }
+
+/** The result of one decode or filter test on a device. */
+export interface DeviceTest {
+  /** `nvidia:<index>` or a render node path. */
+  device: string;
+  /** What went wrong: the last line ffmpeg printed, or a timeout. */
+  error?: string | null;
+  /** The hardware API the test used: `nvenc` stands for CUDA, `qsv` and `vaapi` for theirs. */
+  family: EncoderFamily;
+  /** Decode or filter. */
+  kind: DeviceTestKind;
+  /** The codec (`h264`, `hevc`, `mpeg2`) or the filter (`scale_cuda`, `vpp_qsv`, ...). */
+  name: string;
+  /** Whether the graph ran. */
+  ok: boolean;
+  /** Time the test took, in milliseconds. */
+  took_ms: number;
+}
+
+/** What a device test checked. */
+export type DeviceTestKind = "decode" | "filter";
 
 /** One archive in `GET /dvr`. */
 export interface DvrArchiveEntry {

@@ -7,10 +7,12 @@ stream through an input of type `transcode`.
 
 > Status: this page describes the configuration, the capability probe (task 13.1), the ffmpeg command
 > builder for software video pipelines (task 13.2) and its audio, track mapping, ancillary track and
-> identity part (task 13.3), and the process supervision with the `transcode` source (task 13.4): transcoders run
-> and their renditions are streams. Workers run the software pipeline; `hw` other than `auto`/`none` still runs on
-> the CPU (the status says so) until the hardware pipelines arrive. Hardware paths are tested against fake ffmpeg
-> scripts only and are **untested on hardware**: nothing here has run on a real GPU yet.
+> identity part (task 13.3), the process supervision with the `transcode` source (task 13.4), and the hardware
+> pipelines for NVENC/CUDA, QSV, VAAPI and AMF (task 13.5): transcoders run and their renditions are streams.
+> **Every hardware family is untested on real hardware**: the command lines are checked against the option tables
+> of the ffmpeg 8.0 filters and encoders and against fake probe scripts, and the VAAPI failure path ran on a render
+> node without a working driver, but no GPU has encoded a frame for gammity yet. A family loses this label when a
+> confirmed run is recorded in [testing.md](testing.md#hardware-transcoding-on-real-gpus).
 
 Without ffmpeg (or without a hardware device) nothing else stops: the transcoder is `unavailable` and every
 other stream keeps running. See [examples/transcode.json](../examples/transcode.json).
@@ -295,10 +297,186 @@ VAAPI and AMF on AMD. It also test-muxes AV1 into MPEG-TS (AD-64): `supported`, 
   others. Without a GPU, without `nvidia-smi` or without ffmpeg the probe still reports what is present.
 - It runs on a blocking thread, never on a stream worker. The result is cached for the life of the process
   and probed again when `settings.ffmpeg_path` changes or on request.
-- Hardware decoding is not probed yet; that comes with the hardware pipelines (13.5).
+- For the hardware pipelines it also runs, per device and hardware API (CUDA, QSV, VAAPI), a decode test for
+  every source codec it can make a sample of (five frames of H.264, HEVC and MPEG-2 encoded in software, fed on
+  stdin, decoded on the device and downloaded; a decoder that silently fell back to the CPU fails the download)
+  and a filter test for the device filters the pipelines use (`scale_cuda`, `bwdif_cuda`, `yadif_cuda`,
+  `pad_cuda`, `scale_vaapi`, `deinterlace_vaapi`, `pad_vaapi`, `vpp_qsv`, and the VAAPI interop of QSV).
+- A failed test records the line that names the cause (the first line ffmpeg's device and encoder error patterns
+  recognise), not the generic last line ffmpeg prints after it.
 
 `GET /api/v1/transcoding/capabilities` returns the cached result; `POST /api/v1/transcoding/capabilities/refresh`
 probes again. Fields: `ffmpeg` (`path`, `version`, `error`), `encoders` and `decoders` (`name`, `kind`,
 `description`, as ffmpeg lists them), `filters`, `hwaccels`, `devices` (`id`, `vendor`, `name`, `memory_mb`,
 `driver`, `render_node`, `note`), `tests` (`device`, `family`, `codec`, `encoder`, `ok`, `error`, `took_ms`),
-`av1_ts`, `probed_at_ms` and `took_ms`. Compare `encoders` with `ffmpeg -hide_banner -encoders` by hand to check it.
+`device_tests` (`device`, `family` (`nvenc` stands for CUDA), `kind` (`decode` or `filter`), `name` (codec or
+filter), `ok`, `error`, `took_ms`), `av1_ts`, `probed_at_ms` and `took_ms`. Compare `encoders` with `ffmpeg -hide_banner -encoders` by hand to check it.
+
+## Hardware pipelines (task 13.5)
+
+> **Untested on real hardware.** NVENC/CUDA, QSV, VAAPI and AMF: every family below is built from the ffmpeg 8.0
+> documentation and sources of its filters and encoders, golden-tested and checked against fake probe scripts. The
+> VAAPI failure path ran for real on a render node without a working VAAPI driver. Until a confirmed run on a GPU is
+> recorded in [testing.md](testing.md#hardware-transcoding-on-real-gpus), treat a hardware transcoder as a
+> configuration to try, not one that is known to work.
+
+A hardware pipeline keeps the frames on the GPU from decoding to encoding (AD-60). The command builder has one graph
+per family; frames go through system memory only where a step has no device version, and the transcoder status lists
+every such copy in `sw_hops`.
+
+### Which pipeline runs
+
+The supervisor picks the pipeline from the probe each time it starts a worker:
+
+- `hw: "none"` runs on the CPU. `hw: "auto"` (the default) tries NVENC, QSV, VAAPI and AMF in that order and falls
+  back to the CPU, with a note that says why. An explicit family (`nvenc`, `qsv`, `vaapi`, `amf`) must work, or the
+  transcoder is `failed` with the reason (the probe's error line for the device), retried every 60 s.
+- A device is usable when it matches `device` (an index for NVIDIA, a render node such as `/dev/dri/renderD128` for
+  the others, `auto` for the first device that works; placement by free sessions and memory follows with the GPU
+  manager, task 13.6), the probe's encoder test passed for at least one rendition's codec, and the family's device
+  scaler is in the build and did not fail its test on that device.
+- Renditions the device cannot encode run on the CPU in the same process (a mixed ladder): MPEG-2 (CPU only,
+  AD-59), AV1 (hardware AV1 encoders come with task 13.10), 10-bit H.264, interlaced output with a size change
+  (the device scalers are not field-aware) or on VAAPI and AMF (no interlaced encoding), MBAFF, and a codec whose
+  encoder test failed on the device. The rendition's status notes say so.
+- `open_gop` needs a software encoder: with `hw: "auto"` such a transcoder runs on the CPU.
+- Decoding (`decode`): `sw` decodes on the CPU and uploads once. `auto` decodes on the device when the probe's
+  decode test of the source codec passed on it, else on the CPU (no test for the codec, a failed test, an unknown
+  codec, a codec without a hardware decoder such as MPEG-4 part 2, or QSV without the QSV decoder). `hw` decodes on
+  the device and fails when its test failed or the codec has no hardware decoder. The source codec comes from the
+  PMT (H.264, HEVC, MPEG-1/2 video).
+
+### The graphs
+
+All families create the device once (`-init_hw_device`, named `hw`) and make it the device of the filter graph
+(`-filter_hw_device hw`). With hardware decoding the decoder writes device frames (`-hwaccel <api> -hwaccel_device hw
+-hwaccel_output_format <api>`); with software decoding the graph starts with `format=nv12` (or `p010le` when a device
+rendition is 10-bit) and one `hwupload`. Then, on the device: crop, deinterlace, split, and per rendition frame rate,
+pixel aspect, the resize strategy and the output pixel format, then the encoder.
+
+| Step | NVIDIA (CUDA) | Intel QSV | VAAPI | AMD AMF |
+| --- | --- | --- | --- | --- |
+| Device | `-init_hw_device cuda=hw:<index>` | `vaapi=va:<node>`, `qsv=hw@va` | `vaapi=hw:<node>` | VAAPI on the card's node |
+| Decode | NVDEC (`-hwaccel cuda`) | `-hwaccel qsv` with `h264_qsv`, `hevc_qsv`, `mpeg2_qsv` | `-hwaccel vaapi` | `-hwaccel vaapi` |
+| Crop | `crop` (moves the frame's crop fields) then a `scale_cuda` with `passthrough=0` applies it | `vpp_qsv=cw:ch:cx:cy` before the split | `crop`, applied by the next `scale_vaapi` | as VAAPI |
+| Deinterlace | `bwdif_cuda`, else `yadif_cuda` (same `mode`, `parity`, `deint` as on the CPU) | `vpp_qsv=deinterlace=2:rate=frame\|field` | `deinterlace_vaapi=rate=frame\|field:auto=0\|1` | as VAAPI |
+| `scale`, one side set | `scale_cuda` (`-2` keeps the aspect) | `vpp_qsv` (`w`/`h` computed even) | `scale_vaapi` | as VAAPI |
+| `fit` | `scale_cuda` with `force_original_aspect_ratio=decrease`, `pad_cuda` | via VAAPI (`hwmap`, no copy): `scale_vaapi` + `pad_vaapi` | `scale_vaapi` + `pad_vaapi` | as VAAPI |
+| `crop` (strategy) | `scale_cuda` (`increase`), `crop`, `scale_cuda` | via VAAPI: `scale_vaapi`, `crop`, `scale_vaapi` | `scale_vaapi`, `crop`, `scale_vaapi` | as VAAPI |
+| Pixel format | the scaler's `format=nv12\|p010le` | `vpp_qsv` / `scale_vaapi` `format` | `scale_vaapi` `format` | `scale_vaapi` `format`, then `hwdownload` |
+| Encoders | `h264_nvenc`, `hevc_nvenc` | `h264_qsv`, `hevc_qsv` | `h264_vaapi`, `hevc_vaapi` | `h264_amf`, `hevc_amf` |
+
+The generic `crop` filter on hardware frames only records the crop in the frame; `scale_cuda` and the VAAPI filters
+read it as their input region (checked in the ffmpeg 8.0 sources), so every device chain has a scaler after a crop.
+A chain without a size change still ends in a format-only scaler, which sets the encoder's pixel format. `fps`,
+`setsar` and `setfield` work on device frames as they are.
+
+**AMF** encodes from system memory on Linux (ffmpeg 8.0 `amfenc.c` takes `nv12`, `yuv420p` and `p010` there, no
+VAAPI frames), so the family decodes and filters through VAAPI on the card's render node and downloads each rendition
+once before its encoder; with software decoding the whole graph runs on the CPU and only the encoder is on the card.
+The AMF runtime picks its own adapter; on a machine with several AMD cards set `device` to the node of the card AMF
+uses. The default for AMD cards is the VAAPI family, which `hw: "auto"` tries before AMF.
+
+**Mixed ladders.** With hardware decoding, the renditions encoded on the CPU share one `hwdownload` (after a device
+format conversion to `nv12`, or `p010le` when one of them is 10-bit), then a split. With software decoding the graph
+splits in system memory before the upload, so the CPU renditions never touch the device (each side deinterlaces on
+its own).
+
+### Copies to system memory (`sw_hops`)
+
+A full-device path has no `hwdownload` and no `hwupload`; the goldens assert that for every case without hops.
+These steps copy frames and are listed in the status:
+
+| Stage | When | What happens |
+| --- | --- | --- |
+| `decode` | software decoding (decode `sw`, no hardware decoder or no passing decode test for the source codec) | decode on the CPU, one `hwupload` |
+| `deinterlace` | hardware decoding and no device deinterlacer in the build | download, `bwdif` (or `yadif`), upload; with software decoding the CPU deinterlacer runs before the upload instead (no extra copy) |
+| `pad` | `fit` and no device pad for the format (`pad_cuda` has no P010, so 10-bit `fit` on NVIDIA always pads on the CPU; a build without `pad_cuda` or `pad_vaapi`) | download, `pad`, upload, per rendition |
+| `resize` | QSV `fit` or `crop` and a build without `scale_vaapi`, `pad_vaapi` or `hwmap` | download, `scale` (and `pad` or `crop`), upload, per rendition |
+| `cpu_renditions` | a mixed ladder with hardware decoding | one download shared by the CPU renditions |
+| `encode` | AMF | one download per rendition before the encoder |
+
+### Encoder options per family
+
+Every setting of task 13.2 is mapped; a setting a family cannot honour is either an error that names it or a note on
+the rendition.
+
+| Setting | NVENC | QSV | VAAPI | AMF |
+| --- | --- | --- | --- | --- |
+| `preset` (`p1`..`p7`, or the x264 names mapped onto that scale) | `-preset p1`..`p7` (default `p4`) | `veryfast`..`veryslow` (default `medium`) | `-compression_level` 7..1 (driver default when unset) | `-quality speed\|balanced\|quality` |
+| `profile` | as set; `main10` for 10-bit HEVC | as set; `main10` | `baseline` becomes `constrained_baseline`; `main10` | `baseline` becomes `constrained_baseline`; `main10` |
+| `level` | as set (`4.1`) | number (`41` for H.264 4.1, `123` for HEVC 4.1) | as set | as set |
+| `rc: cbr` with HRD | `-rc cbr`, `-cbr_padding 1` (filler data, buffering-period SEI) | `maxrate` equal to `b` (CBR) | `-rc_mode CBR` (HRD parameters, timing SEI on H.264) | `-rc cbr -enforce_hrd 1 -filler_data 1` |
+| `rc: vbr` | `-rc vbr`, `maxrate`, `bufsize` | `b`, `maxrate` when it differs from `b` | `-rc_mode VBR` | `-rc vbr_peak` (with a peak) or `vbr_latency` |
+| `rc: crf` | `-rc vbr -cq <crf> -b 0` (a peak rate caps it) | `-global_quality` (ICQ; with a peak QVBR) | `-rc_mode CQP -qp <crf>`; with a peak: error | `-rc cqp -qp_i/-qp_p/-qp_b`; with a peak: error |
+| `b_frames` | `-bf` | `-bf` | `-bf` | `-bf` (H.264); HEVC: error |
+| `refs` | `-refs` | `-refs` | not applied (note): the driver decides | `-refs` |
+| `interlace` | `-flags +ildct` (field encoding where the GPU has it; order from `setfield`); MBAFF: CPU | `-flags +ildct`; MBAFF: CPU | CPU | CPU |
+| 10-bit | HEVC (`p010le`); H.264: CPU | HEVC; H.264: CPU | HEVC; H.264: CPU | HEVC; H.264: CPU |
+| GOP, forced IDR at the grid, no scene cuts | `-g`, `-force_key_frames`, `-forced-idr 1`, `-no-scenecut 1` | `-g`, `-force_key_frames`, `-forced_idr 1`, `-adaptive_i 0 -adaptive_b 0` | `-g`, `-force_key_frames` (a forced keyframe is always an IDR, VAAPI has no scene detection) | `-g`, `-force_key_frames`, `-forced_idr 1` |
+| `open_gop` | CPU only | CPU only | CPU only | CPU only |
+| `encoder_options` | last, scoped to the stream, as on the CPU | same | same | same |
+
+Hardware AV1 (`av1_nvenc`, `av1_qsv`, `av1_vaapi`) is not used yet: AV1 renditions are encoded with SVT-AV1 on the
+CPU until task 13.10.
+
+### Status
+
+`GET /api/v1/transcoders/{id}` shows the pipeline of the running (or last) command: `hw` (`none` or the family),
+`device` (`nvidia:0`, a render node), `decoder` (`software`, `cuda`, `vaapi`, `qsv (h264_qsv)`) and `sw_hops` (one
+line per copy, for example `decode: decoded on the CPU and uploaded once (the source codec is not known)`). `notes`
+says why `hw: "auto"` skipped a family or fell back to the CPU, why the source is decoded in software and which
+renditions run on the CPU; a rendition's `notes` repeat that and list settings that were not applied.
+
+### Driver and permission setup
+
+gammity only needs to see the device nodes and the vendor's user-space libraries; ffmpeg does the rest. Check with
+`GET /api/v1/transcoding/capabilities` after `POST /api/v1/transcoding/capabilities/refresh`: the device must be in
+`devices` and its tests in `tests` and `device_tests` must pass.
+
+- **NVIDIA (NVENC, NVDEC, CUDA filters).** The proprietary driver with its `libcuda`, `libnvcuvid` and
+  `libnvidia-encode` libraries, and `nvidia-smi` in `PATH` (the probe finds the GPUs with it; without it the card is
+  listed but not tested). ffmpeg needs `--enable-ffnvcodec` (NVENC, NVDEC) and, for `scale_cuda`, `bwdif_cuda` and
+  `pad_cuda`, `--enable-cuda-llvm` or `--enable-cuda-nvcc`. The gammity user needs read and write access to
+  `/dev/nvidia*` (usually world-accessible). Consumer cards limit concurrent NVENC sessions (the probe's test fails
+  with `OpenEncodeSessionEx failed` when they are used up).
+- **Intel QSV.** The `intel-media-va-driver` (iHD, Broadwell and newer) and oneVPL (`libvpl` with the GPU runtime
+  `libmfx-gen1` or `intel-media-sdk` for older chips); ffmpeg with `--enable-libvpl` (or `--enable-libmfx`) and
+  `--enable-vaapi`. The gammity user must be in the `render` group (the group of `/dev/dri/renderD*`).
+- **VAAPI (Intel, AMD).** Intel: `intel-media-va-driver` (iHD) or `i965-va-driver` for old chips; AMD: Mesa's
+  `mesa-va-drivers` (radeonsi). `LIBVA_DRIVER_NAME` selects a driver when the automatic choice is wrong. `vainfo
+  --display drm --device /dev/dri/renderD128` lists the profiles and entry points. The gammity user must be in the
+  `render` group.
+- **AMD AMF.** The AMF runtime of AMD's proprietary user-space stack (`amdgpu-pro` components, `libamfrt64`) next to
+  the open kernel driver, and ffmpeg with `--enable-amf`; the VAAPI part needs Mesa's VAAPI driver as above.
+- **systemd.** The unit runs as an unprivileged user: add it to `render` (and `video` on older distributions) with
+  `SupplementaryGroups=render video`. `PrivateDevices=yes` hides `/dev/dri` and `/dev/nvidia*`; use
+  `DeviceAllow=/dev/dri/renderD128 rw` (and `DeviceAllow=char-nvidia* rw` for NVIDIA) instead.
+- **Containers.** Docker or Podman: `--device /dev/dri/renderD128` and `--group-add $(stat -c %g
+  /dev/dri/renderD128)` for QSV, VAAPI and AMF; NVIDIA through the NVIDIA Container Toolkit with `--gpus all` and
+  `NVIDIA_DRIVER_CAPABILITIES=compute,video,utility` (the `video` capability brings NVENC and NVDEC). Kubernetes:
+  the vendor's device plugin (`nvidia.com/gpu`, `gpu.intel.com/i915`, `amd.com/gpu`). The image needs the same
+  user-space libraries and an ffmpeg built with the family's options.
+
+### Limits
+
+- Hardware decoding of interlaced H.264 is not available on every chip; the decode test uses progressive frames, so
+  such a source may fail at run time on the device. Set `decode: "sw"` for it.
+- QSV deinterlaces by the frames' field flags: `deinterlace: "on"` and `"adaptive"` behave the same.
+- The 10-bit encode is not probed separately: a device whose HEVC test passed is assumed to encode 10-bit HEVC.
+- `device: "auto"` takes the first device that works; spreading ladders over GPUs by free sessions and moving
+  renditions off a full GPU are task 13.6 (`on_full`, `settings.transcoding.gpus[]`).
+
+Tests: `crates/gammity-transcode/tests/hw_goldens.rs` with `tests/common/hw_matrix.rs` writes
+`tests/goldens/hw.golden` (full command lines of curated cases: each family's full-device ladder, crop and
+deinterlace, interlaced output, mixed ladders with hardware and software decoding, missing deinterlacer, pad and
+VAAPI filters, AMF with both decoders) and `tests/goldens/hw_matrix.golden` (the device part of every family x codec
+x deinterlace off/frame/field x resize strategy x 8/10-bit x ladder of 1 and 3, 216 cases). It asserts that no case
+without hops copies frames, that every copy is reported, that every graph is wired label by label, that 10-bit gets
+P010 and `main10`, and that forced keyframes and the scene-cut switches are present; and it tests the selection:
+the `auto` order, explicit families without a device, a filter missing in the build or failing on the device, a
+source codec without a hardware decoder, and renditions that fall back to the CPU. `tests/probe.rs` checks the decode
+and filter tests with the fake ffmpeg (the sample arrives on stdin; failing QSV decoding and a failing `pad_cuda` are
+recorded) and the selection from a fake probe. `tests/hw_real.rs` runs on a machine with a render node and ffmpeg:
+with a working VAAPI driver it runs the VAAPI command and checks the output; without one (the test VM) it checks the
+failure path with the real ffmpeg (skipped with a message when there is no render node).

@@ -74,6 +74,10 @@ struct Rig {
 
 impl Rig {
     fn new(mode: FakeMode, timing: Timing) -> Self {
+        Self::with_caps(mode, timing, testing::capabilities())
+    }
+
+    fn with_caps(mode: FakeMode, timing: Timing, caps: gammity_transcode::Capabilities) -> Self {
         let launcher = FakeLauncher::new(mode);
         let sources = TestSources::new();
         let bus = sources.add("src", Some(testing::facts()));
@@ -83,7 +87,7 @@ impl Rig {
         opts.launcher = Arc::new(launcher.clone());
         opts.events = Some(events);
         opts.timing = timing;
-        opts.capabilities = Some(Arc::new(testing::capabilities()));
+        opts.capabilities = Some(Arc::new(caps));
         let mgr = TranscoderManager::new(opts);
         let n = RIGS.fetch_add(1, Ordering::Relaxed);
         let data_dir = std::env::temp_dir().join(format!("gmt-{}-{n}", std::process::id()));
@@ -302,6 +306,113 @@ async fn a_device_error_is_a_permanent_failure_retried_later() {
         .await;
     assert!(rig.launcher.launches().len() > before);
     assert!(!rig.mgr.restart("nope"));
+    rig.finish().await;
+}
+
+/// The fake capabilities plus an NVIDIA card whose probe tests passed (no decode tests: the
+/// source codec of the test source is not known anyway).
+fn nvidia_caps() -> gammity_transcode::Capabilities {
+    use gammity_transcode::probe::{CodecEntry, CodecKind, EncodeTest, EncoderFamily, GpuDevice};
+    let mut caps = testing::capabilities();
+    for name in ["h264_nvenc", "hevc_nvenc"] {
+        caps.encoders.push(CodecEntry {
+            name: name.into(),
+            kind: CodecKind::Video,
+            description: String::new(),
+        });
+        caps.tests.push(EncodeTest {
+            device: "nvidia:0".into(),
+            family: EncoderFamily::Nvenc,
+            codec: name[..4].into(),
+            encoder: name.into(),
+            ok: true,
+            error: None,
+            took_ms: 1,
+        });
+    }
+    caps.filters
+        .extend(["scale_cuda", "bwdif_cuda", "pad_cuda", "hwupload"].map(String::from));
+    caps.devices.push(GpuDevice {
+        id: "nvidia:0".into(),
+        vendor: gammity_transcode::GpuVendor::Nvidia,
+        name: Some("NVIDIA T4".into()),
+        index: Some(0),
+        render_node: None,
+        memory_mb: Some(15360),
+        driver: None,
+        source: "nvidia-smi".into(),
+        note: None,
+    });
+    caps
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_explicit_gpu_family_without_a_device_fails_with_the_reason() {
+    let rig = Rig::new(FakeMode::Echo, timing());
+    let mut t = transcoder("t1", 3000);
+    t["hw"] = json!("vaapi");
+    rig.apply(&config(&[t], 8));
+    let _lease = rig.mgr.subscribe("t1", "hd").unwrap();
+    rig.until("failed", |r| r.state("t1") == TranscoderState::Failed)
+        .await;
+    let status = rig.mgr.status("t1").unwrap();
+    let reason = status.reason.unwrap();
+    assert!(reason.contains("hw \"vaapi\" cannot run"), "{reason}");
+    assert!(
+        rig.launcher.launches().is_empty(),
+        "no worker without a device"
+    );
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gpu_transcoder_runs_the_hardware_command_and_reports_the_pipeline() {
+    let rig = Rig::with_caps(FakeMode::Echo, timing(), nvidia_caps());
+    let mut t = transcoder("t1", 3000);
+    t["hw"] = json!("nvenc");
+    t["device"] = json!("0");
+    rig.apply(&config(&[t], 8));
+    let _lease = rig.mgr.subscribe("t1", "hd").unwrap();
+    rig.until("running", |r| r.state("t1") == TranscoderState::Running)
+        .await;
+    let launch = rig.launcher.launches().pop().unwrap();
+    assert!(
+        launch.args.iter().any(|a| a == "h264_nvenc"),
+        "{:?}",
+        launch.args
+    );
+    assert!(launch.args.iter().any(|a| a == "cuda=hw:0"));
+    let status = rig.mgr.status("t1").unwrap();
+    assert_eq!(status.hw.as_deref(), Some("nvenc"));
+    assert_eq!(status.device.as_deref(), Some("nvidia:0"));
+    // The test source's codec is not known: decoded in software, uploaded once.
+    assert_eq!(status.decoder.as_deref(), Some("software"));
+    assert_eq!(status.sw_hops.len(), 1, "{:?}", status.sw_hops);
+    assert!(status.sw_hops[0].starts_with("decode"));
+    assert!(
+        status
+            .notes
+            .iter()
+            .any(|n| n.contains("decoded in software")),
+        "{:?}",
+        status.notes
+    );
+    assert_eq!(status.renditions[0].encoder.as_deref(), Some("h264_nvenc"));
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hw_auto_without_a_gpu_runs_on_the_cpu() {
+    let rig = Rig::new(FakeMode::Echo, timing());
+    rig.apply(&config(&[transcoder("t1", 3000)], 8));
+    let _lease = rig.mgr.subscribe("t1", "hd").unwrap();
+    rig.until("running", |r| r.state("t1") == TranscoderState::Running)
+        .await;
+    let status = rig.mgr.status("t1").unwrap();
+    assert_eq!(status.hw.as_deref(), Some("none"));
+    assert_eq!(status.decoder.as_deref(), Some("software"));
+    assert!(status.sw_hops.is_empty());
+    assert_eq!(status.renditions[0].encoder.as_deref(), Some("libx264"));
     rig.finish().await;
 }
 

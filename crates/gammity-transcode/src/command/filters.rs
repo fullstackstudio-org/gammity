@@ -48,7 +48,7 @@ pub(super) fn shared_chain(
 }
 
 /// `crop=w:h:x:y` after checking that the area is even-sized and inside the source.
-fn crop_filter(crop: &Crop, source: &SourceFacts) -> Result<String, BuildError> {
+pub(super) fn crop_filter(crop: &Crop, source: &SourceFacts) -> Result<String, BuildError> {
     if [crop.x, crop.y, crop.width, crop.height]
         .iter()
         .any(|v| v % 2 != 0)
@@ -78,11 +78,11 @@ fn crop_filter(crop: &Crop, source: &SourceFacts) -> Result<String, BuildError> 
     ))
 }
 
-struct DeintPlan {
+pub(super) struct DeintPlan {
     /// `all` or `interlaced`.
-    deint: &'static str,
+    pub deint: &'static str,
     /// `tff`, `bff` or `auto`.
-    parity: &'static str,
+    pub parity: &'static str,
 }
 
 /// What the deinterlacer does for the configured mode and the source facts (`None`: nothing).
@@ -90,7 +90,7 @@ struct DeintPlan {
 /// `auto` follows the source: progressive stays untouched, a known field order is deinterlaced
 /// frame by frame with that parity, and an unknown source is deinterlaced adaptively, which
 /// leaves frames the decoder did not flag as interlaced alone.
-fn deinterlace_plan(mode: Deinterlace, order: FieldOrder) -> Option<DeintPlan> {
+pub(super) fn deinterlace_plan(mode: Deinterlace, order: FieldOrder) -> Option<DeintPlan> {
     let parity = match order {
         FieldOrder::Tff => "tff",
         FieldOrder::Bff => "bff",
@@ -110,7 +110,7 @@ fn deinterlace_plan(mode: Deinterlace, order: FieldOrder) -> Option<DeintPlan> {
 }
 
 /// `bwdif` where the build has it, else `yadif`.
-fn deinterlacer(caps: &Capabilities) -> Result<&'static str, BuildError> {
+pub(super) fn deinterlacer(caps: &Capabilities) -> Result<&'static str, BuildError> {
     for name in ["bwdif", "yadif"] {
         if caps.filters.iter().any(|f| f == name) {
             return Ok(name);
@@ -229,7 +229,7 @@ pub(super) fn rendition_chain(spec: &ChainSpec<'_>) -> Result<Vec<String>, Build
 }
 
 /// The sample aspect ratio of the output: `sar`, or derived from `dar`, or square pixels.
-fn output_sar(spec: &ChainSpec<'_>, both: bool) -> Result<(u32, u32), BuildError> {
+pub(super) fn output_sar(spec: &ChainSpec<'_>, both: bool) -> Result<(u32, u32), BuildError> {
     if let Some(text) = spec.sar {
         return parse_ratio(spec.rendition, text);
     }
@@ -253,6 +253,13 @@ fn output_sar(spec: &ChainSpec<'_>, both: bool) -> Result<(u32, u32), BuildError
 /// the aspect of the output. `sar` is evaluated by ffmpeg per frame, so a source whose aspect
 /// is not known here is still handled; for a square source it is a pass-through.
 fn pixel_aspect_stage(out: (u32, u32), source: Option<(u32, u32)>, interl: &str) -> Option<String> {
+    let factor = aspect_factor(out, source)?;
+    Some(format!("scale=w=trunc({factor}/2)*2:h=ih{interl}"))
+}
+
+/// The width expression that brings source pixels onto the output's pixel grid, or `None` when
+/// the source already has the output's aspect. Device scalers (task 13.5) use it too.
+pub(super) fn aspect_factor(out: (u32, u32), source: Option<(u32, u32)>) -> Option<String> {
     if let Some((n, d)) = source {
         // A missing aspect (0:1 or 1:0) counts as square.
         let (n, d) = if n == 0 || d == 0 { (1, 1) } else { (n, d) };
@@ -260,12 +267,11 @@ fn pixel_aspect_stage(out: (u32, u32), source: Option<(u32, u32)>, interl: &str)
             return None;
         }
     }
-    let factor = if out == (1, 1) {
+    Some(if out == (1, 1) {
         "iw*sar".to_owned()
     } else {
         format!("iw*sar*{}/{}", out.1, out.0)
-    };
-    Some(format!("scale=w=trunc({factor}/2)*2:h=ih{interl}"))
+    })
 }
 
 fn reduce(n: u64, d: u64) -> (u32, u32) {
@@ -295,7 +301,7 @@ pub(super) fn parse_ratio(rendition: &str, text: &str) -> Result<(u32, u32), Bui
 }
 
 /// `#rrggbb` to a number.
-fn parse_color(rendition: &str, text: &str) -> Result<u32, BuildError> {
+pub(super) fn parse_color(rendition: &str, text: &str) -> Result<u32, BuildError> {
     text.strip_prefix('#')
         .filter(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
         .and_then(|hex| u32::from_str_radix(hex, 16).ok())

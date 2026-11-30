@@ -379,6 +379,7 @@ pub fn capabilities() -> Capabilities {
         hwaccels: Vec::new(),
         devices: Vec::new(),
         tests: Vec::new(),
+        device_tests: Vec::new(),
         av1_ts: Av1TsMux {
             status: Av1TsStatus::Untested,
             encoder: None,

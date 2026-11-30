@@ -34,9 +34,11 @@ pub(super) struct EncodePlan {
     pub chain: Vec<String>,
     /// The output options of the video stream (without `-map`).
     pub args: Vec<String>,
+    /// What the builder decided about this rendition's video (for the status).
+    pub notes: Vec<super::BuildNote>,
 }
 
-fn encoder_name(codec: VideoCodec) -> &'static str {
+pub(super) fn encoder_name(codec: VideoCodec) -> &'static str {
     match codec {
         VideoCodec::H264 => "libx264",
         VideoCodec::Hevc => "libx265",
@@ -47,22 +49,22 @@ fn encoder_name(codec: VideoCodec) -> &'static str {
 
 /// Adds `-name:v value`.
 #[allow(clippy::needless_pass_by_value)] // call sites pass numbers and strings alike
-fn opt(args: &mut Vec<String>, name: &str, value: impl ToString) {
+pub(super) fn opt(args: &mut Vec<String>, name: &str, value: impl ToString) {
     args.push(format!("-{name}:v"));
     args.push(value.to_string());
 }
 
 /// The rate-control numbers of a rendition, in kbit/s and kbit.
-struct Rate {
-    mode: RateControl,
-    bitrate: Option<u32>,
-    min: Option<u32>,
-    max: Option<u32>,
-    buffer: Option<u32>,
-    crf: Option<u32>,
+pub(super) struct Rate {
+    pub mode: RateControl,
+    pub bitrate: Option<u32>,
+    pub min: Option<u32>,
+    pub max: Option<u32>,
+    pub buffer: Option<u32>,
+    pub crf: Option<u32>,
 }
 
-fn rate(id: &str, v: &VideoEncode) -> Result<Rate, BuildError> {
+pub(super) fn rate(id: &str, v: &VideoEncode) -> Result<Rate, BuildError> {
     let mode = v.rc.unwrap_or(if v.bitrate_kbps.is_some() {
         RateControl::Vbr
     } else {
@@ -121,7 +123,7 @@ fn rate(id: &str, v: &VideoEncode) -> Result<Rate, BuildError> {
 }
 
 /// `-b:v`, `-minrate:v`, `-maxrate:v`, `-bufsize:v`.
-fn rate_args(args: &mut Vec<String>, r: &Rate) {
+pub(super) fn rate_args(args: &mut Vec<String>, r: &Rate) {
     if let Some(b) = r.bitrate {
         opt(args, "b", format!("{b}k"));
     }
@@ -137,7 +139,7 @@ fn rate_args(args: &mut Vec<String>, r: &Rate) {
 }
 
 /// The x264/x265 preset names; `p1` to `p7` (the NVENC scale) map onto them.
-fn software_preset(
+pub(super) fn software_preset(
     codec: VideoCodec,
     id: &str,
     preset: Option<&str>,
@@ -211,16 +213,16 @@ fn mpeg2_level(name: &str) -> Option<&'static str> {
 }
 
 /// How the keyframes are placed.
-struct KeyframePlan {
+pub(super) struct KeyframePlan {
     /// `-g`: the interval, or the backstop for the forced keyframes.
-    gop_frames: u32,
+    pub gop_frames: u32,
     /// Interval in frames (`gop_frames` setting): exact, no forced keyframes.
-    exact: bool,
+    pub exact: bool,
     /// Interval in seconds: forced on the source timeline.
-    seconds: Option<f64>,
+    pub seconds: Option<f64>,
 }
 
-fn keyframes(gop: Gop, fps: Option<f64>) -> KeyframePlan {
+pub(super) fn keyframes(gop: Gop, fps: Option<f64>) -> KeyframePlan {
     match gop {
         Gop::Frames(n) => KeyframePlan {
             gop_frames: n.max(1),
@@ -243,11 +245,11 @@ fn keyframes(gop: Gop, fps: Option<f64>) -> KeyframePlan {
 /// `-force_key_frames` expression: a keyframe on the first frame, then on the first frame at or
 /// after every multiple of `seconds` on the (source) timeline. With `-copyts` the clock starts
 /// at the source's timestamps, so the grid is the same in every rendition.
-fn force_key_frames(seconds: f64) -> String {
+pub(super) fn force_key_frames(seconds: f64) -> String {
     format!("expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/{seconds})+1)*{seconds}))")
 }
 
-fn unsupported(id: &str, what: &'static str, codec: VideoCodec) -> BuildError {
+pub(super) fn unsupported(id: &str, what: &'static str, codec: VideoCodec) -> BuildError {
     BuildError::Unsupported {
         rendition: id.to_owned(),
         what,
@@ -481,5 +483,6 @@ pub(super) fn plan(
         encoder,
         chain,
         args,
+        notes: Vec::new(),
     })
 }

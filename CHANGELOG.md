@@ -39,6 +39,20 @@ All notable changes to gammity are documented in this file. The format is based 
   and refusal counters, `DELETE /api/v1/link/sessions/{id}` ends a pull, and a removed or disabled peer loses its pulls
   within a second. New metrics `gammity_link_peer_sessions`, `gammity_link_bytes_total`, `gammity_link_refusals_total`
   and an opt-in alert event `link_peer_refused`. The subscriber side follows in a later version. See docs/link.md.
+- Hardware transcoding pipelines for NVENC/CUDA, Intel QSV, VAAPI and AMD AMF (task 13.5): `hw` other than `none`
+  now really runs on the GPU. Decoding, crop, deinterlacing (frame or field rate), every resize strategy (`scale`,
+  `fit` with device padding, `crop`) and 8- and 10-bit output stay on the device; each family maps every encoder
+  setting (presets, profiles, levels, CBR with HRD, VBR, constant quality, B-frames, references, interlaced output
+  where the encoder can, forced IDR keyframes on the GOP grid with scene cuts off) or names what it cannot do.
+  `hw: "auto"` tries NVENC, QSV, VAAPI, AMF, then the CPU, driven by the probe; `device` takes an index or a render
+  node; `decode: auto|hw|sw` decodes on the device when the probe's decode test of the source codec passed, else in
+  software with one upload. Renditions a device cannot encode (MPEG-2, AV1, 10-bit H.264, ...) run on the CPU in the
+  same process with one shared download. Every copy through system memory (a filter missing in the build, software
+  decoding, the AMF download) is reported in the transcoder status (`hw`, `device`, `decoder`, `sw_hops`). The probe
+  adds `device_tests` (decode and filter tests per device) and names the line that says why a test failed. **Untested
+  on real hardware**: the command lines are golden-tested against the ffmpeg 8.0 filter and encoder options and the
+  VAAPI failure path ran on a render node without a driver; docs/transcoding.md has the driver, permission and
+  container setup per vendor, docs/testing.md the checklists to confirm a family on a GPU.
 - `GET /api/v1/packages` lists the packages that `packages[]` declares and the names `streams[].packages` use, with the
   streams of each (observer role). See docs/api.md.
 - SAT>IP client: an adapter of `type: "satip"` with a `satip` section (`host`, `port`, `source`, `fe`, `transport`
