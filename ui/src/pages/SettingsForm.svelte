@@ -56,6 +56,8 @@
   /** The whole config with the references of renamed ids rewritten, once a review asked for it. */
   let rewritten = $state.raw<Obj | null>(null);
   let rewrittenRefs = $state.raw<string[]>([]);
+  /** The renames the rewrite was made for: sent with the save, so the server restores the secrets of a renamed entry from the entry it was. */
+  let rewrittenRenames = $state.raw<IdRename[]>([]);
 
   let attempted = $state(false);
   let reviewing = $state(false);
@@ -220,7 +222,7 @@
   }
 
   /** What a save sends: the form, with the references of renamed ids rewritten when there are any. */
-  const reviewBody = (): Obj => rewritten ?? fullBody();
+  const reviewBody = (): Obj => (rewritten ? { ...rewritten, renames: rewrittenRenames } : fullBody());
 
   /** The config as it was loaded: the base of the full diff of a rename. */
   function fullBefore(): Obj {
@@ -252,6 +254,7 @@
         });
         rewritten = reply.config;
         rewrittenRefs = reply.references;
+        rewrittenRenames = renames;
       } catch (e) {
         general = `The references to the renamed ids could not be updated: ${errorText(e)}`;
         return;
@@ -462,7 +465,7 @@
     {#snippet renamedNote()}
       <p class="rename-note">
         Renames {renameNote(renames)}.
-        {#if rewrittenRefs.length > 1}
+        {#if rewrittenRefs.length >= 1}
           The settings that refer to it follow in the same change: <span class="mono">{rewrittenRefs.join(', ')}</span>.
         {:else}
           Nothing else refers to it.

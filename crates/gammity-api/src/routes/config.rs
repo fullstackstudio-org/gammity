@@ -18,7 +18,7 @@ use axum::response::Response;
 use gammity_config::{ConfigProblem, redact};
 use serde_json::Value;
 
-use super::mutate::{self, edit_json};
+use super::mutate::{self, edit_json_renamed};
 use crate::ApiState;
 use crate::dto::{ConfigIssue, ValidationResult, WriteResult};
 use crate::router::{fail, ok};
@@ -57,6 +57,10 @@ pub(crate) async fn put(State(api): State<ApiState>, headers: HeaderMap, body: B
         Ok(r) => r,
         Err(r) => return r,
     };
+    let renames = match mutate::take_renames(&mut body) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
     let incoming = config_of(body);
     if let Err(r) = require_object(&incoming) {
         return r;
@@ -65,7 +69,7 @@ pub(crate) async fn put(State(api): State<ApiState>, headers: HeaderMap, body: B
         &api,
         revision,
         move |config| {
-            edit_json(config, move |next, _| {
+            edit_json_renamed(config, &renames, move |next, _| {
                 *next = incoming;
                 Ok(())
             })
@@ -86,12 +90,16 @@ pub(crate) async fn plan(State(api): State<ApiState>, headers: HeaderMap, body: 
         Err(r) => return r,
     };
     let revision = mutate::revision_of(&headers, Some(&mut body)).ok();
+    let renames = match mutate::take_renames(&mut body) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
     let incoming = config_of(body);
     if let Err(r) = require_object(&incoming) {
         return r;
     }
     mutate::plan(&api, revision, move |config| {
-        edit_json(config, move |next, _| {
+        edit_json_renamed(config, &renames, move |next, _| {
             *next = incoming;
             Ok(())
         })
@@ -122,29 +130,23 @@ pub(crate) async fn rename_id(State(api): State<ApiState>, body: Bytes) -> Respo
         Err(r) => return r,
     };
     let bad = |message: &str| fail(StatusCode::BAD_REQUEST, "bad_request", message, &[]);
-    let Some(list) = body.get("renames").and_then(Value::as_array) else {
+    let Some(list) = body.get("renames").filter(|l| l.is_array()) else {
         return bad(
             "expected { \"renames\": [{ \"kind\", \"old\", \"new\" }] } and optionally { \"config\", \"own\" }",
         );
     };
-    let mut renames = Vec::new();
-    for r in list {
-        let text = |key: &str| r.get(key).and_then(Value::as_str);
-        let (Some(kind), Some(old), Some(new)) = (text("kind"), text("old"), text("new")) else {
-            return bad("every rename needs \"kind\", \"old\" and \"new\"");
-        };
-        match gammity_config::IdKind::parse(kind, text("stream")) {
-            Ok(kind) => renames.push(gammity_config::IdRename {
-                kind,
-                old: old.to_owned(),
-                new: new.to_owned(),
-            }),
-            Err(message) => return bad(&message),
-        }
-    }
+    let renames = match mutate::parse_renames(list) {
+        Ok(r) => r,
+        Err(message) => return bad(&message),
+    };
     let own = body.get("own").and_then(Value::as_bool).unwrap_or(true);
     let mut config = match body.get("config") {
-        None | Some(Value::Null) => mutate::to_json(&api.config().config()),
+        // The running config is answered as every other read of it: secrets redacted.
+        None | Some(Value::Null) => {
+            let mut running = mutate::to_json(&api.config().config());
+            redact::redact(&mut running);
+            running
+        }
         Some(v) => config_of(v.clone()),
     };
     if let Err(r) = require_object(&config) {
@@ -172,8 +174,12 @@ impl From<ConfigProblem> for ConfigIssue {
 /// placeholders are resolved against the running config) without writing anything. A body
 /// that is valid JSON always gets `200` with `valid` and the problems.
 pub(crate) async fn validate(State(api): State<ApiState>, body: Bytes) -> Response {
-    let body = match mutate::json_body(&body) {
+    let mut body = match mutate::json_body(&body) {
         Ok(v) => v,
+        Err(r) => return r,
+    };
+    let renames = match mutate::take_renames(&mut body) {
+        Ok(r) => r,
         Err(r) => return r,
     };
     let mut incoming = config_of(body);
@@ -184,7 +190,7 @@ pub(crate) async fn validate(State(api): State<ApiState>, body: Bytes) -> Respon
         return r;
     }
     let current = mutate::to_json(&api.config().config());
-    let issues = redact::restore(&mut incoming, &current, "");
+    let issues = redact::restore_renamed(&mut incoming, &current, &renames);
     let result = if issues.is_empty() {
         match gammity_config::load_value(&incoming) {
             Ok(loaded) => ValidationResult {

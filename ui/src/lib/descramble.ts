@@ -7,6 +7,9 @@
 
 type Obj = Record<string, unknown>;
 
+/** The input types the global default descrambling applies to (`takes_global_descramble` in gammity-config). */
+export const GLOBAL_TYPES = ['udp', 'http', 'hls', 'srt', 'rtsp', 'file', 'dvb'];
+
 const obj = (v: unknown): Obj | undefined => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Obj) : undefined);
 
 /** `softcam oscam1`, `BISS`, `CI module`, `none`: a descrambling in a few words. */
@@ -43,8 +46,10 @@ export function followLabel(config: unknown, input?: { type?: unknown; adapter?:
     if (adapter?.descramble) return `Follow adapter ${input.adapter} (${describeDescramble(adapter.descramble)})`;
     if (adapter?.type === 'ci') return `Follow adapter ${input.adapter} (CI module)`;
   }
-  // `ci` is only for dvb inputs: the global default skips it elsewhere.
-  if (global && !(global.type === 'ci' && input?.type !== 'dvb' && input !== undefined)) {
+  // The global default reaches the inputs that read a raw source; a `stream` input reads a stream
+  // that is descrambled already. `ci` is only for dvb inputs: the global default skips it elsewhere.
+  const takes = input === undefined || GLOBAL_TYPES.includes(String(input.type));
+  if (global && takes && !(global.type === 'ci' && input?.type !== 'dvb' && input !== undefined)) {
     return `Follow global setting (${describeDescramble(global)})`;
   }
   return 'Follow global setting (not set)';

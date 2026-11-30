@@ -790,54 +790,151 @@ fn the_softcams_of_an_adapter_default_must_exist() {
     );
 }
 
-/// A softcam renamed in the dashboard still sends `***` for its password and DES key: they are
-/// found by position (the old id is not among the incoming entries), and the references are
-/// rewritten by the rename.
-#[test]
-fn a_renamed_softcam_keeps_its_redacted_secrets_and_its_references_follow() {
-    let mut original = with_cam();
-    original["softcam"] = json!([cam("cam1"), cam("cam2")]);
+fn rename(old: &str, new: &str) -> gammity_config::IdRename {
+    gammity_config::IdRename {
+        kind: gammity_config::IdKind::Softcam,
+        old: old.into(),
+        new: new.into(),
+    }
+}
+
+/// A config as a client sees it: secrets redacted.
+fn redacted(original: &Value) -> Value {
     let mut shown = original.clone();
     redact::redact(&mut shown);
-    assert_eq!(shown["softcam"][0]["password"], REDACTED);
-    // The form: the first softcam got a new id (secrets still redacted).
-    shown["softcam"][0]["id"] = json!("renamed");
-    let places = gammity_config::rename_ids_json(
-        &mut shown,
-        &[gammity_config::IdRename {
-            kind: gammity_config::IdKind::Softcam,
-            old: "cam1".into(),
-            new: "renamed".into(),
-        }],
-        false,
-    );
-    assert!(!places.is_empty());
-    let issues = redact::restore(&mut shown, &original, "");
+    shown
+}
+
+/// Two softcams with different secrets.
+fn two_cams() -> Value {
+    let mut original = with_cam();
+    let mut a = cam("cam1");
+    a["password"] = json!("pw-of-a");
+    let mut b = cam("cam2");
+    b["password"] = json!("pw-of-b");
+    original["softcam"] = json!([a, b]);
+    original
+}
+
+/// A softcam renamed in the dashboard still sends `***` for its password and DES key: the
+/// client names the rename, the placeholders are matched against the old id, and the
+/// references follow. Without the rename the placeholder is refused.
+#[test]
+fn a_renamed_softcam_keeps_its_redacted_secrets_and_its_references_follow() {
+    let original = two_cams();
+    let mut renamed = redacted(&original);
+    renamed["softcam"][0]["id"] = json!("renamed");
+    gammity_config::rename_ids_json(&mut renamed, &[rename("cam1", "renamed")], false);
+
+    // No renames: the placeholders have no stored counterpart.
+    let mut without = renamed.clone();
+    assert!(!redact::restore_renamed(&mut without, &original, &[]).is_empty());
+
+    let mut with = renamed.clone();
+    let issues = redact::restore_renamed(&mut with, &original, &[rename("cam1", "renamed")]);
     assert!(issues.is_empty(), "{issues:?}");
+    assert_eq!(with["softcam"][0]["password"], "pw-of-a");
     assert_eq!(
-        shown["softcam"][0]["password"],
-        original["softcam"][0]["password"]
-    );
-    assert_eq!(
-        shown["softcam"][0]["des_key"],
+        with["softcam"][0]["des_key"],
         original["softcam"][0]["des_key"]
     );
-    assert_eq!(shown["softcam"][1], original["softcam"][1]);
+    assert_eq!(with["softcam"][1], original["softcam"][1]);
     assert_eq!(
-        shown["streams"][0]["inputs"][0]["descramble"]["cams"],
+        with["streams"][0]["inputs"][0]["descramble"]["cams"],
         json!(["renamed"])
     );
-    assert!(parse_value(&shown).is_ok());
+    assert!(parse_value(&with).is_ok());
+}
 
-    // A new entry with an id that matches nothing, and a stored entry still named by another
-    // incoming one, is refused its placeholder.
-    let mut fresh = original.clone();
-    redact::redact(&mut fresh);
-    let extra = fresh["softcam"][0].clone();
-    fresh["softcam"].as_array_mut().unwrap().push(extra);
-    fresh["softcam"][2]["id"] = json!("brand-new");
-    let issues = redact::restore(&mut fresh, &original, "");
-    assert!(!issues.is_empty(), "a new entry has no stored secret");
+/// A rename plus a swap of the entries: each keeps its own secrets, and only with the rename.
+#[test]
+fn a_rename_with_a_changed_order_does_not_swap_secrets() {
+    let original = two_cams();
+    let mut moved = redacted(&original);
+    moved["softcam"][0]["id"] = json!("renamed");
+    moved["softcam"].as_array_mut().unwrap().reverse();
+    let mut without = moved.clone();
+    let issues = redact::restore_renamed(&mut without, &original, &[]);
+    assert!(!issues.is_empty(), "the renamed entry gets nothing");
+    assert_eq!(
+        without["softcam"][0]["password"], "pw-of-b",
+        "by id, as before"
+    );
+    assert_eq!(without["softcam"][1]["password"], REDACTED);
+    let issues = redact::restore_renamed(&mut moved, &original, &[rename("cam1", "renamed")]);
+    assert!(issues.is_empty(), "{issues:?}");
+    assert_eq!(moved["softcam"][0]["password"], "pw-of-b");
+    assert_eq!(moved["softcam"][1]["password"], "pw-of-a");
+    assert_eq!(moved["softcam"][1]["id"], "renamed");
+}
+
+/// A new entry at the place of a deleted one, or one that copies the name of a stored entry,
+/// never gets the stored secrets.
+#[test]
+fn placeholders_of_new_entries_are_refused() {
+    let original = two_cams();
+    // Delete cam1, add `evil` at its place.
+    let mut swapped = redacted(&original);
+    swapped["softcam"][0]["id"] = json!("evil");
+    swapped["softcam"][0]["host"] = json!("evil.example");
+    let issues = redact::restore_renamed(&mut swapped, &original, &[]);
+    assert!(!issues.is_empty());
+    assert_eq!(swapped["softcam"][0]["password"], REDACTED);
+    // A wrong rename (nothing was `cam1` renamed to `evil`... but `evil` is claimed for `nope`).
+    let mut bogus = redacted(&original);
+    bogus["softcam"][0]["id"] = json!("evil");
+    assert!(!redact::restore_renamed(&mut bogus, &original, &[rename("nope", "evil")]).is_empty());
+    // An id that matches nothing does not fall through to the name.
+    let mut named = original.clone();
+    named["softcam"][0]["name"] = json!("Main");
+    let mut shown = named.clone();
+    redact::redact(&mut shown);
+    shown["softcam"].as_array_mut().unwrap().truncate(1);
+    shown["softcam"][0]["id"] = json!("x");
+    shown["softcam"][0]["host"] = json!("evil.example");
+    let issues = redact::restore_renamed(&mut shown, &named, &[]);
+    assert!(!issues.is_empty());
+    assert_eq!(shown["softcam"][0]["password"], REDACTED);
+    // Users have a name and no id: delete alice, add mallory with a placeholder.
+    let stored =
+        json!({ "users": [{ "name": "alice", "role": "admin", "password_hash": "h-alice" }] });
+    let mut incoming =
+        json!({ "users": [{ "name": "mallory", "role": "admin", "password_hash": REDACTED }] });
+    assert!(!redact::restore(&mut incoming, &stored, "").is_empty());
+    assert_eq!(incoming["users"][0]["password_hash"], REDACTED);
+}
+
+/// Renames that cannot be checked are refused: a target that exists already, an unknown old
+/// id, an id named twice.
+#[test]
+fn ambiguous_renames_are_refused() {
+    let original = two_cams();
+    for renames in [
+        vec![rename("cam1", "cam2")],
+        vec![rename("nope", "cam1")],
+        vec![rename("cam1", "x"), rename("cam1", "y")],
+        vec![rename("cam1", "cam1")],
+    ] {
+        let mut incoming = redacted(&original);
+        incoming["softcam"][0]["id"] = json!("x");
+        let issues = redact::restore_renamed(&mut incoming, &original, &renames);
+        assert!(
+            issues.iter().any(|i| i.path == "renames"),
+            "{renames:?}: {issues:?}"
+        );
+    }
+    // Two entries that swap ids are fine.
+    let mut incoming = redacted(&original);
+    incoming["softcam"][0]["id"] = json!("cam2");
+    incoming["softcam"][1]["id"] = json!("cam1");
+    let issues = redact::restore_renamed(
+        &mut incoming,
+        &original,
+        &[rename("cam1", "cam2"), rename("cam2", "cam1")],
+    );
+    assert!(issues.is_empty(), "{issues:?}");
+    assert_eq!(incoming["softcam"][0]["password"], "pw-of-a");
+    assert_eq!(incoming["softcam"][1]["password"], "pw-of-b");
 }
 
 /// `with_cam()` with a global softcam default and a plain udp input and a dvb input on `a1`.
@@ -857,6 +954,112 @@ fn source_of(c: &Value, input: usize) -> Option<(String, String)> {
     let cfg = config(c);
     let e = cfg.effective_descramble(&cfg.streams[0].inputs[input])?;
     Some((e.descramble.kind().to_owned(), e.source.name().to_owned()))
+}
+
+/// The global default reaches only inputs that have a `descramble` setting and read a raw
+/// source: not `stream` inputs (already descrambled), nor rtmp, image, transcode or gammity.
+#[test]
+fn the_global_default_skips_inputs_that_do_not_take_it() {
+    let mut c = with_global_cam();
+    c["streams"][0]["inputs"] = json!([
+        { "id": "a", "type": "udp", "address": "239.1.1.1", "port": 5000 },
+        { "id": "b", "type": "stream", "stream": "other" },
+        { "id": "c", "type": "rtmp", "mode": "listener", "name": "live" },
+        { "id": "d", "type": "file", "path": "/x.ts" },
+        { "id": "e", "type": "srt", "mode": "caller", "host": "h.example", "port": 9000 }
+    ]);
+    let cfg = config(&c);
+    let got: Vec<bool> = cfg.streams[0]
+        .inputs
+        .iter()
+        .map(|i| cfg.effective_descramble(i).is_some())
+        .collect();
+    assert_eq!(got, [true, false, false, true, true]);
+}
+
+/// A softcam inherited without a `pnr` is warned about for every input type that can inherit,
+/// at a path that exists on that input.
+#[test]
+fn an_inherited_softcam_without_pnr_is_warned_about_for_every_input_type() {
+    let mut c = with_global_cam();
+    c["streams"][0]["inputs"] = json!([
+        { "id": "udp", "type": "udp", "address": "239.1.1.1", "port": 5000 },
+        { "id": "sat", "type": "dvb", "adapter": "a1" }
+    ]);
+    let found = warnings(&c);
+    for path in ["streams[0].inputs[0]", "streams[0].inputs[1]"] {
+        assert!(
+            found
+                .iter()
+                .any(|w| w.path == path && w.message.contains("pnr")),
+            "{path}: {found:?}"
+        );
+    }
+    assert!(
+        found.iter().all(|w| !w.path.ends_with("inputs[0].adapter")),
+        "{found:?}"
+    );
+}
+
+/// A global `ci` default on a dvb input whose adapter has no ci section is warned about.
+#[test]
+fn a_global_ci_default_warns_for_an_adapter_without_ci() {
+    let mut c = with_global_cam();
+    c["descramble"] = json!({ "type": "ci" });
+    let found = warnings(&c);
+    assert!(
+        found
+            .iter()
+            .any(|w| w.path == "streams[0].inputs[1].adapter"),
+        "{found:?}"
+    );
+}
+
+/// A changed global default restarts exactly the streams that inherit it.
+#[test]
+fn a_changed_global_default_restarts_exactly_the_inheriting_streams() {
+    let mut before = with_global_cam();
+    // Stream a: udp inherits. Stream b: own descramble. Stream c: explicit none.
+    let mk = |id: &str, extra: Value| {
+        let mut input = json!({ "id": "i", "type": "udp", "address": "239.1.1.9", "port": 5001 });
+        for (k, v) in extra.as_object().unwrap() {
+            input[k] = v.clone();
+        }
+        json!({ "id": id, "inputs": [input], "outputs": [{ "type": "http_ts", "id": "o" }] })
+    };
+    before["streams"] = json!([
+        mk("a", json!({})),
+        mk(
+            "b",
+            json!({ "descramble": { "type": "biss", "key": KEY12 } })
+        ),
+        mk("c", json!({ "descramble": { "type": "none" } })),
+        mk("d", json!({ "address": "239.1.1.10" }))
+    ]);
+    before["streams"][3]["inputs"][0] = json!({ "id": "i", "type": "stream", "stream": "a" });
+    let mut after = before.clone();
+    after["descramble"] = json!({ "type": "cam", "cams": ["cam1"], "shift_ms": 100 });
+    let d = diff(&config(&before), &config(&after));
+    let restarted: Vec<&str> = d
+        .streams
+        .iter()
+        .filter(|s| s.change == StreamChange::Restart)
+        .map(|s| s.id.as_str())
+        .collect();
+    assert_eq!(restarted, ["a"], "{:?}", d.streams);
+}
+
+/// A softcam id in the global default follows a rename.
+#[test]
+fn a_global_default_follows_a_softcam_rename() {
+    let mut c = with_global_cam();
+    let places = gammity_config::rename_ids_json(&mut c, &[rename("cam1", "card")], true);
+    assert_eq!(c["descramble"]["cams"], json!(["card"]));
+    assert!(
+        places.iter().any(|p| p == "descramble.cams[0]"),
+        "{places:?}"
+    );
+    assert_valid(&c);
 }
 
 #[test]

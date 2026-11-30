@@ -142,6 +142,24 @@ impl Input {
         }
     }
 
+    /// Whether the global default `descramble` applies to this kind of input: the inputs that
+    /// have a `descramble` setting of their own and read a raw source. A `stream` input reads
+    /// a local stream that is descrambled already, and the other kinds (rtmp, image,
+    /// transcode, gammity) have no `descramble`.
+    #[must_use]
+    pub fn takes_global_descramble(&self) -> bool {
+        matches!(
+            self,
+            Self::Udp(_)
+                | Self::Http(_)
+                | Self::Hls(_)
+                | Self::Srt(_)
+                | Self::Rtsp(_)
+                | Self::File(_)
+                | Self::Dvb(_)
+        )
+    }
+
     /// The T2-MI decapsulation of a network or file input, if configured.
     #[must_use]
     pub fn t2mi(&self) -> Option<&T2mi> {

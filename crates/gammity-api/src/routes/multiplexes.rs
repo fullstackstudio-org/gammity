@@ -23,7 +23,9 @@ use gammity_config::{MutationError, redact};
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 
-use super::mutate::{self, Mode, PlanAction, PlanQuery, edit_json, merge_patch};
+use super::mutate::{
+    self, Mode, PlanAction, PlanQuery, edit_json, edit_json_renamed, merge_patch, renames_of,
+};
 use crate::dto::{MuxPidsResponse, MuxPsiResponse, MuxWrite, SessionInfo};
 use crate::router::{fail, ok};
 use crate::{ApiState, ControlCommand};
@@ -381,7 +383,8 @@ async fn rename_with(api: &ApiState, mode: Mode, old: String, body: Value) -> Re
         api,
         mode,
         move |config| {
-            edit_json(config, move |next, _| {
+            let renames = renames_of(gammity_config::IdKind::Multiplex, &old, &new);
+            edit_json_renamed(config, &renames, move |next, _| {
                 renamer.apply(next, &old, &new, replacement)
             })
         },

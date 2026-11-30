@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 
 use gammity_dvb::ScanError;
 
-use super::mutate::{self, Mode, PlanAction, PlanQuery, edit_json};
+use super::mutate::{self, Mode, PlanAction, PlanQuery, edit_json, edit_json_renamed, renames_of};
 use crate::dto::{
     AdapterWrite, ScanRequestBody, ScanServiceInfo, ScanStarted, ScanStateName, ScanStreamsRequest,
     ScanStreamsResult,
@@ -339,7 +339,8 @@ async fn rename_with(api: &ApiState, mode: Mode, old: String, body: Value) -> Re
         api,
         mode,
         move |config| {
-            edit_json(config, move |next, _| {
+            let renames = renames_of(gammity_config::IdKind::Adapter, &old, &new);
+            edit_json_renamed(config, &renames, move |next, _| {
                 renamer.apply(next, &old, &new, replacement)
             })
         },

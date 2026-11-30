@@ -136,6 +136,31 @@ fn rename_one(config: &mut Value, kind: &IdKind, old: &str, new: &str, own: bool
     out
 }
 
+/// The place [`rename_id_json`] reports first when it renames the entry itself.
+fn own_place(kind: &IdKind, id: &str) -> String {
+    match kind {
+        IdKind::Input(stream) => format!("streams[{stream}].inputs[{id}].id"),
+        IdKind::Stream => format!("streams[{id}].id"),
+        IdKind::Adapter => format!("adapters[{id}].id"),
+        IdKind::Multiplex => format!("multiplexes[{id}].id"),
+        IdKind::Softcam => format!("softcam[{id}].id"),
+        IdKind::CasSystem => format!("cas[{id}].id"),
+        IdKind::AuthBackend => format!("auth.backends[{id}].id"),
+        IdKind::EpgSource => format!("epg.sources[{id}].id"),
+        IdKind::Transcoder => format!("transcoders[{id}].id"),
+        IdKind::TranscodeProfile => format!("transcode_profiles[{id}].id"),
+        IdKind::LinkPeer => format!("link.peers[{id}].id"),
+        IdKind::LinkUpstream => format!("link.upstreams[{id}].id"),
+    }
+}
+
+/// Whether `config` (JSON) has an entry of `kind` with this id.
+#[must_use]
+pub fn has_entry(config: &Value, kind: &IdKind, id: &str) -> bool {
+    let mut probe = config.clone();
+    rename_one(&mut probe, kind, id, "\u{1}probe", true).first() == Some(&own_place(kind, id))
+}
+
 /// One rename of a set: `old` becomes `new` for ids of `kind`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdRename {
@@ -156,12 +181,18 @@ pub fn rename_ids_json(config: &mut Value, renames: &[IdRename], own: bool) -> V
     if let [single] = renames {
         return rename_one(config, &single.kind, &single.old, &single.new, own);
     }
+    // The renames of inputs name their stream by its id: they go before the rename of that
+    // stream, so the order the caller lists them in does not matter.
+    let mut order: Vec<usize> = (0..renames.len()).collect();
+    order.sort_by_key(|n| !matches!(renames[*n].kind, IdKind::Input(_)));
     let mut out = Vec::new();
     let temp = |n: usize| format!("\u{1}rename-{n}");
-    for (n, r) in renames.iter().enumerate() {
+    for &n in &order {
+        let r = &renames[n];
         out.extend(rename_one(config, &r.kind, &r.old, &temp(n), own));
     }
-    for (n, r) in renames.iter().enumerate() {
+    for &n in &order {
+        let r = &renames[n];
         rename_one(config, &r.kind, &temp(n), &r.new, own);
     }
     // The places carry the temporary ids: name the final ones.
@@ -315,31 +346,18 @@ fn stream(config: &mut Value, ctx: &mut Ctx<'_>) {
         let path = format!("epg.sources[{}]", label(src, "id"));
         string_field(src, "stream", &path, ctx);
     }
-    // Static access backends list the streams a user or token may watch, and the packages.
+    // Static access backends list the streams a user or token may watch.
     for b in list_mut(config, "auth.backends") {
         if b.get("type").and_then(Value::as_str) != Some("static") {
             continue;
         }
         let bid = label(b, "id");
-        if let Some(packages) = b.get_mut("packages").and_then(Value::as_object_mut) {
-            for (name, list) in packages.iter_mut() {
-                for (n, v) in list.as_array_mut().into_iter().flatten().enumerate() {
-                    ctx.hit(v, || format!("auth.backends[{bid}].packages.{name}[{n}]"));
-                }
-            }
-        }
         for key in ["tokens", "users"] {
             if let Some(grants) = b.get_mut(key).and_then(Value::as_array_mut) {
                 for (n, g) in grants.iter_mut().enumerate() {
                     ctx.hit_list(g, "streams", &format!("auth.backends[{bid}].{key}[{n}]"));
                 }
             }
-        }
-    }
-    // The promo stream of an access policy.
-    for (path, policy) in each_policy(config) {
-        if let Some(promo) = policy.get_mut("promo") {
-            string_field(promo, "stream", &format!("{path}.promo"), ctx);
         }
     }
     for s in list_mut(config, "streams") {
@@ -436,6 +454,10 @@ fn softcam(config: &mut Value, ctx: &mut Ctx<'_>) {
         if let Some(d) = a.get_mut("descramble").filter(|d| d.is_object()) {
             ctx.hit_list(d, "cams", &path);
         }
+    }
+    // The global default.
+    if let Some(d) = config.get_mut("descramble").filter(|d| d.is_object()) {
+        ctx.hit_list(d, "cams", "descramble");
     }
 }
 
@@ -566,7 +588,7 @@ mod tests {
                 "publish": { "backend": "gate" },
                 "backends": [
                     { "type": "static", "id": "gate", "users": [{ "name": "u", "password": "p", "streams": ["news"] }],
-                      "tokens": [{ "token": "t", "streams": ["news"] }], "packages": { "basic": ["news"] } },
+                      "tokens": [{ "token": "t", "streams": ["news"] }] },
                     { "type": "http", "id": "other", "url": "http://x/" }
                 ]
             },
@@ -595,12 +617,12 @@ mod tests {
                     { "type": "udp", "id": "udp", "address": "239.0.0.1", "port": 1 }
                   ],
                   "outputs": [
-                    { "type": "hls", "id": "hls", "play": { "promo": { "stream": "sport" } }, "variants": ["sport"] },
+                    { "type": "hls", "id": "hls", "variants": ["sport"] },
                     { "type": "link", "id": "link", "peers": ["east"] }
                   ],
                   "epg": { "source": "guide" },
                   "scramble": { "cas": [{ "id": "sc1" }] },
-                  "play": { "backend": "gate", "promo": { "stream": "sport" } } },
+                  "play": { "backend": "gate" } },
                 { "id": "sport", "inputs": [
                     { "type": "stream", "id": "from-news", "stream": "news" },
                     { "type": "transcode", "id": "tc", "transcoder": "ladder", "rendition": "hd" },
@@ -736,10 +758,6 @@ mod tests {
             json!(["headlines"])
         );
         assert_eq!(
-            v["auth"]["backends"][0]["packages"]["basic"],
-            json!(["headlines"])
-        );
-        assert_eq!(
             v["link"]["peers"][0]["streams"]["ids"],
             json!(["headlines", "sport"])
         );
@@ -748,15 +766,27 @@ mod tests {
     }
 
     #[test]
-    fn stream_follows_into_promo_and_variants() {
+    fn stream_follows_into_variants() {
         let (v, _) = run(&IdKind::Stream, "sport", "sports");
-        assert_eq!(
-            v["streams"][0]["outputs"][0]["play"]["promo"]["stream"],
-            "sports"
-        );
         assert_eq!(v["streams"][0]["outputs"][0]["variants"], json!(["sports"]));
-        assert_eq!(v["streams"][0]["play"]["promo"]["stream"], "sports");
         assert_eq!(count(&v, "sport"), 0);
+    }
+
+    #[test]
+    fn softcam_follows_into_the_global_default() {
+        let mut v = sample();
+        v["descramble"] = json!({ "type": "cam", "cams": ["cam2", "cam1"] });
+        let mut v2 = v.clone();
+        let places = rename_id_json(&mut v2, &IdKind::Softcam, "cam1", "card-a");
+        assert_eq!(v2["descramble"]["cams"], json!(["cam2", "card-a"]));
+        assert!(
+            places.contains(&"descramble.cams[1]".to_owned()),
+            "{places:?}"
+        );
+        assert!(has_entry(&v, &IdKind::Softcam, "cam1"));
+        assert!(!has_entry(&v, &IdKind::Softcam, "nope"));
+        assert!(has_entry(&v, &IdKind::Input("news".into()), "udp"));
+        assert!(!has_entry(&v, &IdKind::Input("sport".into()), "udp"));
     }
 
     #[test]

@@ -327,6 +327,7 @@ pub fn effective_descramble<'a>(
     {
         (default, DescrambleSource::Adapter(adapter.id.clone()))
     } else if let Some(g) = global
+        && input.takes_global_descramble()
         && (!matches!(g, Descramble::Ci(_)) || matches!(input, super::Input::Dvb(_)))
     {
         (g, DescrambleSource::Global)

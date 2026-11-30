@@ -82,8 +82,13 @@ All notable changes to gammity are documented in this file. The format is based 
   and run `systemctl daemon-reload && systemctl restart gammity`. Found on real TBS 6209/6216 cards.
 - A new softcam showed "newcamd" in the Type select while the form said the type is required: a select of a
   required setting without a default now starts on an empty "Choose..." option instead of showing the first option.
-- Renaming an entry that has redacted secrets (`***`) no longer fails with "there is none at this place": a renamed
-  entry keeps the stored entry at its position.
+- Renaming an entry that has redacted secrets (`***`) no longer fails with "there is none at this place": the client
+  names the rename (`renames` of `PUT /config`, `POST /config/plan` and `POST /config/validate`), and the
+  placeholders are restored from the entry it was. Entries are never matched by position after an id change, and an
+  `id` that matches nothing does not fall through to the `name`, so a new entry cannot take the secrets of a stored
+  one. `POST /config/rename-id` answers the running config redacted.
+- The global default `descramble` only reaches inputs that read a raw source and have a `descramble` setting (`udp`,
+  `http`, `hls`, `srt`, `rtsp`, `file`, `dvb`), not `stream`, `rtmp`, `image`, `transcode` or `gammity` inputs.
 
 - A copied SCTE-35 track of a transcoded rendition now has stream type `0x86`, the `CUEI` registration in the
   program info and its cues as sections in the packets. ffmpeg's MPEG-TS muxer wrote the track as a private PES

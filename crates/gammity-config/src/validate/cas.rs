@@ -130,12 +130,20 @@ impl Validator {
                 matches!(input, Input::Dvb(_)),
             );
         }
-        if let (Some(Descramble::Ci(_)), Input::Dvb(dvb)) = (input.descramble(), input)
+        if let Input::Dvb(dvb) = input
+            && let Some(e) = c.effective_descramble(input)
+            && matches!(e.descramble, Descramble::Ci(_))
+            && !matches!(e.source, DescrambleSource::Adapter(_))
             && let Some(a) = c.adapters.iter().find(|a| a.id == dvb.adapter)
             && !has_ci(a)
         {
+            let path = if e.source == DescrambleSource::Input {
+                format!("{base}.descramble.type")
+            } else {
+                format!("{base}.adapter")
+            };
             self.warn(
-                &format!("{base}.descramble.type"),
+                &path,
                 format!(
                     "adapter {:?} has no enabled ci section: the input is not descrambled",
                     a.id
@@ -144,8 +152,7 @@ impl Validator {
         }
         // A softcam descrambles the program the stream takes (its ECMs and PMT), so an input
         // without a `pnr` that inherits a softcam from its adapter has no program to follow.
-        if let Input::Dvb(_) = input
-            && input.pnr().is_none()
+        if input.pnr().is_none()
             && let Some(e) = c.effective_descramble(input)
             && e.source != DescrambleSource::Input
             && matches!(e.descramble, Descramble::Cam(_))
@@ -154,8 +161,14 @@ impl Validator {
                 DescrambleSource::Adapter(id) => format!("adapter {id:?}"),
                 _ => "the global setting".to_owned(),
             };
+            // The setting that is inherited sits on the adapter of a dvb input; other inputs
+            // inherit the global default, which is not a setting of the input: name the input.
+            let path = match (&e.source, input) {
+                (DescrambleSource::Adapter(_), Input::Dvb(_)) => format!("{base}.adapter"),
+                _ => base.to_owned(),
+            };
             self.warn(
-                &format!("{base}.adapter"),
+                &path,
                 format!(
                     "the softcam default of {from} descrambles one program per input: set a pnr \
                      on this input, or the program the stream takes is the only one descrambled"

@@ -431,7 +431,8 @@ async fn rename_with(
         api,
         mode,
         move |config| {
-            edit_json(config, move |next, _| {
+            let renames = mutate::renames_of(gammity_config::IdKind::Stream, &old, &new);
+            mutate::edit_json_renamed(config, &renames, move |next, _| {
                 add_epg_sources(next, &sources)?;
                 let taken = |list: Option<&Value>| {
                     list.and_then(Value::as_array).is_some_and(|l| {
