@@ -36,6 +36,8 @@ pub enum Exporter {
     Slack(SlackExporter),
     /// Alerts as messages from a Telegram bot.
     Telegram(TelegramExporter),
+    /// Alerts as e-mail over SMTP.
+    Email(EmailExporter),
     /// Zabbix sender protocol to a trapper port, pushed every `interval_s`.
     Zabbix(ZabbixExporter),
 }
@@ -49,6 +51,7 @@ impl Exporter {
             Self::Webhook(e) => &e.id,
             Self::Slack(e) => &e.id,
             Self::Telegram(e) => &e.id,
+            Self::Email(e) => &e.id,
             Self::Zabbix(e) => &e.id,
         }
     }
@@ -61,6 +64,7 @@ impl Exporter {
             Self::Webhook(_) => "webhook",
             Self::Slack(_) => "slack",
             Self::Telegram(_) => "telegram",
+            Self::Email(_) => "email",
             Self::Zabbix(_) => "zabbix",
         }
     }
@@ -73,6 +77,7 @@ impl Exporter {
             Self::Webhook(e) => e.enabled,
             Self::Slack(e) => e.enabled,
             Self::Telegram(e) => e.enabled,
+            Self::Email(e) => e.enabled,
             Self::Zabbix(e) => e.enabled,
         }
     }
@@ -85,6 +90,7 @@ impl Exporter {
             Self::Webhook(e) => Some(e.routing()),
             Self::Slack(e) => Some(e.routing()),
             Self::Telegram(e) => Some(e.routing()),
+            Self::Email(e) => Some(e.routing()),
             Self::Influxdb(_) | Self::Zabbix(_) => None,
         }
     }
@@ -533,6 +539,138 @@ impl TelegramExporter {
             queue: self.queue,
             template: self.template.as_deref(),
         }
+    }
+}
+
+/// How the connection to the mail server is secured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EmailTls {
+    /// Connect in clear text and upgrade with `STARTTLS` (port 587). The server must offer it.
+    #[default]
+    Starttls,
+    /// TLS from the first byte (port 465).
+    Tls,
+    /// No encryption: the mail and the password travel in clear text. Only for a trusted
+    /// local relay.
+    None,
+}
+
+impl EmailTls {
+    /// The port that goes with the mode when `port` is not set.
+    #[must_use]
+    pub fn default_port(self) -> u16 {
+        match self {
+            Self::Starttls => 587,
+            Self::Tls => 465,
+            Self::None => 25,
+        }
+    }
+}
+
+/// E-mail exporter: alerts as plain-text mail over SMTP. Events that follow each other
+/// within 10 seconds are combined into one message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EmailExporter {
+    /// Unique id.
+    #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9_-]{0,63}$"))]
+    pub id: String,
+    /// Disabled exporters do not run.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// The mail server (submission), for example `smtp.example.com`.
+    pub host: String,
+    /// Port of the server. Default: 587 for `starttls`, 465 for `tls`, 25 for `none`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub port: Option<u16>,
+    /// How the connection is secured. Default: `starttls`. The certificate of the server is
+    /// verified against the system's trusted roots.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<EmailTls>)]
+    pub tls: EmailTls,
+    /// User name for `AUTH PLAIN` or `AUTH LOGIN`. Without it no login is attempted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    /// Password that goes with `username`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<Secret>,
+    /// Sender address, for example `gammity@example.com`.
+    pub from: String,
+    /// Recipient addresses.
+    pub to: Vec<String>,
+    /// Template of the subject, with `{{field}}` placeholders; the first event of a message
+    /// decides it. Default: `[gammity] {{event}}: {{stream}}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    /// Events to send; same rules as the webhook exporter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<WebhookEvent>,
+    /// Send `errors_high` when a stream's continuity errors over the last minute reach this
+    /// number. Without it `errors_high` is never sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub errors_threshold: Option<u32>,
+    /// Minimum number of seconds between two events of the same kind for the same stream.
+    /// Default: 0 (no limit).
+    #[serde(
+        default = "d::alert_cooldown_s::get",
+        skip_serializing_if = "d::alert_cooldown_s::is"
+    )]
+    #[schemars(transform = d::alert_cooldown_s::schema)]
+    pub cooldown_s: u32,
+    /// Template of the line each event adds to the body (plain text, `{{field}}`
+    /// placeholders). Without it a one-line description of the event is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    /// Timeout of each step of the SMTP conversation, in seconds. Default: 5.
+    #[serde(
+        default = "d::monitoring_timeout_s::get",
+        skip_serializing_if = "d::monitoring_timeout_s::is"
+    )]
+    #[schemars(transform = d::monitoring_timeout_s::schema)]
+    #[schemars(range(min = 1))]
+    pub timeout_s: u32,
+    /// How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)
+    /// before the message is dropped. Default: 5.
+    #[serde(
+        default = "d::webhook_retries::get",
+        skip_serializing_if = "d::webhook_retries::is"
+    )]
+    #[schemars(transform = d::webhook_retries::schema)]
+    pub retries: u32,
+    /// Maximum number of events waiting for delivery; the oldest are dropped when the mail
+    /// server is unreachable. Default: 1000.
+    #[serde(
+        default = "d::webhook_queue::get",
+        skip_serializing_if = "d::webhook_queue::is"
+    )]
+    #[schemars(transform = d::webhook_queue::schema)]
+    #[schemars(range(min = 1))]
+    pub queue: u32,
+}
+
+impl EmailExporter {
+    /// The settings this e-mail exporter shares with the other alert exporters.
+    #[must_use]
+    pub fn routing(&self) -> AlertRouting<'_> {
+        AlertRouting {
+            events: &self.events,
+            errors_threshold: self.errors_threshold,
+            cooldown_s: self.cooldown_s,
+            timeout_s: self.timeout_s,
+            retries: self.retries,
+            queue: self.queue,
+            template: self.template.as_deref(),
+        }
+    }
+
+    /// The port to connect to.
+    #[must_use]
+    pub fn port(&self) -> u16 {
+        self.port.unwrap_or_else(|| self.tls.default_port())
     }
 }
 

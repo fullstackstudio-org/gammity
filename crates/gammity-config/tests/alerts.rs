@@ -154,3 +154,72 @@ fn the_dashboard_url_must_be_an_http_url() {
     c["monitoring"] = json!({ "dashboard_url": "gammity.example.net" });
     assert_error(&c, "monitoring.dashboard_url", "http");
 }
+
+fn email() -> Value {
+    json!({
+        "type": "email", "id": "mail", "host": "smtp.example.com",
+        "from": "gammity@example.com", "to": ["ops@example.com"]
+    })
+}
+
+#[test]
+fn an_email_exporter_with_defaults_is_valid() {
+    assert_valid(&with(email()));
+    let mut e = email();
+    e["tls"] = json!("tls");
+    e["port"] = json!(465);
+    e["username"] = json!("alerts");
+    e["password"] = json!("secret");
+    e["subject"] = json!("[{{host}}] {{event}} {{stream_name}}");
+    e["template"] = json!("{{time}} {{stream}}: {{event}} {{reason}}");
+    assert_valid(&with(e));
+}
+
+#[test]
+fn email_without_tls_is_a_warning() {
+    let mut e = email();
+    e["tls"] = json!("none");
+    assert_warning(&with(e), "monitoring.exporters[0].tls", "clear text");
+}
+
+#[test]
+fn email_addresses_and_recipients_are_checked() {
+    let mut e = email();
+    e["from"] = json!("Gammity <gammity@example.com>");
+    e["to"] = json!(["ops@example.com", "not an address", "ops@example.com"]);
+    let c = with(e);
+    assert_error(&c, "monitoring.exporters[0].from", "plain address");
+    assert_error(&c, "monitoring.exporters[0].to[1]", "plain address");
+    assert_error(&c, "monitoring.exporters[0].to[2]", "duplicate");
+    let mut e = email();
+    e["to"] = json!([]);
+    assert_error(&with(e), "monitoring.exporters[0].to", "at least one");
+}
+
+#[test]
+fn email_login_needs_both_halves() {
+    let mut e = email();
+    e["username"] = json!("alerts");
+    assert_error(&with(e), "monitoring.exporters[0].password", "together");
+    let mut e = email();
+    e["password"] = json!("secret");
+    assert_error(&with(e), "monitoring.exporters[0].username", "together");
+}
+
+#[test]
+fn email_host_port_and_templates_are_checked() {
+    let mut e = email();
+    e["host"] = json!("smtp example.com");
+    e["port"] = json!(0);
+    e["subject"] = json!("{{nope}}");
+    e["template"] = json!("{{event");
+    let c = with(e);
+    assert_error(&c, "monitoring.exporters[0].host", "host name");
+    assert_error(&c, "monitoring.exporters[0].port", "port 0");
+    assert_error(
+        &c,
+        "monitoring.exporters[0].subject",
+        "unknown template field",
+    );
+    assert_error(&c, "monitoring.exporters[0].template", "never closed");
+}

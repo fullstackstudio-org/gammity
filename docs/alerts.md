@@ -2,7 +2,7 @@
 
 gammity tells people and systems when something happens to a stream: an input failed over, a stream went off
 air, a publisher connected, the picture froze. The alert exporters in `monitoring.exporters[]` receive these
-events and deliver them as a webhook, a Slack message or a Telegram message. (Metrics go to InfluxDB and Zabbix;
+events and deliver them as a webhook, a Slack message, a Telegram message or an e-mail. (Metrics go to InfluxDB and Zabbix;
 see [operations.md](operations.md#monitoring-export).)
 
 ## One pipeline, several sinks
@@ -14,10 +14,11 @@ the streams.
 ```
 engine events ──► alert bus ──► webhook  ─► queue ─► your URL
  stream states                ├► slack    ─► queue ─► Slack, Mattermost, Discord
- sessions                     └► telegram ─► queue ─► your bot's chat
+ sessions                     ├► telegram ─► queue ─► your bot's chat
+                              └► email    ─► queue ─► your mail server
 ```
 
-What every alert exporter (`webhook`, `slack`, `telegram`) accepts:
+What every alert exporter (`webhook`, `slack`, `telegram`, `email`) accepts:
 
 | Key | Meaning |
 |---|---|
@@ -30,7 +31,7 @@ What every alert exporter (`webhook`, `slack`, `telegram`) accepts:
 | `template` | The text or body to send, with `{{field}}` placeholders (see below). |
 
 A receiver that rejects a request for good (Slack: `404` or `403`, Telegram: a wrong token or a chat the bot is not
-in) is not retried: the event is dropped at once and the receiver's answer is the error in the status. A `429`
+in, a mail server: a refused login or recipient, any `5xx` answer) is not retried: the event is dropped at once and the receiver's answer is the error in the status. A `429`
 answer is waited out as the receiver asks (`Retry-After`, Telegram's `retry_after`, at most 120 s).
 
 ## Events
@@ -69,7 +70,7 @@ An unknown field name, or a `{{` that is never closed, is a configuration error.
 | `version` | the gammity version |
 | `url` | a link to the stream in the dashboard, `<monitoring.dashboard_url>/#/streams/<id>`; empty without `monitoring.dashboard_url` |
 
-When the template produces JSON (a Slack body, a webhook whose `content_type` is JSON), the values are escaped as
+In an e-mail the `subject` and `template` are plain text. When the template produces JSON (a Slack body, a webhook whose `content_type` is JSON), the values are escaped as
 the contents of a JSON string, so a quote or a line break in a `reason` cannot break the document. Write the
 quotes yourself: `"reason": "{{reason}}"`. The configuration check renders the template with awkward values and
 refuses one that does not give valid JSON. In a plain text template (Telegram, a webhook with another
@@ -133,6 +134,41 @@ Create a bot with @BotFather, add it to the chat (a channel needs it as an admin
 The bot token is part of the request URL, so it is hidden in the dashboard and the API, left out of every log
 line and error message, and `${env:NAME}` works. A `429` answer is waited out as Telegram asks.
 
+## E-mail
+
+```json
+{ "type": "email", "id": "ops-mail", "host": "smtp.example.com", "tls": "starttls",
+  "username": "alerts@example.com", "password": "${env:SMTP_PASSWORD}",
+  "from": "gammity@example.com", "to": ["ops@example.com", "oncall@example.com"],
+  "events": ["stream_offair", "stream_onair", "all_failed"], "cooldown_s": 300 }
+```
+
+Mail is submitted to an SMTP server you give it (your provider's submission service or a relay of your own); gammity
+does not deliver mail to the recipients' servers itself.
+
+| Key | Meaning |
+|---|---|
+| `host`, `port` | The server. The port defaults to 587 for `starttls`, 465 for `tls` and 25 for `none`. |
+| `tls` | `starttls` (default): connect in clear text and upgrade; a server that does not offer `STARTTLS` is an error, the mail never goes out unencrypted. `tls`: TLS from the first byte (implicit TLS, port 465). `none`: no encryption, the mail and the password travel in clear text (flagged by the configuration check; for a trusted local relay only). |
+| `username`, `password` | `AUTH PLAIN` or `AUTH LOGIN` (whichever the server offers, `PLAIN` first). Both or neither. `password` is a secret; `${env:NAME}` works. |
+| `from`, `to` | Plain addresses such as `gammity@example.com` (no display names). `to` is a list. |
+| `subject` | Template of the subject (default `[gammity] {{event}}: {{stream}}`). |
+| `template` | Template of the line each event adds to the body (default: the one-line description also used for Slack and Telegram). |
+
+With `starttls` and `tls` the certificate of the server is verified against the system's trusted roots, and its name
+must match `host`; a self-signed or mismatching certificate is refused.
+
+Events that follow each other within 10 seconds of the first one are combined into one message: the subject is the one
+of the first event, with `(+N more)` when there are more, and the body has one line per event. The first alert of a
+burst is therefore delayed by up to 10 seconds. Mail goes out as plain text in UTF-8; a subject with non-ASCII
+characters is sent as an encoded word. Every message has a `Date`, a unique `Message-ID` in the domain of `from`, and
+`Auto-Submitted: auto-generated`. A line break in an event's text can never end up in a header: the subject is one
+line.
+
+A temporary failure (`4xx`, a timeout, a refused connection) is retried like any other delivery; a permanent one
+(`5xx`: a refused login, a refused recipient) is not. When one of several recipients is refused the whole message
+fails.
+
 ## Testing an exporter
 
 `POST /api/v1/monitoring/exporters/{id}/test` (admin) sends one clearly marked test message through the exporter
@@ -158,7 +194,7 @@ with its message. The same table is shown under Settings, Monitoring. An exporte
 
 ## Security
 
-- Webhook URLs of Slack and the Telegram bot token are secrets: shown as `***` by the API and the dashboard,
+- The Slack webhook URL, the Telegram bot token and the SMTP password are secrets: shown as `***` by the API and the dashboard,
   kept when a form saves the config without retyping them, never logged, and masked in error messages.
 - Redirects are not followed, so a receiver cannot send the request (and with it a secret) somewhere else.
 - Plain `http://` URLs work but are flagged: the secret in them travels in clear text.

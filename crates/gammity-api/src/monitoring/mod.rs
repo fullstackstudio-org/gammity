@@ -1,5 +1,5 @@
 //! Monitoring export: `monitoring.exporters[]` push metrics (InfluxDB, Zabbix) and route
-//! alerts (webhook, Slack, Telegram) to other systems.
+//! alerts (webhook, Slack, Telegram, e-mail) to other systems.
 //!
 //! Every exporter is a task of its own that reads a [`crate::snapshot::Snapshot`] (a few
 //! atomics and `/proc` files) or the alert bus, so it never touches the datapath. Their
@@ -10,10 +10,11 @@
 //!
 //! Alerts (AD-43) go through one pipeline: [`events`] turns what happens in the engine into
 //! [`AlertEvent`]s on an [`AlertBus`], [`sink`] is the runner every alert exporter shares
-//! (selection, cooldown, bounded queue, retries, statistics) and `webhook`, `slack` and
-//! `telegram` only deliver. [`template`] fills the `{{field}}` placeholders of their
+//! (selection, cooldown, bounded queue, retries, statistics) and `webhook`, `slack`, `telegram`
+//! and `email` only deliver. [`template`] fills the `{{field}}` placeholders of their
 //! messages.
 
+mod email;
 pub mod events;
 mod influx;
 pub mod sink;
@@ -24,11 +25,15 @@ mod webhook;
 mod zabbix;
 
 #[cfg(test)]
+mod email_tests;
+#[cfg(test)]
 mod log_tests;
 #[cfg(test)]
 mod pipeline_tests;
 #[cfg(test)]
 mod testing;
+#[cfg(test)]
+mod testing_smtp;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -173,6 +178,7 @@ pub(crate) enum Alert {
     Webhook(webhook::Webhook),
     Slack(slack::Slack),
     Telegram(telegram::Telegram),
+    Email(email::Email),
 }
 
 impl Delivery for Alert {
@@ -181,6 +187,7 @@ impl Delivery for Alert {
             Self::Webhook(d) => d.deliver(batch).await,
             Self::Slack(d) => d.deliver(batch).await,
             Self::Telegram(d) => d.deliver(batch).await,
+            Self::Email(d) => d.deliver(batch).await,
         }
     }
 }
@@ -196,11 +203,15 @@ impl Alert {
         let Some(routing) = e.alerts() else {
             return Ok(None);
         };
-        let config = SinkConfig::new(e.id(), e.kind(), &routing);
+        let mut config = SinkConfig::new(e.id(), e.kind(), &routing);
         let delivery = match e {
             Exporter::Webhook(x) => Self::Webhook(webhook::Webhook::new(x, ctx)?),
             Exporter::Slack(x) => Self::Slack(slack::Slack::new(x, ctx)?),
             Exporter::Telegram(x) => Self::Telegram(telegram::Telegram::new(x, ctx)?),
+            Exporter::Email(x) => {
+                config = config.batching(email::COMBINE_WINDOW);
+                Self::Email(email::Email::new(x, ctx)?)
+            }
             Exporter::Influxdb(_) | Exporter::Zabbix(_) => return Ok(None),
         };
         Ok(Some((config, delivery)))
@@ -348,9 +359,10 @@ impl MonitoringManager {
                     tokio::spawn(zabbix::run(cfg, api, token));
                     BoardEntry::default()
                 }
-                alert @ (Exporter::Webhook(_) | Exporter::Slack(_) | Exporter::Telegram(_)) => {
-                    self.start_alert(&alert, token)
-                }
+                alert @ (Exporter::Webhook(_)
+                | Exporter::Slack(_)
+                | Exporter::Telegram(_)
+                | Exporter::Email(_)) => self.start_alert(&alert, token),
             };
             board.set(e.id(), entry);
             self.running.insert(

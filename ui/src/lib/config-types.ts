@@ -492,6 +492,9 @@ export interface Ecmg {
   timeout_s?: number;
 }
 
+/** How the connection to the mail server is secured. */
+export type EmailTls = "starttls" | "tls" | "none";
+
 /** Where gammity accepts the EMM generator (EMMG/PDG) of a CA system: ETSI TS 103 197
  * EMMG/PDG <=> MUX. The protocol has no authentication: keep it on a trusted network. */
 export interface Emmg {
@@ -754,6 +757,49 @@ export type Exporter = {
   /** Timeout of one request, in seconds. Default: 5. */
   timeout_s?: number;
   type: "telegram";
+} | {
+  /** Minimum number of seconds between two events of the same kind for the same stream.
+   * Default: 0 (no limit). */
+  cooldown_s?: number;
+  /** Disabled exporters do not run. */
+  enabled?: boolean;
+  /** Send `errors_high` when a stream's continuity errors over the last minute reach this
+   * number. Without it `errors_high` is never sent. */
+  errors_threshold?: number | null;
+  /** Events to send; same rules as the webhook exporter. */
+  events?: WebhookEvent[];
+  /** Sender address, for example `gammity@example.com`. */
+  from: string;
+  /** The mail server (submission), for example `smtp.example.com`. */
+  host: string;
+  /** Unique id. */
+  id: string;
+  /** Password that goes with `username`. */
+  password?: Secret | null;
+  /** Port of the server. Default: 587 for `starttls`, 465 for `tls`, 25 for `none`. */
+  port?: number | null;
+  /** Maximum number of events waiting for delivery; the oldest are dropped when the mail
+   * server is unreachable. Default: 1000. */
+  queue?: number;
+  /** How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)
+   * before the message is dropped. Default: 5. */
+  retries?: number;
+  /** Template of the subject, with `{{field}}` placeholders; the first event of a message
+   * decides it. Default: `[gammity] {{event}}: {{stream}}`. */
+  subject?: string | null;
+  /** Template of the line each event adds to the body (plain text, `{{field}}`
+   * placeholders). Without it a one-line description of the event is used. */
+  template?: string | null;
+  /** Timeout of each step of the SMTP conversation, in seconds. Default: 5. */
+  timeout_s?: number;
+  /** How the connection is secured. Default: `starttls`. The certificate of the server is
+   * verified against the system's trusted roots. */
+  tls?: EmailTls;
+  /** Recipient addresses. */
+  to: string[];
+  type: "email";
+  /** User name for `AUTH PLAIN` or `AUTH LOGIN`. Without it no login is attempted. */
+  username?: string | null;
 } | {
   /** Address of the Zabbix server or proxy trapper, `host:port` (port 10051 when omitted). */
   address: string;

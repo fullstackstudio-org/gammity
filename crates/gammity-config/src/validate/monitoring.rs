@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use super::{ID_RULE, URL_RULE, Validator, is_http_url, valid_id};
 use crate::alert_template::{self, is_json_content_type};
 use crate::model::{
-    AlertRouting, Config, Exporter, InfluxApi, InfluxExporter, SlackExporter, TelegramExporter,
-    WebhookExporter,
+    AlertRouting, Config, EmailExporter, EmailTls, Exporter, InfluxApi, InfluxExporter,
+    SlackExporter, TelegramExporter, WebhookExporter,
 };
 use crate::secret::Secret;
 
@@ -40,6 +40,26 @@ fn render_sample(source: &str, body: Body) -> Result<String, String> {
         }
     }
     Ok(out)
+}
+
+const ADDRESS_RULE: &str =
+    "must be a plain address like name@example.com (no display name, spaces or brackets)";
+
+/// Whether `address` is a plain `local@domain` mail address: printable ASCII or UTF-8 without
+/// spaces, control characters, quotes, angle brackets, commas or a second `@`.
+fn valid_address(address: &str) -> bool {
+    let Some((local, domain)) = address.split_once('@') else {
+        return false;
+    };
+    let bad = |c: char| c.is_whitespace() || c.is_control() || "<>(),;:\\\"[]@".contains(c);
+    !local.is_empty()
+        && local.len() <= 64
+        && address.len() <= 254
+        && !local.chars().any(bad)
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && !domain.chars().any(bad)
 }
 
 /// Whether a literal Telegram chat id is usable: a number (negative for groups) or
@@ -79,6 +99,7 @@ impl Validator {
                 Exporter::Webhook(x) => self.webhook_exporter(&base, x),
                 Exporter::Slack(x) => self.slack_exporter(&base, x),
                 Exporter::Telegram(x) => self.telegram_exporter(&base, x),
+                Exporter::Email(x) => self.email_exporter(&base, x),
                 Exporter::Zabbix(x) => {
                     if x.address.is_empty() || x.address.contains(char::is_whitespace) {
                         self.error(
@@ -226,6 +247,59 @@ impl Validator {
         self.alert_routing(base, &x.routing(), Body::Text);
     }
 
+    fn email_exporter(&mut self, base: &str, x: &EmailExporter) {
+        if x.host.is_empty() || x.host.contains(|c: char| c.is_whitespace() || c == '/') {
+            self.error(
+                &format!("{base}.host"),
+                "must be a host name or address without spaces",
+            );
+        }
+        if x.port == Some(0) {
+            self.error(&format!("{base}.port"), "port 0 is not allowed");
+        }
+        if x.tls == EmailTls::None {
+            self.warn(
+                &format!("{base}.tls"),
+                "without TLS the mail, and the password when there is one, travel in clear text",
+            );
+        }
+        if x.username.as_deref().is_some_and(str::is_empty) {
+            self.error(&format!("{base}.username"), "must not be empty");
+        }
+        if x.username.is_some() && x.password.is_none() {
+            self.error(
+                &format!("{base}.password"),
+                "is required together with username",
+            );
+        }
+        if x.password.is_some() && x.username.is_none() {
+            self.error(
+                &format!("{base}.username"),
+                "is required together with password",
+            );
+        }
+        if let Some(p) = &x.password {
+            self.secret(&format!("{base}.password"), p);
+        }
+        if !valid_address(&x.from) {
+            self.error(&format!("{base}.from"), ADDRESS_RULE);
+        }
+        if x.to.is_empty() {
+            self.error(&format!("{base}.to"), "needs at least one recipient");
+        }
+        for (i, to) in x.to.iter().enumerate() {
+            if !valid_address(to) {
+                self.error(&format!("{base}.to[{i}]"), ADDRESS_RULE);
+            } else if x.to[..i].contains(to) {
+                self.error(&format!("{base}.to[{i}]"), "duplicate recipient");
+            }
+        }
+        if let Some(subject) = &x.subject {
+            self.template(&format!("{base}.subject"), subject, Body::Text);
+        }
+        self.alert_routing(base, &x.routing(), Body::Text);
+    }
+
     /// A secret that is an `http(s)://` URL once resolved (checked when it is a literal).
     fn http_secret_url(&mut self, path: &str, url: &Secret) {
         self.secret(path, url);
@@ -246,6 +320,28 @@ impl Validator {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mail_addresses() {
+        assert!(valid_address("gammity@example.com"));
+        assert!(valid_address("ops+alerts@mail.example.com"));
+        assert!(valid_address("jos\u{e9}@example.com"));
+        for bad in [
+            "",
+            "plain",
+            "@example.com",
+            "a@",
+            "a b@example.com",
+            "a@b@example.com",
+            "Name <a@example.com>",
+            "a@example",
+            "a@.example.com",
+            "a,b@example.com",
+            "a@example.com\r\nBcc: x@example.com",
+        ] {
+            assert!(!valid_address(bad), "{bad:?}");
+        }
+    }
 
     #[test]
     fn chat_ids() {

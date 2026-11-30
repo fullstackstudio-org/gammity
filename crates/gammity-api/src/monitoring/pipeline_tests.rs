@@ -18,7 +18,7 @@ use super::telegram::Telegram;
 use super::testing::{FakeHttp, Recorded, Reply};
 use super::{Alert, deliver_test};
 
-fn config() -> Arc<Config> {
+pub(super) fn config() -> Arc<Config> {
     Arc::new(
         serde_json::from_value(json!({
             "version": 1,
@@ -33,16 +33,16 @@ fn config() -> Arc<Config> {
     )
 }
 
-fn ctx() -> Context {
+pub(super) fn ctx() -> Context {
     let config = config();
     Context::new(Some("edge1".to_owned()), move || Arc::clone(&config))
 }
 
-fn exporter(value: Value) -> Exporter {
+pub(super) fn exporter(value: Value) -> Exporter {
     serde_json::from_value(value).unwrap()
 }
 
-fn switch(stream: &str) -> AlertEvent {
+pub(super) fn switch(stream: &str) -> AlertEvent {
     let mut e = AlertEvent::new(WebhookEvent::InputSwitch, stream);
     e.at_ms = 1_795_865_696_789;
     e.input = Some("backup".into());
@@ -52,20 +52,20 @@ fn switch(stream: &str) -> AlertEvent {
 }
 
 /// A running sink of `exporter` on a new bus, with a small retry delay budget.
-struct Rig {
-    bus: AlertBus,
-    stats: Arc<SinkStats>,
+pub(super) struct Rig {
+    pub bus: AlertBus,
+    pub stats: Arc<SinkStats>,
     cancel: CancellationToken,
 }
 
 impl Rig {
-    fn start(exporter: &Exporter, tweak: impl FnOnce(&mut SinkConfig)) -> Self {
+    pub(super) fn start(exporter: &Exporter, tweak: impl FnOnce(&mut SinkConfig)) -> Self {
         let (mut sink_config, delivery) = Alert::build(exporter, ctx()).unwrap().unwrap();
         tweak(&mut sink_config);
         Self::run(sink_config, delivery)
     }
 
-    fn run<D: Delivery>(sink_config: SinkConfig, delivery: D) -> Self {
+    pub(super) fn run<D: Delivery>(sink_config: SinkConfig, delivery: D) -> Self {
         let bus = AlertBus::new();
         let stats = Arc::new(SinkStats::default());
         let cancel = CancellationToken::new();
@@ -86,7 +86,7 @@ impl Drop for Rig {
     }
 }
 
-async fn settle() {
+pub(super) async fn settle() {
     tokio::time::sleep(Duration::from_millis(150)).await;
 }
 

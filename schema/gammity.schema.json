@@ -1731,6 +1731,26 @@
       ],
       "type": "object"
     },
+    "EmailTls": {
+      "description": "How the connection to the mail server is secured.",
+      "oneOf": [
+        {
+          "const": "starttls",
+          "description": "Connect in clear text and upgrade with `STARTTLS` (port 587). The server must offer it.",
+          "type": "string"
+        },
+        {
+          "const": "tls",
+          "description": "TLS from the first byte (port 465).",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "No encryption: the mail and the password travel in clear text. Only for a trusted\nlocal relay.",
+          "type": "string"
+        }
+      ]
+    },
     "Emmg": {
       "additionalProperties": false,
       "description": "Where gammity accepts the EMM generator (EMMG/PDG) of a CA system: ETSI TS 103 197\nEMMG/PDG <=> MUX. The protocol has no authentication: keep it on a trusted network.",
@@ -2533,6 +2553,140 @@
             "id",
             "bot_token",
             "chat_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Alerts as e-mail over SMTP.",
+          "properties": {
+            "cooldown_s": {
+              "default": 0,
+              "description": "Minimum number of seconds between two events of the same kind for the same stream.\nDefault: 0 (no limit).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled exporters do not run.",
+              "type": "boolean"
+            },
+            "errors_threshold": {
+              "description": "Send `errors_high` when a stream's continuity errors over the last minute reach this\nnumber. Without it `errors_high` is never sent.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "events": {
+              "description": "Events to send; same rules as the webhook exporter.",
+              "items": {
+                "$ref": "#/$defs/WebhookEvent"
+              },
+              "type": "array"
+            },
+            "from": {
+              "description": "Sender address, for example `gammity@example.com`.",
+              "type": "string"
+            },
+            "host": {
+              "description": "The mail server (submission), for example `smtp.example.com`.",
+              "type": "string"
+            },
+            "id": {
+              "description": "Unique id.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "password": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Password that goes with `username`."
+            },
+            "port": {
+              "description": "Port of the server. Default: 587 for `starttls`, 465 for `tls`, 25 for `none`.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "queue": {
+              "default": 1000,
+              "description": "Maximum number of events waiting for delivery; the oldest are dropped when the mail\nserver is unreachable. Default: 1000.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "retries": {
+              "default": 5,
+              "description": "How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)\nbefore the message is dropped. Default: 5.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "subject": {
+              "description": "Template of the subject, with `{{field}}` placeholders; the first event of a message\ndecides it. Default: `[gammity] {{event}}: {{stream}}`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "template": {
+              "description": "Template of the line each event adds to the body (plain text, `{{field}}`\nplaceholders). Without it a one-line description of the event is used.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "timeout_s": {
+              "default": 5,
+              "description": "Timeout of each step of the SMTP conversation, in seconds. Default: 5.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "tls": {
+              "$ref": "#/$defs/EmailTls",
+              "default": "starttls",
+              "description": "How the connection is secured. Default: `starttls`. The certificate of the server is\nverified against the system's trusted roots."
+            },
+            "to": {
+              "description": "Recipient addresses.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "email",
+              "type": "string"
+            },
+            "username": {
+              "description": "User name for `AUTH PLAIN` or `AUTH LOGIN`. Without it no login is attempted.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "host",
+            "from",
+            "to"
           ],
           "type": "object"
         },
