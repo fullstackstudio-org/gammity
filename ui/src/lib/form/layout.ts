@@ -21,9 +21,15 @@ export const PRIMARY: Record<string, string[]> = {
   'Tune:dvbc': ['frequency_mhz', 'symbol_rate', 'modulation', 'annex', 'fec'],
   'Output:udp': ['id', 'address', 'port', 'interface', 'ttl', 'rtp', 'cbr_kbps', 'subtitles'],
   'Output:http_ts': ['id', 'path', 'max_clients', 'subtitles'],
-  'Output:hls': ['id', 'path', 'segment_s', 'window', 'container', 'subtitles', 'encryption'],
+  'Output:hls': ['id', 'path', 'segment_s', 'window', 'container', 'subtitles', 'encryption', 'push'],
   HlsEncryption: ['method', 'rotate_s'],
-  'Output:dash': ['id', 'path', 'segment_s', 'window', 'subtitles'],
+  'Output:dash': ['id', 'path', 'segment_s', 'window', 'subtitles', 'push'],
+  // HTTP push of an HLS or DASH output, and the TS push output.
+  HttpPush: ['url', 'method', 'auth', 'headers', 'delete_old', 'timeout_s', 'retries', 'queue'],
+  'Output:http_push': ['id', 'url', 'method', 'auth', 'headers', 'timeout_s', 'reconnect_s'],
+  'PushAuth:basic': ['username', 'password'],
+  'PushAuth:bearer': ['token'],
+  'PushAuth:sigv4': ['region', 'service', 'access_key', 'secret_key', 'session_token'],
   'Output:srt': ['id', 'mode', 'host', 'port', 'passphrase', 'streamid', 'latency_ms', 'max_clients', 'subtitles'],
   'Output:rtmp': ['id', 'url', 'key', 'reconnect_s'],
   'Output:preview': ['id', 'mode', 'path', 'interval_s', 'width'],
@@ -71,7 +77,7 @@ export const PRIMARY: Record<string, string[]> = {
 /** Types offered when adding an input or output (the reserved ones stay out of the menu). */
 export const OFFERED: Record<string, string[]> = {
   Input: ['udp', 'http', 'hls', 'srt', 'rtsp', 'rtmp', 'file', 'dvb'],
-  Output: ['udp', 'http_ts', 'hls', 'dash', 'srt', 'rtmp', 'preview', 'modulator'],
+  Output: ['udp', 'http_ts', 'hls', 'dash', 'srt', 'rtmp', 'http_push', 'preview', 'modulator'],
 };
 
 export const TYPE_LABEL: Record<string, string> = {
@@ -91,6 +97,7 @@ export const TYPE_LABEL: Record<string, string> = {
   stream: 'Another stream (reserved)',
   http_ts: 'HTTP-TS',
   dash: 'DASH',
+  http_push: 'HTTP push (TS)',
   preview: 'Preview',
   modulator: 'DVB modulator (experimental)',
   biss: 'BISS mode 1',

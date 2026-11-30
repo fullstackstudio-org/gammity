@@ -1998,6 +1998,9 @@ export interface OutputInfo {
   id: string;
   /** Output type. */
   kind: string;
+  /** The state of the HTTP push of an `http_push` output or of an HLS or DASH output with
+   * `push` (never a URL or a credential). */
+  push?: OutputPush | null;
   /** Why it failed or could not start. */
   reason?: string | null;
   /** Client sessions on this output. */
@@ -2006,6 +2009,32 @@ export interface OutputInfo {
   state: OutputState;
   /** Destination address or path. */
   target?: string | null;
+}
+
+/** The state of an HTTP push, in the stream detail. */
+export interface OutputPush {
+  /** Bytes sent. */
+  bytes: number;
+  /** Files deleted from the destination. */
+  deleted: number;
+  /** Uploads dropped because the destination was too slow (queue full). */
+  dropped: number;
+  /** Requests that failed for good, after their retries. */
+  failed: number;
+  /** Milliseconds the latest finished upload waited and took. */
+  lag_ms: number;
+  /** The last failure, without URLs or credentials. */
+  last_error?: string | null;
+  /** Unix time in milliseconds of the last failure. */
+  last_failure_ms?: number | null;
+  /** Unix time in milliseconds of the last successful request. */
+  last_success_ms?: number | null;
+  /** Requests waiting (HLS and DASH) or chunks waiting for the connection (`http_push`). */
+  queued: number;
+  /** Attempts repeated after a failure. */
+  retried: number;
+  /** Files uploaded (HLS and DASH). */
+  uploaded: number;
 }
 
 /** State of an output. */

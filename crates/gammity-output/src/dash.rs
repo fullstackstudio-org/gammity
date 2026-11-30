@@ -55,10 +55,13 @@ use gammity_core::{
 };
 use gammity_segment::mpd::{self, MpdOptions, TextFormat};
 use gammity_segment::subtitles::{Selection, SubtitleStore, stpp, wvtt};
-use gammity_segment::{CmafStore, CmafStoreConfig};
+use gammity_segment::{CmafSegment, CmafStore, CmafStoreConfig};
 use tokio_util::sync::CancellationToken;
 
 use crate::ad_markers::{AdMarkers, SharedTimeline, dash_events};
+use crate::push::{
+    PushConfig, PushFile, PushSource, PushStats, Pusher, SYNC_INTERVAL, fingerprint,
+};
 use crate::segmented::{
     Based, ClientSessions, CmafPipeline, CmafResume, DemandGate, DemandWatcher, PathRegistry,
     Registration, SegmentClient, SubtitleOffer, base_path, parse_sequence, ready_segments,
@@ -270,6 +273,31 @@ impl DashEndpoint {
             .clone()
     }
 
+    /// The manifest for `segments`; `suffix` is appended to every URI (`?token=...`).
+    fn render_manifest(&self, segments: &[Arc<CmafSegment>], suffix: &str) -> String {
+        let (tracks, texts) = self
+            .subtitles
+            .as_ref()
+            .map(|s| (s.tracks(), s.segments()))
+            .unwrap_or_default();
+        let opts = MpdOptions {
+            segment_s: self.segment_s,
+            window: self.window,
+            now: SystemTime::now(),
+            uri_suffix: suffix,
+            subtitle_tracks: &tracks,
+            text_wvtt: self.offer.webvtt,
+            text_ttml: self.offer.ttml,
+            subtitle_segments: &texts,
+        };
+        match &self.ads {
+            Some(timeline) => mpd::render_with(segments, &opts, &|period, group| {
+                gammity_segment::scte35::event_stream(period, group, &|seq| timeline.marks(seq))
+            }),
+            None => mpd::render(segments, &opts),
+        }
+    }
+
     /// Answers one request. `head` requests get the same answer but count no bytes.
     pub fn serve(&self, resource: DashResource, client: DashClient, head: bool) -> DashReply {
         if self.cancel.is_cancelled() {
@@ -288,32 +316,7 @@ impl DashEndpoint {
                         retry_after_s: self.segment_s.max(1),
                     },
                     Some(segments) => {
-                        let suffix = client.uri_suffix();
-                        let (tracks, texts) = self
-                            .subtitles
-                            .as_ref()
-                            .map(|s| (s.tracks(), s.segments()))
-                            .unwrap_or_default();
-                        let opts = MpdOptions {
-                            segment_s: self.segment_s,
-                            window: self.window,
-                            now: SystemTime::now(),
-                            uri_suffix: &suffix,
-                            subtitle_tracks: &tracks,
-                            text_wvtt: self.offer.webvtt,
-                            text_ttml: self.offer.ttml,
-                            subtitle_segments: &texts,
-                        };
-                        DashReply::Manifest(match &self.ads {
-                            Some(timeline) => {
-                                mpd::render_with(&segments, &opts, &|period, group| {
-                                    gammity_segment::scte35::event_stream(period, group, &|seq| {
-                                        timeline.marks(seq)
-                                    })
-                                })
-                            }
-                            None => mpd::render(&segments, &opts),
-                        })
+                        DashReply::Manifest(self.render_manifest(&segments, &client.uri_suffix()))
                     }
                 }
             }
@@ -363,6 +366,82 @@ impl DashEndpoint {
     /// Ends idle sessions (see [`ClientSessions`]).
     pub fn expire_sessions(&self, now: Instant) {
         self.clients.expire(now);
+    }
+}
+
+/// The files of a DASH output, for HTTP push (see [`crate::push`]): the init and media
+/// segments of every track (and subtitle representation), then the manifest.
+impl PushSource for DashEndpoint {
+    fn push_fingerprint(&self) -> u64 {
+        fingerprint(&[
+            self.store.latest().map_or(0, |s| s.sequence),
+            self.store.len() as u64,
+            u64::from(self.unsupported().is_some()),
+        ])
+    }
+
+    fn push_files(&self) -> Vec<PushFile> {
+        if self.cancel.is_cancelled() || self.unsupported().is_some() {
+            return Vec::new();
+        }
+        let Some(window) = ready_segments(&self.store, MIN_SEGMENTS) else {
+            return Vec::new();
+        };
+        let mut files = Vec::new();
+        let mut asset = |path: String, data: Bytes| {
+            files.push(PushFile {
+                path,
+                content_type: "video/mp4",
+                parts: vec![data],
+                playlist: false,
+            });
+        };
+        let mut inits: Vec<String> = Vec::new();
+        let mut formats = Vec::new();
+        if self.offer.webvtt {
+            formats.push(TextFormat::Wvtt);
+        }
+        if self.offer.ttml {
+            formats.push(TextFormat::Ttml);
+        }
+        let text_tracks = self
+            .subtitles
+            .as_ref()
+            .map(|s| s.tracks())
+            .unwrap_or_default();
+        for s in self.store.segments() {
+            for (t, f) in s.period.tracks.iter().zip(&s.fragments) {
+                if !inits.contains(&t.key) {
+                    inits.push(t.key.clone());
+                    asset(format!("{}/init.mp4", t.key), t.init.clone());
+                }
+                asset(format!("{}/{}.m4s", t.key, s.sequence), f.data.clone());
+            }
+            for track in &text_tracks {
+                for &format in &formats {
+                    let key = mpd::text_key(&track.name, format, s.period.id);
+                    if !inits.contains(&key) {
+                        inits.push(key.clone());
+                        if let Some(DashReply::Init(data)) = self.serve_subtitle(&key, None) {
+                            asset(format!("{key}/init.mp4"), data);
+                        }
+                    }
+                    if let Some(DashReply::Segment(data)) =
+                        self.serve_subtitle(&key, Some(s.sequence))
+                    {
+                        asset(format!("{key}/{}.m4s", s.sequence), data);
+                    }
+                }
+            }
+        }
+        let manifest = self.render_manifest(&window, "");
+        files.push(PushFile {
+            path: MANIFEST_NAME.to_owned(),
+            content_type: "application/dash+xml",
+            parts: vec![Bytes::from(manifest)],
+            playlist: true,
+        });
+        files
     }
 }
 
@@ -425,6 +504,9 @@ pub struct DashFactory {
     split_at_cues: bool,
     on_demand: bool,
     idle_s: u32,
+    /// HTTP push of the output, and its counters (shared over restarts).
+    push: Option<PushConfig>,
+    push_stats: Arc<PushStats>,
 }
 
 impl DashFactory {
@@ -453,6 +535,8 @@ impl DashFactory {
             split_at_cues: cfg.split_at_cues,
             on_demand: cfg.on_demand,
             idle_s: cfg.idle_s,
+            push: cfg.push.as_ref().map(PushConfig::from_push).transpose()?,
+            push_stats: Arc::default(),
         })
     }
 
@@ -533,6 +617,23 @@ impl Output for DashTask {
             .register(Arc::clone(&endpoint))
             .map_err(|e| OutputError::Other(e.to_string()))?;
 
+        let mut pusher = match &f.push {
+            Some(cfg) => Some(
+                Pusher::start(
+                    cfg,
+                    f.registry.pushes(),
+                    f.stream.as_str(),
+                    f.output.as_str(),
+                    Arc::clone(&f.push_stats),
+                    cancel.clone(),
+                )
+                .map_err(|e| OutputError::Other(format!("push: {e}")))?,
+            ),
+            None => None,
+        };
+        let mut push_tick = tokio::time::interval(SYNC_INTERVAL);
+        push_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
         let start = |resume: CmafResume| {
             CmafPipeline::resume(
                 f.segment_s,
@@ -566,6 +667,11 @@ impl Output for DashTask {
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => break,
+                _ = push_tick.tick(), if pusher.is_some() => {
+                    if let Some(p) = pusher.as_mut() {
+                        p.sync(&*endpoint);
+                    }
+                }
                 _ = sweep.tick() => {
                     endpoint.expire_sessions(Instant::now());
                     if pipeline.is_some()

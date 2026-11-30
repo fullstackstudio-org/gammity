@@ -3971,6 +3971,61 @@
       },
       "type": "object"
     },
+    "HttpPush": {
+      "additionalProperties": false,
+      "description": "Push delivery of an HLS or DASH output (AD-65): every new segment and init segment, then\nthe playlists or the manifest that name them, is uploaded to `url`, and optionally\ndeleted again when it leaves the window. The output still serves the same files on its\nown play path.",
+      "properties": {
+        "auth": {
+          "$ref": "#/$defs/PushAuth",
+          "description": "Authentication. Default: none."
+        },
+        "delete_old": {
+          "description": "Delete (`DELETE`) segments from the destination once they left the window. Default:\noff (leave that to a lifecycle rule of the store).",
+          "type": "boolean"
+        },
+        "headers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Secret"
+          },
+          "description": "Extra request headers. Values may be secrets.",
+          "type": "object"
+        },
+        "method": {
+          "$ref": "#/$defs/PushMethod",
+          "default": "PUT",
+          "description": "The method of the uploads. Default: `PUT`."
+        },
+        "queue": {
+          "default": 64,
+          "description": "Largest number of uploads waiting. When the destination is slower than the stream,\nthe oldest waiting upload is dropped (and counted). Default: 64.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "retries": {
+          "default": 3,
+          "description": "Retries of a failed upload (connection errors, 408, 429 and 5xx), with a growing\npause. Default: 3.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "timeout_s": {
+          "default": 10,
+          "description": "Timeout of one request in seconds. Default: 10.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "url": {
+          "description": "The destination directory: a file `{base}/index.m3u8` of the output is sent to\n`{url}/index.m3u8`. Must be `http://` or `https://`; a query is kept on every\nrequest. Redirects are followed only within the same host.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "type": "object"
+    },
     "HwKind": {
       "description": "Hardware family of the video pipeline.",
       "oneOf": [
@@ -6475,6 +6530,17 @@
                 "null"
               ]
             },
+            "push": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HttpPush"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Also upload the output to a server (origin, CDN ingest, S3-compatible store): see\n`docs/push.md`. Default: off."
+            },
             "segment_s": {
               "default": 4,
               "description": "Target segment duration in seconds.",
@@ -6543,6 +6609,17 @@
                 "string",
                 "null"
               ]
+            },
+            "push": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HttpPush"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Also upload the output to a server (origin, CDN ingest, S3-compatible store): see\n`docs/push.md`. Default: off."
             },
             "segment_s": {
               "default": 4,
@@ -6960,6 +7037,65 @@
             "id",
             "device",
             "frequency_mhz"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "MPEG-TS pushed over one long HTTP request to a server (`POST` or `PUT`).",
+          "properties": {
+            "auth": {
+              "$ref": "#/$defs/PushAuth",
+              "description": "Authentication. `sigv4` signs the request without hashing the payload\n(`UNSIGNED-PAYLOAD`). Default: none."
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled outputs are not started.",
+              "type": "boolean"
+            },
+            "headers": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Secret"
+              },
+              "description": "Extra request headers. Values may be secrets.",
+              "type": "object"
+            },
+            "id": {
+              "description": "Output id, unique within the stream.",
+              "type": "string"
+            },
+            "method": {
+              "$ref": "#/$defs/PushMethod",
+              "default": "POST",
+              "description": "The method. Default: `POST`."
+            },
+            "reconnect_s": {
+              "default": 5,
+              "description": "Seconds to wait before reconnecting; the wait doubles up to 30 seconds (or this\nvalue, if larger) while the server stays unavailable. Default: 5.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "timeout_s": {
+              "default": 10,
+              "description": "Seconds to wait for the connection and for each write. Default: 10.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": {
+              "const": "http_push",
+              "type": "string"
+            },
+            "url": {
+              "description": "The URL to send the stream to (`http://` or `https://`). Redirects are followed only\nwithin the same host.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "url"
           ],
           "type": "object"
         }
@@ -7667,6 +7803,128 @@
         {
           "const": "passthrough",
           "description": "Pass PSI through; only `drop_pids` applies.",
+          "type": "string"
+        }
+      ]
+    },
+    "PushAuth": {
+      "description": "How an upload authenticates. The `type` key selects the variant.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "No `Authorization` header (put credentials in `headers` if the server wants another\nscheme).",
+          "properties": {
+            "type": {
+              "const": "none",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "HTTP basic authentication.",
+          "properties": {
+            "password": {
+              "$ref": "#/$defs/Secret",
+              "description": "Password."
+            },
+            "type": {
+              "const": "basic",
+              "type": "string"
+            },
+            "username": {
+              "description": "User name.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "username",
+            "password"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`Authorization: Bearer <token>`.",
+          "properties": {
+            "token": {
+              "$ref": "#/$defs/Secret",
+              "description": "The token."
+            },
+            "type": {
+              "const": "bearer",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "token"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "AWS Signature Version 4 (S3 and S3-compatible object stores). The payload is signed\nwith its SHA-256, so plain `http://` endpoints work too.",
+          "properties": {
+            "access_key": {
+              "$ref": "#/$defs/Secret",
+              "description": "The access key id."
+            },
+            "region": {
+              "description": "The region, for example `eu-west-1` (`auto` or `us-east-1` for most\nS3-compatible stores).",
+              "type": "string"
+            },
+            "secret_key": {
+              "$ref": "#/$defs/Secret",
+              "description": "The secret access key."
+            },
+            "service": {
+              "default": "s3",
+              "description": "The service in the credential scope. Default: `s3`.",
+              "type": "string"
+            },
+            "session_token": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The session token of temporary credentials (`x-amz-security-token`)."
+            },
+            "type": {
+              "const": "sigv4",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "region",
+            "access_key",
+            "secret_key"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PushMethod": {
+      "description": "HTTP method of an upload.",
+      "oneOf": [
+        {
+          "const": "PUT",
+          "description": "`PUT` (WebDAV, S3, nginx with `dav_methods`, most origins).",
+          "type": "string"
+        },
+        {
+          "const": "POST",
+          "description": "`POST`.",
           "type": "string"
         }
       ]

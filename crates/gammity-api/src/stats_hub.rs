@@ -98,6 +98,8 @@ struct Inner {
     rates: Mutex<sys::Rates>,
     /// The preview outputs, once the server has set them up.
     previews: OnceLock<PreviewRegistry>,
+    /// The HTTP pushes of the outputs, once the server has set them up.
+    pushes: OnceLock<gammity_output::PushRegistry>,
     /// Conditional access, once the server has set it up.
     cas: OnceLock<crate::CasHub>,
     /// Quality monitoring, once the server has set it up.
@@ -129,6 +131,7 @@ impl StatsHub {
                 state: RwLock::new(HubState::default()),
                 rates: Mutex::new(sys::Rates::new()),
                 previews: OnceLock::new(),
+                pushes: OnceLock::new(),
                 cas: OnceLock::new(),
                 quality: OnceLock::new(),
                 mux_trees: Mutex::new(HashMap::new()),
@@ -141,6 +144,12 @@ impl StatsHub {
     /// `ffmpeg` in use. Only the first registry set counts.
     pub fn set_previews(&self, previews: PreviewRegistry) {
         let _ = self.inner.previews.set(previews);
+    }
+
+    /// Lets the stream detail show the state of the HTTP pushes. Only the first registry set
+    /// counts.
+    pub fn set_pushes(&self, pushes: gammity_output::PushRegistry) {
+        let _ = self.inner.pushes.set(pushes);
     }
 
     /// Lets the rows show the `ca` badge and the stream status the `descramble` blocks. Only
@@ -735,6 +744,22 @@ impl StatsHub {
                     failures: stats.map_or(0, |s| s.failures),
                     sessions: count(sessions.iter().filter(|s| s.output == oid).count()),
                     encryption: output_encryption(output, SystemTime::now()),
+                    push: self.inner.pushes.get().and_then(|p| {
+                        let status = p.status(id, oid)?;
+                        Some(crate::dto::OutputPush {
+                            uploaded: status.uploaded,
+                            failed: status.failed,
+                            dropped: status.dropped,
+                            retried: status.retried,
+                            deleted: status.deleted,
+                            bytes: status.bytes,
+                            queued: status.queued,
+                            lag_ms: status.lag_ms,
+                            last_success_ms: status.last_success_ms,
+                            last_failure_ms: status.last_failure_ms,
+                            last_error: status.last_error,
+                        })
+                    }),
                 }
             })
             .collect();

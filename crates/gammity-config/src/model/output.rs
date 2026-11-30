@@ -10,6 +10,7 @@ use super::{
     cas::OutputScramble,
     defaults::{self as d, is_default, is_false},
     input::SrtMode,
+    push::{HttpPush, HttpPushOutput},
 };
 use crate::secret::Secret;
 
@@ -33,6 +34,8 @@ pub enum Output {
     Rtmp(RtmpOutput),
     /// A DVB modulator card (experimental, see `docs/modulators.md`).
     Modulator(ModulatorOutput),
+    /// MPEG-TS pushed over one long HTTP request to a server (`POST` or `PUT`).
+    HttpPush(HttpPushOutput),
 }
 
 impl Output {
@@ -48,6 +51,7 @@ impl Output {
             Self::Preview(o) => &o.id,
             Self::Rtmp(o) => &o.id,
             Self::Modulator(o) => &o.id,
+            Self::HttpPush(o) => &o.id,
         }
     }
 
@@ -63,6 +67,7 @@ impl Output {
             Self::Preview(_) => "preview",
             Self::Rtmp(_) => "rtmp",
             Self::Modulator(_) => "modulator",
+            Self::HttpPush(_) => "http_push",
         }
     }
 
@@ -78,6 +83,7 @@ impl Output {
             Self::Preview(o) => o.enabled,
             Self::Rtmp(o) => o.enabled,
             Self::Modulator(o) => o.enabled,
+            Self::HttpPush(o) => o.enabled,
         }
     }
 
@@ -90,7 +96,11 @@ impl Output {
             Self::Hls(o) => (&o.path, "/hls/{id}"),
             Self::Dash(o) => (&o.path, "/dash/{id}"),
             Self::Preview(o) => (&o.path, "/preview/{id}.jpg"),
-            Self::Udp(_) | Self::Srt(_) | Self::Rtmp(_) | Self::Modulator(_) => return None,
+            Self::Udp(_)
+            | Self::Srt(_)
+            | Self::Rtmp(_)
+            | Self::Modulator(_)
+            | Self::HttpPush(_) => return None,
         };
         let template = path.as_deref().unwrap_or(default);
         Some(template.replace("{id}", stream_id))
@@ -599,6 +609,10 @@ pub struct HlsOutput {
     /// client; serve the play listener over HTTPS. Default: off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encryption: Option<HlsEncryption>,
+    /// Also upload the output to a server (origin, CDN ingest, S3-compatible store): see
+    /// `docs/push.md`. Default: off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push: Option<HttpPush>,
 }
 
 /// AES-128 encryption of an HLS output (AD-25): whole segments (TS, or the fMP4 media
@@ -720,6 +734,10 @@ pub struct DashOutput {
     #[schemars(transform = d::segmented_idle_s::schema)]
     #[schemars(range(min = 1))]
     pub idle_s: u32,
+    /// Also upload the output to a server (origin, CDN ingest, S3-compatible store): see
+    /// `docs/push.md`. Default: off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push: Option<HttpPush>,
 }
 
 /// RTMP output: gammity connects to an RTMP(S) server and publishes the stream to it. H.264

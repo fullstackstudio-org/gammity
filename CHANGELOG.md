@@ -7,6 +7,23 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Added
+
+- HTTP push (task 16.7): gammity uploads its output to a server it does not run. An `hls` or `dash` output takes a
+  `push { url, method, headers, auth, delete_old, timeout_s, retries, queue }`: every segment and init segment
+  is uploaded with `PUT` (or `POST`), then the playlists or the manifest that name them, and with `delete_old`
+  the segments that left the window are deleted. Works with TS and fMP4 HLS, WebVTT renditions, AES-128 (the
+  key files are uploaded too), `on_demand` and DASH. Uploads never block the segmenter: a bounded queue (`queue`)
+  drops the oldest waiting upload when the destination is slow, and failed uploads are retried with a growing
+  pause. `auth` is `none`, `basic`, `bearer` or AWS Signature Version 4 (`sigv4`, for S3 and compatible stores,
+  built on the RustCrypto primitives already in the tree and tested against the published AWS vectors). Redirects
+  are followed only within the same host; header values and credentials are secrets (redacted, never logged).
+- Output `type: "http_push"`: the transport stream as one chunked `POST` or `PUT` to a URL, reconnected with a
+  growing wait when the connection ends.
+- Per-output push status in the stream detail (`outputs[].push`: uploaded, failed, dropped, retried, deleted,
+  bytes, queued, `lag_ms`, `last_success_ms`, `last_failure_ms`, `last_error`). See [docs/push.md](docs/push.md)
+  and `examples/push.json`.
+
 ## [0.3.0] - 2026-11-30
 
 ### Added

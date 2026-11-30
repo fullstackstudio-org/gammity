@@ -13,6 +13,7 @@ mod net;
 mod output;
 mod packages;
 mod pid;
+mod push;
 mod quality;
 mod rtmp;
 mod settings;
@@ -71,6 +72,7 @@ pub use output::{
 };
 pub use packages::Package;
 pub use pid::{CODEC_NAMES, MAX_PID, PidSelector};
+pub use push::{HttpPush, HttpPushOutput, PushAuth, PushMethod};
 pub use quality::{
     AudioCheck, BlackCheck, EffectiveQuality, FreezeCheck, LoudnessCheck, QualityDefaults,
     SilenceCheck, StreamQuality, VideoCheck, defaults as quality_defaults,

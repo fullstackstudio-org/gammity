@@ -26,6 +26,7 @@ mod adapters;
 mod cas;
 mod modulator;
 mod monitoring;
+mod push;
 mod rtmp;
 mod simulcrypt;
 mod transcode;
@@ -1211,6 +1212,9 @@ impl Validator {
                     Output::Udp(_) => "udp",
                     Output::Srt(srt) if srt.mode == SrtMode::Caller => "srt caller",
                     Output::Rtmp(_) => "rtmp",
+                    Output::HttpPush(_) => "http_push",
+                    Output::Hls(h) if h.push.is_some() => "hls push",
+                    Output::Dash(d) if d.push.is_some() => "dash push",
                     _ => continue,
                 };
                 if o.enabled() {
@@ -1768,6 +1772,7 @@ impl Validator {
             }
             Output::Modulator(o) => self.modulator_output(base, o),
             Output::Rtmp(o) => self.rtmp_output(base, o),
+            Output::HttpPush(o) => self.http_push_output(base, o),
             Output::HttpTs(o) => {
                 if let Some(play) = &o.play {
                     self.play_policy(&format!("{base}.play"), play);
@@ -1795,6 +1800,9 @@ impl Validator {
                     o.subtitles.insert(),
                     ts,
                 );
+                if let Some(push) = &o.push {
+                    self.http_push(&format!("{base}.push"), push);
+                }
             }
             Output::Dash(o) => {
                 self.min(&format!("{base}.segment_s"), o.segment_s, 1);
@@ -1806,6 +1814,9 @@ impl Validator {
                     o.subtitles.insert(),
                     false,
                 );
+                if let Some(push) = &o.push {
+                    self.http_push(&format!("{base}.push"), push);
+                }
             }
             Output::Srt(o) => {
                 self.srt_output(base, o);

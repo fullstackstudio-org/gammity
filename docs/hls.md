@@ -22,6 +22,7 @@ or per address and user agent, which ends three segment durations after the last
 More about HLS elsewhere:
 
 - On-demand outputs (`on_demand`, `idle_s`): [operations.md](operations.md#on-demand-hls-and-dash-outputs).
+- Pushing the files to an origin, a CDN ingest or an S3-compatible store (`push`): [push.md](push.md).
 - HTTPS on the play listener: [operations.md](operations.md#https-on-a-listener).
 - SCTE-35 ad markers (`ad_markers`, `split_at_cues`): [scte35.md](scte35.md).
 - Subtitle renditions: [subtitles.md](subtitles.md).

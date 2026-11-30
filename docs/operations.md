@@ -371,6 +371,18 @@ now and then:
 Idle on-demand outputs still take chunks off the stream bus (and drop them), so they cost almost nothing. The
 trade-off is the start-up delay of the first viewer: about two segments plus the time until the next keyframe.
 
+An output with `push` (HTTP push to an origin or an object store, [push.md](push.md)) can be on demand too, but
+the request that wakes it must come to the output's own play path: viewers of the origin do not reach gammity. The
+files at the destination are deleted when the output goes idle (with `delete_old`). For a pushed output you almost
+always want `on_demand: false`.
+
+## HTTP push
+
+An `hls` or `dash` output can upload its files to a server with `push`, and `type: "http_push"` sends a transport
+stream to a URL as one long request. Both show their state (`uploaded`, `failed`, `dropped`, `queued`, `lag_ms`,
+`last_success_ms`, `last_error`) in the stream detail, never carry a credential in a log or an API answer, and
+never follow a redirect to another host. All of it is described in [push.md](push.md).
+
 ## M3U playlists
 
 ```json

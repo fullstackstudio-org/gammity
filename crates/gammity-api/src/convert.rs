@@ -542,7 +542,7 @@ pub fn target_of(config: &Value) -> Option<String> {
             let scheme = if rtp { "rtp" } else { "udp" };
             Some(format!("{scheme}://{}", host_port(addr, port)))
         }
-        "http" | "hls" | "rtsp" => str_of(config, "url").map(redact_url),
+        "http" | "hls" | "rtsp" | "http_push" => str_of(config, "url").map(redact_url),
         // A stream name may be the key of the server: only the server and the application.
         "rtmp" => str_of(config, "url").map(rtmp_app_url),
         "srt" => {

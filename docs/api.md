@@ -136,7 +136,7 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `DELETE /users/{name}` | remove a user |
 | `POST /users/{name}/password` | `{ "password" }`: set a user's password |
 | `POST /auth/password` | `{ "current_password", "new_password" }`: change your own password (dashboard session; revision optional) |
-| `GET /streams/{id}/status` | inputs (priority, health, on air), failover state, outputs (an HLS output with `encryption` adds `encryption`: `method`, `rotate_s` and the current `key_period`, never key material; see [hls.md](hls.md#aes-128-encryption)), analyzer numbers, PID table, PAT/PMT model, sessions |
+| `GET /streams/{id}/status` | inputs (priority, health, on air), failover state, outputs (an HLS output with `encryption` adds `encryption`: `method`, `rotate_s` and the current `key_period`, never key material; see [hls.md](hls.md#aes-128-encryption)); an output that pushes over HTTP adds `push` with the counters and the last error, see [push.md](push.md#status)), analyzer numbers, PID table, PAT/PMT model, sessions |
 | `GET /streams/{id}/quality` | quality monitoring: current state, the last 50 incidents and five minutes of short-term loudness per audio track; `404 not_monitored` without monitoring (see [Quality monitoring](#quality-monitoring)) |
 | `POST /streams/{id}/restart` | restart a stream (writes nothing) |
 | `POST /streams/{id}/input` | `{"input": "<id>"}` puts an input on air by hand; `{"input": null}` or `{"auto": true}` returns to automatic selection (runtime only, writes nothing) |

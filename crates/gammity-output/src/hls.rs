@@ -84,6 +84,9 @@ use gammity_segment::{
 use tokio_util::sync::CancellationToken;
 
 use crate::ad_markers::{AdMarkers, SharedTimeline, hls_style};
+use crate::push::{
+    PushConfig, PushFile, PushSource, PushStats, Pusher, SYNC_INTERVAL, fingerprint,
+};
 use crate::segmented::{
     ClientSessions, CmafPipeline, CmafResume, DemandGate, KnownClient, SegmentAdmission,
     SegmentClient, SubtitleOffer, base_path, first_sequence, parse_sequence, ready_segments,
@@ -625,6 +628,155 @@ impl HlsEndpoint {
     }
 }
 
+const PLAYLIST_TYPE: &str = "application/vnd.apple.mpegurl";
+
+/// The files of an HLS output, for HTTP push (see [`crate::push`]): everything the play
+/// router would serve, rendered without a client (so without a `token` suffix) and without
+/// opening a session.
+impl PushSource for HlsEndpoint {
+    fn push_fingerprint(&self) -> u64 {
+        match &self.fmp4 {
+            None => fingerprint(&[
+                self.store.latest().map_or(0, |s| s.sequence),
+                self.store.len() as u64,
+            ]),
+            Some(f) => fingerprint(&[
+                f.store.latest().map_or(0, |s| s.sequence),
+                f.store.len() as u64,
+                u64::from(
+                    f.unsupported
+                        .read()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .is_some(),
+                ),
+            ]),
+        }
+    }
+
+    fn push_files(&self) -> Vec<PushFile> {
+        if self.cancel.is_cancelled() || !self.can_answer() {
+            return Vec::new();
+        }
+        let client = HlsClient::default();
+        let mut files = Vec::new();
+        let mut keys: Vec<u64> = Vec::new();
+        let playlist = |path: &str, text: String| PushFile {
+            path: path.to_owned(),
+            content_type: PLAYLIST_TYPE,
+            parts: vec![Bytes::from(text)],
+            playlist: true,
+        };
+        let mut playlists: Vec<HlsResource> = vec![HlsResource::Playlist];
+        match &self.fmp4 {
+            None => {
+                for s in self.store.segments() {
+                    files.push(PushFile {
+                        path: format!("{}.ts", s.sequence),
+                        content_type: "video/mp2t",
+                        parts: s.parts().to_vec(),
+                        playlist: false,
+                    });
+                    if let Some(p) = s.key_period
+                        && !keys.contains(&p)
+                    {
+                        keys.push(p);
+                    }
+                }
+                if !self.subtitle_tracks().is_empty() {
+                    playlists.push(HlsResource::TsMedia);
+                }
+            }
+            Some(fmp4) => {
+                if fmp4
+                    .unsupported
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .is_some()
+                {
+                    return Vec::new();
+                }
+                let mut periods: Vec<u64> = Vec::new();
+                let mut names: Vec<String> = Vec::new();
+                for s in fmp4.store.segments() {
+                    for (t, f) in s.period.tracks.iter().zip(&s.fragments) {
+                        files.push(PushFile {
+                            path: format!("{}/{}.m4s", t.key, s.sequence),
+                            content_type: "video/mp4",
+                            parts: vec![f.data.clone()],
+                            playlist: false,
+                        });
+                        if !periods.contains(&s.period.id) {
+                            files.push(PushFile {
+                                path: format!("{}/init.mp4", t.key),
+                                content_type: "video/mp4",
+                                parts: vec![t.init.clone()],
+                                playlist: false,
+                            });
+                        }
+                        if !names.contains(&t.name) {
+                            names.push(t.name.clone());
+                        }
+                    }
+                    periods.push(s.period.id);
+                    if let Some(p) = s.key_period
+                        && !keys.contains(&p)
+                    {
+                        keys.push(p);
+                    }
+                }
+                playlists.extend(names.into_iter().map(HlsResource::MediaPlaylist));
+            }
+        }
+        if let Some(cipher) = &self.cipher {
+            for period in keys {
+                files.push(PushFile {
+                    path: format!("{KEY_DIR}/{period}.key"),
+                    content_type: "application/octet-stream",
+                    parts: vec![Bytes::copy_from_slice(cipher.key(period).as_bytes())],
+                    playlist: false,
+                });
+            }
+        }
+        // WebVTT renditions: their playlists and segments.
+        let subs = self.subtitle_tracks();
+        if !subs.is_empty()
+            && let Some(store) = &self.subtitles
+        {
+            for track in &subs {
+                playlists.push(HlsResource::MediaPlaylist(track.name.clone()));
+                for seq in store.segments().iter().map(|s| s.sequence) {
+                    if let Some(HlsReply::WebVtt(text)) =
+                        self.serve_subtitles(&HlsResource::WebVtt(track.name.clone(), seq), &client)
+                    {
+                        files.push(PushFile {
+                            path: format!("{}/{seq}.vtt", track.name),
+                            content_type: "text/vtt",
+                            parts: vec![Bytes::from(text)],
+                            playlist: false,
+                        });
+                    }
+                }
+            }
+        }
+        for resource in playlists {
+            let name = match &resource {
+                HlsResource::Playlist => PLAYLIST_NAME.to_owned(),
+                HlsResource::TsMedia => hls_playlist::TS_MEDIA_PLAYLIST.to_owned(),
+                HlsResource::MediaPlaylist(n) => hls_playlist::cmaf_playlist_name(n),
+                _ => continue,
+            };
+            let reply = match &self.fmp4 {
+                None => self.serve_ts(&resource, &client),
+                Some(fmp4) => self.serve_fmp4(fmp4, resource, &client),
+            };
+            if let HlsReply::Playlist(text) = reply {
+                files.push(playlist(&name, text));
+            }
+        }
+        files
+    }
+}
+
 /// Error when registering a base path.
 pub use crate::PlayRegistryError as HlsRegistryError;
 
@@ -729,6 +881,9 @@ pub struct HlsFactory {
     on_demand: bool,
     idle_s: u32,
     cipher: Option<Arc<SegmentCipher>>,
+    /// HTTP push of the output, and its counters (shared over restarts).
+    push: Option<PushConfig>,
+    push_stats: Arc<PushStats>,
 }
 
 impl HlsFactory {
@@ -772,6 +927,8 @@ impl HlsFactory {
             on_demand: cfg.on_demand,
             idle_s: cfg.idle_s,
             cipher,
+            push: cfg.push.as_ref().map(PushConfig::from_push).transpose()?,
+            push_stats: Arc::default(),
         })
     }
 
@@ -938,6 +1095,23 @@ impl Output for HlsTask {
             .register(Arc::clone(&endpoint))
             .map_err(|e| OutputError::Other(e.to_string()))?;
 
+        let mut pusher = match &f.push {
+            Some(cfg) => Some(
+                Pusher::start(
+                    cfg,
+                    f.registry.pushes(),
+                    f.stream.as_str(),
+                    f.output.as_str(),
+                    Arc::clone(&f.push_stats),
+                    cancel.clone(),
+                )
+                .map_err(|e| OutputError::Other(format!("push: {e}")))?,
+            ),
+            None => None,
+        };
+        let mut push_tick = tokio::time::interval(SYNC_INTERVAL);
+        push_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
         let start = |resume: CmafResume| {
             HlsRun::start(
                 f,
@@ -962,6 +1136,11 @@ impl Output for HlsTask {
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => break,
+                _ = push_tick.tick(), if pusher.is_some() => {
+                    if let Some(p) = pusher.as_mut() {
+                        p.sync(&*endpoint);
+                    }
+                }
                 _ = sweep.tick() => {
                     endpoint.expire_sessions(Instant::now());
                     if run.is_some()

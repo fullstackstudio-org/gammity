@@ -32,6 +32,7 @@ use crate::OutputBuildError;
 use crate::dash::DashRegistry;
 use crate::hls::{HlsKeys, HlsRegistry};
 use crate::preview::PreviewRegistry;
+use crate::push::PushRegistry;
 
 /// Default per-client queue, in KiB (`client_buffer_kb`).
 pub const DEFAULT_CLIENT_BUFFER_KB: u32 = 1024;
@@ -345,6 +346,7 @@ pub struct PlayRegistry {
     hls_keys: HlsKeys,
     dash: DashRegistry,
     previews: PreviewRegistry,
+    pushes: PushRegistry,
     sessions: SessionRegistry,
 }
 
@@ -357,8 +359,14 @@ impl PlayRegistry {
             hls_keys: HlsKeys::default(),
             dash: DashRegistry::default(),
             previews: PreviewRegistry::default(),
+            pushes: PushRegistry::default(),
             sessions,
         }
+    }
+
+    /// The status of the HTTP pushes of the running outputs.
+    pub fn pushes(&self) -> &PushRegistry {
+        &self.pushes
     }
 
     /// The base paths of the running HLS outputs.

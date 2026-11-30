@@ -6523,6 +6523,17 @@
           "description": "Output type.",
           "type": "string"
         },
+        "push": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OutputPush"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The state of the HTTP push of an `http_push` output or of an HLS or DASH output with\n`push` (never a URL or a credential)."
+        },
         "reason": {
           "description": "Why it failed or could not start.",
           "type": [
@@ -6556,6 +6567,95 @@
         "dropped_chunks",
         "failures",
         "sessions"
+      ],
+      "type": "object"
+    },
+    "OutputPush": {
+      "description": "The state of an HTTP push, in the stream detail.",
+      "properties": {
+        "bytes": {
+          "description": "Bytes sent.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "deleted": {
+          "description": "Files deleted from the destination.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dropped": {
+          "description": "Uploads dropped because the destination was too slow (queue full).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "description": "Requests that failed for good, after their retries.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lag_ms": {
+          "description": "Milliseconds the latest finished upload waited and took.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_error": {
+          "description": "The last failure, without URLs or credentials.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_failure_ms": {
+          "description": "Unix time in milliseconds of the last failure.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "last_success_ms": {
+          "description": "Unix time in milliseconds of the last successful request.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "queued": {
+          "description": "Requests waiting (HLS and DASH) or chunks waiting for the connection (`http_push`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "retried": {
+          "description": "Attempts repeated after a failure.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "uploaded": {
+          "description": "Files uploaded (HLS and DASH).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "uploaded",
+        "failed",
+        "dropped",
+        "retried",
+        "deleted",
+        "bytes",
+        "queued",
+        "lag_ms"
       ],
       "type": "object"
     },

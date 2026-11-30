@@ -950,6 +950,40 @@ pub struct OutputInfo {
     /// Segment encryption of an HLS output with `encryption` (never any key material).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub encryption: Option<OutputEncryption>,
+    /// The state of the HTTP push of an `http_push` output or of an HLS or DASH output with
+    /// `push` (never a URL or a credential).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub push: Option<OutputPush>,
+}
+
+/// The state of an HTTP push, in the stream detail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OutputPush {
+    /// Files uploaded (HLS and DASH).
+    pub uploaded: u64,
+    /// Requests that failed for good, after their retries.
+    pub failed: u64,
+    /// Uploads dropped because the destination was too slow (queue full).
+    pub dropped: u64,
+    /// Attempts repeated after a failure.
+    pub retried: u64,
+    /// Files deleted from the destination.
+    pub deleted: u64,
+    /// Bytes sent.
+    pub bytes: u64,
+    /// Requests waiting (HLS and DASH) or chunks waiting for the connection (`http_push`).
+    pub queued: u64,
+    /// Milliseconds the latest finished upload waited and took.
+    pub lag_ms: u64,
+    /// Unix time in milliseconds of the last successful request.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last_success_ms: Option<u64>,
+    /// Unix time in milliseconds of the last failure.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last_failure_ms: Option<u64>,
+    /// The last failure, without URLs or credentials.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last_error: Option<String>,
 }
 
 /// The segment encryption of an output, in the stream detail.

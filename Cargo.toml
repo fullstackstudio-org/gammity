@@ -52,6 +52,7 @@ cbc = { version = "0.2.1", features = ["alloc"] }
 cc = "1.12.0"
 clap = { version = "4.6.10", features = ["derive"] }
 hmac = "0.13.0"
+http-body = "1.1.0"
 http-body-util = "0.1.5"
 lettre = { version = "0.11.24", default-features = false, features = ["smtp-transport", "builder", "tokio1", "tokio1-rustls", "ring", "rustls-platform-verifier"] }
 jiff = { version = "1.0.3", default-features = false, features = ["std", "tzdb-bundle-always"] }

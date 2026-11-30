@@ -17,6 +17,8 @@
 //!   host without the device.
 //! - [`RtmpOutputFactory`]: RTMP(S) push of H.264/H.265 and AAC to a server (YouTube, Twitch,
 //!   another gammity); other codecs give the status `unsupported_codec`.
+//! - [`HttpPushFactory`]: MPEG-TS pushed to a server as one long chunked request; HLS and
+//!   DASH outputs can also push their files to a server (`push`, see [`mod@push`]).
 //! - [`HlsFactory`]: HLS with TS segments kept in memory; registers its base path in the
 //!   [`HlsRegistry`] of the [`PlayRegistry`] (playlist and segments are served by the play
 //!   router), with one session per HLS client; with `container: "fmp4"` the segments are
@@ -31,12 +33,14 @@
 pub(crate) mod ad_markers;
 pub mod dash;
 pub mod hls;
+pub mod http_push;
 pub mod http_ts;
 pub mod modulator;
 #[allow(unsafe_code)] // Interface lookups (`getifaddrs`, `if_nametoindex`) need libc; see `net`.
 mod net;
 pub mod pacer;
 pub mod preview;
+pub(crate) mod push;
 pub mod quality;
 mod rtmp;
 mod rtp;
@@ -60,6 +64,7 @@ pub use hls::{
     HlsAdmission, HlsClient, HlsEndpoint, HlsFactory, HlsKeys, HlsRegistry, HlsReply, HlsResource,
     KEY_DIR, PLAYLIST_NAME,
 };
+pub use http_push::HttpPushFactory;
 pub use http_ts::{
     ClientRequest, ClientStream, HttpTsFactory, PlayEndpoint, PlayRegistry, PlayRegistryError,
 };
@@ -68,6 +73,7 @@ pub use preview::{
     FfmpegDecoder, PreviewDecoder, PreviewEndpoint, PreviewError, PreviewEvent, PreviewFactory,
     PreviewImage, PreviewParams, PreviewRegistry, PreviewReply, PreviewRuntime, PreviewState,
 };
+pub use push::{PushRegistry, PushStats, PushStatus};
 pub use rtmp::{RtmpOutputFactory, RtmpOutputStats};
 #[cfg(any(test, feature = "test-util"))]
 pub use rtp::{RtpHeader, parse_rtp};
@@ -132,6 +138,7 @@ pub fn factory_for_mux(
         Output::Preview(_) => Err(OutputBuildError::Unsupported("preview on a multiplex")),
         Output::Rtmp(_) => Err(OutputBuildError::Unsupported("rtmp on a multiplex")),
         Output::Modulator(_) => Err(OutputBuildError::Unsupported("modulator on a multiplex")),
+        Output::HttpPush(_) => Err(OutputBuildError::Unsupported("http_push on a multiplex")),
     }
 }
 
@@ -183,5 +190,6 @@ fn plain_factory(
         )?)),
         Output::Rtmp(o) => Ok(Arc::new(RtmpOutputFactory::new(stream_id, o)?)),
         Output::Modulator(o) => Ok(Arc::new(ModulatorFactory::new(stream_id, o)?)),
+        Output::HttpPush(o) => Ok(Arc::new(HttpPushFactory::new(stream_id, o, play)?)),
     }
 }
