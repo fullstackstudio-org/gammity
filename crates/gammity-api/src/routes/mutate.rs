@@ -30,7 +30,7 @@ use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gammity_config::model::Config;
-use gammity_config::{ConfigProblem, MutationError, Revision, redact};
+use gammity_config::{ConfigProblem, MutationError, MutationMeta, Revision, VersionSource, redact};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -344,9 +344,42 @@ where
     D: FnOnce(&Revision) -> T,
     T: Serialize,
 {
+    run_as(api, VersionSource::Api, if_match, mutate, data, rename).await
+}
+
+/// The name the version of a change carries: the user or token name, else the kind of actor
+/// (`loopback`); `None` outside a guarded request.
+pub(crate) fn actor_label() -> Option<String> {
+    crate::audit::context::current().map(|r| {
+        r.who
+            .name
+            .clone()
+            .unwrap_or_else(|| r.who.actor.as_str().to_owned())
+    })
+}
+
+/// [`run`] for a change with another cause than a plain API change (a restore); the config
+/// version it saves says so.
+pub(crate) async fn run_as<F, D, T>(
+    api: &ApiState,
+    source: VersionSource,
+    if_match: String,
+    mutate: F,
+    data: D,
+    rename: Rename,
+) -> Response
+where
+    F: FnOnce(&mut Config) -> Result<(), MutationError> + Send + 'static,
+    D: FnOnce(&Revision) -> T,
+    T: Serialize,
+{
     let store = api.config().clone();
+    let meta = MutationMeta {
+        actor: actor_label(),
+        source,
+    };
     let result = tokio::task::spawn_blocking(move || {
-        let applied = store.apply_mutation_detailed(&if_match, mutate)?;
+        let applied = store.apply_mutation_as(&meta, &if_match, mutate)?;
         let warnings = store.snapshot().warnings.clone();
         let plan = crate::plan::build_renamed(
             &applied.before,

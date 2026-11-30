@@ -8,6 +8,7 @@
 
 pub mod alert_template;
 pub mod diff;
+pub mod history;
 pub mod load;
 pub mod model;
 pub mod redact;
@@ -23,13 +24,14 @@ pub use diff::{
     AdapterChange, AdapterDiff, ConfigDiff, MuxChange, MuxDiff, Section, SectionAction,
     SectionDiff, ServiceChange, ServiceDiff, StreamChange, StreamDiff, diff,
 };
+pub use history::{ConfigHistory, NewVersion, Version, VersionSource, VersionSummary, data_dir};
 pub use load::{ConfigError, Loaded, load_file, load_str, load_value, parse_str, parse_value};
 pub use model::Config;
 pub use schema::{json_schema, json_schema_pretty};
 pub use secret::{Secret, SecretError, SecretKind};
 pub use store::{
     AppliedMutation, ChangeSource, ConfigEvent, ConfigProblem, ConfigSnapshot, ConfigStatus,
-    ConfigStore, MutationError, ReloadOutcome, Revision,
+    ConfigStore, MutationError, MutationMeta, ReloadOutcome, Revision,
 };
 pub use validate::{Issue, Severity, has_errors, validate};
 pub use watch::{ConfigWatcher, DEBOUNCE, WatchError};

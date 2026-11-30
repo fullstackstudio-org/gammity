@@ -113,6 +113,7 @@ fn params_of(template: &str, path: &str) -> Vec<(String, String)> {
 const ACTIONS: &[(&str, &str, &str)] = &[
     ("PUT", "/config", "config.put"),
     ("POST", "/config/reload", "config.reload"),
+    ("POST", "/config/history/{rev}/restore", "config.restore"),
     ("POST", "/streams", "stream.create"),
     ("PUT", "/streams/{id}", "stream.update"),
     ("PATCH", "/streams/{id}", "stream.update"),

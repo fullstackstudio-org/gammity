@@ -1,4 +1,4 @@
-# Operations: installation, updating, TLS, metrics, on-demand streams, playlists, slates, radio, mosaic, several servers, monitoring export, audit log, logging, batching, editing while running
+# Operations: installation, updating, TLS, metrics, on-demand streams, playlists, slates, radio, mosaic, several servers, monitoring export, audit log, config versions and rollback, logging, batching, editing while running
 
 This page covers what you need to run gammity in production: installing it as a service, HTTPS on the
 listeners, the Prometheus endpoint, streams that only run while somebody watches, M3U playlists, pushing metrics
@@ -607,9 +607,10 @@ failed logins. It answers "who disabled that stream last night".
   `revision_before` and `revision_after` (the config revision), `changes`, `detail` and `result`.
 - Actions are dotted: `config.put`, `stream.create`, `stream.update`, `stream.delete`, `stream.rename`,
   `stream.enable`, `stream.disable`, `stream.restart`, `stream.input`, `multiplex.*`, `adapter.*`, `user.create`,
-  `user.update`, `user.delete`, `user.password`, `session.close`, `auth.login`, `auth.login_failed`, `auth.logout`
-  and `config.reload` (the config file changed on disk, or `POST /config/reload` loaded a change; the record names
-  who asked for it, or `file`). A bulk action is one record that names every id (`detail.bulk`).
+  `user.update`, `user.delete`, `user.password`, `session.close`, `auth.login`, `auth.login_failed`, `auth.logout`,
+  `config.reload` (the config file changed on disk, or `POST /config/reload` loaded a change; the record names
+  who asked for it, or `file`) and `config.restore` (an earlier [config version](#config-versions-and-rollback)
+  was restored; `target` and `detail.source_revision` name it). A bulk action is one record that names every id (`detail.bulk`).
   Every mutating route is recorded; dry runs (`.../plan`) and validation change nothing and are not.
 - `changes` lists what changed in the config as `{ path, before, after }` from a JSON diff, for example
   `streams[news].outputs[ts].port`. List entries that have an `id` (or a `name`) are addressed by it, so adding a
@@ -631,6 +632,47 @@ failed logins. It answers "who disabled that stream last night".
 
 Keep in mind that the log lives on the same disk as the config and can be edited by whoever has file access; ship
 the files to a log host if you need tamper evidence.
+
+## Config versions and rollback
+
+Every accepted change of the config is kept as a version, so you can see what the config looked like before and go
+back to it. A bad edit at night is one click away from being undone, and the file next to it, `<name>.bak`, stays
+as it is (it only ever holds the one version before the last write).
+
+```json
+"settings": { "config_history": { "keep": 50 } }
+```
+
+- What is saved: a full copy of the config file after every successful change: through the API or the dashboard,
+  an edit of the file that gammity loaded (watcher, `SIGHUP`, `POST /config/reload`), and a restore. The config
+  gammity starts with is saved too, unless it already is the newest version. A change that is refused, an invalid
+  file and a file that did not change leave no version, and neither does the change the store writes itself and
+  then sees again through the watcher.
+- Where: `<data_dir>/config-history/` (`data_dir` is `settings.data_dir`, default `data` next to the config file).
+  One file per version, `<unix_ms>-<revision>.json` (the exact bytes of the config file; `<revision>` is the short
+  revision, 16 characters), and `index.jsonl` with one line per version: `time`, `revision`, `source` (`start`,
+  `api`, `file`, `restore`), `actor` and a `summary` (how many streams, multiplexes, adapters and sections the
+  change touched). A missing or damaged index is rebuilt from the files the next time the history is read (versions
+  without an index line show as source `unknown`).
+- Retention: `keep` (default 50) is the number of versions that stay; the oldest are deleted as new ones come in.
+  `0` switches saving off (existing versions stay and can still be restored). Applies live.
+- Secrets: versions hold secrets exactly as the config file does, so the files are `0600` and the directory `0700`.
+  The API and the dashboard show versions with secrets as `***`, to administrators only.
+- Saving a version never fails or delays the change: when the directory cannot be written it is a warning in the
+  log and the change goes through.
+- Restore: `POST /api/v1/config/history/{revision}/restore` (administrators only, `If-Match` as for every config
+  change) is not a file copy. The version is loaded and validated like a config file, compared with the running
+  config, and then applied through the same path as any other change: it is checked against the revision you
+  based it on (a stale one is a `409`), written atomically, hot-applied (only what differs restarts, as the change
+  plan says), recorded in the audit log as `config.restore` with the revision that was restored, and saved as a
+  new version with source `restore`. `POST /config/history/{revision}/plan` is the dry run. A version of an older
+  schema that no longer validates can be read and compared (as JSON) but not restored: the restore answers
+  `422 config_invalid` with what is wrong. Restoring the version that already is the running config changes
+  nothing. The canonical form is written, so the restored file can differ in layout from a hand-written version
+  and has its own revision.
+- In the dashboard: Config, Versions lists the versions (time, who, source, what changed) and compares each with the
+  running config or with the version before it. "Restore this version" opens the usual review with the diff and
+  the plan. A record in the audit log links its revisions to their versions as long as those are kept.
 
 ## Logging
 

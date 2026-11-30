@@ -110,6 +110,7 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `POST /import/{platform}` | convert another restreamer's config (`astra`; raw body), nothing is saved: `{ "platform", "config", "report", "merged"?, "merge_problems", "merge_warnings" }`; `?merge=skip\|rename\|replace` adds `merged`, the running config combined with the import (its secrets as `***`) for `PUT /config`. See [import.md](import.md) |
 | `POST /config/reload` | re-read the file; 422 `config_invalid` with the problems if it is invalid |
 | `GET /audit` | the audit log, newest first (administrators only), see [Audit log](#audit-log) |
+| `GET /config/history`, `GET /config/history/{rev}`, `GET /config/history/{rev}/diff`, `POST /config/history/{rev}/plan`, `POST /config/history/{rev}/restore` | config versions and rollback (administrators only), see [Config versions](#config-versions) |
 | `GET /stats/summary`, `GET /stats/sessions`, `GET /stats/export.csv` | session statistics, see [statistics.md](statistics.md) (raw records and CSV: operator and admin only) |
 | `GET /streams` | all streams from the config with status, active input, bitrate, errors, sessions |
 | `POST /streams` | add a stream (body: a stream object with `id`; appended to the list) |
@@ -370,6 +371,23 @@ and EPG exports whose `channel_id` uses `{stream_id}` export the new id. Multipl
 that one service (a short gap on it). The plan (`POST /streams/{id}/plan?action=rename` before, `plan` of the answer
 after) shows all of this as one `rename` item: severity `local`, or `wide` when other streams or multiplexes refer
 to the stream, with the old and new URLs, the referring channels and the changed `fields`.
+
+## Config versions
+
+Every accepted change of the config is kept as a version (see [operations.md](operations.md#config-versions-and-rollback)).
+All routes are for administrators only (403 for operators and observers). `{rev}` is the short revision (16
+characters) of a version; when the same revision was saved more than once (a restore of an older version) the
+newest one is meant.
+
+| Route | Meaning |
+|---|---|
+| `GET /config/history` | `{ "versions": [...], "current_revision", "keep" }`, newest first. A version has `time` (RFC 3339), `revision`, `source` (`start`, `api`, `file`, `restore`, `unknown`), `actor`, `summary` (`{ streams, multiplexes, adapters, sections }`, what the change touched) and `current` (it is the running config) |
+| `GET /config/history/{rev}` | `{ "version", "config", "redacted", "restorable", "problems" }`. `config` is the config in the form of `GET /config` with secrets as `***`; `?secrets=1` shows them (`redacted: false`). A version that no longer loads is shown as it is in the file, with `restorable: false` and the validation `problems` |
+| `GET /config/history/{rev}/diff?against=current\|{rev}` | `{ "from", "against", "changes", "truncated" }`: the changes from the version of the path to `against` (default `current`, the running config), as `{ path, before, after, changed }` like the [audit log](#audit-log); secrets are never in it |
+| `POST /config/history/{rev}/plan` | the change plan of restoring the version (see [Change plans](#change-plans)); nothing is written. An invalid version gets a plan with `validation.valid: false` |
+| `POST /config/history/{rev}/restore` | restores the version: `If-Match` names the revision you base it on (428 without, 409 `revision_conflict` when it is stale). Answers like every config change: `{ "ok", "data": { "revision" }, "revision", "plan" }`. 422 `config_invalid` with the problems when the version no longer validates; 404 `version_not_found` |
+
+The restore is audited as `config.restore` (target and `detail.source_revision`: the revision that was restored).
 
 ## Audit log
 

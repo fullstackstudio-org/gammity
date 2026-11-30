@@ -1299,6 +1299,91 @@ pub struct ConfigView {
     pub warnings: Vec<ConfigProblem>,
 }
 
+/// How much a config version changed compared with the one before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConfigVersionSummary {
+    /// Streams that were added, removed or changed.
+    pub streams: u32,
+    /// Multiplexes that were added, removed or changed.
+    pub multiplexes: u32,
+    /// DVB adapters that were added, removed or changed.
+    pub adapters: u32,
+    /// Global sections that changed (settings, http, auth, ...).
+    pub sections: u32,
+}
+
+/// One saved version of the config file (`GET /config/history`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConfigVersion {
+    /// When it was saved, RFC 3339 in UTC with milliseconds.
+    pub time: String,
+    /// The short revision of the version (the id in the paths of the version routes).
+    pub revision: String,
+    /// What caused it: `start`, `api`, `file`, `restore`, or `unknown` (found as a file
+    /// without index line).
+    pub source: String,
+    /// Who: a user or token name, `loopback`, `file` or `system`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub actor: Option<String>,
+    /// What changed compared with the version before it.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub summary: Option<ConfigVersionSummary>,
+    /// This version is the running config.
+    pub current: bool,
+}
+
+/// `GET /config/history`: the saved versions, newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConfigVersions {
+    /// The versions, newest first.
+    pub versions: Vec<ConfigVersion>,
+    /// The revision of the running config.
+    pub current_revision: String,
+    /// `settings.config_history.keep`: `0` means no new versions are saved.
+    pub keep: u32,
+}
+
+/// `GET /config/history/{rev}`: one version.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct ConfigVersionContent {
+    /// The version.
+    pub version: ConfigVersion,
+    /// The config of the version as JSON, in the form `GET /config` shows (defaults left
+    /// out). A version that no longer loads (an older schema) is shown as it is in the file.
+    pub config: serde_json::Value,
+    /// Secrets are shown as `***` (the default); `?secrets=1` shows them.
+    pub redacted: bool,
+    /// Whether restoring this version is possible: it loads and validates with this
+    /// gammity.
+    pub restorable: bool,
+    /// Why it cannot be restored.
+    pub problems: Vec<ConfigIssue>,
+}
+
+/// One side of a [`ConfigVersionDiff`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConfigVersionSide {
+    /// `current` for the running config, else `version`.
+    pub kind: String,
+    /// The short revision.
+    pub revision: String,
+}
+
+/// `GET /config/history/{rev}/diff`: what differs between a version and another one (or the
+/// running config).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ConfigVersionDiff {
+    /// The version of the path: the "before" of every change.
+    pub from: ConfigVersionSide,
+    /// What it is compared with (`?against=`): the "after" of every change.
+    pub against: ConfigVersionSide,
+    /// The changes from `from` to `against`; secrets are never shown (a secret that changed
+    /// has `changed: true`).
+    pub changes: Vec<AuditChange>,
+    /// There were more changes than are listed.
+    pub truncated: bool,
+}
+
 /// What `POST /config/reload` did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -2906,6 +2991,9 @@ struct ApiTypes {
     scramble_info: ScrambleInfo,
     session_records: SessionRecords,
     audit_records: AuditRecords,
+    config_versions: ConfigVersions,
+    config_version_content: ConfigVersionContent,
+    config_version_diff: ConfigVersionDiff,
     session_summary: SessionSummary,
     scte35_insert: Scte35InsertRequest,
     scte35_insert_result: Scte35InsertResult,

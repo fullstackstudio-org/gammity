@@ -2212,6 +2212,200 @@
       ],
       "type": "object"
     },
+    "ConfigVersion": {
+      "description": "One saved version of the config file (`GET /config/history`).",
+      "properties": {
+        "actor": {
+          "description": "Who: a user or token name, `loopback`, `file` or `system`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "current": {
+          "description": "This version is the running config.",
+          "type": "boolean"
+        },
+        "revision": {
+          "description": "The short revision of the version (the id in the paths of the version routes).",
+          "type": "string"
+        },
+        "source": {
+          "description": "What caused it: `start`, `api`, `file`, `restore`, or `unknown` (found as a file\nwithout index line).",
+          "type": "string"
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConfigVersionSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What changed compared with the version before it."
+        },
+        "time": {
+          "description": "When it was saved, RFC 3339 in UTC with milliseconds.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "time",
+        "revision",
+        "source",
+        "current"
+      ],
+      "type": "object"
+    },
+    "ConfigVersionContent": {
+      "description": "`GET /config/history/{rev}`: one version.",
+      "properties": {
+        "config": {
+          "description": "The config of the version as JSON, in the form `GET /config` shows (defaults left\nout). A version that no longer loads (an older schema) is shown as it is in the file."
+        },
+        "problems": {
+          "description": "Why it cannot be restored.",
+          "items": {
+            "$ref": "#/$defs/ConfigIssue"
+          },
+          "type": "array"
+        },
+        "redacted": {
+          "description": "Secrets are shown as `***` (the default); `?secrets=1` shows them.",
+          "type": "boolean"
+        },
+        "restorable": {
+          "description": "Whether restoring this version is possible: it loads and validates with this\ngammity.",
+          "type": "boolean"
+        },
+        "version": {
+          "$ref": "#/$defs/ConfigVersion",
+          "description": "The version."
+        }
+      },
+      "required": [
+        "version",
+        "config",
+        "redacted",
+        "restorable",
+        "problems"
+      ],
+      "type": "object"
+    },
+    "ConfigVersionDiff": {
+      "description": "`GET /config/history/{rev}/diff`: what differs between a version and another one (or the\nrunning config).",
+      "properties": {
+        "against": {
+          "$ref": "#/$defs/ConfigVersionSide",
+          "description": "What it is compared with (`?against=`): the \"after\" of every change."
+        },
+        "changes": {
+          "description": "The changes from `from` to `against`; secrets are never shown (a secret that changed\nhas `changed: true`).",
+          "items": {
+            "$ref": "#/$defs/AuditChange"
+          },
+          "type": "array"
+        },
+        "from": {
+          "$ref": "#/$defs/ConfigVersionSide",
+          "description": "The version of the path: the \"before\" of every change."
+        },
+        "truncated": {
+          "description": "There were more changes than are listed.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "from",
+        "against",
+        "changes",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "ConfigVersionSide": {
+      "description": "One side of a [`ConfigVersionDiff`].",
+      "properties": {
+        "kind": {
+          "description": "`current` for the running config, else `version`.",
+          "type": "string"
+        },
+        "revision": {
+          "description": "The short revision.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "revision"
+      ],
+      "type": "object"
+    },
+    "ConfigVersionSummary": {
+      "description": "How much a config version changed compared with the one before it.",
+      "properties": {
+        "adapters": {
+          "description": "DVB adapters that were added, removed or changed.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "multiplexes": {
+          "description": "Multiplexes that were added, removed or changed.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sections": {
+          "description": "Global sections that changed (settings, http, auth, ...).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "streams": {
+          "description": "Streams that were added, removed or changed.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "streams",
+        "multiplexes",
+        "adapters",
+        "sections"
+      ],
+      "type": "object"
+    },
+    "ConfigVersions": {
+      "description": "`GET /config/history`: the saved versions, newest first.",
+      "properties": {
+        "current_revision": {
+          "description": "The revision of the running config.",
+          "type": "string"
+        },
+        "keep": {
+          "description": "`settings.config_history.keep`: `0` means no new versions are saved.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "versions": {
+          "description": "The versions, newest first.",
+          "items": {
+            "$ref": "#/$defs/ConfigVersion"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "versions",
+        "current_revision",
+        "keep"
+      ],
+      "type": "object"
+    },
     "ConfigView": {
       "description": "`GET /config`.",
       "properties": {
@@ -11852,6 +12046,15 @@
     "config_status": {
       "$ref": "#/$defs/ConfigStatus"
     },
+    "config_version_content": {
+      "$ref": "#/$defs/ConfigVersionContent"
+    },
+    "config_version_diff": {
+      "$ref": "#/$defs/ConfigVersionDiff"
+    },
+    "config_versions": {
+      "$ref": "#/$defs/ConfigVersions"
+    },
     "config_view": {
       "$ref": "#/$defs/ConfigView"
     },
@@ -12070,6 +12273,9 @@
     "scramble_info",
     "session_records",
     "audit_records",
+    "config_versions",
+    "config_version_content",
+    "config_version_diff",
     "session_summary",
     "scte35_insert",
     "scte35_insert_result",

@@ -672,6 +672,11 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
     field(old.sessions != new.sessions, "sessions", &mut live);
     field(old.geoip != new.geoip, "geoip", &mut live);
     field(old.audit != new.audit, "audit", &mut live);
+    field(
+        old.config_history != new.config_history,
+        "config_history",
+        &mut live,
+    );
     for (action, fields) in [
         (SectionAction::ProcessRestartRequired, process),
         (SectionAction::RestartStreams, streams),

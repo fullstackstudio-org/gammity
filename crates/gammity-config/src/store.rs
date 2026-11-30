@@ -23,6 +23,9 @@
 //!   [`ConfigEvent::Changed`] a reload sends (with [`ChangeSource::Api`]). The store remembers
 //!   the hash of its own write so the watcher event it causes is ignored. When writing fails
 //!   nothing changes: the running config and the old file stay as they were.
+//! - After every swap (mutation, reload) and at start the store saves the file bytes as a
+//!   version ([`crate::history`], AD-42). That never fails or delays the change: an error is
+//!   a log line.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -33,6 +36,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
 
 use crate::diff::{self, ConfigDiff};
+use crate::history::{ConfigHistory, NewVersion, VersionSource, VersionSummary};
 use crate::load::{ConfigError, finish, load_str};
 use crate::model::{Config, Settings};
 use crate::validate::Issue;
@@ -305,6 +309,16 @@ impl fmt::Display for MutationError {
 
 impl std::error::Error for MutationError {}
 
+/// Who made a mutation and why, for the version that is saved with it.
+#[derive(Debug, Clone, Default)]
+pub struct MutationMeta {
+    /// Who: a user or token name, `loopback`, ... (`system` when not given).
+    pub actor: Option<String>,
+    /// What caused it (default [`VersionSource::Api`]; a restore says
+    /// [`VersionSource::Restore`]).
+    pub source: VersionSource,
+}
+
 /// Owns the running configuration; cheap to clone (clones share state).
 #[derive(Debug, Clone)]
 pub struct ConfigStore {
@@ -354,7 +368,7 @@ impl ConfigStore {
             warnings: loaded.warnings.into(),
         };
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
-        Ok(Self {
+        let store = Self {
             inner: Arc::new(Inner {
                 path,
                 current: ArcSwap::from_pointee(snapshot),
@@ -362,12 +376,49 @@ impl ConfigStore {
                 boot,
                 read_only,
                 state: Mutex::new(ReloadState {
-                    last_seen: Some(revision),
+                    last_seen: Some(revision.clone()),
                     own_write: None,
                 }),
                 events,
             }),
-        })
+        };
+        // The config that runs from the start is a version too (unless it already is the
+        // newest one: a restart without a change).
+        store.save_version(
+            &store.inner.current.load().config,
+            &bytes,
+            &revision,
+            NewVersion {
+                source: VersionSource::Start,
+                actor: Some("system".to_owned()),
+                summary: None,
+            },
+        );
+        Ok(store)
+    }
+
+    /// The versions of the config that were saved (AD-42), below the current
+    /// `settings.data_dir`.
+    #[must_use]
+    pub fn history(&self) -> ConfigHistory {
+        ConfigHistory::for_config(&self.config(), &self.inner.path)
+    }
+
+    /// Saves `bytes` as a version according to `settings.config_history`. Never fails: a
+    /// problem is logged and the change that caused the version stays.
+    fn save_version(&self, config: &Config, bytes: &[u8], revision: &Revision, new: NewVersion) {
+        let keep = config.settings.config_history.keep;
+        if keep == 0 {
+            return;
+        }
+        let history = ConfigHistory::for_config(config, &self.inner.path);
+        if let Err(e) = history.save(bytes, revision, new, keep) {
+            tracing::warn!(
+                dir = %history.dir().display(),
+                revision = %revision,
+                "cannot save the config version: {e}"
+            );
+        }
     }
 
     /// The config file.
@@ -435,6 +486,12 @@ impl ConfigStore {
     /// Reads the file again and applies it when it changed. Blocking (file I/O); call it from
     /// a plain thread or `spawn_blocking`.
     pub fn reload(&self) -> ReloadOutcome {
+        self.reload_as(None)
+    }
+
+    /// [`ConfigStore::reload`] for a reload somebody asked for (`POST /config/reload`): `actor`
+    /// is named in the version it saves (`file` when `None`).
+    pub fn reload_as(&self, actor: Option<&str>) -> ReloadOutcome {
         let mut state = self.lock();
         let bytes = match std::fs::read(&self.inner.path) {
             Ok(bytes) => bytes,
@@ -482,8 +539,9 @@ impl ConfigStore {
         for w in &loaded.warnings {
             tracing::warn!(revision = %revision, "config: {w}");
         }
+        let config = Arc::new(loaded.config);
         self.inner.current.store(Arc::new(ConfigSnapshot {
-            config: Arc::new(loaded.config),
+            config: Arc::clone(&config),
             revision: revision.clone(),
             warnings: loaded.warnings.into(),
         }));
@@ -493,6 +551,16 @@ impl ConfigStore {
             changed_streams = diff.changed_streams().count(),
             changed_sections = diff.sections.len(),
             "config reloaded"
+        );
+        self.save_version(
+            &config,
+            &bytes,
+            &revision,
+            NewVersion {
+                source: VersionSource::File,
+                actor: Some(actor.unwrap_or("file").to_owned()),
+                summary: Some(VersionSummary::of(&diff)),
+            },
         );
         let _ = self.inner.events.send(ConfigEvent::Changed {
             revision: revision.clone(),
@@ -558,6 +626,20 @@ impl ConfigStore {
     where
         F: FnOnce(&mut Config) -> Result<(), MutationError>,
     {
+        self.apply_mutation_as(&MutationMeta::default(), if_match, mutate)
+    }
+
+    /// Like [`ConfigStore::apply_mutation_detailed`], and names who made the change and why
+    /// in the version it saves ([`MutationMeta`]).
+    pub fn apply_mutation_as<F>(
+        &self,
+        meta: &MutationMeta,
+        if_match: &str,
+        mutate: F,
+    ) -> Result<AppliedMutation, MutationError>
+    where
+        F: FnOnce(&mut Config) -> Result<(), MutationError>,
+    {
         let mut state = self.lock();
         if !self.is_writable() {
             return Err(MutationError::ReadOnly);
@@ -617,6 +699,16 @@ impl ConfigStore {
             changed_streams = diff.changed_streams().count(),
             changed_sections = diff.sections.len(),
             "config changed through the API and written back"
+        );
+        self.save_version(
+            &after,
+            text.as_bytes(),
+            &revision,
+            NewVersion {
+                source: meta.source,
+                actor: Some(meta.actor.clone().unwrap_or_else(|| "system".to_owned())),
+                summary: Some(VersionSummary::of(&diff)),
+            },
         );
         let _ = self.inner.events.send(ConfigEvent::Changed {
             revision: revision.clone(),

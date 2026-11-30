@@ -7,6 +7,7 @@ pub(crate) mod cas;
 pub(crate) mod config;
 pub(crate) mod epg;
 pub(crate) mod geoip;
+pub(crate) mod history;
 pub(crate) mod image;
 pub(crate) mod import;
 pub(crate) mod monitoring;

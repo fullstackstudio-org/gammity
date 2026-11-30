@@ -3,7 +3,7 @@
   // where. The server keeps one record per change, with the diff of the config; secrets are never
   // in it (a secret that changed shows as a changed placeholder). Filters narrow the list, a row
   // opens to its diff, and "Show more" reads the next page (GET /audit, docs/operations.md).
-  import type { AuditActor, AuditChange, AuditRecord, AuditRecords, AuditStatus } from '../lib/api-types';
+  import type { AuditActor, AuditChange, AuditRecord, AuditRecords, AuditStatus, ConfigVersions } from '../lib/api-types';
   import { api, errorText } from '../lib/api';
   import { auth } from '../lib/auth.svelte';
   import { dateTime, int } from '../lib/format';
@@ -34,6 +34,9 @@
   let failure = $state<string | null>(null);
   let open = $state<Record<number, boolean>>({});
   let seq = 0;
+  // The revisions that still have a saved version (Config > Versions): a revision of a record
+  // links to its version when there is one.
+  let versions = $state<Set<string>>(new Set());
 
   const rangeOk = $derived(from === '' || to === '' || from <= to);
   const filtering = $derived(from !== '' || to !== '' || actor !== '' || action.trim() !== '' || target.trim() !== '');
@@ -68,6 +71,21 @@
       if (mine === seq) loading = false;
     }
   }
+
+  async function loadVersions() {
+    if (!auth.canAdmin) return;
+    try {
+      const list = await api.get<ConfigVersions>('/config/history');
+      versions = new Set(list.versions.map((v) => v.revision));
+    } catch {
+      // An older server without versions: the revisions stay plain text.
+    }
+  }
+
+  $effect(() => {
+    void auth.canAdmin;
+    void loadVersions();
+  });
 
   async function more() {
     if (!cursor || moreLoading) return;
@@ -231,7 +249,10 @@
                 <td colspan="6">
                   {#if r.revision_before || r.revision_after}
                     <p class="t-small muted mono">
-                      Config revision {r.revision_before ?? '-'} → {r.revision_after ?? '-'}
+                      Config revision
+                      {#if r.revision_before && versions.has(r.revision_before)}<a href={`#/settings/versions?rev=${r.revision_before}`} aria-label={`Version ${r.revision_before}`}>{r.revision_before}</a>{:else}{r.revision_before ?? '-'}{/if}
+                      →
+                      {#if r.revision_after && versions.has(r.revision_after)}<a href={`#/settings/versions?rev=${r.revision_after}`} aria-label={`Version ${r.revision_after}`}>{r.revision_after}</a>{:else}{r.revision_after ?? '-'}{/if}
                     </p>
                   {/if}
                   {#if (r.changes?.length ?? 0) > 0}

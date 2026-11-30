@@ -578,7 +578,8 @@ mod tests {
         assert!(events.try_recv().is_err());
         assert_eq!(stats.written(), 0);
         assert!(stats.counters().ended.is_empty());
-        assert!(!dir.join("data").exists());
+        // The data directory exists (the config versions live there); the sessions do not.
+        assert!(!dir.join("data").join(store::SUBDIR).exists());
         stats.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }

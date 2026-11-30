@@ -137,6 +137,12 @@
               {:then page}
                 <page.default />
               {/await}
+            {:else if section.key === 'versions'}
+              {#await import('./pages/ConfigHistory.svelte')}
+                <div class="loading" aria-busy="true">Loading the config versions.</div>
+              {:then page}
+                <page.default />
+              {/await}
             {:else if section.key === 'audit'}
               {#await import('./pages/AuditLog.svelte')}
                 <div class="loading" aria-busy="true">Loading the audit log.</div>

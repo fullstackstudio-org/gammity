@@ -74,14 +74,7 @@ fn is_remote(image: &str) -> bool {
 /// `settings.data_dir`, resolved: relative to the directory of the config file.
 #[must_use]
 pub fn data_dir(config: &Config, config_path: &FsPath) -> PathBuf {
-    let base = config_path
-        .parent()
-        .map_or_else(|| PathBuf::from("."), FsPath::to_path_buf);
-    match config.settings.data_dir.as_deref() {
-        Some(dir) if FsPath::new(dir).is_absolute() => PathBuf::from(dir),
-        Some(dir) => base.join(dir),
-        None => base.join("data"),
-    }
+    gammity_config::data_dir(config, config_path)
 }
 
 /// The file of a local stream picture.

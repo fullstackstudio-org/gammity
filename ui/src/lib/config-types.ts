@@ -355,6 +355,15 @@ export type Cidr = string;
 /** Terrestrial code rate. */
 export type CodeRate = "1/2" | "2/3" | "3/4" | "5/6" | "7/8";
 
+/** `settings.config_history`: the versions of the config file that gammity keeps.
+ * Read with `GET /api/v1/config/history` (administrators only); versions hold secrets
+ * exactly as the config file does. */
+export interface ConfigHistorySettings {
+  /** How many versions to keep; the oldest are deleted when there are more. `0` switches
+   * the versions off (nothing new is saved). */
+  keep?: number;
+}
+
 /** Terrestrial constellation. */
 export type Constellation = "qpsk" | "16qam" | "64qam";
 
@@ -2113,6 +2122,10 @@ export interface Settings {
   /** The audit log: who changed what, when and from where, kept as JSON Lines files under
    * `data_dir/audit/` (one per month). Applies live. */
   audit?: AuditSettings;
+  /** Config versions: a copy of the config file for every accepted change, kept under
+   * `data_dir/config-history/` so an earlier version can be inspected and restored.
+   * Applies live. */
+  config_history?: ConfigHistorySettings;
   /** Whether the API may write changes back to the config file. */
   config_writable?: boolean;
   /** Directory for files gammity keeps itself, such as uploaded stream pictures

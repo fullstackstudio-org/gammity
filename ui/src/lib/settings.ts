@@ -21,6 +21,7 @@ export type SectionKey =
   | 'system'
   | 'import'
   | 'audit'
+  | 'versions'
   | 'json';
 
 export interface Group {
@@ -193,6 +194,14 @@ export const MENU: { title: string; sections: Section[] }[] = [
         label: 'Audit log',
         title: 'Audit log',
         context: 'Who changed what, when and from where.',
+        kind: 'page',
+        admin: true,
+      },
+      {
+        key: 'versions',
+        label: 'Versions',
+        title: 'Config versions',
+        context: 'Earlier versions of the config, to compare and restore.',
         kind: 'page',
         admin: true,
       },

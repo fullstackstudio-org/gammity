@@ -694,6 +694,83 @@ export interface ConfigStatus {
   valid: boolean;
 }
 
+/** One saved version of the config file (`GET /config/history`). */
+export interface ConfigVersion {
+  /** Who: a user or token name, `loopback`, `file` or `system`. */
+  actor?: string | null;
+  /** This version is the running config. */
+  current: boolean;
+  /** The short revision of the version (the id in the paths of the version routes). */
+  revision: string;
+  /** What caused it: `start`, `api`, `file`, `restore`, or `unknown` (found as a file
+   * without index line). */
+  source: string;
+  /** What changed compared with the version before it. */
+  summary?: ConfigVersionSummary | null;
+  /** When it was saved, RFC 3339 in UTC with milliseconds. */
+  time: string;
+}
+
+/** `GET /config/history/{rev}`: one version. */
+export interface ConfigVersionContent {
+  /** The config of the version as JSON, in the form `GET /config` shows (defaults left
+   * out). A version that no longer loads (an older schema) is shown as it is in the file. */
+  config: unknown;
+  /** Why it cannot be restored. */
+  problems: ConfigIssue[];
+  /** Secrets are shown as `***` (the default); `?secrets=1` shows them. */
+  redacted: boolean;
+  /** Whether restoring this version is possible: it loads and validates with this
+   * gammity. */
+  restorable: boolean;
+  /** The version. */
+  version: ConfigVersion;
+}
+
+/** `GET /config/history/{rev}/diff`: what differs between a version and another one (or the
+ * running config). */
+export interface ConfigVersionDiff {
+  /** What it is compared with (`?against=`): the "after" of every change. */
+  against: ConfigVersionSide;
+  /** The changes from `from` to `against`; secrets are never shown (a secret that changed
+   * has `changed: true`). */
+  changes: AuditChange[];
+  /** The version of the path: the "before" of every change. */
+  from: ConfigVersionSide;
+  /** There were more changes than are listed. */
+  truncated: boolean;
+}
+
+/** One side of a [`ConfigVersionDiff`]. */
+export interface ConfigVersionSide {
+  /** `current` for the running config, else `version`. */
+  kind: string;
+  /** The short revision. */
+  revision: string;
+}
+
+/** How much a config version changed compared with the one before it. */
+export interface ConfigVersionSummary {
+  /** DVB adapters that were added, removed or changed. */
+  adapters: number;
+  /** Multiplexes that were added, removed or changed. */
+  multiplexes: number;
+  /** Global sections that changed (settings, http, auth, ...). */
+  sections: number;
+  /** Streams that were added, removed or changed. */
+  streams: number;
+}
+
+/** `GET /config/history`: the saved versions, newest first. */
+export interface ConfigVersions {
+  /** The revision of the running config. */
+  current_revision: string;
+  /** `settings.config_history.keep`: `0` means no new versions are saved. */
+  keep: number;
+  /** The versions, newest first. */
+  versions: ConfigVersion[];
+}
+
 /** `GET /config`. */
 export interface ConfigView {
   /** The running config with secrets redacted. */

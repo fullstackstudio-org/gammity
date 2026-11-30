@@ -9,6 +9,18 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Config versions and rollback: every accepted change of the config (API, dashboard, an edit of the file, a restore)
+  and the config gammity starts with is kept as a full copy of the config file in `<data_dir>/config-history/`
+  (`<unix_ms>-<revision>.json` plus an `index.jsonl` with time, revision, source, actor and what the change touched;
+  a missing or damaged index is rebuilt from the files). `settings.config_history.keep` (default 50, `0` = off)
+  prunes the oldest. Versions hold secrets like the config file does (files `0600`, directory `0700`) and are shown
+  redacted, to administrators only. Saving a version never fails the change. `GET /api/v1/config/history`, `GET
+  /config/history/{rev}`, `GET /config/history/{rev}/diff?against=current|{rev}`, `POST /config/history/{rev}/plan`
+  and `POST /config/history/{rev}/restore`: a restore is not a file copy but a normal change (validated, `If-Match`,
+  hot-applied with a change plan, audited as `config.restore`, saved as a new version); a version that no longer
+  validates can be read and compared but not restored. The dashboard has a Versions tab in Config with a diff against
+  the running config or the previous version and a Restore button that opens the usual review; the audit log links
+  revisions to their versions. See docs/operations.md.
 - Audit log: an append-only JSON Lines file per month, `<data_dir>/audit/YYYY-MM.jsonl`, records who changed what,
   when and from where: every config change made through the API (with a JSON diff of the config as
   `{ path, before, after }`, list entries addressed by `id` or `name`, capped at 200 changes and 64 KiB), edits of

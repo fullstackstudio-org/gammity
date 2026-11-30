@@ -93,6 +93,12 @@ pub struct Settings {
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<AuditSettings>)]
     pub audit: AuditSettings,
+    /// Config versions: a copy of the config file for every accepted change, kept under
+    /// `data_dir/config-history/` so an earlier version can be inspected and restored.
+    /// Applies live.
+    #[serde(skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<ConfigHistorySettings>)]
+    pub config_history: ConfigHistorySettings,
     /// Subtitle conversion: OCR of DVB bitmap subtitles.
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<SubtitleSettings>)]
@@ -174,6 +180,27 @@ impl Default for AuditSettings {
     }
 }
 
+/// `settings.config_history`: the versions of the config file that gammity keeps.
+/// Read with `GET /api/v1/config/history` (administrators only); versions hold secrets
+/// exactly as the config file does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct ConfigHistorySettings {
+    /// How many versions to keep; the oldest are deleted when there are more. `0` switches
+    /// the versions off (nothing new is saved).
+    #[serde(skip_serializing_if = "d::config_history_keep::is")]
+    #[schemars(transform = d::config_history_keep::schema)]
+    pub keep: u32,
+}
+
+impl Default for ConfigHistorySettings {
+    fn default() -> Self {
+        Self {
+            keep: d::config_history_keep::get(),
+        }
+    }
+}
+
 /// `settings.subtitles`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
@@ -219,6 +246,7 @@ impl Default for Settings {
             manual_ad_breaks: false,
             sessions: SessionStats::default(),
             audit: AuditSettings::default(),
+            config_history: ConfigHistorySettings::default(),
             subtitles: SubtitleSettings::default(),
             geoip: GeoIpSettings::default(),
         }

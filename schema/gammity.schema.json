@@ -1214,6 +1214,20 @@
         }
       ]
     },
+    "ConfigHistorySettings": {
+      "additionalProperties": false,
+      "description": "`settings.config_history`: the versions of the config file that gammity keeps.\nRead with `GET /api/v1/config/history` (administrators only); versions hold secrets\nexactly as the config file does.",
+      "properties": {
+        "keep": {
+          "default": 50,
+          "description": "How many versions to keep; the oldest are deleted when there are more. `0` switches\nthe versions off (nothing new is saved).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "Constellation": {
       "description": "Terrestrial constellation.",
       "oneOf": [
@@ -7246,6 +7260,11 @@
           "$ref": "#/$defs/AuditSettings",
           "default": {},
           "description": "The audit log: who changed what, when and from where, kept as JSON Lines files under\n`data_dir/audit/` (one per month). Applies live."
+        },
+        "config_history": {
+          "$ref": "#/$defs/ConfigHistorySettings",
+          "default": {},
+          "description": "Config versions: a copy of the config file for every accepted change, kept under\n`data_dir/config-history/` so an earlier version can be inspected and restored.\nApplies live."
         },
         "config_writable": {
           "default": true,

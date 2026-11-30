@@ -128,6 +128,14 @@ pub fn router_with_api(
                 .route("/config/reload", post(reload_config))
                 .route("/config/validate", post(routes::config::validate))
                 .route("/config/plan", post(routes::config::plan))
+                .route("/config/history", get(routes::history::list))
+                .route("/config/history/{rev}", get(routes::history::get))
+                .route("/config/history/{rev}/diff", get(routes::history::diff))
+                .route("/config/history/{rev}/plan", post(routes::history::plan))
+                .route(
+                    "/config/history/{rev}/restore",
+                    post(routes::history::restore),
+                )
                 .route("/import/{platform}", post(routes::import::import))
                 .route("/streams", get(list_streams).post(routes::streams::create))
                 .route(
@@ -635,7 +643,8 @@ async fn reload_config(State(api): State<ApiState>) -> Response {
         request.mark_handled();
         api.audit().expect_reload(request.who.clone());
     }
-    let outcome = tokio::task::spawn_blocking(move || store.reload()).await;
+    let actor = routes::mutate::actor_label();
+    let outcome = tokio::task::spawn_blocking(move || store.reload_as(actor.as_deref())).await;
     if !matches!(outcome, Ok(ReloadOutcome::Changed { .. })) {
         api.audit().cancel_reload();
     }

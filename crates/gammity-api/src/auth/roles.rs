@@ -123,6 +123,13 @@ const MATRIX: &[(On, &str, Level)] = &[
     // a plan needs the role of the write it simulates.
     (On::Post, "/config/reload", Level::Admin),
     (On::Post, "/config/validate", Level::Admin),
+    // Config versions hold secrets as the config file does and restoring one changes the
+    // config: admins only, reading included (GET would default to every dashboard role).
+    (On::Get, "/config/history", Level::Admin),
+    (On::Get, "/config/history/*", Level::Admin),
+    (On::Get, "/config/history/*/diff", Level::Admin),
+    (On::Post, "/config/history/*/plan", Level::Admin),
+    (On::Post, "/config/history/*/restore", Level::Admin),
     // Converting another platform's config writes nothing, but the body and the answer are
     // a whole config with its secrets: admin only, like editing the config.
     (On::Post, "/import/*", Level::Admin),
@@ -209,6 +216,15 @@ mod tests {
         // Session statistics: aggregates for everybody, raw records for operators.
         assert_eq!(required(&Method::GET, "/stats/summary"), Level::Read);
         assert_eq!(required(&Method::GET, "/audit"), Level::Admin);
+        for (method, path) in [
+            (Method::GET, "/config/history"),
+            (Method::GET, "/config/history/0123456789abcdef"),
+            (Method::GET, "/config/history/0123456789abcdef/diff"),
+            (Method::POST, "/config/history/0123456789abcdef/plan"),
+            (Method::POST, "/config/history/0123456789abcdef/restore"),
+        ] {
+            assert_eq!(required(&method, path), Level::Admin, "{method} {path}");
+        }
         assert!(!permits(Role::Operator, required(&Method::GET, "/audit")));
         assert_eq!(required(&Method::GET, "/stats/sessions"), Level::Operate);
         assert_eq!(required(&Method::GET, "/stats/export.csv"), Level::Operate);
