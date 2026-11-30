@@ -528,3 +528,43 @@ fn mpts_tot_offset_becomes_a_fixed_tot() {
     assert_eq!(infos, 1);
     assert!(has(&r, ReportSeverity::Unsupported, "country `nl`"));
 }
+
+#[test]
+fn unicable_options_become_lnb_unicable() {
+    let r = import(&json!({ "dvb_tune": [
+        { "id": "u1", "type": "S2", "adapter": 0, "tp": "11954:H:27500",
+          "unicable": 1, "uni_scr": 3, "uni_frequency": 1400, "uni_pos": "b", "uni_pin": 7,
+          "diseqc": 1, "tone": true },
+        { "id": "u2", "type": "S2", "adapter": 1, "tp": "11954:H:27500",
+          "unicable": "EN50607", "uni_scr": 12, "uni_frequency": "1516", "uni_pos": 9 },
+        { "id": "u3", "type": "S2", "adapter": 2, "tp": "11954:H:27500", "unicable": "2:1210" },
+        { "id": "u4", "type": "S2", "adapter": 3, "tp": "11954:H:27500", "unicable": 1 },
+        { "id": "off", "type": "S2", "adapter": 4, "tp": "11954:H:27500", "unicable": false }
+    ] }));
+    let a = &config(&r)["adapters"];
+    assert_eq!(
+        a[0]["lnb"],
+        json!({ "unicable": { "version": 1, "scr": 3, "frequency_mhz": 1400.0, "position": "b", "pin": 7 } })
+    );
+    assert!(
+        a[0].get("diseqc").is_none(),
+        "diseqc does not apply with Unicable"
+    );
+    assert_eq!(
+        a[1]["lnb"]["unicable"],
+        json!({ "version": 2, "scr": 12, "frequency_mhz": 1516.0, "position": 9 })
+    );
+    // The `scr:frequency` shorthand; the version stays 1 unless asked.
+    assert_eq!(a[2]["lnb"]["unicable"]["scr"], 2);
+    assert_eq!(a[2]["lnb"]["unicable"]["frequency_mhz"], 1210.0);
+    // Without scr and frequency nothing can be converted: reported, adapter kept.
+    assert!(a[3].get("lnb").is_none());
+    assert!(has(
+        &r,
+        ReportSeverity::Unsupported,
+        "without `uni_scr` and `uni_frequency`"
+    ));
+    assert!(a[4].get("lnb").is_none());
+    assert!(has(&r, ReportSeverity::Warning, "Unicable converted"));
+    assert!(has(&r, ReportSeverity::Warning, "diseqc does not apply"));
+}

@@ -1525,6 +1525,9 @@ export interface Lnb {
   tone?: LnbTone;
   /** LNB type. Default: `universal`. */
   type?: LnbType;
+  /** Tune through a Unicable I (EN 50494) or Unicable II / JESS (EN 50607) LNB or multiswitch.
+   * Exclusive with `diseqc`, `voltage` and `tone`. */
+  unicable?: Unicable | null;
   /** LNB supply voltage. Default: `auto` (13 V for V and R, 18 V for H and L). `off` is for
    * a multiswitch or a shared LNB. */
   voltage?: LnbVoltage;
@@ -3068,6 +3071,30 @@ export interface UiServer {
   /** Base URL of the remote server's API listener, for example `https://tv2.example.net:8000`. */
   url: string;
 }
+
+/** Unicable (single cable distribution) settings of an adapter.
+ * 
+ * The adapter asks the ODU (outdoor unit) to put a transponder on a user band, then tunes to
+ * the user band frequency. Untested on hardware. */
+export interface Unicable {
+  /** The centre frequency of the user band in MHz (from the installation manual). */
+  frequency_mhz: number;
+  /** The PIN of the user band, 0-255, if the ODU is protected with one. */
+  pin?: number | null;
+  /** The satellite position: `"a"` or `"b"` (version 1), or 1-64 (version 2; 1 and 2 also
+   * work for version 1). */
+  position: UnicablePosition;
+  /** The user band (SCR) number given to this tuner: 1-8 for version 1, 1-32 for version 2. */
+  scr: number;
+  /** 1 for Unicable I (EN 50494), 2 for Unicable II / JESS (EN 50607). */
+  version: number;
+}
+
+/** Position A or B of a Unicable I ODU. */
+export type UnicableLetter = "a" | "b";
+
+/** The satellite position of a Unicable tuner. */
+export type UnicablePosition = number | UnicableLetter;
 
 /** What happens to a client whose country is not known: a private or loopback address, an
  * address the GeoIP database does not list, or no GeoIP database at all. */

@@ -1047,3 +1047,135 @@ fn ci_adapter_errors() {
         .remove("bitrate_mbps");
     support::assert_warning(&c, "adapters[0].bitrate_mbps", "is not set");
 }
+
+// -- Unicable ---------------------------------------------------------------------------------
+
+fn unicable(u: Value) -> Value {
+    sat_with(|a| a["lnb"] = json!({ "unicable": u }))
+}
+
+#[test]
+fn unicable_valid_forms() {
+    assert_valid(&unicable(
+        json!({ "version": 1, "scr": 1, "frequency_mhz": 1210, "position": "a" }),
+    ));
+    assert_valid(&unicable(
+        json!({ "version": 1, "scr": 8, "frequency_mhz": 2040, "position": 2, "pin": 0 }),
+    ));
+    assert_valid(&unicable(
+        json!({ "version": 2, "scr": 32, "frequency_mhz": 1210, "position": 64, "pin": 255 }),
+    ));
+    assert_valid(&unicable(
+        json!({ "version": 2, "scr": 1, "frequency_mhz": 1210, "position": "b" }),
+    ));
+}
+
+#[test]
+fn unicable_ranges_per_version() {
+    let base = json!({ "version": 1, "scr": 1, "frequency_mhz": 1210, "position": "a" });
+    let with = |k: &str, v: Value| {
+        let mut u = base.clone();
+        u[k] = v;
+        unicable(u)
+    };
+    assert_error(
+        &with("version", json!(3)),
+        "adapters[0].lnb.unicable.version",
+        "between 1 and 2",
+    );
+    assert_error(
+        &with("scr", json!(0)),
+        "adapters[0].lnb.unicable.scr",
+        "between 1 and 8",
+    );
+    assert_error(
+        &with("scr", json!(9)),
+        "adapters[0].lnb.unicable.scr",
+        "between 1 and 8",
+    );
+    assert_error(
+        &with("position", json!(3)),
+        "adapters[0].lnb.unicable.position",
+        "between 1 and 2",
+    );
+    assert_error(
+        &with("frequency_mhz", json!(500)),
+        "adapters[0].lnb.unicable.frequency_mhz",
+        "user band",
+    );
+    // Version 2 allows more.
+    let mut v2 = base.clone();
+    v2["version"] = json!(2);
+    v2["scr"] = json!(33);
+    assert_error(
+        &unicable(v2.clone()),
+        "adapters[0].lnb.unicable.scr",
+        "between 1 and 32",
+    );
+    v2["scr"] = json!(1);
+    v2["position"] = json!(65);
+    assert_error(
+        &unicable(v2),
+        "adapters[0].lnb.unicable.position",
+        "between 1 and 64",
+    );
+    // An unknown position text does not parse.
+    let c = with("position", json!("c"));
+    assert!(parse_value(&c).is_err());
+}
+
+#[test]
+fn unicable_is_exclusive_with_diseqc_voltage_and_tone() {
+    let u = json!({ "version": 1, "scr": 1, "frequency_mhz": 1210, "position": "a" });
+    let c = sat_with(|a| {
+        a["lnb"] = json!({ "unicable": u });
+        a["diseqc"] = json!({ "committed": 1 });
+    });
+    assert_error(
+        &c,
+        "adapters[0].lnb.unicable",
+        "cannot be combined with diseqc",
+    );
+    let c = sat_with(|a| a["lnb"] = json!({ "unicable": u, "voltage": "13" }));
+    assert_error(
+        &c,
+        "adapters[0].lnb.voltage",
+        "cannot be combined with unicable",
+    );
+    let c = sat_with(|a| a["lnb"] = json!({ "unicable": u, "tone": "off" }));
+    assert_error(
+        &c,
+        "adapters[0].lnb.tone",
+        "cannot be combined with unicable",
+    );
+}
+
+#[test]
+fn unicable_tuning_word_must_fit() {
+    // Version 2: IF above 2147 MHz does not fit (11 bits). 12747 - 10600 = 2147: fine;
+    // 12748 -> 2148: error.
+    let v2 = json!({ "version": 2, "scr": 1, "frequency_mhz": 1210, "position": 1 });
+    let c = |f: u32| {
+        sat_with(|a| {
+            a["tune"]["frequency_mhz"] = json!(f);
+            a["lnb"] = json!({ "unicable": v2 });
+        })
+    };
+    assert_valid(&c(12747));
+    assert_error(
+        &c(12748),
+        "adapters[0].tune.frequency_mhz",
+        "Unicable tuning word",
+    );
+}
+
+#[test]
+fn unicable_roundtrips_through_the_schema_types() {
+    let cfg = unicable(
+        json!({ "version": 2, "scr": 4, "frequency_mhz": 1400.5, "position": "a", "pin": 9 }),
+    );
+    let parsed = parse_value(&cfg).unwrap();
+    let again = serde_json::to_value(&parsed).unwrap();
+    assert_eq!(again["adapters"][0]["lnb"]["unicable"]["position"], "a");
+    assert_eq!(again["adapters"][0]["lnb"]["unicable"]["pin"], 9);
+}

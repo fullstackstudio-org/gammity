@@ -139,13 +139,20 @@ All notable changes to gammity are documented in this file. The format is based 
   `offset` (minutes) become `processing.psi.tot` with a fixed `"+HH:MM"` offset (one `info` line suggests
   `"offset": "auto"` with a `timezone` for daylight saving). MPTS entries with several services stay unsupported. See
   docs/import.md and docs/astra-migration.md.
-=======
 - TOT generation per stream: `processing.psi.tot` (`country`, `region_id`, `offset`, `timezone`) sends a TOT with a
   local time offset descriptor next to the generated TDT, with the same 5 s interval. `offset: "auto"` (default)
   follows an IANA `timezone` including the next daylight saving change; a fixed offset such as `+01:00` is sent as
   is. It needs `processing.psi.tdt: "generate"`. Receivers that take their local time from the TOT no longer show
   UTC after a migration from Astra's EIT helper (`[tdt-tot]`). See docs/epg.md and docs/astra-migration.md.
->>>>>>> worktree-agent-ad869ceea446c9eae
+=======
+- Unicable I (EN 50494) and Unicable II / JESS (EN 50607): `adapters[].lnb.unicable` (`version`, `scr`,
+  `frequency_mhz` of the user band, `position`, optional `pin`) tunes through a single-cable LNB or multiswitch. The
+  adapter sends the channel change command (18 V, command, 13 V), then tunes to the user band frequency with the
+  tone off, on every tune, retune and scan step; a tune without lock is repeated up to five times after a random
+  50-500 ms delay (collisions on the shared cable) before the normal failure handling. The adapter status and
+  dashboard show the version, user band, its frequency and the last command. The fake backend can simulate
+  collisions (`unicable_collisions`). The Astra import converts `unicable` and `uni_*`. Untested on hardware.
+>>>>>>> worktree-agent-af1ca021f464866d0
 
 ## [0.3.0] - 2026-11-30
 

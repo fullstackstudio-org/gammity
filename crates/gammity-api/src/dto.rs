@@ -2461,6 +2461,22 @@ pub struct AdapterStatusInfo {
     /// The CI module, for adapters with an enabled `ci` section and `ci` adapters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ci: Option<AdapterCi>,
+    /// The Unicable setup, for adapters behind a Unicable LNB or multiswitch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unicable: Option<AdapterUnicable>,
+}
+
+/// What an adapter behind a Unicable LNB or multiswitch is doing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AdapterUnicable {
+    /// 1 (EN 50494) or 2 (EN 50607).
+    pub version: u8,
+    /// The user band (SCR) number, from 1.
+    pub scr: u8,
+    /// The user band frequency in MHz, where the frontend tunes.
+    pub user_band_mhz: f64,
+    /// The last channel change command sent, as hex bytes; `null` before the first one.
+    pub last_command: Option<String>,
 }
 
 /// The state of a CI slot.

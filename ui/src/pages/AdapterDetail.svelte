@@ -411,6 +411,15 @@
             <div><dt>Receiver buffer overflows</dt><dd class="num" class:warn={status.dvr_overflows > 0}>{int(status.dvr_overflows)}</dd></div>
             <div><dt>Readers</dt><dd class="num">{int(status.subscribers)}</dd></div>
           </dl>
+          {#if status.unicable}
+            {@const uni = status.unicable}
+            <dl class="facts" aria-label="Unicable">
+              <div><dt>Unicable</dt><dd class="num">{uni.version === 2 ? 'II (EN 50607)' : 'I (EN 50494)'}</dd></div>
+              <div><dt>User band (SCR)</dt><dd class="num">{uni.scr}</dd></div>
+              <div><dt>User band frequency</dt><dd class="num">{uni.user_band_mhz} MHz</dd></div>
+              <div><dt>Last command</dt><dd class="mono">{uni.last_command ?? 'none yet'}</dd></div>
+            </dl>
+          {/if}
         </div>
       </section>
 
