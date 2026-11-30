@@ -24,7 +24,11 @@ fn state_name(state: StreamState) -> &'static str {
 
 /// The catalogue entries of `rows` (packages come from the config through `packages`).
 #[must_use]
-pub fn entries(rows: &[StreamRow], packages: impl Fn(&str) -> Vec<String>) -> Vec<CatalogueEntry> {
+pub fn entries(
+    rows: &[StreamRow],
+    packages: impl Fn(&str) -> Vec<String>,
+    link_generation: impl Fn(&str) -> u64,
+) -> Vec<CatalogueEntry> {
     rows.iter()
         .filter(|r| r.enabled)
         .map(|r| CatalogueEntry {
@@ -37,6 +41,7 @@ pub fn entries(rows: &[StreamRow], packages: impl Fn(&str) -> Vec<String>) -> Ve
             on_air: r.status == StreamState::Onair,
             bitrate_bps: r.bitrate_bps,
             has_dvr: false,
+            link_generation: link_generation(&r.id),
         })
         .collect()
 }
@@ -52,6 +57,7 @@ fn fingerprint(entries: &[CatalogueEntry]) -> u64 {
         e.state.hash(&mut h);
         e.on_air.hash(&mut h);
         e.has_dvr.hash(&mut h);
+        e.link_generation.hash(&mut h);
     }
     h.finish()
 }

@@ -199,7 +199,7 @@ is controller, load (CPU, bitrate in and out, sessions, streams), capacity and u
 in and out, sessions, archive space, tuners from `adapters[]`, GPUs where the GPU manager runs), the jobs it runs,
 its config revision, and the generations of its stream catalogue and DVR range table.
 
-The catalogue (per stream: stage, name, category, packages, state, on air, bitrate, has DVR) and the DVR range table
+The catalogue (per stream: stage, name, category, packages, state, on air, bitrate, has DVR, the generation of its link descriptor) and the DVR range table
 are fetched separately, and only when their generation changed; at most four of each per half second, so the work
 of a heartbeat is bounded whatever the size of the catalogues. The catalogue generation moves when streams appear or
 disappear, get another name, category or packages, or go on or off air; bitrate changes do not move it.

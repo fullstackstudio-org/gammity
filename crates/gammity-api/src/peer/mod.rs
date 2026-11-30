@@ -80,6 +80,10 @@ pub struct RoutePolicy {
     pub body_limit: usize,
     /// How the answer is signed.
     pub signing: AnswerSigning,
+    /// The route may wait for a long time (a long-poll): the request does not hold one of
+    /// the [`MAX_INFLIGHT`] slots while the route runs, so waiting peers cannot starve the
+    /// endpoint.
+    pub long_poll: bool,
 }
 
 impl RoutePolicy {
@@ -87,18 +91,29 @@ impl RoutePolicy {
     pub const GET: Self = Self {
         body_limit: 0,
         signing: AnswerSigning::Buffered,
+        long_poll: false,
     };
 
     /// A read route answering with a stream.
     pub const STREAM: Self = Self {
         body_limit: 0,
         signing: AnswerSigning::Streaming,
+        long_poll: false,
+    };
+
+    /// A read route that waits for a change (buffered answer, no body, no inflight slot while
+    /// it waits).
+    pub const LONG_POLL: Self = Self {
+        body_limit: 0,
+        signing: AnswerSigning::Buffered,
+        long_poll: true,
     };
 
     /// A control route with a small body.
     pub const CONTROL: Self = Self {
         body_limit: CONTROL_BODY_LIMIT,
         signing: AnswerSigning::Buffered,
+        long_poll: false,
     };
 
     /// The policy by method alone: GET and HEAD carry no body, everything else a small one.
@@ -282,7 +297,7 @@ impl PeerEndpoint {
         on_refusal: OnRefusal<'_>,
     ) -> Response {
         // Held until the answer (or a stream's head) is ready.
-        let Ok(_slot) = Arc::clone(&self.inflight).try_acquire_owned() else {
+        let Ok(slot) = Arc::clone(&self.inflight).try_acquire_owned() else {
             return refuse(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "busy",
@@ -376,6 +391,10 @@ impl PeerEndpoint {
         }
 
         // 4. The route, then the signed answer.
+        if policy.long_poll {
+            // Everything that needed the slot is done; the wait must not hold it.
+            drop(slot);
+        }
         parts.extensions.insert(PeerSender(verified.sender.clone()));
         let response = next.run(Request::from_parts(parts, Body::from(body))).await;
         match policy.signing {
@@ -458,6 +477,8 @@ mod tests {
     fn policy(method: &Method, path: &str) -> RoutePolicy {
         if path == "/ts" {
             RoutePolicy::STREAM
+        } else if path == "/wait" {
+            RoutePolicy::LONG_POLL
         } else {
             RoutePolicy::by_method(method)
         }
@@ -488,6 +509,13 @@ mod tests {
                             .map(Ok::<_, std::io::Error>),
                     );
                     Body::from_stream(chunks)
+                }),
+            )
+            .route(
+                "/wait",
+                get(|| async {
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    "late"
                 }),
             )
             .route(
@@ -584,6 +612,33 @@ mod tests {
             pulled.fetch_add(1, Ordering::Relaxed);
             Ok::<_, std::io::Error>(Bytes::from(vec![0u8; 1024]))
         }))
+    }
+
+    #[tokio::test]
+    async fn a_long_poll_does_not_hold_a_request_slot_while_it_waits() {
+        let ep = endpoint(LINK, "b");
+        let router = app(Arc::clone(&ep));
+        let waits: Vec<_> = (0..MAX_INFLIGHT + 6)
+            .map(|_| {
+                let router = router.clone();
+                let s = sign(LINK, "GET", "/p/v1/wait", b"", "b");
+                tokio::spawn(async move {
+                    router
+                        .oneshot(request("GET", "/p/v1/wait", Some(&s), Body::empty()))
+                        .await
+                        .unwrap()
+                        .status()
+                })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        // Every wait is in its route; a normal request still gets a slot.
+        let s = sign(LINK, "GET", "/p/v1/x", b"", "b");
+        let r = run(router, request("GET", "/p/v1/x", Some(&s), Body::empty())).await;
+        assert_eq!(r.status(), 200, "the waits hold no slot");
+        for w in waits {
+            assert_eq!(w.await.unwrap(), 200, "a wait is answered when it ends");
+        }
     }
 
     #[tokio::test]

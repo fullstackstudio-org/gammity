@@ -39,6 +39,17 @@ All notable changes to gammity are documented in this file. The format is based 
   and refusal counters, `DELETE /api/v1/link/sessions/{id}` ends a pull, and a removed or disabled peer loses its pulls
   within a second. New metrics `gammity_link_peer_sessions`, `gammity_link_bytes_total`, `gammity_link_refusals_total`
   and an opt-in alert event `link_peer_refused`. The subscriber side follows in a later version. See docs/link.md.
+- Gammity link, what a peer learns and how it follows changes: `GET /link/v1/streams/{id}` answers a descriptor
+  (identity and metadata, on air, the service and tracks the analyzer saw, timing hints, where to pull the TS, and
+  the guide, preview and archive blocks when the stream has them and the peer's share covers them). It is built field
+  by field from runtime state, never from the config: input URLs, headers, credentials, tokens, play policies, backends,
+  paths and other peers cannot reach a peer, and a leak test scans every link answer for planted markers. Package
+  names are only sent to a peer whose `share` names `packages` (together with `meta`). Every descriptor has a
+  generation that moves when something but the bitrate changes (the recorded ranges at most every 10 s); the answer
+  carries an `ETag` and `If-None-Match` is honoured. `GET /link/v1/catalogue` lists the streams a peer may see (500 per
+  page, gzip when asked) and `GET /link/v1/watch?cursor=&wait=` is a long-poll (at most 30 s, 4 per peer) that returns
+  the streams that changed, or that left the peer's grant, within a second. The cluster catalogue carries the
+  descriptor generation per stream (`link_generation`). See docs/link.md.
 - `GET /api/v1/packages` lists the packages that `packages[]` declares and the names `streams[].packages` use, with the
   streams of each (observer role). See docs/api.md.
 - SAT>IP client: an adapter of `type: "satip"` with a `satip` section (`host`, `port`, `source`, `fe`, `transport`

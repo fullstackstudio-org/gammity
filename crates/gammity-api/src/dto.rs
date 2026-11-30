@@ -13,6 +13,7 @@ mod cluster;
 mod dvr;
 mod geoip;
 mod link;
+mod link_wire;
 mod monitoring;
 mod mux;
 mod packages;
@@ -24,6 +25,7 @@ pub use cluster::*;
 pub use dvr::*;
 pub use geoip::*;
 pub use link::*;
+pub use link_wire::*;
 pub use monitoring::*;
 pub use mux::*;
 pub use packages::*;
@@ -3185,6 +3187,9 @@ struct ApiTypes {
     transcoding_capabilities: gammity_transcode::Capabilities,
     cluster: ClusterOverview,
     link: LinkOverview,
+    link_descriptor: LinkDescriptor,
+    link_catalogue: LinkCataloguePage,
+    link_watch: LinkWatchAnswer,
 }
 
 /// The JSON schema of all API types (REST data and WebSocket messages).
