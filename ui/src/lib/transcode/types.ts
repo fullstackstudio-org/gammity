@@ -1,0 +1,140 @@
+// Types of the transcoder status API (`GET /transcoders`, task 13.4) and small helpers for the
+// Transcoders pages. The status is not part of the generated API types (it is only serialised on
+// the Rust side), so it is described here.
+
+export type TranscoderState =
+  | 'idle'
+  | 'queued'
+  | 'starting'
+  | 'running'
+  | 'backoff'
+  | 'failed'
+  | 'unavailable'
+  | 'disabled';
+
+export interface TcProgress {
+  frame?: number | null;
+  fps?: number | null;
+  speed?: number | null;
+  bitrate_kbps?: number | null;
+  drop_frames?: number | null;
+  dup_frames?: number | null;
+  at_ms: number;
+}
+
+export interface TcRendition {
+  id: string;
+  /** Consumers: the readers of this rendition (streams with a `transcode` input for it). */
+  subscribers: number;
+  chunks: number;
+  bytes: number;
+  dropped_bytes: number;
+  last_output_ms?: number | null;
+  encoder?: string | null;
+  notes: string[];
+}
+
+export interface TcLogLine {
+  at_ms: number;
+  text: string;
+}
+
+export interface TcStats {
+  starts: number;
+  failures: number;
+  stdin_stalls: number;
+  output_stalls: number;
+  input_chunks: number;
+  input_bytes: number;
+  input_lagged: number;
+  input_dropped: number;
+  panics: number;
+  timeline_jumps: number;
+}
+
+export interface TcStatus {
+  id: string;
+  source: string;
+  enabled: boolean;
+  state: TranscoderState;
+  reason?: string | null;
+  since_ms: number;
+  pid?: number | null;
+  started_ms?: number | null;
+  restarts: number;
+  retry_at_ms?: number | null;
+  progress?: TcProgress | null;
+  renditions: TcRendition[];
+  stats: TcStats;
+  command: string[];
+  notes: string[];
+  hw?: string | null;
+  device?: string | null;
+  split_device?: string | null;
+  decoder?: string | null;
+  sw_hops: string[];
+  log: TcLogLine[];
+}
+
+/** How a state is shown: the label and the colour family of the pill. */
+export const STATE_META: Record<TranscoderState, { label: string; tone: 'ok' | 'warn' | 'bad' | 'muted' }> = {
+  running: { label: 'Running', tone: 'ok' },
+  starting: { label: 'Starting', tone: 'warn' },
+  queued: { label: 'Queued', tone: 'warn' },
+  idle: { label: 'Idle', tone: 'muted' },
+  backoff: { label: 'Waiting to retry', tone: 'warn' },
+  failed: { label: 'Failed', tone: 'bad' },
+  unavailable: { label: 'Unavailable', tone: 'bad' },
+  disabled: { label: 'Disabled', tone: 'muted' },
+};
+
+/** What `idle` means, for people who wonder why nothing runs. */
+export function idleHint(state: TranscoderState): string | null {
+  if (state === 'idle') return 'A transcoder runs while a rendition has a viewer or another reader. Nothing asks for one now.';
+  if (state === 'queued') return 'Waiting for a free GPU session or a free process slot.';
+  return null;
+}
+
+type Obj = Record<string, unknown>;
+
+/** The streams that read a rendition: the streams whose inputs are `transcode` inputs for it. */
+export function consumersOf(cfg: unknown, transcoder: string, rendition: string): string[] {
+  const streams = (cfg as Obj | null)?.streams;
+  if (!Array.isArray(streams)) return [];
+  const out: string[] = [];
+  for (const s of streams as Obj[]) {
+    const inputs = Array.isArray(s.inputs) ? (s.inputs as Obj[]) : [];
+    if (inputs.some((i) => i.type === 'transcode' && i.transcoder === transcoder && i.rendition === rendition)) {
+      if (typeof s.id === 'string') out.push(s.id);
+    }
+  }
+  return out;
+}
+
+/** The speed as `1.02x`, `-` when unknown. */
+export function speedText(v: number | null | undefined): string {
+  return v == null ? '-' : `${v.toFixed(2)}x`;
+}
+
+/** The frame rate with one decimal. */
+export function fpsText(v: number | null | undefined): string {
+  return v == null ? '-' : v.toFixed(1);
+}
+
+/** The pipeline in one short line: `nvenc on nvidia:0`, `software`. */
+export function pipelineText(s: TcStatus): string {
+  const hw = s.hw && s.hw !== 'none' ? s.hw : 'software';
+  const on = s.device ? ` on ${s.device}${s.split_device ? ` + ${s.split_device}` : ''}` : '';
+  return `${hw}${on}`;
+}
+
+/** What the dashboard knows of one transcoder: the stored settings of the config. */
+export interface TcConfig {
+  id: string;
+  source: string;
+  enabled?: boolean;
+  profile?: string | null;
+  renditions?: { id: string; video: unknown; audio?: unknown }[];
+  burn?: { type: string; name?: string | null; text?: string | null; position?: string | null }[];
+  [key: string]: unknown;
+}

@@ -9,6 +9,14 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Dashboard: Transcoders (task 13.11). A Transcoders page under Streams with the live list (state, hardware and
+  device, decoder, software hops, fps, speed, restarts, last error, renditions with their readers), a page per
+  transcoder (status, settings grouped as global, video, audio, overlays and advanced with the codec and hardware
+  options flagged by the capability probe, logo upload with a position preview, live burned-in text, ffmpeg log,
+  restart), a profiles editor with "apply to streams", a "Create ladder" helper (transcoder, rendition streams,
+  HLS/DASH outputs and `variants` in one reviewed change), a capabilities panel with refresh, and a GPU panel on
+  System. The Input form offers the Transcoder rendition type and the HLS and DASH forms the `variants` list.
+
 - Component filters (task 15L.13): which components travel down the chain, by type instead of PID, so a filter keeps
   working when the provider moves a component. `filter: { "drop": [...] }` or `{ "keep": [...] }` on every output
   that carries a transport stream (udp/RTP, srt, http_ts, hls, dash, rtmp, icecast, http_push, modulator, link), on

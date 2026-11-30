@@ -23,6 +23,7 @@ export const routes: Route[] = [
   { path: '/overview', label: 'Overview', icon: 'overview' },
   { path: '/sessions', label: 'Sessions', icon: 'sessions' },
   { path: '/multiplexes', label: 'Multiplexes', icon: 'multiplex' },
+  { path: '/transcoders', label: 'Transcoders', icon: 'streams' },
   { path: '/adapters', label: 'Adapters', icon: 'adapter' },
   { path: '/mosaic', label: 'Mosaic', icon: 'grid' },
   { path: '/epg', label: 'EPG', icon: 'epg' },
@@ -120,6 +121,18 @@ export const adapterTabs: { key: AdapterTab; label: string; settings?: boolean }
   { key: 'advanced', label: 'Advanced' },
 ];
 
+/** What the transcoders section shows: the live list, the profiles, the probed capabilities or one transcoder. */
+export type TranscodersView = 'live' | 'profiles' | 'capabilities' | 'detail';
+
+export type TranscoderTab = 'overview' | 'settings' | 'overlays' | 'logs';
+
+export const transcoderTabs: { key: TranscoderTab; label: string }[] = [
+  { key: 'overview', label: 'Overview' },
+  { key: 'settings', label: 'Settings' },
+  { key: 'overlays', label: 'Logo and text' },
+  { key: 'logs', label: 'ffmpeg log' },
+];
+
 /** What the adapters section shows: the list, the devices, one adapter, a new one or its scan wizard. */
 export type AdapterView = 'list' | 'devices' | 'detail' | 'new' | 'scan';
 
@@ -127,6 +140,7 @@ const fallback = routes[0];
 const STREAM_PREFIX = '/streams/';
 const MUX_PREFIX = '/multiplexes/';
 const ADAPTER_PREFIX = '/adapters/';
+const TRANSCODER_PREFIX = '/transcoders/';
 
 /** A page in create mode: a new entity, optionally a copy of `from`. */
 export interface Creating {
@@ -150,6 +164,9 @@ interface Location {
   casTab: CasTab;
   sessionsTab: SessionsTab;
   settingsSection: SectionKey;
+  transcodersView: TranscodersView;
+  transcoderId: string | null;
+  transcoderTab: TranscoderTab;
 }
 
 /** Marks the "new" page of a stream, multiplex or adapter; `+` cannot appear in an id. */
@@ -194,7 +211,18 @@ function current(): Location {
     casTab: 'softcams',
     sessionsTab: 'live',
     settingsSection: 'general',
+    transcodersView: 'live',
+    transcoderId: null,
+    transcoderTab: 'overview',
   };
+  if (path === '/transcoders' || path.startsWith(TRANSCODER_PREFIX)) {
+    const [first, tab] = path.slice(TRANSCODER_PREFIX.length).split('/');
+    const here = { ...base, path: '/transcoders' };
+    if (first === 'profiles') return { ...here, transcodersView: 'profiles' };
+    if (first === 'capabilities') return { ...here, transcodersView: 'capabilities' };
+    if (!first) return here;
+    return { ...here, transcodersView: 'detail', transcoderId: decodeURIComponent(first), transcoderTab: pick(transcoderTabs, tab) };
+  }
   if (path === '/settings' || path.startsWith('/settings/')) {
     const key = path.slice('/settings/'.length);
     return { ...base, path: '/settings', settingsSection: sectionOf(key) ? (key as SectionKey) : 'general' };
@@ -253,6 +281,9 @@ class RouterState {
   casTab = $state<CasTab>('softcams');
   sessionsTab = $state<SessionsTab>('live');
   settingsSection = $state<SectionKey>('general');
+  transcodersView = $state<TranscodersView>('live');
+  transcoderId = $state<string | null>(null);
+  transcoderTab = $state<TranscoderTab>('overview');
 
   private guard: LeaveGuard | null = null;
   private last = window.location.hash;
@@ -285,6 +316,9 @@ class RouterState {
     this.casTab = here.casTab;
     this.sessionsTab = here.sessionsTab;
     this.settingsSection = here.settingsSection;
+    this.transcodersView = here.transcodersView;
+    this.transcoderId = here.transcoderId;
+    this.transcoderTab = here.transcoderTab;
   }
 
   /** Sets the question asked before leaving the page; returns the function that removes it. */
@@ -347,4 +381,15 @@ export function adapterScanHref(id: string): string {
 /** The list of the DVB devices of this machine. */
 export function adapterDevicesHref(): string {
   return `#${ADAPTER_PREFIX}${DEVICES}`;
+}
+
+/** The transcoders page: the live list (no argument), the profiles or the capabilities. */
+export function transcodersHref(view?: 'profiles' | 'capabilities'): string {
+  return view ? `#${TRANSCODER_PREFIX}${view}` : '#/transcoders';
+}
+
+/** The page of one transcoder, optionally on one of its tabs. */
+export function transcoderHref(id: string, tab?: TranscoderTab): string {
+  const suffix = tab && tab !== 'overview' ? `/${tab}` : '';
+  return `#${TRANSCODER_PREFIX}${encodeURIComponent(id)}${suffix}`;
 }
