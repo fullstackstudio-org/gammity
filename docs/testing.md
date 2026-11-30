@@ -11,11 +11,57 @@ are no real streams in the repo.
 
 ## Running
 
+Tests run with [cargo-nextest](https://nexte.st) (`cargo install cargo-nextest --locked`; CI pins the version).
+Every test runs in its own process, in parallel, and the profiles in `.config/nextest.toml` define three tiers:
+
+| Tier | Command | When | Covers |
+| --- | --- | --- | --- |
+| Quick | `cargo nextest run --workspace` | While building, before every commit | Everything except the slow tests listed in `.config/nextest.toml` (a few minutes). |
+| Affected | `cargo nextest run -p <crate> [-p <crate>]`, or `cargo nextest run -E 'rdeps(gammity-ts)'` | After touching one crate | The crate (or the crate plus everything that depends on it), still without the slow set. |
+| Full | `cargo nextest run --workspace --profile full` | Before a merge or a release | Everything, including the long e2e scenarios; known load-flaky tests get two retries; writes `target/nextest/full/junit.xml`. |
+
+CI runs the `ci` profile (the full tier without fail-fast) and runs the doctests separately, because nextest does
+not run doctests:
+
 ```sh
-cargo test --workspace            # everything, including the e2e tests
-cargo test -p gammity-e2e         # end-to-end only
-cargo test -p gammity-e2e --test spts udp_to_udp   # one scenario (filter by name)
+cargo nextest run --workspace --profile ci
+cargo test --workspace --doc
 ```
+
+Useful variations:
+
+```sh
+cargo nextest run -p gammity-e2e                      # end-to-end only (still the quick part)
+cargo nextest run -E 'test(udp_to_udp)'               # tests by name (substring); regex: test(/^udp_/)
+cargo nextest run -E 'binary_id(gammity-e2e::spts)'   # one test binary
+cargo nextest run --ignore-default-filter -E 'test(=twenty_switches_are_seamless)'   # opt one slow test in
+cargo nextest run --ignore-default-filter -E 'package(gammity-e2e)'                  # all e2e, slow ones included
+cargo nextest run --no-capture -E 'test(name)'        # live output (runs one test at a time)
+cargo test --workspace                                # plain cargo test still works, serial per binary, ~5x slower
+```
+
+A filter given with `-E` is intersected with the profile's `default-filter`, so the quick tier still excludes
+the slow set. To run a slow test, add `--ignore-default-filter` (or use `--profile full`, whose filter is `all()`)
+and narrow it down with `-E`, as in the examples above.
+
+### The slow set
+
+Tests that take more than about ten seconds are excluded from the quick tier by the `default-filter` of
+`[profile.default]` in `.config/nextest.toml`: the long e2e binaries (`seamless`, `ll_hls`, `dvb`, `cas`, `epg`,
+`subtitles`, `subtitles_ocr`, `multiplex`, `external_peers`, `scte35`, `preview`, `failover` of `gammity-e2e`), the
+cluster election suite (lease timers), SRT interop with ffmpeg, SimulCrypt/BISS loops, the quality analyzer scan
+and a few other single tests. The file has one line per entry. A new test that takes longer than ten seconds
+under load belongs in that list (or should be made faster); the full tier always runs it.
+The slow tests are not skipped in CI: the `ci` profile runs everything.
+
+nextest runs each test in its own process, so tests cannot share state through statics. The e2e harness still
+hands out loopback ports per process (see `tests/e2e/src/process.rs`), so two tests of different processes can in
+theory pick the same port; this has not been seen. The `gammity` binary that the e2e tests start is built once
+by a nextest setup script (`.config/nextest-e2e-bin.sh`) into `target/e2e-bin`, before the first e2e test. It
+needs its own target directory: the integration tests of `crates/gammity` spawn a `gammity` built with test-only
+features (clock-skew and partition hooks), and both builds are written to `target/debug/gammity`, so a shared
+directory made the cluster tests depend on the order in which the tests ran. (A plain `cargo test --workspace`
+has the same overlap, but runs the test binaries one after the other, in an order that happens to work.)
 
 In CI the e2e tests run as their own job (with ffmpeg installed); the regular Rust job skips them
 (`--exclude gammity-e2e`). The e2e tests build `gammity` themselves (`cargo build -p gammity`, with the same profile as the test) and start
@@ -31,7 +77,7 @@ own notes, not in the repo):
 
 ```sh
 rsync -az --delete --exclude target --exclude ui/node_modules -e "ssh -p <port>" ./ root@<vm-host>:/opt/gammity-<name>/
-ssh -p <port> root@<vm-host> 'cd /opt/gammity-<name> && E2E_REQUIRE=all ~/.cargo/bin/cargo test --workspace'
+ssh -p <port> root@<vm-host> 'cd /opt/gammity-<name> && E2E_REQUIRE=all ~/.cargo/bin/cargo nextest run --workspace --profile full'
 ```
 
 `E2E_REQUIRE=all` makes a missing tool fail the test instead of skipping it.
