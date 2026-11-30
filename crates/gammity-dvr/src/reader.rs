@@ -1,0 +1,388 @@
+//! [`ArchiveReader`]: recorded ranges, segment lookups and positioned reads of an archive.
+//!
+//! Readers are safe against concurrent deletion by the janitor: an extent that vanished is a
+//! gap, never an error (and a file already open keeps working, Linux keeps the inode). Data are
+//! read with positioned reads of the segment (or chunk) asked for; an extent is never loaded
+//! whole.
+//!
+//! The plain methods do blocking I/O (index reads, data reads): call them from a blocking
+//! context, or use the `*_async` variants and [`ArchiveReader::stream`] inside a Tokio runtime.
+
+use std::collections::VecDeque;
+use std::fs::File;
+use std::io;
+use std::os::unix::fs::FileExt;
+use std::sync::Arc;
+
+use bytes::Bytes;
+use tokio::sync::mpsc;
+use tracing::warn;
+
+use crate::extent::{MAX_SEGMENT_LEN, extent_paths};
+use crate::format::{Record, flags};
+use crate::index::{ArchiveShared, ExtentInfo, invalid, read};
+
+/// Default chunk size of [`RangeReader`].
+pub const DEFAULT_CHUNK: usize = 256 * 1024;
+
+/// A recorded time range, Unix ms, end exclusive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimeRange {
+    /// Start, Unix ms.
+    pub start_ms: i64,
+    /// End, Unix ms.
+    pub end_ms: i64,
+}
+
+/// One recorded segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SegmentMeta {
+    /// The extent holding the segment (its name, Unix seconds).
+    pub extent: i64,
+    /// Archive sequence number.
+    pub sequence: u64,
+    /// Wall-clock start, Unix ms.
+    pub start_ms: i64,
+    /// Duration on the 90 kHz clock.
+    pub duration_90k: u32,
+    /// PTS of the first frame, if known.
+    pub start_pts: Option<u64>,
+    /// Offset in the data file of the extent.
+    pub offset: u64,
+    /// Length in bytes.
+    pub len: u32,
+    /// Starts a new timeline (flagged by the writer, or the sequence jumps).
+    pub discontinuity: bool,
+    /// Starts with a video keyframe.
+    pub keyframe: bool,
+    /// Data are missing before this segment (flagged by the writer, a time hole longer than
+    /// the gap tolerance, or a removed extent).
+    pub gap_before: bool,
+}
+
+impl SegmentMeta {
+    /// End (start + duration), Unix ms.
+    #[must_use]
+    pub fn end_ms(&self) -> i64 {
+        self.start_ms + i64::from(self.duration_90k) / 90
+    }
+
+    /// Duration in seconds.
+    #[must_use]
+    pub fn duration_secs(&self) -> f64 {
+        f64::from(self.duration_90k) / 90_000.0
+    }
+}
+
+/// Read access to one archive. Cheap to clone.
+#[derive(Debug, Clone)]
+pub struct ArchiveReader {
+    shared: Arc<ArchiveShared>,
+    gap_tolerance_ms: i64,
+}
+
+impl ArchiveReader {
+    pub(crate) fn new(shared: Arc<ArchiveShared>, gap_tolerance_ms: i64) -> Self {
+        Self {
+            shared,
+            gap_tolerance_ms,
+        }
+    }
+
+    /// The archive name.
+    #[must_use]
+    pub fn name(&self) -> String {
+        self.shared.name()
+    }
+
+    /// The extents, oldest first (the one being written last).
+    #[must_use]
+    pub fn extents(&self) -> Vec<ExtentInfo> {
+        read(&self.shared.index).all().copied().collect()
+    }
+
+    /// The recorded ranges, merged: neighbouring segments closer than the gap tolerance and
+    /// without a gap flag form one range. Reads the index of extents that contain gaps.
+    pub fn ranges(&self) -> io::Result<Vec<TimeRange>> {
+        let mut out: Vec<TimeRange> = Vec::new();
+        let tol = self.gap_tolerance_ms;
+        let mut push = |start: i64, end: i64, gap: bool| match out.last_mut() {
+            Some(last) if !gap && start - last.end_ms <= tol && start >= last.start_ms => {
+                last.end_ms = last.end_ms.max(end);
+            }
+            _ => out.push(TimeRange {
+                start_ms: start,
+                end_ms: end,
+            }),
+        };
+        for e in self.extents() {
+            if !e.has_gaps() {
+                push(e.start_ms, e.end_ms, false);
+                continue;
+            }
+            match self.shared.records(&e) {
+                Ok(Some(recs)) => {
+                    for r in recs.iter() {
+                        push(
+                            r.start_unix_ms,
+                            r.end_unix_ms(),
+                            r.flags & flags::GAP_BEFORE != 0,
+                        );
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    warn!(archive = %self.shared.name(), extent = e.name_secs, error = %err, "reading a DVR index failed");
+                    push(e.start_ms, e.end_ms, true);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The segments overlapping `[from_ms, to_ms)`, ordered, snapped outward: the segment
+    /// containing `from_ms` and the one containing `to_ms` are included. With
+    /// `to_ms <= from_ms` it returns the segment containing `from_ms`, if any.
+    pub fn segments(&self, from_ms: i64, to_ms: i64) -> io::Result<Vec<SegmentMeta>> {
+        let point = to_ms <= from_ms;
+        let to_ms = if point { from_ms } else { to_ms };
+        let extents = self.extents();
+        // Extents are ordered and do not overlap in time (the time base is increasing).
+        let first = extents.partition_point(|e| e.end_ms <= from_ms);
+        let mut prev: Option<(i64, u64)> = first
+            .checked_sub(1)
+            .and_then(|i| extents.get(i))
+            .map(|e| (e.end_ms, e.last_seq));
+        let mut force_gap = false;
+        let mut out = Vec::new();
+        for e in &extents[first..] {
+            if e.start_ms > to_ms {
+                break;
+            }
+            let Some(recs) = self.shared.records(e)? else {
+                // Removed meanwhile: a gap.
+                force_gap = true;
+                prev = None;
+                continue;
+            };
+            for r in recs.iter() {
+                let end = r.end_unix_ms().max(r.start_unix_ms + 1);
+                let selected = if point {
+                    r.start_unix_ms <= from_ms && from_ms < end
+                } else {
+                    end > from_ms && r.start_unix_ms < to_ms
+                };
+                if selected {
+                    out.push(self.meta(e.name_secs, r, prev, force_gap));
+                    force_gap = false;
+                }
+                prev = Some((r.end_unix_ms(), r.sequence));
+                if r.start_unix_ms >= to_ms {
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The segment starting exactly at `start_ms`.
+    pub fn segment_at(&self, start_ms: i64) -> io::Result<Option<SegmentMeta>> {
+        Ok(self
+            .segments(start_ms, start_ms)?
+            .into_iter()
+            .find(|m| m.start_ms == start_ms))
+    }
+
+    /// Reads one segment. `None` when its extent was removed.
+    pub fn read(&self, meta: &SegmentMeta) -> io::Result<Option<Bytes>> {
+        let path = extent_paths(&self.shared.dir(), meta.extent).ts;
+        let f = match File::open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let file_len = f.metadata()?.len();
+        check_bounds(meta, file_len)?;
+        let mut buf = vec![0u8; meta.len as usize];
+        f.read_exact_at(&mut buf, meta.offset)?;
+        Ok(Some(Bytes::from(buf)))
+    }
+
+    /// A streaming reader over the segments of `[from_ms, to_ms)` (snapped outward), in chunks
+    /// of at most `chunk` bytes.
+    pub fn range_reader(&self, from_ms: i64, to_ms: i64, chunk: usize) -> io::Result<RangeReader> {
+        Ok(RangeReader {
+            shared: Arc::clone(&self.shared),
+            metas: self.segments(from_ms, to_ms)?.into(),
+            chunk: chunk.max(TS_PACKET),
+            file: None,
+            skip_extent: None,
+            pos: 0,
+        })
+    }
+
+    /// [`ArchiveReader::ranges`] on the blocking pool.
+    pub async fn ranges_async(&self) -> io::Result<Vec<TimeRange>> {
+        let r = self.clone();
+        blocking(move || r.ranges()).await
+    }
+
+    /// [`ArchiveReader::segments`] on the blocking pool.
+    pub async fn segments_async(&self, from_ms: i64, to_ms: i64) -> io::Result<Vec<SegmentMeta>> {
+        let r = self.clone();
+        blocking(move || r.segments(from_ms, to_ms)).await
+    }
+
+    /// [`ArchiveReader::segment_at`] on the blocking pool.
+    pub async fn segment_at_async(&self, start_ms: i64) -> io::Result<Option<SegmentMeta>> {
+        let r = self.clone();
+        blocking(move || r.segment_at(start_ms)).await
+    }
+
+    /// [`ArchiveReader::read`] on the blocking pool.
+    pub async fn read_async(&self, meta: SegmentMeta) -> io::Result<Option<Bytes>> {
+        let r = self.clone();
+        blocking(move || r.read(&meta)).await
+    }
+
+    /// Streams `[from_ms, to_ms)` through a bounded channel fed by a blocking task (must be
+    /// called inside a Tokio runtime). Dropping the receiver stops the reads.
+    pub fn stream(
+        &self,
+        from_ms: i64,
+        to_ms: i64,
+        chunk: usize,
+    ) -> mpsc::Receiver<io::Result<Bytes>> {
+        let (tx, rx) = mpsc::channel(4);
+        let r = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let rr = match r.range_reader(from_ms, to_ms, chunk) {
+                Ok(rr) => rr,
+                Err(e) => {
+                    let _ = tx.blocking_send(Err(e));
+                    return;
+                }
+            };
+            for item in rr {
+                if tx.blocking_send(item).is_err() {
+                    break;
+                }
+            }
+        });
+        rx
+    }
+
+    fn meta(
+        &self,
+        extent: i64,
+        r: &Record,
+        prev: Option<(i64, u64)>,
+        force_gap: bool,
+    ) -> SegmentMeta {
+        let gap = force_gap
+            || r.flags & flags::GAP_BEFORE != 0
+            || prev.is_some_and(|(end, _)| r.start_unix_ms - end > self.gap_tolerance_ms);
+        let disc = r.flags & flags::DISCONTINUITY != 0
+            || prev.is_some_and(|(_, seq)| r.sequence != seq.wrapping_add(1));
+        SegmentMeta {
+            extent,
+            sequence: r.sequence,
+            start_ms: r.start_unix_ms,
+            duration_90k: r.duration_90k,
+            start_pts: r.pts(),
+            offset: r.offset,
+            len: r.len,
+            discontinuity: disc,
+            keyframe: r.flags & flags::KEYFRAME != 0,
+            gap_before: gap,
+        }
+    }
+}
+
+const TS_PACKET: usize = 188;
+
+fn check_bounds(meta: &SegmentMeta, file_len: u64) -> io::Result<()> {
+    let end = meta.offset.checked_add(u64::from(meta.len));
+    if meta.len as usize > MAX_SEGMENT_LEN || end.is_none_or(|e| e > file_len) {
+        return Err(invalid(format!(
+            "segment {} (offset {}, length {}) outside the data file ({file_len} bytes)",
+            meta.sequence, meta.offset, meta.len
+        )));
+    }
+    Ok(())
+}
+
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| io::Error::other(format!("blocking task failed: {e}")))?
+}
+
+/// Streams the bytes of a list of segments with positioned reads. Segments of a removed extent
+/// are skipped (a gap).
+#[derive(Debug)]
+pub struct RangeReader {
+    shared: Arc<ArchiveShared>,
+    metas: VecDeque<SegmentMeta>,
+    chunk: usize,
+    file: Option<(i64, File, u64)>,
+    skip_extent: Option<i64>,
+    pos: u64,
+}
+
+impl RangeReader {
+    /// The segments not yet (completely) read.
+    #[must_use]
+    pub fn remaining(&self) -> &VecDeque<SegmentMeta> {
+        &self.metas
+    }
+}
+
+impl Iterator for RangeReader {
+    type Item = io::Result<Bytes>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let meta = *self.metas.front()?;
+            if self.skip_extent == Some(meta.extent) {
+                self.metas.pop_front();
+                self.pos = 0;
+                continue;
+            }
+            if self.file.as_ref().is_none_or(|(e, _, _)| *e != meta.extent) {
+                let path = extent_paths(&self.shared.dir(), meta.extent).ts;
+                match File::open(&path).and_then(|f| f.metadata().map(|m| (f, m.len()))) {
+                    Ok((f, len)) => self.file = Some((meta.extent, f, len)),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        self.skip_extent = Some(meta.extent);
+                        continue;
+                    }
+                    Err(e) => {
+                        self.metas.clear();
+                        return Some(Err(e));
+                    }
+                }
+            }
+            let (_, f, file_len) = self.file.as_ref()?;
+            if let Err(e) = check_bounds(&meta, *file_len) {
+                self.metas.clear();
+                return Some(Err(e));
+            }
+            let remaining = u64::from(meta.len) - self.pos;
+            let n = remaining.min(self.chunk as u64) as usize;
+            let mut buf = vec![0u8; n];
+            if let Err(e) = f.read_exact_at(&mut buf, meta.offset + self.pos) {
+                self.metas.clear();
+                return Some(Err(e));
+            }
+            self.pos += n as u64;
+            if self.pos >= u64::from(meta.len) {
+                self.metas.pop_front();
+                self.pos = 0;
+            }
+            return Some(Ok(Bytes::from(buf)));
+        }
+    }
+}
