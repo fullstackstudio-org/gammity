@@ -210,7 +210,10 @@ bitrate of CBR renditions with ffprobe (the AV1 cases write Matroska, see above)
 the audio streams (codec, channels, rate, language, PID), the PIDs and bytes of copied teletext, DVB subtitle and
 SCTE-35 tracks, tracks that must be left out, the program number, service name and provider, and the integrated
 loudness of the loudness cases (`ebur128`, within 1.5 LU of the target, from sources at -35 and -12 LUFS). The
-source with several tracks is built from `scripts/transcode-e2e-ancillary.py`.
+source with several tracks is built from `scripts/transcode-e2e-ancillary.py`. The whole software path through the
+real binary (A/V sync, drift, exact GOP and frame rate, field order, loudness, PIDs, continuity) is the transcoding
+matrix of `tests/e2e/tests/transcode_matrix.rs`, see [testing.md](testing.md); the CPU per rendition is in
+[perf.md](perf.md).
 
 ## Running transcoders (task 13.4)
 

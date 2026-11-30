@@ -110,6 +110,52 @@ file read time and reports jitter for every VBR stream. PCR order is checked in 
 A jitter measurement against the real arrival time (`tsp -I udp -P pcrverify`) belongs with the
 CBR pacing of phase 6.
 
+### Transcoding matrix (`tests/transcode_matrix.rs`)
+
+The software transcoder (libx264 and libx265) end to end: ffmpeg generates the sources, the real `gammity` binary
+loops them from a file input into transcoders, and the renditions are read from `/play/<stream>` as any viewer
+would, then measured. Needs `ffmpeg` and `ffprobe` with `libx264`, `libx265`, `mpeg2video`, `aac`, `ac3` and
+`mp2`; without them (or without ffmpeg) the tests skip with a visible message, and with `E2E_REQUIRE` naming
+`ffmpeg` or `all` they fail instead. `tsp` adds TSDuck's continuity check to every capture.
+
+| Test | Sources | What is measured |
+| --- | --- | --- |
+| `video_matrix_...` | progressive 25, 50 and 29.97 fps; 50i top and bottom field first and 29.97i (anamorphic SD, SAR 64:45 and 32:27); MPEG-2, H.264 and HEVC; AAC, AC-3 and MP2 | per rendition: codec, size, frame rate (exact rational), field order, display aspect ratio, GOP length in frames (exact), video bitrate (CBR within 12 %, HEVC 20 %, VBR 25 %), audio codec and channels; deinterlacing (`on`, `auto`, frame and field rate), interlaced output, fps conversion, `fit`, `crop`, `dar`, `vbr`, `crf` |
+| `audio_and_video_stay_in_sync_...` | a flash and a 1 kHz beep every second, as 25p, 50i and 50p | the beep against the flash in what comes out (`ffmpeg -copyts`, `signalstats` and `silencedetect`; below 100 ms), the drift between windows (below 40 ms), and how far the audio runs ahead of or behind the video on the wire (below 1 s); H.264 and HEVC, deinterlaced, and with a frame rate conversion |
+| `audio_tracks_keep_pids_...` | two stereo tracks (English AAC -35 LUFS, German MP2 -12 LUFS); a 5.1 AC-3 track | PIDs and languages (copied tracks keep theirs, encoded tracks get `0x200` up or the `out_pid`), loudness after `loudness` normalisation and `volume_db` (within 1.5 LU, EBU R128), stereo, mono at 32 kHz and 5.1 output, copied video |
+| `teletext_dvb_subtitles_and_scte35_...` | `dvbsub_spts.ts` (teletext `0x102`, DVB subtitles `0x103`) and `scte35_spts.ts` (cues on `0x1F4`) | the packets of the three tracks are the source's, `drop` removes them, a resized picture loses the DVB subtitles but keeps the teletext |
+
+Every capture must also be clean: no continuity error (gammity's analyzer and `tsp -P continuity`), valid PAT and
+PMT, no PCR going backwards. Behaviours this matrix pins down, so they are not mistaken for faults:
+
+- A rendition that sets `width` or `height` counts as resized, because the source size is not in the PSI; the
+  DVB subtitles of a resized rendition are left out (`SubtitlesDropped`). Without a size an anamorphic picture
+  is made square-pixel at its own height (720x480 with SAR 32:27 gives 852x480).
+- ffmpeg's MPEG-TS muxer writes SCTE-35 as a private data stream (type `0x06`, `bin_data` for ffprobe), not as
+  `0x86` sections: the PID and the bytes arrive, a consumer that looks for the stream type does not find the cues
+  (see `DataAsPrivateStream`).
+- The rendition's own `audio` overrides the one of an `audio_tracks[]` entry (order: transcoder, entry, rendition).
+- A viewer who joins a running HTTP-TS stream first gets the PAT and PMT gammity kept, with their old continuity
+  counters; the capture of the matrix starts at the first live PAT. That is how the HTTP join works for every
+  stream, not something the transcoder writes.
+- Looping a file makes the source timeline jump back at every wrap; gammity folds it into a continuous one
+  (`source timeline jumped`), and the AAC encoder then logs `Queue input is backward in time` once per loop
+  because the audio frames of the file overlap by about 11 ms at the wrap. The A/V offset does not move.
+
+The default run takes about two minutes (the first start probes every encoder). `GAMMITY_TRANSCODE_LONG=1` makes
+the sync test take its second window after 5 minutes and a third after 30 minutes (the test then lasts 31
+minutes; the workers must not restart on the way). `GAMMITY_MATRIX_KEEP=<dir>` keeps every capture there as a
+`.ts` for a look with ffprobe or TSDuck.
+
+```sh
+cargo test -p gammity-e2e --test transcode_matrix                       # skips what is missing
+E2E_REQUIRE=all cargo test -p gammity-e2e --test transcode_matrix       # on the VM
+GAMMITY_TRANSCODE_LONG=1 E2E_REQUIRE=all cargo test -p gammity-e2e --test transcode_matrix -- --nocapture audio_and_video
+```
+
+The cases of the command builder itself (without gammity around it) are `scripts/transcode-golden-e2e.sh`;
+`scripts/transcode-density.sh` measures the CPU cost per rendition (see [perf.md](perf.md)).
+
 ### RTMP ingest (`crates/gammity-input/tests/rtmp.rs`, `crates/gammity/tests/rtmp_ingest.rs`)
 
 Both run without external tools. A test publisher built on `gammity-rtmp` publishes generated H.264 and AAC to a

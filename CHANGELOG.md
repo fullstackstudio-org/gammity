@@ -364,6 +364,15 @@ All notable changes to gammity are documented in this file. The format is based 
   `gammity_transcoder_rendition_subscribers`; the alert events `transcoder_down`, `transcoder_up` and
   `transcoder_slow` (speed below 0.95 for 30 s). The capability probe now reads the filter list of ffmpeg 9.
   Hardware pipelines still run on the CPU (the status says so). See docs/transcoding.md.
+- Software transcoding matrix (task 13.8): `tests/e2e/tests/transcode_matrix.rs` runs ffmpeg-generated sources
+  (progressive 25, 50 and 29.97 fps, 50i and 29.97i in both field orders, anamorphic SD, MPEG-2, H.264 and HEVC,
+  AAC, AC-3 and MP2, teletext, DVB subtitles and SCTE-35) through the real binary and the libx264 and libx265
+  paths and measures what comes out: size, exact frame rate, field order, aspect ratio, GOP length, bitrate,
+  audio codec, channels and loudness, PIDs and languages, continuity (own analyzer and TSDuck), and A/V sync
+  between picture and sound with the drift between captures (`GAMMITY_TRANSCODE_LONG=1` takes them after 5 and
+  30 minutes). `scripts/transcode-density.sh` measures the CPU per rendition; docs/perf.md has the density on
+  an Apple M5 Max arm64 VM (14 vCPUs): about 2.5 renditions per core at 720p and 1.5 at 1080p with libx264
+  `veryfast`. See docs/testing.md.
 
 ### Changed
 
