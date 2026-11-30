@@ -65,6 +65,9 @@ pub struct WiringCtx<'a> {
     /// The DVR manager the recorders of streams with `dvr` write through (none in unit tests
     /// of the wiring: such streams then get no recorder).
     pub dvr: Option<&'a gammity_dvr::DvrHandle>,
+    /// The transcoders `transcode` inputs read from (none in unit tests of the wiring: such
+    /// inputs then fail).
+    pub transcode: Option<&'a gammity_transcode::TranscoderManager>,
 }
 
 /// Live handles of a stream, kept by the caller across restarts so counters do not reset on a
@@ -275,6 +278,15 @@ pub fn build_stream(
                         None => Err("the RTMP server is not available".to_owned()),
                     }
                 }
+                Input::Transcode(t) => match ctx.transcode {
+                    Some(manager) => Ok(Arc::new(gammity_transcode::TranscodeSourceFactory::new(
+                        manager,
+                        &t.transcoder,
+                        &t.rendition,
+                    ))
+                        as Arc<dyn gammity_core::SourceFactory>),
+                    None => Err("the transcoders are not available".to_owned()),
+                },
                 other => gammity_input::factory_for_stream(
                     &stream.id,
                     other,
@@ -908,6 +920,7 @@ mod tests {
             simulcrypt: None,
             ffmpeg: None,
             dvr: None,
+            transcode: None,
         };
         let mut analyzers = StreamAnalyzers::default();
         let a = stream(
@@ -941,6 +954,7 @@ mod tests {
             simulcrypt: None,
             ffmpeg: None,
             dvr: None,
+            transcode: None,
         };
         let s = stream(
             r#"{ "id": "a",
@@ -1011,6 +1025,7 @@ mod tests {
                 simulcrypt: None,
                 ffmpeg: None,
                 dvr: None,
+                transcode: None,
             };
             let mut analyzers = StreamAnalyzers::default();
             let _ = build_stream(s, ctx, &mut analyzers);
@@ -1132,6 +1147,7 @@ mod tests {
             simulcrypt: None,
             ffmpeg: None,
             dvr: None,
+            transcode: None,
         };
         let mut analyzers = StreamAnalyzers::default();
         let _ = build_stream(&over, ctx, &mut analyzers);

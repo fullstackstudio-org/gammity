@@ -4,22 +4,34 @@
 //! This crate holds what that needs, one task at a time: the capability [`probe`] that knows what
 //! this node's ffmpeg and devices can really do, and the [`profile`] resolution that turns a
 //! `transcoders[]` entry plus its `transcode_profiles[]` entry into concrete settings, and the
-//! [`command`] builder that turns the result into an ffmpeg argument vector. The process
-//! supervision comes in a later package.
+//! [`command`] builder that turns the result into an ffmpeg argument vector, and the
+//! [`manager`] that runs one supervised ffmpeg [`worker`] per transcoder and publishes its
+//! renditions for the `transcode` [`source`].
 //!
 //! Without ffmpeg nothing here fails: the probe reports that ffmpeg is missing, and a transcoder
 //! is `unavailable` while everything else keeps running.
 
 pub mod command;
+pub mod manager;
 pub mod probe;
 pub mod profile;
+pub mod source;
+pub mod stats;
+pub mod testing;
+pub mod worker;
 
 pub use command::{
     BuildError, BuildNote, BuildRequest, FfmpegCommand, FieldOrder, OutputTarget, Pipeline,
     RenditionCommand, SourceAudio, SourceFacts, SourceSubtitle, SourceTracks, SubtitleKind, build,
+};
+pub use manager::{
+    ManagerOptions, RenditionLease, SubscribeError, Timing, TranscoderManager, socket_base,
 };
 pub use probe::{
     Av1TsMux, Av1TsStatus, Capabilities, CodecEntry, CodecKind, EncodeTest, EncoderFamily,
     FfmpegInfo, GpuDevice, GpuVendor, ProbeCache, ProbeOptions, probe,
 };
 pub use profile::{DeviceSelector, Gop, ResolveError, ResolvedTranscoder, resolve};
+pub use source::{SourceLookup, SourceView, TranscodeSourceFactory, facts_from_psi};
+pub use stats::{TranscoderState, TranscoderStatus};
+pub use worker::{FfmpegLauncher, Launcher};

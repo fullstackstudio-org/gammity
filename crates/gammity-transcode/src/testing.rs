@@ -1,0 +1,505 @@
+//! Test doubles for the manager: a fake worker that behaves like ffmpeg in the ways the
+//! supervision cares about, a source lookup with hand-set facts, and capabilities that need no
+//! ffmpeg. Used by this crate's tests and by the integration tests of the binary.
+//!
+//! The fake worker is an in-process task, not a process: it connects to the rendition sockets
+//! the manager listens on, reads its stdin and, depending on its [`FakeMode`], echoes the input
+//! to every rendition, hangs, exits, stops reading or fails like a missing GPU. It honours
+//! `terminate` (unless it is stubborn) and `kill`, and counts itself in [`FakeLauncher::live`]
+//! until its task has really ended, so tests can check that nothing is left behind.
+
+use std::collections::{HashMap, VecDeque};
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use gammity_core::{BusTx, TsChunk};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+use tokio::net::UnixStream;
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
+
+use crate::command::{SourceAudio, SourceFacts, SourceTracks};
+use crate::probe::{Av1TsMux, Av1TsStatus, Capabilities, CodecEntry, CodecKind, FfmpegInfo};
+use crate::source::{SourceLookup, SourceView};
+use crate::worker::{
+    ExitInfo, LaunchError, LaunchRequest, Launcher, WorkerProcess, WorkerStderr, WorkerStdin,
+};
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How a fake worker behaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FakeMode {
+    /// Connects every rendition, copies its stdin to all of them and reports speed 1.0.
+    Echo,
+    /// Like `Echo`, but reports the given speed in hundredths (`50` is 0.5x).
+    EchoAtSpeed(u32),
+    /// Like `Echo`, but ignores SIGTERM: only SIGKILL ends it.
+    Stubborn,
+    /// Connects and reads its stdin, but writes nothing.
+    Hang,
+    /// Exits at once with this code.
+    Exit(i32),
+    /// Connects, but never reads its stdin.
+    Slow,
+    /// Prints a GPU error and exits with code 1 (a permanent failure).
+    DeviceError,
+    /// Reads its stdin but never connects the renditions.
+    NoConnect,
+}
+
+#[derive(Debug, Default)]
+struct FakeInner {
+    script: Mutex<VecDeque<FakeMode>>,
+    default: Mutex<Option<FakeMode>>,
+    missing: Mutex<bool>,
+    live: Arc<AtomicUsize>,
+    launches: Mutex<Vec<LaunchRequest>>,
+    controls: Mutex<Vec<Arc<Control>>>,
+    next_pid: AtomicU32,
+}
+
+/// Starts fake workers; see the module docs.
+#[derive(Debug, Clone, Default)]
+pub struct FakeLauncher {
+    inner: Arc<FakeInner>,
+}
+
+impl FakeLauncher {
+    /// A launcher whose workers behave like `mode` unless a scripted mode is queued.
+    #[must_use]
+    pub fn new(mode: FakeMode) -> Self {
+        let l = Self::default();
+        *lock(&l.inner.default) = Some(mode);
+        l
+    }
+
+    /// The next launch behaves like `mode` (queued in order).
+    pub fn push(&self, mode: FakeMode) {
+        lock(&self.inner.script).push_back(mode);
+    }
+
+    /// Changes the mode of later launches.
+    pub fn set_default(&self, mode: FakeMode) {
+        *lock(&self.inner.default) = Some(mode);
+    }
+
+    /// Makes launches fail as if the binary did not exist (`true`) or work again.
+    pub fn set_missing(&self, missing: bool) {
+        *lock(&self.inner.missing) = missing;
+    }
+
+    /// Fake workers whose task has not ended yet.
+    #[must_use]
+    pub fn live(&self) -> usize {
+        self.inner.live.load(Ordering::SeqCst)
+    }
+
+    /// Every launch so far.
+    #[must_use]
+    pub fn launches(&self) -> Vec<LaunchRequest> {
+        lock(&self.inner.launches).clone()
+    }
+
+    /// Kills every running fake worker as `kill -9` would.
+    pub fn kill_all(&self) {
+        for c in lock(&self.inner.controls).drain(..) {
+            c.kill.cancel();
+        }
+    }
+}
+
+impl Launcher for FakeLauncher {
+    fn launch(&self, request: &LaunchRequest) -> Result<Box<dyn WorkerProcess>, LaunchError> {
+        if *lock(&self.inner.missing) {
+            return Err(LaunchError::NotFound(request.program.display().to_string()));
+        }
+        lock(&self.inner.launches).push(request.clone());
+        let mode = lock(&self.inner.script)
+            .pop_front()
+            .or(*lock(&self.inner.default))
+            .unwrap_or(FakeMode::Echo);
+        let (stdin_w, stdin_r) = tokio::io::duplex(64 * 1024);
+        let (stderr_w, stderr_r) = tokio::io::duplex(16 * 1024);
+        let control = Arc::new(Control {
+            term: CancellationToken::new(),
+            kill: CancellationToken::new(),
+        });
+        {
+            let mut controls = lock(&self.inner.controls);
+            controls.retain(|c| !c.kill.is_cancelled());
+            controls.push(Arc::clone(&control));
+        }
+        let (exit_tx, exit_rx) = watch::channel(None);
+        self.inner.live.fetch_add(1, Ordering::SeqCst);
+        let live = LiveGuard(Arc::clone(&self.inner.live));
+        tokio::spawn(body(
+            mode,
+            request.outputs.clone(),
+            stdin_r,
+            stderr_w,
+            Arc::clone(&control),
+            exit_tx,
+            live,
+        ));
+        Ok(Box::new(FakeProcess {
+            pid: 100_000 + self.inner.next_pid.fetch_add(1, Ordering::Relaxed),
+            stdin: Some(stdin_w),
+            stderr: Some(stderr_r),
+            control,
+            exit: exit_rx,
+        }))
+    }
+}
+
+#[derive(Debug)]
+struct Control {
+    term: CancellationToken,
+    kill: CancellationToken,
+}
+
+struct LiveGuard(Arc<AtomicUsize>);
+
+impl Drop for LiveGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[derive(Debug)]
+struct FakeProcess {
+    pid: u32,
+    stdin: Option<DuplexStream>,
+    stderr: Option<DuplexStream>,
+    control: Arc<Control>,
+    exit: watch::Receiver<Option<ExitInfo>>,
+}
+
+#[async_trait]
+impl WorkerProcess for FakeProcess {
+    fn id(&self) -> Option<u32> {
+        Some(self.pid)
+    }
+
+    fn take_stdin(&mut self) -> Option<WorkerStdin> {
+        self.stdin.take().map(|s| Box::new(s) as WorkerStdin)
+    }
+
+    fn take_stderr(&mut self) -> Option<WorkerStderr> {
+        self.stderr.take().map(|s| Box::new(s) as WorkerStderr)
+    }
+
+    fn terminate(&mut self) {
+        self.control.term.cancel();
+    }
+
+    fn kill(&mut self) {
+        self.control.kill.cancel();
+    }
+
+    async fn wait(&mut self) -> io::Result<ExitInfo> {
+        loop {
+            if let Some(info) = *self.exit.borrow_and_update() {
+                return Ok(info);
+            }
+            if self.exit.changed().await.is_err() {
+                return Err(io::Error::other("the fake worker vanished"));
+            }
+        }
+    }
+}
+
+impl Drop for FakeProcess {
+    fn drop(&mut self) {
+        self.control.kill.cancel();
+    }
+}
+
+const CODE: fn(i32) -> ExitInfo = |code| ExitInfo {
+    code: Some(code),
+    signal: None,
+};
+const KILLED: ExitInfo = ExitInfo {
+    code: None,
+    signal: Some(9),
+};
+
+async fn say(stderr: &mut DuplexStream, text: &str) {
+    let _ = tokio::time::timeout(
+        Duration::from_millis(100),
+        stderr.write_all(text.as_bytes()),
+    )
+    .await;
+}
+
+async fn body(
+    mode: FakeMode,
+    outputs: Vec<PathBuf>,
+    mut stdin: DuplexStream,
+    mut stderr: DuplexStream,
+    control: Arc<Control>,
+    exit: watch::Sender<Option<ExitInfo>>,
+    _live: LiveGuard,
+) {
+    let info = run(mode, &outputs, &mut stdin, &mut stderr, &control).await;
+    let _ = exit.send(Some(info));
+}
+
+async fn run(
+    mode: FakeMode,
+    outputs: &[PathBuf],
+    stdin: &mut DuplexStream,
+    stderr: &mut DuplexStream,
+    control: &Control,
+) -> ExitInfo {
+    let stubborn = mode == FakeMode::Stubborn;
+    match mode {
+        FakeMode::Exit(code) => {
+            say(stderr, "fake: exiting\n").await;
+            return CODE(code);
+        }
+        FakeMode::DeviceError => {
+            say(stderr, "[h264_nvenc @ 0x1] Cannot load libcuda.so.1\n").await;
+            return CODE(1);
+        }
+        _ => {}
+    }
+    let mut sockets = Vec::new();
+    if mode != FakeMode::NoConnect {
+        for path in outputs {
+            match UnixStream::connect(path).await {
+                Ok(s) => sockets.push(s),
+                Err(e) => {
+                    say(
+                        stderr,
+                        &format!("fake: cannot connect {}: {e}\n", path.display()),
+                    )
+                    .await;
+                    return CODE(1);
+                }
+            }
+        }
+    }
+    let speed = match mode {
+        FakeMode::EchoAtSpeed(s) => f64::from(s) / 100.0,
+        _ => 1.0,
+    };
+    let echo = matches!(
+        mode,
+        FakeMode::Echo | FakeMode::EchoAtSpeed(_) | FakeMode::Stubborn
+    );
+    let mut buf = vec![0_u8; 32 * 1024];
+    let mut frames = 0_u64;
+    let mut progress = tokio::time::interval(Duration::from_millis(200));
+    loop {
+        let term = async {
+            if stubborn {
+                std::future::pending::<()>().await;
+            } else {
+                control.term.cancelled().await;
+            }
+        };
+        let read = async {
+            if mode == FakeMode::Slow {
+                std::future::pending::<io::Result<usize>>().await
+            } else {
+                stdin.read(&mut buf).await
+            }
+        };
+        let n = tokio::select! {
+            () = control.kill.cancelled() => return KILLED,
+            () = term => return CODE(255),
+            _ = progress.tick() => {
+                if echo {
+                    frames += 5;
+                    say(stderr, &format!("frame={frames}\nfps=25\nspeed={speed}x\nprogress=continue\n")).await;
+                }
+                continue;
+            }
+            n = read => n,
+        };
+        let n = match n {
+            Ok(0) | Err(_) => return CODE(0),
+            Ok(n) => n,
+        };
+        if !echo {
+            continue;
+        }
+        let data = buf.get(..n).unwrap_or_default();
+        for s in &mut sockets {
+            let w = tokio::select! {
+                () = control.kill.cancelled() => return KILLED,
+                w = s.write_all(data) => w,
+            };
+            if w.is_err() {
+                say(stderr, "fake: broken pipe\n").await;
+                return CODE(1);
+            }
+        }
+    }
+}
+
+/// Capabilities of an ffmpeg with the software encoders and filters, without probing.
+#[must_use]
+pub fn capabilities() -> Capabilities {
+    let entry = |kind: CodecKind| {
+        move |name: &str| CodecEntry {
+            name: name.to_owned(),
+            kind,
+            description: String::new(),
+        }
+    };
+    Capabilities {
+        probed_at_ms: 0,
+        took_ms: 0,
+        ffmpeg: FfmpegInfo {
+            path: Some("/fake/ffmpeg".into()),
+            version: Some("8.0".into()),
+            error: None,
+        },
+        encoders: ["libx264", "libx265", "mpeg2video"]
+            .map(entry(CodecKind::Video))
+            .into_iter()
+            .chain(["aac", "mp2", "ac3", "libopus"].map(entry(CodecKind::Audio)))
+            .collect(),
+        decoders: Vec::new(),
+        filters: [
+            "bwdif", "yadif", "scale", "pad", "crop", "fps", "setsar", "aformat", "volume",
+            "loudnorm", "asplit",
+        ]
+        .map(String::from)
+        .to_vec(),
+        hwaccels: Vec::new(),
+        devices: Vec::new(),
+        tests: Vec::new(),
+        av1_ts: Av1TsMux {
+            status: Av1TsStatus::Untested,
+            encoder: None,
+            detail: None,
+        },
+    }
+}
+
+/// Facts of a simple source: video on PID 256, one audio track on 257.
+#[must_use]
+pub fn facts() -> SourceFacts {
+    SourceFacts {
+        pnr: Some(1),
+        tracks: Some(SourceTracks {
+            video_pid: Some(256),
+            audio: vec![SourceAudio {
+                pid: 257,
+                language: Some("eng".into()),
+                channels: Some(2),
+            }],
+            ..SourceTracks::default()
+        }),
+        ..SourceFacts::default()
+    }
+}
+
+#[derive(Debug)]
+struct TestStream {
+    bus: BusTx,
+    facts: Option<SourceFacts>,
+}
+
+/// A [`SourceLookup`] with streams set up by hand.
+#[derive(Debug, Default)]
+pub struct TestSources {
+    streams: Mutex<HashMap<String, TestStream>>,
+    awake: Mutex<HashMap<String, usize>>,
+}
+
+impl TestSources {
+    /// An empty lookup.
+    #[must_use]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// Adds (or replaces) stream `id` with `facts` and returns its bus.
+    pub fn add(&self, id: &str, facts: Option<SourceFacts>) -> BusTx {
+        let bus = BusTx::new(1024);
+        lock(&self.streams).insert(
+            id.to_owned(),
+            TestStream {
+                bus: bus.clone(),
+                facts,
+            },
+        );
+        bus
+    }
+
+    /// Sets the facts of stream `id` (`None`: off air).
+    pub fn set_facts(&self, id: &str, facts: Option<SourceFacts>) {
+        if let Some(s) = lock(&self.streams).get_mut(id) {
+            s.facts = facts;
+        }
+    }
+
+    /// Removes stream `id`.
+    pub fn remove(&self, id: &str) {
+        lock(&self.streams).remove(id);
+    }
+
+    /// How often `keep_awake` was called for `id`.
+    #[must_use]
+    pub fn awake_calls(&self, id: &str) -> usize {
+        lock(&self.awake).get(id).copied().unwrap_or(0)
+    }
+}
+
+impl SourceLookup for TestSources {
+    fn lookup(&self, id: &str) -> Option<SourceView> {
+        lock(&self.streams).get(id).map(|s| SourceView {
+            bus: s.bus.clone(),
+            psi: Vec::new(),
+            facts: s.facts.clone(),
+        })
+    }
+
+    fn keep_awake(&self, id: &str) {
+        *lock(&self.awake).entry(id.to_owned()).or_default() += 1;
+    }
+}
+
+/// One chunk of seven TS packets (null packets with a counter in the payload).
+#[must_use]
+pub fn ts_chunk(counter: u8) -> TsChunk {
+    let mut data = Vec::with_capacity(7 * 188);
+    for i in 0..7_u8 {
+        let mut p = [0xFF_u8; 188];
+        p[0] = 0x47;
+        p[1] = 0x1F;
+        p[2] = 0xFF;
+        p[3] = 0x10 | (i & 0x0F);
+        p[4] = counter;
+        data.extend_from_slice(&p);
+    }
+    TsChunk::new_unchecked(Bytes::from(data), Instant::now())
+}
+
+/// Publishes a chunk on `bus` every `every` until `cancel`.
+pub fn pump(bus: BusTx, every: Duration, cancel: CancellationToken) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(every);
+        let mut n = 0_u8;
+        loop {
+            tokio::select! {
+                () = cancel.cancelled() => return,
+                _ = tick.tick() => {
+                    bus.send(ts_chunk(n));
+                    n = n.wrapping_add(1);
+                }
+            }
+        }
+    })
+}

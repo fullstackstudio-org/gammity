@@ -7,9 +7,10 @@ stream through an input of type `transcode`.
 
 > Status: this page describes the configuration, the capability probe (task 13.1), the ffmpeg command
 > builder for software video pipelines (task 13.2) and its audio, track mapping, ancillary track and
-> identity part (task 13.3). The process supervision and the `transcode` source arrive in the following tasks; a
-> `transcode` input validates today but delivers no data until then. Hardware pipelines are written and tested
-> against fake ffmpeg scripts only and are **untested on hardware**: nothing here has run on a real GPU yet.
+> identity part (task 13.3), and the process supervision with the `transcode` source (task 13.4): transcoders run
+> and their renditions are streams. Workers run the software pipeline; `hw` other than `auto`/`none` still runs on
+> the CPU (the status says so) until the hardware pipelines arrive. Hardware paths are tested against fake ffmpeg
+> scripts only and are **untested on hardware**: nothing here has run on a real GPU yet.
 
 Without ffmpeg (or without a hardware device) nothing else stops: the transcoder is `unavailable` and every
 other stream keeps running. See [examples/transcode.json](../examples/transcode.json).
@@ -204,6 +205,82 @@ the audio streams (codec, channels, rate, language, PID), the PIDs and bytes of 
 SCTE-35 tracks, tracks that must be left out, the program number, service name and provider, and the integrated
 loudness of the loudness cases (`ebur128`, within 1.5 LU of the target, from sources at -35 and -12 LUFS). The
 source with several tracks is built from `scripts/transcode-e2e-ancillary.py`.
+
+## Running transcoders (task 13.4)
+
+The transcoder manager runs one ffmpeg process per transcoder and supervises it. A rendition becomes a stream
+through an input `{ "type": "transcode", "transcoder": "<id>", "rendition": "<id>" }`; from there on it is an
+ordinary stream with analyzer, failover, outputs, DVR and access.
+
+**On demand.** A transcoder runs while at least one of its renditions is read: a running stream with a `transcode`
+input reads it (on air or as a standby input). 5 s after the last reader stopped (an on-demand rendition stream that
+went idle, a removed input) the worker stops. A source stream with `on_demand` is kept running while its transcoder
+needs it, as if the transcoder were a viewer.
+
+**States.** `idle` (no reader), `queued` (`settings.transcoding.max_processes` workers run already), `starting`
+(probing ffmpeg, waiting for the source stream, waiting for ffmpeg to deliver), `running`, `backoff` (the worker
+failed; started again after 1 s, doubling up to 30 s, back to 1 s after 30 s of good running), `failed` (an error a
+restart will not fix: the command cannot be built, an encoder or filter is missing, ffmpeg reports a device or
+encoder error before it delivered anything; tried again every 60 s, on a config change and on
+`POST /transcoders/{id}/restart`), `unavailable` (no ffmpeg; the same retries) and `disabled`.
+
+**Starting.** The source stream must be on air with a PMT. Its tracks (video PID, audio PIDs and languages, teletext
+and DVB subtitles, data PIDs such as SCTE-35) and program number come from the PAT/PMT its output analyzer saw, the
+service name and provider from the stream's `processing.service` (else its `name`); the command builder uses them to
+select tracks and keep PIDs (see above). Picture size, frame rate and field order are not taken from the PSI: the
+command uses expressions ffmpeg evaluates at run time instead. When the tracks of the source change, the command is
+built again and the worker restarted.
+
+**Sockets.** gammity listens on one unix socket per rendition before it starts ffmpeg, which writes MPEG-TS to
+`unix:<path>`; each socket must be connected within 10 s. The sockets live in `<data_dir>/run/transcode/<run>/<n>.sock`
+(`<run>` is a short number per worker start, `<n>` the position of the rendition), in a directory with mode 0700 that
+is removed after every run; the whole directory is cleaned when gammity starts and stops. When `<data_dir>` is so
+long that a socket path would not fit the 107 bytes of a unix socket address, the directory is
+`<temp dir>/gammity-transcode-<hash of data_dir>` instead (`/tmp/...` as a last resort).
+
+**Feeding and reading.** A feeder reads the source stream's bus and queues chunks for ffmpeg's stdin without ever
+waiting: chunks it lagged behind and chunks that do not fit the queue are dropped and counted (`input_lagged`,
+`input_dropped`). A write to stdin that does not finish within 2 s means ffmpeg stopped reading: it is killed
+(`stdin_stalls`). The source's PAT and PMT are written first, so ffmpeg finds the tables at once. Every rendition
+socket is read through the TS aligner and published on the rendition bus without copying; the bus of a rendition
+stays across worker restarts and config changes, so the rendition streams keep running (and fail over to a backup
+input while there is no data).
+
+**Watching.** stderr is read line by line with a bounded buffer (1 KiB per line): `-progress` blocks give frame,
+fps and speed; the other lines are kept (the last 50, in the status) and logged at most 10 per 10 s. The worker is
+restarted when it exits, when no rendition delivered for 10 s while input flowed (`output_stalls`), when the source
+stream delivered nothing for 10 s (it then waits for the source to be back), on a config change of the transcoder
+(only that worker restarts) and on request. A speed below 0.95 for 30 s raises `transcoder_slow` once until it
+recovers; `transcoder_down` follows a worker that had delivered and failed, `transcoder_up` every start that
+delivers. The events carry the source stream as `stream` and the transcoder id as `input`.
+
+**Processes.** ffmpeg runs without a shell, in its own process group (no `pre_exec`), with the nice value of
+`settings.transcoding.nice` applied right after the start (its encoder threads start later and inherit it). Stop is
+SIGTERM to the group, SIGKILL after 2 s, and the process is always awaited, so no zombie is left. If gammity itself
+is killed with SIGKILL, ffmpeg sees its stdin close and its sockets go away and exits on its own. A panic in the
+supervisor of one transcoder is contained: its worker is killed with it and the supervisor starts again after 1 s
+(`panics`).
+
+**SCTE-35.** ffmpeg copies a SCTE-35 track as a private PES stream (see the known limits above): the cue bytes and
+the PID reach the rendition, but the stream type is not 0x86 and the cues are not shifted by the encoding delay, so
+gammity's SCTE-35 handling (HLS/DASH markers, the cue events) does not see cues in a rendition. The status of every
+rendition with a copied data track says so in `notes`. Ad markers for a ladder therefore have to come from the source
+stream for now; re-injecting the cues on the gammity side is planned.
+
+**API and metrics.** `GET /api/v1/transcoders` and `GET /api/v1/transcoders/{id}` show the state, the worker pid,
+the progress, the renditions (readers, bytes, last output, encoder, notes), the counters, the ffmpeg command and its
+last messages; `POST /api/v1/transcoders/{id}/restart` restarts the worker now. Metrics: `gammity_transcoder_processes`,
+`gammity_transcoder_state{transcoder,state}`, `gammity_transcoder_restarts_total`, `gammity_transcoder_failures_total`,
+`gammity_transcoder_speed`, `gammity_transcoder_fps`, `gammity_transcoder_input_dropped_chunks_total`,
+`gammity_transcoder_rendition_bytes_total{transcoder,rendition}` and `gammity_transcoder_rendition_subscribers`.
+
+Tests: `crates/gammity-transcode/tests/manager.rs` drives the state machine with a fake worker (echo, hang, exit,
+slow reader, device error, never connecting, ignoring SIGTERM): demand start, linger stop, crash and backoff, `kill`,
+the output watchdog, a stdin stall, a missing binary, queueing, a config change, the source going off air and back,
+changed source tracks, a contained panic and 100 start/stop cycles without a leaked worker or socket.
+`crates/gammity/tests/transcode_stream.rs` runs a real ffmpeg (skipped without one): the rendition reaches the
+analyzer without continuity errors and `kill -9` of ffmpeg fails the rendition stream over to its backup while a new
+worker starts.
 
 ## The capability probe
 

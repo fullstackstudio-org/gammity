@@ -1,0 +1,93 @@
+//! The transcoders of the engine (AD-35): the [`TranscoderManager`] and how it sees the
+//! streams it transcodes.
+//!
+//! [`EngineSources`] is the manager's [`SourceLookup`]: the bus and PSI snapshot of a running
+//! stream from the supervisor, the source facts from the PAT/PMT its output analyzer saw while
+//! it is on air, the service name and provider from the config (the SDT the stream writes),
+//! and for on-demand source streams the keep-awake that makes a transcoder count as a viewer.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use arc_swap::ArcSwap;
+use gammity_config::model::Config;
+use gammity_core::{RuntimeRegistry, StreamId};
+use gammity_transcode::{SourceLookup, SourceView, facts_from_psi};
+
+/// Service identity of a stream, as its SDT carries it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Identity {
+    name: Option<String>,
+    provider: Option<String>,
+}
+
+/// The [`SourceLookup`] of the engine; see the module docs.
+#[derive(Debug)]
+pub struct EngineSources {
+    runtime: RuntimeRegistry,
+    identity: ArcSwap<HashMap<String, Identity>>,
+}
+
+impl EngineSources {
+    /// A lookup over the streams of `runtime`.
+    #[must_use]
+    pub fn new(runtime: RuntimeRegistry) -> Arc<Self> {
+        Arc::new(Self {
+            runtime,
+            identity: ArcSwap::from_pointee(HashMap::new()),
+        })
+    }
+
+    /// Takes the service names and providers of the streams from `config`.
+    pub fn apply(&self, config: &Config) {
+        let map = config
+            .streams
+            .iter()
+            .map(|s| {
+                (
+                    s.id.clone(),
+                    Identity {
+                        name: s.processing.service.name.clone().or_else(|| s.name.clone()),
+                        provider: s.processing.service.provider.clone(),
+                    },
+                )
+            })
+            .collect();
+        self.identity.store(Arc::new(map));
+    }
+}
+
+impl SourceLookup for EngineSources {
+    fn lookup(&self, id: &str) -> Option<SourceView> {
+        let sid = StreamId::new(id);
+        let info = self.runtime.view().stream(&sid)?;
+        let facts = self.runtime.get(&sid).and_then(|rt| {
+            let snap = rt.output_analyzer.snapshot();
+            if !snap.onair {
+                return None;
+            }
+            let mut facts = facts_from_psi(snap.psi.as_deref()?, None)?;
+            if let Some(identity) = self.identity.load().get(id) {
+                facts.service_name.clone_from(&identity.name);
+                facts.service_provider.clone_from(&identity.provider);
+            }
+            Some(facts)
+        });
+        Some(SourceView {
+            bus: info.bus.clone(),
+            psi: info.psi.chunks(),
+            facts,
+        })
+    }
+
+    fn keep_awake(&self, id: &str) {
+        let on_demand = self.runtime.on_demand().clone();
+        let sid = StreamId::new(id);
+        if on_demand.is_on_demand(&sid) {
+            // `ensure` returns at once for a running stream and starts an idle one.
+            tokio::spawn(async move {
+                on_demand.ensure(&sid).await;
+            });
+        }
+    }
+}

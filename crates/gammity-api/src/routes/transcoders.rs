@@ -2,13 +2,73 @@
 //! GPUs can do (the cached result of the capability probe) and
 //! `POST /transcoding/capabilities/refresh` runs the probe again. The probe starts ffmpeg and
 //! `nvidia-smi`, so it runs on a blocking thread, never on a stream worker.
+//!
+//! The running transcoders (task 13.4): `GET /transcoders` and `GET /transcoders/{id}` show
+//! the state of every transcoder (its worker, renditions, progress, counters, the ffmpeg
+//! command and its last messages); `POST /transcoders/{id}/restart` restarts the worker now,
+//! also out of `backoff`, `failed` or `unavailable`. Nothing is written to the config.
 
-use axum::extract::State;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
 use axum::response::Response;
-use gammity_transcode::ProbeOptions;
+use gammity_transcode::{ProbeOptions, TranscoderManager};
+use serde_json::json;
 
 use crate::ApiState;
-use crate::router::ok;
+use crate::router::{fail, ok};
+
+fn manager(api: &ApiState) -> Option<&TranscoderManager> {
+    api.hub().transcoders()
+}
+
+fn unavailable() -> Response {
+    fail(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "transcoders_unavailable",
+        "this server runs no transcoders",
+        &[],
+    )
+}
+
+fn not_found(id: &str) -> Response {
+    fail(
+        StatusCode::NOT_FOUND,
+        "transcoder_not_found",
+        &format!("transcoder '{id}' does not exist"),
+        &[],
+    )
+}
+
+/// `GET /transcoders`.
+pub(crate) async fn list(State(api): State<ApiState>) -> Response {
+    match manager(&api) {
+        Some(m) => ok(&api, &m.list()),
+        None => unavailable(),
+    }
+}
+
+/// `GET /transcoders/{id}`.
+pub(crate) async fn get(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
+    let Some(m) = manager(&api) else {
+        return unavailable();
+    };
+    match m.status(&id) {
+        Some(status) => ok(&api, &status),
+        None => not_found(&id),
+    }
+}
+
+/// `POST /transcoders/{id}/restart`: restarts the worker now. Writes nothing.
+pub(crate) async fn restart(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
+    let Some(m) = manager(&api) else {
+        return unavailable();
+    };
+    if m.restart(&id) {
+        ok(&api, &json!({ "restarted": true }))
+    } else {
+        not_found(&id)
+    }
+}
 
 /// The probe options for the running config (`settings.ffmpeg_path`).
 fn options(api: &ApiState) -> ProbeOptions {

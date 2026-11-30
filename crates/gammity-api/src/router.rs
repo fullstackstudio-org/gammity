@@ -251,6 +251,12 @@ pub fn router_with_api(
                     "/transcoding/capabilities/refresh",
                     post(routes::transcoders::refresh),
                 )
+                .route("/transcoders", get(routes::transcoders::list))
+                .route("/transcoders/{id}", get(routes::transcoders::get))
+                .route(
+                    "/transcoders/{id}/restart",
+                    post(routes::transcoders::restart),
+                )
                 .route("/rtmp", get(routes::rtmp::get))
                 .route("/rtmp/publishers/{id}", delete(routes::rtmp::disconnect))
                 .route(

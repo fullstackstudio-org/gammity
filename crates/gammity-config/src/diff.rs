@@ -561,7 +561,7 @@ fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
         old.rtmp != new.rtmp,
         SectionAction::RestartRtmpServer,
     );
-    // The transcoder manager arrives with task 13.4; until then a change is only recorded.
+    // The transcoder manager applies these live (a changed transcoder restarts its worker).
     let mut transcoding = Vec::new();
     if old.transcoders != new.transcoders {
         transcoding.push("transcoders".to_owned());
