@@ -1,9 +1,9 @@
 //! The cluster foundation (task 15.1, AD-44 membership, AD-45, AD-46, AD-47): nodes that know,
 //! authenticate and observe each other.
 //!
-//! - [`auth`]: signing and verifying node-to-node requests and answers.
-//! - [`seal`]: ChaCha20-Poly1305 sealing for payloads that hold secrets.
-//! - [`client`]: the cluster HTTP client (timeouts, bounded bodies, no redirects, mTLS).
+//! The signed transport is the shared peer layer ([`crate::peer`]) in the domain
+//! [`CLUSTER`]; this module adds what is specific to the cluster:
+//!
 //! - [`view`]: the [`view::ClusterView`] with the node states of AD-46.
 //! - [`status`]: this node's status document.
 //! - [`catalogue`]: this node's stream catalogue and its generation.
@@ -13,35 +13,30 @@
 //! and the DVR range table of a peer only when their generation changed, at most a few per
 //! round, so the work per tick is bounded whatever the size of the catalogues. The routes
 //! under `/cluster/v1/` ([`peer_router`]) are served on listeners with the `cluster` role and
-//! accept nothing but valid cluster signatures; the API routes never look at them.
+//! accept nothing but valid cluster signatures addressed to this node; the API routes never
+//! look at them.
 //!
-//! Nothing here runs without a `cluster` section. The secret and the derived keys never
+//! Nothing here runs without a `cluster` section. The secrets and the derived keys never
 //! appear in logs, the API or the audit log.
 
-pub mod auth;
 pub mod catalogue;
-pub mod client;
-pub mod seal;
 pub mod status;
 pub mod view;
 
-use std::collections::HashMap;
-use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
-use axum::body::{Body, to_bytes};
-use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{HeaderValue, StatusCode};
+use axum::extract::{Request, State};
+use axum::http::{Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use futures_util::future::join_all;
 use gammity_config::ConfigStore;
-use gammity_config::model::Cluster;
+use gammity_config::model::{Cluster, MIN_CLUSTER_SECRET_LEN};
+use gammity_config::secret::Secret;
 use serde::Serialize;
-use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use crate::ApiState;
@@ -49,10 +44,11 @@ use crate::dto::{
     Catalogue, ClusterGroupView, ClusterNodeView, ClusterOverview, DvrRanges, NodeState,
     NodeStatus, StateCount,
 };
-use auth::{NODE_HEADER, NONCE_HEADER, RequestParts, SIGNATURE_HEADER, SigningKeys, Verifier};
+use crate::peer::auth::{CLUSTER, KeyRing, Secrets, SigningKeys, Verifier, now_ms};
+use crate::peer::client::{Call, FetchError, PeerClient};
+use crate::peer::seal::Sealer;
+use crate::peer::{PeerEndpoint, RoutePolicy, refuse};
 use catalogue::CatalogueState;
-use client::{ClusterClient, FetchError};
-use seal::Sealer;
 use view::{ClusterView, PROTOCOL, PollFailure};
 
 /// Interval of the status polls.
@@ -69,12 +65,6 @@ const FETCHES_PER_ROUND: usize = 4;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(3);
 /// Largest catalogue or DVR table accepted.
 const FETCH_LIMIT: usize = 8 * 1024 * 1024;
-/// Largest body of a node-to-node request.
-const REQUEST_LIMIT: usize = 16 * 1024 * 1024;
-/// Largest answer of a node-to-node route (answers are buffered to be signed).
-const RESPONSE_LIMIT: usize = 16 * 1024 * 1024;
-/// A refused peer is logged at most this often (per address).
-const REFUSAL_LOG_EVERY: Duration = Duration::from_secs(60);
 /// The prefix of the node-to-node routes.
 pub const PREFIX: &str = "/cluster/v1";
 
@@ -91,14 +81,14 @@ struct Inner {
     own_id: String,
     store: ConfigStore,
     boot: Cluster,
-    verifier: Verifier,
+    keys: Arc<SigningKeys>,
+    endpoint: PeerEndpoint,
     sealer: Sealer,
-    client: ClusterClient,
+    client: PeerClient,
     view: RwLock<ClusterView>,
     local: RwLock<Local>,
     started: Instant,
     started_ms: u64,
-    refusals: Mutex<HashMap<String, Instant>>,
 }
 
 /// The cluster membership of this node. Cheap to clone; clones share state.
@@ -107,30 +97,97 @@ pub struct ClusterService {
     inner: Arc<Inner>,
 }
 
+/// The keys of the senders of `/cluster/v1/`: one key set for every node of the running
+/// config except this one.
+struct ClusterRing {
+    keys: Arc<SigningKeys>,
+    store: ConfigStore,
+    boot: Cluster,
+}
+
+impl KeyRing for ClusterRing {
+    fn keys(&self, sender: &str) -> Option<Arc<SigningKeys>> {
+        let config = self.store.config();
+        let cluster = match &config.cluster {
+            Some(c) if c.id == self.boot.id => c,
+            _ => &self.boot,
+        };
+        (sender != cluster.id && cluster.node(sender).is_some()).then(|| Arc::clone(&self.keys))
+    }
+}
+
+/// Resolves a cluster secret and refuses one shorter than [`MIN_CLUSTER_SECRET_LEN`] bytes
+/// (validation can only check literal secrets; an `${env:NAME}` may resolve to anything).
+fn resolve_secret(path: &str, secret: &Secret) -> Result<zeroize::Zeroizing<String>, String> {
+    resolve_secret_with(path, secret, |name| std::env::var(name).ok())
+}
+
+fn resolve_secret_with(
+    path: &str,
+    secret: &Secret,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<zeroize::Zeroizing<String>, String> {
+    let value = zeroize::Zeroizing::new(
+        secret
+            .resolve_with(lookup)
+            .map_err(|e| format!("{path}: {e}"))?
+            .into_owned(),
+    );
+    if value.len() < MIN_CLUSTER_SECRET_LEN {
+        return Err(format!(
+            "{path} is {} bytes long after resolving, at least {MIN_CLUSTER_SECRET_LEN} are needed (better 32 or more random characters)",
+            value.len()
+        ));
+    }
+    Ok(value)
+}
+
+fn resolve_optional(
+    path: &str,
+    secret: Option<&Secret>,
+) -> Result<Option<zeroize::Zeroizing<String>>, String> {
+    secret.map(|s| resolve_secret(path, s)).transpose()
+}
+
+/// The policy of the cluster routes: all are reads without a body, answered buffered.
+fn route_policy(method: &Method, _path: &str) -> RoutePolicy {
+    RoutePolicy::by_method(method)
+}
+
 impl ClusterService {
     /// Sets up the cluster of `cluster` (the boot config's section): resolves the secrets,
     /// derives the keys and builds the client. The error is a message for people that never
     /// contains a secret.
     pub fn new(store: &ConfigStore, cluster: &Cluster) -> Result<Self, String> {
-        let secret = zeroize::Zeroizing::new(
-            cluster
-                .secret
-                .resolve()
-                .map_err(|e| format!("cluster.secret: {e}"))?
-                .into_owned(),
-        );
-        let previous = match &cluster.previous_secret {
-            Some(p) => Some(zeroize::Zeroizing::new(
-                p.resolve()
-                    .map_err(|e| format!("cluster.previous_secret: {e}"))?
-                    .into_owned(),
-            )),
+        let secret = resolve_secret("cluster.secret", &cluster.secret)?;
+        let previous =
+            resolve_optional("cluster.previous_secret", cluster.previous_secret.as_ref())?;
+        let next = resolve_optional("cluster.next_secret", cluster.next_secret.as_ref())?;
+        let secrets = Secrets {
+            current: secret.as_bytes(),
+            previous: previous.as_ref().map(|p| p.as_bytes()),
+            next: next.as_ref().map(|n| n.as_bytes()),
+        };
+        let keys = Arc::new(SigningKeys::derive(CLUSTER, secrets));
+        let sealer = Sealer::new(CLUSTER, secrets).map_err(|e| e.to_string())?;
+        let tls = match &cluster.tls {
+            Some(t) => Some(
+                crate::tls::TlsClientCert::load(&t.cert, &t.key, &t.ca)
+                    .map_err(|e| format!("cluster.tls: {e}"))?,
+            ),
             None => None,
         };
-        let previous_bytes = previous.as_ref().map(|p| p.as_bytes());
-        let keys = SigningKeys::new(secret.as_bytes(), previous_bytes);
-        let sealer = Sealer::new(secret.as_bytes(), previous_bytes).map_err(|e| e.to_string())?;
-        let client = ClusterClient::new(&cluster.id, cluster.tls.as_ref())?;
+        let client = PeerClient::new(CLUSTER, &cluster.id, tls)?;
+        let endpoint = PeerEndpoint::new(
+            PREFIX,
+            Verifier::new(CLUSTER, &cluster.id),
+            Arc::new(ClusterRing {
+                keys: Arc::clone(&keys),
+                store: store.clone(),
+                boot: cluster.clone(),
+            }),
+            route_policy,
+        );
         let mut view = ClusterView::new();
         let now = Instant::now();
         view.set_peers(
@@ -146,14 +203,14 @@ impl ClusterService {
                 own_id: cluster.id.clone(),
                 store: store.clone(),
                 boot: cluster.clone(),
-                verifier: Verifier::new(keys),
+                keys,
+                endpoint,
                 sealer,
                 client,
                 view: RwLock::new(view),
                 local: RwLock::new(Local::default()),
                 started: now,
-                started_ms: auth::now_ms(),
-                refusals: Mutex::new(HashMap::new()),
+                started_ms: now_ms(),
             }),
         })
     }
@@ -167,7 +224,7 @@ impl ClusterService {
     /// The signing keys (to sign requests of later cluster features).
     #[must_use]
     pub fn keys(&self) -> &SigningKeys {
-        self.inner.verifier.keys()
+        &self.inner.keys
     }
 
     /// The sealing keys.
@@ -178,8 +235,27 @@ impl ClusterService {
 
     /// The cluster HTTP client.
     #[must_use]
-    pub fn client(&self) -> &ClusterClient {
+    pub fn client(&self) -> &PeerClient {
         &self.inner.client
+    }
+
+    /// A signed GET of `path` to node `peer` at `base_url`.
+    fn call<'a>(
+        &'a self,
+        peer: &'a str,
+        base_url: &'a str,
+        path: &'a str,
+        limit: usize,
+        timeout: Duration,
+    ) -> Call<'a> {
+        Call {
+            keys: &self.inner.keys,
+            peer,
+            base_url,
+            path,
+            limit,
+            timeout,
+        }
     }
 
     /// The cluster section in effect: the running config's when it still describes this node,
@@ -214,6 +290,10 @@ impl ClusterService {
 
     /// Starts the heartbeat poller and the catalogue fetcher; both stop on `cancel`.
     pub fn spawn(&self, api: &ApiState, cancel: CancellationToken) {
+        if let Some(tls) = self.inner.client.tls() {
+            // The client certificate is renewed like the listeners' certificates.
+            tls.watch(cancel.clone());
+        }
         let this = self.clone();
         let token = cancel.clone();
         let api = api.clone();
@@ -284,8 +364,7 @@ impl ClusterService {
             .unwrap_or_else(PoisonError::into_inner)
             .status)
             .clone();
-        let mut status =
-            status::stamp(base, auth::now_ms(), self.inner.started.elapsed().as_secs());
+        let mut status = status::stamp(base, now_ms(), self.inner.started.elapsed().as_secs());
         if status.node.is_empty() {
             // Polled before the first tick: identity at least.
             status.node.clone_from(&self.inner.own_id);
@@ -312,19 +391,13 @@ impl ClusterService {
                 .unwrap_or_else(PoisonError::into_inner);
             view.set_peers(peers.iter().map(|n| n.id.as_str()), Instant::now());
         }
-        let keys = self.keys();
+        let path = format!("{PREFIX}/status");
+        let path = path.as_str();
         let polls = peers.iter().map(|n| async move {
             let result = self
                 .inner
                 .client
-                .get_json::<NodeStatus>(
-                    keys,
-                    &n.id,
-                    &n.url,
-                    &format!("{PREFIX}/status"),
-                    STATUS_LIMIT,
-                    POLL_TIMEOUT,
-                )
+                .get_json::<NodeStatus>(&self.call(&n.id, &n.url, path, STATUS_LIMIT, POLL_TIMEOUT))
                 .await;
             (n.id.clone(), result)
         });
@@ -386,21 +459,22 @@ impl ClusterService {
         }
         let cluster = self.current();
         let url = |id: &str| cluster.node(id).map(|n| n.url.clone());
-        let keys = self.keys();
+        let catalogue_path = format!("{PREFIX}/catalogue");
+        let dvr_path = format!("{PREFIX}/dvr/ranges");
+        let (catalogue_path, dvr_path) = (catalogue_path.as_str(), dvr_path.as_str());
         let catalogue_jobs = catalogues.iter().filter_map(|id| {
             let base = url(id)?;
             Some(async move {
                 let r = self
                     .inner
                     .client
-                    .get_json::<Catalogue>(
-                        keys,
+                    .get_json::<Catalogue>(&self.call(
                         id,
                         &base,
-                        &format!("{PREFIX}/catalogue"),
+                        catalogue_path,
                         FETCH_LIMIT,
                         FETCH_TIMEOUT,
-                    )
+                    ))
                     .await;
                 (id.clone(), r)
             })
@@ -411,14 +485,13 @@ impl ClusterService {
                 let r = self
                     .inner
                     .client
-                    .get_json::<DvrRanges>(
-                        keys,
+                    .get_json::<DvrRanges>(&self.call(
                         id,
                         &base,
-                        &format!("{PREFIX}/dvr/ranges"),
+                        dvr_path,
                         FETCH_LIMIT,
                         FETCH_TIMEOUT,
-                    )
+                    ))
                     .await;
                 (id.clone(), r)
             })
@@ -449,7 +522,7 @@ impl ClusterService {
         let cluster = self.current();
         let view = self.view();
         let now = Instant::now();
-        let now_ms = auth::now_ms();
+        let now_ms = now_ms();
         let since_ms = |at: Instant| now_ms.saturating_sub(ms(now.saturating_duration_since(at)));
         let mut out = Vec::with_capacity(cluster.nodes.len());
         if let Some(own) = cluster.own() {
@@ -546,26 +619,6 @@ impl ClusterService {
             nodes,
         }
     }
-
-    /// Whether a refusal from `peer` should be logged now (at most once a minute per peer).
-    fn log_refusal(&self, peer: &str) -> bool {
-        let mut map = self
-            .inner
-            .refusals
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let now = Instant::now();
-        if map.len() > 1024 {
-            map.retain(|_, t| now.saturating_duration_since(*t) < REFUSAL_LOG_EVERY);
-        }
-        match map.get(peer) {
-            Some(t) if now.saturating_duration_since(*t) < REFUSAL_LOG_EVERY => false,
-            _ => {
-                map.insert(peer.to_owned(), now);
-                true
-            }
-        }
-    }
 }
 
 fn ms(d: Duration) -> u64 {
@@ -576,6 +629,7 @@ fn poll_failure(e: FetchError) -> PollFailure {
     match e {
         FetchError::Refused(code) => PollFailure::Refused(code),
         FetchError::BadSignature => PollFailure::BadResponseSignature,
+        FetchError::Busy => PollFailure::Busy,
         FetchError::Unreachable(reason) => PollFailure::Unreachable(reason),
     }
 }
@@ -596,18 +650,6 @@ fn log_transition(id: &str, before: Option<NodeState>, after: NodeState, error: 
 }
 
 // ---- node-to-node routes ---------------------------------------------------------------
-
-/// The verified sender of a node-to-node request.
-#[derive(Debug, Clone)]
-pub struct PeerNode(pub String);
-
-fn refuse(status: StatusCode, code: &str, message: &str) -> Response {
-    (
-        status,
-        Json(json!({ "ok": false, "error": { "code": code, "message": message } })),
-    )
-        .into_response()
-}
 
 /// The router of the `cluster` role: everything under [`PREFIX`], behind [`guard`]. Without
 /// a cluster section every path answers 404.
@@ -665,8 +707,9 @@ async fn peer_dvr(State(api): State<ApiState>) -> Response {
     }
 }
 
-/// Verifies the cluster signature of every request under [`PREFIX`] and signs the answer.
-/// Sessions, API tokens and the loopback administrator mean nothing here.
+/// Verifies the cluster signature of every request under [`PREFIX`] (before its body is
+/// read) and signs the answer ([`PeerEndpoint::guard`]). Sessions, API tokens and the
+/// loopback administrator mean nothing here.
 async fn guard(State(api): State<ApiState>, request: Request, next: Next) -> Response {
     let Some(cluster) = api.cluster().cloned() else {
         return refuse(
@@ -675,95 +718,7 @@ async fn guard(State(api): State<ApiState>, request: Request, next: Next) -> Res
             "this node has no cluster section",
         );
     };
-    let peer_addr = request
-        .extensions()
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|c| c.0.ip().to_string())
-        .unwrap_or_default();
-    let (mut parts, body) = request.into_parts();
-    let Ok(body) = to_bytes(body, REQUEST_LIMIT).await else {
-        return refuse(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "too_large",
-            "the request body is too large",
-        );
-    };
-    // The router is nested under the prefix, which axum strips: the signature covers the
-    // path as sent.
-    let path_and_query = format!(
-        "{PREFIX}{}",
-        parts.uri.path_and_query().map_or("", |p| p.as_str())
-    );
-    let header = |name: &str| parts.headers.get(name).and_then(|v| v.to_str().ok());
-    let method = parts.method.as_str().to_owned();
-    let current = cluster.current();
-    let verified = cluster
-        .inner
-        .verifier
-        .verify(
-            &RequestParts {
-                node: header(NODE_HEADER),
-                timestamp: header(auth::TIMESTAMP_HEADER),
-                nonce: header(NONCE_HEADER),
-                signature: header(SIGNATURE_HEADER),
-                method: &method,
-                path_and_query: &path_and_query,
-                body: &body,
-            },
-            auth::now_ms(),
-            |id| id != current.id && current.node(id).is_some(),
-        )
-        .map(|n| (n.to_owned(), header(NONCE_HEADER).unwrap_or("").to_owned()));
-    let (node, nonce) = match verified {
-        Ok(v) => v,
-        Err(refusal) => {
-            if cluster.log_refusal(&peer_addr) {
-                // The claimed node id is untrusted text from the network; it is only logged.
-                tracing::warn!(
-                    peer = %peer_addr,
-                    claimed_node = header(NODE_HEADER).unwrap_or(""),
-                    reason = refusal.message(),
-                    "refused a cluster request"
-                );
-            }
-            let status = if refusal == auth::Refusal::Busy {
-                StatusCode::SERVICE_UNAVAILABLE
-            } else {
-                StatusCode::UNAUTHORIZED
-            };
-            return refuse(status, refusal.code(), refusal.message());
-        }
-    };
-    parts.extensions.insert(PeerNode(node));
-    let response = next.run(Request::from_parts(parts, Body::from(body))).await;
-    sign_response(&cluster, &nonce, response).await
-}
-
-async fn sign_response(cluster: &ClusterService, nonce: &str, response: Response) -> Response {
-    let (mut parts, body) = response.into_parts();
-    let Ok(bytes) = to_bytes(body, RESPONSE_LIMIT).await else {
-        return refuse(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "too_large",
-            "the answer is too large to sign",
-        );
-    };
-    let signature =
-        cluster
-            .keys()
-            .sign_response(cluster.id(), nonce, parts.status.as_u16(), &bytes);
-    if let (Ok(node), Ok(sig)) = (
-        HeaderValue::from_str(cluster.id()),
-        HeaderValue::from_str(&signature),
-    ) {
-        parts.headers.insert(NODE_HEADER, node);
-        parts.headers.insert(SIGNATURE_HEADER, sig);
-    }
-    parts.headers.insert(
-        axum::http::header::CACHE_CONTROL,
-        HeaderValue::from_static("no-store"),
-    );
-    Response::from_parts(parts, Body::from(bytes))
+    cluster.inner.endpoint.guard(request, next).await
 }
 
 // ---- for `gammity cluster status` ------------------------------------------------------
@@ -806,4 +761,32 @@ pub async fn fetch_overview(
     }
     serde_json::from_value(body["data"].clone())
         .map_err(|e| format!("unexpected answer from {url}: {e}"))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn env(value: &'static str) -> impl Fn(&str) -> Option<String> {
+        move |name| (name == "CLUSTER_SECRET").then(|| value.to_owned())
+    }
+
+    #[test]
+    fn a_resolved_secret_must_be_long_enough() {
+        let from_env = Secret::new("${env:CLUSTER_SECRET}");
+        for short in ["", "x", "fifteen-bytes!!"] {
+            let e = resolve_secret_with("cluster.secret", &from_env, env(short)).unwrap_err();
+            assert!(e.contains("at least 16"), "{e}");
+            assert!(
+                short.is_empty() || !e.contains(short),
+                "the value leaks: {e}"
+            );
+        }
+        assert!(resolve_secret_with("cluster.secret", &from_env, env("sixteen-bytes-ok")).is_ok());
+        let e = resolve_secret_with("cluster.next_secret", &from_env, |_| None).unwrap_err();
+        assert!(e.starts_with("cluster.next_secret"), "{e}");
+        // Literal secrets are held to the same rule (validation also refuses them).
+        assert!(resolve_secret("cluster.secret", &Secret::new("short")).is_err());
+    }
 }

@@ -14,20 +14,20 @@ mod dvr;
 mod geoip;
 mod monitoring;
 mod mux;
+mod packages;
 mod rtmp;
 mod scte35;
 mod stats;
-mod subscribers;
 pub use cas::*;
 pub use cluster::*;
 pub use dvr::*;
 pub use geoip::*;
 pub use monitoring::*;
 pub use mux::*;
+pub use packages::*;
 pub use rtmp::*;
 pub use scte35::*;
 pub use stats::*;
-pub use subscribers::*;
 
 pub use crate::audit::record::{AuditActor, AuditChange, AuditRecord, AuditRecords, AuditStatus};
 
@@ -3163,15 +3163,6 @@ struct ApiTypes {
     scramble_info: ScrambleInfo,
     session_records: SessionRecords,
     audit_records: AuditRecords,
-    subscriber: SubscriberView,
-    subscriber_list: SubscriberList,
-    create_subscriber: CreateSubscriberRequest,
-    update_subscriber: UpdateSubscriberRequest,
-    subscriber_deleted: SubscriberDeleted,
-    subscriber_kicked: SubscriberKicked,
-    bulk_subscribers: BulkSubscribersRequest,
-    bulk_subscribers_result: BulkSubscribersResult,
-    subscriber_import: SubscriberImportResult,
     package_list: PackageList,
     config_versions: ConfigVersions,
     config_version_content: ConfigVersionContent,

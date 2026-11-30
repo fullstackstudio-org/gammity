@@ -56,9 +56,9 @@ pub struct TlsFiles {
 }
 
 impl TlsFiles {
-    /// A CA and one certificate per node (SANs `localhost` and `127.0.0.1`, server and client
-    /// use), written under `dir`.
-    pub fn generate(dir: &Path, nodes: usize) -> Self {
+    /// A CA and one certificate per node (SANs `localhost`, `127.0.0.1` and the node id
+    /// `n<i>`, server and client use), written under `dir`.
+    pub fn generate(dir: &Path, nodes: usize, without_id: Option<usize>) -> Self {
         use rcgen::{
             BasicConstraints, CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa,
             KeyPair, KeyUsagePurpose,
@@ -76,9 +76,11 @@ impl TlsFiles {
         std::fs::write(&ca_path, ca.pem()).unwrap();
         let mut out = Vec::new();
         for i in 0..nodes {
-            let mut params =
-                CertificateParams::new(vec!["localhost".to_owned(), "127.0.0.1".to_owned()])
-                    .unwrap();
+            let mut names = vec!["localhost".to_owned(), "127.0.0.1".to_owned()];
+            if without_id != Some(i) {
+                names.push(format!("n{i}"));
+            }
+            let mut params = CertificateParams::new(names).unwrap();
             params.extended_key_usages = vec![
                 ExtendedKeyUsagePurpose::ServerAuth,
                 ExtendedKeyUsagePurpose::ClientAuth,
@@ -105,10 +107,14 @@ pub struct Options {
     pub secrets: Vec<(usize, String)>,
     /// Mutual TLS for the cluster links.
     pub tls: bool,
+    /// With `tls`: the node whose certificate does not name its node id.
+    pub tls_without_id: Option<usize>,
     /// `cluster.dead_after_ms` (default 2000 in the harness).
     pub dead_after_ms: Option<u32>,
     /// Extra top-level config keys per node (merged into the generated config).
     pub extra: Vec<(usize, Value)>,
+    /// Extra keys of the `cluster` section per node (merged into it).
+    pub cluster_extra: Vec<(usize, Value)>,
 }
 
 /// One gammity process.
@@ -222,7 +228,7 @@ impl TestCluster {
         std::fs::create_dir_all(&root).unwrap();
         let tls = options
             .tls
-            .then(|| TlsFiles::generate(&root.join("tls"), n));
+            .then(|| TlsFiles::generate(&root.join("tls"), n, options.tls_without_id));
         let ports: Vec<(u16, u16)> = (0..n).map(|_| (free_port(), free_port())).collect();
         let scheme = if options.tls { "https" } else { "http" };
         let nodes_json: Vec<Value> = ports
@@ -254,6 +260,15 @@ impl TestCluster {
                 "dead_after_ms": options.dead_after_ms.unwrap_or(2000),
                 "nodes": nodes_json,
             });
+            for (k, extra) in &options.cluster_extra {
+                if *k == i
+                    && let (Some(obj), Some(more)) = (cluster.as_object_mut(), extra.as_object())
+                {
+                    for (key, value) in more {
+                        obj.insert(key.clone(), value.clone());
+                    }
+                }
+            }
             if let Some(tls) = &tls {
                 cluster["tls"] = json!({
                     "ca": tls.ca,
@@ -381,6 +396,32 @@ impl TestCluster {
         &self.root
     }
 
+    /// Changes the `cluster` section of node `i`'s config file: `set` keys are set, `remove`
+    /// keys removed. Takes effect at the next [`TestCluster::restart`].
+    pub fn edit_cluster(&self, i: usize, set: &Value, remove: &[&str]) {
+        let path = self.nodes[i].config_path();
+        let mut config: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let cluster = config["cluster"].as_object_mut().unwrap();
+        for key in remove {
+            cluster.remove(*key);
+        }
+        if let Some(set) = set.as_object() {
+            for (k, v) in set {
+                cluster.insert(k.clone(), v.clone());
+            }
+        }
+        std::fs::write(&path, serde_json::to_string_pretty(&config).unwrap()).unwrap();
+    }
+
+    /// Restarts node `i` with its (possibly edited) config and waits until its API answers.
+    pub fn restart(&mut self, i: usize) {
+        self.stop(i);
+        let child = spawn(&self.nodes[i]);
+        self.nodes[i].child = Some(child);
+        self.wait_healthy(&self.nodes[i]);
+    }
+
     /// Stops node `i` (kills the process).
     pub fn stop(&mut self, i: usize) {
         if let Some(mut child) = self.nodes[i].child.take() {
@@ -391,7 +432,12 @@ impl TestCluster {
 }
 
 fn spawn(node: &Node) -> Child {
-    let log = std::fs::File::create(node.dir.join("gammity.log")).unwrap();
+    // Appended to, so the log of a restarted node keeps its earlier runs.
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(node.dir.join("gammity.log"))
+        .unwrap();
     let err = log.try_clone().unwrap();
     Command::new(env!("CARGO_BIN_EXE_gammity"))
         .args(["run", "-c"])

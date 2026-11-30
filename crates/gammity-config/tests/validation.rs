@@ -1741,25 +1741,6 @@ fn hls_low_latency_part_length_and_combinations() {
 }
 
 #[test]
-fn subscriber_backends_warn_while_the_store_is_off_and_never_admit_publishers() {
-    let mut c = base();
-    c["auth"] = json!({
-        "backends": [{ "type": "subscribers", "id": "lines" }],
-        "play": { "backend": "lines" },
-        "publish": { "backend": "lines" }
-    });
-    assert_warning(&c, "auth.backends[0]", "subscriber store is off");
-    assert_error(&c, "auth.publish.backend", "cannot publish");
-    c["subscribers"] = json!({ "enabled": true });
-    assert!(
-        !warnings(&c).iter().any(|w| w.path == "auth.backends[0]"),
-        "no warning once the store is on"
-    );
-    c["auth"]["publish"] = json!({});
-    assert_valid(&c);
-}
-
-#[test]
 fn icecast_outputs_have_a_default_path_and_a_checked_language() {
     let mut c = base();
     stream(&mut c, 0)["outputs"]

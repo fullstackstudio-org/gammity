@@ -116,15 +116,8 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     );
     // Stream access: the built-in policy decides for every output that records sessions
     // (HTTP-TS, SRT listeners); play requests resolve their user with the API's sessions.
-    // The `subscribers` backend limits and re-checks subscriber sessions; it follows the
-    // store the engine opens and closes.
-    let subscriber_access = api.auth().subscriber_access().clone();
-    subscriber_access.attach(engine.subscribers().clone(), engine.play().sessions());
-    let _subscriber_watcher = subscriber_access.spawn_watcher(cancel.child_token());
     engine.play().sessions().access().set(Arc::new(
-        gammity_api::PolicyDecider::new(store.clone())
-            .with_geoip(api.geoip().clone())
-            .with_subscribers(subscriber_access),
+        gammity_api::PolicyDecider::new(store.clone()).with_geoip(api.geoip().clone()),
     ));
     // The EPG sources load and refresh on their own; the API serves their store. Sources of
     // type `eit` tap the inputs of running streams (or the transponder of a DVB adapter)
@@ -183,9 +176,6 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     play.set_trusted_proxies(config.http.trusted_proxies.clone());
     crate::wiring::configure_hls_keys(engine.play(), &config, store.path());
     engine.apply(Arc::clone(&config)).await;
-    engine
-        .apply_subscribers(&config, &gammity_api::data_dir(&config, store.path()))
-        .await;
     epg::apply(&epg, &config);
     epg::apply_eit(&mut eit, &engine, &config);
     monitoring.apply(&config.monitoring.exporters);
@@ -227,7 +217,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
                     apply_config(&store, &mut engine, &mut listeners, &epg, &mut eit, &config).await;
                     if cluster.as_ref().is_some_and(gammity_api::cluster::ClusterService::restart_pending) {
                         tracing::warn!(
-                            "the cluster identity (cluster.id, secret, previous_secret, tls or the section itself) changed: it takes effect after a restart of gammity"
+                            "the cluster identity (cluster.id, secret, previous_secret, next_secret, tls or the section itself) changed: it takes effect after a restart of gammity"
                         );
                     }
                     monitoring.apply(&config.monitoring.exporters);
@@ -330,9 +320,6 @@ async fn apply_config(
     gammity_ocr::service::set_auto(config.settings.subtitles.ocr);
     crate::wiring::configure_hls_keys(engine.play(), config, store.path());
     let diff = engine.apply(Arc::clone(config)).await;
-    engine
-        .apply_subscribers(config, &gammity_api::data_dir(config, store.path()))
-        .await;
     epg::apply(epg, config);
     epg::apply_eit(eit, engine, config);
     for s in diff.changed_streams() {

@@ -1,7 +1,6 @@
-//! `GET /packages` (task 12.3): the packages with their streams and subscriber counts. It
-//! merges the packages `packages[]` declares with the names `streams[].packages` use and the
-//! names subscribers hold, so a package that only exists as a name shows up too
-//! (`declared: false`). It works while `subscribers.enabled` is off (every count is 0).
+//! `GET /packages`: the packages with their streams. It merges the packages `packages[]`
+//! declares with the names `streams[].packages` use, so a package that only exists as a name
+//! shows up too (`declared: false`).
 
 use std::collections::BTreeMap;
 
@@ -11,7 +10,6 @@ use axum::response::Response;
 use crate::ApiState;
 use crate::dto::{PackageInfo, PackageList};
 use crate::router::ok;
-use crate::subscribers::model::ALL_PACKAGES;
 
 /// `GET /packages`.
 pub(crate) async fn list(State(api): State<ApiState>) -> Response {
@@ -26,7 +24,6 @@ pub(crate) async fn list(State(api): State<ApiState>) -> Response {
                 declared: false,
                 countries: None,
                 streams: Vec::new(),
-                subscribers: 0,
             })
             .clone()
     };
@@ -46,23 +43,10 @@ pub(crate) async fn list(State(api): State<ApiState>) -> Response {
             packages.insert(id.clone(), info);
         }
     }
-    let mut wildcard = 0;
-    if let Some(store) = api.auth().subscriber_access().store() {
-        for (name, count) in store.package_counts() {
-            if name == ALL_PACKAGES {
-                wildcard = count as u64;
-                continue;
-            }
-            let mut info = entry(&mut packages, &name);
-            info.subscribers = count as u64;
-            packages.insert(name, info);
-        }
-    }
     ok(
         &api,
         &PackageList {
             packages: packages.into_values().collect(),
-            wildcard_subscribers: wildcard,
         },
     )
 }

@@ -1,7 +1,0 @@
-# Seeds for failure cases proptest has generated in the past. It is
-# automatically read and these particular cases re-run before any
-# novel cases are generated.
-#
-# It is recommended to check this file in to source control so that
-# everyone who runs the test benefits from these saved cases.
-cc 26ba42dddc42fee2302ea83784e711aec4b278d69642955839b6b08770fb0102 # shrinks to actions = [Create(4), Notes(10), Create(8), Rename(0, 9), Create(1), Rename(8, 2), Bulk([(0, 2), (2, 9), (0, 0)]), Create(0), Create(1), Delete(7), Notes(10), Delete(3), Notes(7), Delete(10), Rename(9, 3), Reopen, Reopen, Delete(15), Create(6), Notes(13), Create(0), Create(10), Rename(13, 9), Compact, Rename(10, 2), Reopen, Delete(11), Delete(4), Delete(13), Create(1), Create(2), Create(11), Delete(6), Rename(13, 3), Create(9), Create(3)]

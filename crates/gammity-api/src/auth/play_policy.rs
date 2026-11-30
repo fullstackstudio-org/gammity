@@ -36,9 +36,7 @@
 //!    `country_not_allowed` (403) and the `promo` still applies;
 //! 3. `require` (HTTP protocols);
 //! 4. the backend. Its answer supplies the session's user (else the user of step 3), the
-//!    `max_duration` and, with `recheck_s`, periodic re-checks of the running session. A
-//!    `subscribers` backend is decided by [`super::subscriber::SubscriberAccess`] (see there)
-//!    and re-checks every `subscribers.recheck_s`.
+//!    `max_duration` and, with `recheck_s`, periodic re-checks of the running session.
 //!
 //! XMLTV exports (protocol `epg`, the stream is the fixed name `epg`, the output the export
 //! id) use `auth.play` as it is: address lists, `require` and the backend. A signed token is
@@ -64,7 +62,6 @@ use gammity_core::access::{AccessDecider, AccessProtocol, AccessRequest, Decisio
 
 use super::backend::BackendSet;
 use super::crypto::{ct_eq, hex, hmac_sha256};
-use super::subscriber::{REASON_UNAVAILABLE, SubscriberAccess};
 use super::token_format;
 use crate::geoip::GeoIp;
 
@@ -82,7 +79,6 @@ pub struct PolicyDecider {
     config: ConfigStore,
     backends: Arc<BackendSet>,
     geoip: Option<GeoIp>,
-    subscribers: Option<SubscriberAccess>,
 }
 
 impl PolicyDecider {
@@ -93,16 +89,7 @@ impl PolicyDecider {
             config,
             backends: Arc::new(BackendSet::default()),
             geoip: None,
-            subscribers: None,
         }
-    }
-
-    /// The same decider with the subscriber store behind `subscribers` backends. Without it
-    /// a policy naming such a backend refuses every client.
-    #[must_use]
-    pub fn with_subscribers(mut self, subscribers: SubscriberAccess) -> Self {
-        self.subscribers = Some(subscribers);
-        self
     }
 
     /// The same decider with country lookups from `geoip`. Without it every client has an
@@ -174,18 +161,6 @@ impl PolicyDecider {
         let packages: &[String] = config
             .stream(request.stream.as_str())
             .map_or(&[], |s: &Stream| s.packages.as_slice());
-        if backend.is_subscribers() {
-            let Some(subscribers) = &self.subscribers else {
-                return Decision::forbidden(REASON_UNAVAILABLE);
-            };
-            let mut answer = subscribers.decide(request, packages, config);
-            if answer.allow {
-                answer.recheck = Some(std::time::Duration::from_secs(u64::from(
-                    config.subscribers.recheck_s.max(1),
-                )));
-            }
-            return answer;
-        }
         let mut answer = backend.decide(request, packages).await;
         if answer.allow {
             answer.user = answer.user.or(decision.user);

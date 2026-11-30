@@ -37,6 +37,9 @@ default_value!(lease_ms: u32 = 3000);
 /// Most nodes in one cluster.
 pub const MAX_CLUSTER_NODES: usize = 64;
 
+/// Shortest cluster secret, in bytes, after `${env:NAME}` is resolved.
+pub const MIN_CLUSTER_SECRET_LEN: usize = 16;
+
 /// The cluster this node belongs to.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -49,9 +52,15 @@ pub struct Cluster {
     /// characters. Changing it needs a restart.
     pub secret: Secret,
     /// The secret before a rotation: requests signed with it are still accepted (and are
-    /// answered with the current one), so nodes can be switched one by one.
+    /// answered with it), so nodes can be switched one by one. Step 2 of a rotation: the new
+    /// secret becomes `secret`, the old one moves here. Changing it needs a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_secret: Option<Secret>,
+    /// The secret of a coming rotation: requests signed with it are already accepted (and are
+    /// answered with it), while this node still signs with `secret`. Step 1 of a rotation, on
+    /// every node before any node signs with the new secret. Changing it needs a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_secret: Option<Secret>,
     /// Mutual TLS for the cluster listeners and the cluster client: listeners with the
     /// `cluster` role present `cert` and require a client certificate that chains to `ca`;
     /// the client presents the same certificate and verifies peers against `ca`.
@@ -112,6 +121,7 @@ impl Cluster {
         self.id == other.id
             && self.secret == other.secret
             && self.previous_secret == other.previous_secret
+            && self.next_secret == other.next_secret
             && self.tls == other.tls
     }
 }

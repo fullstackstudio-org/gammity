@@ -566,52 +566,6 @@ export interface BulkSessionsResult {
   results: BulkItemResult[];
 }
 
-/** What `POST /subscribers/bulk` does. */
-export type BulkSubscribersAction = "create" | "extend" | "set_expiry" | "enable" | "disable" | "add_package" | "remove_package" | "delete";
-
-/** Body of `POST /subscribers/bulk`: one action on up to 10,000 subscribers, applied as one
- * batch (all of them or none). Every action but `create` selects its subscribers with `ids`
- * or `filter` (not both). */
-export interface BulkSubscribersRequest {
-  /** What to do. */
-  action: BulkSubscribersAction;
-  /** `create`: how many (1 to 10,000). */
-  count?: number | null;
-  /** `extend`: days to add (1 to 36,500). */
-  days?: number | null;
-  /** `set_expiry`: Unix seconds, or `null` for never. */
-  expires_at?: number | null;
-  /** The subscribers by filter. */
-  filter?: SubscriberFilter | null;
-  /** The subscribers by id. */
-  ids?: number[] | null;
-  /** `add_package` and `remove_package`: the package name. */
-  package?: string | null;
-  /** `create`: the username prefix; the names are the prefix plus a number. */
-  prefix?: string | null;
-  /** `create`: the first number; default 1. The numbers are padded with zeros to the width
-   * of the last one. */
-  start?: number | null;
-  /** `create`: the other fields of every new subscriber (no username; a password given
-   * here is shared, otherwise each one gets its own). */
-  template?: CreateSubscriberRequest | null;
-}
-
-/** Answer of `POST /subscribers/bulk`. */
-export interface BulkSubscribersResult {
-  /** The action done. */
-  action: BulkSubscribersAction;
-  /** Subscribers created, changed or deleted. */
-  count: number;
-  /** The ids of the subscribers that were changed or deleted, or created. */
-  ids: number[];
-  /** `create` only: the new subscribers with their credentials. */
-  items?: SubscriberView[];
-  /** Selected subscribers that needed no change (already enabled, package already held,
-   * no expiry to extend, ...). */
-  skipped: number;
-}
-
 /** Data of a successful bulk change of the config (streams, multiplexes, adapters, users). */
 export interface BulkWrite {
   /** The action that was applied. */
@@ -1001,31 +955,6 @@ export interface CountryRules {
   deny?: string[];
   /** What to do with a client whose country is unknown. Default: admit. */
   unknown?: UnknownCountry;
-}
-
-/** Body of `POST /subscribers`. Every field is optional: a missing username (10 characters)
- * and password (12 characters) are generated from an alphabet without look-alike characters. */
-export interface CreateSubscriberRequest {
-  /** CIDR networks; default empty (any address). */
-  allowed_ips?: string[] | null;
-  /** Substrings of the user agent; default empty (any). */
-  allowed_user_agents?: string[] | null;
-  /** Default `true`. */
-  enabled?: boolean | null;
-  /** Unix seconds after which the subscriber is refused. Default: never. */
-  expires_at?: number | null;
-  /** Default 1; 0 = unlimited. */
-  max_connections?: number | null;
-  /** Free text. */
-  notes?: string | null;
-  /** Package names; default empty. */
-  packages?: string[] | null;
-  /** Default: generated. */
-  password?: string | null;
-  /** A trial line. Without `expires_at` it expires `subscribers.trial_hours` from now. */
-  trial?: boolean | null;
-  /** Default: generated. */
-  username?: string | null;
 }
 
 /** `POST /users` request body. The password is hashed on the server. */
@@ -2500,25 +2429,20 @@ export type OutputState = "idle" | "starting" | "running" | "failed" | "stopped"
 export interface PackageInfo {
   /** Country rules of a declared package that has any. */
   countries?: CountryRules | null;
-  /** Whether `packages[]` declares it; otherwise the name is only used by streams or
-   * subscribers. */
+  /** Whether `packages[]` declares it; otherwise the name is only used by streams. */
   declared: boolean;
-  /** The package name `streams[].packages` and the subscribers use. */
+  /** The package name `streams[].packages` uses. */
   id: string;
   /** Display name of a declared package. */
   name?: string | null;
   /** The streams that list the package in `streams[].packages`. */
   streams: string[];
-  /** Subscribers that list the package. */
-  subscribers: number;
 }
 
 /** Answer of `GET /packages`. */
 export interface PackageList {
-  /** Declared packages and names used by streams or subscribers, sorted by id. */
+  /** Declared packages and names used by streams, sorted by id. */
   packages: PackageInfo[];
-  /** Subscribers that hold `"*"` (every stream). */
-  wildcard_subscribers: number;
 }
 
 /** The PAT. */
@@ -3900,106 +3824,6 @@ export interface StreamsUpdate {
   seq: number;
 }
 
-/** Number of subscribers per state. */
-export interface SubscriberCounts {
-  /** Enabled, not expired, not a trial. */
-  active: number;
-  /** Switched off. */
-  disabled: number;
-  /** Enabled and past `expires_at`. */
-  expired: number;
-  /** Every subscriber. */
-  total: number;
-  /** Enabled, not expired, a trial. */
-  trial: number;
-}
-
-/** Answer of `DELETE /subscribers/{id}`. */
-export interface SubscriberDeleted {
-  /** The removed subscriber's id. */
-  id: number;
-  /** Its username. */
-  username: string;
-}
-
-/** A selection of subscribers by the same filters as `GET /subscribers`. */
-export interface SubscriberFilter {
-  /** Holds exactly this package. */
-  package?: string | null;
-  /** Substring of the username or the notes (case-insensitive). */
-  search?: string | null;
-  /** In this state. */
-  state?: SubscriberState | null;
-}
-
-/** Answer of `POST /subscribers/import`. */
-export interface SubscriberImportResult {
-  /** Lines that created a subscriber. */
-  created: number;
-  /** Lines that replaced an existing subscriber (`mode=replace`). */
-  replaced: number;
-  /** Lines whose username exists already (`mode=skip`). */
-  skipped: number;
-}
-
-/** Answer of `POST /subscribers/{id}/kick`. */
-export interface SubscriberKicked {
-  /** Sessions closed; the client may connect again. */
-  closed: number;
-}
-
-/** Answer of `GET /subscribers`. */
-export interface SubscriberList {
-  /** Subscribers per state over the whole store, whatever the filters are. */
-  counts: SubscriberCounts;
-  /** This page. */
-  items: SubscriberView[];
-  /** Pass this as `cursor` (with the same `sort` and `order`) to get the next page; absent
-   * on the last page. */
-  next_cursor?: string | null;
-  /** Subscribers that match the filters (all pages). */
-  total: number;
-}
-
-/** The state of a subscriber at a moment, in the order the checks apply. */
-export type SubscriberState = "active" | "expired" | "disabled" | "trial";
-
-/** One subscriber as the API shows it: the stored record plus what is derived from it. */
-export interface SubscriberView {
-  /** Connection slots held right now (reserved or confirmed). */
-  active_connections: number;
-  /** Client networks the subscriber may connect from (CIDR); empty = any. */
-  allowed_ips: string[];
-  /** Case-insensitive substrings of which the user agent must contain one; empty = any. */
-  allowed_user_agents: string[];
-  /** Unix seconds. */
-  created_at: number;
-  /** A disabled subscriber is refused. */
-  enabled: boolean;
-  /** Unix seconds after which the subscriber is refused; absent = never expires. */
-  expires_at?: number | null;
-  /** Allocated by the store, never reused. */
-  id: number;
-  /** Unix seconds of the last admission, since gammity started or the last compaction. */
-  last_seen?: number | null;
-  /** Most distinct client sessions at the same time; 0 = unlimited. */
-  max_connections: number;
-  /** Free text. */
-  notes: string;
-  /** Package names; `"*"` = every stream. */
-  packages: string[];
-  /** The password. Absent for the `observer` role. */
-  password?: string | null;
-  /** `active`, `expired`, `disabled` or `trial` right now. */
-  state: SubscriberState;
-  /** A trial line. */
-  trial: boolean;
-  /** Unix seconds of the last change. */
-  updated_at: number;
-  /** Unique; 1 to 64 of `A-Z a-z 0-9 . _ @ -`. */
-  username: string;
-}
-
 /** What a detected subtitle track is. */
 export type SubtitleKind = "teletext" | "cea608" | "cea708" | "dvb_subtitle";
 
@@ -4178,8 +4002,6 @@ export interface SystemUpdateAccepted {
 
 /** `POST /system/update` body. */
 export interface SystemUpdateRequest {
-  /** Allow a release older than the running one (admins only, like the whole route). */
-  allow_downgrade?: boolean;
   /** `"latest"` or a release tag `vX.Y.Z`. */
   version: string;
 }
@@ -4391,30 +4213,6 @@ export interface UpdateStatusFile {
   to?: string | null;
   /** Last change, Unix milliseconds. */
   updated_at_ms: number;
-}
-
-/** Body of `PUT /subscribers/{id}`: the fields present are changed, the others stay. */
-export interface UpdateSubscriberRequest {
-  /** New address rules (CIDR); empty = any. */
-  allowed_ips?: string[] | null;
-  /** New user-agent rules; empty = any. */
-  allowed_user_agents?: string[] | null;
-  /** Switch on or off. */
-  enabled?: boolean | null;
-  /** New expiry in Unix seconds; `null` removes it. */
-  expires_at?: number | null;
-  /** New connection limit; 0 = unlimited. */
-  max_connections?: number | null;
-  /** New notes. */
-  notes?: string | null;
-  /** New packages. */
-  packages?: string[] | null;
-  /** New password. */
-  password?: string | null;
-  /** Mark or unmark as trial. */
-  trial?: boolean | null;
-  /** New username (must stay unique); the subscriber's running sessions close. */
-  username?: string | null;
 }
 
 /** `PUT /users/{name}` request body: every field is optional. */

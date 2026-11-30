@@ -1016,25 +1016,6 @@
             "url"
           ],
           "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "The subscribers of the subscriber store (`subscribers`): the client presents\n`?username=&password=` (or `user`/`password`; `u=` and `s=` in an SRT stream id) and\nis admitted with the subscriber's expiry, address and user agent rules, packages and\nconnection limit.",
-          "properties": {
-            "id": {
-              "description": "Unique backend id.",
-              "type": "string"
-            },
-            "type": {
-              "const": "subscribers",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "id"
-          ],
-          "type": "object"
         }
       ]
     },
@@ -1696,6 +1677,17 @@
           "minimum": 1000,
           "type": "integer"
         },
+        "next_secret": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The secret of a coming rotation: requests signed with it are already accepted (and are\nanswered with it), while this node still signs with `secret`. Step 1 of a rotation, on\nevery node before any node signs with the new secret. Changing it needs a restart."
+        },
         "nodes": {
           "description": "Every node of the cluster, this one included (at most 64).",
           "items": {
@@ -1712,7 +1704,7 @@
               "type": "null"
             }
           ],
-          "description": "The secret before a rotation: requests signed with it are still accepted (and are\nanswered with the current one), so nodes can be switched one by one."
+          "description": "The secret before a rotation: requests signed with it are still accepted (and are\nanswered with it), so nodes can be switched one by one. Step 2 of a rotation: the new\nsecret becomes `secret`, the old one moves here. Changing it needs a restart."
         },
         "secret": {
           "$ref": "#/$defs/Secret",
@@ -6736,21 +6728,6 @@
         }
       ]
     },
-    "OnLimit": {
-      "description": "What to do with a connection beyond a subscriber's `max_connections`.",
-      "oneOf": [
-        {
-          "const": "deny",
-          "description": "Refuse the new connection (403).",
-          "type": "string"
-        },
-        {
-          "const": "kick_oldest",
-          "description": "Close the oldest connection of the subscriber and admit the new one.",
-          "type": "string"
-        }
-      ]
-    },
     "OnMissingKey": {
       "description": "What to do with the data of an encrypted packet when no control word is available.",
       "oneOf": [
@@ -10060,38 +10037,6 @@
       ],
       "type": "object"
     },
-    "SubscribersConfig": {
-      "additionalProperties": false,
-      "description": "Subscribers (Xtream \"lines\"): accounts with a password, an expiry, a connection limit and\npackages. They are kept in `<data_dir>/subscribers/` and managed through the API; this\nsection only switches the feature on and sets how it behaves.",
-      "properties": {
-        "enabled": {
-          "description": "Open the subscriber store. Off by default.",
-          "type": "boolean"
-        },
-        "on_limit": {
-          "$ref": "#/$defs/OnLimit",
-          "default": "deny",
-          "description": "What happens when a subscriber at the connection limit opens one more connection:\n`deny` refuses the new one, `kick_oldest` closes the oldest and admits the new one."
-        },
-        "recheck_s": {
-          "default": 60,
-          "description": "Seconds between re-checks of a running subscriber session, so that disabling,\nexpiry or a changed address rule closes it.",
-          "format": "uint32",
-          "maximum": 3600,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "trial_hours": {
-          "default": 24,
-          "description": "Hours a trial subscriber runs when it is created without an explicit expiry.",
-          "format": "uint32",
-          "maximum": 8760,
-          "minimum": 1,
-          "type": "integer"
-        }
-      },
-      "type": "object"
-    },
     "SubtitleConfig": {
       "additionalProperties": false,
       "description": "The long form of [`Subtitles`].",
@@ -12164,11 +12109,6 @@
         "$ref": "#/$defs/Stream"
       },
       "type": "array"
-    },
-    "subscribers": {
-      "$ref": "#/$defs/SubscribersConfig",
-      "default": {},
-      "description": "Subscribers (Xtream lines): switches the subscriber store on. The subscribers\nthemselves live in `<data_dir>/subscribers/` and are managed through the API."
     },
     "transcode_profiles": {
       "description": "Reusable transcoder settings that `transcoders[].profile` points at.",

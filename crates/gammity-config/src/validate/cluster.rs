@@ -6,11 +6,11 @@ use std::collections::HashMap;
 
 use super::ui::is_origin_like;
 use super::{ID_RULE, Validator, valid_id};
-use crate::model::{Cluster, ClusterRole, Config, ListenerRole, MAX_CLUSTER_NODES};
+use crate::model::{
+    Cluster, ClusterRole, Config, ListenerRole, MAX_CLUSTER_NODES, MIN_CLUSTER_SECRET_LEN,
+};
 use crate::secret::Secret;
 
-/// A literal cluster secret shorter than this is refused.
-const MIN_SECRET_LEN: usize = 16;
 /// A literal cluster secret shorter than this gets a warning.
 const GOOD_SECRET_LEN: usize = 32;
 
@@ -52,12 +52,12 @@ impl Validator {
     fn cluster_secret(&mut self, path: &str, secret: &Secret) {
         self.secret(path, secret);
         if let Some(text) = secret.literal() {
-            let len = text.chars().count();
-            if len < MIN_SECRET_LEN {
+            let len = text.len();
+            if len < MIN_CLUSTER_SECRET_LEN {
                 self.error(
                     path,
                     format!(
-                        "must be at least {MIN_SECRET_LEN} characters (better {GOOD_SECRET_LEN} or more random characters)"
+                        "must be at least {MIN_CLUSTER_SECRET_LEN} characters (better {GOOD_SECRET_LEN} or more random characters)"
                     ),
                 );
             } else if len < GOOD_SECRET_LEN {
@@ -77,6 +77,21 @@ impl Validator {
                 self.warn(
                     "cluster.previous_secret",
                     "is the same as cluster.secret: remove it when the rotation is done",
+                );
+            }
+        }
+        if let Some(next) = &cluster.next_secret {
+            self.cluster_secret("cluster.next_secret", next);
+            if next.raw() == cluster.secret.raw() {
+                self.warn(
+                    "cluster.next_secret",
+                    "is the same as cluster.secret: remove it, the rotation to it is done",
+                );
+            }
+            if cluster.previous_secret.is_some() {
+                self.warn(
+                    "cluster.next_secret",
+                    "previous_secret and next_secret together mean two rotations at once: finish one first",
                 );
             }
         }
@@ -427,6 +442,30 @@ mod tests {
     }
 
     #[test]
+    fn next_secret_is_checked_like_the_others() {
+        let with = |extra: &str| {
+            three("").replace(
+                r#""allow_plaintext": true,"#,
+                &format!(r#""allow_plaintext": true, {extra}"#),
+            )
+        };
+        let list = issues(&with(r#""next_secret": "short","#), LISTENERS);
+        assert!(
+            errors(&list)
+                .iter()
+                .any(|m| m.starts_with("cluster.next_secret:")),
+            "{list:?}"
+        );
+        let list = issues(&with(&format!(r#""next_secret": "{SECRET}","#)), LISTENERS);
+        assert!(errors(&list).is_empty(), "{list:?}");
+        assert!(
+            list.iter()
+                .any(|i| i.path == "cluster.next_secret" && !i.is_error()),
+            "{list:?}"
+        );
+    }
+
+    #[test]
     fn at_most_64_nodes() {
         let nodes: Vec<String> = (0..65)
             .map(|i| format!(r#"{{ "id": "n{i}", "url": "http://h{i}:1" }}"#))
@@ -468,7 +507,8 @@ mod tests {
     fn secrets_are_redacted_and_restored() {
         let text = three("").replace(
             r#""allow_plaintext": true,"#,
-            r#""allow_plaintext": true, "previous_secret": "old-secret-of-enough-length-0000","#,
+            r#""allow_plaintext": true, "previous_secret": "old-secret-of-enough-length-0000",
+                "next_secret": "next-secret-of-enough-length-0000","#,
         );
         let config: crate::Config = serde_json::from_str(&format!(
             r#"{{ "version": 1, "http": {{ "listeners": {LISTENERS} }}, "cluster": {text} }}"#
@@ -479,6 +519,7 @@ mod tests {
         crate::redact::redact(&mut shown);
         assert_eq!(shown["cluster"]["secret"], crate::redact::REDACTED);
         assert_eq!(shown["cluster"]["previous_secret"], crate::redact::REDACTED);
+        assert_eq!(shown["cluster"]["next_secret"], crate::redact::REDACTED);
         assert!(!shown.to_string().contains(SECRET));
         let issues = crate::redact::restore(&mut shown, &current, "");
         assert!(issues.is_empty(), "{issues:?}");
