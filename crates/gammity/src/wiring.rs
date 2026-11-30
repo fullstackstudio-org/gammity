@@ -202,10 +202,19 @@ pub fn output_fingerprint(output: &Output) -> u64 {
     h.finish()
 }
 
-/// Fingerprint of the `dvr` section: any change restarts the recorder (and only the recorder).
+/// Fingerprint of the recording part of the `dvr` section: a change restarts the recorder (and
+/// only the recorder). The play-side settings (`play`, `max_clip_h`, `max_event_h`,
+/// `encryption`) are read per request and never restart it.
 #[must_use]
 pub fn dvr_fingerprint(dvr: &gammity_config::model::StreamDvr) -> u64 {
-    let json = serde_json::to_string(dvr).unwrap_or_default();
+    let recording = gammity_config::model::StreamDvr {
+        play: None,
+        max_clip_h: 0,
+        max_event_h: 0,
+        encryption: None,
+        ..dvr.clone()
+    };
+    let json = serde_json::to_string(&recording).unwrap_or_default();
     let mut h = DefaultHasher::new();
     json.hash(&mut h);
     h.finish()

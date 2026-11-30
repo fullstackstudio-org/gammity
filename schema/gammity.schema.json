@@ -2312,6 +2312,11 @@
             "null"
           ]
         },
+        "flussonic_urls": {
+          "default": true,
+          "description": "Also answer the catch-up URLs in the Flussonic layout, `/{stream}/<file>` next to\n`/dvr/{stream}/<file>`. Only the exact DVR file names match there, so no other path is\nshadowed. Takes effect at once (no restart).",
+          "type": "boolean"
+        },
         "io_threads": {
           "description": "Threads that write the archives (shared by all streams). Default: half the CPU cores,\nat least 2 and at most 8. Sealing an extent hashes it with SHA-256, which limits two\nthreads to roughly 165 MB/s on a CPU without SHA extensions.",
           "format": "uint32",
@@ -8906,6 +8911,33 @@
           "description": "Record this stream. A disabled archive keeps its data until retention removes it.",
           "type": "boolean"
         },
+        "encryption": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HlsEncryption"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Encrypt archived segments with AES-128 when they are served over HLS. The archive on\ndisk stays clear; keys are derived from `<data_dir>/keys/hls.key` per key period and\nevery segment carries its own IV in the playlist."
+        },
+        "max_clip_h": {
+          "default": 6,
+          "description": "Longest range in hours of a catch-up (VOD) playlist and of a clip export.",
+          "format": "uint32",
+          "maximum": 168,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_event_h": {
+          "default": 6,
+          "description": "How far back in hours a growing (EVENT) playlist may start (`index-{from}-now.m3u8`,\n`timeshift_abs-{from}.m3u8`).",
+          "format": "uint32",
+          "maximum": 168,
+          "minimum": 1,
+          "type": "integer"
+        },
         "max_size_gb": {
           "description": "Keep the archive of this stream below this many GB (the oldest extents go first).",
           "format": "uint32",
@@ -8914,6 +8946,17 @@
             "integer",
             "null"
           ]
+        },
+        "play": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlayPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who may play the archive (catch-up and timeshift). Default: the normal precedence of\nthe stream (`streams[].play`, then `auth.play`). Changing it never restarts the\nrecorder."
         },
         "retention_h": {
           "description": "Keep the archive this many hours. Older extents (10 minutes each) are deleted whole,\noldest first.",

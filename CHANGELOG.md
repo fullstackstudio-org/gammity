@@ -9,6 +9,17 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- DVR catch-up over HLS: the archive of a stream plays at `/dvr/{stream}/` as a VOD playlist
+  (`index-{from}-{duration}.m3u8`, `archive-...`), a growing EVENT playlist (`index-{from}-now.m3u8`,
+  `timeshift_abs-{from}.m3u8`) and a sliding timeshift playlist (`timeshift_rel-{seconds}.m3u8`), with the archived
+  segments as `{start_ms}.ts`. Playlists carry `EXT-X-PROGRAM-DATE-TIME`, `EXT-X-DISCONTINUITY` at gaps and the
+  archive sequence as media sequence. With `settings.dvr.flussonic_urls` (default) the same file names answer at
+  `/{stream}/` (only the exact names, after every other route). Access uses output id `dvr` and the new
+  `streams[].dvr.play` (else the normal precedence), sessions are HLS sessions with output `dvr`, `max_clip_h` and
+  `max_event_h` bound the ranges, and `streams[].dvr.encryption` serves segments AES-128 encrypted with an explicit
+  IV per segment and keys at `key/{period}.key`. `POST /streams/{id}/dvr/urls` builds (signed) catch-up URLs, and the
+  DVR tab of a stream has *Play from archive*. See docs/dvr.md.
+
 - Subscriber store (first part of subscribers and Xtream): `"subscribers": { "enabled": true }` opens a store of
   subscriber accounts in `<data_dir>/subscribers/` (a snapshot plus an append log, files mode 0600, every change synced
   before it is acknowledged, an interrupted write is dropped on the next start). `on_limit`, `recheck_s` and

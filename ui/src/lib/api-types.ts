@@ -1028,6 +1028,55 @@ export interface DvrStatus {
   to_ms?: number | null;
 }
 
+/** One set of catch-up URLs (paths with the token query, relative to a play listener). */
+export interface DvrUrlSet {
+  /** Growing playlist from the start of the range to the live edge
+   * (`index-{from}-now.m3u8`). */
+  event: string;
+  /** Sliding playlist delayed by `delay_s` (`timeshift_rel-{delay}.m3u8`). */
+  timeshift: string;
+  /** VOD playlist of the range (`index-{from}-{duration}.m3u8`). */
+  vod: string;
+}
+
+/** Answer of `POST /streams/{id}/dvr/urls`. */
+export interface DvrUrls {
+  /** Delay of the timeshift playlist, seconds. */
+  delay_s: number;
+  /** Length of the range, seconds. */
+  duration_s: number;
+  /** The token expires at this Unix time (signed URLs only). */
+  expires?: number | null;
+  /** The same files at `/{stream}/` (`settings.dvr.flussonic_urls`). */
+  flussonic?: DvrUrlSet | null;
+  /** Start of the range, Unix seconds. */
+  from: number;
+  /** The policy needs a logged-in user: the URLs only work where that user is logged in. */
+  requires_user: boolean;
+  /** The URLs carry a signed token (the effective policy has `require: "token"`). */
+  signed: boolean;
+  /** The stream. */
+  stream: string;
+  /** The URLs below `/dvr/{stream}/`. */
+  urls: DvrUrlSet;
+}
+
+/** Body of `POST /streams/{id}/dvr/urls`: what to build catch-up URLs for. Every field is
+ * optional. */
+export interface DvrUrlsRequest {
+  /** Delay of the timeshift playlist in seconds. Default: 60. */
+  delay_s?: number | null;
+  /** Length of the catch-up range in seconds. Default: 3600, at most `max_clip_h` hours. */
+  duration_s?: number | null;
+  /** Start of the catch-up range: Unix seconds or an RFC 3339 timestamp. Default: one hour
+   * before the end of the recording (or its start, when it is shorter). */
+  from?: string | null;
+  /** Client address to bind the token to (required when the policy has `token_bind_ip`). */
+  ip?: string | null;
+  /** Token lifetime in seconds. Default: the policy's `token_ttl_s`. */
+  ttl_s?: number | null;
+}
+
 /** Channel parameters the ECMG gave in `channel_status`. */
 export interface EcmgChannelInfo {
   /** `CW_per_msg`. */

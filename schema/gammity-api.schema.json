@@ -3273,6 +3273,150 @@
       ],
       "type": "object"
     },
+    "DvrUrlSet": {
+      "description": "One set of catch-up URLs (paths with the token query, relative to a play listener).",
+      "properties": {
+        "event": {
+          "description": "Growing playlist from the start of the range to the live edge\n(`index-{from}-now.m3u8`).",
+          "type": "string"
+        },
+        "timeshift": {
+          "description": "Sliding playlist delayed by `delay_s` (`timeshift_rel-{delay}.m3u8`).",
+          "type": "string"
+        },
+        "vod": {
+          "description": "VOD playlist of the range (`index-{from}-{duration}.m3u8`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "vod",
+        "event",
+        "timeshift"
+      ],
+      "type": "object"
+    },
+    "DvrUrls": {
+      "description": "Answer of `POST /streams/{id}/dvr/urls`.",
+      "properties": {
+        "delay_s": {
+          "description": "Delay of the timeshift playlist, seconds.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "duration_s": {
+          "description": "Length of the range, seconds.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "expires": {
+          "description": "The token expires at this Unix time (signed URLs only).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "flussonic": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DvrUrlSet"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The same files at `/{stream}/` (`settings.dvr.flussonic_urls`)."
+        },
+        "from": {
+          "description": "Start of the range, Unix seconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "requires_user": {
+          "description": "The policy needs a logged-in user: the URLs only work where that user is logged in.",
+          "type": "boolean"
+        },
+        "signed": {
+          "description": "The URLs carry a signed token (the effective policy has `require: \"token\"`).",
+          "type": "boolean"
+        },
+        "stream": {
+          "description": "The stream.",
+          "type": "string"
+        },
+        "urls": {
+          "$ref": "#/$defs/DvrUrlSet",
+          "description": "The URLs below `/dvr/{stream}/`."
+        }
+      },
+      "required": [
+        "stream",
+        "from",
+        "duration_s",
+        "delay_s",
+        "signed",
+        "requires_user",
+        "urls"
+      ],
+      "type": "object"
+    },
+    "DvrUrlsRequest": {
+      "additionalProperties": false,
+      "description": "Body of `POST /streams/{id}/dvr/urls`: what to build catch-up URLs for. Every field is\noptional.",
+      "properties": {
+        "delay_s": {
+          "default": null,
+          "description": "Delay of the timeshift playlist in seconds. Default: 60.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "duration_s": {
+          "default": null,
+          "description": "Length of the catch-up range in seconds. Default: 3600, at most `max_clip_h` hours.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "from": {
+          "default": null,
+          "description": "Start of the catch-up range: Unix seconds or an RFC 3339 timestamp. Default: one hour\nbefore the end of the recording (or its start, when it is shorter).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ip": {
+          "default": null,
+          "description": "Client address to bind the token to (required when the policy has `token_bind_ip`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ttl_s": {
+          "default": null,
+          "description": "Token lifetime in seconds. Default: the policy's `token_ttl_s`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "EcmgChannelInfo": {
       "description": "Channel parameters the ECMG gave in `channel_status`.",
       "properties": {
@@ -12871,6 +13015,12 @@
     "dvr_overview": {
       "$ref": "#/$defs/DvrOverview"
     },
+    "dvr_urls": {
+      "$ref": "#/$defs/DvrUrls"
+    },
+    "dvr_urls_request": {
+      "$ref": "#/$defs/DvrUrlsRequest"
+    },
     "epg_channel": {
       "$ref": "#/$defs/EpgChannelInfo"
     },
@@ -13100,6 +13250,8 @@
     "dvr_overview",
     "stream_dvr",
     "dvr_deleted",
+    "dvr_urls_request",
+    "dvr_urls",
     "monitoring_status",
     "exporter_test",
     "geoip",
