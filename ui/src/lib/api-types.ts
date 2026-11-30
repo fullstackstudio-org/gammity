@@ -1033,6 +1033,13 @@ export interface DvrUrlSet {
   /** Growing playlist from the start of the range to the live edge
    * (`index-{from}-now.m3u8`). */
   event: string;
+  /** JPEG of the keyframe at the start of the range (`{from}-preview.jpg`). */
+  thumbnail: string;
+  /** The same keyframe as a one-frame MP4 (`{from}-preview.mp4`). */
+  thumbnail_mp4: string;
+  /** WebVTT thumbnail track of the range (`thumbnails-{from}-{duration}.vtt`), for players
+   * with a scrub bar. */
+  thumbnails: string;
   /** Sliding playlist delayed by `delay_s` (`timeshift_rel-{delay}.m3u8`). */
   timeshift: string;
   /** VOD playlist of the range (`index-{from}-{duration}.m3u8`). */

@@ -1164,6 +1164,7 @@ dependencies = [
  "quick-xml",
  "sha2",
  "swash",
+ "thiserror",
  "tokio",
  "tracing",
  "zeroize",

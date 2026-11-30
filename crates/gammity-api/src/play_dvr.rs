@@ -9,6 +9,7 @@
 //! | `timeshift_rel-{seconds}.m3u8` | sliding playlist (5 segments) ending `seconds` before now |
 //! | `{start_ms}.ts` | one archived segment |
 //! | `key/{period}.key` | the AES-128 key of a period (with `streams[].dvr.encryption`) |
+//! | `{unix}-preview.jpg`, `{unix}-preview.mp4`, `preview.mp4`, `thumbnails-{from}-{duration}.vtt` | thumbnails, see the `thumbs` module (task 16.9) |
 //!
 //! Only these exact patterns match (digits only, bounded lengths), so the Flussonic alias
 //! never shadows a dashboard route or another play path; the alias is also only tried after
@@ -54,6 +55,11 @@ use tokio_util::sync::CancellationToken;
 use super::PlayState;
 use super::hls::{SEGMENT_CACHE, admit, with_cors};
 use crate::auth::play_policy::DVR_OUTPUT;
+
+#[path = "play_dvr_thumbs.rs"]
+mod thumbs;
+
+pub use self::thumbs::ThumbFile;
 
 /// Canonical path prefix of the archive routes.
 pub const DVR_PREFIX: &str = "/dvr/";
@@ -101,6 +107,9 @@ pub enum DvrFile {
         /// Key period.
         period: u64,
     },
+    /// Thumbnails: `{unix}-preview.jpg`, `{unix}-preview.mp4`, `preview.mp4` and
+    /// `thumbnails-{from}-{duration}.vtt` (see the `thumbs` module).
+    Thumb(ThumbFile),
 }
 
 /// A number of at most `max_len` ASCII digits.
@@ -128,6 +137,9 @@ fn seconds(s: &str, min: u64) -> Option<i64> {
 /// Parses the file name below the stream directory (`key/{period}.key` included).
 #[must_use]
 pub fn parse_file(file: &str) -> Option<DvrFile> {
+    if let Some(thumb) = thumbs::parse(file) {
+        return Some(DvrFile::Thumb(thumb));
+    }
     if let Some(rest) = file.strip_prefix("key/") {
         let period = digits(rest.strip_suffix(".key")?, 20)?;
         return Some(DvrFile::Key { period });
@@ -213,6 +225,7 @@ pub(crate) struct DvrPlay {
     stats: Arc<OutputStats>,
     cancel: CancellationToken,
     sweeper: std::sync::Once,
+    thumbs: Arc<thumbs::Thumbs>,
 }
 
 impl Drop for DvrPlay {
@@ -235,6 +248,7 @@ impl DvrPlay {
             stats: Arc::new(OutputStats::default()),
             cancel: CancellationToken::new(),
             sweeper: std::sync::Once::new(),
+            thumbs: Arc::default(),
         }
     }
 
@@ -470,6 +484,7 @@ async fn serve_file(
         DvrFile::Sliding { delay_s } => req.sliding(client, delay_s).await,
         DvrFile::Segment { start_ms } => req.segment(client, start_ms).await,
         DvrFile::Key { period } => req.key(&client, period).await,
+        DvrFile::Thumb(file) => thumbs::serve(&req, dvr, &client, file, uri, headers).await,
     };
     result.unwrap_or_else(|e| {
         tracing::warn!(stream = %stream.id, error = %e, "reading the DVR archive failed");
