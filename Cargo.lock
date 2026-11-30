@@ -1065,6 +1065,7 @@ dependencies = [
  "gammity-config",
  "gammity-core",
  "gammity-rtmp",
+ "gammity-rtsp",
  "gammity-srt",
  "gammity-ts",
  "getrandom 0.4.3",
@@ -1135,6 +1136,17 @@ version = "0.3.0"
 dependencies = [
  "bytes",
  "proptest",
+ "thiserror",
+]
+
+[[package]]
+name = "gammity-rtsp"
+version = "0.3.0"
+dependencies = [
+ "bytes",
+ "getrandom 0.4.3",
+ "md-5 0.11.0",
+ "sha2",
  "thiserror",
 ]
 

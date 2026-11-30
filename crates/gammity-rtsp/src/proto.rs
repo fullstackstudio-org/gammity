@@ -8,15 +8,18 @@
 use bytes::{Buf, Bytes, BytesMut};
 
 /// Largest message head (start line plus headers).
-pub(crate) const MAX_HEAD_BYTES: usize = 16 * 1024;
+pub const MAX_HEAD_BYTES: usize = 16 * 1024;
 /// Largest message body (an SDP).
-pub(crate) const MAX_BODY_BYTES: usize = 64 * 1024;
+pub const MAX_BODY_BYTES: usize = 64 * 1024;
 /// Most header lines in one message.
-pub(crate) const MAX_HEADERS: usize = 64;
+pub const MAX_HEADERS: usize = 64;
+
+/// SAT>IP header that carries the stream id of a session (`com.ses.streamID`).
+pub const STREAM_ID_HEADER: &str = "com.ses.streamID";
 
 /// A response from the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Response {
+pub struct Response {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Bytes,
@@ -24,20 +27,25 @@ pub(crate) struct Response {
 
 impl Response {
     /// The first header with this name (case-insensitive).
-    pub(crate) fn header(&self, name: &str) -> Option<&str> {
+    pub fn header(&self, name: &str) -> Option<&str> {
         header(&self.headers, name)
     }
 
     /// Every header with this name, in order.
-    pub(crate) fn headers<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+    pub fn headers<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
         self.headers
             .iter()
             .filter(move |(n, _)| n.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
     }
 
+    /// The SAT>IP `com.ses.streamID` header (the stream id the server assigned to a session).
+    pub fn stream_id(&self) -> Option<u32> {
+        self.header(STREAM_ID_HEADER)?.trim().parse().ok()
+    }
+
     /// The `CSeq` header as a number.
-    pub(crate) fn cseq(&self) -> Option<u32> {
+    pub fn cseq(&self) -> Option<u32> {
         self.header("CSeq")?.trim().parse().ok()
     }
 }
@@ -45,14 +53,14 @@ impl Response {
 /// A request the server sent to us (servers may send `OPTIONS`, `GET_PARAMETER`,
 /// `SET_PARAMETER` or `ANNOUNCE` on the same connection).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ServerRequest {
+pub struct ServerRequest {
     pub method: String,
     pub cseq: Option<String>,
 }
 
 /// One item read from the connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Item {
+pub enum Item {
     Response(Response),
     Request(ServerRequest),
     /// An interleaved frame: channel and data.
@@ -61,7 +69,7 @@ pub(crate) enum Item {
 
 /// Why the byte stream cannot be parsed any further.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum ProtoError {
+pub enum ProtoError {
     #[error("RTSP message head larger than {MAX_HEAD_BYTES} bytes")]
     HeadTooLarge,
     #[error("RTSP message body larger than {MAX_BODY_BYTES} bytes")]
@@ -81,7 +89,7 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
 
 /// Incremental parser over the bytes read from the connection.
 #[derive(Debug, Default)]
-pub(crate) struct Reader {
+pub struct Reader {
     buf: BytesMut,
     /// Bytes skipped because they were neither a message nor a frame.
     skipped: u64,
@@ -89,25 +97,23 @@ pub(crate) struct Reader {
 
 impl Reader {
     /// Appends bytes read from the connection.
-    #[cfg(test)]
-    pub(crate) fn extend(&mut self, data: &[u8]) {
+    pub fn extend(&mut self, data: &[u8]) {
         self.buf.extend_from_slice(data);
     }
 
     /// The buffer to read into directly (at least `min` bytes of spare room).
-    pub(crate) fn buffer(&mut self, min: usize) -> &mut BytesMut {
+    pub fn buffer(&mut self, min: usize) -> &mut BytesMut {
         self.buf.reserve(min);
         &mut self.buf
     }
 
     /// Garbage bytes skipped so far.
-    #[cfg(test)]
-    pub(crate) fn skipped(&self) -> u64 {
+    pub fn skipped(&self) -> u64 {
         self.skipped
     }
 
     /// The next complete item, `Ok(None)` when more bytes are needed.
-    pub(crate) fn next_item(&mut self) -> Result<Option<Item>, ProtoError> {
+    pub fn next_item(&mut self) -> Result<Option<Item>, ProtoError> {
         loop {
             let Some(&first) = self.buf.first() else {
                 return Ok(None);
@@ -230,12 +236,12 @@ fn find_head_end(buf: &[u8]) -> Option<(usize, usize)> {
 /// Builds a request. Header values must not hold line breaks: callers pass only values that
 /// were checked (or built) by gammity, and [`Request::header`] drops anything else.
 #[derive(Debug)]
-pub(crate) struct Request {
+pub struct Request {
     text: String,
 }
 
 impl Request {
-    pub(crate) fn new(method: &str, uri: &str, cseq: u32) -> Self {
+    pub fn new(method: &str, uri: &str, cseq: u32) -> Self {
         let mut text = String::with_capacity(256);
         text.push_str(method);
         text.push(' ');
@@ -246,7 +252,7 @@ impl Request {
         Self { text }
     }
 
-    pub(crate) fn header(mut self, name: &str, value: &str) -> Self {
+    pub fn header(mut self, name: &str, value: &str) -> Self {
         if value.chars().any(|c| c == '\r' || c == '\n') {
             return self;
         }
@@ -257,14 +263,14 @@ impl Request {
         self
     }
 
-    pub(crate) fn finish(mut self) -> Vec<u8> {
+    pub fn finish(mut self) -> Vec<u8> {
         self.text.push_str("\r\n");
         self.text.into_bytes()
     }
 }
 
 /// A reply to a server request: `200 OK` for the keepalive-style methods, `501` otherwise.
-pub(crate) fn reply_to(request: &ServerRequest) -> Vec<u8> {
+pub fn reply_to(request: &ServerRequest) -> Vec<u8> {
     let status = match request.method.as_str() {
         "OPTIONS" | "GET_PARAMETER" | "SET_PARAMETER" => "200 OK",
         _ => "501 Not Implemented",
@@ -284,7 +290,7 @@ fn sanitize(s: &str) -> String {
 }
 
 /// The `Session` header: id and timeout in seconds (default 60).
-pub(crate) fn parse_session(value: &str) -> Option<(String, u32)> {
+pub fn parse_session(value: &str) -> Option<(String, u32)> {
     let mut parts = value.split(';');
     let id = parts.next()?.trim();
     if id.is_empty() || id.len() > 256 || id.chars().any(|c| c.is_control()) {
@@ -301,16 +307,32 @@ pub(crate) fn parse_session(value: &str) -> Option<(String, u32)> {
     Some((id.to_owned(), timeout))
 }
 
+/// How often to send a keepalive for a session with this timeout (in seconds): half the
+/// timeout, never below one second.
+pub fn keepalive_interval(timeout_s: u32) -> std::time::Duration {
+    std::time::Duration::from_secs(u64::from((timeout_s / 2).max(1)))
+}
+
+/// An `OPTIONS` request that keeps a session alive (`Session` header set when `session` is
+/// given). `uri` is the session's control URL, or `*`.
+pub fn options_keepalive(uri: &str, cseq: u32, session: Option<&str>) -> Vec<u8> {
+    let mut req = Request::new("OPTIONS", uri, cseq);
+    if let Some(id) = session {
+        req = req.header("Session", id);
+    }
+    req.finish()
+}
+
 /// What a `Transport` response header says.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct Transport {
+pub struct Transport {
     pub interleaved: Option<(u8, u8)>,
     pub server_port: Option<(u16, u16)>,
     pub ssrc: Option<u32>,
 }
 
 /// Parses the first transport spec of a `Transport` header.
-pub(crate) fn parse_transport(value: &str) -> Transport {
+pub fn parse_transport(value: &str) -> Transport {
     let mut t = Transport::default();
     let spec = value.split(',').next().unwrap_or("");
     for p in spec.split(';') {
@@ -461,6 +483,53 @@ mod tests {
         assert_eq!(
             parse_transport("RTP/AVP;interleaved=999-1000").interleaved,
             None
+        );
+    }
+
+    #[test]
+    fn stream_id_header() {
+        let mut r = Reader::default();
+        r.extend(b"RTSP/1.0 200 OK\r\nCSeq: 2\r\ncom.ses.streamID: 7\r\n\r\n");
+        let Ok(Some(Item::Response(resp))) = r.next_item() else {
+            panic!("expected a response");
+        };
+        assert_eq!(resp.stream_id(), Some(7));
+        let bad = Response {
+            status: 200,
+            headers: vec![(STREAM_ID_HEADER.to_owned(), "x".to_owned())],
+            body: Bytes::new(),
+        };
+        assert_eq!(bad.stream_id(), None);
+    }
+
+    #[test]
+    fn keepalive_helpers() {
+        assert_eq!(keepalive_interval(60), std::time::Duration::from_secs(30));
+        assert_eq!(keepalive_interval(1), std::time::Duration::from_secs(1));
+        assert_eq!(keepalive_interval(0), std::time::Duration::from_secs(1));
+        assert_eq!(
+            options_keepalive("rtsp://h/stream=1", 5, Some("ABC123")),
+            b"OPTIONS rtsp://h/stream=1 RTSP/1.0\r\nCSeq: 5\r\nSession: ABC123\r\n\r\n"
+        );
+        assert_eq!(
+            options_keepalive("*", 1, None),
+            b"OPTIONS * RTSP/1.0\r\nCSeq: 1\r\n\r\n"
+        );
+    }
+
+    #[test]
+    fn interleaved_frames_split_across_reads() {
+        let mut r = Reader::default();
+        r.extend(&[b'$', 2, 0, 3, 1]);
+        assert_eq!(r.next_item(), Ok(None));
+        r.extend(&[2, 3, b'$', 0, 0, 1, 9]);
+        assert_eq!(
+            r.next_item(),
+            Ok(Some(Item::Frame(2, Bytes::from_static(&[1, 2, 3]))))
+        );
+        assert_eq!(
+            r.next_item(),
+            Ok(Some(Item::Frame(0, Bytes::from_static(&[9]))))
         );
     }
 }
