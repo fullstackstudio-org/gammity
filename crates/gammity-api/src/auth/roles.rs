@@ -34,6 +34,7 @@ enum On {
     Any,
     Get,
     Post,
+    Put,
     Delete,
 }
 
@@ -43,6 +44,7 @@ impl On {
             Self::Any => true,
             Self::Get => method == Method::GET || method == Method::HEAD,
             Self::Post => method == Method::POST,
+            Self::Put => method == Method::PUT,
             Self::Delete => method == Method::DELETE,
         }
     }
@@ -102,6 +104,10 @@ const MATRIX: &[(On, &str, Level)] = &[
     // Starting an update of the server (AD-73): admins only, like the config.
     (On::Post, "/system/update", Level::Admin),
     (On::Post, "/epg/sources/*/refresh", Level::Operate),
+    // Changing a burned-in text of a transcoder while it runs (nothing is written to the
+    // config); the logo files (`PUT` and `DELETE /transcoding/overlays/*`) are admin through
+    // the default for mutating methods, like the config that names them.
+    (On::Put, "/transcoders/*/burn/*", Level::Operate),
     // DVB adapters: reading is for every dashboard role; a restart interrupts reception (the
     // streams on the adapter see no data meanwhile), so it is an admin action, like the
     // changes of the adapter config (`POST /adapters`, `PUT` and `DELETE /adapters/*`, which
@@ -230,6 +236,16 @@ mod tests {
             required(&Method::POST, "/transcoding/capabilities/refresh"),
             Level::Admin
         );
+        assert_eq!(
+            required(&Method::PUT, "/transcoders/t/burn/bug"),
+            Level::Operate
+        );
+        assert_eq!(required(&Method::GET, "/transcoders/t/burn"), Level::Read);
+        assert_eq!(
+            required(&Method::PUT, "/transcoding/overlays/logo.png"),
+            Level::Admin
+        );
+        assert_eq!(required(&Method::GET, "/transcoding/overlays"), Level::Read);
         assert_eq!(required(&Method::POST, "/bulk/sessions"), Level::Operate);
         assert_eq!(
             required(&Method::POST, "/bulk/streams/plan"),

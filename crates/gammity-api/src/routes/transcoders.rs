@@ -10,6 +10,11 @@
 //! the state of every transcoder (its worker, renditions, progress, counters, the ffmpeg
 //! command and its last messages); `POST /transcoders/{id}/restart` restarts the worker now,
 //! also out of `backoff`, `failed` or `unavailable`. Nothing is written to the config.
+//!
+//! Overlays (task 13.7): `PUT /transcoders/{id}/burn/{name}` changes a burned-in text without
+//! a restart and `GET /transcoders/{id}/burn` lists them; `GET /transcoding/overlays`,
+//! `PUT` and `DELETE /transcoding/overlays/{name}` manage the logo files below
+//! `<data_dir>/overlays/`.
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -105,4 +110,195 @@ pub(crate) async fn capabilities(State(api): State<ApiState>) -> Response {
 pub(crate) async fn refresh(State(api): State<ApiState>) -> Response {
     let caps = api.transcode_probe().refresh(options(&api)).await;
     ok(&api, &with_gpus(&api, &caps))
+}
+
+// ---- Overlays (task 13.7) ----------------------------------------------------------------
+
+/// Body of `PUT /transcoders/{id}/burn/{name}`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BurnText {
+    text: String,
+}
+
+/// `PUT /transcoders/{id}/burn/{name}` (operator): changes the text of a text burn-in while the
+/// worker runs, without a restart. The text is shown within a tenth of a second and kept until
+/// the configured text changes; nothing is written to the config.
+pub(crate) async fn set_burn(
+    State(api): State<ApiState>,
+    Path((id, name)): Path<(String, String)>,
+    body: Result<axum::Json<BurnText>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    use gammity_transcode::BurnTextError;
+    use gammity_transcode::overlay::TextError;
+    let Some(m) = manager(&api) else {
+        return unavailable();
+    };
+    let Ok(axum::Json(body)) = body else {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "expected { \"text\": \"...\" }",
+            &[],
+        );
+    };
+    match m.set_burn_text(&id, &name, &body.text) {
+        Ok(()) => ok(&api, &json!({ "name": name, "text": body.text })),
+        Err(BurnTextError::NoTranscoder(_)) => not_found(&id),
+        Err(BurnTextError::Text(TextError::Unknown(n))) => fail(
+            StatusCode::NOT_FOUND,
+            "burn_not_found",
+            &format!("transcoder '{id}' has no text burn-in named '{n}'"),
+            &[],
+        ),
+        Err(BurnTextError::Text(e)) => fail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "burn_text_invalid",
+            &e.to_string(),
+            &[],
+        ),
+    }
+}
+
+/// `GET /transcoders/{id}/burn`: the text burn-ins with their current text.
+pub(crate) async fn burns(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
+    let Some(m) = manager(&api) else {
+        return unavailable();
+    };
+    match m.burn_texts(&id) {
+        Some(rows) => {
+            let rows: Vec<_> = rows
+                .into_iter()
+                .map(|(name, text, changed)| json!({ "name": name, "text": text, "changed": changed }))
+                .collect();
+            ok(&api, &rows)
+        }
+        None => not_found(&id),
+    }
+}
+
+/// Largest logo file accepted.
+const MAX_LOGO_BYTES: usize = 1024 * 1024;
+
+/// A logo file name: letters, digits, `.`, `_` and `-`, ending in `.png`, no path.
+fn logo_name_ok(name: &str) -> bool {
+    name.len() <= 64
+        && name.len() > 4
+        && name.ends_with(".png")
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn overlays_dir(api: &ApiState) -> std::path::PathBuf {
+    gammity_config::data_dir(&api.config().config(), api.config().path()).join("overlays")
+}
+
+/// `GET /transcoding/overlays`: the logo files in `<data_dir>/overlays/`.
+pub(crate) async fn overlays(State(api): State<ApiState>) -> Response {
+    let dir = overlays_dir(&api);
+    let mut files = Vec::new();
+    if let Ok(mut entries) = tokio::fs::read_dir(&dir).await {
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !logo_name_ok(&name) {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata().await
+                && meta.is_file()
+            {
+                files.push(json!({ "file": name, "bytes": meta.len() }));
+            }
+        }
+    }
+    files.sort_by_key(|f| f["file"].as_str().unwrap_or_default().to_owned());
+    ok(&api, &files)
+}
+
+/// `PUT /transcoding/overlays/{name}` (admin): the body is a PNG (at most 1 MiB), stored as
+/// `<data_dir>/overlays/<name>` for `logo.file` of transcoders. The file is replaced in one
+/// step, so a worker that starts meanwhile never reads half a logo.
+pub(crate) async fn put_overlay(
+    State(api): State<ApiState>,
+    Path(name): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    if !logo_name_ok(&name) {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "overlay_name",
+            "the file name must be 5 to 64 characters of letters, digits, '.', '_' and '-' and end in .png",
+            &[],
+        );
+    }
+    if body.len() > MAX_LOGO_BYTES {
+        return fail(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "overlay_too_large",
+            "the logo is larger than 1 MiB",
+            &[],
+        );
+    }
+    if !body.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return fail(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "overlay_type",
+            "send a PNG file (with alpha) as the request body",
+            &[],
+        );
+    }
+    let dir = overlays_dir(&api);
+    let target = dir.join(&name);
+    let temp = dir.join(format!(".{name}.{}.upload", std::process::id()));
+    let stored = async {
+        tokio::fs::create_dir_all(&dir).await?;
+        tokio::fs::write(&temp, &body).await?;
+        tokio::fs::rename(&temp, &target).await
+    }
+    .await;
+    if let Err(e) = stored {
+        let _ = tokio::fs::remove_file(&temp).await;
+        tracing::error!(file = %name, "cannot store the logo: {e}");
+        return fail(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "overlay_write_failed",
+            "the logo could not be stored in settings.data_dir",
+            &[],
+        );
+    }
+    ok(&api, &json!({ "file": name, "bytes": body.len() }))
+}
+
+/// `DELETE /transcoding/overlays/{name}` (admin): removes a logo file.
+pub(crate) async fn delete_overlay(
+    State(api): State<ApiState>,
+    Path(name): Path<String>,
+) -> Response {
+    if !logo_name_ok(&name) {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "overlay_name",
+            "not a logo file name",
+            &[],
+        );
+    }
+    match tokio::fs::remove_file(overlays_dir(&api).join(&name)).await {
+        Ok(()) => ok(&api, &json!({ "deleted": name })),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => fail(
+            StatusCode::NOT_FOUND,
+            "overlay_not_found",
+            &format!("there is no logo file '{name}'"),
+            &[],
+        ),
+        Err(e) => {
+            tracing::error!(file = %name, "cannot remove the logo: {e}");
+            fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "overlay_write_failed",
+                "the logo could not be removed",
+                &[],
+            )
+        }
+    }
 }

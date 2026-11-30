@@ -258,6 +258,17 @@ pub fn router_with_api(
                     "/transcoders/{id}/restart",
                     post(routes::transcoders::restart),
                 )
+                .route("/transcoders/{id}/burn", get(routes::transcoders::burns))
+                .route(
+                    "/transcoders/{id}/burn/{name}",
+                    put(routes::transcoders::set_burn),
+                )
+                .route("/transcoding/overlays", get(routes::transcoders::overlays))
+                .route(
+                    "/transcoding/overlays/{name}",
+                    put(routes::transcoders::put_overlay)
+                        .delete(routes::transcoders::delete_overlay),
+                )
                 .route("/link", get(routes::link::get))
                 .route("/link/sessions/{id}", delete(routes::link::close))
                 .route("/rtmp", get(routes::rtmp::get))
