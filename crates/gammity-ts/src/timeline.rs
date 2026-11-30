@@ -657,6 +657,127 @@ mod tests {
         prop::collection::vec((0..TS_WRAP, 1..40u64, any::<bool>()), 1..8)
     }
 
+    /// Feeds the generated segments and checks that every output timeline moves forward.
+    fn monotonic_across(segs: &[(u64, u64, bool)]) -> Result<(), String> {
+        let mut rw = TimelineRewriter::new();
+        let mut out: Vec<(u64, u64, u64)> = Vec::new();
+        for &(start, frames, flag) in segs {
+            // An unflagged PCR that lands at most BACKWARD_LIMIT before the previous PCR
+            // output is not a jump (see the module docs), so the generator flags it. The
+            // distance is the one the rewriter sees: the new start under the current offset
+            // against the last PCR output.
+            let back = BACKWARD_LIMIT as i64;
+            let landing = (start + rw.offset_90khz()) % TS_WRAP;
+            let small_back = out
+                .last()
+                .is_some_and(|l| (-back..=0).contains(&signed(landing * 300, l.0 * 300)));
+            out.extend(feed(&mut rw, start, frames, flag || small_back));
+        }
+        for w in out.windows(2) {
+            for (a, b) in [(w[0].0, w[1].0), (w[0].1, w[1].1), (w[0].2, w[1].2)] {
+                if signed(b * 300, a * 300) <= 0 {
+                    return Err(format!("not monotonic: {a} -> {b}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_one_second_step_back_after_a_fold_is_flagged_by_the_generator() {
+        // Found by `output_is_monotonic_across_arbitrary_jumps`: a fold, then a segment whose
+        // first PCR lands exactly 1 s before the previous output.
+        let segs = [
+            (0, 1, false),
+            (6_193_427_665, 19, false),
+            (6_193_402_465, 1, false),
+        ];
+        monotonic_across(&segs).unwrap();
+    }
+
+    #[test]
+    fn the_backward_limit_is_exclusive() {
+        // Exactly 1 s back without a flag is kept (the contract); one tick more is a jump.
+        let mut rw = TimelineRewriter::new();
+        let out = feed(&mut rw, 10 * SECOND, 5, false);
+        let last = out[4].0;
+        assert_eq!(
+            pcr_of(&run(&mut rw, pcr_packet(0x100, last - SECOND, false))),
+            last - SECOND
+        );
+        assert_eq!(rw.jumps(), 0);
+        let mut rw = TimelineRewriter::new();
+        feed(&mut rw, 10 * SECOND, 5, false);
+        let p = run(&mut rw, pcr_packet(0x100, last - SECOND - 1, false));
+        assert_eq!(rw.jumps(), 1);
+        assert_eq!(pcr_of(&p), last + 3600);
+    }
+
+    #[test]
+    fn jumps_of_half_the_clock_and_more_are_folded() {
+        // 2^32 ticks is the boundary of the short-way distance: taken forward. Beyond it the
+        // distance flips to backward. Both are far beyond the limits and fold.
+        for jump in [TS_WRAP / 2, TS_WRAP / 2 + 1, TS_WRAP / 2 - 1, 6_193_427_665] {
+            let mut rw = TimelineRewriter::new();
+            let mut out = feed(&mut rw, 5 * SECOND, 10, false);
+            out.extend(feed(
+                &mut rw,
+                (5 * SECOND + 9 * 3600 + jump) % TS_WRAP,
+                10,
+                false,
+            ));
+            assert_eq!(rw.jumps(), 1, "jump {jump}");
+            assert_eq!(out[10].0, out[9].0 + 3600, "jump {jump}");
+            assert_continuous(&out);
+        }
+    }
+
+    #[test]
+    fn jumps_across_the_wrap_are_measured_the_short_way() {
+        // Starting just before the wrap: 5 s back crosses no wrap, 20 s forward crosses it.
+        let start = TS_WRAP - 2 * SECOND;
+        let mut rw = TimelineRewriter::new();
+        let mut out = feed(&mut rw, start, 10, false);
+        out.extend(feed(&mut rw, (start + 20 * SECOND) % TS_WRAP, 10, false));
+        assert_eq!(rw.jumps(), 1, "20 s forward over the wrap is a jump");
+        assert_continuous(&out);
+        // After the wrap, a jump back across it (to before the wrap) is backward.
+        let mut rw = TimelineRewriter::new();
+        let mut out = feed(&mut rw, SECOND, 10, false);
+        out.extend(feed(&mut rw, TS_WRAP - 5 * SECOND, 10, false));
+        assert_eq!(rw.jumps(), 1, "5 s back over the wrap is a jump");
+        assert_eq!(out[10].0, out[9].0 + 3600);
+        assert_continuous(&out);
+        // Folded outputs that cross the wrap themselves stay continuous.
+        let mut rw = TimelineRewriter::new();
+        let mut out = feed(&mut rw, TS_WRAP - 5 * 3600, 5, false);
+        out.extend(feed(&mut rw, 30 * SECOND, 20, false));
+        assert_eq!(rw.jumps(), 1);
+        assert!(out[24].0 < out[0].0, "the output wrapped");
+        assert_continuous(&out);
+    }
+
+    #[test]
+    fn the_pcr_extension_is_kept_and_pcr_moves_with_pts() {
+        let mut rw = TimelineRewriter::new();
+        feed(&mut rw, 50 * SECOND, 5, false);
+        let mut p = pcr_packet(0x100, 2 * SECOND, false);
+        p[6..12].copy_from_slice(
+            &Pcr {
+                base: 2 * SECOND,
+                extension: 123,
+            }
+            .to_bytes(),
+        );
+        let p = run(&mut rw, p);
+        let pcr = TsPacket::from_slice(&p).unwrap().pcr().unwrap();
+        assert_eq!(pcr.extension, 123);
+        let shift = (pcr.base + TS_WRAP - 2 * SECOND) % TS_WRAP;
+        assert_eq!(shift, rw.offset_90khz());
+        let (pts, _) = pes_of(&run(&mut rw, pes_packet(0x101, 2 * SECOND + 54_000, None)));
+        assert_eq!(pts, (2 * SECOND + 54_000 + shift) % TS_WRAP);
+    }
+
     proptest! {
         #[test]
         fn arbitrary_bytes_never_panic(data in prop::collection::vec(any::<u8>(), 0..2000),
@@ -677,22 +798,8 @@ mod tests {
 
         #[test]
         fn output_is_monotonic_across_arbitrary_jumps(segs in segments()) {
-            let mut rw = TimelineRewriter::new();
-            let mut out: Vec<(u64, u64, u64)> = Vec::new();
-            for (start, frames, flag) in segs {
-                // A backward jump below the limit is only foldable with the flag; the
-                // generated jump is whatever the random start gives.
-                let jump = out.last().map(|l| {
-                    signed((start % TS_WRAP) * 300, (l.0 + 3600) * 300)
-                });
-                let small_back = jump.is_some_and(|d| (-27_000_000..=0).contains(&d));
-                out.extend(feed(&mut rw, start, frames, flag || small_back));
-            }
-            for w in out.windows(2) {
-                for (a, b) in [(w[0].0, w[1].0), (w[0].1, w[1].1), (w[0].2, w[1].2)] {
-                    let d = signed(b * 300, a * 300);
-                    prop_assert!(d > 0, "not monotonic: {} -> {}", a, b);
-                }
+            if let Err(e) = monotonic_across(&segs) {
+                prop_assert!(false, "{}", e);
             }
         }
     }
