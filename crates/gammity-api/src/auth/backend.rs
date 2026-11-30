@@ -115,6 +115,9 @@ pub struct Backend {
 enum Kind {
     Http(Box<HttpBackend>),
     Static(StaticBackend),
+    /// The subscriber store; [`super::play_policy::PolicyDecider`] decides with its
+    /// [`super::subscriber::SubscriberAccess`], so [`Backend::decide`] only refuses.
+    Subscribers,
     /// The definition cannot be used (for example an unresolvable secret); every client gets
     /// `on_error` (refused for static backends).
     Broken {
@@ -153,6 +156,7 @@ impl Backend {
             AuthBackend::Ministra(m) => Self::middleware(m, MINISTRA_PATH),
             AuthBackend::Smarty(m) => Self::middleware(m, SMARTY_PATH),
             AuthBackend::Iptvportal(m) => Self::middleware(m, IPTVPORTAL_PATH),
+            AuthBackend::Subscribers(_) => Kind::Subscribers,
         };
         if let Kind::Broken { reason, on_error } = &kind {
             tracing::warn!(backend = def.id(), on_error = ?on_error, "access backend unusable: {reason}");
@@ -187,6 +191,13 @@ impl Backend {
         self.def.id()
     }
 
+    /// Whether this is the `subscribers` backend (decided by the subscriber access state,
+    /// not by [`Backend::decide`]).
+    #[must_use]
+    pub fn is_subscribers(&self) -> bool {
+        matches!(self.kind, Kind::Subscribers)
+    }
+
     /// Re-check interval of sessions admitted by this backend.
     #[must_use]
     pub fn recheck(&self) -> Option<Duration> {
@@ -200,6 +211,7 @@ impl Backend {
         match &self.kind {
             Kind::Http(h) => h.decide(request, packages).await,
             Kind::Static(s) => s.decide(request, now_unix(), packages),
+            Kind::Subscribers => Decision::forbidden(super::subscriber::REASON_UNAVAILABLE),
             Kind::Broken { on_error, .. } => {
                 if request.recheck {
                     // Keep running sessions, as for any backend error during a re-check.

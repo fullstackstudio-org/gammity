@@ -293,6 +293,10 @@ export type AuthBackend = {
   /** `http://` or `https://` URL of the portal. When it has no path (or only `/`) the
    * default check path of the backend type is appended. */
   url: string;
+} | {
+  /** Unique backend id. */
+  id: string;
+  type: "subscribers";
 };
 
 /** Body format of a `POST` to an HTTP access backend. */

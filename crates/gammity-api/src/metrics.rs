@@ -387,6 +387,7 @@ pub fn render(api: &ApiState) -> String {
         &mut out,
     );
     render_audit(&api.audit().status(), &mut out);
+    render_subscriber_access(api.auth().subscriber_access(), &mut out);
     if let Some(cas) = api.cas() {
         render_cas(cas, &mut out);
         render_simulcrypt(cas, &mut out);
@@ -504,6 +505,26 @@ fn render_sessions(counters: &crate::session_stats::Counters, dropped: u64, out:
     );
     lost.add(&[], dropped);
     for family in [&ended, &watch, &lost] {
+        family.render(out);
+    }
+}
+
+/// The `subscribers` access backend: refused admissions by reason (a fixed set) and the
+/// connection slots held. No usernames, addresses or credentials.
+fn render_subscriber_access(access: &crate::auth::subscriber::SubscriberAccess, out: &mut String) {
+    let mut denials = counter(
+        "gammity_subscriber_denials_total",
+        "Subscriber admissions refused by the subscribers access backend, by reason.",
+    );
+    for (reason, count) in access.denials() {
+        denials.add(&[("reason", reason)], count);
+    }
+    let mut connections = gauge(
+        "gammity_subscriber_connections",
+        "Connection slots held by subscribers right now (reserved or in use).",
+    );
+    connections.add(&[], access.connections());
+    for family in [&denials, &connections] {
         family.render(out);
     }
 }

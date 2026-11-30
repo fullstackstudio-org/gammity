@@ -160,6 +160,8 @@ struct Validator {
     issues: Vec<Issue>,
     /// Ids of `auth.backends`, for the `backend` references of policies.
     backend_ids: Vec<String>,
+    /// Ids of the `subscribers` backends among them (they admit viewers, not publishers).
+    subscriber_backend_ids: Vec<String>,
     /// Stream ids, for the stream lists of static backends.
     stream_ids: Vec<String>,
     /// Packages declared by streams (`streams[].packages`).
@@ -557,9 +559,15 @@ impl Validator {
                 AuthBackend::Ministra(m) | AuthBackend::Smarty(m) | AuthBackend::Iptvportal(m) => {
                     self.middleware_backend(&base, m);
                 }
+                AuthBackend::Subscribers(_) => {}
             }
         }
         self.backend_ids = backends.iter().map(|b| b.id().to_owned()).collect();
+        self.subscriber_backend_ids = backends
+            .iter()
+            .filter(|b| matches!(b, AuthBackend::Subscribers(_)))
+            .map(|b| b.id().to_owned())
+            .collect();
     }
 
     fn http_backend(&mut self, base: &str, h: &HttpAuthBackend) {
@@ -724,6 +732,14 @@ impl Validator {
     /// A policy for SRT and RTMP publishers: only `allow`, `deny` and `backend` apply.
     fn publish_policy(&mut self, base: &str, p: &PlayPolicy) {
         self.play_policy(base, p);
+        if let Some(id) = &p.backend
+            && self.subscriber_backend_ids.iter().any(|b| b == id)
+        {
+            self.error(
+                &format!("{base}.backend"),
+                format!("{id:?} is a subscribers backend: subscribers watch streams, they cannot publish"),
+            );
+        }
         if p.promo.is_some() {
             self.warn(
                 &format!("{base}.promo"),

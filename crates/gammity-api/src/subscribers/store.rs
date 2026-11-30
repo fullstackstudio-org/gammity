@@ -18,7 +18,7 @@ use std::{
 };
 
 use gammity_config::Issue;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot};
 
 use super::{
     log::{self, LogOp, OpenError, Records, SnapshotFile},
@@ -174,10 +174,26 @@ pub struct StateCounts {
 }
 
 /// State shared by the handles and the writer.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Shared {
     records: RwLock<Records>,
     last_seen: Mutex<HashMap<u64, u64>>,
+    changes: broadcast::Sender<SubscriberChange>,
+}
+
+/// Capacity of the change channel ([`SubscriberStore::changes`]); a receiver that falls
+/// further behind gets `Lagged` and must assume every subscriber changed.
+pub const CHANGE_CAPACITY: usize = 1024;
+
+/// One committed change of a subscriber, as [`SubscriberStore::changes`] reports it.
+#[derive(Debug, Clone)]
+pub struct SubscriberChange {
+    /// The subscriber id.
+    pub id: u64,
+    /// The record before the change (`None` for a create).
+    pub before: Option<Arc<Subscriber>>,
+    /// The record after the change (`None` for a delete).
+    pub after: Option<Arc<Subscriber>>,
 }
 
 impl Shared {
@@ -233,6 +249,7 @@ impl SubscriberStore {
         let shared = Arc::new(Shared {
             records: RwLock::new(loaded.records),
             last_seen: Mutex::new(loaded.last_seen),
+            changes: broadcast::channel(CHANGE_CAPACITY).0,
         });
         let (tx, rx) = mpsc::channel(64);
         let writer = Writer {
@@ -317,6 +334,12 @@ impl SubscriberStore {
     /// Reads keep working on the last state.
     pub async fn close(&self) -> Result<(), StoreError> {
         self.call(Command::Close).await
+    }
+
+    /// Every committed change from now on, in commit order (one per operation of a batch).
+    #[must_use]
+    pub fn changes(&self) -> broadcast::Receiver<SubscriberChange> {
+        self.shared.changes.subscribe()
     }
 
     /// The subscriber with `id`.
@@ -558,8 +581,24 @@ impl Writer {
                 .records
                 .write()
                 .unwrap_or_else(PoisonError::into_inner);
+            let listening = self.shared.changes.receiver_count() > 0;
             for op in log_ops {
+                if !listening {
+                    records.apply(op);
+                    continue;
+                }
+                let id = match &op {
+                    LogOp::Put(s) => s.id,
+                    LogOp::Delete(id) => *id,
+                };
+                let before = records.by_id.get(&id).cloned();
                 records.apply(op);
+                let after = records.by_id.get(&id).cloned();
+                // Nobody listening is not an error.
+                let _ = self
+                    .shared
+                    .changes
+                    .send(SubscriberChange { id, before, after });
             }
         }
         if !deleted.is_empty() {

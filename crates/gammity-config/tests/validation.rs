@@ -1736,3 +1736,22 @@ fn hls_low_latency_part_length_and_combinations() {
     c["streams"][0]["outputs"][0]["low_latency"] = json!({ "part_ms": 500, "parts": 3 });
     assert!(gammity_config::parse_value(&c).is_err());
 }
+
+#[test]
+fn subscriber_backends_warn_while_the_store_is_off_and_never_admit_publishers() {
+    let mut c = base();
+    c["auth"] = json!({
+        "backends": [{ "type": "subscribers", "id": "lines" }],
+        "play": { "backend": "lines" },
+        "publish": { "backend": "lines" }
+    });
+    assert_warning(&c, "auth.backends[0]", "subscriber store is off");
+    assert_error(&c, "auth.publish.backend", "cannot publish");
+    c["subscribers"] = json!({ "enabled": true });
+    assert!(
+        !warnings(&c).iter().any(|w| w.path == "auth.backends[0]"),
+        "no warning once the store is on"
+    );
+    c["auth"]["publish"] = json!({});
+    assert_valid(&c);
+}

@@ -23,10 +23,6 @@ All notable changes to gammity are documented in this file. The format is based 
   Segment boundaries, files and the playlists of outputs without `low_latency` do not change. The validation
   checks `part_ms` (200 to 2000, at most half of `segment_s`) and refuses `low_latency` together with
   `encryption` or `container: "fmp4"`. Blocking playlist reloads follow. See docs/hls.md.
-
-## [0.3.0] - 2026-11-30
-
-### Added
 - DVR recorder: a stream with `"dvr": { "retention_h": 168, "max_size_gb": 200 }` records its outgoing transport
   stream into an archive of immutable 10-minute files (`settings.dvr.dir`, default `<data_dir>/dvr`), written by a pool
   of I/O threads (`settings.dvr.io_threads`, default half the cores, 2 to 8) through a bounded queue per archive: a slow
@@ -44,6 +40,24 @@ All notable changes to gammity are documented in this file. The format is based 
   events `dvr_disk_full` and `dvr_recording`. The dashboard has a DVR column in the stream table and a DVR tab on the
   stream page (state, ranges, size, settings, delete before a time). Playing the archive back follows in later
   changes. See docs/dvr.md.
+- Subscriber access: an access backend `{ "type": "subscribers", "id": "..." }` checks play clients against the
+  subscriber store. Subscribers present `?username=&password=` (or `user`/`password`; `u=` and `s=` in an SRT stream
+  id) on HTTP-TS, HLS, DASH and SRT; the check runs after the policy's address, country and `require` steps and
+  refuses with stable reasons (`invalid_credentials` for an unknown user and a wrong password alike, with equal work
+  and a constant-time comparison; `disabled`, `expired`, `ip_not_allowed`, `user_agent_not_allowed`, `not_entitled`,
+  `too_many_connections`, `too_many_failed_attempts`). Entitlement follows the stream's `packages` (or `"*"`). The
+  connection limit counts distinct client sessions (an HLS or DASH player is one), taken at admission, confirmed when
+  the session opens and freed when it ends; `subscribers.on_limit` refuses or closes the oldest session. Sessions are
+  re-checked every `subscribers.recheck_s`, and at once when a store change disables, deletes or changes the password,
+  address rules or packages of their subscriber. Failed credentials are rate limited per address
+  (`auth.login_rate_limit`). New metrics `gammity_subscriber_denials_total{reason}` and
+  `gammity_subscriber_connections`. Session records show the username only; the `s` field of an SRT stream id is now
+  redacted in session details. See docs/auth-backend.md.
+
+## [0.3.0] - 2026-11-30
+
+### Added
+
 - Config versions and rollback: every accepted change of the config (API, dashboard, an edit of the file, a restore)
   and the config gammity starts with is kept as a full copy of the config file in `<data_dir>/config-history/`
   (`<unix_ms>-<revision>.json` plus an `index.jsonl` with time, revision, source, actor and what the change touched;

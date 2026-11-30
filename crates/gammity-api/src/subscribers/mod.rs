@@ -24,7 +24,8 @@ pub use limiter::{Admission, ConnectionLimiter, RESERVATION_TTL};
 pub use log::{OpenError, store_dir};
 pub use model::{NewSubscriber, Subscriber, SubscriberPatch, SubscriberState};
 pub use store::{
-    ListPage, ListQuery, Op, SortKey, StateCounts, StoreError, StoreOptions, SubscriberStore,
+    ListPage, ListQuery, Op, SortKey, StateCounts, StoreError, StoreOptions, SubscriberChange,
+    SubscriberStore,
 };
 
 /// The open store while `subscribers.enabled` is on; shared by the engine (which opens and

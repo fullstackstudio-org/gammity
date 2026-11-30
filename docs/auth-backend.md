@@ -6,7 +6,9 @@ publish to an SRT listener input. gammity has these kinds:
 - `http`: gammity asks a URL you run, for example a PHP script, about every client;
 - `static`: a list of tokens and users in the config, for setups without an external service;
 - `ministra`, `smarty`, `iptvportal`: subscriber management systems (middleware); see
-  [Middleware backends](#middleware-backends).
+  [Middleware backends](#middleware-backends);
+- `subscribers`: the subscribers of gammity's own subscriber store, with expiry, address and user agent rules,
+  packages and a connection limit; see [Subscribers](#subscribers).
 
 Besides backends, the built-in play policy supports several [token formats](#token-formats), [packages](#packages),
 a [promo redirect](#promo-redirect) for refused clients and a list of [revoked tokens](#revoked-tokens).
@@ -160,6 +162,70 @@ the portal expects, the exact paths and any signature checks may differ per vers
 documentation of the Flussonic and Astra integrations, the generic "forward the query, answer with the status"
 contract those use, and are tested against a local fake portal only. If a portal needs something else, use a plain
 `http` backend (it sends every field of the table below, in the query or body you choose) or a small script in between.
+
+## Subscribers
+
+A `subscribers` backend checks clients against the subscriber store (`subscribers.enabled`, kept in
+`<data_dir>/subscribers/`). It has no settings of its own besides its id; the store's section sets the limit action
+and the re-check interval:
+
+```json
+{
+  "subscribers": { "enabled": true, "on_limit": "deny", "recheck_s": 60 },
+  "auth": {
+    "backends": [{ "type": "subscribers", "id": "lines" }],
+    "play": { "backend": "lines" }
+  },
+  "streams": [{ "id": "news", "packages": ["basic"], "inputs": [...], "outputs": [{ "type": "http_ts", "id": "http" }] }]
+}
+```
+
+A subscriber presents its username and password on every play protocol:
+
+| Protocol | Credentials |
+| --- | --- |
+| HTTP-TS, HLS, DASH | `?username=ann&password=secret` (also `?user=ann&password=secret`), percent-encoded |
+| SRT listener outputs | `u` and `s` of an access-control stream id: `streamid=#!::r=news,u=ann,s=secret` |
+
+The check runs after steps 0 to 2 of the [precedence](#precedence) (revoked tokens, address lists, country rules,
+`require`), in this order; the first refusal wins and its reason is the body of the `401`/`403`:
+
+| Step | Refusal | Status |
+| --- | --- | --- |
+| The client address has not failed too often (`auth.login_rate_limit` failures in a minute block it for a minute) | `too_many_failed_attempts` | 403 |
+| Credentials are present | `credentials_required` | 401 |
+| The username exists and the password matches | `invalid_credentials` | 401 |
+| `enabled` | `disabled` | 403 |
+| `expires_at` has not passed | `expired` | 403 |
+| The client address is in `allowed_ips` (when not empty) | `ip_not_allowed` | 403 |
+| The user agent contains one of `allowed_user_agents` (when not empty; SRT callers have none) | `user_agent_not_allowed` | 403 |
+| The stream is in one of the subscriber's packages (`streams[].packages`), or the subscriber holds `"*"`; a stream in no package is only open to `"*"` | `not_entitled` | 403 |
+| The connection limit (`max_connections`, `0` = unlimited) | `too_many_connections` | 403 |
+
+An unknown username and a wrong password give the same answer after the same work (the password is compared in
+constant time over SHA-256 digests), so the answer never tells whether a username exists; both count against the
+client address. The admitted session's user is the username; the password is never logged, never stored in session
+records (a `password` query value is redacted, as is the `s` field of an SRT stream id) and never part of a metric.
+XMLTV exports (`/epg/...`) need valid, enabled credentials but no package and take no connection. Publishers are never
+subscribers: a `subscribers` backend in a publish policy is a validation error.
+
+**Connection limit.** Each subscriber may hold `max_connections` distinct client sessions. An HTTP-TS or SRT
+connection is one; an HLS or DASH player is one however many playlists and segments it fetches (it is known by the
+request's `token`, else by its address plus user agent, per output, like its session). The slot is taken when the
+client is admitted, confirmed when its session opens and given back when the session ends; a slot that no session
+confirms lapses after 30 seconds. Playlist filtering (`/playlist.m3u`), preview images and `HEAD` requests take none.
+At the limit `subscribers.on_limit` decides: `deny` (the default) refuses the new client, `kick_oldest` closes the
+subscriber's oldest session (its end reason is `access_revoked`) and admits the new one. A kicked HLS or DASH player
+is refused for 60 seconds, so that it cannot kick the new one in turn while it keeps polling.
+
+**Re-checks.** Sessions admitted by the backend are re-checked every `subscribers.recheck_s` seconds (default 60), so
+expiry, disabling, a changed password or changed address rules close them (`access_revoked`). A change made in the
+store that touches what the check reads (password, username, `enabled`, `expires_at`, `allowed_ips`,
+`allowed_user_agents`, `packages`, or a delete) re-checks that subscriber's sessions at once. A lowered
+`max_connections` applies to new clients only.
+
+**Metrics.** `gammity_subscriber_denials_total{reason}` counts refused admissions by the reasons above (plus
+`subscribers_unavailable` while the store is off); `gammity_subscriber_connections` is the number of slots held.
 
 ## Token formats
 
