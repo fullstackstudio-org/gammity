@@ -77,6 +77,11 @@ pub struct Engine {
     subscribers: gammity_api::subscribers::SubscriberSlot,
     /// The DVR manager and its archives (AD-16, AD-18).
     dvr: crate::dvr::DvrService,
+    /// The transcoders (AD-35) and the view they have of the streams.
+    transcoders: gammity_transcode::TranscoderManager,
+    transcode_sources: Arc<crate::transcode::EngineSources>,
+    /// The config file, for the data directory of the transcoder sockets.
+    config_path: Option<std::path::PathBuf>,
     cancel: CancellationToken,
     wake_rx: Option<tokio::sync::mpsc::Receiver<Wake>>,
 }
@@ -122,6 +127,15 @@ impl Engine {
             .access()
             .set_demand_hook(Arc::new(runtime.on_demand().clone()));
         let wake_rx = runtime.on_demand().take_wake_receiver();
+        let transcode_sources = crate::transcode::EngineSources::new(runtime.clone());
+        let transcoders = {
+            let mut opts = gammity_transcode::ManagerOptions::new(
+                Arc::clone(&transcode_sources) as Arc<dyn gammity_transcode::SourceLookup>,
+                registry.tracker().clone(),
+            );
+            opts.events = Some(runtime.events().clone());
+            gammity_transcode::TranscoderManager::new(opts)
+        };
         let rtmp = crate::rtmp::RtmpService::new(
             gammity_input::rtmp::RtmpRegistry::new(runtime.events().clone()),
             sessions.access().clone(),
@@ -154,6 +168,9 @@ impl Engine {
             rtmp,
             subscribers: gammity_api::subscribers::SubscriberSlot::new(),
             dvr: crate::dvr::DvrService::new(),
+            transcoders,
+            transcode_sources,
+            config_path: None,
             cancel: CancellationToken::new(),
             wake_rx,
         }
@@ -227,6 +244,12 @@ impl Engine {
     /// against. Call before the first [`Engine::apply`].
     pub fn set_config_path(&mut self, path: &std::path::Path) {
         self.dvr.set_config_path(path);
+        self.config_path = Some(path.to_path_buf());
+    }
+
+    /// The transcoders (for the API and the `transcode` inputs).
+    pub fn transcoders(&self) -> &gammity_transcode::TranscoderManager {
+        &self.transcoders
     }
 
     /// The quality monitors.
@@ -339,6 +362,15 @@ impl Engine {
         self.dvr.apply(&config);
         // `rtmp` restarts only the RTMP server; listener inputs wait for their publishers.
         self.rtmp.apply(&config.rtmp).await;
+        // Transcoders before the streams: a `transcode` input finds its rendition bus. A
+        // changed transcoder restarts only its worker; the rendition streams keep running.
+        self.transcode_sources.apply(&config);
+        let config_path = self
+            .config_path
+            .clone()
+            .unwrap_or_else(|| std::path::PathBuf::from("gammity.json"));
+        self.transcoders
+            .apply(&config, &gammity_config::data_dir(&config, &config_path));
         // `settings.ffmpeg_path` and `settings.preview_concurrency` apply live; the preview
         // outputs follow the runtime (available or unavailable) without a restart.
         self.play.previews().runtime().configure(
@@ -526,6 +558,7 @@ impl Engine {
             simulcrypt: self.simulcrypt.as_ref(),
             ffmpeg: config.settings.ffmpeg_path.as_deref(),
             dvr: Some(self.dvr.handle()),
+            transcode: Some(&self.transcoders),
         };
         let b = wiring::build_stream(stream, ctx, &mut extras.analyzers);
         self.cas.set_stream(&stream.id, b.cas);
@@ -623,6 +656,8 @@ impl Engine {
             self.sessions.close_stream(&id, REASON_SHUTDOWN);
         }
         self.muxes.shutdown().await;
+        // The ffmpeg workers stop before the streams they read and feed.
+        self.transcoders.shutdown().await;
         let ids: Vec<StreamId> = self.extras.keys().cloned().collect();
         for id in &ids {
             self.sessions.close_stream(id, REASON_SHUTDOWN);

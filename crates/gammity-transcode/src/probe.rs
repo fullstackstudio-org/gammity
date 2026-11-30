@@ -500,7 +500,12 @@ pub fn parse_filters(text: &str) -> Vec<String> {
             let mut parts = line.split_whitespace();
             let flags = parts.next()?;
             let name = parts.next()?;
-            (flags.len() == 3).then(|| name.to_owned())
+            // Three flag columns (`TSC`) up to ffmpeg 8, two (`TS`) from ffmpeg 9 on.
+            let is_flags = (2..=3).contains(&flags.len())
+                && flags
+                    .bytes()
+                    .all(|b| matches!(b, b'.' | b'T' | b'S' | b'C'));
+            is_flags.then(|| name.to_owned())
         })
         .collect()
 }

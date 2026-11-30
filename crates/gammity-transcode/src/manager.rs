@@ -1,0 +1,1728 @@
+//! The [`TranscoderManager`] (AD-35): one supervisor per transcoder that starts, feeds, reads,
+//! watches and restarts its ffmpeg worker.
+//!
+//! Per transcoder the state machine is `idle -> starting -> running -> backoff -> running`,
+//! plus `queued` (waiting for a process slot, `settings.transcoding.max_processes`), `failed`
+//! (an error retrying will not fix: retried every 60 s and on a config change), `unavailable`
+//! (no ffmpeg) and `disabled`.
+//!
+//! - **Demand.** Every rendition has a bus that lives as long as the rendition is configured,
+//!   across worker restarts. A running `transcode` source holds a [`RenditionLease`]; while
+//!   any rendition of a transcoder has a lease the worker runs, and it stops 5 s after the
+//!   last lease is gone (transcoding on demand).
+//! - **Start.** The source stream must be on air with a PMT; its tracks and service identity
+//!   become the [`SourceFacts`] of the command builder. The unix listeners of the renditions
+//!   are bound before ffmpeg starts (directory 0700); each accepts one connection within 10 s.
+//! - **Feeding.** A pump task reads the source stream's bus and hands chunks to a bounded
+//!   queue without ever waiting (lagged reads and a full queue are dropped and counted); a
+//!   writer task writes the queue to ffmpeg's stdin. A write that does not finish within 2 s
+//!   means ffmpeg stopped reading: it is killed.
+//! - **Reading.** Every rendition's socket is read through a `TsAligner` and published on the
+//!   rendition bus without copying.
+//! - **Watching.** stderr is read with a bounded line reader: `-progress` blocks give frame,
+//!   fps and speed, the last 50 other lines are kept and logged at a limited rate. The worker
+//!   is restarted when it exits, when no rendition delivers for 10 s while input flows, when
+//!   the source's tracks change, on a config change and on request. A speed below 0.95 for
+//!   30 s raises `transcoder_slow`.
+//! - **Stopping.** SIGTERM to the process group, SIGKILL after 2 s, and the child is always
+//!   awaited. The socket directory is removed after every run and the whole runtime
+//!   directory is cleaned when the manager first uses it and at shutdown.
+//! - **Containment.** A panic in a transcoder's supervisor is caught; its worker is killed
+//!   with it and the supervisor starts again after a short pause.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use arc_swap::ArcSwap;
+use bytes::{Bytes, BytesMut};
+use gammity_config::model::Config;
+use gammity_core::{
+    Backoff, BusRx, BusTx, RecvError, RestartPolicy, StreamEvent, StreamEventKind, StreamEvents,
+    StreamId, TsChunk,
+};
+use gammity_ts::aligner::{Aligned, TsAligner};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixListener;
+use tokio::sync::{Notify, mpsc, watch};
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+
+use crate::command::{
+    BuildNote, BuildRequest, FfmpegCommand, MAX_SOCKET_PATH, OutputTarget, Pipeline, SourceFacts,
+};
+use crate::probe::{Capabilities, ProbeCache, ProbeOptions};
+use crate::profile::{ResolvedTranscoder, resolve};
+use crate::source::{SourceLookup, SourceView};
+use crate::stats::{
+    Progress, RenditionStats, RenditionStatus, StatusLock, TranscoderState, TranscoderStats,
+    TranscoderStatus, now_ms,
+};
+use crate::worker::{LaunchError, LaunchRequest, Launcher, LineReader, WorkerProcess};
+
+/// Capacity of a rendition bus, in chunks.
+pub const RENDITION_BUS_CAPACITY: usize = 1024;
+/// Chunks the feeder queues for ffmpeg's stdin before it drops.
+const FEED_QUEUE: usize = 1024;
+/// Read buffer of a rendition socket.
+const READ_BUF: usize = 16 * 1024;
+/// Most stderr lines logged per transcoder in a [`LOG_WINDOW`].
+const LOG_BURST: u32 = 10;
+/// Window of the stderr log rate limit.
+const LOG_WINDOW: Duration = Duration::from_secs(10);
+/// How long the stderr of an ended worker is read for its last lines.
+const STDERR_DRAIN: Duration = Duration::from_millis(500);
+/// Pause before a supervisor that panicked starts again.
+const PANIC_PAUSE: Duration = Duration::from_secs(1);
+/// How long [`TranscoderManager::shutdown`] waits for the supervisors.
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
+/// Longest suffix the manager adds to the runtime directory: `/<16 hex>/<3 digits>.sock`.
+const SOCKET_SUFFIX: usize = 1 + 16 + 1 + 3 + 5;
+
+/// The times the supervisors work with. [`Timing::default`] is what AD-35 specifies; tests
+/// shorten them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Timing {
+    /// A worker without demand stops after this long.
+    pub linger: Duration,
+    /// Each rendition socket must be connected within this time after the start.
+    pub accept_timeout: Duration,
+    /// A stdin write that takes longer means ffmpeg stopped reading.
+    pub stdin_stall: Duration,
+    /// No output on any rendition for this long while input flows restarts the worker.
+    pub output_watchdog: Duration,
+    /// No input for this long stops the worker until the source is back.
+    pub source_idle: Duration,
+    /// Restart delays (first, doubling, maximum; reset after a long enough run).
+    pub backoff: RestartPolicy,
+    /// `failed` and `unavailable` are retried after this long.
+    pub retry_failed: Duration,
+    /// Time between SIGTERM and SIGKILL.
+    pub stop_grace: Duration,
+    /// A speed below `slow_speed` for this long raises `transcoder_slow`.
+    pub slow_after: Duration,
+    /// See `slow_after`.
+    pub slow_speed: f64,
+    /// How often a supervisor looks at its worker.
+    pub tick: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            linger: Duration::from_secs(5),
+            accept_timeout: Duration::from_secs(10),
+            stdin_stall: Duration::from_secs(2),
+            output_watchdog: Duration::from_secs(10),
+            source_idle: Duration::from_secs(10),
+            backoff: RestartPolicy::default(),
+            retry_failed: Duration::from_secs(60),
+            stop_grace: Duration::from_secs(2),
+            slow_after: Duration::from_secs(30),
+            slow_speed: 0.95,
+            tick: Duration::from_millis(250),
+        }
+    }
+}
+
+/// What the manager is built with.
+#[derive(Debug, Clone)]
+pub struct ManagerOptions {
+    /// Starts the workers.
+    pub launcher: Arc<dyn Launcher>,
+    /// Finds the source streams.
+    pub sources: Arc<dyn SourceLookup>,
+    /// Receives `transcoder_down`, `transcoder_up` and `transcoder_slow`.
+    pub events: Option<StreamEvents>,
+    /// The supervisors run on this tracker.
+    pub tracker: TaskTracker,
+    /// The times; see [`Timing`].
+    pub timing: Timing,
+    /// Fixed capabilities instead of probing ffmpeg (tests).
+    pub capabilities: Option<Arc<Capabilities>>,
+}
+
+impl ManagerOptions {
+    /// Options with real ffmpeg processes and the default times.
+    #[must_use]
+    pub fn new(sources: Arc<dyn SourceLookup>, tracker: TaskTracker) -> Self {
+        Self {
+            launcher: Arc::new(crate::worker::FfmpegLauncher),
+            sources,
+            events: None,
+            tracker,
+            timing: Timing::default(),
+            capabilities: None,
+        }
+    }
+}
+
+/// Why a rendition cannot be subscribed to.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SubscribeError {
+    /// No transcoder with this id.
+    #[error("there is no transcoder {0:?}")]
+    UnknownTranscoder(String),
+    /// The transcoder has no rendition with this id.
+    #[error("transcoder {transcoder:?} has no rendition {rendition:?}")]
+    UnknownRendition {
+        /// The transcoder.
+        transcoder: String,
+        /// The rendition.
+        rendition: String,
+    },
+}
+
+/// Node settings every worker uses.
+#[derive(Debug, Clone, PartialEq)]
+struct Settings {
+    probe: ProbeOptions,
+    run_dir: PathBuf,
+    nice: u32,
+}
+
+/// What a transcoder should be, from the config.
+#[derive(Debug, Clone, PartialEq)]
+struct Desired {
+    enabled: bool,
+    source: String,
+    resolved: Result<ResolvedTranscoder, String>,
+    settings: Arc<Settings>,
+}
+
+/// One rendition: its bus and who reads it.
+#[derive(Debug)]
+struct RenditionSlot {
+    id: String,
+    bus: BusTx,
+    demand: Arc<AtomicUsize>,
+    stats: Arc<RenditionStats>,
+}
+
+/// State of one transcoder shared by its supervisor, the leases and the API.
+#[derive(Debug)]
+struct Shared {
+    id: String,
+    renditions: ArcSwap<Vec<Arc<RenditionSlot>>>,
+    demand: Notify,
+    restart: Notify,
+    status: StatusLock,
+    stats: TranscoderStats,
+    desired: ArcSwap<Desired>,
+}
+
+impl Shared {
+    fn demand(&self) -> usize {
+        self.renditions
+            .load()
+            .iter()
+            .map(|r| r.demand.load(Ordering::Relaxed))
+            .sum()
+    }
+
+    fn set_state(&self, state: TranscoderState, reason: Option<String>) {
+        let mut cell = self.status.lock();
+        if cell.state != state || cell.reason != reason {
+            if cell.state != state {
+                tracing::debug!(transcoder = %self.id, from = cell.state.as_str(), to = state.as_str(), "transcoder state");
+            }
+            cell.state = state;
+            cell.reason = reason;
+            cell.since_ms = now_ms();
+        }
+        if state != TranscoderState::Backoff
+            && state != TranscoderState::Failed
+            && state != TranscoderState::Unavailable
+        {
+            cell.retry_at_ms = None;
+        }
+    }
+
+    fn set_retry(&self, state: TranscoderState, reason: String, delay: Duration) {
+        self.set_state(state, Some(reason));
+        self.status.lock().retry_at_ms =
+            Some(now_ms().saturating_add(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX)));
+    }
+}
+
+/// A running `transcode` source's hold on a rendition: the receiver of the rendition bus.
+/// While it exists the rendition has demand.
+#[derive(Debug)]
+pub struct RenditionLease {
+    rx: BusRx,
+    demand: Arc<AtomicUsize>,
+    shared: Arc<Shared>,
+}
+
+impl RenditionLease {
+    /// The next chunk of the rendition. Cancel-safe.
+    ///
+    /// # Errors
+    /// [`RecvError::Lagged`] after missed chunks; [`RecvError::Closed`] when the rendition
+    /// was removed from the config.
+    pub async fn recv(&mut self) -> Result<TsChunk, RecvError> {
+        self.rx.recv().await
+    }
+}
+
+impl Drop for RenditionLease {
+    fn drop(&mut self) {
+        self.demand.fetch_sub(1, Ordering::Relaxed);
+        self.shared.demand.notify_one();
+    }
+}
+
+/// The process slots of `settings.transcoding.max_processes`.
+#[derive(Debug)]
+struct Slots {
+    /// `(in use, limit)`.
+    state: Mutex<(usize, usize)>,
+}
+
+impl Slots {
+    fn lock(&self) -> MutexGuard<'_, (usize, usize)> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn try_acquire(self: &Arc<Self>) -> Option<SlotGuard> {
+        let mut s = self.lock();
+        if s.0 < s.1 {
+            s.0 += 1;
+            Some(SlotGuard(Arc::clone(self)))
+        } else {
+            None
+        }
+    }
+
+    fn set_limit(&self, limit: usize) {
+        self.lock().1 = limit.max(1);
+    }
+
+    fn in_use(&self) -> usize {
+        self.lock().0
+    }
+}
+
+/// One taken process slot; released on drop.
+#[derive(Debug)]
+struct SlotGuard(Arc<Slots>);
+
+impl Drop for SlotGuard {
+    fn drop(&mut self) {
+        let mut s = self.0.lock();
+        s.0 = s.0.saturating_sub(1);
+    }
+}
+
+#[derive(Debug)]
+struct Entry {
+    shared: Arc<Shared>,
+    desired: watch::Sender<Arc<Desired>>,
+    cancel: CancellationToken,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+#[derive(Debug)]
+struct Inner {
+    launcher: Arc<dyn Launcher>,
+    sources: Arc<dyn SourceLookup>,
+    events: Option<StreamEvents>,
+    tracker: TaskTracker,
+    timing: Timing,
+    capabilities: Option<Arc<Capabilities>>,
+    probe: Mutex<ProbeCache>,
+    entries: Mutex<HashMap<String, Entry>>,
+    slots: Arc<Slots>,
+    /// Runtime directories already cleaned by this manager.
+    cleaned: Mutex<Vec<PathBuf>>,
+    seq: AtomicU64,
+    cancel: CancellationToken,
+}
+
+impl Inner {
+    fn entries(&self) -> MutexGuard<'_, HashMap<String, Entry>> {
+        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn probe_cache(&self) -> ProbeCache {
+        self.probe
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    async fn capabilities(&self, opts: &ProbeOptions) -> Arc<Capabilities> {
+        match &self.capabilities {
+            Some(caps) => Arc::clone(caps),
+            None => self.probe_cache().get(opts.clone()).await,
+        }
+    }
+
+    fn emit(&self, kind: StreamEventKind, source: &str, transcoder: &str, reason: String) {
+        if let Some(events) = &self.events {
+            events.send(StreamEvent {
+                stream: StreamId::new(source),
+                kind,
+                input: Some(transcoder.to_owned()),
+                from: None,
+                reason,
+                at_ms: now_ms(),
+                switch: None,
+            });
+        }
+    }
+}
+
+/// The transcoders of this node. Cheap to clone; clones share state. Owned by the binary like
+/// the adapter manager; see the module docs.
+#[derive(Debug, Clone)]
+pub struct TranscoderManager {
+    inner: Arc<Inner>,
+}
+
+impl TranscoderManager {
+    /// A manager with no transcoders.
+    #[must_use]
+    pub fn new(options: ManagerOptions) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                launcher: options.launcher,
+                sources: options.sources,
+                events: options.events,
+                tracker: options.tracker,
+                timing: options.timing,
+                capabilities: options.capabilities,
+                probe: Mutex::new(ProbeCache::new()),
+                entries: Mutex::new(HashMap::new()),
+                slots: Arc::new(Slots {
+                    state: Mutex::new((0, 8)),
+                }),
+                cleaned: Mutex::new(Vec::new()),
+                seq: AtomicU64::new(0),
+                cancel: CancellationToken::new(),
+            }),
+        }
+    }
+
+    /// Shares the capability probe with the API (`GET /transcoding/capabilities`), so a
+    /// refresh there is what the workers use.
+    pub fn set_probe_cache(&self, cache: ProbeCache) {
+        *self
+            .inner
+            .probe
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = cache;
+    }
+
+    /// Brings the transcoders in line with `config`. `data_dir` holds the runtime directory
+    /// of the sockets. New transcoders start supervising, removed ones stop, changed ones
+    /// restart their worker (if it runs); rendition buses of unchanged renditions stay.
+    pub fn apply(&self, config: &Config, data_dir: &Path) {
+        let t = &config.settings.transcoding;
+        self.inner
+            .slots
+            .set_limit(usize::try_from(t.max_processes).unwrap_or(usize::MAX));
+        let run_dir = socket_base(data_dir);
+        self.clean_once(&run_dir);
+        let settings = Arc::new(Settings {
+            probe: ProbeOptions::detect(config.settings.ffmpeg_path.as_deref()),
+            run_dir,
+            nice: t.nice.min(19),
+        });
+        let mut entries = self.inner.entries();
+        let mut keep = Vec::new();
+        for tc in &config.transcoders {
+            keep.push(tc.id.clone());
+            let resolved = resolve(config, tc).map_err(|e| e.to_string());
+            let ids: Option<Vec<String>> = resolved
+                .as_ref()
+                .ok()
+                .map(|r| r.renditions.iter().map(|r| r.id.clone()).collect());
+            let desired = Arc::new(Desired {
+                enabled: tc.enabled,
+                source: tc.source.clone(),
+                resolved,
+                settings: Arc::clone(&settings),
+            });
+            match entries.get_mut(&tc.id) {
+                Some(entry) => {
+                    if let Some(ids) = &ids {
+                        update_renditions(&entry.shared, ids);
+                    }
+                    entry.shared.desired.store(Arc::clone(&desired));
+                    entry.desired.send_if_modified(|d| {
+                        if **d == *desired {
+                            false
+                        } else {
+                            *d = desired;
+                            true
+                        }
+                    });
+                }
+                None => {
+                    let shared = Arc::new(Shared {
+                        id: tc.id.clone(),
+                        renditions: ArcSwap::from_pointee(Vec::new()),
+                        demand: Notify::new(),
+                        restart: Notify::new(),
+                        status: StatusLock::default(),
+                        stats: TranscoderStats::default(),
+                        desired: ArcSwap::new(Arc::clone(&desired)),
+                    });
+                    update_renditions(&shared, ids.as_deref().unwrap_or_default());
+                    let (tx, rx) = watch::channel(desired);
+                    let cancel = self.inner.cancel.child_token();
+                    let task = self.inner.tracker.spawn(supervise(
+                        Arc::clone(&self.inner),
+                        Arc::clone(&shared),
+                        rx,
+                        cancel.clone(),
+                    ));
+                    entries.insert(
+                        tc.id.clone(),
+                        Entry {
+                            shared,
+                            desired: tx,
+                            cancel,
+                            task: Some(task),
+                        },
+                    );
+                }
+            }
+        }
+        let removed: Vec<String> = entries
+            .keys()
+            .filter(|id| !keep.contains(id))
+            .cloned()
+            .collect();
+        for id in removed {
+            if let Some(entry) = entries.remove(&id) {
+                entry.cancel.cancel();
+                // The buses close: the `transcode` sources of the removed renditions end.
+                entry.shared.renditions.store(Arc::new(Vec::new()));
+                tracing::info!(transcoder = %id, "transcoder removed");
+            }
+        }
+    }
+
+    /// Removes everything in a runtime directory the first time this manager uses it (sockets
+    /// a previous process left), and creates it with mode 0700.
+    fn clean_once(&self, dir: &Path) {
+        let mut cleaned = self
+            .inner
+            .cleaned
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if cleaned.iter().any(|d| d == dir) {
+            return;
+        }
+        cleaned.push(dir.to_owned());
+        let _ = std::fs::remove_dir_all(dir);
+        if let Err(e) = create_private_dir(dir) {
+            tracing::warn!(dir = %dir.display(), error = %e, "cannot create the transcoder socket directory");
+        }
+    }
+
+    /// Subscribes to a rendition: the `transcode` source of a stream calls this when it starts.
+    ///
+    /// # Errors
+    /// [`SubscribeError`] when the transcoder or rendition does not exist.
+    pub fn subscribe(
+        &self,
+        transcoder: &str,
+        rendition: &str,
+    ) -> Result<RenditionLease, SubscribeError> {
+        let shared = self
+            .inner
+            .entries()
+            .get(transcoder)
+            .map(|e| Arc::clone(&e.shared))
+            .ok_or_else(|| SubscribeError::UnknownTranscoder(transcoder.to_owned()))?;
+        let slot = shared
+            .renditions
+            .load()
+            .iter()
+            .find(|r| r.id == rendition)
+            .cloned()
+            .ok_or_else(|| SubscribeError::UnknownRendition {
+                transcoder: transcoder.to_owned(),
+                rendition: rendition.to_owned(),
+            })?;
+        slot.demand.fetch_add(1, Ordering::Relaxed);
+        shared.demand.notify_one();
+        Ok(RenditionLease {
+            rx: slot.bus.subscribe(),
+            demand: Arc::clone(&slot.demand),
+            shared,
+        })
+    }
+
+    /// Restarts the worker of `id` now (also out of `backoff`, `failed` or `unavailable`).
+    /// Returns false when there is no such transcoder.
+    pub fn restart(&self, id: &str) -> bool {
+        match self.inner.entries().get(id) {
+            Some(e) => {
+                e.shared.restart.notify_one();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The status of one transcoder.
+    #[must_use]
+    pub fn status(&self, id: &str) -> Option<TranscoderStatus> {
+        let shared = self
+            .inner
+            .entries()
+            .get(id)
+            .map(|e| Arc::clone(&e.shared))?;
+        Some(status_of(&shared))
+    }
+
+    /// The status of every transcoder, by id.
+    #[must_use]
+    pub fn list(&self) -> Vec<TranscoderStatus> {
+        let shared: Vec<Arc<Shared>> = self
+            .inner
+            .entries()
+            .values()
+            .map(|e| Arc::clone(&e.shared))
+            .collect();
+        let mut out: Vec<TranscoderStatus> = shared.iter().map(|s| status_of(s)).collect();
+        out.sort_by(|a, b| a.id.cmp(&b.id));
+        out
+    }
+
+    /// Worker processes running (holding a process slot) right now.
+    #[must_use]
+    pub fn processes(&self) -> usize {
+        self.inner.slots.in_use()
+    }
+
+    /// Stops every worker (SIGTERM, then SIGKILL) and waits for the supervisors, then removes
+    /// the runtime directories.
+    pub async fn shutdown(&self) {
+        self.inner.cancel.cancel();
+        let tasks: Vec<_> = self
+            .inner
+            .entries()
+            .drain()
+            .filter_map(|(_, mut e)| {
+                e.shared.renditions.store(Arc::new(Vec::new()));
+                e.task.take()
+            })
+            .collect();
+        for task in tasks {
+            if tokio::time::timeout(SHUTDOWN_WAIT, task).await.is_err() {
+                tracing::warn!("a transcoder did not stop in time");
+            }
+        }
+        let dirs: Vec<PathBuf> = self
+            .inner
+            .cleaned
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        for dir in dirs {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// Adds slots for new rendition ids, keeps existing ones (their buses and subscribers) and
+/// drops removed ones (their buses close).
+fn update_renditions(shared: &Shared, ids: &[String]) {
+    let current = shared.renditions.load_full();
+    if current.len() == ids.len() && current.iter().zip(ids).all(|(r, id)| r.id == *id) {
+        return;
+    }
+    let next: Vec<Arc<RenditionSlot>> = ids
+        .iter()
+        .map(|id| {
+            current
+                .iter()
+                .find(|r| r.id == *id)
+                .cloned()
+                .unwrap_or_else(|| {
+                    Arc::new(RenditionSlot {
+                        id: id.clone(),
+                        bus: BusTx::new(RENDITION_BUS_CAPACITY),
+                        demand: Arc::new(AtomicUsize::new(0)),
+                        stats: Arc::new(RenditionStats::default()),
+                    })
+                })
+        })
+        .collect();
+    shared.renditions.store(Arc::new(next));
+}
+
+fn status_of(shared: &Shared) -> TranscoderStatus {
+    let desired = shared.desired.load_full();
+    let cell = shared.status.lock();
+    let renditions = shared
+        .renditions
+        .load()
+        .iter()
+        .map(|r| {
+            let info = cell.rendition_info.iter().find(|(id, ..)| *id == r.id);
+            let last = r.stats.last_output_ms.load(Ordering::Relaxed);
+            RenditionStatus {
+                id: r.id.clone(),
+                subscribers: r.demand.load(Ordering::Relaxed),
+                chunks: r.stats.chunks.get(),
+                bytes: r.stats.bytes.get(),
+                dropped_bytes: r.stats.dropped_bytes.get(),
+                last_output_ms: (last > 0).then_some(last),
+                encoder: info.and_then(|(_, e, _)| e.clone()),
+                notes: info.map(|(.., n)| n.clone()).unwrap_or_default(),
+            }
+        })
+        .collect();
+    TranscoderStatus {
+        id: shared.id.clone(),
+        source: desired.source.clone(),
+        enabled: desired.enabled,
+        state: cell.state,
+        reason: cell.reason.clone(),
+        since_ms: cell.since_ms,
+        pid: cell.pid,
+        started_ms: cell.started_ms,
+        restarts: shared.stats.starts.get().saturating_sub(1),
+        retry_at_ms: cell.retry_at_ms,
+        progress: cell.progress.clone(),
+        renditions,
+        stats: shared.stats.view(),
+        command: cell.command.clone(),
+        notes: cell.notes.clone(),
+        log: cell.log.iter().cloned().collect(),
+    }
+}
+
+/// The directory the sockets go in: `<data_dir>/run/transcode` when the longest socket path
+/// below it fits a `sockaddr_un`, else a directory in the system's temp directory named after
+/// a hash of `data_dir` (so two instances with different data directories never share it),
+/// else one in `/tmp`.
+#[must_use]
+pub fn socket_base(data_dir: &Path) -> PathBuf {
+    let preferred = data_dir.join("run").join("transcode");
+    if fits(&preferred) {
+        return preferred;
+    }
+    let name = format!(
+        "gammity-transcode-{:016x}",
+        fnv1a(data_dir.as_os_str().as_encoded_bytes())
+    );
+    let temp = std::env::temp_dir().join(&name);
+    if fits(&temp) {
+        return temp;
+    }
+    Path::new("/tmp").join(name)
+}
+
+fn fits(dir: &Path) -> bool {
+    dir.as_os_str().len() + SOCKET_SUFFIX <= MAX_SOCKET_PATH
+}
+
+/// FNV-1a, 64 bit: a stable hash (the std hasher may change between Rust versions).
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+/// The socket path of rendition `index` of worker run `seq` below `base`.
+#[must_use]
+pub fn socket_path(base: &Path, seq: u64, index: usize) -> PathBuf {
+    base.join(format!("{seq:x}")).join(format!("{index}.sock"))
+}
+
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    // `recursive` leaves an existing directory as it is.
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
+
+/// The supervisor of one transcoder: runs [`run_loop`] and contains its panics.
+async fn supervise(
+    inner: Arc<Inner>,
+    shared: Arc<Shared>,
+    desired: watch::Receiver<Arc<Desired>>,
+    cancel: CancellationToken,
+) {
+    loop {
+        let task = tokio::spawn(run_loop(
+            Arc::clone(&inner),
+            Arc::clone(&shared),
+            desired.clone(),
+            cancel.clone(),
+        ));
+        match task.await {
+            Ok(()) => break,
+            Err(e) if e.is_panic() => {
+                shared.stats.panics.inc();
+                tracing::error!(transcoder = %shared.id, "the transcoder supervisor panicked; restarting it");
+                shared.set_state(
+                    TranscoderState::Backoff,
+                    Some("internal error; restarting".into()),
+                );
+                shared.status.lock().pid = None;
+                tokio::select! {
+                    () = cancel.cancelled() => break,
+                    () = tokio::time::sleep(PANIC_PAUSE) => {}
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    shared.status.lock().pid = None;
+    shared.set_state(TranscoderState::Idle, Some("stopped".into()));
+}
+
+/// Something that interrupts a wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wake {
+    /// The manager or the transcoder is going away.
+    Cancelled,
+    /// The config changed (or a restart was requested): act now.
+    Now,
+    /// The wait ran out.
+    Elapsed,
+    /// No demand for the linger time.
+    NoDemand,
+}
+
+/// Waits `delay`, or less when something happens. While waiting the demand is watched: with
+/// no demand for the linger time the wait ends with [`Wake::NoDemand`].
+async fn wait(
+    inner: &Inner,
+    shared: &Shared,
+    desired: &mut watch::Receiver<Arc<Desired>>,
+    cancel: &CancellationToken,
+    delay: Duration,
+) -> Wake {
+    // `Duration::MAX` means "until something happens"; keep the deadline representable.
+    let deadline = tokio::time::Instant::now() + delay.min(Duration::from_secs(365 * 86_400));
+    let mut no_demand_since: Option<Instant> = None;
+    loop {
+        if shared.demand() == 0 {
+            let since = *no_demand_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= inner.timing.linger {
+                return Wake::NoDemand;
+            }
+        } else {
+            no_demand_since = None;
+        }
+        let tick = tokio::time::Instant::now() + inner.timing.tick;
+        tokio::select! {
+            () = cancel.cancelled() => return Wake::Cancelled,
+            r = desired.changed() => return if r.is_ok() { Wake::Now } else { Wake::Cancelled },
+            () = shared.restart.notified() => return Wake::Now,
+            () = tokio::time::sleep_until(deadline) => return Wake::Elapsed,
+            () = shared.demand.notified() => {}
+            () = tokio::time::sleep_until(tick) => {}
+        }
+    }
+}
+
+/// How a worker run ended.
+#[derive(Debug)]
+enum Outcome {
+    /// Shut down.
+    Cancelled,
+    /// Stopped on purpose (no demand, config change, restart, source change, source gone):
+    /// start again at once if still wanted.
+    Planned,
+    /// The worker failed; restart after the backoff.
+    Failed {
+        reason: String,
+        ran_for: Duration,
+        delivered: bool,
+    },
+    /// The worker cannot run (bad config, device, missing encoder).
+    Permanent(String),
+    /// ffmpeg is missing.
+    Unavailable(String),
+}
+
+/// The state machine of one transcoder.
+async fn run_loop(
+    inner: Arc<Inner>,
+    shared: Arc<Shared>,
+    mut desired: watch::Receiver<Arc<Desired>>,
+    cancel: CancellationToken,
+) {
+    let mut backoff = Backoff::new(inner.timing.backoff);
+    loop {
+        if cancel.is_cancelled() {
+            return;
+        }
+        let want = Arc::clone(&desired.borrow_and_update());
+        if !want.enabled {
+            shared.set_state(TranscoderState::Disabled, None);
+            if wait(&inner, &shared, &mut desired, &cancel, Duration::MAX).await == Wake::Cancelled
+            {
+                return;
+            }
+            continue;
+        }
+        if shared.demand() == 0 {
+            shared.set_state(TranscoderState::Idle, None);
+            let woke = tokio::select! {
+                () = cancel.cancelled() => Wake::Cancelled,
+                r = desired.changed() => if r.is_ok() { Wake::Now } else { Wake::Cancelled },
+                () = shared.demand.notified() => Wake::Now,
+            };
+            if woke == Wake::Cancelled {
+                return;
+            }
+            continue;
+        }
+        let outcome = attempt(&inner, &shared, &want, &mut desired, &cancel).await;
+        let (state, reason, delay) = match outcome {
+            Outcome::Cancelled => return,
+            Outcome::Planned => continue,
+            Outcome::Failed {
+                reason,
+                ran_for,
+                delivered,
+            } => {
+                shared.stats.failures.inc();
+                if delivered {
+                    inner.emit(
+                        StreamEventKind::TranscoderDown,
+                        &want.source,
+                        &shared.id,
+                        reason.clone(),
+                    );
+                }
+                tracing::warn!(transcoder = %shared.id, "transcoder worker failed: {reason}");
+                (
+                    TranscoderState::Backoff,
+                    reason,
+                    backoff.next_delay(ran_for),
+                )
+            }
+            Outcome::Permanent(reason) => {
+                tracing::error!(transcoder = %shared.id, "transcoder cannot run: {reason}");
+                (TranscoderState::Failed, reason, inner.timing.retry_failed)
+            }
+            Outcome::Unavailable(reason) => {
+                tracing::warn!(transcoder = %shared.id, "transcoder unavailable: {reason}");
+                (
+                    TranscoderState::Unavailable,
+                    reason,
+                    inner.timing.retry_failed,
+                )
+            }
+        };
+        shared.set_retry(state, reason, delay);
+        match wait(&inner, &shared, &mut desired, &cancel, delay).await {
+            Wake::Cancelled => return,
+            Wake::Now | Wake::Elapsed | Wake::NoDemand => {}
+        }
+    }
+}
+
+/// One attempt: probe, wait for the source, build, take a slot and run the worker.
+async fn attempt(
+    inner: &Arc<Inner>,
+    shared: &Arc<Shared>,
+    want: &Arc<Desired>,
+    desired: &mut watch::Receiver<Arc<Desired>>,
+    cancel: &CancellationToken,
+) -> Outcome {
+    let resolved = match &want.resolved {
+        Ok(r) => r,
+        Err(e) => return Outcome::Permanent(e.clone()),
+    };
+    shared.set_state(TranscoderState::Starting, Some("probing ffmpeg".into()));
+    let caps = tokio::select! {
+        () = cancel.cancelled() => return Outcome::Cancelled,
+        c = inner.capabilities(&want.settings.probe) => c,
+    };
+    let program = match (&caps.ffmpeg.path, &caps.ffmpeg.error) {
+        (Some(path), None) => PathBuf::from(path),
+        (_, error) => {
+            return Outcome::Unavailable(
+                error
+                    .clone()
+                    .unwrap_or_else(|| "ffmpeg was not found".into()),
+            );
+        }
+    };
+
+    // The source must be on air with a PMT.
+    shared.set_state(
+        TranscoderState::Starting,
+        Some(format!("waiting for the source stream {:?}", want.source)),
+    );
+    let mut last_awake: Option<Instant> = None;
+    let (view, facts) = loop {
+        if last_awake.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+            inner.sources.keep_awake(&want.source);
+            last_awake = Some(Instant::now());
+        }
+        if let Some(view) = inner.sources.lookup(&want.source)
+            && let Some(facts) = view.facts.clone()
+        {
+            break (view, facts);
+        }
+        match wait(inner, shared, desired, cancel, inner.timing.tick).await {
+            Wake::Cancelled => return Outcome::Cancelled,
+            Wake::Now | Wake::NoDemand => return Outcome::Planned,
+            Wake::Elapsed => {}
+        }
+    };
+
+    // The command, with fresh socket paths.
+    let seq = inner.seq.fetch_add(1, Ordering::Relaxed);
+    let run_dir = &want.settings.run_dir;
+    let renditions = shared.renditions.load_full();
+    let paths: Vec<PathBuf> = (0..resolved.renditions.len())
+        .map(|i| socket_path(run_dir, seq, i))
+        .collect();
+    let outputs: Vec<OutputTarget> = resolved
+        .renditions
+        .iter()
+        .zip(&paths)
+        .map(|(r, p)| OutputTarget {
+            rendition: r.id.clone(),
+            path: p.display().to_string(),
+            service_name: None,
+            service_provider: None,
+        })
+        .collect();
+    let cmd = match crate::command::build(&BuildRequest {
+        transcoder: resolved,
+        capabilities: &caps,
+        source: &facts,
+        outputs: &outputs,
+        pipeline: Pipeline::Software,
+    }) {
+        Ok(cmd) => cmd,
+        Err(e) => return Outcome::Permanent(format!("cannot build the ffmpeg command: {e}")),
+    };
+
+    // A process slot.
+    let slot = loop {
+        if let Some(slot) = inner.slots.try_acquire() {
+            break slot;
+        }
+        shared.set_state(
+            TranscoderState::Queued,
+            Some("settings.transcoding.max_processes workers run already".into()),
+        );
+        match wait(inner, shared, desired, cancel, inner.timing.tick).await {
+            Wake::Cancelled => return Outcome::Cancelled,
+            Wake::Now | Wake::NoDemand => return Outcome::Planned,
+            Wake::Elapsed => {}
+        }
+    };
+
+    let run = WorkerRun {
+        inner,
+        shared,
+        want,
+        program,
+        cmd,
+        paths,
+        dir: run_dir.join(format!("{seq:x}")),
+        renditions,
+        view,
+        facts,
+    };
+    let outcome = run.run(desired, cancel).await;
+    drop(slot);
+    outcome
+}
+
+/// A signal from a worker's helper tasks to its supervisor.
+#[derive(Debug)]
+enum Signal {
+    /// ffmpeg stopped reading its stdin.
+    Stall,
+    /// A rendition socket was not connected in time, or accept failed.
+    NoConnection(String),
+}
+
+/// Everything one worker run needs.
+struct WorkerRun<'a> {
+    inner: &'a Arc<Inner>,
+    shared: &'a Arc<Shared>,
+    want: &'a Arc<Desired>,
+    program: PathBuf,
+    cmd: FfmpegCommand,
+    paths: Vec<PathBuf>,
+    dir: PathBuf,
+    renditions: Arc<Vec<Arc<RenditionSlot>>>,
+    view: SourceView,
+    facts: SourceFacts,
+}
+
+/// Why the watch loop of a running worker ended.
+#[derive(Debug)]
+enum Stop {
+    Cancelled,
+    Planned(&'static str),
+    Failed(String),
+}
+
+impl WorkerRun<'_> {
+    async fn run(
+        self,
+        desired: &mut watch::Receiver<Arc<Desired>>,
+        cancel: &CancellationToken,
+    ) -> Outcome {
+        let inner = self.inner;
+        let shared = self.shared;
+        let timing = inner.timing;
+
+        // Listeners first: ffmpeg connects as soon as it opens its outputs.
+        if let Err(e) = create_private_dir(&self.dir) {
+            return self.cleanup_failed(format!("cannot create {}: {e}", self.dir.display()));
+        }
+        let mut listeners = Vec::new();
+        for path in &self.paths {
+            let _ = std::fs::remove_file(path);
+            match UnixListener::bind(path) {
+                Ok(l) => listeners.push(l),
+                Err(e) => {
+                    return self
+                        .cleanup_failed(format!("cannot listen on {}: {e}", path.display()));
+                }
+            }
+        }
+
+        let request = LaunchRequest {
+            program: self.program.clone(),
+            args: self.cmd.args.clone(),
+            outputs: self.paths.clone(),
+            nice: self.want.settings.nice,
+        };
+        let rx = self.view.bus.subscribe();
+        let mut process = match inner.launcher.launch(&request) {
+            Ok(p) => p,
+            Err(LaunchError::NotFound(p)) => {
+                self.remove_dir();
+                return Outcome::Unavailable(format!("{p} not found"));
+            }
+            Err(e) => return self.cleanup_failed(e.to_string()),
+        };
+        shared.stats.starts.inc();
+        let started = Instant::now();
+        let started_ms = now_ms();
+        {
+            let mut cell = shared.status.lock();
+            cell.pid = process.id();
+            cell.started_ms = Some(started_ms);
+            cell.progress = None;
+            cell.command = self.cmd.args.clone();
+            cell.notes = transcoder_notes(self.want);
+            cell.rendition_info = self
+                .cmd
+                .renditions
+                .iter()
+                .map(|r| {
+                    (
+                        r.id.clone(),
+                        r.encoder.map(str::to_owned),
+                        r.notes.iter().map(note_text).collect(),
+                    )
+                })
+                .collect();
+        }
+        shared.set_state(
+            TranscoderState::Starting,
+            Some("waiting for ffmpeg to deliver".into()),
+        );
+        tracing::info!(transcoder = %shared.id, pid = ?process.id(), "transcoder worker started");
+
+        // Helper tasks; they end with `token` (also when this future is dropped).
+        let token = cancel.child_token();
+        let _stop_helpers = token.clone().drop_guard();
+        let mut tasks = JoinSet::new();
+        let (sig_tx, mut sig_rx) = mpsc::channel::<Signal>(8);
+        let permanent: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let last_input = Arc::new(AtomicU64::new(0));
+        if let Some(stdin) = process.take_stdin() {
+            let (queue_tx, queue_rx) = mpsc::channel::<TsChunk>(FEED_QUEUE);
+            tasks.spawn(pump(
+                rx,
+                self.view.psi.clone(),
+                queue_tx,
+                Arc::clone(shared),
+                token.clone(),
+            ));
+            tasks.spawn(write_stdin(
+                queue_rx,
+                stdin,
+                Arc::clone(shared),
+                Arc::clone(&last_input),
+                timing.stdin_stall,
+                sig_tx.clone(),
+                token.clone(),
+            ));
+        }
+        // The stderr reader gets its own handle: after the exit it may drain the last lines
+        // (usually the reason) before it is stopped.
+        let mut stderr_task = process.take_stderr().map(|stderr| {
+            tokio::spawn(read_stderr(
+                stderr,
+                Arc::clone(shared),
+                Arc::clone(&permanent),
+                token.clone(),
+            ))
+        });
+        for ((slot, listener), path) in self.renditions.iter().zip(listeners).zip(&self.paths) {
+            tasks.spawn(read_rendition(
+                listener,
+                slot.bus.clone(),
+                Arc::clone(&slot.stats),
+                slot.id.clone(),
+                path.clone(),
+                timing.accept_timeout,
+                sig_tx.clone(),
+                token.clone(),
+            ));
+        }
+        drop(sig_tx);
+
+        let stop = self
+            .watch(
+                &mut *process,
+                desired,
+                cancel,
+                &mut sig_rx,
+                started,
+                started_ms,
+                &last_input,
+            )
+            .await;
+
+        // Stop: SIGTERM, grace, SIGKILL, always await.
+        let exit = stop_process(&mut *process, timing.stop_grace).await;
+        if let Some(task) = stderr_task.as_mut()
+            && tokio::time::timeout(STDERR_DRAIN, &mut *task).await.is_ok()
+        {
+            stderr_task = None;
+        }
+        token.cancel();
+        if let Some(task) = stderr_task {
+            let _ = task.await;
+        }
+        tasks.shutdown().await;
+        self.remove_dir();
+        let delivered = self.delivered_since(started_ms);
+        {
+            let mut cell = shared.status.lock();
+            cell.pid = None;
+        }
+        let ran_for = started.elapsed();
+        match stop {
+            Stop::Cancelled => {
+                tracing::info!(transcoder = %shared.id, "transcoder worker stopped");
+                Outcome::Cancelled
+            }
+            Stop::Planned(why) => {
+                tracing::info!(transcoder = %shared.id, "transcoder worker stopped: {why}");
+                if delivered && why != "no demand" {
+                    shared.set_state(TranscoderState::Starting, Some(why.into()));
+                }
+                Outcome::Planned
+            }
+            Stop::Failed(reason) => {
+                let reason = match exit {
+                    Some(info) if reason.starts_with("ffmpeg exited") => {
+                        format!("ffmpeg exited ({info}){}", last_line_suffix(shared))
+                    }
+                    _ => reason,
+                };
+                let permanent = permanent
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
+                match permanent {
+                    Some(line) if !delivered => Outcome::Permanent(line),
+                    _ => Outcome::Failed {
+                        reason,
+                        ran_for,
+                        delivered,
+                    },
+                }
+            }
+        }
+    }
+
+    /// Watches the running worker until something ends the run.
+    #[allow(clippy::too_many_arguments)]
+    async fn watch(
+        &self,
+        process: &mut dyn WorkerProcess,
+        desired: &mut watch::Receiver<Arc<Desired>>,
+        cancel: &CancellationToken,
+        signals: &mut mpsc::Receiver<Signal>,
+        started: Instant,
+        started_ms: u64,
+        last_input: &AtomicU64,
+    ) -> Stop {
+        let inner = self.inner;
+        let shared = self.shared;
+        let timing = inner.timing;
+        let mut ticker = tokio::time::interval(timing.tick);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut running = false;
+        let mut no_demand_since: Option<Instant> = None;
+        let mut slow_since: Option<Instant> = None;
+        let mut slow_raised = false;
+        let mut last_check = Instant::now();
+        loop {
+            tokio::select! {
+                () = cancel.cancelled() => return Stop::Cancelled,
+                exit = process.wait() => {
+                    return match exit {
+                        Ok(_) => Stop::Failed("ffmpeg exited".into()),
+                        Err(e) => Stop::Failed(format!("cannot wait for ffmpeg: {e}")),
+                    };
+                }
+                signal = signals.recv() => match signal {
+                    Some(Signal::Stall) => {
+                        shared.stats.stdin_stalls.inc();
+                        return Stop::Failed(format!(
+                            "ffmpeg stopped reading its input for {} ms",
+                            timing.stdin_stall.as_millis()
+                        ));
+                    }
+                    Some(Signal::NoConnection(why)) => return Stop::Failed(why),
+                    // Every helper has ended; the exit is about to show.
+                    None => tokio::time::sleep(timing.tick).await,
+                },
+                r = desired.changed() => {
+                    if r.is_err() {
+                        return Stop::Cancelled;
+                    }
+                    if **desired.borrow() != **self.want {
+                        return Stop::Planned("the configuration changed");
+                    }
+                }
+                () = shared.restart.notified() => return Stop::Planned("restart requested"),
+                () = shared.demand.notified() => {}
+                _ = ticker.tick() => {}
+            }
+            let now = now_ms();
+
+            // Running once a rendition delivered.
+            if !running && self.delivered_since(started_ms) {
+                running = true;
+                shared.set_state(TranscoderState::Running, None);
+                tracing::info!(transcoder = %shared.id, "transcoder running");
+                inner.emit(
+                    StreamEventKind::TranscoderUp,
+                    &self.want.source,
+                    &shared.id,
+                    "the transcoder delivers".into(),
+                );
+            }
+
+            // Demand and linger.
+            if shared.demand() == 0 {
+                let since = *no_demand_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= timing.linger {
+                    return Stop::Planned("no demand");
+                }
+            } else {
+                no_demand_since = None;
+            }
+
+            // Watchdogs. Input "flows" when a chunk was written within the last second.
+            let input = last_input.load(Ordering::Relaxed);
+            let input_flows = input > 0 && now.saturating_sub(input) <= 1000;
+            let reference = self.last_output().max(started_ms);
+            if input_flows
+                && now.saturating_sub(reference) >= millis(timing.output_watchdog)
+                && started.elapsed() >= timing.output_watchdog
+            {
+                shared.stats.output_stalls.inc();
+                return Stop::Failed(format!(
+                    "no output for {} s while input flows",
+                    timing.output_watchdog.as_secs_f32()
+                ));
+            }
+            if now.saturating_sub(input.max(started_ms)) >= millis(timing.source_idle) {
+                return Stop::Planned("the source stream delivers nothing");
+            }
+
+            // Once a second: the source and its facts, the keep-awake of on-demand sources.
+            if last_check.elapsed() >= Duration::from_secs(1) {
+                last_check = Instant::now();
+                inner.sources.keep_awake(&self.want.source);
+                match inner.sources.lookup(&self.want.source) {
+                    None => return Stop::Planned("the source stream is gone"),
+                    Some(view) => {
+                        if !view.bus.same_bus(&self.view.bus) {
+                            return Stop::Planned("the source stream was rebuilt");
+                        }
+                        if let Some(facts) = view.facts
+                            && facts != self.facts
+                        {
+                            return Stop::Planned("the tracks of the source changed");
+                        }
+                    }
+                }
+            }
+
+            // Speed.
+            let speed = shared.status.lock().progress.as_ref().and_then(|p| p.speed);
+            match speed {
+                Some(s) if running && s < timing.slow_speed => {
+                    let since = *slow_since.get_or_insert_with(Instant::now);
+                    if !slow_raised && since.elapsed() >= timing.slow_after {
+                        slow_raised = true;
+                        tracing::warn!(transcoder = %shared.id, speed = s, "transcoder is slower than real time");
+                        inner.emit(
+                            StreamEventKind::TranscoderSlow,
+                            &self.want.source,
+                            &shared.id,
+                            format!("speed {s:.2}x for {} s", timing.slow_after.as_secs()),
+                        );
+                    }
+                }
+                Some(_) => {
+                    slow_since = None;
+                    slow_raised = false;
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// The latest output of any rendition, Unix milliseconds.
+    fn last_output(&self) -> u64 {
+        self.renditions
+            .iter()
+            .map(|r| r.stats.last_output_ms.load(Ordering::Relaxed))
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn delivered_since(&self, started_ms: u64) -> bool {
+        self.last_output() >= started_ms && self.last_output() > 0
+    }
+
+    fn remove_dir(&self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+
+    fn cleanup_failed(&self, reason: String) -> Outcome {
+        self.remove_dir();
+        Outcome::Failed {
+            reason,
+            ran_for: Duration::ZERO,
+            delivered: false,
+        }
+    }
+}
+
+fn millis(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// `": <last stderr line>"`, or nothing.
+fn last_line_suffix(shared: &Shared) -> String {
+    shared
+        .status
+        .lock()
+        .log
+        .back()
+        .map(|l| format!(": {}", l.text))
+        .unwrap_or_default()
+}
+
+/// Notes about the whole transcoder for the status.
+fn transcoder_notes(want: &Desired) -> Vec<String> {
+    use gammity_config::model::HwKind;
+    let mut notes = Vec::new();
+    if let Ok(r) = &want.resolved
+        && !matches!(r.hw, HwKind::Auto | HwKind::None)
+    {
+        notes.push(format!(
+            "hw {:?} is not available yet: the transcoder runs on the CPU",
+            r.hw
+        ));
+    }
+    notes
+}
+
+fn note_text(note: &BuildNote) -> String {
+    match note {
+        BuildNote::SubtitlesDropped { pid, reason } => match pid {
+            Some(pid) => format!("subtitle PID {pid} dropped: {reason}"),
+            None => format!("subtitles dropped: {reason}"),
+        },
+        BuildNote::PrivateAudio { codec } => {
+            format!("audio {codec:?} has no MPEG-TS stream type: ffmpeg writes it as private data")
+        }
+        BuildNote::DataAsPrivateStream { pid } => {
+            let what = pid.map_or_else(|| "data tracks".to_owned(), |p| format!("data PID {p}"));
+            format!(
+                "{what} copied as a private PES stream: SCTE-35 cues keep their bytes but lose \
+                 their signalling and are not re-timed to the encoded video"
+            )
+        }
+    }
+}
+
+/// SIGTERM, up to `grace` for the exit, then SIGKILL; always awaits the child. Returns how it
+/// ended, if that could be read.
+async fn stop_process(
+    process: &mut dyn WorkerProcess,
+    grace: Duration,
+) -> Option<crate::worker::ExitInfo> {
+    process.terminate();
+    if let Ok(r) = tokio::time::timeout(grace, process.wait()).await {
+        return r.ok();
+    }
+    process.kill();
+    process.wait().await.ok()
+}
+
+/// Reads the source stream's bus and queues chunks for ffmpeg without ever waiting: the
+/// stream bus must never be held up by a slow worker.
+async fn pump(
+    mut rx: BusRx,
+    psi: Vec<TsChunk>,
+    queue: mpsc::Sender<TsChunk>,
+    shared: Arc<Shared>,
+    token: CancellationToken,
+) {
+    for chunk in psi {
+        if queue.try_send(chunk).is_err() {
+            break;
+        }
+    }
+    loop {
+        let r = tokio::select! {
+            () = token.cancelled() => return,
+            r = rx.recv() => r,
+        };
+        match r {
+            Ok(chunk) => match queue.try_send(chunk) {
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Full(_)) => shared.stats.input_dropped.inc(),
+                Err(mpsc::error::TrySendError::Closed(_)) => return,
+            },
+            Err(RecvError::Lagged(n)) => shared.stats.input_lagged.add(n),
+            Err(RecvError::Closed) => return,
+        }
+    }
+}
+
+/// Writes the queue to ffmpeg's stdin. A write that does not finish within `stall` means
+/// ffmpeg stopped reading.
+async fn write_stdin(
+    mut queue: mpsc::Receiver<TsChunk>,
+    mut stdin: crate::worker::WorkerStdin,
+    shared: Arc<Shared>,
+    last_input: Arc<AtomicU64>,
+    stall: Duration,
+    signals: mpsc::Sender<Signal>,
+    token: CancellationToken,
+) {
+    loop {
+        let chunk = tokio::select! {
+            () = token.cancelled() => return,
+            c = queue.recv() => match c {
+                Some(c) => c,
+                None => return,
+            },
+        };
+        let write = tokio::select! {
+            () = token.cancelled() => return,
+            w = tokio::time::timeout(stall, stdin.write_all(chunk.data())) => w,
+        };
+        match write {
+            Ok(Ok(())) => {
+                let now = now_ms();
+                last_input.store(now, Ordering::Relaxed);
+                shared.stats.last_input_ms.store(now, Ordering::Relaxed);
+                shared.stats.input_chunks.inc();
+                shared
+                    .stats
+                    .input_bytes
+                    .add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
+            }
+            // The pipe broke: ffmpeg is exiting, which the supervisor sees.
+            Ok(Err(_)) => return,
+            Err(_) => {
+                let _ = signals.try_send(Signal::Stall);
+                return;
+            }
+        }
+    }
+}
+
+/// Reads ffmpeg's stderr: progress blocks into the status, other lines into the kept log
+/// (and the process log, at a limited rate).
+async fn read_stderr(
+    stderr: crate::worker::WorkerStderr,
+    shared: Arc<Shared>,
+    permanent: Arc<Mutex<Option<String>>>,
+    token: CancellationToken,
+) {
+    let mut lines = LineReader::new(stderr);
+    let mut parser = crate::stats::ProgressParser::default();
+    let mut window = Instant::now();
+    let mut logged = 0_u32;
+    let mut suppressed = 0_u32;
+    loop {
+        let line = tokio::select! {
+            () = token.cancelled() => return,
+            l = lines.next_line() => l,
+        };
+        let Ok(Some(line)) = line else { return };
+        match parser.line(&line) {
+            Some(Some(progress)) => store_progress(&shared, progress),
+            Some(None) => {}
+            None => {
+                if crate::worker::is_permanent_error(&line) {
+                    let mut p = permanent.lock().unwrap_or_else(PoisonError::into_inner);
+                    if p.is_none() {
+                        *p = Some(line.clone());
+                    }
+                }
+                if window.elapsed() >= LOG_WINDOW {
+                    if suppressed > 0 {
+                        tracing::warn!(transcoder = %shared.id, suppressed, "ffmpeg lines not logged (rate limit)");
+                    }
+                    window = Instant::now();
+                    logged = 0;
+                    suppressed = 0;
+                }
+                if logged < LOG_BURST {
+                    logged += 1;
+                    tracing::warn!(transcoder = %shared.id, "ffmpeg: {line}");
+                } else {
+                    suppressed += 1;
+                }
+                shared.status.lock().push_line(line);
+            }
+        }
+    }
+}
+
+fn store_progress(shared: &Shared, progress: Progress) {
+    shared.status.lock().progress = Some(progress);
+}
+
+/// Accepts ffmpeg's connection on one rendition socket and publishes what it writes.
+#[allow(clippy::too_many_arguments)]
+async fn read_rendition(
+    listener: UnixListener,
+    bus: BusTx,
+    stats: Arc<RenditionStats>,
+    id: String,
+    path: PathBuf,
+    accept_timeout: Duration,
+    signals: mpsc::Sender<Signal>,
+    token: CancellationToken,
+) {
+    let accepted = tokio::select! {
+        () = token.cancelled() => return,
+        a = tokio::time::timeout(accept_timeout, listener.accept()) => a,
+    };
+    let mut stream = match accepted {
+        Ok(Ok((stream, _))) => stream,
+        Ok(Err(e)) => {
+            let _ = signals.try_send(Signal::NoConnection(format!(
+                "accept on {} failed: {e}",
+                path.display()
+            )));
+            return;
+        }
+        Err(_) => {
+            let _ = signals.try_send(Signal::NoConnection(format!(
+                "ffmpeg did not connect rendition {id:?} within {} s",
+                accept_timeout.as_secs_f32()
+            )));
+            return;
+        }
+    };
+    drop(listener);
+    let mut aligner = TsAligner::new();
+    let mut buf = BytesMut::with_capacity(READ_BUF);
+    let mut dropped = 0_u64;
+    loop {
+        if buf.capacity() - buf.len() < READ_BUF / 4 {
+            buf.reserve(READ_BUF);
+        }
+        let n = tokio::select! {
+            () = token.cancelled() => return,
+            n = stream.read_buf(&mut buf) => n,
+        };
+        match n {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        let data: Bytes = buf.split().freeze();
+        let recv = Instant::now();
+        aligner.push(&data, |run| {
+            let bytes = match run {
+                Aligned::Input { offset, packets } => data.slice(offset..offset + packets.len()),
+                Aligned::Carried(carried) => Bytes::copy_from_slice(carried),
+            };
+            let len = bytes.len();
+            stats.chunks.inc();
+            stats.bytes.add(u64::try_from(len).unwrap_or(u64::MAX));
+            bus.send(TsChunk::new_unchecked(bytes, recv));
+        });
+        stats.touch(now_ms());
+        let now_dropped = aligner.dropped_bytes();
+        if now_dropped > dropped {
+            stats.dropped_bytes.add(now_dropped - dropped);
+            dropped = now_dropped;
+        }
+    }
+}
+
+impl fmt::Display for TranscoderState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn socket_paths_fit_even_for_a_long_data_dir() {
+        let short = socket_base(Path::new("/var/lib/gammity"));
+        assert_eq!(short, Path::new("/var/lib/gammity/run/transcode"));
+        let worst = socket_path(&short, u64::MAX, 999);
+        assert!(worst.as_os_str().len() <= MAX_SOCKET_PATH);
+
+        let long = format!("/srv/{}", "d".repeat(120));
+        let base = socket_base(Path::new(&long));
+        assert!(!base.starts_with(&long));
+        let worst = socket_path(&base, u64::MAX, 999);
+        assert!(
+            worst.as_os_str().len() <= MAX_SOCKET_PATH,
+            "{}",
+            worst.display()
+        );
+        // Stable for the same data directory, different for another.
+        assert_eq!(base, socket_base(Path::new(&long)));
+        assert_ne!(base, socket_base(Path::new(&format!("{long}x"))));
+    }
+}

@@ -106,6 +106,8 @@ struct Inner {
     quality: OnceLock<QualityRegistry>,
     /// The DVR archive writer, once the server has set it up.
     dvr: OnceLock<gammity_dvr::DvrHandle>,
+    /// The transcoders, once the server has set them up.
+    transcoders: OnceLock<gammity_transcode::TranscoderManager>,
     /// Decoded PSI/SI trees of the multiplexes, by id, with the revision they were made from.
     mux_trees: Mutex<HashMap<String, (u64, Arc<PsiDetail>)>>,
     /// The result of the background update check (`settings.update_check`).
@@ -137,6 +139,7 @@ impl StatsHub {
                 cas: OnceLock::new(),
                 quality: OnceLock::new(),
                 dvr: OnceLock::new(),
+                transcoders: OnceLock::new(),
                 mux_trees: Mutex::new(HashMap::new()),
                 update: Mutex::new(None),
             }),
@@ -171,6 +174,17 @@ impl StatsHub {
     /// handle set counts.
     pub fn set_dvr(&self, dvr: gammity_dvr::DvrHandle) {
         let _ = self.inner.dvr.set(dvr);
+    }
+
+    /// Lets the API show and restart the transcoders. Only the first manager set counts.
+    pub fn set_transcoders(&self, transcoders: gammity_transcode::TranscoderManager) {
+        let _ = self.inner.transcoders.set(transcoders);
+    }
+
+    /// The manager set with [`StatsHub::set_transcoders`].
+    #[must_use]
+    pub fn transcoders(&self) -> Option<&gammity_transcode::TranscoderManager> {
+        self.inner.transcoders.get()
     }
 
     /// The registry set with [`StatsHub::set_quality`].

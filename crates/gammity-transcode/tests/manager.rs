@@ -1,0 +1,568 @@
+//! State machine tests of the transcoder manager with the fake worker (no ffmpeg needed).
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use gammity_config::{model::Config, parse_value};
+use gammity_core::{BusTx, RecvError, RestartPolicy, StreamEventKind, StreamEvents};
+use gammity_transcode::testing::{self, FakeLauncher, FakeMode, TestSources};
+use gammity_transcode::{ManagerOptions, Timing, TranscoderManager, TranscoderState};
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+
+fn timing() -> Timing {
+    Timing {
+        linger: Duration::from_millis(300),
+        accept_timeout: Duration::from_millis(700),
+        stdin_stall: Duration::from_millis(400),
+        output_watchdog: Duration::from_millis(900),
+        source_idle: Duration::from_millis(900),
+        backoff: RestartPolicy {
+            initial: Duration::from_millis(100),
+            max: Duration::from_millis(400),
+            reset_after: Duration::from_secs(30),
+        },
+        retry_failed: Duration::from_millis(600),
+        stop_grace: Duration::from_millis(300),
+        slow_after: Duration::from_millis(600),
+        slow_speed: 0.95,
+        tick: Duration::from_millis(40),
+    }
+}
+
+fn transcoder(id: &str, bitrate: u32) -> Value {
+    json!({
+        "id": id,
+        "source": "src",
+        "renditions": [
+            { "id": "hd", "video": { "codec": "h264", "height": 720, "bitrate_kbps": bitrate } },
+            { "id": "sd", "video": { "codec": "h264", "height": 360, "bitrate_kbps": 800 } }
+        ]
+    })
+}
+
+fn config(transcoders: &[Value], max_processes: u32) -> Config {
+    parse_value(&json!({
+        "version": 1,
+        "settings": { "transcoding": { "max_processes": max_processes } },
+        "streams": [{
+            "id": "src",
+            "inputs": [{ "id": "i", "type": "udp", "address": "239.255.1.1", "port": 5000 }],
+            "outputs": [{ "id": "o", "type": "http_ts" }]
+        }],
+        "transcoders": transcoders
+    }))
+    .unwrap()
+}
+
+static RIGS: AtomicUsize = AtomicUsize::new(0);
+
+struct Rig {
+    mgr: TranscoderManager,
+    launcher: FakeLauncher,
+    sources: Arc<TestSources>,
+    bus: BusTx,
+    pump: CancellationToken,
+    events: tokio::sync::broadcast::Receiver<gammity_core::StreamEvent>,
+    data_dir: PathBuf,
+}
+
+impl Rig {
+    fn new(mode: FakeMode, timing: Timing) -> Self {
+        let launcher = FakeLauncher::new(mode);
+        let sources = TestSources::new();
+        let bus = sources.add("src", Some(testing::facts()));
+        let events = StreamEvents::new();
+        let rx = events.subscribe();
+        let mut opts = ManagerOptions::new(sources.clone(), TaskTracker::new());
+        opts.launcher = Arc::new(launcher.clone());
+        opts.events = Some(events);
+        opts.timing = timing;
+        opts.capabilities = Some(Arc::new(testing::capabilities()));
+        let mgr = TranscoderManager::new(opts);
+        let n = RIGS.fetch_add(1, Ordering::Relaxed);
+        let data_dir = std::env::temp_dir().join(format!("gmt-{}-{n}", std::process::id()));
+        let pump = CancellationToken::new();
+        testing::pump(bus.clone(), Duration::from_millis(5), pump.clone());
+        Self {
+            mgr,
+            launcher,
+            sources,
+            bus,
+            pump,
+            events: rx,
+            data_dir,
+        }
+    }
+
+    fn apply(&self, config: &Config) {
+        self.mgr.apply(config, &self.data_dir);
+    }
+
+    fn state(&self, id: &str) -> TranscoderState {
+        self.mgr.status(id).unwrap().state
+    }
+
+    async fn until(&self, what: &str, mut f: impl FnMut(&Self) -> bool) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        while !f(self) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for {what}: {:#?}",
+                self.mgr.list()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    fn kinds(&mut self) -> Vec<StreamEventKind> {
+        let mut out = Vec::new();
+        while let Ok(e) = self.events.try_recv() {
+            out.push(e.kind);
+        }
+        out
+    }
+
+    async fn finish(self) {
+        self.pump.cancel();
+        self.mgr.shutdown().await;
+        self.until_live_zero().await;
+        let _ = std::fs::remove_dir_all(&self.data_dir);
+    }
+
+    async fn until_live_zero(&self) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while self.launcher.live() > 0 {
+            assert!(tokio::time::Instant::now() < deadline, "fake workers left");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn demand_starts_the_worker_and_the_linger_stops_it() {
+    let rig = Rig::new(FakeMode::Echo, timing());
+    rig.apply(&config(&[transcoder("t1", 3000)], 8));
+    rig.until("idle", |r| r.state("t1") == TranscoderState::Idle)
+        .await;
+    assert!(rig.launcher.launches().is_empty(), "no demand, no worker");
+
+    let mut lease = rig.mgr.subscribe("t1", "sd").unwrap();
+    rig.until("running", |r| r.state("t1") == TranscoderState::Running)
+        .await;
+    // The echo worker copies the source to every rendition.
+    let chunk = tokio::time::timeout(Duration::from_secs(5), lease.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(chunk.data()[0], 0x47);
+    let launch = rig.launcher.launches().pop().unwrap();
+    assert_eq!(launch.outputs.len(), 2);
+    assert!(launch.args.iter().any(|a| a == "pipe:0"));
+    for p in &launch.outputs {
+        assert!(p.as_os_str().len() <= gammity_transcode::command::MAX_SOCKET_PATH);
+    }
+    let status = rig.mgr.status("t1").unwrap();
+    assert_eq!(status.renditions[1].subscribers, 1);
+    assert!(status.pid.is_some());
+    assert!(status.stats.input_chunks > 0);
+
+    drop(lease);
+    rig.until("idle after the linger", |r| {
+        r.state("t1") == TranscoderState::Idle && r.launcher.live() == 0
+    })
+    .await;
+    // The socket directory of the run is gone.
+    for p in &launch.outputs {
+        assert!(!p.parent().unwrap().exists(), "{}", p.display());
+    }
+    assert_eq!(rig.mgr.processes(), 0);
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_crash_restarts_after_a_backoff_and_a_kill_recovers() {
+    let mut rig = Rig::new(FakeMode::Echo, timing());
+    rig.launcher.push(FakeMode::Exit(1));
+    rig.apply(&config(&[transcoder("t1", 3000)], 8));
+    let _lease = rig.mgr.subscribe("t1", "hd").unwrap();
+    rig.until("running after the crash", |r| {
+        r.state("t1") == TranscoderState::Running
+    })
+    .await;
+    let status = rig.mgr.status("t1").unwrap();
+    assert_eq!(status.stats.failures, 1);
+    assert_eq!(status.restarts, 1);
+    assert!(status.log.iter().any(|l| l.text.contains("fake: exiting")));
+
+    // `kill -9` of the running worker.
+    rig.kinds();
+    rig.launcher.kill_all();
+    rig.until("a second failure", |r| {
+        r.mgr.status("t1").unwrap().stats.failures == 2
+    })
+    .await;
+    rig.until("running again", |r| {
+        r.state("t1") == TranscoderState::Running
+    })
+    .await;
+    let kinds = rig.kinds();
+    assert!(
+        kinds.contains(&StreamEventKind::TranscoderDown),
+        "{kinds:?}"
+    );
+    assert!(kinds.contains(&StreamEventKind::TranscoderUp), "{kinds:?}");
+    assert_eq!(rig.launcher.live(), 1);
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hanging_worker_is_restarted_by_the_output_watchdog() {
+    let rig = Rig::new(FakeMode::Hang, timing());
+    rig.apply(&config(&[transcoder("t1", 3000)], 8));
+    let _lease = rig.mgr.subscribe("t1", "hd").unwrap();
+    // The stall is counted when it is detected, the failure once the worker is stopped.
+    rig.until("an output stall and the failure", |r| {
+        let stats = r.mgr.status("t1").unwrap().stats;
+        stats.output_stalls >= 1 && stats.failures >= 1
+    })
+    .await;
+    rig.launcher.set_default(FakeMode::Echo);
+    rig.until("running", |r| r.state("t1") == TranscoderState::Running)
+        .await;
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_that_stops_reading_its_input_is_killed() {
+    let rig = Rig::new(FakeMode::Slow, timing());
+    rig.apply(&config(&[transcoder("t1", 3000)], 8));
+    let _lease = rig.mgr.subscribe("t1", "hd").unwrap();
+    rig.until("a stdin stall", |r| {
+        r.mgr.status("t1").unwrap().stats.stdin_stalls >= 1
+    })
+    .await;
+    // The source bus was never held up: the feeder dropped what ffmpeg could not take.
+    assert_eq!(rig.bus.stats().lagged_chunks.get(), 0);
+    rig.until("backoff or a new start", |r| {
+        matches!(
+            r.state("t1"),
+            TranscoderState::Backoff | TranscoderState::Starting
+        )
+    })
+    .await;
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_missing_binary_makes_the_transcoder_unavailable() {
+    let rig = Rig::new(FakeMode::Echo, timing());
+    rig.launcher.set_missing(true);
+    rig.apply(&config(&[transcoder("t1", 3000)], 8));
+    let _lease = rig.mgr.subscribe("t1", "hd").unwrap();
+    rig.until("unavailable", |r| {
+        r.state("t1") == TranscoderState::Unavailable
+    })
+    .await;
+    assert!(
+        rig.mgr
+            .status("t1")
+            .unwrap()
+            .reason
+            .unwrap()
+            .contains("not found")
+    );
+    rig.launcher.set_missing(false);
+    // Retried after `retry_failed`.
+    rig.until("running", |r| r.state("t1") == TranscoderState::Running)
+        .await;
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_device_error_is_a_permanent_failure_retried_later() {
+    let rig = Rig::new(FakeMode::DeviceError, timing());
+    rig.apply(&config(&[transcoder("t1", 3000)], 8));
+    let _lease = rig.mgr.subscribe("t1", "hd").unwrap();
+    rig.until("failed", |r| r.state("t1") == TranscoderState::Failed)
+        .await;
+    let status = rig.mgr.status("t1").unwrap();
+    assert!(status.reason.unwrap().contains("libcuda"));
+    assert!(status.retry_at_ms.is_some());
+    let before = rig.launcher.launches().len();
+    rig.launcher.set_default(FakeMode::Echo);
+    // A restart request does not wait for the retry time.
+    assert!(rig.mgr.restart("t1"));
+    rig.until("running", |r| r.state("t1") == TranscoderState::Running)
+        .await;
+    assert!(rig.launcher.launches().len() > before);
+    assert!(!rig.mgr.restart("nope"));
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workers_beyond_max_processes_are_queued() {
+    let rig = Rig::new(FakeMode::Echo, timing());
+    rig.apply(&config(
+        &[transcoder("t1", 3000), transcoder("t2", 3000)],
+        1,
+    ));
+    let first = rig.mgr.subscribe("t1", "hd").unwrap();
+    rig.until("t1 running", |r| r.state("t1") == TranscoderState::Running)
+        .await;
+    let _second = rig.mgr.subscribe("t2", "hd").unwrap();
+    rig.until("t2 queued", |r| r.state("t2") == TranscoderState::Queued)
+        .await;
+    assert_eq!(rig.mgr.processes(), 1);
+    drop(first);
+    rig.until("t2 running", |r| r.state("t2") == TranscoderState::Running)
+        .await;
+    assert_eq!(rig.state("t1"), TranscoderState::Idle);
+    assert_eq!(rig.mgr.processes(), 1);
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_config_change_restarts_the_worker_and_the_rendition_bus_stays() {
+    let rig = Rig::new(FakeMode::Echo, timing());
+    rig.apply(&config(&[transcoder("t1", 3000)], 8));
+    let mut lease = rig.mgr.subscribe("t1", "hd").unwrap();
+    rig.until("running", |r| r.state("t1") == TranscoderState::Running)
+        .await;
+    assert_eq!(rig.launcher.launches().len(), 1);
+    rig.apply(&config(&[transcoder("t1", 2500)], 8));
+    rig.until("a second launch", |r| r.launcher.launches().len() == 2)
+        .await;
+    let launches = rig.launcher.launches();
+    assert!(launches[1].args.iter().any(|a| a.contains("2500")));
+    assert!(!launches[1].args.iter().any(|a| a.contains("3000")));
+    // The same lease keeps receiving.
+    rig.until("running", |r| r.state("t1") == TranscoderState::Running)
+        .await;
+    let next = tokio::time::timeout(Duration::from_secs(5), lease.recv()).await;
+    assert!(
+        matches!(next, Ok(Ok(_) | Err(RecvError::Lagged(_)))),
+        "{next:?}"
+    );
+    // An unchanged config does not restart anything.
+    rig.apply(&config(&[transcoder("t1", 2500)], 8));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(rig.launcher.launches().len(), 2);
+
+    // Removing the transcoder closes the lease.
+    rig.apply(&config(&[], 8));
+    let end = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match lease.recv().await {
+                Err(RecvError::Closed) => break,
+                _ => continue,
+            }
+        }
+    })
+    .await;
+    assert!(end.is_ok(), "the lease saw the removal");
+    assert!(rig.mgr.status("t1").is_none());
+    rig.until_live_zero().await;
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_source_going_off_air_stops_the_worker_until_it_is_back() {
+    let rig = Rig::new(FakeMode::Echo, timing());
+    rig.apply(&config(&[transcoder("t1", 3000)], 8));
+    let _lease = rig.mgr.subscribe("t1", "hd").unwrap();
+    rig.until("running", |r| r.state("t1") == TranscoderState::Running)
+        .await;
+    // Off air: no data and no facts.
+    rig.pump.cancel();
+    rig.sources.set_facts("src", None);
+    rig.until("waiting for the source", |r| {
+        let s = r.mgr.status("t1").unwrap();
+        s.state == TranscoderState::Starting
+            && s.reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("waiting for the source")
+            && r.launcher.live() == 0
+    })
+    .await;
+    assert!(rig.sources.awake_calls("src") > 0);
+    let launches = rig.launcher.launches().len();
+    // Back on air.
+    rig.sources.set_facts("src", Some(testing::facts()));
+    let pump = CancellationToken::new();
+    testing::pump(rig.bus.clone(), Duration::from_millis(5), pump.clone());
+    rig.until("running again", |r| {
+        r.state("t1") == TranscoderState::Running
+    })
+    .await;
+    assert_eq!(rig.launcher.launches().len(), launches + 1);
+    pump.cancel();
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn changed_source_tracks_rebuild_the_command() {
+    let rig = Rig::new(FakeMode::Echo, timing());
+    rig.apply(&config(&[transcoder("t1", 3000)], 8));
+    let _lease = rig.mgr.subscribe("t1", "hd").unwrap();
+    rig.until("running", |r| r.state("t1") == TranscoderState::Running)
+        .await;
+    let mut facts = testing::facts();
+    if let Some(t) = facts.tracks.as_mut() {
+        t.audio.push(gammity_transcode::SourceAudio {
+            pid: 300,
+            language: Some("deu".into()),
+            channels: Some(2),
+        });
+    }
+    rig.sources.set_facts("src", Some(facts));
+    rig.until("a second launch", |r| r.launcher.launches().len() == 2)
+        .await;
+    let args = &rig.launcher.launches()[1].args;
+    assert!(args.iter().any(|a| a == "0:i:300"), "{args:?}");
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_worker_raises_transcoder_slow() {
+    let mut rig = Rig::new(FakeMode::EchoAtSpeed(50), timing());
+    rig.apply(&config(&[transcoder("t1", 3000)], 8));
+    let _lease = rig.mgr.subscribe("t1", "hd").unwrap();
+    rig.until("running", |r| r.state("t1") == TranscoderState::Running)
+        .await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if rig.kinds().contains(&StreamEventKind::TranscoderSlow) {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no transcoder_slow");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let progress = rig.mgr.status("t1").unwrap().progress.unwrap();
+    assert_eq!(progress.speed, Some(0.5));
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_that_ignores_sigterm_is_killed() {
+    let rig = Rig::new(FakeMode::Stubborn, timing());
+    rig.apply(&config(&[transcoder("t1", 3000)], 8));
+    let lease = rig.mgr.subscribe("t1", "hd").unwrap();
+    rig.until("running", |r| r.state("t1") == TranscoderState::Running)
+        .await;
+    drop(lease);
+    rig.until("stopped", |r| {
+        r.state("t1") == TranscoderState::Idle && r.launcher.live() == 0
+    })
+    .await;
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rendition_that_is_never_connected_fails_the_run() {
+    let rig = Rig::new(FakeMode::NoConnect, timing());
+    rig.apply(&config(&[transcoder("t1", 3000)], 8));
+    let _lease = rig.mgr.subscribe("t1", "hd").unwrap();
+    rig.until("a failure", |r| {
+        r.mgr.status("t1").unwrap().stats.failures >= 1
+    })
+    .await;
+    let reason = rig.mgr.status("t1").unwrap().reason.unwrap_or_default();
+    assert!(reason.contains("did not connect"), "{reason}");
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_disabled_transcoder_never_starts() {
+    let rig = Rig::new(FakeMode::Echo, timing());
+    let mut t = transcoder("t1", 3000);
+    t["enabled"] = json!(false);
+    rig.apply(&config(&[t], 8));
+    let _lease = rig.mgr.subscribe("t1", "hd").unwrap();
+    rig.until("disabled", |r| r.state("t1") == TranscoderState::Disabled)
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(rig.launcher.launches().is_empty());
+    assert!(rig.mgr.subscribe("t1", "nope").is_err());
+    assert!(rig.mgr.subscribe("nope", "hd").is_err());
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hundred_cycles_leave_no_worker_and_no_socket() {
+    let mut t = timing();
+    t.linger = Duration::from_millis(10);
+    let rig = Rig::new(FakeMode::Echo, t);
+    rig.apply(&config(&[transcoder("t1", 3000)], 8));
+    for i in 0..100 {
+        let lease = rig.mgr.subscribe("t1", "hd").unwrap();
+        rig.until("running", |r| r.state("t1") == TranscoderState::Running)
+            .await;
+        drop(lease);
+        rig.until("idle", |r| {
+            r.state("t1") == TranscoderState::Idle && r.launcher.live() == 0
+        })
+        .await;
+        assert_eq!(rig.mgr.processes(), 0, "cycle {i}");
+    }
+    assert_eq!(rig.launcher.launches().len(), 100);
+    // Nothing is left in the runtime directory.
+    let base = gammity_transcode::socket_base(&rig.data_dir);
+    let left: Vec<_> = std::fs::read_dir(&base).unwrap().collect();
+    assert!(left.is_empty(), "{left:?}");
+    rig.finish().await;
+    assert!(!base.exists());
+}
+
+/// A source lookup that panics on its first lookup.
+#[derive(Debug)]
+struct Panicky {
+    inner: Arc<TestSources>,
+    calls: AtomicUsize,
+}
+
+impl gammity_transcode::SourceLookup for Panicky {
+    fn lookup(&self, id: &str) -> Option<gammity_transcode::SourceView> {
+        assert!(
+            self.calls.fetch_add(1, Ordering::SeqCst) > 0,
+            "first lookup panics"
+        );
+        self.inner.lookup(id)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_panic_in_a_supervisor_is_contained() {
+    let launcher = FakeLauncher::new(FakeMode::Echo);
+    let sources = TestSources::new();
+    let bus = sources.add("src", Some(testing::facts()));
+    let pump = CancellationToken::new();
+    testing::pump(bus, Duration::from_millis(5), pump.clone());
+    let panicky = Arc::new(Panicky {
+        inner: sources,
+        calls: AtomicUsize::new(0),
+    });
+    let mut opts = ManagerOptions::new(panicky, TaskTracker::new());
+    opts.launcher = Arc::new(launcher.clone());
+    opts.timing = timing();
+    opts.capabilities = Some(Arc::new(testing::capabilities()));
+    let mgr = TranscoderManager::new(opts);
+    let dir = std::env::temp_dir().join(format!("gmt-panic-{}", std::process::id()));
+    mgr.apply(&config(&[transcoder("t1", 3000)], 8), &dir);
+    let _lease = mgr.subscribe("t1", "hd").unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while mgr.status("t1").unwrap().state != TranscoderState::Running {
+        assert!(tokio::time::Instant::now() < deadline, "{:#?}", mgr.list());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(mgr.status("t1").unwrap().stats.panics, 1);
+    pump.cancel();
+    mgr.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}

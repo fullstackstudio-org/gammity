@@ -148,7 +148,12 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         .with_adapters(engine.adapters().clone())
         .with_cas(engine.cas().clone())
         .with_rtmp(engine.rtmp().clone())
-        .with_dvr(engine.dvr().clone());
+        .with_dvr(engine.dvr().clone())
+        .with_transcoders(engine.transcoders().clone());
+    // One capability probe for the API and the workers: a refresh there is what they use.
+    engine
+        .transcoders()
+        .set_probe_cache(api.transcode_probe().clone());
     let mut eit = epg::EitGenerators::new(epg.store().clone(), &tracker, &cancel);
     api.start();
     crate::update_check::spawn(

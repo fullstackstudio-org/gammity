@@ -10,5 +10,6 @@ pub mod logging;
 pub mod mux;
 pub mod rtmp;
 pub mod run;
+pub mod transcode;
 pub mod update_check;
 pub mod wiring;

@@ -833,6 +833,7 @@ dependencies = [
  "gammity-output",
  "gammity-rtmp",
  "gammity-srt",
+ "gammity-transcode",
  "gammity-ts",
  "gammity-update",
  "getrandom 0.4.3",
@@ -1186,12 +1187,19 @@ dependencies = [
 name = "gammity-transcode"
 version = "0.3.0"
 dependencies = [
+ "arc-swap",
+ "async-trait",
+ "bytes",
  "gammity-config",
+ "gammity-core",
+ "gammity-ts",
+ "rustix",
  "schemars",
  "serde",
  "serde_json",
  "thiserror",
  "tokio",
+ "tokio-util",
  "tracing",
 ]
 

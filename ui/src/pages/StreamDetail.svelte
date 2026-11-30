@@ -306,6 +306,9 @@
     rtmp_publish_end: 'Publisher left',
     dvr_disk_full: 'Archive disk full',
     dvr_recording: 'Archive recording',
+    transcoder_down: 'Transcoder down',
+    transcoder_up: 'Transcoder running',
+    transcoder_slow: 'Transcoder slow',
   };
 
   /** Microseconds as milliseconds with one decimal. */

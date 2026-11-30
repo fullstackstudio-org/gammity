@@ -387,6 +387,15 @@ impl ApiState {
         self.clone()
     }
 
+    /// The same state with `GET /transcoders`, `GET /transcoders/{id}`,
+    /// `POST /transcoders/{id}/restart` and the transcoder metrics served from `manager` (the
+    /// engine's).
+    #[must_use]
+    pub fn with_transcoders(&self, manager: gammity_transcode::TranscoderManager) -> Self {
+        self.inner.hub.set_transcoders(manager);
+        self.clone()
+    }
+
     /// The same state with the quality monitoring of `registry` (the engine's) in the stream
     /// rows, the stream status, `GET /streams/{id}/quality` and the metrics.
     #[must_use]

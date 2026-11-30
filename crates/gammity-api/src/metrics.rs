@@ -395,6 +395,9 @@ pub fn render(api: &ApiState) -> String {
     if let Some(rtmp) = api.rtmp() {
         render_rtmp(&rtmp.snapshot(), &mut out);
     }
+    if let Some(transcoders) = api.hub().transcoders() {
+        render_transcoders(&transcoders.list(), transcoders.processes(), &mut out);
+    }
     if let Some(manager) = api.dvr().and_then(gammity_dvr::DvrHandle::get) {
         let config = api.config().config();
         render_dvr(&manager, &config.streams, &mut out);
@@ -448,6 +451,92 @@ fn render_dvr(
         free.add(&[], n);
     }
     for family in [&bytes, &seconds, &dropped, &state, &free] {
+        family.render(out);
+    }
+}
+
+/// Transcoder families. Labels: `transcoder` and `rendition` (ids from the config).
+fn render_transcoders(
+    list: &[gammity_transcode::TranscoderStatus],
+    processes: usize,
+    out: &mut String,
+) {
+    use gammity_transcode::TranscoderState;
+    let mut running = gauge(
+        "gammity_transcoder_processes",
+        "ffmpeg worker processes running right now.",
+    );
+    running.add(&[], processes);
+    let mut state = gauge(
+        "gammity_transcoder_state",
+        "State of the transcoder: 1 for the current state, 0 for the others.",
+    );
+    let mut restarts = counter(
+        "gammity_transcoder_restarts_total",
+        "Worker starts after the first one.",
+    );
+    let mut failures = counter(
+        "gammity_transcoder_failures_total",
+        "Workers that ended without being asked to (exit, crash, stall, watchdog).",
+    );
+    let mut speed = gauge(
+        "gammity_transcoder_speed",
+        "Encoding speed of the running worker relative to real time.",
+    );
+    let mut fps = gauge(
+        "gammity_transcoder_fps",
+        "Encoding frame rate of the running worker.",
+    );
+    let mut dropped = counter(
+        "gammity_transcoder_input_dropped_chunks_total",
+        "Source chunks not written to ffmpeg because it fell behind or the feeder lagged.",
+    );
+    let mut bytes = counter(
+        "gammity_transcoder_rendition_bytes_total",
+        "Bytes ffmpeg delivered on a rendition.",
+    );
+    let mut subscribers = gauge(
+        "gammity_transcoder_rendition_subscribers",
+        "transcode inputs reading a rendition right now.",
+    );
+    for t in list {
+        let l = [("transcoder", t.id.as_str())];
+        for s in TranscoderState::ALL {
+            state.add(
+                &[("transcoder", t.id.as_str()), ("state", s.as_str())],
+                flag(s == t.state),
+            );
+        }
+        restarts.add(&l, t.restarts);
+        failures.add(&l, t.stats.failures);
+        dropped.add(&l, t.stats.input_dropped + t.stats.input_lagged);
+        if t.state == TranscoderState::Running
+            && let Some(p) = &t.progress
+        {
+            if let Some(v) = p.speed {
+                speed.add(&l, format!("{v:.3}"));
+            }
+            if let Some(v) = p.fps {
+                fps.add(&l, format!("{v:.2}"));
+            }
+        }
+        for r in &t.renditions {
+            let rl = [("transcoder", t.id.as_str()), ("rendition", r.id.as_str())];
+            bytes.add(&rl, r.bytes);
+            subscribers.add(&rl, r.subscribers);
+        }
+    }
+    for family in [
+        &running,
+        &state,
+        &restarts,
+        &failures,
+        &speed,
+        &fps,
+        &dropped,
+        &bytes,
+        &subscribers,
+    ] {
         family.render(out);
     }
 }

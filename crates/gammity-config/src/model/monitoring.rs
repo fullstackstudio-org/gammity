@@ -242,6 +242,13 @@ pub enum WebhookEvent {
     /// The DVR archive of a stream records (again): at the start of the recorder and when it
     /// recovers from a full disk or a write error. Only sent when listed in `events`.
     DvrRecording,
+    /// A transcoder lost its ffmpeg worker (it crashed, hung or stopped reading). The stream
+    /// is the transcoder's source, `input` the transcoder id.
+    TranscoderDown,
+    /// A transcoder delivers (again).
+    TranscoderUp,
+    /// A transcoder ran slower than real time (speed below 0.95) for 30 s.
+    TranscoderSlow,
 }
 
 impl WebhookEvent {
@@ -270,6 +277,9 @@ impl WebhookEvent {
             Self::RtmpPublishEnd => "rtmp_publish_end",
             Self::DvrDiskFull => "dvr_disk_full",
             Self::DvrRecording => "dvr_recording",
+            Self::TranscoderDown => "transcoder_down",
+            Self::TranscoderUp => "transcoder_up",
+            Self::TranscoderSlow => "transcoder_slow",
         }
     }
 
@@ -289,7 +299,7 @@ impl WebhookEvent {
     }
 
     /// Every event.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 24] = [
         Self::StreamOnair,
         Self::StreamOffair,
         Self::InputSwitch,
@@ -311,6 +321,9 @@ impl WebhookEvent {
         Self::RtmpPublishEnd,
         Self::DvrDiskFull,
         Self::DvrRecording,
+        Self::TranscoderDown,
+        Self::TranscoderUp,
+        Self::TranscoderSlow,
     ];
 }
 

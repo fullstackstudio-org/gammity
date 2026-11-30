@@ -10950,6 +10950,21 @@
           "const": "dvr_recording",
           "description": "The DVR archive of a stream records (again): at the start of the recorder and when it\nrecovers from a full disk or a write error. Only sent when listed in `events`.",
           "type": "string"
+        },
+        {
+          "const": "transcoder_down",
+          "description": "A transcoder lost its ffmpeg worker (it crashed, hung or stopped reading). The stream\nis the transcoder's source, `input` the transcoder id.",
+          "type": "string"
+        },
+        {
+          "const": "transcoder_up",
+          "description": "A transcoder delivers (again).",
+          "type": "string"
+        },
+        {
+          "const": "transcoder_slow",
+          "description": "A transcoder ran slower than real time (speed below 0.95) for 30 s.",
+          "type": "string"
         }
       ]
     },

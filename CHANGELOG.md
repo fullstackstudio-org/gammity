@@ -110,6 +110,27 @@ All notable changes to gammity are documented in this file. The format is based 
   Segment boundaries, files and the playlists of outputs without `low_latency` do not change. The validation
   checks `part_ms` (200 to 2000, at most half of `segment_s`) and refuses `low_latency` together with
   `encryption` or `container: "fmp4"`. Blocking playlist reloads follow. See docs/hls.md.
+- Transcoding runs: the transcoder manager starts one supervised ffmpeg process per transcoder while any of its
+  renditions is read by a `transcode` input (transcoding on demand, stopped 5 s after the last reader), feeds it the
+  source stream on stdin (bounded: a worker that stops reading for 2 s is killed, lagged chunks are dropped and
+  counted, the source stream is never held up) and publishes every rendition as an ordinary stream, read from a
+  unix socket per rendition (directory 0700 under `<data_dir>/run/transcode`, or a short directory in the temp
+  directory when that path would be too long). The tracks, PIDs, languages, program number and service name of the
+  source come from its PAT/PMT and stream settings; a change rebuilds the command. Workers restart after a crash,
+  after 10 s without output while input flows and after a `kill`, with a backoff of 1 to 30 s; errors a restart will
+  not fix (a missing encoder, a GPU that cannot be opened) give `failed`, without ffmpeg `unavailable`, both retried
+  every 60 s and on a config change. Stop is SIGTERM to the process group, SIGKILL after 2 s, and the process is
+  always awaited. `settings.transcoding.max_processes` queues extra workers (`queued`) and `nice` lowers their
+  priority. A config change restarts only the worker; the rendition streams keep running and a `transcode` input
+  can fail over to a backup (for example the untranscoded source). `GET /api/v1/transcoders`,
+  `GET /api/v1/transcoders/{id}` (state, worker pid, progress with fps and speed, renditions with readers and
+  bytes, counters, the ffmpeg command and its last 50 messages) and `POST /api/v1/transcoders/{id}/restart`; the
+  metrics `gammity_transcoder_processes`, `gammity_transcoder_state`, `gammity_transcoder_restarts_total`,
+  `gammity_transcoder_failures_total`, `gammity_transcoder_speed`, `gammity_transcoder_fps`,
+  `gammity_transcoder_input_dropped_chunks_total`, `gammity_transcoder_rendition_bytes_total` and
+  `gammity_transcoder_rendition_subscribers`; the alert events `transcoder_down`, `transcoder_up` and
+  `transcoder_slow` (speed below 0.95 for 30 s). The capability probe now reads the filter list of ffmpeg 9.
+  Hardware pipelines still run on the CPU (the status says so). See docs/transcoding.md.
 
 ### Changed
 

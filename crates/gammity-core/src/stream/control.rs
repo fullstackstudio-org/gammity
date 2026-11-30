@@ -62,6 +62,12 @@ pub enum StreamEventKind {
     DvrDiskFull,
     /// The DVR archive of the stream records (again).
     DvrRecording,
+    /// A transcoder reading this stream lost its worker (the `input` is the transcoder id).
+    TranscoderDown,
+    /// A transcoder reading this stream delivers (again).
+    TranscoderUp,
+    /// A transcoder reading this stream runs slower than real time.
+    TranscoderSlow,
 }
 
 impl StreamEventKind {
@@ -86,6 +92,9 @@ impl StreamEventKind {
             Self::RtmpPublishEnd => "rtmp_publish_end",
             Self::DvrDiskFull => "dvr_disk_full",
             Self::DvrRecording => "dvr_recording",
+            Self::TranscoderDown => "transcoder_down",
+            Self::TranscoderUp => "transcoder_up",
+            Self::TranscoderSlow => "transcoder_slow",
         }
     }
 

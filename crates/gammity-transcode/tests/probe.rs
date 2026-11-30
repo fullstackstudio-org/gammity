@@ -472,3 +472,16 @@ fn real_ffmpeg_matches_its_own_listing() {
         caps.av1_ts.status,
     );
 }
+
+#[test]
+fn filters_are_parsed_with_two_or_three_flag_columns() {
+    // ffmpeg 8 and older print three flag columns (`TSC`), ffmpeg 9 two (`TS`).
+    let v8 = "Filters:\n  T.. = Timeline support\n  ------\n TSC bwdif             V->V       Deinterlace.\n ... scale             V->V       Scale.\n";
+    let v9 = "Filters:\n  T.. = Timeline support\n  ------\n TS bwdif             V->V       Deinterlace.\n .. scale             V->V       Scale.\n";
+    for text in [v8, v9] {
+        assert_eq!(
+            gammity_transcode::probe::parse_filters(text),
+            ["bwdif", "scale"]
+        );
+    }
+}
