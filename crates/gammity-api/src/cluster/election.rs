@@ -40,9 +40,31 @@
 //! `RESTART_PERMILLE` of its length. A grant to itself needs no such care: its own tenure
 //! ended when the process did.
 //!
+//! Three more rules keep that argument true when the node itself misbehaves:
+//!
+//! - **Only durable grants are answered.** The machine remembers the last record that was
+//!   written ([`Election::persisted`]); a grant whose record differs from it returns that
+//!   record, and the driver must write it before the answer leaves. If the write fails, the
+//!   driver puts the machine back to its state before the ask (it keeps a copy), so no grant,
+//!   lease or longer lease of an unwritten record lives on in memory.
+//! - **A node without a usable record waits.** A term file that is missing or was repaired by
+//!   hand (it names no candidate) says nothing about the leases the node gave before. Such a
+//!   node is in quarantine: it neither grants nor stands until `RESTART_PERMILLE` of the
+//!   longest lease any other candidate may rely on has passed. The driver narrows that bound
+//!   with the `lease_ms` the other candidates publish ([`Election::narrow_quarantine`]); a
+//!   candidate it has not heard from counts with [`MAX_LEASE_MS`].
+//! - **A lease never exceeds [`MAX_LEASE_MS`].** Asks with a longer lease are refused, and a
+//!   controller whose `lease_ms` changes gives its term up, so the `lease_ms` it publishes
+//!   always bounds the validity it relies on (any change of `lease_ms` ends a candidacy or a
+//!   term: a round started with the old length must not be counted with the new one).
+//!
+//! The local clock must keep running while the machine is suspended (the driver uses
+//! `CLOCK_BOOTTIME` on Linux): a holder whose clock stopped during a suspend would wake up
+//! believing in a validity that ended long ago.
+//!
 //! What the safety argument does not need, and what is therefore only used for liveness: the
 //! hints of the driver (whether a majority answers the heartbeat and whether some node
-//! already claims to be controller) and the random back-off.
+//! names a controller) and the random back-off.
 
 use std::collections::BTreeSet;
 
@@ -59,6 +81,9 @@ pub const RESTART_PERMILLE: u64 = 1100;
 
 /// Longest time between two renewals.
 pub const MAX_RENEW_MS: u64 = 1000;
+
+/// The longest lease (`cluster.lease_ms` is validated to at most this).
+pub const MAX_LEASE_MS: u64 = 60_000;
 
 /// The time between two renewals (and the most an election round may take): a third of a
 /// lease, at most a second.
@@ -96,7 +121,7 @@ impl Settings {
         Self {
             id: id.to_owned(),
             candidates: set.into_iter().collect(),
-            lease_ms: lease_ms.max(1),
+            lease_ms: lease_ms.clamp(1, MAX_LEASE_MS),
         }
     }
 
@@ -158,6 +183,11 @@ pub enum Refusal {
     Leased,
     /// The voter could not persist the grant (or cannot read its term file).
     Storage,
+    /// The ask carries a lease longer than [`MAX_LEASE_MS`].
+    InvalidLease,
+    /// The voter lost its term file (or it was repaired) and waits until every lease it may
+    /// have given before has run out.
+    Quarantine,
 }
 
 impl Refusal {
@@ -171,7 +201,27 @@ impl Refusal {
             Self::TermTaken => "term_taken",
             Self::Leased => "leased",
             Self::Storage => "storage",
+            Self::InvalidLease => "invalid_lease",
+            Self::Quarantine => "quarantine",
         }
+    }
+
+    /// Every reason, for parsing.
+    pub const ALL: [Self; 8] = [
+        Self::NotCandidate,
+        Self::CandidatesDiffer,
+        Self::StaleTerm,
+        Self::TermTaken,
+        Self::Leased,
+        Self::Storage,
+        Self::InvalidLease,
+        Self::Quarantine,
+    ];
+
+    /// The reason named `text`, if this version knows it.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|r| r.as_str() == text)
     }
 }
 
@@ -252,8 +302,62 @@ pub enum Effect {
 pub struct Hints {
     /// Whether a majority of candidates (this node included) answers the heartbeat.
     pub majority_reachable: bool,
-    /// Whether another node currently claims to be controller.
+    /// Whether a controller other than this node is known to be in office.
     pub controller_seen: bool,
+}
+
+/// What the heartbeat says about one other node, for [`Hints::from_peers`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeerHint<'a> {
+    /// The node.
+    pub id: &'a str,
+    /// Its last poll answered (a node that just lost the others must not count a peer its
+    /// view still shows as up).
+    pub answering: bool,
+    /// The controller its last status names (itself, or the one it follows), only while that
+    /// claim is still valid by the lease it reported: the poll time plus the remaining lease
+    /// lies in the future.
+    pub names: Option<&'a str>,
+}
+
+impl Hints {
+    /// The hints from the heartbeat: whether a majority of candidates answers, and whether
+    /// an answering node names a valid controller other than this node, first or second
+    /// hand (a node cut off from the controller but not from one of its followers does not
+    /// raise its term).
+    #[must_use]
+    pub fn from_peers<'a>(
+        settings: &Settings,
+        peers: impl IntoIterator<Item = PeerHint<'a>>,
+    ) -> Self {
+        let mut reachable = usize::from(settings.is_candidate());
+        let mut controller_seen = false;
+        for p in peers {
+            if !p.answering || p.id == settings.id {
+                continue;
+            }
+            if settings.candidates.iter().any(|c| c == p.id) {
+                reachable += 1;
+            }
+            controller_seen |= p.names.is_some_and(|c| c != settings.id);
+        }
+        Self {
+            majority_reachable: reachable >= settings.majority(),
+            controller_seen,
+        }
+    }
+}
+
+/// The longest lease, in ms, the other candidates may rely on: what each of them publishes
+/// (`known`), [`MAX_LEASE_MS`] for one that has not been heard from, and at least this
+/// node's own `lease_ms`. Bounds the quarantine of a node without a usable term record.
+#[must_use]
+pub fn quarantine_bound(settings: &Settings, known: impl Fn(&str) -> Option<u64>) -> u64 {
+    settings
+        .others()
+        .map(|c| known(c).unwrap_or(MAX_LEASE_MS))
+        .fold(settings.lease_ms, u64::max)
+        .min(MAX_LEASE_MS)
 }
 
 /// The role of this node in the election.
@@ -295,6 +399,13 @@ struct Lease {
     confirmed: bool,
 }
 
+/// The quarantine of a node that started without a usable term record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Quarantine {
+    start: u64,
+    until: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Role {
     Follower,
@@ -322,6 +433,9 @@ enum Role {
 pub struct Election {
     settings: Settings,
     record: TermRecord,
+    /// The record last written (or read at the start).
+    durable: TermRecord,
+    quarantine: Option<Quarantine>,
     lease: Option<Lease>,
     role: Role,
     seen_term: u64,
@@ -335,7 +449,9 @@ pub struct Election {
 
 impl Election {
     /// The state after a (re)start at local time `now` with the persisted `record`; `seed`
-    /// feeds the back-off.
+    /// feeds the back-off. A record that names no candidate (a missing file, a fresh node, or
+    /// one repaired by hand) starts the quarantine, at first for the longest lease of all
+    /// ([`MAX_LEASE_MS`]); [`Self::narrow_quarantine`] shortens it.
     #[must_use]
     pub fn new(settings: Settings, record: TermRecord, now: u64, seed: u64) -> Self {
         let lease = match &record.granted_to {
@@ -351,10 +467,16 @@ impl Election {
             }),
             _ => None,
         };
+        let quarantine = record.granted_to.is_none().then(|| Quarantine {
+            start: now,
+            until: now.saturating_add(permille(MAX_LEASE_MS, RESTART_PERMILLE)),
+        });
         Self {
             seen_term: record.term,
             settings,
+            durable: record.clone(),
             record,
+            quarantine,
             lease,
             role: Role::Follower,
             next_round: 1,
@@ -380,6 +502,49 @@ impl Election {
     #[must_use]
     pub fn seen_term(&self) -> u64 {
         self.seen_term
+    }
+
+    /// Records a term known from elsewhere (the term fence of the driver), so this node never
+    /// stands for a term at or below one a controller already held.
+    pub fn observe_term(&mut self, term: u64) {
+        self.seen_term = self.seen_term.max(term);
+    }
+
+    /// `record` was written durably: grants of it may be answered.
+    pub fn persisted(&mut self, record: &TermRecord) {
+        self.durable = record.clone();
+    }
+
+    /// Shortens the quarantine to `RESTART_PERMILLE` of `bound_ms` (see
+    /// [`quarantine_bound`]) from its start; it never grows.
+    pub fn narrow_quarantine(&mut self, bound_ms: u64) {
+        let bound = bound_ms.clamp(self.settings.lease_ms, MAX_LEASE_MS);
+        if let Some(q) = self.quarantine.as_mut() {
+            q.until = q
+                .until
+                .min(q.start.saturating_add(permille(bound, RESTART_PERMILLE)));
+        }
+    }
+
+    /// The local time the quarantine ends, while it forbids voting at `now`: it runs and
+    /// there is another candidate who may hold a lease of this node (a single candidate grants
+    /// only itself, and a node that is no candidate grants nothing).
+    #[must_use]
+    pub fn quarantine_until(&self, now: u64) -> Option<u64> {
+        let others = self.settings.is_candidate() && self.settings.others().next().is_some();
+        self.quarantine
+            .filter(|q| others && now < q.until)
+            .map(|q| q.until)
+    }
+
+    fn quarantined(&self, now: u64) -> bool {
+        self.quarantine_until(now).is_some()
+    }
+
+    /// Ends the quarantine at once (unit tests of the other rules).
+    #[cfg(test)]
+    pub(crate) fn end_quarantine(&mut self) {
+        self.quarantine = None;
     }
 
     /// Makes this node stand whenever the voting rules allow it, ignoring hints and
@@ -456,15 +621,19 @@ impl Election {
     }
 
     /// Applies new settings (a config change). A change of the candidates or of this node's
-    /// id ends a candidacy or a term: the majority was counted against the old list.
+    /// id ends a candidacy or a term: the majority was counted against the old list. So does
+    /// another `lease_ms`: a round asked the voters for leases of the old length while the
+    /// holder would count its validity with the new one (too long when it grew), and the node
+    /// publishes the new length as the bound of what it relies on (too short when it shrank).
     pub fn reconfigure(&mut self, now: u64, settings: Settings) -> Vec<Effect> {
         if settings == self.settings {
             return Vec::new();
         }
         let mut effects = Vec::new();
-        let list_changed =
-            settings.candidates != self.settings.candidates || settings.id != self.settings.id;
-        if list_changed {
+        let ends_term = settings.candidates != self.settings.candidates
+            || settings.id != self.settings.id
+            || settings.lease_ms != self.settings.lease_ms;
+        if ends_term {
             self.give_up(now, &mut effects, false);
             self.next_attempt = None;
         }
@@ -474,9 +643,11 @@ impl Election {
 
     // ---- voter side ----------------------------------------------------------------
 
-    /// Answers an ask at local time `now`. When the answer is a grant that changes the
-    /// record, the record is returned too and must be persisted before the answer is sent
-    /// (if that fails, the driver answers [`Refusal::Storage`] instead).
+    /// Answers an ask at local time `now`. When the answer is a grant whose record is not
+    /// yet durable, the record is returned too and must be persisted before the answer is
+    /// sent; if that fails, the driver restores the machine as it was before this call and
+    /// answers [`Refusal::Storage`] instead. After a successful write it calls
+    /// [`Self::persisted`].
     pub fn on_ask(&mut self, now: u64, ask: &Ask) -> (Answer, Option<TermRecord>) {
         self.seen_term = self.seen_term.max(ask.term);
         let refuse = |this: &Self, reason| {
@@ -494,6 +665,12 @@ impl Election {
         }
         if ask.candidates != self.settings.candidates {
             return refuse(self, Refusal::CandidatesDiffer);
+        }
+        if ask.lease_ms > MAX_LEASE_MS {
+            return refuse(self, Refusal::InvalidLease);
+        }
+        if self.quarantined(now) {
+            return refuse(self, Refusal::Quarantine);
         }
         if ask.term < self.record.term {
             return refuse(self, Refusal::StaleTerm);
@@ -516,21 +693,18 @@ impl Election {
             // Cannot happen while this node holds its own lease; kept as a guard.
             self.give_up(now, &mut effects, false);
         }
-        let persist = if same_term {
-            if lease_ms > self.record.lease_ms {
-                self.record.lease_ms = lease_ms;
-                Some(self.record.clone())
-            } else {
-                None
-            }
+        if same_term {
+            self.record.lease_ms = self.record.lease_ms.max(lease_ms);
         } else {
             self.record = TermRecord {
                 term: ask.term,
                 granted_to: Some(ask.candidate.clone()),
                 lease_ms,
             };
-            Some(self.record.clone())
-        };
+        }
+        // Whatever is not on disk yet must be before the answer leaves, also a record an
+        // earlier failed write left behind.
+        let persist = (self.record != self.durable).then(|| self.record.clone());
         let until = now.saturating_add(lease_ms);
         let keep = self
             .lease
@@ -563,6 +737,9 @@ impl Election {
     /// The timer: renews, steps down, gives up a round, or stands, at local time `now`.
     pub fn tick(&mut self, now: u64, hints: Hints) -> Vec<Effect> {
         let mut effects = Vec::new();
+        if self.quarantine.is_some_and(|q| now >= q.until) {
+            self.quarantine = None;
+        }
         match self.role {
             Role::Controller {
                 valid_until,
@@ -587,6 +764,11 @@ impl Election {
 
     fn maybe_stand(&mut self, now: u64, hints: Hints, effects: &mut Vec<Effect>) {
         if !self.settings.is_candidate() {
+            self.next_attempt = None;
+            return;
+        }
+        if self.quarantined(now) {
+            // Standing grants this node a term it may have granted another candidate before.
             self.next_attempt = None;
             return;
         }
@@ -861,7 +1043,20 @@ mod tests {
     }
 
     fn node(id: &str, n: usize) -> Election {
-        Election::new(settings(id, n), TermRecord::default(), 0, 7)
+        let mut e = Election::new(settings(id, n), TermRecord::default(), 0, 7);
+        e.end_quarantine();
+        e
+    }
+
+    fn ask(c: &str, term: u64) -> Ask {
+        Ask {
+            kind: AskKind::Request,
+            candidate: c.into(),
+            term,
+            round: 1,
+            lease_ms: L,
+            candidates: vec!["n0".into(), "n1".into(), "n2".into()],
+        }
     }
 
     const GO: Hints = Hints {
@@ -926,7 +1121,8 @@ mod tests {
         let sent = asks(&fx);
         assert_eq!(sent.len(), 2);
         let (ans_b, p) = b.on_ask(t0 + 5, &sent[0].1);
-        assert!(ans_b.granted && p.is_some());
+        assert!(ans_b.granted);
+        b.persisted(&p.unwrap());
         let (ans_c, _) = c.on_ask(t0 + 5, &sent[1].1);
         assert!(ans_c.granted);
         assert!(a.on_answer(t0 + 10, "n1", &ans_b).is_empty());
@@ -1032,7 +1228,9 @@ mod tests {
             lease_ms: L,
             candidates: vec!["n0".into(), "n1".into(), "n2".into()],
         };
-        assert!(v.on_ask(0, &ask("n1", 4)).0.granted);
+        let (g, p) = v.on_ask(0, &ask("n1", 4));
+        assert!(g.granted);
+        v.persisted(&p.unwrap());
         // A duplicate is granted again (idempotent), without a new record.
         let (dup, p) = v.on_ask(1, &ask("n1", 4));
         assert!(dup.granted && p.is_none());
@@ -1177,5 +1375,259 @@ mod tests {
         let fx = a.reconfigure(2, settings("n0", 3));
         assert!(fx.is_empty());
         assert!(a.controller_until(3).is_none());
+    }
+
+    #[test]
+    fn another_lease_length_ends_the_term() {
+        // Three candidates: a round asked for leases of L; counting it with 2 L afterwards
+        // would outlast the voters' leases.
+        let mut a = node("n0", 3);
+        let mut b = node("n1", 3);
+        let (t0, fx) = stand(&mut a, 0);
+        let (ans, _) = b.on_ask(t0 + 1, &asks(&fx)[0].1);
+        let longer = Settings::new("n0", (0..3).map(|i| format!("n{i}")), 2 * L);
+        a.reconfigure(t0 + 1, longer);
+        a.on_answer(t0 + 2, "n1", &ans);
+        assert!(
+            a.controller_until(t0 + 2).is_none(),
+            "won with the old round"
+        );
+        // A single candidate stands again at once, with the new length.
+        let mut one = node("n0", 1);
+        one.tick(0, GO);
+        one.reconfigure(1, Settings::new("n0", ["n0".to_owned()], 2 * L));
+        assert!(one.controller_until(1).is_none());
+        one.tick(2, GO);
+        assert_eq!(
+            one.controller_until(2),
+            Some((2, 2 + permille(2 * L, HOLDER_PERMILLE)))
+        );
+        one.reconfigure(3, settings("n0", 1));
+        assert!(one.controller_until(4).is_none());
+    }
+
+    /// The voter's side of a failed write: the driver restores the machine it copied before
+    /// the ask (`controller.rs` and the simulation do exactly this).
+    fn ask_with_failing_disk(v: &mut Election, now: u64, a: &Ask) -> Answer {
+        let before = v.clone();
+        let (answer, persist) = v.on_ask(now, a);
+        if persist.is_some() {
+            *v = before;
+            return Answer::refused(v.record().term, a.round, Refusal::Storage, None);
+        }
+        answer
+    }
+
+    fn ask_with_disk(v: &mut Election, disk: &mut TermRecord, now: u64, a: &Ask) -> Answer {
+        let (answer, persist) = v.on_ask(now, a);
+        if let Some(r) = persist {
+            *disk = r.clone();
+            v.persisted(&r);
+        }
+        answer
+    }
+
+    #[test]
+    fn a_grant_that_could_not_be_written_leaves_nothing_behind() {
+        // The scenario of the review: v stood for term 1 (on disk); its disk fills up, so it
+        // answers A's ask for term 2 with `storage`. Before the fix it kept (2, A) and A's
+        // lease in memory, granted A's renewals from memory only, and after a restart within
+        // the lease (disk still (1, v)) granted w term 3 while A was controller.
+        let mut v = node("n0", 3);
+        let mut disk = TermRecord {
+            term: 1,
+            granted_to: Some("n0".into()),
+            lease_ms: L,
+        };
+        v.persisted(&disk);
+        v.record = disk.clone();
+        let refused = ask_with_failing_disk(&mut v, 10, &ask("n1", 2));
+        assert_eq!(refused.reason, Some(Refusal::Storage));
+        assert_eq!(v.record(), &disk, "the grant stayed in memory");
+        assert!(v.active_lease(11).is_none(), "the lease stayed in memory");
+        // A's renewal of term 2 is no longer granted from memory: it needs the disk again.
+        let mut renew = ask("n1", 2);
+        renew.kind = AskKind::Renew;
+        let (_, persist) = v.clone().on_ask(20, &renew);
+        assert!(
+            persist.is_some(),
+            "a renewal granted without a durable record"
+        );
+        assert_eq!(
+            ask_with_failing_disk(&mut v, 20, &renew).reason,
+            Some(Refusal::Storage)
+        );
+        // Once the disk works, the grant is written before it is answered, and a restart
+        // from that disk keeps the lease for A.
+        assert!(ask_with_disk(&mut v, &mut disk, 30, &renew).granted);
+        assert_eq!(disk.granted_to.as_deref(), Some("n1"));
+        assert_eq!(disk.term, 2);
+        let mut v = Election::new(settings("n0", 3), disk, 40, 1);
+        assert_eq!(v.on_ask(41, &ask("n2", 3)).0.reason, Some(Refusal::Leased));
+    }
+
+    #[test]
+    fn a_longer_lease_that_could_not_be_written_is_not_kept() {
+        let mut v = node("n0", 3);
+        let mut disk = TermRecord::default();
+        assert!(ask_with_disk(&mut v, &mut disk, 0, &ask("n1", 1)).granted);
+        assert_eq!(disk.lease_ms, L);
+        // The same term with a longer lease must be written; it fails, and nothing changes.
+        let mut long = ask("n1", 1);
+        long.kind = AskKind::Renew;
+        long.lease_ms = 4 * L;
+        assert_eq!(
+            ask_with_failing_disk(&mut v, 10, &long).reason,
+            Some(Refusal::Storage)
+        );
+        assert_eq!(v.record().lease_ms, L);
+        // A record left behind by an earlier failure (here: put into memory by hand) is
+        // written with the next grant even when that grant changes nothing itself.
+        v.record.lease_ms = 4 * L;
+        let (answer, persist) = v.on_ask(20, &ask("n1", 1));
+        assert!(answer.granted);
+        assert_eq!(persist.map(|r| r.lease_ms), Some(4 * L));
+        // A successful write of the longer lease survives a restart.
+        let mut v = node("n0", 3);
+        let mut disk = TermRecord::default();
+        ask_with_disk(&mut v, &mut disk, 0, &ask("n1", 1));
+        assert!(ask_with_disk(&mut v, &mut disk, 10, &long).granted);
+        assert_eq!(disk.lease_ms, 4 * L);
+        let mut v = Election::new(settings("n0", 3), disk, 0, 1);
+        let late = permille(4 * L, RESTART_PERMILLE);
+        assert_eq!(
+            v.on_ask(late - 1, &ask("n2", 2)).0.reason,
+            Some(Refusal::Leased)
+        );
+        assert!(v.on_ask(late, &ask("n2", 2)).0.granted);
+    }
+
+    #[test]
+    fn a_failed_write_of_a_candidacy_keeps_the_node_from_standing_on_it() {
+        let mut a = node("n0", 3);
+        let (t0, fx) = stand(&mut a, 0);
+        let Effect::Persist(record) = &fx[0] else {
+            panic!("{fx:?}")
+        };
+        assert_eq!(record.granted_to.as_deref(), Some("n0"));
+        a.abort(t0);
+        assert_eq!(a.snapshot(t0).role, RoleKind::Follower);
+        // The record of the aborted round is not durable: the next grant writes its own.
+        let (g, persist) = a.on_ask(t0 + 1, &ask("n1", record.term + 1));
+        assert!(g.granted);
+        assert!(persist.is_some());
+    }
+
+    #[test]
+    fn asks_with_an_overlong_lease_are_refused() {
+        let mut v = node("n0", 3);
+        let mut a = ask("n1", 1);
+        a.lease_ms = MAX_LEASE_MS + 1;
+        assert_eq!(v.on_ask(0, &a).0.reason, Some(Refusal::InvalidLease));
+        a.lease_ms = MAX_LEASE_MS;
+        assert!(v.on_ask(0, &a).0.granted);
+        assert_eq!(
+            Settings::new("n0", ["n0".to_owned()], u64::MAX).lease_ms,
+            MAX_LEASE_MS
+        );
+        assert_eq!(MAX_LEASE_MS, u64::from(gammity_config::model::MAX_LEASE_MS));
+        for r in Refusal::ALL {
+            assert_eq!(Refusal::parse(r.as_str()), Some(r));
+        }
+    }
+
+    #[test]
+    fn a_node_without_a_record_neither_grants_nor_stands_during_its_quarantine() {
+        // Before the fix a wiped data_dir read as term 0 without a lease: the node granted at
+        // once, even while the holder of its forgotten grant was still controller.
+        let mut v = Election::new(settings("n0", 3), TermRecord::default(), 1000, 3);
+        assert_eq!(
+            v.quarantine_until(1000),
+            Some(1000 + permille(MAX_LEASE_MS, RESTART_PERMILLE))
+        );
+        assert_eq!(
+            v.on_ask(1001, &ask("n1", 9)).0.reason,
+            Some(Refusal::Quarantine)
+        );
+        for t in (1000..10_000).step_by(10) {
+            assert!(
+                v.tick(t, GO).is_empty(),
+                "stood during the quarantine at {t}"
+            );
+        }
+        // The heartbeat names the lease of every other candidate: 1.1 x the longest.
+        let known = |c: &str| match c {
+            "n1" => Some(2 * L),
+            "n2" => Some(L),
+            _ => None,
+        };
+        let s = settings("n0", 3);
+        assert_eq!(quarantine_bound(&s, known), 2 * L);
+        assert_eq!(
+            quarantine_bound(&s, |c| known(c).filter(|_| c != "n2")),
+            MAX_LEASE_MS
+        );
+        v.narrow_quarantine(quarantine_bound(&s, known));
+        let end = 1000 + permille(2 * L, RESTART_PERMILLE);
+        assert_eq!(v.quarantine_until(1000), Some(end));
+        // It never grows again.
+        v.narrow_quarantine(MAX_LEASE_MS);
+        assert_eq!(v.quarantine_until(1000), Some(end));
+        assert_eq!(
+            v.on_ask(end - 1, &ask("n1", 9)).0.reason,
+            Some(Refusal::Quarantine)
+        );
+        assert!(v.on_ask(end, &ask("n1", 9)).0.granted);
+        // A repaired file ({"term": T}) is treated the same; its term still counts.
+        let repaired = TermRecord {
+            term: 7,
+            granted_to: None,
+            lease_ms: 0,
+        };
+        let mut r = Election::new(settings("n0", 3), repaired, 0, 3);
+        assert!(r.quarantine_until(0).is_some());
+        r.narrow_quarantine(L);
+        assert_eq!(
+            r.on_ask(3299, &ask("n1", 8)).0.reason,
+            Some(Refusal::Quarantine)
+        );
+        assert_eq!(
+            r.on_ask(3300, &ask("n1", 6)).0.reason,
+            Some(Refusal::StaleTerm)
+        );
+        assert!(r.on_ask(3300, &ask("n1", 8)).0.granted);
+        // A single candidate grants only itself: no quarantine.
+        let mut one = Election::new(settings("n0", 1), TermRecord::default(), 0, 3);
+        assert!(!one.tick(0, GO).is_empty());
+        assert!(one.controller_until(1).is_some());
+    }
+
+    #[test]
+    fn hints_count_only_answering_nodes_and_valid_claims() {
+        let s = settings("n0", 3);
+        let hint = |id, answering, names| PeerHint {
+            id,
+            answering,
+            names,
+        };
+        let h = Hints::from_peers(&s, [hint("n1", true, None), hint("n2", false, Some("n2"))]);
+        assert_eq!(h, GO, "a silent node's claim counted");
+        let h = Hints::from_peers(&s, [hint("n1", true, Some("n2"))]);
+        assert!(h.majority_reachable && h.controller_seen, "second hand");
+        let h = Hints::from_peers(&s, [hint("n1", true, Some("n0"))]);
+        assert!(!h.controller_seen, "a stale claim of this node itself");
+        let h = Hints::from_peers(&s, [hint("n1", false, None), hint("n2", false, None)]);
+        assert!(!h.majority_reachable);
+        // An answering observer is no candidate.
+        let h = Hints::from_peers(&s, [hint("x", true, None)]);
+        assert!(!h.majority_reachable);
+    }
+
+    #[test]
+    fn observed_terms_raise_the_next_candidacy() {
+        let mut a = node("n0", 3);
+        a.observe_term(41);
+        let (_, fx) = stand(&mut a, 0);
+        assert_eq!(asks(&fx)[0].1.term, 42);
     }
 }

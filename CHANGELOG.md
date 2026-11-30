@@ -33,6 +33,15 @@ All notable changes to gammity are documented in this file. The format is based 
   and upload, reported in `sw_hops`, where the build lacks them); untested on real GPUs. New:
   `PUT /api/v1/transcoders/{id}/burn/{name}` (change a text without a restart), `GET /api/v1/transcoders/{id}/burn`,
   and `GET`, `PUT` and `DELETE /api/v1/transcoding/overlays/...` for the logo files.
+  `POST /cluster/v1/election/{request,renew,release}` accept only cluster signatures. Hardened after review: a grant
+  whose write to the term file fails is forgotten entirely (no grant, lease or longer lease lives on in memory only);
+  a node whose term file is missing or repaired neither grants nor stands for 1.1 x the longest `lease_ms` of the
+  other candidates (60000 ms for one it has not heard from; `quarantine_remaining_ms` in the controller view,
+  `lease_ms` in the status documents); leases are counted on `CLOCK_BOOTTIME`, so a controller that wakes from a
+  suspend knows its validity ended; a dead controller stops blocking the election when the lease it last reported
+  ends (a new controller within 3 x `lease_ms` also with `lease_ms` 1000), and a node does not stand while a peer
+  follows a live controller; asks with a lease over 60000 ms are refused; a change of `lease_ms` ends the node's
+  term; and an exclusive lock on `<data_dir>/cluster/term.lock` keeps a second process off the same term file.
 - GPU manager for transcoding (task 13.6, AD-61; untested on real GPUs): a device table with the limits of
   `settings.transcoding.gpus[]` (default 16 sessions and the probed memory), exact session and memory accounting
   (reserved before a worker is spawned, released after it exits), usage read every 5 s from `nvidia-smi` and sysfs

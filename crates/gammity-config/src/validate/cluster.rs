@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use super::ui::is_origin_like;
 use super::{ID_RULE, Validator, valid_id};
 use crate::model::{
-    Cluster, ClusterRole, Config, ListenerRole, MAX_CLUSTER_NODES, MIN_CLUSTER_SECRET_LEN,
+    Cluster, ClusterRole, Config, ListenerRole, MAX_CLUSTER_NODES, MAX_LEASE_MS,
+    MIN_CLUSTER_SECRET_LEN, MIN_LEASE_MS,
 };
 use crate::secret::Secret;
 
@@ -46,7 +47,12 @@ impl Validator {
             1000,
             600_000,
         );
-        self.range("cluster.lease_ms", cluster.lease_ms.into(), 1000, 60_000);
+        self.range(
+            "cluster.lease_ms",
+            cluster.lease_ms.into(),
+            MIN_LEASE_MS.into(),
+            MAX_LEASE_MS.into(),
+        );
     }
 
     fn cluster_secret(&mut self, path: &str, secret: &Secret) {
