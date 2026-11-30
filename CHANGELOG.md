@@ -7,6 +7,16 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Fixed
+
+- The `TimelineRewriter` property test (`output_is_monotonic_across_arbitrary_jumps`) failed on some random seeds:
+  its generator decided whether to flag a small backward jump by comparing the raw segment start with the last
+  output PCR, ignoring the rewriter's offset after a fold, and measured against the wrong reference. A PCR that
+  lands exactly 1 s back without `discontinuity_indicator` is kept by contract, so the output went back. The
+  generator now measures the distance the rewriter sees; the rewriter itself is unchanged. Added regression and
+  edge-case tests (the exclusive 1 s limit, jumps of 2^32 ticks and beyond, jumps across the 33-bit wrap, PCR
+  extension and PCR/PTS offset consistency).
+
 ## [0.4.0] - 2026-11-30
 
 ### Added
