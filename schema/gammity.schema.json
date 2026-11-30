@@ -6101,6 +6101,23 @@
       ],
       "type": "object"
     },
+    "NetSettings": {
+      "additionalProperties": false,
+      "description": "`settings.net`: socket-level offload of the UDP datapath. Both options are Linux-only and\noff by default; with them off the datapath behaves exactly as without this section. See\n`docs/operations.md` (\"UDP offload\").",
+      "properties": {
+        "busy_poll_us": {
+          "description": "`SO_BUSY_POLL` in microseconds on UDP input sockets: the kernel polls the NIC for this\nlong before sleeping, which lowers receive latency and interrupt load on hosts dedicated\nto ingest at the cost of CPU. Needs `CAP_NET_ADMIN`. 0 (default) leaves it off.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "txtime": {
+          "description": "Let the kernel pace CBR UDP outputs (`cbr_kbps`): the pacer hands datagrams to the\nkernel up to 8 ms ahead with a transmit time each (`SO_TXTIME`), and the `fq` (or\n`etf`) qdisc of the outgoing interface sends them on time. An output whose interface has\nno such qdisc falls back to the user-space pacer and logs why. Multiplex outputs stay on\nthe user-space pacer.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "NitMode": {
       "description": "Whether the NIT is generated.",
       "oneOf": [
@@ -8276,6 +8293,11 @@
         "manual_ad_breaks": {
           "description": "Allow operators to start and end ad breaks by hand: the \"Ad break now\" and \"Return now\"\ncontrols on a stream page and `POST /api/v1/streams/{id}/scte35`. Off by default; a\nstream also needs `processing.scte35.insert`. Applies live.",
           "type": "boolean"
+        },
+        "net": {
+          "$ref": "#/$defs/NetSettings",
+          "default": {},
+          "description": "Socket-level offload of the UDP datapath (Linux only). Changes apply to sockets opened\nafter the change (a restarted output or input), not to running ones."
         },
         "preview_concurrency": {
           "default": 2,

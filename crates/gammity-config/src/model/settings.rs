@@ -113,6 +113,31 @@ pub struct Settings {
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<TranscodingSettings>)]
     pub transcoding: TranscodingSettings,
+    /// Socket-level offload of the UDP datapath (Linux only). Changes apply to sockets opened
+    /// after the change (a restarted output or input), not to running ones.
+    #[serde(skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<NetSettings>)]
+    pub net: NetSettings,
+}
+
+/// `settings.net`: socket-level offload of the UDP datapath. Both options are Linux-only and
+/// off by default; with them off the datapath behaves exactly as without this section. See
+/// `docs/operations.md` ("UDP offload").
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct NetSettings {
+    /// Let the kernel pace CBR UDP outputs (`cbr_kbps`): the pacer hands datagrams to the
+    /// kernel up to 8 ms ahead with a transmit time each (`SO_TXTIME`), and the `fq` (or
+    /// `etf`) qdisc of the outgoing interface sends them on time. An output whose interface has
+    /// no such qdisc falls back to the user-space pacer and logs why. Multiplex outputs stay on
+    /// the user-space pacer.
+    #[serde(skip_serializing_if = "is_false")]
+    pub txtime: bool,
+    /// `SO_BUSY_POLL` in microseconds on UDP input sockets: the kernel polls the NIC for this
+    /// long before sleeping, which lowers receive latency and interrupt load on hosts dedicated
+    /// to ingest at the cost of CPU. Needs `CAP_NET_ADMIN`. 0 (default) leaves it off.
+    #[serde(skip_serializing_if = "is_default")]
+    pub busy_poll_us: u32,
 }
 
 /// `settings.geoip`. gammity ships no database and never downloads one: you supply a MaxMind
@@ -255,6 +280,7 @@ impl Default for Settings {
             subtitles: SubtitleSettings::default(),
             geoip: GeoIpSettings::default(),
             transcoding: TranscodingSettings::default(),
+            net: NetSettings::default(),
         }
     }
 }

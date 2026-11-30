@@ -1,4 +1,4 @@
-# Operations: installation, updating, TLS, metrics, on-demand streams, playlists, slates, radio, mosaic, several servers, monitoring export, audit log, config versions and rollback, logging, batching, editing while running
+# Operations: installation, updating, TLS, metrics, on-demand streams, playlists, slates, radio, mosaic, several servers, monitoring export, audit log, config versions and rollback, logging, batching, UDP offload, editing while running
 
 This page covers what you need to run gammity in production: installing it as a service, HTTPS on the
 listeners, the Prometheus endpoint, streams that only run while somebody watches, M3U playlists, pushing metrics
@@ -59,6 +59,7 @@ the old URLs lose it. The plan shows it as one `rename` item (`local`, or `wide`
 | Change | Action | Severity |
 |---|---|---|
 | `settings.udp_flush_ms`, `settings.config_writable`, `settings.ffmpeg_path`, `settings.preview_concurrency`, `settings.failover` | `live` | `meta` |
+| `settings.net` | `live`: applies to UDP sockets opened afterwards (an output or input that starts or restarts); running ones keep their mode | `meta` |
 | `users`, `api_tokens`, `logging`, `epg`, `monitoring`, `auth.session_ttl_s`, `auth.login_rate_limit` | `live` | `meta` |
 | `auth.play`, `auth.publish`, `auth.backends`, `auth.token_deny` | `live`: new viewers and senders of every stream are checked against the new rules at once, running sessions at their next re-check | `global` |
 | `softcam[]` (an entry added, removed or changed) | `reconnect_cam`: only the changed connections reconnect; descrambling of the streams that use them pauses until they are back, the streams do not restart | `wide` with users, else `local` |
@@ -706,3 +707,57 @@ as it is (it only ever holds the one version before the last write).
 - `ring_size`: lines kept in memory for the dashboard and `GET /logs`.
 
 Changing `level`, `format`, `stdout`, `file` or `syslog` takes effect on a reload, without a restart.
+
+## UDP offload: batching, GSO and kernel pacing (`settings.net`)
+
+```json
+"settings": { "net": { "txtime": true, "busy_poll_us": 0 } }
+```
+
+What gammity does on Linux without any setting:
+
+- **Batched sends.** Every UDP/RTP output sends with `sendmmsg`, up to 64 datagrams per system call (the
+  CBR pacer per flow and wake-up, the direct path per `settings.udp_flush_ms` window).
+- **UDP GSO for unicast.** The direct (non-CBR) path of a unicast output hands a run of same-size datagrams to the
+  kernel as one message with `UDP_SEGMENT`; the kernel (or the NIC) splits it into the same datagrams. Multicast
+  and CBR outputs never use it (it sends the run back to back, which is wrong for a paced stream). When a path
+  refuses GSO (`EIO`/`EINVAL`, for example a device without checksum offload) the output falls back to plain
+  datagrams for good; `UdpOutputStats::gso_datagrams` counts what went through GSO.
+- **Batched receives.** UDP and RTP inputs read with `recvmmsg`, up to 32 datagrams per system call.
+
+`settings.net.txtime` (default `false`) lets the kernel pace CBR outputs (`cbr_kbps`). The pacer then hands every
+datagram to the kernel up to 8 ms (at most 64 datagrams) before its departure, with that departure as transmit
+time (`SO_TXTIME`/`SCM_TXTIME`), and the qdisc of the interface sends it on time. The pacer thread wakes about
+every 2 to 4 ms (all kernel-paced outputs together) instead of for every datagram. Schedule, null padding and
+PCR restamping do not change. It needs a qdisc that honours transmit times on the outgoing interface:
+
+```sh
+tc qdisc replace dev eth0 root fq      # or: sysctl net.core.default_qdisc=fq and re-create the qdisc
+tc qdisc show dev eth0                 # "qdisc fq ..." (or "mq" with "fq" children on a multi-queue NIC)
+```
+
+- Each CBR output checks when it starts: the interface it sends through (`interface`, or the route to its
+  destination), whether that interface has an `fq` or `etf` qdisc, and whether `SO_TXTIME` can be enabled. If
+  all is well it logs `kernel pacing, fq on eth0`; otherwise it logs a warning with the reason and uses the
+  user-space pacer, exactly as with the setting off. `UdpOutputStats::pacing` holds the outcome. At start-up
+  (and when the setting is turned on) gammity also warns when no interface has such a qdisc.
+- `fq` uses `CLOCK_MONOTONIC`. `etf` (TSN NICs, usually below `mqprio`/`taprio`) uses `CLOCK_TAI`, needs
+  `CAP_NET_ADMIN` and drops datagrams that are late; the output's traffic must map to the queue with `etf`.
+  `fq_codel` (the default of many distributions), `pfifo_fast`, `noqueue` and `mq` without `fq` children do
+  not honour transmit times.
+- `fq` keeps at most `flow_limit` (default 100) packets per flow; the 64-datagram cap keeps an output below it
+  at any bitrate. Its `horizon` (default 10 s) is far above the 8 ms used.
+- Multiplex outputs (pre-shaped CBR) always use the user-space pacer: their producer delivers just in time,
+  so there is nothing to send ahead.
+- Latency: with kernel pacing a packet that arrives while the next 4 to 8 ms are already with the kernel
+  takes the next free slot after them, so the output delay grows by up to 8 ms (the steering loop keeps the
+  PCR/PTS relation, as it does for the queue).
+- Measurements: docs/perf.md ("UDP offload and kernel pacing"); benchmark: `scripts/udp-pacing-bench.sh`.
+
+`settings.net.busy_poll_us` (default 0, at most 100000) sets `SO_BUSY_POLL` on UDP input sockets: the kernel
+polls the NIC queue for that many microseconds before the receiving thread sleeps, which lowers latency and
+interrupt load on a host dedicated to ingest at the cost of CPU. It needs `CAP_NET_ADMIN` (a refusal is logged)
+and a NIC driver with NAPI busy polling.
+
+Both settings are read when a socket is opened: a change applies to outputs and inputs that start or restart
+afterwards.

@@ -43,7 +43,17 @@ fn udp_spec(cfg: &UdpOutput) -> (OutputSpec, Arc<gammity_output::UdpOutputStats>
     )
 }
 
+/// `GAMMITY_TEST_NET_TXTIME=1` runs these tests with `settings.net.txtime` on (run them in a
+/// network namespace whose `lo` has an `fq` qdisc to exercise kernel pacing; elsewhere every
+/// output falls back to the user-space pacer).
+fn txtime_on() -> bool {
+    std::env::var_os("GAMMITY_TEST_NET_TXTIME").is_some_and(|v| v == "1")
+}
+
 fn setup() -> (SourceRegistry, Supervisor) {
+    if txtime_on() {
+        gammity_core::tuning::set_net_txtime(true);
+    }
     let registry = SourceRegistry::new(TaskTracker::new());
     let sup = Supervisor::new(registry.clone(), SupervisorConfig::default());
     (registry, sup)
@@ -389,6 +399,12 @@ async fn cbr_output_is_padded_to_the_bitrate_with_pcrs_on_the_grid() {
     assert!(cbr.payload_packets.get() > 0);
     assert!(cbr.pcr_restamped.get() > 0);
     assert_eq!(cbr.dropped_packets.get(), 0);
+    let pacing = stats.pacing.load_full().expect("pacing status");
+    if txtime_on() && std::env::var_os("GAMMITY_TEST_EXPECT_KERNEL_PACING").is_some() {
+        assert!(pacing.starts_with("kernel"), "{pacing}");
+    } else if !txtime_on() {
+        assert_eq!(pacing.as_str(), "user space");
+    }
     sup.shutdown().await;
 }
 

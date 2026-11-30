@@ -73,7 +73,7 @@ pub use rtmp::{RtmpOutputFactory, RtmpOutputStats};
 pub use rtp::{RtpHeader, parse_rtp};
 pub use segmented::{SegmentAdmission, SegmentClient};
 pub use srt::{SrtOutputFactory, SrtOutputStats};
-pub use udp::{UdpOutputFactory, UdpOutputStats};
+pub use udp::{UdpOutputFactory, UdpOutputStats, warn_without_kernel_pacing};
 
 /// Errors when building an output factory from configuration.
 #[derive(Debug, thiserror::Error)]

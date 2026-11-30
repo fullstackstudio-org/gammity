@@ -18,6 +18,9 @@ use super::{ClockMode, FlowConfig, PacedSink, Shaping};
 pub(crate) const MAX_BATCH: usize = 64;
 /// Datagrams due within this lead are sent in the current wake-up.
 const LEAD: Duration = Duration::from_micros(20);
+/// Kernel-paced flows: datagrams due within this horizon are handed to the kernel now (with
+/// their transmit times); the flow wakes again when half of it is left.
+const KERNEL_HORIZON: Duration = Duration::from_millis(8);
 /// Behind schedule by more than this (a stalled machine): restart the schedule at `now`
 /// instead of bursting to catch up.
 const MAX_LATE: Duration = Duration::from_millis(100);
@@ -240,7 +243,12 @@ pub(crate) struct Flow {
     pre_shaped: bool,
     /// Longest queueing time (sizes the queue when the bitrate changes).
     max_delay: Duration,
+    /// The sink takes transmit times and this is a padding flow: send ahead (see the module
+    /// docs of the pacer, "Kernel pacing").
+    kernel_paced: bool,
     bufs: Vec<Vec<u8>>,
+    /// Scheduled departure of each datagram in `bufs`.
+    departures: Vec<Instant>,
 }
 
 impl std::fmt::Debug for Flow {
@@ -262,7 +270,9 @@ impl Flow {
         #[allow(clippy::cast_precision_loss)]
         let slot_ns = (TS_PACKET_SIZE * 8) as f64 * 1e9 / cfg.bitrate as f64;
         let steered = cfg.clock == ClockMode::FollowPcr && cfg.shaping == Shaping::Pad;
+        let pre_shaped = cfg.shaping == Shaping::PreShaped;
         Self {
+            kernel_paced: !pre_shaped && sink.kernel_paced(),
             shared,
             sink,
             name: cfg.name.clone(),
@@ -275,10 +285,40 @@ impl Flow {
             adjust: 0.0,
             steering: steered.then(Steering::default),
             pcr: PcrRestamper::new(cfg.bitrate, steered, cfg.max_delay.as_secs_f64()),
-            pre_shaped: cfg.shaping == Shaping::PreShaped,
+            pre_shaped,
             max_delay: cfg.max_delay,
             bufs: (0..MAX_BATCH).map(|_| Vec::with_capacity(1500)).collect(),
+            departures: Vec::with_capacity(MAX_BATCH),
         }
+    }
+
+    /// How far ahead of `now` datagrams are sent: [`LEAD`] in user space; for a kernel-paced
+    /// flow [`KERNEL_HORIZON`], but never more than [`MAX_BATCH`] datagrams (so one wake-up
+    /// covers it and the qdisc's per-flow limit, 100 packets by default for `fq`, is safe).
+    fn horizon(&self) -> Duration {
+        if !self.kernel_paced {
+            return LEAD;
+        }
+        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+        let batch_ns = (self.slot_ns * (self.packets_per_datagram * MAX_BATCH) as f64) as u64;
+        KERNEL_HORIZON.min(Duration::from_nanos(batch_ns))
+    }
+
+    /// When the pacer thread should service this flow next: the departure of the next
+    /// datagram, or for a kernel-paced flow the moment half of its horizon is left.
+    pub(crate) fn wake_at(&self) -> Instant {
+        let due = self.next_due();
+        if self.kernel_paced {
+            due.checked_sub(self.horizon() / 2).unwrap_or(due)
+        } else {
+            due
+        }
+    }
+
+    /// Whether the flow currently sends ahead with transmit times.
+    #[cfg(test)]
+    pub(crate) fn is_kernel_paced(&self) -> bool {
+        self.kernel_paced
     }
 
     /// Departure time of the packet at position `n` (`n >= anchor_n`).
@@ -313,6 +353,14 @@ impl Flow {
         if self.shared.closed.load(Ordering::Acquire) {
             return Serviced::Closed;
         }
+        // The thread wakes for every flow. A kernel-paced flow whose own wake-up is more than a
+        // quarter horizon away has enough in the kernel and waits (a sink swap waits with it);
+        // one that is closer refills now. Sending early costs no accuracy (every datagram
+        // carries its transmit time), and it gathers the wake-ups of all kernel-paced flows
+        // into about one per quarter horizon instead of one per flow.
+        if self.kernel_paced && now + self.horizon() / 4 < self.wake_at() {
+            return Serviced::Next(self.wake_at());
+        }
         let shared = Arc::clone(&self.shared);
         let stats = &shared.stats;
         let mut due = self.next_due();
@@ -327,6 +375,7 @@ impl Flow {
             let mut q = shared.lock();
             if let Some(sink) = q.new_sink.take() {
                 self.sink = sink;
+                self.kernel_paced = !self.pre_shaped && self.sink.kernel_paced();
             }
             if let Some(bitrate) = q.new_bitrate.take() {
                 // Re-anchor at the next packet: what is queued keeps its place and leaves at
@@ -341,7 +390,9 @@ impl Flow {
                 due = self.next_due();
             }
             let header_len = self.sink.header_len();
-            while due <= now + LEAD && count < MAX_BATCH {
+            let horizon = self.horizon();
+            self.departures.clear();
+            while due <= now + horizon && count < MAX_BATCH {
                 if self.pre_shaped && q.packets.is_empty() {
                     // Nothing to send: the schedule waits for the producer.
                     stats.underruns.inc();
@@ -375,6 +426,7 @@ impl Flow {
                     self.n += 1;
                 }
                 self.bufs[count] = buf;
+                self.departures.push(due);
                 count += 1;
                 due = self.next_due();
             }
@@ -384,12 +436,20 @@ impl Flow {
         }
         if count > 0 {
             let datagrams: Vec<&[u8]> = self.bufs[..count].iter().map(Vec::as_slice).collect();
-            let report = self.sink.send(&datagrams);
+            let report = if self.kernel_paced {
+                self.sink.send_at(&datagrams, &self.departures)
+            } else {
+                self.sink.send(&datagrams)
+            };
             stats.datagrams.add(report.sent as u64);
             stats.send_dropped.add(report.dropped as u64);
             stats.send_errors.add(report.errors as u64);
         }
-        Serviced::Next(due)
+        if self.kernel_paced {
+            Serviced::Next(self.wake_at())
+        } else {
+            Serviced::Next(due)
+        }
     }
 
     fn on_pcr(&mut self, packet: &mut [u8], n: u64) {
@@ -635,6 +695,140 @@ mod tests {
         run(&mut f, start, 100);
         let all = capture.0.lock().unwrap();
         assert_eq!(all.concat(), input, "every queued packet, in order");
+    }
+
+    type TimedLog = Arc<Mutex<Vec<(Vec<u8>, Instant)>>>;
+
+    /// A sink that takes transmit times: records each datagram with its departure.
+    #[derive(Default, Clone)]
+    struct Timed {
+        sent: TimedLog,
+        calls: Arc<Mutex<usize>>,
+    }
+
+    impl PacedSink for Timed {
+        fn send(&mut self, _datagrams: &[&[u8]]) -> SendReport {
+            panic!("a kernel-paced flow must call send_at");
+        }
+
+        fn kernel_paced(&self) -> bool {
+            true
+        }
+
+        fn send_at(&mut self, datagrams: &[&[u8]], departures: &[Instant]) -> SendReport {
+            assert_eq!(datagrams.len(), departures.len());
+            *self.calls.lock().unwrap() += 1;
+            let mut all = self.sent.lock().unwrap();
+            all.extend(
+                datagrams
+                    .iter()
+                    .map(|d| d.to_vec())
+                    .zip(departures.iter().copied()),
+            );
+            SendReport {
+                sent: datagrams.len(),
+                ..SendReport::default()
+            }
+        }
+    }
+
+    #[test]
+    fn kernel_paced_flow_sends_ahead_with_the_same_schedule() {
+        // 1.504 Mbit/s: datagram k departs at 7k ms. Horizon 8 ms, wake 4 ms before.
+        let start = Instant::now();
+        let c = cfg(1_504_000, 188);
+        let stats = Arc::new(CbrStats::default());
+        let shared = Arc::new(Shared::new(super::super::queue_capacity(&c), stats, true));
+        let sink = Timed::default();
+        let mut f = Flow::new(&c, Box::new(sink.clone()), Arc::clone(&shared), start);
+        assert!(f.is_kernel_paced());
+        // No PCRs: the steering would move the schedule by a few microseconds.
+        for _ in 0..10 {
+            shared.push(&es_packet(0x100, None), "t");
+        }
+        // At start: datagrams due at 0 and 7 ms are within 8 ms; next departure 14 ms, so
+        // the flow wants to be woken at 10 ms.
+        assert_eq!(
+            f.service(start),
+            Serviced::Next(start + Duration::from_millis(10))
+        );
+        assert_eq!(sink.sent.lock().unwrap().len(), 2);
+        // Woken early by another flow: nothing is sent while more than 2 ms (a quarter
+        // horizon) are left; closer to its own wake-up it refills at once.
+        f.service(start + Duration::from_millis(5));
+        assert_eq!(*sink.calls.lock().unwrap(), 1);
+        f.service(start + Duration::from_millis(9));
+        assert_eq!(*sink.calls.lock().unwrap(), 2);
+        assert_eq!(
+            sink.sent.lock().unwrap().len(),
+            3,
+            "the datagram due at 14 ms"
+        );
+        // Service whenever it asks, for one second.
+        let mut now = start;
+        while now < start + Duration::from_secs(1) {
+            match f.service(now) {
+                Serviced::Next(t) => now = t.max(now + Duration::from_micros(1)),
+                Serviced::Closed => unreachable!(),
+            }
+        }
+        let sent = sink.sent.lock().unwrap();
+        // Same departures as the user-space schedule: 7 ms apart, in order.
+        for (k, (_, at)) in sent.iter().enumerate() {
+            assert_eq!(
+                *at,
+                start + Duration::from_millis(7 * k as u64),
+                "datagram {k}"
+            );
+        }
+        assert!(sent.len() >= 143, "{}", sent.len());
+        assert_eq!(shared.stats.payload_packets.get(), 10);
+    }
+
+    #[test]
+    fn kernel_paced_horizon_is_capped_at_one_batch() {
+        // 100 Mbit/s of 7-packet datagrams: 64 datagrams take 6.7 ms, less than 8 ms.
+        let start = Instant::now();
+        let c = cfg(100_000_000, 188);
+        let stats = Arc::new(CbrStats::default());
+        let shared = Arc::new(Shared::new(super::super::queue_capacity(&c), stats, true));
+        let sink = Timed::default();
+        let mut f = Flow::new(&c, Box::new(sink.clone()), shared, start);
+        f.service(start);
+        let n = sink.sent.lock().unwrap().len();
+        assert!((60..=MAX_BATCH).contains(&n), "{n}");
+        assert!(f.horizon() < KERNEL_HORIZON);
+        // 8 Mbit/s (a datagram every 1.3 ms): about three datagrams per wake-up.
+        let c = cfg(8_000_000, 188);
+        let shared = Arc::new(Shared::new(
+            super::super::queue_capacity(&c),
+            Arc::default(),
+            true,
+        ));
+        let sink = Timed::default();
+        let mut f = Flow::new(&c, Box::new(sink.clone()), shared, start);
+        let mut now = start;
+        while now < start + Duration::from_secs(1) {
+            if let Serviced::Next(t) = f.service(now) {
+                now = t.max(now + Duration::from_micros(1));
+            }
+        }
+        let calls = *sink.calls.lock().unwrap();
+        let sent = sink.sent.lock().unwrap().len();
+        assert!(sent >= 3 * calls - 3, "{calls} calls for {sent} datagrams");
+    }
+
+    #[test]
+    fn pre_shaped_flows_stay_in_user_space() {
+        let start = Instant::now();
+        let c = FlowConfig {
+            shaping: Shaping::PreShaped,
+            ..cfg(1_504_000, 188)
+        };
+        let shared = Arc::new(Shared::new(64, Arc::default(), false));
+        let f = Flow::new(&c, Box::new(Timed::default()), shared, start);
+        assert!(!f.is_kernel_paced());
+        assert_eq!(f.wake_at(), f.next_due());
     }
 
     #[test]

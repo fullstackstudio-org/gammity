@@ -7,6 +7,20 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Added
+
+- Kernel-paced CBR outputs: with `settings.net.txtime` a CBR UDP output (`cbr_kbps`) hands its datagrams to the
+  kernel up to 8 ms ahead with a transmit time each (`SO_TXTIME`/`SCM_TXTIME`), and the `fq` (or `etf`) qdisc of
+  the interface sends them on time; the pacer thread wakes every 2 to 4 ms instead of for every datagram. Each output
+  checks its interface when it starts and falls back to the user-space pacer with a logged reason when there is
+  no such qdisc (a start-up warning says when no interface has one). Multiplex outputs stay in user space.
+- `settings.net.busy_poll_us`: `SO_BUSY_POLL` on UDP input sockets for hosts dedicated to ingest.
+- UDP inputs read with `recvmmsg` (up to 32 datagrams per system call) and unicast UDP outputs without CBR send
+  runs of equal datagrams as one UDP GSO message (`UDP_SEGMENT`), falling back to plain datagrams where the path
+  refuses it.
+- `scripts/udp-pacing-bench.sh`: N CBR multicast outputs across a veth pair in two network namespaces, measuring
+  CPU (process and pacer thread), send system calls and PCR arrival jitter; numbers in docs/perf.md.
+
 ## [0.3.0] - 2026-11-30
 
 ### Added

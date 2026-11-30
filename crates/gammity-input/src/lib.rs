@@ -40,7 +40,7 @@ mod hls;
 mod hls_playlist;
 mod http_ts;
 mod image;
-#[allow(unsafe_code)] // Interface lookups (`getifaddrs`, `if_nametoindex`) need libc; see `net`.
+#[allow(unsafe_code)] // Interface lookups and `recvmmsg` need libc; see `net`.
 mod net;
 pub mod rtmp;
 mod rtp;

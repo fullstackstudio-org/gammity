@@ -230,3 +230,90 @@ cores for hashing alone, so with the default of two I/O threads this VM sustains
 8 Mbit/s); above that the queues (64 segments, 6.4 minutes per archive) fill slowly and segments are dropped. A CPU with
 SHA extensions (Intel since Ice Lake / Goldmont, AMD since Zen) hashes at well over 1 GB/s per core, where two threads
 are plenty. On older hardware raise `io_threads` (4 kept up here with no backlog).
+
+## UDP offload and kernel pacing (task 17.1)
+
+Benchmark: `scripts/udp-pacing-bench.sh` (root, Linux). One gammity process with one looped 5 Mbit/s H.264 file
+and N UDP outputs with `cbr_kbps: 8000` to 239.255.171.1..N, sent through a test interface in a private network
+namespace with `fq` as root qdisc: `-t dummy` (datagrams dropped after the qdisc: the sender's own cost) or `-t veth`
+(a receiver in a second namespace takes kernel receive timestamps of three outputs). "Pacer" is the CPU of the
+`gammity-pacer` thread, "process" all threads; 100 % = one core. Send system calls counted with `perf stat`
+(`sendmmsg` + `sendto` + `sendmsg`). PCR jitter = arrival time minus PCR after removing the linear trend per PCR
+segment (the file loop is a discontinuity): peak-to-peak per 1 s window (mean / max) and the largest deviation.
+
+Measured 2026-11-30 on the test VM: 8 vCPUs of an Intel Xeon E7-4870 (2.4 GHz, 2011), kernel 7.0, release builds.
+The VM was **heavily shared**: load average 25 to 73 during the runs (8 cores), so absolute numbers are inflated and
+runs of the same build differ by 10-20 %; compare interleaved runs. "before" = `main` at v0.3.0 (user-space pacer),
+"after, user" = this change with `settings.net` off, "after, txtime" = `settings.net.txtime: true`.
+
+### 20 outputs x 8 Mbit/s (15 200 datagrams/s), not saturated
+
+| Build | Link | Pacer | Process | Send syscalls/s (datagrams per call) | ctxsw/s |
+|---|---|---:|---:|---:|---:|
+| before | dummy | 65.1, 63.0 % | 74.6, 71.5 % | 15 226 (1.00), 15 222 (1.00) | 9 356, 7 735 |
+| after, user | dummy | 46.3, 62.9 % | 55.1, 72.2 % | 15 196 (1.00), 15 175 (1.00) | 5 006, 7 330 |
+| after, txtime | dummy | **18.0, 24.3 %** | 26.2, 33.9 % | **3 806 (3.99), 4 862 (3.13)** | 1 815, 1 889 |
+| before | veth | 54.1, 46.8 % | 61.8, 55.1 % | 15 194 (1.00), 15 193 (1.00) | 6 241, 4 791 |
+| after, user | veth | 57.3 % | 64.5 % | 15 177 (1.00) | 6 443 |
+| after, txtime | veth | **24.1, 20.6 %** | 32.1, 27.9 % | 4 866 (3.12), 4 868 (3.12) | 1 740, 1 742 |
+
+PCR arrival jitter on the receiver (three outputs per run, veth, 40 s, 522 PCRs per output, no continuity errors
+in any run, so no loss and no reordering):
+
+| Build | p2p per 1 s, mean | p2p per 1 s, max | RMS | Largest deviation |
+|---|---:|---:|---:|---:|
+| before (2 runs) | 1.17 to 1.26 ms | 2.47 to 3.95 ms | 0.40 to 0.43 ms | 1.77 to 3.36 ms |
+| after, user | 1.20 to 1.27 ms | 3.13 to 4.32 ms | 0.41 to 0.43 ms | 2.50 to 3.73 ms |
+| after, txtime (2 runs) | 1.09 to 1.13 ms | **1.19 to 1.45 ms** | 0.38 ms | **0.71 to 0.85 ms** |
+
+- **Kernel pacing at 18-24 % pacer CPU against 46-65 % for the user-space pacer (about 40 %), with better PCR
+  timing**: the largest deviation drops from 1.8-3.7 ms to under 0.9 ms, because a late wake-up of the pacer
+  thread no longer delays a datagram (the qdisc sends it at its time). The mean p2p of about 1.1 ms and the RMS
+  are mostly structural and the same in all modes: a 7-packet datagram leaves at the slot of its first packet, so
+  a PCR in packet `j` arrives `j` slots early (up to 6 x 188 µs at 8 Mbit/s).
+- Send system calls drop by 68-75 % (3 to 4 datagrams per `sendmmsg` instead of one), context switches by 64-81 %.
+- `settings.net` off behaves like before (same system calls, CPU within the run-to-run spread).
+- An earlier build without the gathering of wake-ups (each kernel-paced flow woke on its own) measured 25-33 %
+  pacer CPU with the same jitter; gathering the flows into one refill per ~2 ms took off a further quarter.
+
+### 100 outputs x 8 Mbit/s (76 000 datagrams/s): the pacer thread saturates
+
+| Build | Link | Pacer | Process | Send syscalls/s (datagrams per call) | Largest PCR deviation |
+|---|---|---:|---:|---:|---:|
+| before | dummy | 98.6 % | 116.9 % | 50 761 (1.50) | |
+| after, txtime | dummy | 98.5 % | 117.1 % | **9 284 (8.19)** | |
+| before | veth | 97.0 % | 112.3 % | 37 189 (2.04) | 25.5 to 25.7 ms |
+| after, txtime | veth | 96.9 % | 112.4 % | **9 917 (7.66)** | 20.1 to 20.7 ms |
+
+- On this VM one pacer thread cannot keep 100 x 8 Mbit/s in time with either pacer: it runs flat out, falls behind
+  and catches up in bursts (hence more than one datagram per call even before; the bitrate over the run is still
+  exact, 760 datagrams/s per output, no continuity errors). The cost is per datagram, not per wake-up: at 20
+  outputs the kernel-paced thread spends 12-16 µs of CPU per datagram, mostly the kernel's UDP send path and the
+  qdisc (a `perf` profile of the thread is dominated by `udp_sendmsg`, `__ip_append_data`, `fq_dequeue` and
+  softirq work), which on this loaded 2011 machine adds up to one core at about 75 000 datagrams/s.
+- Against the acceptance targets of the task: send system calls -82 % (dummy) and -73 % (veth) at no more CPU,
+  and at 20 outputs kernel pacing is at about 40 % of the user-space pacer's thread CPU with better PCR timing and
+  no reordering. "With batching alone" (without `txtime`) the CBR path cannot send fewer system calls than before:
+  the user-space pacer already batched with `sendmmsg` since task 6.3, and a paced flow only has one datagram due
+  per wake-up (1.00 datagrams per call above), so the reduction comes from kernel pacing.
+- For many high-bitrate CBR outputs on one host, larger datagrams per wake-up are only possible with kernel
+  pacing; a faster CPU (the per-datagram kernel cost scales with it) or fewer, larger datagrams
+  (`packets_per_datagram` 7 is already the maximum) are the remaining levers.
+
+### Inputs and the direct path
+
+- UDP inputs: `recvmmsg` with up to 32 slots of 9216 bytes into the receive slab (the datagrams are moved together
+  afterwards, so the slab holds them back to back as before). A 64 KiB slab has room for 7 slots, so a busy socket
+  is read with 1 to 7 datagrams per call instead of one.
+- Unicast direct outputs use UDP GSO; a 64-datagram batch of equal 1316-byte datagrams becomes two `sendmmsg`
+  messages (49 + 15 segments) that the kernel splits again. Covered by the UDP output tests on Linux (the receiver
+  sees the same datagrams); not benchmarked separately here, as the direct path already sent one `sendmmsg` per
+  `udp_flush_ms` window.
+
+Reproduce:
+
+```sh
+sudo scripts/udp-pacing-bench.sh -x target/release/gammity -t dummy -n 20 -m user
+sudo scripts/udp-pacing-bench.sh -x target/release/gammity -t dummy -n 20 -m txtime
+sudo scripts/udp-pacing-bench.sh -x target/release/gammity -t veth -n 20 -m txtime -d 40
+```

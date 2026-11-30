@@ -76,6 +76,32 @@ packet position, arrival time versus PCR).
 - Reproduce: a config with a `file` (or SRT) input and two UDP outputs with `cbr_kbps: 12000`, then
   `tsp -I ip <port> -P until -s 60 -P pcrverify -a -j 13 -b 12000000 -P pcrverify -i -j 500 -O drop`.
 
+### Kernel pacing (task 17.1, AD-70)
+
+`settings.net.txtime` moves the waiting from the pacer thread to the qdisc. Decisions:
+
+- **Same schedule, sent ahead.** A padding flow whose sink takes transmit times is serviced when its next
+  departure is 4 ms away and then hands the kernel every datagram due within 8 ms (at most 64, which also
+  keeps it under `fq`'s default `flow_limit` of 100), each with its scheduled departure as `SCM_TXTIME`.
+  A wake-up for any flow also refills every kernel-paced flow within 2 ms of its own wake-up (sending early
+  costs no accuracy), so all of them share about one wake-up per 2 ms.
+  Positions, null padding, PCR restamping and steering are computed exactly as in user space; only the
+  sleeping moves. The RTP timestamp keeps following the departure.
+- **Per-output start-up check, silent fallback with a reason.** The output resolves its interface
+  (`interface` or the route to the destination, over rtnetlink), reads that interface's qdiscs and turns on
+  `SO_TXTIME` with `CLOCK_MONOTONIC` for `fq` or `CLOCK_TAI` for `etf`. Anything missing: a warning with the
+  reason and the user-space pacer. A process-wide warning when no interface has such a qdisc. No new output
+  status: the output is fine either way; the outcome is in the log and `UdpOutputStats::pacing`.
+- **Pre-shaped (multiplex) flows stay in user space.** Their producer delivers each packet just in time, so
+  sending ahead would only run the queue dry.
+- **The thread still services every flow per wake-up**, but a kernel-paced flow returns at once while its
+  own wake time is more than 2 ms away, so a mix of user-space and kernel-paced flows does not degrade the
+  kernel-paced ones into one-datagram sends.
+- **`ETF` gets 50 µs of extra lead** (it drops late datagrams); `fq` treats a past transmit time as "now".
+
+UDP GSO (`UDP_SEGMENT`) is used only on the direct path of unicast outputs; a paced or multicast output never
+uses it. Measurements: docs/perf.md, "UDP offload and kernel pacing".
+
 ### SRT FEC interop (VM, libsrt 1.5.4 `srt-live-transmit`, ffmpeg 8)
 
 - `srt-live-transmit` sender with `packetfilter=fec,cols:10,rows:5` -> gammity SRT input (listener, same
@@ -99,7 +125,7 @@ packet position, arrival time versus PCR).
 | `cbr_kbps`, `cbr_buffer_ms` | See above. |
 
 Astra's `ASTRA_UDP_TICKS` (pacer tick tuning) has no equivalent: the pacer wakes for every datagram
-instead of on a fixed tick.
+instead of on a fixed tick (or, with `settings.net.txtime`, every 2 to 4 ms and lets the qdisc time each datagram).
 
 ## SRT options (P.11)
 

@@ -71,6 +71,12 @@ pub struct UdpOutputStats {
     pub sap_announcements: Counter,
     /// Counters of the running CBR flow (`cbr_kbps` only; replaced on every start).
     pub cbr: ArcSwapOption<CbrStats>,
+    /// How the CBR flow is paced, for status displays: `kernel (fq on eth0)` with
+    /// `settings.net.txtime`, otherwise `user space` and, when kernel pacing was asked for
+    /// but is not possible, the reason. `None` without `cbr_kbps`.
+    pub pacing: ArcSwapOption<String>,
+    /// Datagrams of the direct (non-CBR) unicast path sent through UDP GSO.
+    pub gso_datagrams: Counter,
 }
 
 /// CBR parameters of one UDP output.
@@ -263,7 +269,8 @@ impl Output for UdpOutputTask {
                     },
                     shaping: cbr.shaping,
                 };
-                let sink = Box::new(UdpSink::new(socket, p.rtp, Arc::clone(&self.stats)));
+                let name = format!("{}/{}", ctx.stream_id.as_str(), ctx.output_id.as_str());
+                let sink = Box::new(cbr_sink(p, cbr, socket, &self.stats, &name));
                 let key = handover_key(&ctx);
                 let adopted = (cbr.shaping == Shaping::PreShaped)
                     .then(|| handover::take(&key, &cfg, &ctx.bus))
@@ -285,6 +292,10 @@ impl Output for UdpOutputTask {
             }
             None => Path::Direct(Sender {
                 socket: UdpSocket::from_std(socket)?,
+                // Unicast bursts may go out back to back as one GSO message; a multicast
+                // receiver set is better served by plain datagrams (and GSO buys little there).
+                gso: cfg!(any(target_os = "linux", target_os = "android"))
+                    && !p.dest.ip().is_multicast(),
                 rtp: p.rtp.then(RtpState::new),
                 // Grows to the largest batch seen; a low-bitrate output stays small.
                 buf: Vec::with_capacity(RTP_HEADER_LEN + 7 * 204),
@@ -361,11 +372,22 @@ impl Output for UdpOutputTask {
                     let socket = open_socket(p)?;
                     match &mut path {
                         Path::Direct(sender) => sender.socket = UdpSocket::from_std(socket)?,
-                        Path::Paced(flow) => flow.replace_sink(Box::new(UdpSink::new(
-                            socket,
-                            p.rtp,
-                            Arc::clone(&self.stats),
-                        ))),
+                        Path::Paced(flow) => {
+                            if let Some(cbr) = &p.cbr {
+                                let name = format!(
+                                    "{}/{}",
+                                    ctx.stream_id.as_str(),
+                                    ctx.output_id.as_str()
+                                );
+                                flow.replace_sink(Box::new(cbr_sink(
+                                    p,
+                                    cbr,
+                                    socket,
+                                    &self.stats,
+                                    &name,
+                                )));
+                            }
+                        }
                     }
                     self.stats.reloads.inc();
                     tracing::info!(
@@ -570,6 +592,9 @@ enum Drained {
 /// The direct (non-CBR) path: collects datagrams and sends them in batches.
 struct Sender<'a> {
     socket: UdpSocket,
+    /// Send runs of same-size datagrams as one UDP GSO message (unicast on Linux; turned off
+    /// for good when the path refuses it).
+    gso: bool,
     rtp: Option<RtpState>,
     /// The waiting datagrams, back to back.
     buf: Vec<u8>,
@@ -646,8 +671,13 @@ impl Sender<'_> {
                 if let Err(e) = self.socket.writable().await {
                     break Err(e);
                 }
+                let gso = self.gso;
                 match self.socket.try_io(tokio::io::Interest::WRITABLE, || {
-                    pacer::sys::send_some(&self.socket, batch)
+                    if gso {
+                        pacer::sys::send_some_gso(&self.socket, batch)
+                    } else {
+                        pacer::sys::send_some(&self.socket, batch)
+                    }
                 }) {
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -657,7 +687,15 @@ impl Sender<'_> {
             match result {
                 Ok(sent) => {
                     self.stats.datagrams.add(sent as u64);
+                    if self.gso {
+                        self.stats.gso_datagrams.add(sent as u64);
+                    }
                     next += sent.max(1);
+                }
+                Err(e) if self.gso && gso_refused(&e) => {
+                    // The route or device cannot do UDP GSO: plain datagrams from now on.
+                    tracing::debug!("UDP GSO not available on this path ({e}); sending plain");
+                    self.gso = false;
                 }
                 Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
                     self.stats.refused.inc();
@@ -680,23 +718,193 @@ impl Sender<'_> {
     }
 }
 
-/// The pacer's view of a UDP socket: batched, non-blocking sends.
+/// Errors with which a send says the path cannot do UDP GSO (no checksum offload, an
+/// old kernel, a segment above the MTU).
+fn gso_refused(e: &io::Error) -> bool {
+    matches!(
+        e.raw_os_error(),
+        Some(libc::EIO | libc::EINVAL | libc::ENOPROTOOPT | libc::EOPNOTSUPP)
+    )
+}
+
+/// The sink of a CBR output: kernel-paced when `settings.net.txtime` is on, the flow pads
+/// (multiplex outputs stay in user space) and the interface allows it; the outcome is logged
+/// and kept in [`UdpOutputStats::pacing`].
+fn cbr_sink(
+    p: &UdpParams,
+    cbr: &CbrParams,
+    socket: std::net::UdpSocket,
+    stats: &Arc<UdpOutputStats>,
+    name: &str,
+) -> UdpSink {
+    let mut txtime = None;
+    let pacing = if cbr.shaping != Shaping::Pad {
+        "user space (multiplex output)".to_owned()
+    } else if !gammity_core::tuning::net_txtime() {
+        "user space".to_owned()
+    } else {
+        match kernel_pacing(p, &socket) {
+            Ok((clock, how)) => {
+                tracing::info!("CBR output {name}: kernel pacing, {how}");
+                txtime = Some(clock);
+                format!("kernel ({how})")
+            }
+            Err(why) => {
+                tracing::warn!(
+                    "CBR output {name}: settings.net.txtime is on but {why}; using the user-space pacer"
+                );
+                format!("user space: {why}")
+            }
+        }
+    };
+    stats.pacing.store(Some(Arc::new(pacing)));
+    UdpSink::new(socket, p.rtp, Arc::clone(stats), txtime)
+}
+
+/// Checks that the interface of the output has a qdisc that honours transmit times and turns
+/// on `SO_TXTIME`. Returns the clock to use and a description (`fq on eth0`), or why not.
+#[cfg(target_os = "linux")]
+fn kernel_pacing(
+    p: &UdpParams,
+    socket: &std::net::UdpSocket,
+) -> Result<(pacer::sys::TxClock, String), String> {
+    let index = match p.interface.as_deref() {
+        Some(spec) => match spec.parse::<IpAddr>() {
+            Ok(ip) => net::address_interface(ip),
+            Err(_) => net::interface_index(spec),
+        },
+        None => net::route_interface(p.dest.ip()),
+    }
+    .map_err(|e| format!("the outgoing interface is unknown ({e})"))?;
+    let ifname = net::interface_name(index).unwrap_or_else(|| format!("interface {index}"));
+    let kinds = net::qdisc_kinds(index)
+        .map_err(|e| format!("the qdiscs of {ifname} cannot be read ({e})"))?;
+    let qdisc = net::PacingQdisc::among(kinds.iter().map(String::as_str)).ok_or_else(|| {
+        let has = if kinds.is_empty() {
+            "none".to_owned()
+        } else {
+            kinds.join(", ")
+        };
+        format!(
+            "{ifname} has no fq or etf qdisc (it has: {has}; add one with `tc qdisc replace dev {ifname} root fq`)"
+        )
+    })?;
+    let clock = match qdisc {
+        net::PacingQdisc::Fq => pacer::sys::TxClock::Monotonic,
+        net::PacingQdisc::Etf => pacer::sys::TxClock::Tai,
+    };
+    pacer::sys::enable_txtime(socket, clock)
+        .map_err(|e| format!("SO_TXTIME cannot be enabled ({e})"))?;
+    Ok((clock, format!("{} on {ifname}", qdisc.name())))
+}
+
+/// Kernel pacing needs Linux.
+#[cfg(not(target_os = "linux"))]
+fn kernel_pacing(
+    _p: &UdpParams,
+    _socket: &std::net::UdpSocket,
+) -> Result<(pacer::sys::TxClock, String), String> {
+    Err("kernel pacing needs Linux".to_owned())
+}
+
+/// Warns once at start-up when `settings.net.txtime` is on and no interface has a qdisc that
+/// honours transmit times (every CBR output then uses the user-space pacer), and says which
+/// interfaces have one otherwise.
+pub fn warn_without_kernel_pacing() {
+    #[cfg(target_os = "linux")]
+    match net::pacing_interfaces() {
+        Ok(found) if found.is_empty() => tracing::warn!(
+            "settings.net.txtime is on, but no network interface has an fq or etf qdisc: CBR outputs use the user-space pacer (add one with `tc qdisc replace dev <interface> root fq`)"
+        ),
+        Ok(found) => {
+            let list: Vec<String> = found
+                .iter()
+                .map(|(name, q)| format!("{name} ({})", q.name()))
+                .collect();
+            tracing::info!(
+                "settings.net.txtime: kernel pacing possible on {}",
+                list.join(", ")
+            );
+        }
+        Err(e) => tracing::warn!("settings.net.txtime: cannot list the qdiscs: {e}"),
+    }
+    #[cfg(not(target_os = "linux"))]
+    tracing::warn!(
+        "settings.net.txtime is on, but kernel pacing needs Linux: CBR outputs use the user-space pacer"
+    );
+}
+
+/// Extra lead for `etf`, which drops a datagram whose transmit time has passed.
+const ETF_MARGIN_NS: u64 = 50_000;
+
+/// The pacer's view of a UDP socket: batched, non-blocking sends, with transmit times when
+/// kernel pacing is on.
 struct UdpSink {
     socket: std::net::UdpSocket,
     rtp: Option<RtpState>,
     stats: Arc<UdpOutputStats>,
     errors_logged: u64,
+    /// The `SO_TXTIME` clock when kernel pacing is on.
+    txtime: Option<pacer::sys::TxClock>,
+    txtimes: Vec<u64>,
 }
 
 impl UdpSink {
-    fn new(socket: std::net::UdpSocket, rtp: bool, stats: Arc<UdpOutputStats>) -> Self {
+    fn new(
+        socket: std::net::UdpSocket,
+        rtp: bool,
+        stats: Arc<UdpOutputStats>,
+        txtime: Option<pacer::sys::TxClock>,
+    ) -> Self {
         Self {
             socket,
             rtp: rtp.then(RtpState::new),
             stats,
             errors_logged: 0,
+            txtime,
+            txtimes: Vec::with_capacity(MAX_BATCH),
         }
     }
+
+    fn account(&mut self, r: pacer::sys::BatchResult) -> SendReport {
+        self.stats.datagrams.add(r.sent as u64);
+        self.stats.refused.add(r.refused as u64);
+        self.stats.send_errors.add(r.errors as u64);
+        self.stats.send_dropped.add(r.would_block as u64);
+        if let Some(kind) = r.last_error {
+            if self.errors_logged.is_multiple_of(1000) {
+                tracing::warn!("UDP send failed: {kind}");
+            }
+            self.errors_logged += 1;
+        }
+        SendReport {
+            sent: r.sent,
+            dropped: r.would_block,
+            errors: r.errors + r.refused,
+        }
+    }
+}
+
+/// Converts the departures (pacer clock, `Instant`) to transmit times in nanoseconds of the
+/// kernel clock that reads `base_ns` at `base`; none earlier than `floor_ns`.
+fn transmit_times(
+    departures: &[std::time::Instant],
+    base: std::time::Instant,
+    base_ns: u64,
+    floor_ns: u64,
+    out: &mut Vec<u64>,
+) {
+    out.clear();
+    out.extend(departures.iter().map(|&at| {
+        let t = if at >= base {
+            let ahead = u64::try_from((at - base).as_nanos()).unwrap_or(u64::MAX);
+            base_ns.saturating_add(ahead)
+        } else {
+            let late = u64::try_from((base - at).as_nanos()).unwrap_or(u64::MAX);
+            base_ns.saturating_sub(late)
+        };
+        t.max(floor_ns)
+    }));
 }
 
 impl PacedSink for UdpSink {
@@ -716,21 +924,28 @@ impl PacedSink for UdpSink {
 
     fn send(&mut self, datagrams: &[&[u8]]) -> SendReport {
         let r = pacer::sys::send_batch(&self.socket, datagrams);
-        self.stats.datagrams.add(r.sent as u64);
-        self.stats.refused.add(r.refused as u64);
-        self.stats.send_errors.add(r.errors as u64);
-        self.stats.send_dropped.add(r.would_block as u64);
-        if let Some(kind) = r.last_error {
-            if self.errors_logged.is_multiple_of(1000) {
-                tracing::warn!("UDP send failed: {kind}");
-            }
-            self.errors_logged += 1;
-        }
-        SendReport {
-            sent: r.sent,
-            dropped: r.would_block,
-            errors: r.errors + r.refused,
-        }
+        self.account(r)
+    }
+
+    fn kernel_paced(&self) -> bool {
+        self.txtime.is_some()
+    }
+
+    fn send_at(&mut self, datagrams: &[&[u8]], departures: &[std::time::Instant]) -> SendReport {
+        let Some(clock) = self.txtime else {
+            return self.send(datagrams);
+        };
+        let base = std::time::Instant::now();
+        let base_ns = pacer::sys::clock_ns(clock);
+        let floor_ns = match clock {
+            pacer::sys::TxClock::Monotonic => base_ns,
+            pacer::sys::TxClock::Tai => base_ns + ETF_MARGIN_NS,
+        };
+        let mut times = std::mem::take(&mut self.txtimes);
+        transmit_times(departures, base, base_ns, floor_ns, &mut times);
+        let r = pacer::sys::send_batch_at(&self.socket, datagrams, Some(&times));
+        self.txtimes = times;
+        self.account(r)
     }
 }
 
@@ -943,6 +1158,33 @@ mod tests {
         assert!(!ok(json!({"reload": "4:30"})));
         assert!(!ok(json!({"reload": "24:00"})));
         assert!(!ok(json!({"dscp": 64})));
+    }
+
+    #[test]
+    fn transmit_times_follow_the_departures() {
+        let base = std::time::Instant::now();
+        let ms = Duration::from_millis;
+        let departures = [base - ms(2), base, base + ms(1), base + ms(8)];
+        let mut out = Vec::new();
+        transmit_times(&departures, base, 1_000_000_000, 0, &mut out);
+        assert_eq!(
+            out,
+            vec![998_000_000, 1_000_000_000, 1_001_000_000, 1_008_000_000]
+        );
+        // Nothing earlier than the floor (now, or now plus a margin for etf).
+        transmit_times(&departures, base, 1_000_000_000, 1_000_000_000, &mut out);
+        assert_eq!(out[0], 1_000_000_000);
+        assert_eq!(out[3], 1_008_000_000);
+    }
+
+    #[test]
+    fn gso_refusals_are_recognised() {
+        assert!(gso_refused(&io::Error::from_raw_os_error(libc::EIO)));
+        assert!(gso_refused(&io::Error::from_raw_os_error(libc::EINVAL)));
+        assert!(!gso_refused(&io::Error::from_raw_os_error(
+            libc::ECONNREFUSED
+        )));
+        assert!(!gso_refused(&io::Error::other("x")));
     }
 
     #[test]
