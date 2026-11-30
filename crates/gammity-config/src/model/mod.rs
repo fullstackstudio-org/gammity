@@ -17,6 +17,7 @@ mod quality;
 mod rtmp;
 mod settings;
 mod stream;
+mod subscribers;
 mod transcode;
 mod ui;
 
@@ -87,6 +88,7 @@ pub use stream::{
     TdtMode, Timestamps, default_initial_delay_s, default_no_data_after_ms,
 };
 
+pub use subscribers::{OnLimit, SubscribersConfig};
 pub use transcode::{
     AudioCodec, AudioLoudness, AudioProfile, AudioTrack, Burn, BurnBox, BurnKind, ChannelLayout,
     CopyMarker, Crop, DecodeMode, Deinterlace, DeinterlaceRate, Fps, GpuLimit, HwKind, Interlace,
@@ -144,6 +146,11 @@ pub struct Config {
     /// `streams[].packages` use. Optional: a package name works without an entry here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub packages: Vec<Package>,
+    /// Subscribers (Xtream lines): switches the subscriber store on. The subscribers
+    /// themselves live in `<data_dir>/subscribers/` and are managed through the API.
+    #[serde(default, skip_serializing_if = "defaults::is_default")]
+    #[schemars(transform = defaults::default_schema::<SubscribersConfig>)]
+    pub subscribers: SubscribersConfig,
     /// DVB adapters.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub adapters: Vec<Adapter>,
@@ -190,6 +197,7 @@ impl Default for Config {
             monitoring: Monitoring::default(),
             streams: Vec::new(),
             packages: Vec::new(),
+            subscribers: SubscribersConfig::default(),
             adapters: Vec::new(),
             softcam: Vec::new(),
             cas: Vec::new(),

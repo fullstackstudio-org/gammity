@@ -73,6 +73,8 @@ pub struct Engine {
     mux_ca: HashMap<String, crate::mux::MuxCaStats>,
     /// The RTMP server and the publish names of the RTMP listener inputs.
     rtmp: crate::rtmp::RtmpService,
+    /// The subscriber store while `subscribers.enabled` is on (AD-30).
+    subscribers: gammity_api::subscribers::SubscriberSlot,
     cancel: CancellationToken,
     wake_rx: Option<tokio::sync::mpsc::Receiver<Wake>>,
 }
@@ -148,6 +150,7 @@ impl Engine {
             cas: gammity_cas::CasRegistry::new(),
             mux_ca: HashMap::new(),
             rtmp,
+            subscribers: gammity_api::subscribers::SubscriberSlot::new(),
             cancel: CancellationToken::new(),
             wake_rx,
         }
@@ -546,9 +549,53 @@ impl Engine {
         Ok(())
     }
 
+    /// The subscriber store slot (empty while `subscribers.enabled` is off).
+    pub fn subscribers(&self) -> &gammity_api::subscribers::SubscriberSlot {
+        &self.subscribers
+    }
+
+    /// Opens the subscriber store in `<data_dir>/subscribers/` when `subscribers.enabled` is
+    /// on, and closes it (with a compaction) when it is switched off or the data directory
+    /// moves. A store that cannot be opened is reported and the feature stays off.
+    pub async fn apply_subscribers(&mut self, config: &Config, data_dir: &std::path::Path) {
+        let dir = gammity_api::subscribers::store_dir(data_dir);
+        if config.subscribers.enabled && self.subscribers.is_open_in(&dir) {
+            return;
+        }
+        if let Some(old) = self.subscribers.set(None)
+            && let Err(e) = old.close().await
+        {
+            tracing::warn!(error = %e, "closing the subscriber store failed");
+        }
+        if !config.subscribers.enabled {
+            return;
+        }
+        let path = dir.clone();
+        match tokio::task::spawn_blocking(move || {
+            gammity_api::subscribers::SubscriberStore::open(&path)
+        })
+        .await
+        {
+            Ok(Ok(store)) => {
+                self.subscribers.set(Some(store));
+            }
+            Ok(Err(e)) => tracing::error!(
+                dir = %dir.display(),
+                error = %e,
+                "cannot open the subscriber store; subscribers stay off"
+            ),
+            Err(e) => tracing::error!(error = %e, "opening the subscriber store failed"),
+        }
+    }
+
     /// Stops every stream and output, then the sources.
     pub async fn shutdown(&mut self) {
         self.cancel.cancel();
+        if let Some(store) = self.subscribers.set(None)
+            && let Err(e) = store.close().await
+        {
+            tracing::warn!(error = %e, "closing the subscriber store failed");
+        }
         // Every client ends with the same reason, whatever it is attached to; the records
         // of the sessions that are still open are written by the caller (`finish_sessions`).
         self.sessions.close_all(REASON_SHUTDOWN);

@@ -879,6 +879,7 @@ dependencies = [
  "lettre",
  "maxminddb",
  "md-5 0.11.0",
+ "proptest",
  "rcgen",
  "reqwest",
  "rust-embed",

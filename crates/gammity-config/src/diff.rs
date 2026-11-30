@@ -17,7 +17,7 @@
 //! - anything else (inputs, processing, on_demand, ...): [`StreamChange::Restart`];
 //! - new or newly enabled: [`StreamChange::Add`]; gone or disabled: [`StreamChange::Remove`].
 //!
-//! Global sections: `users`, `api_tokens`, `auth`, `packages`, `logging`, `epg` and `monitoring` are applied
+//! Global sections: `users`, `api_tokens`, `auth`, `packages`, `subscribers`, `logging`, `epg` and `monitoring` are applied
 //! live (so is `settings.geoip`: the database is read again);
 //! `http` rebinds listeners; `settings.flush_ms` restarts every running stream (it is a
 //! datapath tunable); `settings.failover` is applied live (the failover controllers of the
@@ -182,6 +182,8 @@ pub enum Section {
     /// `transcoders` and `transcode_profiles`; the changed lists are named in
     /// [`SectionDiff::fields`].
     Transcoders,
+    /// `subscribers`.
+    Subscribers,
 }
 
 impl Section {
@@ -203,6 +205,7 @@ impl Section {
             Self::Cas => "cas",
             Self::Rtmp => "rtmp",
             Self::Transcoders => "transcoders",
+            Self::Subscribers => "subscribers",
         }
     }
 }
@@ -535,6 +538,11 @@ fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
     whole(
         Section::Monitoring,
         old.monitoring != new.monitoring,
+        SectionAction::Live,
+    );
+    whole(
+        Section::Subscribers,
+        old.subscribers != new.subscribers,
         SectionAction::Live,
     );
     whole(
@@ -1021,5 +1029,19 @@ mod tests {
         assert_eq!(d.sections.len(), 1);
         assert_eq!(d.sections[0].section, Section::Rtmp);
         assert_eq!(d.sections[0].fields, vec!["rtmp"]);
+    }
+
+    #[test]
+    fn subscribers_changes_apply_live() {
+        let a = config(&stream("a", OUT_UDP), "");
+        let b = config(
+            &stream("a", OUT_UDP),
+            r#""subscribers": { "enabled": true, "on_limit": "kick_oldest" },"#,
+        );
+        let d = diff(&a, &b);
+        assert_eq!(d.stream("a"), Some(StreamChange::Unchanged));
+        assert_eq!(d.sections.len(), 1);
+        assert_eq!(d.sections[0].section, Section::Subscribers);
+        assert_eq!(d.sections[0].action, SectionAction::Live);
     }
 }

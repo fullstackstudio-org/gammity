@@ -28,6 +28,7 @@ mod modulator;
 mod monitoring;
 mod rtmp;
 mod simulcrypt;
+mod subscribers;
 mod transcode;
 mod ui;
 
@@ -341,6 +342,7 @@ impl Validator {
         self.transcoder_index(c);
         self.streams(c);
         self.packages(c);
+        self.subscribers(c);
         self.multiplexes(c);
         self.ui(c);
         self.outputs_across_streams(c);
