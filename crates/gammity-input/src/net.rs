@@ -1,8 +1,9 @@
 //! Socket setup for the UDP source: unicast, multicast (IGMPv2/MLD), SSM and interface lookup.
 //!
 //! This is the only module of the crate that uses `unsafe`: resolving an interface name to an
-//! address or index needs `getifaddrs`/`if_nametoindex` from libc. Everything else goes
-//! through `socket2`.
+//! address or index needs `getifaddrs`/`if_nametoindex` from libc, and batched receiving
+//! needs `recvmmsg` ([`recv_batch`], one system call for up to 32 datagrams on Linux).
+//! Everything else goes through `socket2`.
 
 use std::ffi::{CStr, CString};
 use std::io;
@@ -93,8 +94,133 @@ pub(crate) fn open_udp(p: &UdpParams) -> io::Result<(std::net::UdpSocket, Member
     socket.bind(&SocketAddr::new(p.addr, p.port).into())?;
 
     let membership = join(&socket, p)?;
+    set_busy_poll(&socket, gammity_core::tuning::net_busy_poll_us());
     socket.set_nonblocking(true)?;
     Ok((socket.into(), membership))
+}
+
+/// `settings.net.busy_poll_us`: `SO_BUSY_POLL` on the socket. Best effort (it needs
+/// `CAP_NET_ADMIN`); a refusal is logged once per socket.
+#[cfg(target_os = "linux")]
+fn set_busy_poll(socket: &Socket, us: u32) {
+    if us > 0
+        && let Err(e) = socket.set_busy_poll(us)
+    {
+        tracing::warn!("cannot set SO_BUSY_POLL to {us} µs (needs CAP_NET_ADMIN): {e}");
+    }
+}
+
+/// `SO_BUSY_POLL` is Linux-only.
+#[cfg(not(target_os = "linux"))]
+fn set_busy_poll(_socket: &Socket, us: u32) {
+    if us > 0 {
+        tracing::debug!("settings.net.busy_poll_us needs Linux; ignored");
+    }
+}
+
+/// Datagrams read per `recvmmsg` call at most.
+pub(crate) const MAX_RECV_BATCH: usize = 32;
+
+/// Reads up to `lens.len()` datagrams that are ready on the non-blocking `socket` into the
+/// spare capacity of `slab` with one `recvmmsg` call, each into a slot of `max_datagram`
+/// bytes (a longer datagram is truncated, as with `recv`). The datagrams are then moved
+/// together, appended to `slab` back to back, and their lengths written to `lens`. Returns
+/// how many were read; fewer slots than `lens` are used when the spare capacity is smaller.
+/// `WouldBlock` when nothing is ready.
+#[cfg(target_os = "linux")]
+pub(crate) fn recv_batch<S: std::os::fd::AsFd>(
+    socket: &S,
+    slab: &mut bytes::BytesMut,
+    max_datagram: usize,
+    lens: &mut [usize],
+) -> io::Result<usize> {
+    use std::os::fd::AsRawFd;
+
+    let start = slab.len();
+    let spare = slab.spare_capacity_mut();
+    let slots = (spare.len() / max_datagram.max(1))
+        .min(lens.len())
+        .min(MAX_RECV_BATCH);
+    if slots == 0 {
+        return Err(invalid("no room for a datagram"));
+    }
+    let base = spare.as_mut_ptr().cast::<u8>();
+    let mut iovecs = [libc::iovec {
+        iov_base: std::ptr::null_mut(),
+        iov_len: 0,
+    }; MAX_RECV_BATCH];
+    // SAFETY: an all-zero mmsghdr is valid (null pointers, zero lengths).
+    let mut msgs: [libc::mmsghdr; MAX_RECV_BATCH] = unsafe { std::mem::zeroed() };
+    for (i, (msg, iov)) in msgs
+        .iter_mut()
+        .zip(iovecs.iter_mut())
+        .take(slots)
+        .enumerate()
+    {
+        // `base + i * max_datagram` and the slot after it lie inside the spare capacity
+        // (`slots * max_datagram <= spare.len()`); `wrapping_add` keeps this safe code.
+        iov.iov_base = base.wrapping_add(i * max_datagram).cast();
+        iov.iov_len = max_datagram;
+        msg.msg_hdr.msg_iov = std::ptr::from_mut(iov);
+        msg.msg_hdr.msg_iovlen = 1;
+    }
+    // SAFETY: every iovec points at its own `max_datagram`-byte slot of the slab's spare
+    // capacity, which stays allocated and unaliased (we hold `&mut slab`) during the call;
+    // the kernel writes received bytes there and fills in `msg_len`/`msg_flags`. The fd is
+    // borrowed for the call; no address or control buffers are passed.
+    let got = unsafe {
+        libc::recvmmsg(
+            socket.as_fd().as_raw_fd(),
+            msgs.as_mut_ptr(),
+            slots as libc::c_uint,
+            libc::MSG_DONTWAIT as _,
+            std::ptr::null_mut(),
+        )
+    };
+    if got < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // Non-negative and at most `slots` here.
+    let got = got as usize;
+    let mut packed = 0usize;
+    for (i, (msg, len)) in msgs.iter().zip(lens.iter_mut()).take(got).enumerate() {
+        let n = (msg.msg_len as usize).min(max_datagram);
+        if i > 0 && n > 0 {
+            // SAFETY: the source (slot `i`, `n` bytes just written by the kernel) and the
+            // destination (`packed` bytes in, below the slot since `packed <= i *
+            // max_datagram`) both lie in the spare capacity; `copy` allows overlap.
+            unsafe {
+                std::ptr::copy(base.add(i * max_datagram), base.add(packed), n);
+            }
+        }
+        *len = n;
+        packed += n;
+    }
+    // SAFETY: the first `packed` bytes of the spare capacity now hold the received datagrams
+    // back to back (initialised by the kernel and moved above), and `packed` is within the
+    // capacity.
+    unsafe { slab.set_len(start + packed) };
+    Ok(got)
+}
+
+/// One datagram per call outside Linux (development platforms).
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn recv_batch<S: std::os::fd::AsFd>(
+    socket: &S,
+    slab: &mut bytes::BytesMut,
+    max_datagram: usize,
+    lens: &mut [usize],
+) -> io::Result<usize> {
+    if lens.is_empty() || slab.capacity() - slab.len() < max_datagram {
+        return Err(invalid("no room for a datagram"));
+    }
+    let start = slab.len();
+    let spare = &mut slab.spare_capacity_mut()[..max_datagram];
+    let n = SockRef::from(socket).recv(spare)?.min(max_datagram);
+    // SAFETY: `recv` initialised the first `n` bytes of the spare capacity.
+    unsafe { slab.set_len(start + n) };
+    lens[0] = n;
+    Ok(1)
 }
 
 fn join(socket: &Socket, p: &UdpParams) -> io::Result<Membership> {
@@ -265,6 +391,56 @@ pub(crate) fn normalise_interface(spec: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recv_batch_packs_datagrams_back_to_back() {
+        let rx = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        rx.set_nonblocking(true).unwrap();
+        let tx = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        tx.connect(rx.local_addr().unwrap()).unwrap();
+        let sizes = [1316usize, 188, 0, 1500, 7];
+        for (i, &n) in sizes.iter().enumerate() {
+            tx.send(&vec![u8::try_from(i).unwrap() + 1; n]).unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let mut slab = bytes::BytesMut::with_capacity(64 * 1024);
+        let mut lens = [0usize; MAX_RECV_BATCH];
+        let mut got = Vec::new();
+        while got.len() < sizes.len() {
+            let n = recv_batch(&rx, &mut slab, 2048, &mut lens).unwrap();
+            assert!(n >= 1);
+            for &len in &lens[..n] {
+                got.push(slab.split_to(len).to_vec());
+            }
+        }
+        assert!(slab.is_empty());
+        for (i, (d, &n)) in got.iter().zip(&sizes).enumerate() {
+            assert_eq!(d.len(), n, "datagram {i}");
+            assert!(d.iter().all(|&b| usize::from(b) == i + 1), "datagram {i}");
+        }
+        // Nothing left: would block.
+        let e = recv_batch(&rx, &mut slab, 2048, &mut lens).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn recv_batch_truncates_and_uses_only_the_room_there_is() {
+        let rx = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        rx.set_nonblocking(true).unwrap();
+        let tx = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        tx.connect(rx.local_addr().unwrap()).unwrap();
+        tx.send(&[9u8; 3000]).unwrap();
+        tx.send(&[8u8; 100]).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        // Room for one 2048-byte slot only.
+        let mut slab = bytes::BytesMut::with_capacity(3000);
+        let mut lens = [0usize; MAX_RECV_BATCH];
+        assert_eq!(recv_batch(&rx, &mut slab, 2048, &mut lens).unwrap(), 1);
+        assert_eq!(lens[0], 2048, "truncated to the slot");
+        assert!(slab.iter().all(|&b| b == 9));
+        // Too little room for another slot.
+        assert!(recv_batch(&rx, &mut slab, 2048, &mut lens).is_err());
+    }
 
     #[test]
     fn interface_by_ip_needs_no_lookup() {

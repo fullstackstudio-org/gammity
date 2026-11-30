@@ -347,6 +347,13 @@ impl Engine {
         );
         // Batching window of UDP outputs: read on every batch, so live.
         gammity_core::tuning::set_udp_flush_ms(config.settings.udp_flush_ms);
+        // `settings.net`: read when a socket is opened, so it applies to new sockets.
+        let net = &config.settings.net;
+        if net.txtime && !gammity_core::tuning::net_txtime() {
+            gammity_output::warn_without_kernel_pacing();
+        }
+        gammity_core::tuning::set_net_txtime(net.txtime);
+        gammity_core::tuning::set_net_busy_poll_us(net.busy_poll_us);
         let settings = wiring::stream_settings(&self.boot, &config.settings);
         let mut plans = Vec::new();
         let mut removed = Vec::new();

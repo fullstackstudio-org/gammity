@@ -214,20 +214,29 @@ impl UdpSource {
     /// Reads datagrams until the socket would block (or the per-wake-up budget is used up).
     fn drain(&mut self, socket: &UdpSocket, ctx: &SourceCtx) -> std::io::Result<()> {
         let now = std::time::Instant::now();
-        for _ in 0..MAX_READS_PER_WAKEUP {
+        let mut lens = [0usize; net::MAX_RECV_BATCH];
+        let mut read = 0;
+        while read < MAX_READS_PER_WAKEUP {
             if self.slab.capacity() < MAX_DATAGRAM {
                 // The old slab stays alive for as long as chunks point into it.
                 self.slab = BytesMut::with_capacity(SLAB_SIZE);
             }
-            match socket.try_recv_buf(&mut self.slab) {
-                Ok(0) => {
-                    self.slab.clear();
-                }
-                Ok(_) => {
-                    // `split` hands out the bytes just read and keeps the rest of the slab.
-                    let datagram = self.slab.split().freeze();
-                    self.stats.datagrams.inc();
-                    self.handle(datagram, now, ctx);
+            // One `recvmmsg` for every datagram that is ready (as many as fit the slab).
+            let batch = socket.try_io(tokio::io::Interest::READABLE, || {
+                net::recv_batch(socket, &mut self.slab, MAX_DATAGRAM, &mut lens)
+            });
+            match batch {
+                Ok(n) => {
+                    read += n.max(1);
+                    for &len in &lens[..n] {
+                        // `split_to` hands out one datagram and keeps the rest of the slab.
+                        let datagram = self.slab.split_to(len).freeze();
+                        if len == 0 {
+                            continue;
+                        }
+                        self.stats.datagrams.inc();
+                        self.handle(datagram, now, ctx);
+                    }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}

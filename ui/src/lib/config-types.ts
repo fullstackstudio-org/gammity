@@ -1887,6 +1887,22 @@ export interface MuxTot {
   timezone: string;
 }
 
+/** `settings.net`: socket-level offload of the UDP datapath. Both options are Linux-only and
+ * off by default; with them off the datapath behaves exactly as without this section. See
+ * `docs/operations.md` ("UDP offload"). */
+export interface NetSettings {
+  /** `SO_BUSY_POLL` in microseconds on UDP input sockets: the kernel polls the NIC for this
+   * long before sleeping, which lowers receive latency and interrupt load on hosts dedicated
+   * to ingest at the cost of CPU. Needs `CAP_NET_ADMIN`. 0 (default) leaves it off. */
+  busy_poll_us?: number;
+  /** Let the kernel pace CBR UDP outputs (`cbr_kbps`): the pacer hands datagrams to the
+   * kernel up to 8 ms ahead with a transmit time each (`SO_TXTIME`), and the `fq` (or
+   * `etf`) qdisc of the outgoing interface sends them on time. An output whose interface has
+   * no such qdisc falls back to the user-space pacer and logs why. Multiplex outputs stay on
+   * the user-space pacer. */
+  txtime?: boolean;
+}
+
 /** Whether the NIT is generated. */
 export type NitMode = "generate" | "off";
 
@@ -2690,6 +2706,9 @@ export interface Settings {
    * controls on a stream page and `POST /api/v1/streams/{id}/scte35`. Off by default; a
    * stream also needs `processing.scte35.insert`. Applies live. */
   manual_ad_breaks?: boolean;
+  /** Socket-level offload of the UDP datapath (Linux only). Changes apply to sockets opened
+   * after the change (a restarted output or input), not to running ones. */
+  net?: NetSettings;
   /** Maximum number of concurrent preview decodes. */
   preview_concurrency?: number;
   /** Picture and audio quality monitoring defaults (black, frozen picture, silence,

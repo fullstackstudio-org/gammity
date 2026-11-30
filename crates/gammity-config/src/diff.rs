@@ -799,6 +799,8 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
         &mut live,
     );
     field(old.transcoding != new.transcoding, "transcoding", &mut live);
+    // Read when a socket is opened: applies to outputs and inputs (re)started afterwards.
+    field(old.net != new.net, "net", &mut live);
     for (action, fields) in [
         (SectionAction::ProcessRestartRequired, process),
         (SectionAction::RestartStreams, streams),

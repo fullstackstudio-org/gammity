@@ -366,6 +366,12 @@ impl Validator {
         }
         self.range("settings.flush_ms", s.flush_ms.into(), 1, 1000);
         self.range("settings.udp_flush_ms", s.udp_flush_ms.into(), 0, 100);
+        self.range(
+            "settings.net.busy_poll_us",
+            s.net.busy_poll_us.into(),
+            0,
+            100_000,
+        );
         self.min("settings.source_bus_chunks", s.source_bus_chunks, 16);
         self.min("settings.stream_bus_chunks", s.stream_bus_chunks, 16);
         self.min("settings.preview_concurrency", s.preview_concurrency, 1);

@@ -90,8 +90,8 @@ pub use quality::{
 pub use rtmp::{RtmpConfig, RtmpListener};
 pub use settings::{
     AuditSettings, ConfigHistorySettings, GeoIpSettings, HttpConfig, Listener, ListenerRole,
-    LogFile, LogFormat, LogLevel, Logging, Playlist, PlaylistOutput, SessionStats, Settings,
-    SubtitleSettings, Syslog, SyslogFacility, SyslogTarget, Tls,
+    LogFile, LogFormat, LogLevel, Logging, NetSettings, Playlist, PlaylistOutput, SessionStats,
+    Settings, SubtitleSettings, Syslog, SyslogFacility, SyslogTarget, Tls,
 };
 pub use stream::{
     Backup, BackupMode, EffectiveFailover, FailOn, Failover, Languages, OnAllFailed, OnDemand,

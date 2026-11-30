@@ -25,6 +25,17 @@
 //! `SCHED_FIFO` priority 10; without the permission it simply runs as a normal thread.
 //! Datagrams of one flow that are due together go out in one `sendmmsg` call.
 //!
+//! # Kernel pacing (`settings.net.txtime`)
+//!
+//! A padding flow whose sink is [`PacedSink::kernel_paced`] is serviced differently: instead
+//! of waking for every datagram, the thread hands the kernel everything due within the next
+//! 8 ms (at most 64 datagrams), each with its scheduled departure as transmit time, and wakes
+//! again when 4 ms of that are left; a wake-up for another flow also refills every
+//! kernel-paced flow that is within 2 ms of its own, so the wake-ups of all of them gather.
+//! The `fq` (or `etf`) qdisc then sends each datagram at its time. The schedule, the null padding and the PCR restamping are the same as in user
+//! space: only who waits for the departure time changes. Pre-shaped flows always stay in
+//! user space (their producer delivers just in time, so there is nothing to send ahead).
+//!
 //! # Schedule
 //!
 //! Packet `n` of a flow (null or payload, counting 188-byte packets) has the nominal
@@ -204,6 +215,20 @@ pub trait PacedSink: Send + 'static {
 
     /// Sends the datagrams in order.
     fn send(&mut self, datagrams: &[&[u8]]) -> SendReport;
+
+    /// Whether the sink hands every datagram to the kernel with its transmit time
+    /// ([`PacedSink::send_at`]), so the pacer may send datagrams ahead of their departure and
+    /// the kernel releases them on time (`SO_TXTIME` with an `fq` or `etf` qdisc).
+    fn kernel_paced(&self) -> bool {
+        false
+    }
+
+    /// Sends the datagrams in order, `datagrams[i]` to leave at `departures[i]`. Called
+    /// instead of [`PacedSink::send`] when [`PacedSink::kernel_paced`] is true.
+    fn send_at(&mut self, datagrams: &[&[u8]], departures: &[Instant]) -> SendReport {
+        let _ = departures;
+        self.send(datagrams)
+    }
 }
 
 /// Errors of the pacer.
@@ -323,7 +348,7 @@ fn run(rx: &mpsc::Receiver<Flow>, realtime: bool) {
     let mut flows: Vec<Flow> = Vec::new();
     let mut connected = true;
     loop {
-        let next = flows.iter().map(Flow::next_due).min();
+        let next = flows.iter().map(Flow::wake_at).min();
         let now = Instant::now();
         let received = match next {
             None if connected => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
