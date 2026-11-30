@@ -193,23 +193,16 @@ impl PlayEndpoint {
             self.max_clients,
         )?;
         let session = Arc::clone(guard.session());
-        // Subscribe before reading the snapshot: anything published after the snapshot is
-        // then in the subscription (a repeated PSI packet is harmless, a missing one is not).
-        let rx = bus.subscribe();
-        let (tx, queue) = mpsc::channel(self.queue_chunks);
-        let initial: Vec<Bytes> = psi.chunks().into_iter().map(|c| c.into_data()).collect();
-        let pump = Pump {
-            rx,
-            tx,
-            session: Arc::clone(&session),
-            stats: Arc::clone(&self.stats),
-            initial,
-            slow: self.slow,
-        };
-        tokio::spawn(async move {
-            pump.run().await;
-            drop(guard);
-        });
+        let queue = spawn_feed(
+            bus,
+            psi,
+            self.queue_chunks,
+            self.slow,
+            SessionFeed {
+                guard,
+                stats: Arc::clone(&self.stats),
+            },
+        );
         Ok(ClientStream {
             queue,
             session,
@@ -218,17 +211,103 @@ impl PlayEndpoint {
     }
 }
 
-/// Feeds one client's queue from the stream bus.
-struct Pump {
+/// What a TS feed (one reader of a stream bus, see [`feed`]) reports while it runs. The
+/// feed itself never waits for its reader; the observer only counts and closes.
+pub trait FeedObserver: Send + 'static {
+    /// Ends the feed when cancelled.
+    fn cancel_token(&self) -> &CancellationToken;
+    /// `n` chunks were dropped: the reader was behind, or the feed itself missed chunks on
+    /// the bus.
+    fn dropped(&self, n: u64);
+    /// The reader is too slow: the feed ends with [`REASON_SLOW_CONSUMER`] right after.
+    fn lag_event(&self);
+    /// The feed ended for `reason` ([`REASON_CLIENT_CLOSED`], [`REASON_STREAM_STOPPED`] or
+    /// [`REASON_SLOW_CONSUMER`]); not called when it was cancelled.
+    fn closed(&self, reason: &'static str);
+}
+
+/// Queue length (chunks) of a reader with a buffer of `buffer_kb` KiB.
+#[must_use]
+pub fn queue_chunks(buffer_kb: u32) -> usize {
+    (buffer_kb as usize * 1024 / CHUNK_BYTES).clamp(16, 1 << 16)
+}
+
+/// Feeds one reader from `bus` with the slow-consumer rule of the HTTP-TS output (datapath
+/// rule 5): it starts with the stream's current PAT/PMT, never waits for the reader (a full
+/// queue drops the chunk) and ends with [`REASON_SLOW_CONSUMER`] when the reader falls behind
+/// 3 times within 10 s or stays full for 5 s. The returned queue ends with the feed; dropping
+/// it ends the feed ([`REASON_CLIENT_CLOSED`]). `observer` is dropped when the feed ends.
+///
+/// Must be called inside a tokio runtime.
+pub fn feed<O: FeedObserver>(
+    bus: &StreamBusTx,
+    psi: &PsiSnapshot,
+    queue_chunks: usize,
+    observer: O,
+) -> mpsc::Receiver<Bytes> {
+    spawn_feed(bus, psi, queue_chunks, SlowPolicy::default(), observer)
+}
+
+fn spawn_feed<O: FeedObserver>(
+    bus: &StreamBusTx,
+    psi: &PsiSnapshot,
+    queue_chunks: usize,
+    slow: SlowPolicy,
+    observer: O,
+) -> mpsc::Receiver<Bytes> {
+    // Subscribe before reading the snapshot: anything published after the snapshot is then
+    // in the subscription (a repeated PSI packet is harmless, a missing one is not).
+    let rx = bus.subscribe();
+    let (tx, queue) = mpsc::channel(queue_chunks.max(1));
+    let initial: Vec<Bytes> = psi.chunks().into_iter().map(|c| c.into_data()).collect();
+    let pump = Pump {
+        rx,
+        tx,
+        observer,
+        initial,
+        slow,
+    };
+    tokio::spawn(pump.run());
+    queue
+}
+
+/// The observer of a viewer feed: counts into the session and the output, closes the session.
+/// Holds the session's registration until the feed ends.
+struct SessionFeed {
+    guard: gammity_core::SessionGuard,
+    stats: Arc<OutputStats>,
+}
+
+impl FeedObserver for SessionFeed {
+    fn cancel_token(&self) -> &CancellationToken {
+        self.guard.session().cancel_token()
+    }
+
+    fn dropped(&self, n: u64) {
+        self.guard.session().dropped_chunks.add(n);
+        self.stats.dropped_chunks.add(n);
+    }
+
+    fn lag_event(&self) {
+        self.guard.session().lag_events.inc();
+        self.stats.lag_events.inc();
+    }
+
+    fn closed(&self, reason: &'static str) {
+        self.guard.session().close(reason);
+    }
+}
+
+/// Feeds one reader's queue from the stream bus.
+struct Pump<O> {
     rx: gammity_core::StreamBusRx,
     tx: mpsc::Sender<Bytes>,
-    session: Arc<Session>,
-    stats: Arc<OutputStats>,
+    observer: O,
     initial: Vec<Bytes>,
     slow: SlowPolicy,
 }
 
-impl Pump {
+impl<O: FeedObserver> Pump<O> {
     async fn run(mut self) {
         for chunk in std::mem::take(&mut self.initial) {
             if self.tx.try_send(chunk).is_err() {
@@ -236,41 +315,39 @@ impl Pump {
             }
         }
         let mut lag = LagTracker::new(self.slow);
-        let cancel = self.session.cancel_token().clone();
+        let cancel = self.observer.cancel_token().clone();
         loop {
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => return,
                 () = self.tx.closed() => {
-                    self.session.close(REASON_CLIENT_CLOSED);
+                    self.observer.closed(REASON_CLIENT_CLOSED);
                     return;
                 }
                 received = self.rx.recv() => match received {
                     Ok(chunk) => match self.tx.try_send(chunk.into_data()) {
                         Ok(()) => lag.on_delivered(),
                         Err(mpsc::error::TrySendError::Full(_)) => {
-                            self.session.dropped_chunks.inc();
-                            self.stats.dropped_chunks.inc();
+                            self.observer.dropped(1);
                             if lag.on_full(Instant::now()) {
                                 self.slow();
                                 return;
                             }
                         }
                         Err(mpsc::error::TrySendError::Closed(_)) => {
-                            self.session.close(REASON_CLIENT_CLOSED);
+                            self.observer.closed(REASON_CLIENT_CLOSED);
                             return;
                         }
                     },
                     Err(RecvError::Lagged(n)) => {
-                        self.session.dropped_chunks.add(n);
-                        self.stats.dropped_chunks.add(n);
+                        self.observer.dropped(n);
                         if lag.on_bus_lag(Instant::now()) {
                             self.slow();
                             return;
                         }
                     }
                     Err(RecvError::Closed) => {
-                        self.session.close(REASON_STREAM_STOPPED);
+                        self.observer.closed(REASON_STREAM_STOPPED);
                         return;
                     }
                 },
@@ -279,9 +356,8 @@ impl Pump {
     }
 
     fn slow(&self) {
-        self.session.lag_events.inc();
-        self.stats.lag_events.inc();
-        self.session.close(REASON_SLOW_CONSUMER);
+        self.observer.lag_event();
+        self.observer.closed(REASON_SLOW_CONSUMER);
     }
 }
 
@@ -522,13 +598,13 @@ impl HttpTsFactory {
                 "HTTP path `{path}` is reserved"
             )));
         }
-        let kb = cfg.client_buffer_kb.unwrap_or(DEFAULT_CLIENT_BUFFER_KB) as usize;
+        let kb = cfg.client_buffer_kb.unwrap_or(DEFAULT_CLIENT_BUFFER_KB);
         Ok(Self {
             stream: StreamId::new(stream_id),
             output: OutputId::new(&cfg.id),
             path,
             max_clients: cfg.max_clients.map(|n| n as usize),
-            queue_chunks: (kb * 1024 / CHUNK_BYTES).clamp(16, 1 << 16),
+            queue_chunks: queue_chunks(kb),
             registry,
         })
     }

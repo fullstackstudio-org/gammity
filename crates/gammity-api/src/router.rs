@@ -257,6 +257,8 @@ pub fn router_with_api(
                     "/transcoders/{id}/restart",
                     post(routes::transcoders::restart),
                 )
+                .route("/link", get(routes::link::get))
+                .route("/link/sessions/{id}", delete(routes::link::close))
                 .route("/rtmp", get(routes::rtmp::get))
                 .route("/rtmp/publishers/{id}", delete(routes::rtmp::disconnect))
                 .route(

@@ -397,6 +397,7 @@ pub fn render(api: &ApiState) -> String {
     if let Some(cluster) = api.cluster() {
         render_cluster(&cluster.view(), &mut out);
     }
+    render_link(api, &mut out);
     if let Some(transcoders) = api.hub().transcoders() {
         render_transcoders(&transcoders.list(), transcoders.processes(), &mut out);
     }
@@ -405,6 +406,49 @@ pub fn render(api: &ApiState) -> String {
         render_dvr(&manager, &config.streams, &mut out);
     }
     out
+}
+
+/// Link families (AD-72). Labels: `peer` (the ids of `link.peers`, bounded by the config),
+/// `direction` (`out` for what this publisher sends) and `reason` (a fixed set). Nothing is
+/// printed while no peer is configured and nothing was ever refused.
+fn render_link(api: &ApiState, out: &mut String) {
+    let config = api.config().config();
+    let link = api.link();
+    let refusals = link.refusals();
+    if config.link.peers.is_empty() && refusals.iter().all(|(_, n)| *n == 0) {
+        return;
+    }
+    let mut sessions = gauge(
+        "gammity_link_peer_sessions",
+        "Running pulls of a link peer.",
+    );
+    let mut bytes = counter(
+        "gammity_link_bytes_total",
+        "Bytes sent to (out) a link peer since the start.",
+    );
+    let mut refused = counter(
+        "gammity_link_refusals_total",
+        "Refused link requests since the start, per reason.",
+    );
+    let running = link.sessions().list();
+    let totals = link.sessions().bytes_by_peer();
+    for peer in &config.link.peers {
+        let labels = [("peer", peer.id.as_str())];
+        sessions.add(
+            &labels,
+            running.iter().filter(|s| s.peer() == peer.id).count(),
+        );
+        bytes.add(
+            &[("peer", peer.id.as_str()), ("direction", "out")],
+            totals.get(&peer.id).copied().unwrap_or(0),
+        );
+    }
+    for (reason, n) in refusals {
+        refused.add(&[("reason", reason)], n);
+    }
+    for family in [&sessions, &bytes, &refused] {
+        family.render(out);
+    }
 }
 
 /// Cluster families (AD-46). Label: `node`, the ids of `cluster.nodes` (bounded by the

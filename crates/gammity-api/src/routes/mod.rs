@@ -13,6 +13,7 @@ pub(crate) mod geoip;
 pub(crate) mod history;
 pub(crate) mod image;
 pub(crate) mod import;
+pub(crate) mod link;
 pub(crate) mod monitoring;
 pub(crate) mod multiplexes;
 pub(crate) mod mutate;

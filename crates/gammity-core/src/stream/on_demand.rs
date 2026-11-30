@@ -13,7 +13,8 @@
 //!   supervisor and does the actual start and stop;
 //! - readers (the API) that show a stopped stream as idle ([`OnDemand::is_idle`]).
 //!
-//! A stream counts as watched while it has client sessions; a request that opens no session
+//! A stream counts as watched while it has client sessions or a [`DemandHold`] (a reader that
+//! is no viewer session, such as a peer of the gammity link); a request that opens no session
 //! (a preview picture, a playlist fetch of an HLS client between two requests) refreshes the
 //! demand timestamp as well, so `idle_timeout_s` also covers those.
 
@@ -66,6 +67,38 @@ struct Inner {
     wake: mpsc::Sender<Wake>,
     wake_rx: Mutex<Option<mpsc::Receiver<Wake>>>,
     wait: Mutex<Duration>,
+    /// Readers that are not viewer sessions, per stream (see [`OnDemand::hold`]).
+    holds: Mutex<HashMap<StreamId, usize>>,
+}
+
+/// Keeps an on-demand stream watched while it lives, without a viewer session (see
+/// [`OnDemand::hold`]).
+#[derive(Debug)]
+pub struct DemandHold {
+    on_demand: OnDemand,
+    id: StreamId,
+}
+
+impl Drop for DemandHold {
+    fn drop(&mut self) {
+        let mut holds = self
+            .on_demand
+            .inner
+            .holds
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(n) = holds.get_mut(&self.id) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                holds.remove(&self.id);
+            }
+        }
+        drop(holds);
+        // The idle timeout counts from the moment the last reader left.
+        if let Some(e) = self.on_demand.lock().get_mut(&self.id) {
+            e.last_demand = Instant::now();
+        }
+    }
 }
 
 /// Shared state of the on-demand streams. Cheap to clone; clones share state.
@@ -90,6 +123,7 @@ impl OnDemand {
                 wake,
                 wake_rx: Mutex::new(Some(rx)),
                 wait: Mutex::new(WAKE_WAIT),
+                holds: Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -166,14 +200,41 @@ impl OnDemand {
         self.lock().get(id).is_some_and(|e| !e.active)
     }
 
-    /// The streams (and their sessions) that make `id` count as watched.
+    /// Counts a reader of `id` that is not a viewer session (a peer of the gammity link):
+    /// the stream counts as watched until the returned hold is dropped. Call
+    /// [`OnDemand::ensure`] first to start an idle stream.
+    pub fn hold(&self, id: &StreamId) -> DemandHold {
+        *self
+            .inner
+            .holds
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(id.clone())
+            .or_insert(0) += 1;
+        DemandHold {
+            on_demand: self.clone(),
+            id: id.clone(),
+        }
+    }
+
+    /// The streams that count as watched: those with sessions or holds.
     fn watched(&self) -> HashSet<StreamId> {
-        self.inner
+        let mut watched: HashSet<StreamId> = self
+            .inner
             .sessions
             .list()
             .iter()
             .map(|s| s.stream().clone())
-            .collect()
+            .collect();
+        watched.extend(
+            self.inner
+                .holds
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .keys()
+                .cloned(),
+        );
+        watched
     }
 
     /// Streams that were idle for their whole timeout: marks them stopped and returns them,
@@ -369,6 +430,29 @@ mod tests {
         od.set_running(&id, true);
         let _other = open(&sessions, "other");
         tokio::time::advance(Duration::from_secs(31)).await;
+        assert_eq!(od.sweep(), vec![id]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hold_keeps_a_stream_watched_without_a_session() {
+        let (od, sessions, _sup) = on_demand();
+        let id = StreamId::new("tv");
+        od.configure([(id.clone(), Duration::from_secs(30), true)]);
+        let first = od.hold(&id);
+        let second = od.hold(&id);
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert!(od.sweep().is_empty(), "held");
+        assert!(sessions.list().is_empty(), "a hold is no viewer session");
+        drop(first);
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert!(od.sweep().is_empty(), "still held once");
+        drop(second);
+        tokio::time::advance(Duration::from_secs(29)).await;
+        assert!(
+            od.sweep().is_empty(),
+            "the timer starts when the last hold ends"
+        );
+        tokio::time::advance(Duration::from_secs(2)).await;
         assert_eq!(od.sweep(), vec![id]);
     }
 

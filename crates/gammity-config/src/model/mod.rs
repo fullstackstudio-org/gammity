@@ -9,6 +9,7 @@ mod defaults;
 mod dvr;
 mod epg;
 mod input;
+mod link;
 mod monitoring;
 mod multiplex;
 mod net;
@@ -59,6 +60,10 @@ pub use input::{
     DvbInput, FileInput, FilePace, HlsIndex, HlsInput, HlsMaxBandwidth, HlsVariant, HlsVariantName,
     HttpInput, ImageAudioCodec, ImageInput, Input, RtmpInput, RtmpMode, RtspInput, RtspTracks,
     RtspTransport, SrtInput, SrtMode, StreamInput, TranscodeInput, UdpInput,
+};
+pub use link::{
+    Link, LinkOutput, LinkPeer, LinkSelector, LinkShare, LinkStreams, LinkStreamsKeyword,
+    LinkTransport, MAX_LINK_PEERS, MIN_LINK_KEY_LEN,
 };
 pub use monitoring::{
     AlertRouting, EmailExporter, EmailTls, Exporter, InfluxApi, InfluxExporter, Monitoring,
@@ -191,6 +196,10 @@ pub struct Config {
     /// server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cluster: Option<Cluster>,
+    /// The gammity link (AD-72): which peers may read which streams of this server over
+    /// `/link/v1/`. Without peers nothing is offered.
+    #[serde(default, skip_serializing_if = "defaults::is_default")]
+    pub link: Link,
 }
 
 impl Default for Config {
@@ -217,6 +226,7 @@ impl Default for Config {
             transcoders: Vec::new(),
             transcode_profiles: Vec::new(),
             cluster: None,
+            link: Link::default(),
         }
     }
 }

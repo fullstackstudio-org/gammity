@@ -5623,6 +5623,223 @@
         }
       ]
     },
+    "Link": {
+      "additionalProperties": false,
+      "description": "The gammity link of this server.",
+      "properties": {
+        "id": {
+          "description": "The link id of this server: what a subscriber signs its requests to (the audience of\nthe signature) and names as the upstream's `publisher` (a-z, 0-9, `_`, `-`).\nDefault: `cluster.id` when there is a cluster, else the random instance id kept in\n`<data_dir>/link/instance.json` (shown in `GET /api/v1/link`). Set it explicitly so\nthe subscribers' config does not depend on a generated value.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "peers": {
+          "description": "The peers that may read streams of this server (default closed: without peers,\n`/link/v1/` answers 404 on every listener). Served on listeners with the `link` role.",
+          "items": {
+            "$ref": "#/$defs/LinkPeer"
+          },
+          "type": "array"
+        },
+        "srt_port": {
+          "description": "UDP port of the SRT listener of the link (one listener for every peer). Not used yet:\nthe SRT transport of the link comes with a later version.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "LinkPeer": {
+      "additionalProperties": false,
+      "description": "One peer: another gammity (or anything speaking the link protocol) that may read streams\nof this server with its own key.",
+      "properties": {
+        "allow": {
+          "description": "Addresses the peer may connect from (CIDR, after `http.trusted_proxies`); empty: any.",
+          "items": {
+            "$ref": "#/$defs/Cidr"
+          },
+          "type": "array"
+        },
+        "enabled": {
+          "default": true,
+          "description": "A disabled peer is refused like an unknown one, and its running pulls end.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "Peer id, unique among the peers (a-z, 0-9, `_`, `-`); the peer sends it in\n`X-Gammity-Node`.",
+          "type": "string"
+        },
+        "key": {
+          "$ref": "#/$defs/Secret",
+          "description": "The key this peer signs with (`${env:NAME}` recommended), at least 32 characters. One\nkey per peer, never shared between peers."
+        },
+        "max_streams": {
+          "default": 1000,
+          "description": "Concurrent TS pulls of this peer. Default: 1000.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "previous_key": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The key before a rotation: still accepted (answers are signed with the key that\nverified the request), so the peer can be switched later."
+        },
+        "share": {
+          "default": [
+            "ts",
+            "meta",
+            "epg",
+            "preview",
+            "dvr"
+          ],
+          "description": "What the peer may read of a granted stream. Default: `ts`, `meta`, `epg`, `preview`,\n`dvr`; `dvr_mirror` (raw archive copy) and `packages` (package names in the\nmetadata) must be named explicitly.",
+          "items": {
+            "$ref": "#/$defs/LinkShare"
+          },
+          "type": "array"
+        },
+        "streams": {
+          "$ref": "#/$defs/LinkStreams",
+          "default": "linked",
+          "description": "Which streams the peer may see: `\"linked\"` (the streams with an enabled `link`\noutput, default), `\"all\"`, or a selector. A stream outside the grant does not exist\nfor the peer."
+        }
+      },
+      "required": [
+        "id",
+        "key"
+      ],
+      "type": "object"
+    },
+    "LinkSelector": {
+      "additionalProperties": false,
+      "description": "Streams by id, category, tag or package: a stream matches when any list names it. An\nempty selector matches nothing.",
+      "properties": {
+        "categories": {
+          "description": "Stream categories (`streams[].category`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "ids": {
+          "description": "Stream ids.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "packages": {
+          "description": "Package names (`streams[].packages`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tags": {
+          "description": "Stream tags (`streams[].tags`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "LinkShare": {
+      "description": "What a peer may read of a stream (AD-72 point 3).",
+      "oneOf": [
+        {
+          "const": "ts",
+          "description": "The transport stream.",
+          "type": "string"
+        },
+        {
+          "const": "meta",
+          "description": "Name, description, category, tags, guide id and logo URL.",
+          "type": "string"
+        },
+        {
+          "const": "epg",
+          "description": "The programme guide.",
+          "type": "string"
+        },
+        {
+          "const": "preview",
+          "description": "The preview picture.",
+          "type": "string"
+        },
+        {
+          "const": "dvr",
+          "description": "Catch-up through this server's playback code.",
+          "type": "string"
+        },
+        {
+          "const": "dvr_mirror",
+          "description": "The raw archive (bulk copy); never part of the default.",
+          "type": "string"
+        },
+        {
+          "const": "packages",
+          "description": "Package names in the metadata; never part of the default.",
+          "type": "string"
+        }
+      ]
+    },
+    "LinkStreams": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LinkStreamsKeyword",
+          "description": "`\"linked\"` or `\"all\"`."
+        },
+        {
+          "$ref": "#/$defs/LinkSelector",
+          "description": "The streams that match any list of the selector."
+        }
+      ],
+      "description": "Which streams a peer may see."
+    },
+    "LinkStreamsKeyword": {
+      "description": "A keyword for [`LinkStreams`].",
+      "oneOf": [
+        {
+          "const": "linked",
+          "description": "The streams with an enabled `link` output.",
+          "type": "string"
+        },
+        {
+          "const": "all",
+          "description": "Every stream of this server.",
+          "type": "string"
+        }
+      ]
+    },
+    "LinkTransport": {
+      "description": "A transport the `link` output offers.",
+      "oneOf": [
+        {
+          "const": "http",
+          "description": "HTTP-TS under `/link/v1/streams/{id}/ts`.",
+          "type": "string"
+        },
+        {
+          "const": "srt",
+          "description": "SRT on `link.srt_port` (a later version).",
+          "type": "string"
+        }
+      ]
+    },
     "Listener": {
       "additionalProperties": false,
       "description": "One HTTP listener.",
@@ -5682,6 +5899,11 @@
         {
           "const": "cluster",
           "description": "Node-to-node traffic of the cluster (`/cluster/v1/`, AD-45): only requests signed with\nthe cluster secret. Never part of the default roles; needs a `cluster` section.",
+          "type": "string"
+        },
+        {
+          "const": "link",
+          "description": "The gammity link (`/link/v1/`, AD-72): only requests signed with the key of a\n`link.peers` entry. Never part of the default roles; serves nothing without peers.",
           "type": "string"
         }
       ]
@@ -7691,6 +7913,66 @@
             "type",
             "id",
             "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Offers the stream to the peers of the gammity link (`link.peers`, AD-72). Starts no\ntask: the stream is read only while a peer pulls it.",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "description": "A disabled `link` output offers nothing to peers whose `streams` is `\"linked\"`.",
+              "type": "boolean"
+            },
+            "id": {
+              "description": "Output id, unique within the stream.",
+              "type": "string"
+            },
+            "peers": {
+              "description": "Only these peers (ids of `link.peers`) may see the stream; empty: every peer whose\ngrant covers it.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "share": {
+              "description": "Narrows what peers may read of this stream (intersected with each peer's `share`).\nDefault: no narrowing.",
+              "items": {
+                "$ref": "#/$defs/LinkShare"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "srt_latency_ms": {
+              "default": 200,
+              "description": "SRT latency offered to subscribers, in milliseconds. Default: 200.",
+              "format": "uint32",
+              "maximum": 10000,
+              "minimum": 20,
+              "type": "integer"
+            },
+            "transports": {
+              "default": [
+                "http",
+                "srt"
+              ],
+              "description": "Transports offered. Default: `http` and `srt` (SRT comes with a later version).",
+              "items": {
+                "$ref": "#/$defs/LinkTransport"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "link",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
           ],
           "type": "object"
         }
@@ -11965,6 +12247,11 @@
           "const": "transcoder_slow",
           "description": "A transcoder ran slower than real time (speed below 0.95) for 30 s.",
           "type": "string"
+        },
+        {
+          "const": "link_peer_refused",
+          "description": "A peer of the gammity link was refused (unknown peer, bad signature, address not\nallowed, ...); at most one per peer and minute. The stream is empty, `input` names the\npeer (`unknown` for an id that is not configured). Only sent when listed in `events`.",
+          "type": "string"
         }
       ]
     },
@@ -12041,6 +12328,10 @@
       "$ref": "#/$defs/HttpConfig",
       "default": {},
       "description": "HTTP listeners."
+    },
+    "link": {
+      "$ref": "#/$defs/Link",
+      "description": "The gammity link (AD-72): which peers may read which streams of this server over\n`/link/v1/`. Without peers nothing is offered."
     },
     "logging": {
       "$ref": "#/$defs/Logging",

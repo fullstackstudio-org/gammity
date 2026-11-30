@@ -6054,6 +6054,200 @@
         }
       ]
     },
+    "LinkOverview": {
+      "description": "Answer of `GET /link`.",
+      "properties": {
+        "id": {
+          "description": "The link id peers sign their requests to (`link.id`, else `cluster.id`, else the\ninstance id); `None` while nothing is published and no id is configured.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "instance": {
+          "description": "The instance id of this server (`cluster.id` or `<data_dir>/link/instance.json`);\n`None` until the publisher first needed it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "peers": {
+          "description": "The configured peers (without their keys).",
+          "items": {
+            "$ref": "#/$defs/LinkPeerView"
+          },
+          "type": "array"
+        },
+        "protocol": {
+          "description": "Version of the link protocol.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "publishing": {
+          "description": "Whether this server offers streams over the link (`link.peers` has entries).",
+          "type": "boolean"
+        },
+        "refusals": {
+          "description": "Refused requests since the start, per reason.",
+          "items": {
+            "$ref": "#/$defs/LinkRefusalCount"
+          },
+          "type": "array"
+        },
+        "sessions": {
+          "description": "The running pulls of every peer.",
+          "items": {
+            "$ref": "#/$defs/LinkSessionView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "publishing",
+        "protocol",
+        "peers",
+        "sessions",
+        "refusals"
+      ],
+      "type": "object"
+    },
+    "LinkPeerView": {
+      "description": "One peer as `GET /link` shows it.",
+      "properties": {
+        "allow": {
+          "description": "Addresses it may connect from (empty: any).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "bytes_out": {
+          "description": "Bytes sent to it since the start.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "enabled": {
+          "description": "Whether the peer may connect.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "Peer id.",
+          "type": "string"
+        },
+        "max_streams": {
+          "description": "Most concurrent TS pulls.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessions": {
+          "description": "Its running pulls.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "share": {
+          "description": "What it may read of a granted stream.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "streams": {
+          "description": "Which streams it may see: `linked`, `all` or `selector`.",
+          "type": "string"
+        },
+        "usable": {
+          "description": "Whether its keys could be resolved (an `${env:NAME}` that is unset or too short makes\nthe peer unusable; the reason is in the log).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "enabled",
+        "usable",
+        "streams",
+        "share",
+        "allow",
+        "max_streams",
+        "sessions",
+        "bytes_out"
+      ],
+      "type": "object"
+    },
+    "LinkRefusalCount": {
+      "description": "Refused requests of one reason.",
+      "properties": {
+        "count": {
+          "description": "Refusals since the start.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "description": "`unknown_peer`, `bad_signature`, `address`, `stale`, `replay`, `malformed`, `busy`,\n`rate_limited` or `max_streams`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason",
+        "count"
+      ],
+      "type": "object"
+    },
+    "LinkSessionView": {
+      "description": "One running pull of a peer.",
+      "properties": {
+        "address": {
+          "description": "The peer's address (after `http.trusted_proxies`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bytes": {
+          "description": "Bytes sent.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "description": "Session id (for `DELETE /link/sessions/{id}`; not a viewer session id).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "peer": {
+          "description": "Peer id.",
+          "type": "string"
+        },
+        "since_ms": {
+          "description": "When the pull started, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stream": {
+          "description": "Stream id.",
+          "type": "string"
+        },
+        "transport": {
+          "description": "`http` (HTTP-TS) or `srt`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "peer",
+        "stream",
+        "transport",
+        "bytes",
+        "since_ms"
+      ],
+      "type": "object"
+    },
     "LogBatch": {
       "description": "A batch of log lines (`log`).",
       "properties": {
@@ -14132,6 +14326,9 @@
     "import": {
       "$ref": "#/$defs/ImportResponse"
     },
+    "link": {
+      "$ref": "#/$defs/LinkOverview"
+    },
     "log_line": {
       "$ref": "#/$defs/LogLine"
     },
@@ -14344,7 +14541,8 @@
     "exporter_test",
     "geoip",
     "transcoding_capabilities",
-    "cluster"
+    "cluster",
+    "link"
   ],
   "title": "gammity API",
   "type": "object"

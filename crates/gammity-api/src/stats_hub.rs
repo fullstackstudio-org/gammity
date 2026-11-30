@@ -1052,7 +1052,12 @@ fn build_row(
             .filter(|i| i.analyzer.as_ref().is_some_and(|a| a.snapshot().onair))
             .count()
     });
-    let outputs_enabled = cfg.outputs.iter().filter(|o| o.enabled()).count();
+    // A `link` output runs no task, so it never counts as running (nor as missing).
+    let outputs_enabled = cfg
+        .outputs
+        .iter()
+        .filter(|o| o.enabled() && !matches!(o, gammity_config::model::Output::Link(_)))
+        .count();
     let outputs_running = info.as_ref().map_or(0, |i| {
         i.outputs
             .iter()

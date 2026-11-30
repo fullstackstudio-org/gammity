@@ -27,6 +27,10 @@
 //! A changed `dvr` section of a stream restarts only its recorder (an output with the reserved id
 //! `dvr`, [`StreamChange::ReconcileOutputs`]); `settings.dvr` needs a process restart.
 //!
+//! `link` (the peers of the gammity link) is applied live: a removed or disabled peer loses
+//! its running pulls, nothing restarts. A `link` output starts no task, so a change of one
+//! is [`StreamChange::UpdateMeta`] (unless other outputs changed as well).
+//!
 //! `rtmp` restarts only the RTMP server ([`SectionAction::RestartRtmpServer`]): connected
 //! publishers reconnect, streams keep running.
 //!
@@ -188,6 +192,8 @@ pub enum Section {
     /// `cluster`: the node's identity, secrets and TLS need a restart; nodes, groups and the
     /// timings are live (AD-44..AD-47).
     Cluster,
+    /// `link`: peers and grants are live (AD-72).
+    Link,
 }
 
 impl Section {
@@ -210,6 +216,7 @@ impl Section {
             Self::Rtmp => "rtmp",
             Self::Transcoders => "transcoders",
             Self::Cluster => "cluster",
+            Self::Link => "link",
         }
     }
 }
@@ -454,11 +461,20 @@ pub fn stream_change(old: &Stream, new: &Stream) -> StreamChange {
     }
     if datapath(old) != datapath(new) {
         StreamChange::Restart
-    } else if old.outputs != new.outputs || old.dvr != new.dvr {
+    } else if task_outputs(&old.outputs) != task_outputs(&new.outputs) || old.dvr != new.dvr {
         StreamChange::ReconcileOutputs
     } else {
         StreamChange::UpdateMeta
     }
+}
+
+/// The outputs that run a task: every output except `link` (which only marks the stream as
+/// offered to the link peers and is read per request).
+fn task_outputs(outputs: &[crate::model::Output]) -> Vec<&crate::model::Output> {
+    outputs
+        .iter()
+        .filter(|o| !matches!(o, crate::model::Output::Link(_)))
+        .collect()
 }
 
 /// The stream without the fields that can change while the stream task keeps running.
@@ -553,6 +569,7 @@ fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
         old.rtmp != new.rtmp,
         SectionAction::RestartRtmpServer,
     );
+    whole(Section::Link, old.link != new.link, SectionAction::Live);
     // The transcoder manager applies these live (a changed transcoder restarts its worker).
     let mut transcoding = Vec::new();
     if old.transcoders != new.transcoders {
@@ -867,6 +884,45 @@ mod tests {
         assert_eq!(d.sections.len(), 1);
         assert_eq!(d.sections[0].action, SectionAction::Live);
         assert_eq!(d.sections[0].fields, vec!["settings.quality"]);
+    }
+
+    #[test]
+    fn link_outputs_and_peers_restart_nothing() {
+        const KEY: &str = "0123456789abcdef0123456789abcdef";
+        let a = config(&stream("a", OUT_UDP), "");
+        // Adding a link output: the other outputs are untouched, nothing restarts.
+        let with_link = r#", "outputs": [{ "type": "udp", "id": "u", "address": "127.0.0.1", "port": 5000 }, { "type": "link", "id": "l" }]"#;
+        let b = config(&stream("a", with_link), "");
+        assert_eq!(
+            changes(&diff(&a, &b)),
+            vec![("a", StreamChange::UpdateMeta)]
+        );
+        // Changing or removing it neither.
+        let narrowed = r#", "outputs": [{ "type": "udp", "id": "u", "address": "127.0.0.1", "port": 5000 }, { "type": "link", "id": "l", "share": ["ts"], "enabled": false }]"#;
+        let c = config(&stream("a", narrowed), "");
+        assert_eq!(
+            changes(&diff(&b, &c)),
+            vec![("a", StreamChange::UpdateMeta)]
+        );
+        assert_eq!(
+            changes(&diff(&c, &a)),
+            vec![("a", StreamChange::UpdateMeta)]
+        );
+        // Peers: a live section, no stream changes.
+        let peers = format!(r#""link": {{ "peers": [{{ "id": "edge", "key": "{KEY}" }}] }},"#);
+        let d = config(&stream("a", with_link), &peers);
+        let changed = diff(&b, &d);
+        assert_eq!(changes(&changed), vec![("a", StreamChange::Unchanged)]);
+        assert_eq!(changed.sections.len(), 1);
+        assert_eq!(changed.sections[0].section, Section::Link);
+        assert_eq!(changed.sections[0].action, SectionAction::Live);
+        let disabled = format!(
+            r#""link": {{ "peers": [{{ "id": "edge", "key": "{KEY}", "enabled": false }}] }},"#
+        );
+        let e = config(&stream("a", with_link), &disabled);
+        let changed = diff(&d, &e);
+        assert_eq!(changes(&changed), vec![("a", StreamChange::Unchanged)]);
+        assert_eq!(changed.sections[0].action, SectionAction::Live);
     }
 
     #[test]

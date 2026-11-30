@@ -310,6 +310,7 @@
     transcoder_down: 'Transcoder down',
     transcoder_up: 'Transcoder running',
     transcoder_slow: 'Transcoder slow',
+    link_peer_refused: 'Link peer refused',
   };
 
   /** Microseconds as milliseconds with one decimal. */

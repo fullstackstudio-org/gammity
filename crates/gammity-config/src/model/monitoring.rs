@@ -249,6 +249,10 @@ pub enum WebhookEvent {
     TranscoderUp,
     /// A transcoder ran slower than real time (speed below 0.95) for 30 s.
     TranscoderSlow,
+    /// A peer of the gammity link was refused (unknown peer, bad signature, address not
+    /// allowed, ...); at most one per peer and minute. The stream is empty, `input` names the
+    /// peer (`unknown` for an id that is not configured). Only sent when listed in `events`.
+    LinkPeerRefused,
 }
 
 impl WebhookEvent {
@@ -280,6 +284,7 @@ impl WebhookEvent {
             Self::TranscoderDown => "transcoder_down",
             Self::TranscoderUp => "transcoder_up",
             Self::TranscoderSlow => "transcoder_slow",
+            Self::LinkPeerRefused => "link_peer_refused",
         }
     }
 
@@ -295,11 +300,12 @@ impl WebhookEvent {
                 | Self::RtmpPublishEnd
                 | Self::DvrDiskFull
                 | Self::DvrRecording
+                | Self::LinkPeerRefused
         )
     }
 
     /// Every event.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::StreamOnair,
         Self::StreamOffair,
         Self::InputSwitch,
@@ -324,6 +330,7 @@ impl WebhookEvent {
         Self::TranscoderDown,
         Self::TranscoderUp,
         Self::TranscoderSlow,
+        Self::LinkPeerRefused,
     ];
 }
 

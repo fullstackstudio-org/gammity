@@ -1621,6 +1621,75 @@ export interface Languages {
 /** Flavour of the logical channel numbers in the NIT. */
 export type LcnMode = "eacem" | "nordig_v1" | "nordig_v2" | "none";
 
+/** The gammity link of this server. */
+export interface Link {
+  /** The link id of this server: what a subscriber signs its requests to (the audience of
+   * the signature) and names as the upstream's `publisher` (a-z, 0-9, `_`, `-`).
+   * Default: `cluster.id` when there is a cluster, else the random instance id kept in
+   * `<data_dir>/link/instance.json` (shown in `GET /api/v1/link`). Set it explicitly so
+   * the subscribers' config does not depend on a generated value. */
+  id?: string | null;
+  /** The peers that may read streams of this server (default closed: without peers,
+   * `/link/v1/` answers 404 on every listener). Served on listeners with the `link` role. */
+  peers?: LinkPeer[];
+  /** UDP port of the SRT listener of the link (one listener for every peer). Not used yet:
+   * the SRT transport of the link comes with a later version. */
+  srt_port?: number | null;
+}
+
+/** One peer: another gammity (or anything speaking the link protocol) that may read streams
+ * of this server with its own key. */
+export interface LinkPeer {
+  /** Addresses the peer may connect from (CIDR, after `http.trusted_proxies`); empty: any. */
+  allow?: Cidr[];
+  /** A disabled peer is refused like an unknown one, and its running pulls end. */
+  enabled?: boolean;
+  /** Peer id, unique among the peers (a-z, 0-9, `_`, `-`); the peer sends it in
+   * `X-Gammity-Node`. */
+  id: string;
+  /** The key this peer signs with (`${env:NAME}` recommended), at least 32 characters. One
+   * key per peer, never shared between peers. */
+  key: Secret;
+  /** Concurrent TS pulls of this peer. Default: 1000. */
+  max_streams?: number;
+  /** The key before a rotation: still accepted (answers are signed with the key that
+   * verified the request), so the peer can be switched later. */
+  previous_key?: Secret | null;
+  /** What the peer may read of a granted stream. Default: `ts`, `meta`, `epg`, `preview`,
+   * `dvr`; `dvr_mirror` (raw archive copy) and `packages` (package names in the
+   * metadata) must be named explicitly. */
+  share?: LinkShare[];
+  /** Which streams the peer may see: `"linked"` (the streams with an enabled `link`
+   * output, default), `"all"`, or a selector. A stream outside the grant does not exist
+   * for the peer. */
+  streams?: LinkStreams;
+}
+
+/** Streams by id, category, tag or package: a stream matches when any list names it. An
+ * empty selector matches nothing. */
+export interface LinkSelector {
+  /** Stream categories (`streams[].category`). */
+  categories?: string[];
+  /** Stream ids. */
+  ids?: string[];
+  /** Package names (`streams[].packages`). */
+  packages?: string[];
+  /** Stream tags (`streams[].tags`). */
+  tags?: string[];
+}
+
+/** What a peer may read of a stream (AD-72 point 3). */
+export type LinkShare = "ts" | "meta" | "epg" | "preview" | "dvr" | "dvr_mirror" | "packages";
+
+/** Which streams a peer may see. */
+export type LinkStreams = LinkStreamsKeyword | LinkSelector;
+
+/** A keyword for [`LinkStreams`]. */
+export type LinkStreamsKeyword = "linked" | "all";
+
+/** A transport the `link` output offers. */
+export type LinkTransport = "http" | "srt";
+
 /** One HTTP listener. */
 export interface Listener {
   /** Address and port to bind, for example `127.0.0.1:8000`. */
@@ -1632,7 +1701,7 @@ export interface Listener {
 }
 
 /** What a listener serves. */
-export type ListenerRole = "api" | "ui" | "play" | "cluster";
+export type ListenerRole = "api" | "ui" | "play" | "cluster" | "link";
 
 /** The LNB of a satellite adapter.
  * 
@@ -2251,6 +2320,22 @@ export type Output = {
   /** The URL to send the stream to (`http://` or `https://`). Redirects are followed only
    * within the same host. */
   url: string;
+} | {
+  /** A disabled `link` output offers nothing to peers whose `streams` is `"linked"`. */
+  enabled?: boolean;
+  /** Output id, unique within the stream. */
+  id: string;
+  /** Only these peers (ids of `link.peers`) may see the stream; empty: every peer whose
+   * grant covers it. */
+  peers?: string[];
+  /** Narrows what peers may read of this stream (intersected with each peer's `share`).
+   * Default: no narrowing. */
+  share?: LinkShare[] | null;
+  /** SRT latency offered to subscribers, in milliseconds. Default: 200. */
+  srt_latency_ms?: number;
+  /** Transports offered. Default: `http` and `srt` (SRT comes with a later version). */
+  transports?: LinkTransport[];
+  type: "link";
 };
 
 /** How an output is scrambled. The `type` key selects the variant. */
@@ -3455,7 +3540,7 @@ export interface VideoEncode {
 }
 
 /** An event a webhook can be told about. */
-export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow";
+export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "link_peer_refused";
 
 /** Orbital position side. */
 export type WestEast = "west" | "east";

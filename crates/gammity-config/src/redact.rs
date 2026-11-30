@@ -6,7 +6,7 @@
 //!
 //! - the values of the keys in [`SECRET_KEYS`] (`passphrase`, `token_secret`, `password`,
 //!   `password_hash`, `token`, `token_hash`, `des_key`, `key`, `bot_token`, `secret`,
-//!   `previous_secret`, `next_secret`), and every element
+//!   `previous_secret`, `next_secret`, `previous_key`), and every element
 //!   of a list under such a key (`token_deny`); a `tls` object holds no secrets (its `key` is
 //!   a file path),
 //! - the `url` of a Slack exporter as a whole (the path of an incoming webhook is its secret),
@@ -55,6 +55,8 @@ pub const SECRET_KEYS: &[&str] = &[
     "secret",
     "previous_secret",
     "next_secret",
+    // The rotation key of a link peer (`link.peers[].previous_key`).
+    "previous_key",
     // AWS SigV4 credentials of an HTTP push (`access_key` is not a key id of the config).
     "access_key",
     "secret_key",
@@ -575,6 +577,26 @@ mod tests {
         // The key of a TLS object is a file path, not a secret.
         assert_eq!(v["rtmp"]["listeners"][0]["tls"]["key"], "/etc/k.pem");
         assert_eq!(placeholders(&v).len(), 7, "{:?}", placeholders(&v));
+    }
+
+    #[test]
+    fn link_keys_are_redacted_and_restored() {
+        let original = json!({
+            "link": { "id": "origin", "peers": [
+                { "id": "edge", "key": "link-key-0123456789abcdef0123456789", "previous_key": "old-key-0123456789abcdef0123456789" },
+                { "id": "env", "key": "${env:EDGE_KEY}" }
+            ] }
+        });
+        let mut v = original.clone();
+        redact(&mut v);
+        assert_eq!(v["link"]["peers"][0]["key"], REDACTED);
+        assert_eq!(v["link"]["peers"][0]["previous_key"], REDACTED);
+        assert_eq!(v["link"]["peers"][0]["id"], "edge");
+        assert_eq!(v["link"]["peers"][1]["key"], "${env:EDGE_KEY}");
+        assert!(!v.to_string().contains("0123456789abcdef"));
+        let issues = restore(&mut v, &original, "");
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(v, original);
     }
 
     #[test]

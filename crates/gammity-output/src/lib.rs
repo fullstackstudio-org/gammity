@@ -73,7 +73,8 @@ pub use hls::{
 };
 pub use http_push::HttpPushFactory;
 pub use http_ts::{
-    ClientRequest, ClientStream, HttpTsFactory, PlayEndpoint, PlayRegistry, PlayRegistryError,
+    ClientRequest, ClientStream, FeedObserver, HttpTsFactory, PlayEndpoint, PlayRegistry,
+    PlayRegistryError, feed,
 };
 pub use icecast::{
     AudioFormat, IcecastClient, IcecastEndpoint, IcecastError, IcecastFactory, IcecastHead,
@@ -151,6 +152,7 @@ pub fn factory_for_mux(
         Output::Rtmp(_) => Err(OutputBuildError::Unsupported("rtmp on a multiplex")),
         Output::Modulator(_) => Err(OutputBuildError::Unsupported("modulator on a multiplex")),
         Output::HttpPush(_) => Err(OutputBuildError::Unsupported("http_push on a multiplex")),
+        Output::Link(_) => Err(OutputBuildError::Unsupported("link on a multiplex")),
     }
 }
 
@@ -212,5 +214,10 @@ fn plain_factory(
         )),
         Output::Modulator(o) => Ok(Arc::new(ModulatorFactory::new(stream_id, o)?)),
         Output::HttpPush(o) => Ok(Arc::new(HttpPushFactory::new(stream_id, o, play)?)),
+        // The link output runs no task (the gammity API serves its peers); the engine never
+        // asks for a factory of one.
+        Output::Link(_) => Err(OutputBuildError::Invalid(
+            "the link output runs no task".to_owned(),
+        )),
     }
 }

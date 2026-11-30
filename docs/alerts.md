@@ -48,6 +48,7 @@ answer is waited out as the receiver asks (`Retry-After`, Telegram's `retry_afte
 | `rtmp_publish_start`, `rtmp_publish_end` | a publisher connected to or left an RTMP listener input (opt-in) | `input`, `reason` |
 | `dvr_disk_full`, `dvr_recording` | the DVR archive of a stream stopped recording because the disk is full, and records again (opt-in; see [dvr.md](dvr.md)) | `reason` |
 | `transcoder_down`, `transcoder_up`, `transcoder_slow` | a transcoder lost its ffmpeg worker, delivers (again), or ran below 0.95x real time for 30 s; the stream is the transcoder's source (see [transcoding.md](transcoding.md)) | `input` (the transcoder), `reason` |
+| `link_peer_refused` | a request of a gammity link peer was refused (unknown peer, bad signature, address not allowed, stale, replay); at most one per peer and minute; the stream is empty (opt-in; see [link.md](link.md)) | `input` (the configured peer id, or `unknown`), `reason` (why and from which address) |
 
 The opt-in events occur once per viewer, publisher or archive, so they are only sent when they are listed in `events`.
 An exporter without an `events` list never sends them.

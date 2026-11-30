@@ -1,0 +1,52 @@
+{
+  "$schema": "../schema/gammity.schema.json",
+  "version": 1,
+  "http": {
+    "listeners": [
+      { "bind": "127.0.0.1:8000", "roles": ["api", "ui"] },
+      { "bind": "0.0.0.0:8100", "roles": ["play"] },
+      {
+        "bind": "0.0.0.0:8443",
+        "roles": ["link"],
+        "tls": { "cert": "/etc/gammity/link.crt", "key": "/etc/gammity/link.key" }
+      }
+    ]
+  },
+  "link": {
+    "id": "origin-ams",
+    "peers": [
+      {
+        "id": "edge-1",
+        "key": "${env:GAMMITY_LINK_KEY_EDGE_1}",
+        "allow": ["198.51.100.0/24"]
+      },
+      {
+        "id": "partner",
+        "key": "${env:GAMMITY_LINK_KEY_PARTNER}",
+        "streams": { "categories": ["news"] },
+        "share": ["ts", "meta", "epg"],
+        "max_streams": 20
+      }
+    ]
+  },
+  "streams": [
+    {
+      "id": "ch1",
+      "name": "Channel 1",
+      "category": "news",
+      "inputs": [{ "type": "udp", "id": "main", "address": "239.255.0.1", "port": 5000 }],
+      "outputs": [
+        { "type": "http_ts", "id": "http" },
+        { "type": "link", "id": "link" }
+      ]
+    },
+    {
+      "id": "ch2",
+      "name": "Channel 2",
+      "category": "sport",
+      "on_demand": { "idle_timeout_s": 30 },
+      "inputs": [{ "type": "udp", "id": "main", "address": "239.255.0.2", "port": 5000 }],
+      "outputs": [{ "type": "link", "id": "link", "peers": ["edge-1"] }]
+    }
+  ]
+}
