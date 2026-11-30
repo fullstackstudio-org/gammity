@@ -141,10 +141,20 @@ The descriptor tells the subscriber what it gets: with the `ts` share it carries
 ```
 
 `removed_tables` lists the table kinds that never arrive, so a subscriber that needs EIT knows it has to generate it.
+`scope` is always `ts`: the filter applies to the live transport stream (`/ts`). **The archive is not filtered**: a
+peer with the `dvr` or `dvr_mirror` share reads the recorded segments as they were recorded, with every component.
+The validation warns about a filter on a peer (or a `link` output) whose share includes `dvr` or `dvr_mirror` while a
+stream records; take those shares away when the filtered components must not reach the peer at all.
 `service.tracks` leaves out the tracks a filter removes. `epg.eit_in_ts` is false when the filter removes either EIT
 kind and `epg.tot_in_ts` when it removes both time tables (a filter only ever clears these flags). A subscriber that
 mirrors the guide ([the guide](#the-guide-the-epg-of-a-linked-stream), task 15L.6) then generates the whole EIT
-itself from the guide, so EIT that the publisher filters away comes back at the edge, generated there. A filter change gives the descriptor a new `ETag`.
+itself from the guide, so EIT that the publisher filters away comes back at the edge, generated there. The same
+happens when the subscriber's own filter (on its `gammity` input or mirror rule) refuses either EIT kind: what
+arrives is incomplete, so the edge generates the whole EIT from the mirrored guide. Without a mirrored guide (no
+`epg` share, or `mirror.epg: false`) filtered EIT is simply gone at the edge.
+
+A change of a filter is a change of the descriptor for the peers it concerns: their generation moves, the watch tells
+them, and their running pulls end (`filter_changed`). A filter change gives the descriptor a new `ETag`.
 
 **The TS filter is not the metadata share.** `share` (`ts`, `meta`, `epg`, `preview`, `dvr`, ...) decides which
 *facilities* a peer may read next to the stream: the `epg` share is the XMLTV guide that the subscriber can mirror,

@@ -562,6 +562,7 @@ pub fn apply_filter(d: &mut LinkDescriptor, filters: &[&ComponentFilter]) {
     }
     let names = |list: &[Component]| list.iter().map(ToString::to_string).collect();
     d.filter = Some(LinkFilterBlock {
+        scope: "ts".to_owned(),
         rules: filters
             .iter()
             .map(|f| LinkFilterRule {
@@ -595,7 +596,10 @@ fn track_matches(c: &Component, t: &LinkTrack, audio_n: usize) -> bool {
         PidSelector::SubtitleLang(l) => t.kind == "subtitle" && lang == Some(l.as_str()),
         PidSelector::Teletext => t.kind == "teletext",
         PidSelector::Codec(name) => codec_id(name) == t.codec,
-        PidSelector::Scte35 | PidSelector::Data => t.kind == "data",
+        // The descriptor lists video, audio, subtitle and teletext tracks only (see
+        // `facts::service_of`): SCTE-35 and other data streams are never tracks, so these
+        // selectors have nothing to narrow.
+        PidSelector::Scte35 | PidSelector::Data => false,
         PidSelector::Pid(_) | PidSelector::Pmt | PidSelector::Pcr => false,
     }
 }
@@ -709,6 +713,7 @@ mod tests {
             json["filter"]["rules"],
             serde_json::json!([{ "drop": ["scte35", "eit"] }, { "drop": ["audio:nld", "tdt", "tot"] }])
         );
+        assert_eq!(json["filter"]["scope"], "ts");
         assert_eq!(
             json["filter"]["removed_tables"],
             serde_json::json!(["eit_pf", "eit_schedule", "tdt", "tot"])

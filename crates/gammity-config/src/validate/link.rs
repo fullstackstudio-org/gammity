@@ -11,6 +11,9 @@ use crate::model::{
 };
 use crate::secret::Secret;
 
+/// The warning for a component filter next to a shared archive.
+const ARCHIVE_UNFILTERED: &str = "applies to the live transport stream only: the archive (share dvr, dvr_mirror) is served unfiltered; remove dvr and dvr_mirror from the share if the filtered components must not reach the peer";
+
 impl Validator {
     pub(super) fn link(&mut self, c: &Config) {
         let link = &c.link;
@@ -74,6 +77,14 @@ impl Validator {
             self.min(&format!("{base}.max_streams"), peer.max_streams, 1);
             self.link_share(&format!("{base}.share"), &peer.share);
             self.component_filter(&format!("{base}.filter"), &peer.filter, true);
+            let archive_shared = peer.shares(LinkShare::Dvr) || peer.shares(LinkShare::DvrMirror);
+            let records = c
+                .streams
+                .iter()
+                .any(|s| s.dvr.as_ref().is_some_and(|d| d.enabled));
+            if !peer.filter.is_empty() && archive_shared && records {
+                self.warn(&format!("{base}.filter"), ARCHIVE_UNFILTERED);
+            }
             if let LinkStreams::Selector(sel) = &peer.streams {
                 let path = format!("{base}.streams");
                 if sel.ids.is_empty()
@@ -535,6 +546,15 @@ impl Validator {
                             super::unknown_reference(p, "a link peer", "link.peers", &peers),
                         );
                     }
+                }
+                let archive_shared = link.share.as_ref().is_none_or(|sh| {
+                    sh.contains(&LinkShare::Dvr) || sh.contains(&LinkShare::DvrMirror)
+                });
+                if !link.filter.is_empty()
+                    && archive_shared
+                    && s.dvr.as_ref().is_some_and(|d| d.enabled)
+                {
+                    self.warn(&format!("{base}.filter"), ARCHIVE_UNFILTERED);
                 }
                 if c.link.peers.is_empty() && link.enabled {
                     self.warn(

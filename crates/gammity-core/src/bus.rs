@@ -138,6 +138,15 @@ impl BusRx {
         self
     }
 
+    /// The fingerprint of the receiver's component filter (0 without one): two receivers
+    /// filter alike when their fingerprints are equal.
+    #[must_use]
+    pub fn filter_fingerprint(&self) -> u64 {
+        self.filter
+            .as_ref()
+            .map_or(0, |f| f.state.filter().fingerprint())
+    }
+
     /// Waits for the next chunk. Cancel-safe.
     pub async fn recv(&mut self) -> Result<TsChunk, RecvError> {
         loop {

@@ -399,8 +399,12 @@ fn mirrored_epg(
         })
         .unwrap_or(own);
     // A transport stream that carries EIT already is passed on: generating our own would send
-    // two tables for the service.
-    let off = block.eit_in_ts.then_some(false);
+    // two tables for the service. Unless this server's own filter on the input refuses some
+    // of that EIT (task 15L.13): then the EIT is generated here, whole.
+    use gammity_config::model::TableKind;
+    let arrives =
+        g.filter.passes_table(TableKind::EitPf) && g.filter.passes_table(TableKind::EitSchedule);
+    let off = (block.eit_in_ts && arrives).then_some(false);
     Some(MirroredEpg {
         epg: StreamEpg {
             source: epg_source_id(&upstream),

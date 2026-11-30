@@ -22,7 +22,10 @@ All notable changes to gammity are documented in this file. The format is based 
   tables are filtered per section, a PCR on a removed stream stays as adaptation-only packets, rewritten tables get a
   new version and CRC. The link descriptor tells the subscriber what it gets (`filter.rules`,
   `filter.removed_tables`, filtered `service.tracks`, `epg.eit_in_ts`/`tot_in_ts`), and a filter change ends the
-  affected pulls (`filter_changed`). Validation: `keep` with `drop` and a filter on a `preview` are errors, an unknown
+  affected pulls (`filter_changed`) and moves the generation for that peer, so a subscriber's mirrored guide starts
+  or stops generating EIT accordingly (also when its own input filter refuses EIT). The filter applies to the live TS
+  only; a filter next to a shared archive (`dvr`, `dvr_mirror`) is warned about. A pre-shaped multiplex UDP output
+  never adopts a predecessor whose filter differs. Validation: `keep` with `drop` and a filter on a `preview` are errors, an unknown
   component does not load, removing the video is a warning. Dashboard: a "Forward downstream" panel on the Outputs tab
   per component kind, output, the cluster and link peer, with the effective result per peer. See `docs/outputs.md`
   (Component filters), `docs/link.md` and `docs/cluster.md`.

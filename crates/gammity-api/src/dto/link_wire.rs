@@ -55,10 +55,14 @@ pub struct LinkDescriptor {
 }
 
 /// What the publisher removes from the transport stream it sends this peer (task 15L.13): the
-/// filter of the stream's `link` output and the peer's own, by type.
+/// filter of the stream's `link` output and the peer's own, by type. It applies to the live
+/// transport stream (`/ts`) only: the archive (`dvr`, `dvr_mirror`) is served unfiltered.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct LinkFilterBlock {
+    /// What the filter applies to: always `ts` (the live transport stream of `/ts`). The
+    /// archive and the other facilities are not filtered.
+    pub scope: String,
     /// The rules, every one applied (a component arrives only when each lets it through):
     /// `{ "drop": [...] }` or `{ "keep": [...] }` with the component names of the config.
     pub rules: Vec<LinkFilterRule>,

@@ -512,8 +512,10 @@ mod handover {
     }
 
     /// Takes the flow and bus receiver parked under `key`, if they belong to the same bus as
-    /// `current` (a multiplex that was removed and added again has a new one) and the datagram
-    /// layout of `cfg` matches (the bitrate may differ).
+    /// `current` (a multiplex that was removed and added again has a new one), read it
+    /// through the same component filter (the parked receiver carries its own: a changed
+    /// filter must not be adopted) and the datagram layout of `cfg` matches (the bitrate may
+    /// differ).
     pub(super) fn take(
         key: &Key,
         cfg: &FlowConfig,
@@ -521,6 +523,7 @@ mod handover {
     ) -> Option<(FlowHandle, StreamBusRx)> {
         let p = parked().remove(key)?;
         (Arc::ptr_eq(p.bus.stats(), current.stats())
+            && p.bus.filter_fingerprint() == current.filter_fingerprint()
             && p.packets_per_datagram == cfg.packets_per_datagram
             && p.packet_size == cfg.packet_size
             && p.max_delay == cfg.max_delay)

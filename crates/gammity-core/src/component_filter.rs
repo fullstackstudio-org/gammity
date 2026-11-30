@@ -189,7 +189,7 @@ enum Class {
     Eit,
     /// PID 0x14: TDT and TOT filtered.
     Time,
-    /// The CAT: observed (EMM PIDs) and removed.
+    /// The CAT: observed for its EMM PIDs; removed when CA is removed.
     Cat,
     /// A removed stream that carries the PCR: adaptation-only packets with the PCR stay.
     PcrOnly,
@@ -206,10 +206,13 @@ struct Program {
     pass: Vec<u16>,
     /// Elementary streams that are removed.
     drop: Vec<u16>,
-    /// ECM PIDs (removed when CA is removed).
+    /// ECM PIDs (removed when CA is removed, passed when it is kept).
     ecm: Vec<u16>,
     /// The PCR PID: passed when it is not a removed stream, else PCR-only.
     pcr: u16,
+    /// The filter changed this program's PMT once: every later version is rewritten too,
+    /// so an unchanged input version can never collide with a rewritten one.
+    rewritten: bool,
 }
 
 /// How long a filter that needs the PMT waits for it before unknown PIDs follow the default.
@@ -243,7 +246,8 @@ pub struct FilterState {
     pat_sections: BTreeMap<u8, Vec<PatEntry>>,
     programs: Vec<PatEntry>,
     nit_pid: u16,
-    pmts: HashMap<u16, Program>,
+    /// Per (PMT PID, program number): an MPTS may carry several programs on one PMT PID.
+    pmts: HashMap<(u16, u16), Program>,
     emm: Vec<u16>,
     cat_section: Vec<u8>,
     started: Option<Instant>,
@@ -386,6 +390,9 @@ impl FilterState {
                 }
             }
             Class::Cat => {
+                if !self.drop_ca {
+                    out.extend_from_slice(p);
+                }
                 for section in self.sections(pid, &packet) {
                     self.handle_cat(&section);
                 }
@@ -465,8 +472,11 @@ impl FilterState {
             }
         }
         if programs != self.programs || nit_pid != self.nit_pid {
-            let pmt_pids: Vec<u16> = programs.iter().map(|e| e.pid).collect();
-            self.pmts.retain(|pid, _| pmt_pids.contains(pid));
+            self.pmts.retain(|(pid, program), _| {
+                programs
+                    .iter()
+                    .any(|e| e.pid == *pid && e.program_number == *program)
+            });
             self.programs = programs;
             self.nit_pid = nit_pid;
             self.check_ready();
@@ -492,7 +502,10 @@ impl FilterState {
     fn check_ready(&mut self) {
         if !self.ready
             && !self.programs.is_empty()
-            && self.programs.iter().all(|e| self.pmts.contains_key(&e.pid))
+            && self
+                .programs
+                .iter()
+                .all(|e| self.pmts.contains_key(&(e.pid, e.program_number)))
         {
             self.ready = true;
         }
@@ -516,7 +529,10 @@ impl FilterState {
     }
 
     fn handle_pmt(&mut self, pid: u16, section: &[u8]) -> Option<Vec<u8>> {
-        if let Some(p) = self.pmts.get(&pid)
+        // The program number is the table id extension (bytes 3 and 4 of the section).
+        let program = u16::from_be_bytes([*section.get(3)?, *section.get(4)?]);
+        let key = (pid, program);
+        if let Some(p) = self.pmts.get(&key)
             && p.input == section
         {
             return Some(p.output.clone());
@@ -525,6 +541,7 @@ impl FilterState {
         if !pmt.current_next || pmt.section_number != 0 {
             return Some(section.to_vec());
         }
+        let was_rewritten = self.pmts.get(&key).is_some_and(|p| p.rewritten);
         let input = InputProgram {
             transport_stream_id: self.tsid,
             pmt_pid: pid,
@@ -540,15 +557,17 @@ impl FilterState {
         let pmt = input.pmt;
         let mut out = pmt.clone();
         out.streams.retain(|s| passes(s.pid));
-        let mut ecm = Vec::new();
+        // The ECM PIDs, whether CA is removed (they go) or kept (they pass: no program lists
+        // them as a stream, so a `keep` would otherwise lose them).
+        let ecm: Vec<u16> = pmt
+            .program_descriptors
+            .iter()
+            .chain(pmt.streams.iter().flat_map(|s| s.descriptors.iter()))
+            .filter(|d| d.tag == tag::CA)
+            .filter_map(ca_pid)
+            .filter(|&p| p < PID_NULL)
+            .collect();
         if self.drop_ca {
-            ecm.extend(
-                pmt.program_descriptors
-                    .iter()
-                    .chain(pmt.streams.iter().flat_map(|s| s.descriptors.iter()))
-                    .filter(|d| d.tag == tag::CA)
-                    .filter_map(ca_pid),
-            );
             out.program_descriptors.retain(|d| d.tag != tag::CA);
             for s in &mut out.streams {
                 s.descriptors.retain(|d| d.tag != tag::CA);
@@ -560,11 +579,12 @@ impl FilterState {
         if had_scte && !has_scte {
             out.program_descriptors.retain(|d| !is_cuei(d));
         }
-        let bytes = if out == pmt {
-            section.to_vec()
-        } else {
+        let rewritten = was_rewritten || out != pmt;
+        let bytes = if rewritten {
             out.version = pmt.version.wrapping_add(self.step) & 0x1F;
             out.to_section().ok()?
+        } else {
+            section.to_vec()
         };
         let pass: Vec<u16> = out.streams.iter().map(|s| s.pid).collect();
         let drop: Vec<u16> = pmt
@@ -573,17 +593,17 @@ impl FilterState {
             .map(|s| s.pid)
             .filter(|p| !pass.contains(p))
             .collect();
-        self.pmts.insert(
-            pid,
-            Program {
-                input: section.to_vec(),
-                output: bytes.clone(),
-                pass,
-                drop,
-                ecm,
-                pcr: pmt.pcr_pid,
-            },
-        );
+        let program = Program {
+            input: section.to_vec(),
+            output: bytes.clone(),
+            pass,
+            drop,
+            ecm,
+            pcr: pmt.pcr_pid,
+            rewritten,
+        };
+        // Repetitions of the same section cost nothing; only a change rebuilds the classes.
+        self.pmts.insert(key, program);
         self.check_ready();
         self.rebuild();
         Some(bytes)
@@ -646,9 +666,10 @@ impl FilterState {
                 Class::Pass
             },
         );
+        // The CAT is read for its EMM PIDs whenever the PMT is (a `keep` needs them too).
         self.set(
             PID_CAT,
-            if self.drop_ca {
+            if self.drop_ca || self.needs_pmt {
                 Class::Cat
             } else {
                 Class::Pass
@@ -722,7 +743,8 @@ impl FilterState {
             self.set(e.pid, pmt_class);
         }
         if keep && !self.drop_ca {
-            // A kept CA keeps its ECMs and EMMs, which no program lists as a stream.
+            // A kept CA keeps its ECMs and EMMs, which no program lists as a stream (and which
+            // a removed stream sharing their PID must not take along).
             for pid in self
                 .pmts
                 .values()
@@ -732,6 +754,7 @@ impl FilterState {
             {
                 self.set(pid, Class::Pass);
             }
+            self.set(PID_CAT, Class::Cat);
         }
     }
 }

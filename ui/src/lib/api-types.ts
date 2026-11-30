@@ -2104,7 +2104,8 @@ export interface LinkEpgBlock {
 }
 
 /** What the publisher removes from the transport stream it sends this peer (task 15L.13): the
- * filter of the stream's `link` output and the peer's own, by type. */
+ * filter of the stream's `link` output and the peer's own, by type. It applies to the live
+ * transport stream (`/ts`) only: the archive (`dvr`, `dvr_mirror`) is served unfiltered. */
 export interface LinkFilterBlock {
   /** The table kinds that never arrive (`eit_pf`, `eit_schedule`, `sdt`, `nit`, `tdt`,
    * `tot`, `ca`): a subscriber that needs one (EIT, say) generates it itself. */
@@ -2112,6 +2113,9 @@ export interface LinkFilterBlock {
   /** The rules, every one applied (a component arrives only when each lets it through):
    * `{ "drop": [...] }` or `{ "keep": [...] }` with the component names of the config. */
   rules?: LinkFilterRule[];
+  /** What the filter applies to: always `ts` (the live transport stream of `/ts`). The
+   * archive and the other facilities are not filtered. */
+  scope?: string;
 }
 
 /** One rule of a [`LinkFilterBlock`]. */

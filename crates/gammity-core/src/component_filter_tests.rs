@@ -506,3 +506,183 @@ fn removed_tables_are_listed() {
     assert_eq!(f.removed_tables(), vec![Table::EitPf, Table::Ca]);
     assert!(filter(&[], &["video"]).removed_tables().len() == Table::ALL.len());
 }
+
+#[test]
+fn keep_with_ca_keeps_the_ecm_the_emm_and_the_cat() {
+    let mut s = state(&[], &["video", "audio", "ca"]);
+    let out = settled(&mut s, &pmt(1, AUDIO_ENG));
+    for pid in [ECM, EMM, 1, VIDEO, AUDIO_NLD, AUDIO_ENG] {
+        assert!(out.has(pid), "{pid:#x}");
+    }
+    for pid in [SCTE, TTX, 0x11, 0x12, 0x14, 0x10] {
+        assert!(!out.has(pid), "{pid:#x}");
+    }
+    // The CA descriptors that stay point at the ECM that passes, and the CAT at the EMM.
+    let pmt_out = out.pmt();
+    let ecms: Vec<u16> = pmt_out
+        .program_descriptors
+        .iter()
+        .filter_map(ca_pid)
+        .collect();
+    assert_eq!(ecms, vec![ECM]);
+    let cat = Cat::parse(out.sections[&1].last().unwrap()).expect("valid CAT");
+    assert_eq!(
+        cat.descriptors
+            .iter()
+            .filter_map(ca_pid)
+            .collect::<Vec<_>>(),
+        vec![EMM]
+    );
+    // A drop filter that leaves CA alone passes them too.
+    let mut s = state(&["scte35"], &[]);
+    let out = settled(&mut s, &pmt(1, AUDIO_ENG));
+    for pid in [ECM, EMM, 1] {
+        assert!(out.has(pid), "{pid:#x}");
+    }
+}
+
+#[test]
+fn two_programs_on_one_pmt_pid_are_kept_apart() {
+    // An MPTS whose two programs share the PMT PID: program 2 has its own streams.
+    let mut second = pmt(1, AUDIO_ENG);
+    second.program_number = 2;
+    second.pcr_pid = 0x201;
+    second.program_descriptors = Vec::new();
+    second.streams = vec![es(0x1B, 0x201, vec![]), es(0x86, 0x202, vec![])];
+    let two = Pat::new(
+        7,
+        3,
+        vec![
+            PatEntry {
+                program_number: 1,
+                pid: PMT_PID,
+            },
+            PatEntry {
+                program_number: 2,
+                pid: PMT_PID,
+            },
+        ],
+    );
+    let ts = |s: &mut Vec<u8>| {
+        s.extend(section_packets(0, &two.to_section().unwrap()));
+        s.extend(section_packets(
+            PMT_PID,
+            &pmt(1, AUDIO_ENG).to_section().unwrap(),
+        ));
+        s.extend(section_packets(PMT_PID, &second.to_section().unwrap()));
+        for pid in [VIDEO, SCTE, 0x201, 0x202] {
+            s.extend(es_packet(pid, 0, pid == VIDEO || pid == 0x201));
+        }
+    };
+    let mut s = state(&["scte35"], &[]);
+    let now = Instant::now();
+    let mut round = Vec::new();
+    ts(&mut round);
+    run(&mut s, &round, now);
+    assert_eq!(s.pmts.len(), 2, "one state per program");
+    let mut round = Vec::new();
+    ts(&mut round);
+    let out = run(&mut s, &round, now);
+    for pid in [VIDEO, 0x201] {
+        assert!(out.has(pid), "{pid:#x}");
+    }
+    for pid in [SCTE, 0x202] {
+        assert!(!out.has(pid), "{pid:#x}");
+    }
+    let pmts: Vec<Pmt> = out.sections[&PMT_PID]
+        .iter()
+        .map(|s| Pmt::parse(s).unwrap())
+        .collect();
+    assert_eq!(pmts.len(), 2);
+    let p2 = pmts.iter().find(|p| p.program_number == 2).unwrap();
+    assert_eq!(
+        p2.streams.iter().map(|s| s.pid).collect::<Vec<_>>(),
+        vec![0x201]
+    );
+    let p1 = pmts.iter().find(|p| p.program_number == 1).unwrap();
+    assert!(p1.streams.iter().all(|s| s.pid != SCTE));
+    // Repetitions are served from each program's own state: the same bytes again.
+    let mut round = Vec::new();
+    ts(&mut round);
+    let again = run(&mut s, &round, now);
+    assert_eq!(again.sections[&PMT_PID], out.sections[&PMT_PID]);
+}
+
+#[test]
+fn a_rewritten_pmt_stays_rewritten_so_versions_never_collide() {
+    let f = filter(&["scte35"], &[]);
+    let step = f.version_step();
+    let mut s = FilterState::new(f);
+    let out = settled(&mut s, &pmt(1, AUDIO_ENG));
+    assert_eq!(out.pmt().version, (1 + step) & 0x1F);
+    // The next input version has no SCTE-35 and happens to carry the version the filter gave
+    // the first one: it is rewritten anyway (stepped), never passed as it is.
+    let mut next = pmt((1 + step) & 0x1F, AUDIO_ENG);
+    next.streams.retain(|s| s.pid != SCTE);
+    next.program_descriptors
+        .retain(|d| d.tag != tag::REGISTRATION);
+    let out = settled(&mut s, &next);
+    let got = out.pmt();
+    assert_eq!(got.version, (1 + 2 * step) & 0x1F);
+    assert_ne!(got.version, (1 + step) & 0x1F);
+}
+
+#[test]
+fn pcr_only_packets_keep_the_pcr_and_the_discontinuity_flag() {
+    let mut s = state(&["video"], &[]);
+    let now = Instant::now();
+    run(&mut s, &stream(&pmt(1, AUDIO_ENG)), now);
+    // A video packet with PCR, the discontinuity indicator and a random access flag.
+    let mut p = es_packet(VIDEO, 0, true);
+    p[5] |= 0x80 | 0x40;
+    let pcr = p[6..12].to_vec();
+    let out = run(&mut s, &p, now);
+    let got = &out.packets[&VIDEO];
+    assert_eq!(got.len(), 1);
+    let q = TsPacket::new(&got[0]);
+    assert_eq!(q.afc(), gammity_ts::AdaptationFieldControl::AdaptationOnly);
+    assert!(!q.pusi());
+    assert_eq!(
+        q.cc(),
+        0,
+        "adaptation-only packets do not advance the counter"
+    );
+    let af = q.adaptation_field().expect("adaptation field");
+    assert_eq!(af.len(), 183);
+    assert!(af.discontinuity(), "the discontinuity indicator travels");
+    assert!(af.has_pcr());
+    assert!(
+        !af.random_access(),
+        "only the discontinuity and PCR flags are kept"
+    );
+    assert_eq!(&af.as_bytes()[1..7], pcr.as_slice());
+    assert!(af.as_bytes()[7..].iter().all(|b| *b == 0xFF));
+    // A video packet without PCR leaves nothing.
+    let out = run(&mut s, &es_packet(VIDEO, 1, false), now);
+    assert!(!out.has(VIDEO));
+}
+
+#[tokio::test]
+async fn a_filtered_receiver_hands_out_filtered_chunks_and_survives_a_lag() {
+    use crate::bus::{BusTx, RecvError, TryRecvError};
+    let tx = BusTx::new(4);
+    let mut rx = tx.subscribe().with_filter(state(&["tdt", "tot"], &[]));
+    assert_ne!(rx.filter_fingerprint(), 0);
+    assert_eq!(tx.subscribe().filter_fingerprint(), 0);
+    let chunk =
+        |pid: u16| TsChunk::new_unchecked(Bytes::from(es_packet(pid, 0, false)), Instant::now());
+    let first_pid = |c: TsChunk| TsPacket::new(c.packets().next().unwrap()).pid();
+    // A chunk the filter removes completely is skipped: the next one comes out.
+    tx.send(chunk(0x14));
+    tx.send(chunk(VIDEO));
+    assert_eq!(first_pid(rx.recv().await.unwrap()), VIDEO);
+    // Overrun the ring: the lag is reported (and resets the filter's partial sections), then
+    // the receiver goes on filtering.
+    for _ in 0..6 {
+        tx.send(chunk(0x14));
+    }
+    tx.send(chunk(AUDIO_NLD));
+    assert!(matches!(rx.recv().await, Err(RecvError::Lagged(_))));
+    assert_eq!(first_pid(rx.recv().await.unwrap()), AUDIO_NLD);
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+}

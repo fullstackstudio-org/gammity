@@ -22,7 +22,9 @@ also take PID numbers.)
 - `drop` removes the listed components; `keep` removes everything that is not listed. Use one of the two. The PAT, the
   PMT and the PCR always pass. With `keep` this includes the tables: list `sdt`, `eit_pf`, `tdt`, ... to keep them.
 - A filter only removes, it never adds. It is applied after the stream's processing, so it cannot bring back what the
-  processing removed.
+  processing removed, and before what the output adds itself: subtitles inserted with `subtitles.insert` and BISS
+  scrambling (`scramble`) come after the filter, so a filter that drops `subtitle` does not remove an inserted
+  subtitle stream, and `ca` does not touch what the scrambler adds.
 - `filter` exists on every output that carries a transport stream: `udp` (and RTP), `srt`, `http_ts`, `hls`,
   `dash`, `rtmp`, `icecast` (before the audio is taken out), `http_push`, `modulator` and `link`. On a `preview` it is
   an error.
@@ -57,8 +59,19 @@ PID numbers, `pmt` and `pcr` are refused: a filter selects by type.
 - A rewritten table gets a new version (its input version plus a fixed step that depends on the filter) and a new CRC;
   its repetitions are identical. A table the filter does not change passes byte for byte, and a chunk that holds
   nothing the filter touches is passed on without a copy.
-- A filter that removes streams waits for the PMT before it lets a stream through (at most 2 s): a removed component
-  never leaks at the start of a connection.
+- A filter that removes streams waits for the PMT before it lets an elementary stream through (at most 2 s), so a
+  removed stream does not leak at the start of a connection. The EMM PIDs are only known once the CAT has been seen:
+  with `ca` removed, EMM packets that arrive before the first CAT can pass (the stream normally sends the CAT right
+  after the PAT and PMT).
+- With `keep`, a kept `ca` keeps the CAT, the ECM PIDs (from the CA descriptors of the PMT) and the EMM PIDs (from the
+  CAT), although no program lists them as streams.
+- A program whose PMT the filter changed once is rewritten from then on, also when a later PMT version needs no
+  change, so a rewritten version never collides with an input version. Several programs on one PMT PID (an MPTS)
+  are kept apart.
+- A filtered PID that is rewritten section by section (EIT, SDT, TDT/TOT on a partial filter, the PMT, the PAT
+  without NIT) starts every section in a new packet. Where the input packed several small sections into one packet,
+  the output uses a few more packets: on a CBR multiplex output this is a little more of the budget for SI (at most
+  one packet per section and repetition).
 
 Changing an output's filter restarts that output only. On the link the filter of the `link` output and of every peer
 apply too, see [link.md](link.md#component-filters); for the cluster see [cluster.md](cluster.md#component-filters).

@@ -130,4 +130,36 @@ mod tests {
             "{i:?}"
         );
     }
+
+    #[test]
+    fn a_link_filter_next_to_a_shared_archive_is_warned() {
+        let json = |share: &str| {
+            format!(
+                r#"{{ "version": 1,
+                    "link": {{ "peers": [{{ "id": "b", "key": "0123456789abcdef0123456789abcdef", {share}
+                                           "filter": {{ "drop": ["scte35"] }} }}] }},
+                    "streams": [{{ "id": "s", "inputs": [{{ "type": "udp", "id": "in", "address": "239.255.0.1", "port": 5000 }}],
+                                   "dvr": {{}},
+                                   "outputs": [{{ "type": "link", "id": "l", "filter": {{ "drop": ["eit"] }} }}] }}] }}"#
+            )
+        };
+        let warned = |text: &str| {
+            let config: crate::model::Config = serde_json::from_str(text).expect("parses");
+            validate(&config)
+                .into_iter()
+                .filter(|i| !i.is_error() && i.message.contains("archive"))
+                .map(|i| i.path)
+                .collect::<Vec<_>>()
+        };
+        // The default share includes dvr: both the peer and the link output are warned.
+        assert_eq!(
+            warned(&json("")),
+            vec!["link.peers[0].filter", "streams[0].outputs[0].filter"]
+        );
+        // A peer that may not read the archive: no warning for it.
+        assert_eq!(
+            warned(&json(r#""share": ["ts", "meta"],"#)),
+            vec!["streams[0].outputs[0].filter"]
+        );
+    }
 }

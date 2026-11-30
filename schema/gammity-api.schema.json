@@ -6831,7 +6831,7 @@
       "type": "object"
     },
     "LinkFilterBlock": {
-      "description": "What the publisher removes from the transport stream it sends this peer (task 15L.13): the\nfilter of the stream's `link` output and the peer's own, by type.",
+      "description": "What the publisher removes from the transport stream it sends this peer (task 15L.13): the\nfilter of the stream's `link` output and the peer's own, by type. It applies to the live\ntransport stream (`/ts`) only: the archive (`dvr`, `dvr_mirror`) is served unfiltered.",
       "properties": {
         "removed_tables": {
           "default": [],
@@ -6848,6 +6848,11 @@
             "$ref": "#/$defs/LinkFilterRule"
           },
           "type": "array"
+        },
+        "scope": {
+          "default": "",
+          "description": "What the filter applies to: always `ts` (the live transport stream of `/ts`). The\narchive and the other facilities are not filtered.",
+          "type": "string"
         }
       },
       "type": "object"
