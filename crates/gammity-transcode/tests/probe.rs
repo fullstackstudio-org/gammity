@@ -32,6 +32,7 @@ const DECODERS: &str = r" V..... = Video
  ------
  V....D h264                 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10
  V....D h264_cuvid           Nvidia CUVID H264 decoder (codec h264)
+ V....D h264_qsv             H264 video (Intel Quick Sync Video acceleration) (codec h264)
  A....D aac                  AAC (Advanced Audio Coding)
 ";
 
@@ -47,6 +48,9 @@ const FILTERS: &str = r"Filters:
  ... scale             V->V       Scale the input video size and/or convert the image format.
  .S. scale_cuda        V->V       GPU accelerated video resizer
  T.C overlay_cuda      VV->V      Overlay one video on top of another using CUDA
+ ... pad_cuda          V->V       CUDA-based GPU padding filter
+ ... scale_vaapi       V->V       Scale to/from VAAPI surfaces.
+ ... vpp_qsv           V->V       Quick Sync Video VPP
  ... aresample         A->A       Resample audio data.
 ";
 
@@ -102,6 +106,9 @@ case "$all" in
 esac
 case "$all" in
   *"-gpu 1"*) echo "OpenEncodeSessionEx failed: out of memory (10)" >&2; exit 1;;
+  *"cuda=hw:1"*pad_cuda*) echo "cu->cuModuleLoadData failed -> CUDA_ERROR_NO_BINARY_FOR_GPU" >&2; exit 1;;
+  *"-c:v h264_qsv -f mpegts -i pipe:0"*) cat >/dev/null; echo "Error creating a MFX session: -9." >&2; exit 1;;
+  *"-i pipe:0"*) n=$(cat | wc -c); if [ "$n" -lt 188 ]; then echo "no sample on stdin" >&2; exit 3; fi; exit 0;;
   *renderD128*h264_vaapi*) echo "Failed to initialise VAAPI connection: -1 (unknown libva error)." >&2; echo "Error initializing output stream 0:0" >&2; exit 1;;
   *"-f mpegts"*) printf 'G'; head -c 187 /dev/zero; exit 0;;
   *) exit 0;;
@@ -164,11 +171,19 @@ fn lists_what_ffmpeg_reports() {
         "a missing encoder is not listed"
     );
     assert_eq!(caps.encoders.len(), 10);
-    assert_eq!(caps.decoders.len(), 3);
+    assert_eq!(caps.decoders.len(), 4);
     assert!(caps.decoders.iter().any(|d| d.name == "h264_cuvid"));
     assert_eq!(
         caps.filters,
-        ["scale", "scale_cuda", "overlay_cuda", "aresample"]
+        [
+            "scale",
+            "scale_cuda",
+            "overlay_cuda",
+            "pad_cuda",
+            "scale_vaapi",
+            "vpp_qsv",
+            "aresample"
+        ]
     );
     assert_eq!(caps.hwaccels, ["cuda", "vaapi", "qsv"]);
 }
@@ -232,8 +247,8 @@ fn a_failing_device_does_not_hide_the_others() {
     assert!(!vaapi.ok);
     assert_eq!(
         vaapi.error.as_deref(),
-        Some("Error initializing output stream 0:0"),
-        "the last line ffmpeg printed"
+        Some("Failed to initialise VAAPI connection: -1 (unknown libva error)."),
+        "the line that names the cause, not the generic last one"
     );
     assert!(test(&node("renderD129"), "h264_vaapi").ok);
     // No test for encoders the build does not have, and none on the wrong vendor.
@@ -486,4 +501,151 @@ fn filters_are_parsed_with_two_or_three_flag_columns() {
             ["bwdif", "scale"]
         );
     }
+}
+
+#[test]
+fn decode_and_filter_tests_run_per_device_and_api() {
+    use gammity_transcode::{DeviceTestKind, probe::DeviceTest};
+    let dir = Scratch::new("device-tests");
+    let caps = probe(&options(&dir));
+    let node = |n: &str| dir.path().join("dri").join(n).display().to_string();
+    let test =
+        |device: &str, family: EncoderFamily, kind: DeviceTestKind, name: &str| -> DeviceTest {
+            caps.device_test(device, family, kind, name)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "no {kind:?} test {name} on {device}: {:#?}",
+                        caps.device_tests
+                    )
+                })
+                .clone()
+        };
+    // CUDA: both GPUs decode the samples the build can make (H.264 and MPEG-2; no libx265).
+    for gpu in ["nvidia:0", "nvidia:1"] {
+        assert!(test(gpu, EncoderFamily::Nvenc, DeviceTestKind::Decode, "h264").ok);
+        assert!(test(gpu, EncoderFamily::Nvenc, DeviceTestKind::Decode, "mpeg2").ok);
+        assert!(
+            test(
+                gpu,
+                EncoderFamily::Nvenc,
+                DeviceTestKind::Filter,
+                "scale_cuda"
+            )
+            .ok
+        );
+    }
+    assert!(
+        caps.device_test(
+            "nvidia:0",
+            EncoderFamily::Nvenc,
+            DeviceTestKind::Decode,
+            "hevc"
+        )
+        .is_none()
+    );
+    let pad = test(
+        "nvidia:1",
+        EncoderFamily::Nvenc,
+        DeviceTestKind::Filter,
+        "pad_cuda",
+    );
+    assert!(!pad.ok);
+    assert!(
+        pad.error
+            .as_deref()
+            .unwrap()
+            .contains("CUDA_ERROR_NO_BINARY_FOR_GPU")
+    );
+    assert!(
+        test(
+            "nvidia:0",
+            EncoderFamily::Nvenc,
+            DeviceTestKind::Filter,
+            "pad_cuda"
+        )
+        .ok
+    );
+    // Intel: QSV decoding fails, VAAPI decoding works.
+    let intel = node("renderD128");
+    let qsv = test(&intel, EncoderFamily::Qsv, DeviceTestKind::Decode, "h264");
+    assert!(!qsv.ok);
+    assert!(qsv.error.as_deref().unwrap().contains("MFX session"));
+    assert!(test(&intel, EncoderFamily::Vaapi, DeviceTestKind::Decode, "h264").ok);
+    assert!(
+        test(
+            &intel,
+            EncoderFamily::Vaapi,
+            DeviceTestKind::Filter,
+            "scale_vaapi"
+        )
+        .ok
+    );
+    // QSV decodes MPEG-2 only with mpeg2_qsv, which this build lacks: no test.
+    assert!(
+        caps.device_test(&intel, EncoderFamily::Qsv, DeviceTestKind::Decode, "mpeg2")
+            .is_none()
+    );
+    // AMD: VAAPI only.
+    let amd = node("renderD129");
+    assert!(test(&amd, EncoderFamily::Vaapi, DeviceTestKind::Decode, "h264").ok);
+    assert!(
+        !caps
+            .device_tests
+            .iter()
+            .any(|t| t.device == amd && t.family != EncoderFamily::Vaapi)
+    );
+}
+
+#[test]
+fn the_selection_follows_the_probe() {
+    use gammity_config::{model::Config, parse_value};
+    use gammity_transcode::{
+        DecodeOn, HwDevice, HwFamily, Pipeline, SourceCodec, SourceFacts, resolve, select,
+    };
+    let dir = Scratch::new("select");
+    let caps = probe(&options(&dir));
+    let resolved = |fields: serde_json::Value| {
+        let mut t = serde_json::json!({ "id": "tc", "source": "src", "renditions": [
+            { "id": "a", "video": { "codec": "h264", "width": 640, "height": 360, "bitrate_kbps": 1000 } }
+        ] });
+        t.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let config: Config = parse_value(&serde_json::json!({
+            "version": 1,
+            "streams": [{ "id": "src",
+                "inputs": [{ "id": "i", "type": "udp", "address": "239.1.1.1", "port": 5000 }],
+                "outputs": [{ "id": "o", "type": "http_ts" }] }],
+            "transcoders": [t]
+        }))
+        .unwrap();
+        resolve(&config, &config.transcoders[0]).unwrap()
+    };
+    let facts = SourceFacts {
+        video_codec: Some(SourceCodec::H264),
+        ..SourceFacts::default()
+    };
+    // auto: NVENC on the first GPU, decoding on the device (its decode test passed).
+    let s = select(&resolved(serde_json::json!({})), &caps, &facts).unwrap();
+    let Pipeline::Hardware(hw) = &s.pipeline else {
+        panic!("{s:?}")
+    };
+    assert_eq!(hw.family, HwFamily::Nvidia);
+    assert_eq!(hw.device, HwDevice::Index(0));
+    assert_eq!(hw.decode, DecodeOn::Device);
+    // GPU 1 failed its NVENC test: an explicit choice of it fails with the probe's reason.
+    let err = select(
+        &resolved(serde_json::json!({ "hw": "nvenc", "device": "1" })),
+        &caps,
+        &facts,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("did not pass"), "{err}");
+    // QSV on the iGPU: the QSV decode test failed, so the source is decoded in software.
+    let s = select(&resolved(serde_json::json!({ "hw": "qsv" })), &caps, &facts).unwrap();
+    let Pipeline::Hardware(hw) = &s.pipeline else {
+        panic!("{s:?}")
+    };
+    assert_eq!(hw.decode, DecodeOn::Software);
+    assert!(hw.decode_reason.as_deref().unwrap().contains("MFX session"));
 }

@@ -14,12 +14,15 @@
 //!
 //! Scope: software pipelines for video (`libx264`, `libx265`, `mpeg2video`, `libsvtav1`, and
 //! `video: "copy"`) and, from task 13.3, audio (`audio`), the explicit track mapping
-//! (`mapping`), ancillary tracks and the identity of the service (`metadata`). Hardware graphs
-//! (13.5) add a variant to [`Pipeline`]; logos and burn-ins (13.7) extend the per-rendition
-//! chain.
+//! (`mapping`), ancillary tracks and the identity of the service (`metadata`). Task 13.5 adds
+//! the hardware graphs ([`Pipeline::Hardware`], module `hw`): decode, deinterlace, crop, scale
+//! and encode on the device, with every copy to system memory listed in
+//! [`PipelineSummary::sw_hops`]; [`select`] picks the pipeline from the probe. Logos and
+//! burn-ins (13.7) extend the per-rendition chain.
 
 mod audio;
 mod filters;
+mod hw;
 mod input;
 mod mapping;
 mod metadata;
@@ -27,6 +30,11 @@ mod output;
 mod video;
 
 use gammity_config::model::{AudioCodec, Fps, RateControl, Video, VideoCodec};
+
+pub use hw::{
+    CpuRendition, DecodeOn, HwDevice, HwFamily, HwPipeline, PipelineSummary, SelectError,
+    Selection, SwHop, select,
+};
 
 use crate::probe::Capabilities;
 use crate::profile::ResolvedTranscoder;
@@ -48,6 +56,32 @@ pub enum FieldOrder {
     Bff,
 }
 
+/// The codec of the source video, as the PMT names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceCodec {
+    /// MPEG-1 or MPEG-2 video.
+    Mpeg2,
+    /// H.264.
+    H264,
+    /// HEVC.
+    Hevc,
+    /// Anything else (MPEG-4 part 2, private formats): decoded in software.
+    Other,
+}
+
+impl SourceCodec {
+    /// The name the probe's decode tests use (`mpeg2`, `h264`, `hevc`); `None` for others.
+    #[must_use]
+    pub fn probe_name(self) -> Option<&'static str> {
+        match self {
+            Self::Mpeg2 => Some("mpeg2"),
+            Self::H264 => Some("h264"),
+            Self::Hevc => Some("hevc"),
+            Self::Other => None,
+        }
+    }
+}
+
 /// What is known about the source video and the service it belongs to (from the analyzer or an
 /// `ffprobe` of the stream). Everything is optional: the builder uses expressions that ffmpeg
 /// evaluates at run time where a fact is missing, and uses the facts to simplify the graph, to
@@ -64,6 +98,8 @@ pub struct SourceFacts {
     pub sar: Option<(u32, u32)>,
     /// Field order.
     pub field_order: FieldOrder,
+    /// Codec of the source video (decides hardware decoding, task 13.5).
+    pub video_codec: Option<SourceCodec>,
     /// Program number of the source service. Written to every rendition.
     pub pnr: Option<u16>,
     /// Service name of the source (SDT). Used where an output target has no name of its own.
@@ -118,13 +154,16 @@ pub struct SourceSubtitle {
     pub kind: SubtitleKind,
 }
 
-/// The pipeline family the command is built for. Hardware families arrive with 13.5.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// The pipeline family the command is built for.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Pipeline {
     /// Decode, filter and encode on the CPU.
     #[default]
     Software,
+    /// Decode, filter and encode on a GPU (task 13.5, AD-60); renditions listed in
+    /// [`HwPipeline::cpu_renditions`] are encoded in software in the same process.
+    Hardware(HwPipeline),
 }
 
 /// Where one rendition is written.
@@ -141,7 +180,7 @@ pub struct OutputTarget {
 }
 
 /// Everything the builder needs.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct BuildRequest<'a> {
     /// The transcoder with profile and defaults applied.
     pub transcoder: &'a ResolvedTranscoder,
@@ -191,6 +230,18 @@ pub enum BuildNote {
         /// PID of the source track (`None` when the source tracks are not known: all of them).
         pid: Option<u16>,
     },
+    /// A setting has no equivalent in the hardware encoder and is not passed on.
+    Ignored {
+        /// The setting, for example `refs`.
+        setting: &'static str,
+        /// Why.
+        reason: &'static str,
+    },
+    /// The rendition is encoded on the CPU although the transcoder runs on a GPU.
+    OnCpu {
+        /// Why.
+        reason: String,
+    },
 }
 
 /// The argument vector for one ffmpeg process (without the program name).
@@ -200,6 +251,9 @@ pub struct FfmpegCommand {
     pub args: Vec<String>,
     /// The renditions in output order.
     pub renditions: Vec<RenditionCommand>,
+    /// Where the video is decoded and processed (status fields `hw`, `device`, `decoder`,
+    /// `sw_hops`).
+    pub pipeline: PipelineSummary,
 }
 
 /// Why a command cannot be built.
@@ -331,6 +385,15 @@ pub enum BuildError {
         /// Position in `audio_tracks[]`.
         entry: usize,
     },
+    /// A hardware pipeline without a rendition the device encodes.
+    #[error("the hardware pipeline has no rendition to encode on the device")]
+    NoDeviceRendition,
+    /// The device handle does not fit the family (an index for VAAPI, a node for NVIDIA).
+    #[error("the device does not fit the {family} pipeline")]
+    DeviceMismatch {
+        /// The family.
+        family: &'static str,
+    },
     /// Two streams of one rendition would get the same PID.
     #[error("rendition {rendition:?}: PID {pid} is used by more than one stream")]
     PidConflict {
@@ -348,7 +411,6 @@ pub enum BuildError {
 /// the codec does not have, an unusable output target or a ladder with open GOPs.
 pub fn build(req: &BuildRequest<'_>) -> Result<FfmpegCommand, BuildError> {
     let t = req.transcoder;
-    let Pipeline::Software = req.pipeline;
     if t.renditions.is_empty() {
         return Err(BuildError::NoRenditions);
     }
@@ -362,25 +424,12 @@ pub fn build(req: &BuildRequest<'_>) -> Result<FfmpegCommand, BuildError> {
     }
     let targets = output::resolve_targets(t, req.outputs)?;
 
-    // The shared part of the graph, then one chain and one encoder per encoded rendition.
-    let shared = filters::shared_chain(t, req.capabilities, req.source)?;
-    let ctx = video::Context {
-        transcoder: t,
-        capabilities: req.capabilities,
-        source: req.source,
-        shared: &shared,
+    // The video: a graph and one encoder per encoded rendition, on the CPU or on a device.
+    let video_part = match &req.pipeline {
+        Pipeline::Software => software_video(req)?,
+        Pipeline::Hardware(hw) => hw::video(req, hw)?,
     };
-    let mut plans = Vec::new();
-    let mut ordinal = 0_usize;
-    for rendition in &t.renditions {
-        match &rendition.video {
-            Video::Copy(_) => plans.push(None),
-            Video::Encode(v) => {
-                plans.push(Some(video::plan(&ctx, &rendition.id, v, ordinal)?));
-                ordinal += 1;
-            }
-        }
-    }
+    let plans = video_part.plans;
 
     // Audio is planned for all renditions at once: a source track that needs filters (volume,
     // loudness, layout, channel split) is filtered once and fanned out to the renditions.
@@ -390,9 +439,8 @@ pub fn build(req: &BuildRequest<'_>) -> Result<FfmpegCommand, BuildError> {
         source: req.source,
     })?;
 
-    let mut args = input::args();
-    let chains: Vec<&[String]> = plans.iter().flatten().map(|p| p.chain.as_slice()).collect();
-    if let Some(graph) = filters::graph(&shared, &chains) {
+    let mut args = input::args(&video_part.input);
+    if let Some(graph) = video_part.graph {
         args.push("-filter_complex".into());
         args.push(graph);
     }
@@ -433,12 +481,63 @@ pub fn build(req: &BuildRequest<'_>) -> Result<FfmpegCommand, BuildError> {
         ));
         let url = output::url(target);
         args.push(url.clone());
+        let mut notes = plan.as_ref().map(|p| p.notes.clone()).unwrap_or_default();
+        notes.extend(streams.notes);
         renditions.push(RenditionCommand {
             id: rendition.id.clone(),
             encoder: plan.as_ref().map(|p| p.encoder),
             url,
-            notes: streams.notes,
+            notes,
         });
     }
-    Ok(FfmpegCommand { args, renditions })
+    Ok(FfmpegCommand {
+        args,
+        renditions,
+        pipeline: video_part.summary,
+    })
+}
+
+/// The video part of a command: options before the input, the filter graph, and one plan per
+/// rendition (`None` for `video: "copy"`).
+pub(in crate::command) struct VideoPart {
+    /// Options that go before `-i` (device creation, hardware decoding).
+    pub input: Vec<String>,
+    /// The `-filter_complex` value of the video, if anything is encoded.
+    pub graph: Option<String>,
+    /// One entry per rendition, in config order.
+    pub plans: Vec<Option<video::EncodePlan>>,
+    /// What the status shows about the pipeline.
+    pub summary: PipelineSummary,
+}
+
+/// Decode, filter and encode on the CPU (task 13.2).
+fn software_video(req: &BuildRequest<'_>) -> Result<VideoPart, BuildError> {
+    let t = req.transcoder;
+    // The shared part of the graph, then one chain and one encoder per encoded rendition.
+    let shared = filters::shared_chain(t, req.capabilities, req.source)?;
+    let ctx = video::Context {
+        transcoder: t,
+        capabilities: req.capabilities,
+        source: req.source,
+        shared: &shared,
+    };
+    let mut plans = Vec::new();
+    let mut ordinal = 0_usize;
+    for rendition in &t.renditions {
+        match &rendition.video {
+            Video::Copy(_) => plans.push(None),
+            Video::Encode(v) => {
+                plans.push(Some(video::plan(&ctx, &rendition.id, v, ordinal)?));
+                ordinal += 1;
+            }
+        }
+    }
+    let chains: Vec<&[String]> = plans.iter().flatten().map(|p| p.chain.as_slice()).collect();
+    let graph = filters::graph(&shared, &chains);
+    Ok(VideoPart {
+        input: Vec::new(),
+        graph,
+        plans,
+        summary: PipelineSummary::software(),
+    })
 }

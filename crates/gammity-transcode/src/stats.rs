@@ -298,6 +298,15 @@ pub struct TranscoderStatus {
     pub command: Vec<String>,
     /// Notes about the whole transcoder (for example a hardware pipeline that runs on the CPU).
     pub notes: Vec<String>,
+    /// The pipeline of the running (or last) command: `none` (software) or the hardware family
+    /// (`nvenc`, `qsv`, `vaapi`, `amf`).
+    pub hw: Option<String>,
+    /// The GPU it runs on (`nvidia:0`, a render node).
+    pub device: Option<String>,
+    /// Where the source is decoded: `software`, `cuda`, `vaapi`, `qsv (h264_qsv)`.
+    pub decoder: Option<String>,
+    /// Where frames go through system memory on a hardware pipeline (empty: all on the device).
+    pub sw_hops: Vec<String>,
     /// The last stderr lines of ffmpeg that were not progress (at most 50).
     pub log: Vec<LogLine>,
 }
@@ -314,6 +323,8 @@ pub(crate) struct StatusCell {
     pub(crate) progress: Option<Progress>,
     pub(crate) command: Vec<String>,
     pub(crate) notes: Vec<String>,
+    /// The pipeline of the running (or last) command.
+    pub(crate) pipeline: Option<crate::command::PipelineSummary>,
     /// Per rendition id: encoder and notes of the running command.
     pub(crate) rendition_info: Vec<(String, Option<String>, Vec<String>)>,
     pub(crate) log: VecDeque<LogLine>,
@@ -331,6 +342,7 @@ impl Default for StatusCell {
             progress: None,
             command: Vec::new(),
             notes: Vec::new(),
+            pipeline: None,
             rendition_info: Vec::new(),
             log: VecDeque::with_capacity(KEPT_LINES),
         }

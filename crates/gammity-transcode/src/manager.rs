@@ -53,7 +53,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::command::{
-    BuildNote, BuildRequest, FfmpegCommand, MAX_SOCKET_PATH, OutputTarget, Pipeline, SourceFacts,
+    BuildNote, BuildRequest, FfmpegCommand, MAX_SOCKET_PATH, OutputTarget, SourceFacts,
 };
 use crate::probe::{Capabilities, ProbeCache, ProbeOptions};
 use crate::profile::{ResolvedTranscoder, resolve};
@@ -698,6 +698,14 @@ fn status_of(shared: &Shared) -> TranscoderStatus {
         stats: shared.stats.view(),
         command: cell.command.clone(),
         notes: cell.notes.clone(),
+        hw: cell.pipeline.as_ref().map(|p| p.hw.to_owned()),
+        device: cell.pipeline.as_ref().and_then(|p| p.device.clone()),
+        decoder: cell.pipeline.as_ref().map(|p| p.decoder.clone()),
+        sw_hops: cell
+            .pipeline
+            .as_ref()
+            .map(|p| p.sw_hops.iter().map(crate::command::SwHop::text).collect())
+            .unwrap_or_default(),
         log: cell.log.iter().cloned().collect(),
     }
 }
@@ -1003,12 +1011,17 @@ async fn attempt(
             service_provider: None,
         })
         .collect();
+    // The pipeline from the probe (task 13.5): a GPU family, or the CPU.
+    let selection = match crate::command::select(resolved, &caps, &facts) {
+        Ok(selection) => selection,
+        Err(e) => return Outcome::Permanent(e.to_string()),
+    };
     let cmd = match crate::command::build(&BuildRequest {
         transcoder: resolved,
         capabilities: &caps,
         source: &facts,
         outputs: &outputs,
-        pipeline: Pipeline::Software,
+        pipeline: selection.pipeline,
     }) {
         Ok(cmd) => cmd,
         Err(e) => return Outcome::Permanent(format!("cannot build the ffmpeg command: {e}")),
@@ -1041,6 +1054,7 @@ async fn attempt(
         renditions,
         view,
         facts,
+        notes: selection.notes,
     };
     let outcome = run.run(desired, cancel).await;
     drop(slot);
@@ -1068,6 +1082,8 @@ struct WorkerRun<'a> {
     renditions: Arc<Vec<Arc<RenditionSlot>>>,
     view: SourceView,
     facts: SourceFacts,
+    /// Notes of the pipeline selection (fallbacks).
+    notes: Vec<String>,
 }
 
 /// Why the watch loop of a running worker ended.
@@ -1128,7 +1144,8 @@ impl WorkerRun<'_> {
             cell.started_ms = Some(started_ms);
             cell.progress = None;
             cell.command = self.cmd.args.clone();
-            cell.notes = transcoder_notes(self.want);
+            cell.notes = self.notes.clone();
+            cell.pipeline = Some(self.cmd.pipeline.clone());
             cell.rendition_info = self
                 .cmd
                 .renditions
@@ -1448,21 +1465,6 @@ fn last_line_suffix(shared: &Shared) -> String {
         .unwrap_or_default()
 }
 
-/// Notes about the whole transcoder for the status.
-fn transcoder_notes(want: &Desired) -> Vec<String> {
-    use gammity_config::model::HwKind;
-    let mut notes = Vec::new();
-    if let Ok(r) = &want.resolved
-        && !matches!(r.hw, HwKind::Auto | HwKind::None)
-    {
-        notes.push(format!(
-            "hw {:?} is not available yet: the transcoder runs on the CPU",
-            r.hw
-        ));
-    }
-    notes
-}
-
 fn note_text(note: &BuildNote) -> String {
     match note {
         BuildNote::SubtitlesDropped { pid, reason } => match pid {
@@ -1479,6 +1481,8 @@ fn note_text(note: &BuildNote) -> String {
                  their signalling and are not re-timed to the encoded video"
             )
         }
+        BuildNote::Ignored { setting, reason } => format!("{setting} is not applied: {reason}"),
+        BuildNote::OnCpu { reason } => format!("encoded on the CPU: {reason}"),
     }
 }
 

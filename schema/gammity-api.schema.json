@@ -1848,6 +1848,14 @@
           },
           "type": "array"
         },
+        "device_tests": {
+          "default": [],
+          "description": "Decode and filter tests per device (task 13.5).",
+          "items": {
+            "$ref": "#/$defs/DeviceTest"
+          },
+          "type": "array"
+        },
         "devices": {
           "description": "GPUs.",
           "items": {
@@ -3385,6 +3393,68 @@
         "fields"
       ],
       "type": "object"
+    },
+    "DeviceTest": {
+      "description": "The result of one decode or filter test on a device.",
+      "properties": {
+        "device": {
+          "description": "`nvidia:<index>` or a render node path.",
+          "type": "string"
+        },
+        "error": {
+          "description": "What went wrong: the last line ffmpeg printed, or a timeout.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "family": {
+          "$ref": "#/$defs/EncoderFamily",
+          "description": "The hardware API the test used: `nvenc` stands for CUDA, `qsv` and `vaapi` for theirs."
+        },
+        "kind": {
+          "$ref": "#/$defs/DeviceTestKind",
+          "description": "Decode or filter."
+        },
+        "name": {
+          "description": "The codec (`h264`, `hevc`, `mpeg2`) or the filter (`scale_cuda`, `vpp_qsv`, ...).",
+          "type": "string"
+        },
+        "ok": {
+          "description": "Whether the graph ran.",
+          "type": "boolean"
+        },
+        "took_ms": {
+          "description": "Time the test took, in milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "device",
+        "family",
+        "kind",
+        "name",
+        "ok",
+        "took_ms"
+      ],
+      "type": "object"
+    },
+    "DeviceTestKind": {
+      "description": "What a device test checked.",
+      "oneOf": [
+        {
+          "const": "decode",
+          "description": "Decoding a source codec on the device, frames staying on the device.",
+          "type": "string"
+        },
+        {
+          "const": "filter",
+          "description": "A device filter (upload, filter, download).",
+          "type": "string"
+        }
+      ]
     },
     "DvrArchiveEntry": {
       "description": "One archive in `GET /dvr`.",

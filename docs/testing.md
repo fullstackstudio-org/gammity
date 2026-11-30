@@ -564,6 +564,80 @@ Deviations found on a specific box go in this section, with the box model and fi
    `ec-3`) only play where the platform has a decoder (Safari, Edge, most TVs; not Chrome or Firefox on
    desktop). HEVC needs hardware or platform support.
 
+### Hardware transcoding on real GPUs
+
+Not part of CI, and not done yet: no GPU was available when the hardware pipelines were written (task 13.5), so every
+family is **untested on real hardware**. Record a confirmed run here (date, GPU, driver, ffmpeg version, which items
+passed); [transcoding.md](transcoding.md#hardware-pipelines-task-135) drops the label for that family then.
+
+| Family | Last confirmed run |
+| --- | --- |
+| NVENC/CUDA | none |
+| QSV | none |
+| VAAPI | none (the failure path ran on the test VM's `vmwgfx` render node: `tests/hw_real.rs`) |
+| AMF | none |
+
+Common preparation on the machine with the GPU (as the user gammity runs as, see the driver setup in
+transcoding.md):
+
+```sh
+ffmpeg -hide_banner -hwaccels                      # lists cuda, qsv or vaapi
+ffmpeg -hide_banner -encoders | grep -E 'nvenc|qsv|vaapi|amf'
+cargo test -p gammity-transcode --test hw_real -- --nocapture   # a render node: runs the VAAPI command
+gammity run -c gpu.local.json
+curl -s -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/api/v1/transcoding/capabilities/refresh \
+  | jq '{devices: [.devices[] | {id, vendor, name}], tests: [.tests[] | select(.family != "software") | {device, encoder, ok, error}],
+         device_tests: [.device_tests[] | {device, family, kind, name, ok, error}]}'
+```
+
+`gpu.local.json` has a source stream from a local file or a test multicast (never a real provider address in the
+repo) and one transcoder per family under test, each with a `transcode` stream that has an `http_ts` output:
+
+```json
+{ "id": "gpu", "source": "src", "hw": "<family>", "device": "<index or render node>",
+  "deinterlace": "auto",
+  "renditions": [
+    { "id": "hd", "video": { "codec": "h264", "width": 1280, "height": 720, "rc": "cbr", "bitrate_kbps": 4000 } },
+    { "id": "sd", "video": { "codec": "hevc", "width": 640, "height": 360, "resize": "fit", "bitrate_kbps": 1200 } },
+    { "id": "m2", "video": { "codec": "mpeg2", "width": 720, "height": 576, "rc": "cbr", "bitrate_kbps": 5000 } }
+  ] }
+```
+
+For every family, then:
+
+1. The capabilities list the device; its encoder tests (`h264_<family>`, `hevc_<family>`) and its `device_tests`
+   (decode `h264`, `hevc`, `mpeg2`; the scaler, deinterlacer and pad filters) are `ok: true`.
+2. Play the `hd` rendition stream. `GET /api/v1/transcoders/gpu` shows `"state": "running"`, `"hw": "<family>"`,
+   `"device"`, `"decoder"` as in the table below and `"sw_hops"` with exactly the expected entries; the renditions
+   `hd` and `sd` have the hardware encoder, `m2` has `mpeg2video` with the note `encoded on the CPU: ...`.
+3. `ffprobe -show_streams` of each rendition: the size, `field_order: progressive` (with an interlaced source and
+   `deinterlace: "auto"`), `pix_fmt: yuv420p` (8-bit), SAR 1:1; and keyframes every 2 s at the same PTS in `hd` and `sd`
+   (`ffprobe -select_streams v -show_frames -show_entries frame=pts_time,key_frame`).
+4. `nvidia-smi dmon -s u` (NVIDIA) or `intel_gpu_top` (Intel) or `radeontop` (AMD) shows decoder and encoder load
+   while the CPU load of ffmpeg stays low (a full-device path: no `hwdownload`/`hwupload` in the command).
+5. Change `hd` to `"rc": "cbr"` with `"interlace": "tff"` and no size (NVENC, QSV only): the rendition is interlaced
+   (`field_order: tt`). On VAAPI and AMF it runs on the CPU with a note.
+6. Set `"pix_fmt": "p010le"` on `sd`: `ffprobe` shows `pix_fmt: yuv420p10le`, `profile: Main 10`. On NVIDIA,
+   `sw_hops` gains `pad (sd): ... download, pad, upload` (`pad_cuda` has no P010).
+7. Set `"decode": "sw"`: `"decoder": "software"` and `sw_hops` lists `decode: decoded on the CPU and uploaded once
+   (decode is set to sw)`; output as before.
+8. Set `"device"` to a GPU that does not exist: the transcoder goes `failed` with `hw "<family>" cannot run this
+   transcoder: ... no matching device`. With `"hw": "auto"` it runs on the next family or on the CPU, and `notes` says
+   why.
+9. Kill the GPU process while running (`kill -9` of ffmpeg): the rendition streams fail over to their backup input,
+   a new worker starts within the backoff.
+
+Expected status per family (an interlaced H.264 source decoded on the device, the ladder above):
+
+| Family | `decoder` | `sw_hops` |
+| --- | --- | --- |
+| NVENC/CUDA | `cuda` | `cpu_renditions: one hwdownload feeds the renditions encoded on the CPU: m2` |
+| QSV | `qsv (h264_qsv)` | the same `cpu_renditions` entry |
+| VAAPI | `vaapi` | the same `cpu_renditions` entry |
+| AMF | `vaapi` | `encode (hd): ...`, `encode (sd): ...` and `cpu_renditions: ...` |
+
+Without the `m2` rendition, NVENC, QSV and VAAPI must show an empty `sw_hops`: frames never leave the GPU.
+
 ### DVB adapters on real hardware
 
 Not part of CI. On the Linux VM or a machine with a tuner, running gammity as a non-root user in the `video` group

@@ -1,6 +1,8 @@
 //! Input options: a live MPEG-TS on stdin.
 
-/// The global and input options, up to and including `-i pipe:0`.
+/// The global and input options, up to and including `-i pipe:0`. `hw` (device creation and
+/// hardware decoding, task 13.5) goes right before the input format, where both global and
+/// input options are read.
 ///
 /// - `-nostdin` keeps ffmpeg from reading key presses from the pipe that carries the stream.
 /// - `-progress pipe:2` makes ffmpeg print `key=value` progress blocks (fps, speed) on stderr,
@@ -9,8 +11,8 @@
 /// - `-copyts` keeps the source timestamps, so forced keyframes and every rendition share the
 ///   source timeline (AD-36). `+genpts` fills gaps in the PTS, `+discardcorrupt` and
 ///   `-err_detect ignore_err` let the decoder ride over damaged packets of a live feed.
-pub(super) fn args() -> Vec<String> {
-    [
+pub(super) fn args(hw: &[String]) -> Vec<String> {
+    let mut args: Vec<String> = [
         "-hide_banner",
         "-nostdin",
         "-nostats",
@@ -27,11 +29,10 @@ pub(super) fn args() -> Vec<String> {
         "-analyzeduration",
         "2000000",
         "-copyts",
-        "-f",
-        "mpegts",
-        "-i",
-        "pipe:0",
     ]
     .map(String::from)
-    .to_vec()
+    .to_vec();
+    args.extend(hw.iter().cloned());
+    args.extend(["-f", "mpegts", "-i", "pipe:0"].map(String::from));
+    args
 }

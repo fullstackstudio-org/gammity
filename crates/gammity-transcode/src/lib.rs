@@ -21,15 +21,17 @@ pub mod testing;
 pub mod worker;
 
 pub use command::{
-    BuildError, BuildNote, BuildRequest, FfmpegCommand, FieldOrder, OutputTarget, Pipeline,
-    RenditionCommand, SourceAudio, SourceFacts, SourceSubtitle, SourceTracks, SubtitleKind, build,
+    BuildError, BuildNote, BuildRequest, CpuRendition, DecodeOn, FfmpegCommand, FieldOrder,
+    HwDevice, HwFamily, HwPipeline, OutputTarget, Pipeline, PipelineSummary, RenditionCommand,
+    SelectError, Selection, SourceAudio, SourceCodec, SourceFacts, SourceSubtitle, SourceTracks,
+    SubtitleKind, SwHop, build, select,
 };
 pub use manager::{
     ManagerOptions, RenditionLease, SubscribeError, Timing, TranscoderManager, socket_base,
 };
 pub use probe::{
-    Av1TsMux, Av1TsStatus, Capabilities, CodecEntry, CodecKind, EncodeTest, EncoderFamily,
-    FfmpegInfo, GpuDevice, GpuVendor, ProbeCache, ProbeOptions, probe,
+    Av1TsMux, Av1TsStatus, Capabilities, CodecEntry, CodecKind, DeviceTest, DeviceTestKind,
+    EncodeTest, EncoderFamily, FfmpegInfo, GpuDevice, GpuVendor, ProbeCache, ProbeOptions, probe,
 };
 pub use profile::{DeviceSelector, Gop, ResolveError, ResolvedTranscoder, resolve};
 pub use source::{SourceLookup, SourceView, TranscodeSourceFactory, facts_from_psi};
