@@ -1688,3 +1688,51 @@ fn hls_encryption_method_must_be_known() {
     };
     assert_eq!(o.encryption.as_ref().unwrap().rotate_s, 3600, "default");
 }
+
+#[test]
+fn hls_low_latency_part_length_and_combinations() {
+    let mut c = base();
+    c["streams"][0]["outputs"] = json!([
+        { "type": "hls", "id": "h", "segment_s": 2, "low_latency": {} }
+    ]);
+    assert_valid(&c);
+    let parsed = gammity_config::parse_value(&c).unwrap();
+    let gammity_config::model::Output::Hls(o) = &parsed.streams[0].outputs[0] else {
+        panic!("hls output");
+    };
+    assert_eq!(o.low_latency.as_ref().unwrap().part_ms, 500, "default");
+    // The range.
+    c["streams"][0]["outputs"][0]["segment_s"] = json!(6);
+    for bad in [0, 199, 2001] {
+        c["streams"][0]["outputs"][0]["low_latency"] = json!({ "part_ms": bad });
+        assert_error(
+            &c,
+            "streams[0].outputs[0].low_latency.part_ms",
+            "between 200 and 2000",
+        );
+    }
+    // At most half a segment: 2 s segments allow 1000 ms parts, not 1001.
+    c["streams"][0]["outputs"][0]["segment_s"] = json!(2);
+    c["streams"][0]["outputs"][0]["low_latency"] = json!({ "part_ms": 1000 });
+    assert_valid(&c);
+    c["streams"][0]["outputs"][0]["low_latency"] = json!({ "part_ms": 1001 });
+    assert_error(
+        &c,
+        "streams[0].outputs[0].low_latency.part_ms",
+        "half of segment_s",
+    );
+    // Not with encryption, not with fMP4 (yet).
+    c["streams"][0]["outputs"][0]["low_latency"] = json!({ "part_ms": 500 });
+    c["streams"][0]["outputs"][0]["encryption"] = json!({ "method": "aes-128" });
+    assert_error(&c, "streams[0].outputs[0].low_latency", "encryption");
+    c["streams"][0]["outputs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("encryption");
+    c["streams"][0]["outputs"][0]["container"] = json!("fmp4");
+    assert_error(&c, "streams[0].outputs[0].low_latency", "container \"ts\"");
+    // Unknown fields are refused.
+    c["streams"][0]["outputs"][0]["container"] = json!("ts");
+    c["streams"][0]["outputs"][0]["low_latency"] = json!({ "part_ms": 500, "parts": 3 });
+    assert!(gammity_config::parse_value(&c).is_err());
+}

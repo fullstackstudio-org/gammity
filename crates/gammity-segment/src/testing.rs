@@ -177,6 +177,10 @@ pub struct Synth {
     pub teletext: Vec<(u64, Vec<u8>)>,
     /// CEA-608 field 1 byte pairs; up to two go into the SEI of every video frame.
     pub captions: std::collections::VecDeque<[u8; 2]>,
+    /// Video with B-frames: in each GOP the frames come in decode order I P B B P B B ...
+    /// with a DTS (the frame clock, `pts`) and a PTS in display order, a frame later. Set it
+    /// with a `gop` of 3n+1 frames.
+    pub b_frames: bool,
     cc: HashMap<u16, u8>,
 }
 
@@ -196,6 +200,7 @@ impl Synth {
             subtitles: false,
             teletext: Vec::new(),
             captions: std::collections::VecDeque::new(),
+            b_frames: false,
             cc: HashMap::new(),
         }
     }
@@ -271,7 +276,22 @@ impl Synth {
                 es.extend(gammity_ts::cea608::encode::h264_sei(&pairs));
             }
             es.extend_from_slice(&[0, 0, 0, 1, nal, 0x88]);
-            self.pes(&mut out, VIDEO_PID, 0xE0, pts, &es);
+            if self.b_frames {
+                // Decode index k in the GOP to display index: I0 P3 B1 B2 P6 B4 B5 ...
+                let k = self.frame % u64::from(self.gop);
+                let display = match k {
+                    0 => 0,
+                    _ => {
+                        let (g, r) = ((k - 1) / 3, (k - 1) % 3);
+                        3 * g + [3, 1, 2][r as usize]
+                    }
+                };
+                let shown = (pts + (display + 1) * self.frame_ticks() - k * self.frame_ticks())
+                    & ((1 << 33) - 1);
+                self.pes_with_dts(&mut out, VIDEO_PID, 0xE0, shown, Some(pts), &es);
+            } else {
+                self.pes(&mut out, VIDEO_PID, 0xE0, pts, &es);
+            }
             for _ in 1..self.video_packets {
                 let cc = self.next_cc(VIDEO_PID);
                 let mut p = [0xAAu8; TS_PACKET_SIZE];
@@ -335,6 +355,19 @@ impl Synth {
 
     /// One PES packet with a PTS; the PCR PID also carries a PCR (PTS - 0.5 s).
     fn pes(&mut self, out: &mut Vec<u8>, pid: u16, stream_id: u8, pts: u64, es: &[u8]) {
+        self.pes_with_dts(out, pid, stream_id, pts, None, es);
+    }
+
+    /// [`Self::pes`] with a DTS as well (the PCR then follows the DTS).
+    fn pes_with_dts(
+        &mut self,
+        out: &mut Vec<u8>,
+        pid: u16,
+        stream_id: u8,
+        pts: u64,
+        dts: Option<u64>,
+        es: &[u8],
+    ) {
         let cc = self.next_cc(pid);
         let mut p = vec![0x47, 0x40 | (pid >> 8) as u8, pid as u8, 0x30 | cc];
         let pcr = pid == self.pcr_pid();
@@ -343,11 +376,22 @@ impl Synth {
             let disc = if self.flag_discontinuity { 0x80 } else { 0 };
             self.flag_discontinuity = false;
             af[0] = 0x10 | disc;
-            let base = pts.wrapping_sub(45_000) & ((1 << 33) - 1);
+            let base = dts.unwrap_or(pts).wrapping_sub(45_000) & ((1 << 33) - 1);
             af.extend_from_slice(&gammity_ts::Pcr::from_27mhz(base * 300).to_bytes());
         }
-        let mut pes = vec![0, 0, 1, stream_id, 0, 0, 0x80, 0x80, 5];
-        pes.extend_from_slice(&encode_timestamp(0x2, pts));
+        let mut pes = match dts {
+            None => {
+                let mut h = vec![0, 0, 1, stream_id, 0, 0, 0x80, 0x80, 5];
+                h.extend_from_slice(&encode_timestamp(0x2, pts));
+                h
+            }
+            Some(dts) => {
+                let mut h = vec![0, 0, 1, stream_id, 0, 0, 0x80, 0xC0, 10];
+                h.extend_from_slice(&encode_timestamp(0x3, pts));
+                h.extend_from_slice(&encode_timestamp(0x1, dts));
+                h
+            }
+        };
         pes.extend_from_slice(es);
         let stuffing = TS_PACKET_SIZE - 4 - 1 - af.len() - pes.len();
         af.extend(std::iter::repeat_n(0xFF, stuffing));

@@ -1146,6 +1146,7 @@ dependencies = [
  "quick-xml",
  "sha2",
  "swash",
+ "tokio",
  "tracing",
  "zeroize",
 ]

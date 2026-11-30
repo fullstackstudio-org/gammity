@@ -25,13 +25,38 @@
 //! clear: a later `#EXT-X-MAP` is preceded by `#EXT-X-KEY:METHOD=NONE` and followed by the
 //! key tag again. Should a listed segment's sequence number differ from the one the
 //! playlist implies (a skipped number), its key tag carries the IV explicitly.
+//!
+//! Low-latency HLS (AD-28, [`render_low_latency`]) uses protocol version 9: the parts of the
+//! newest segments (`EXT-X-PART`, `{sequence}.{part}.ts`), a preload hint for the next part,
+//! `EXT-X-SERVER-CONTROL` with `CAN-BLOCK-RELOAD=YES` and `PART-HOLD-BACK`, and
+//! `EXT-X-PROGRAM-DATE-TIME`:
+//!
+//! ```text
+//! #EXTM3U
+//! #EXT-X-VERSION:9
+//! #EXT-X-TARGETDURATION:2
+//! #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.560
+//! #EXT-X-PART-INF:PART-TARGET=0.520
+//! #EXT-X-MEDIA-SEQUENCE:1764300000
+//! #EXT-X-DISCONTINUITY-SEQUENCE:0
+//! #EXT-X-PROGRAM-DATE-TIME:2025-11-28T03:20:00.000Z
+//! #EXT-X-PART:DURATION=0.520,URI="1764300000.0.ts",INDEPENDENT=YES
+//! #EXT-X-PART:DURATION=0.520,URI="1764300000.1.ts"
+//! ...
+//! #EXTINF:2.000,
+//! 1764300000.ts
+//! #EXT-X-PART:DURATION=0.520,URI="1764300001.0.ts",INDEPENDENT=YES
+//! #EXT-X-PRELOAD-HINT:TYPE=PART,URI="1764300001.1.ts"
+//! ```
 
 use std::fmt::Write as _;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use crate::cmaf::{CmafSegment, TrackKind};
 use crate::cutter::PTS_HZ;
-use crate::store::StoredSegment;
+use crate::mpd::xs_datetime;
+use crate::store::{PartWindow, SegmentParts, StoredSegment};
 use crate::subtitles::{SubtitleSegment, SubtitleTrack};
 
 /// Duration in whole milliseconds, rounded to nearest (what `#EXTINF` shows).
@@ -122,6 +147,130 @@ pub fn render_with(
         let _ = writeln!(out, "#EXTINF:{}.{:03},", ms / 1000, ms % 1000);
         let _ = writeln!(out, "{}{uri_suffix}", segment_uri(s.sequence));
     }
+    out
+}
+
+/// The URI of part `index` of segment `sequence`, relative to the playlist.
+#[must_use]
+pub fn part_uri(sequence: u64, index: u32) -> String {
+    format!("{sequence}.{index}.ts")
+}
+
+/// Whole milliseconds, rounded up.
+fn millis_up(duration_90k: u64) -> u64 {
+    (duration_90k * 1000).div_ceil(PTS_HZ)
+}
+
+/// Seconds with three decimals.
+fn secs(out: &mut String, ms: u64) {
+    let _ = write!(out, "{}.{:03}", ms / 1000, ms % 1000);
+}
+
+/// The `PART-TARGET` of a low-latency playlist in milliseconds: the configured part target,
+/// or the longest listed part when that is longer (a part ends at the first frame at or
+/// after the target, so it can be a frame longer), rounded up.
+#[must_use]
+pub fn part_target_ms(window: &PartWindow, part_target_90k: u64) -> u64 {
+    window
+        .complete
+        .iter()
+        .chain(std::iter::once(&window.open))
+        .flat_map(|p| &p.parts)
+        .map(|p| millis_up(p.part.duration_90k))
+        .fold(millis_up(part_target_90k), u64::max)
+        .max(1)
+}
+
+fn program_date_time(out: &mut String, t: SystemTime) {
+    let _ = writeln!(out, "#EXT-X-PROGRAM-DATE-TIME:{}", xs_datetime(t));
+}
+
+fn part_lines(out: &mut String, parts: &SegmentParts, uri_suffix: &str) {
+    for p in &parts.parts {
+        out.push_str("#EXT-X-PART:DURATION=");
+        secs(out, millis(p.part.duration_90k));
+        let _ = write!(
+            out,
+            ",URI=\"{}{uri_suffix}\"",
+            part_uri(parts.sequence, p.index())
+        );
+        if p.part.independent {
+            out.push_str(",INDEPENDENT=YES");
+        }
+        out.push('\n');
+    }
+}
+
+/// Renders the low-latency media playlist (version 9, TS segments) of `window` with parts
+/// of about `part_target_90k`; `before` adds lines before each segment's tags, as in
+/// [`render_with`]. The parts of the newest complete segments are listed before their
+/// `#EXTINF`, those of the open segment after the last segment, followed by the preload
+/// hint of its next part. `EXT-X-PROGRAM-DATE-TIME` is written before the first segment and
+/// after every discontinuity.
+#[must_use]
+pub fn render_low_latency(
+    window: &PartWindow,
+    part_target_90k: u64,
+    uri_suffix: &str,
+    before: &dyn Fn(u64) -> String,
+) -> String {
+    let segments = &window.segments;
+    let parts =
+        window.complete.iter().map(|p| p.parts.len()).sum::<usize>() + window.open.parts.len();
+    let mut out = String::with_capacity(
+        300 + segments.len() * (90 + uri_suffix.len()) + parts * (64 + uri_suffix.len()),
+    );
+    out.push_str("#EXTM3U\n#EXT-X-VERSION:9\n");
+    let _ = writeln!(out, "#EXT-X-TARGETDURATION:{}", target_duration(segments));
+    let part_target = part_target_ms(window, part_target_90k);
+    out.push_str("#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=");
+    secs(&mut out, 3 * part_target);
+    out.push_str("\n#EXT-X-PART-INF:PART-TARGET=");
+    secs(&mut out, part_target);
+    out.push('\n');
+    let (media_sequence, discontinuity_sequence) = segments.first().map_or((0, 0), |first| {
+        let before = first.discontinuities - u64::from(first.segment.discontinuity);
+        (first.sequence, before)
+    });
+    let _ = writeln!(out, "#EXT-X-MEDIA-SEQUENCE:{media_sequence}");
+    let _ = writeln!(
+        out,
+        "#EXT-X-DISCONTINUITY-SEQUENCE:{discontinuity_sequence}"
+    );
+    for (i, s) in segments.iter().enumerate() {
+        if s.segment.discontinuity {
+            out.push_str("#EXT-X-DISCONTINUITY\n");
+        }
+        if i == 0 || s.segment.discontinuity {
+            program_date_time(&mut out, s.program_time);
+        }
+        out.push_str(&before(s.sequence));
+        if let Some(parts) = window.parts_of(s.sequence) {
+            part_lines(&mut out, parts, uri_suffix);
+        }
+        let ms = millis(s.segment.duration_90k);
+        let _ = writeln!(out, "#EXTINF:{}.{:03},", ms / 1000, ms % 1000);
+        let _ = writeln!(out, "{}{uri_suffix}", segment_uri(s.sequence));
+    }
+    let open = &window.open;
+    if !open.parts.is_empty() {
+        if open.discontinuity {
+            out.push_str("#EXT-X-DISCONTINUITY\n");
+        }
+        if let Some(t) = open
+            .program_time
+            .filter(|_| open.discontinuity || segments.is_empty())
+        {
+            program_date_time(&mut out, t);
+        }
+        part_lines(&mut out, open, uri_suffix);
+    }
+    let next = u32::try_from(open.parts.len()).unwrap_or(u32::MAX);
+    let _ = writeln!(
+        out,
+        "#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"{}{uri_suffix}\"",
+        part_uri(open.sequence, next)
+    );
     out
 }
 
@@ -413,7 +562,7 @@ pub fn render_cmaf_media_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cutter::Segment;
+    use crate::cutter::{Part, Segment};
     use crate::store::{SegmentStore, StoreConfig};
     use bytes::Bytes;
 
@@ -649,6 +798,154 @@ mod tests {
             "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:100\n\
              #EXT-X-DISCONTINUITY-SEQUENCE:0\n#EXT-X-MAP:URI=\"audio0_100/init.mp4\"\n\
              #EXTINF:4.000,\naudio0_100/100.m4s\n#EXTINF:4.000,\naudio0_100/101.m4s\n"
+        );
+    }
+
+    // --- Low-latency playlists (AD-28) ---
+
+    fn ll_part(index: u32, duration_90k: u64, independent: bool, discontinuity: bool) -> Part {
+        Part {
+            index,
+            parts: vec![Bytes::from_static(&[0x47; 188])],
+            len: 188,
+            duration_90k,
+            independent,
+            discontinuity,
+        }
+    }
+
+    /// Pushes a 1 s segment as two parts (0.52 s from a keyframe, 0.48 s) that ends at
+    /// `end` (Unix seconds plus milliseconds).
+    fn push_ll_segment(store: &SegmentStore, end_ms: u64, discontinuity: bool) -> u64 {
+        let t = |ms: u64| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms);
+        store.push_part_at(ll_part(0, 46_800, true, discontinuity), t(end_ms - 480));
+        store.push_part_at(ll_part(1, 43_200, false, discontinuity), t(end_ms));
+        let mut s = seg(90_000, discontinuity);
+        s.parts = vec![Bytes::from_static(&[0x47; 376])];
+        s.len = 376;
+        store.push_at(s, t(end_ms))
+    }
+
+    #[test]
+    fn renders_a_low_latency_playlist() {
+        let store = SegmentStore::new(StoreConfig::new(2, 10));
+        push_ll_segment(&store, 1_764_300_001_000, false); // 10
+        push_ll_segment(&store, 1_764_300_002_000, false); // 11
+        push_ll_segment(&store, 1_764_300_003_000, false); // 12
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_764_300_003_520);
+        store.push_part_at(ll_part(0, 46_800, true, false), t); // 13.0
+        let text = render_low_latency(&store.part_window(), 45_000, "?t=1", &|_| String::new());
+        assert_eq!(
+            text,
+            "#EXTM3U\n#EXT-X-VERSION:9\n#EXT-X-TARGETDURATION:1\n\
+             #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.560\n\
+             #EXT-X-PART-INF:PART-TARGET=0.520\n\
+             #EXT-X-MEDIA-SEQUENCE:11\n#EXT-X-DISCONTINUITY-SEQUENCE:0\n\
+             #EXT-X-PROGRAM-DATE-TIME:2025-11-28T03:20:01.000Z\n\
+             #EXT-X-PART:DURATION=0.520,URI=\"11.0.ts?t=1\",INDEPENDENT=YES\n\
+             #EXT-X-PART:DURATION=0.480,URI=\"11.1.ts?t=1\"\n\
+             #EXTINF:1.000,\n11.ts?t=1\n\
+             #EXT-X-PART:DURATION=0.520,URI=\"12.0.ts?t=1\",INDEPENDENT=YES\n\
+             #EXT-X-PART:DURATION=0.480,URI=\"12.1.ts?t=1\"\n\
+             #EXTINF:1.000,\n12.ts?t=1\n\
+             #EXT-X-PART:DURATION=0.520,URI=\"13.0.ts?t=1\",INDEPENDENT=YES\n\
+             #EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"13.1.ts?t=1\"\n"
+        );
+    }
+
+    #[test]
+    fn low_latency_playlist_lists_parts_of_the_last_three_segments_only() {
+        let store = SegmentStore::new(StoreConfig::new(5, 0));
+        for i in 0..5 {
+            push_ll_segment(&store, 1_764_300_001_000 + i * 1000, false);
+        }
+        let text = render_low_latency(&store.part_window(), 45_000, "", &|_| String::new());
+        assert!(text.contains("#EXT-X-MEDIA-SEQUENCE:0\n"), "{text}");
+        for s in 0..2 {
+            assert!(!text.contains(&format!("URI=\"{s}.0.ts\"")), "{text}");
+            assert!(text.contains(&format!("\n{s}.ts\n")), "{text}");
+        }
+        for s in 2..5 {
+            assert!(text.contains(&format!("URI=\"{s}.1.ts\"")), "{text}");
+        }
+        // Nothing of the open segment yet: the hint names its first part.
+        assert!(text.ends_with("4.ts\n#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"5.0.ts\"\n"));
+        assert_eq!(text.matches("PROGRAM-DATE-TIME").count(), 1);
+    }
+
+    #[test]
+    fn low_latency_playlist_dates_every_discontinuity_and_the_parts_after_one() {
+        let store = SegmentStore::new(StoreConfig::new(3, 0));
+        push_ll_segment(&store, 1_764_300_001_000, false);
+        push_ll_segment(&store, 1_764_300_005_000, true);
+        // The open segment starts a new timeline too.
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_764_300_009_520);
+        store.push_part_at(ll_part(0, 46_800, true, true), t);
+        let ads = |seq: u64| {
+            if seq == 1 {
+                "#EXT-X-CUE-OUT:30.000\n".to_owned()
+            } else {
+                String::new()
+            }
+        };
+        let text = render_low_latency(&store.part_window(), 45_000, "", &ads);
+        assert!(
+            text.contains(
+                "0.ts\n#EXT-X-DISCONTINUITY\n#EXT-X-PROGRAM-DATE-TIME:2025-11-28T03:20:04.000Z\n\
+                 #EXT-X-CUE-OUT:30.000\n#EXT-X-PART:DURATION=0.520,URI=\"1.0.ts\",INDEPENDENT=YES\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.ends_with(
+                "1.ts\n#EXT-X-DISCONTINUITY\n#EXT-X-PROGRAM-DATE-TIME:2025-11-28T03:20:09.000Z\n\
+                 #EXT-X-PART:DURATION=0.520,URI=\"2.0.ts\",INDEPENDENT=YES\n\
+                 #EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"2.1.ts\"\n"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("#EXT-X-DISCONTINUITY-SEQUENCE:0\n"));
+    }
+
+    #[test]
+    fn part_target_covers_the_longest_listed_part() {
+        let store = SegmentStore::new(StoreConfig::new(3, 0));
+        push_ll_segment(&store, 1_764_300_001_000, false);
+        // Configured 400 ms: the 520 ms parts set the target.
+        let window = store.part_window();
+        assert_eq!(part_target_ms(&window, 36_000), 520);
+        // Configured 600 ms: the configuration wins.
+        assert_eq!(part_target_ms(&window, 54_000), 600);
+        // A part of 0.5201 s rounds up.
+        store.push_part(ll_part(0, 46_809, true, false));
+        assert_eq!(part_target_ms(&store.part_window(), 36_000), 521);
+        let text = render_low_latency(&store.part_window(), 36_000, "", &|_| String::new());
+        assert!(text.contains("PART-HOLD-BACK=1.563\n#EXT-X-PART-INF:PART-TARGET=0.521\n"));
+    }
+
+    #[test]
+    fn plain_playlist_is_unchanged_by_parts_in_the_store() {
+        // A store with parts renders the same non-LL playlist as one without.
+        let with = SegmentStore::new(StoreConfig::new(3, 10));
+        let without = SegmentStore::new(StoreConfig::new(3, 10));
+        for i in 0..4 {
+            let end = 1_764_300_001_000 + i * 1000;
+            push_ll_segment(&with, end, false);
+            let mut s = seg(90_000, false);
+            s.parts = vec![Bytes::from_static(&[0x47; 376])];
+            s.len = 376;
+            without.push_at(
+                s,
+                std::time::UNIX_EPOCH + std::time::Duration::from_millis(end),
+            );
+        }
+        let a = render(&with.playlist_segments(), "?t=1");
+        assert_eq!(a, render(&without.playlist_segments(), "?t=1"));
+        assert_eq!(
+            a,
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:11\n\
+             #EXT-X-DISCONTINUITY-SEQUENCE:0\n#EXTINF:1.000,\n11.ts?t=1\n#EXTINF:1.000,\n\
+             12.ts?t=1\n#EXTINF:1.000,\n13.ts?t=1\n"
         );
     }
 }

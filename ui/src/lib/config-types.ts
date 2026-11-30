@@ -1095,6 +1095,16 @@ export interface HlsIndex {
   index: number;
 }
 
+/** Low-latency HLS of an output (AD-28): every segment is also offered as parts of about
+ * `part_ms` milliseconds (`{sequence}.{part}.ts`), listed with `EXT-X-PART` in a version 9
+ * playlist, so a player can stay a few parts behind the live edge. */
+export interface HlsLowLatency {
+  /** Target part duration in milliseconds (200 to 2000): a part ends at the first video
+   * frame at or after it (radio: the first audio frame). At most half of `segment_s`.
+   * Default: 500. */
+  part_ms?: number;
+}
+
 /** Pick the best variant up to a bandwidth. */
 export interface HlsMaxBandwidth {
   /** Maximum bandwidth in bits per second. */
@@ -1736,6 +1746,9 @@ export interface OnDemand {
 /** What happens to renditions that do not fit on the GPUs. */
 export type OnFull = "cpu" | "split" | "fail";
 
+/** What to do with a connection beyond a subscriber's `max_connections`. */
+export type OnLimit = "deny" | "kick_oldest";
+
 /** What to do with the data of an encrypted packet when no control word is available. */
 export type OnMissingKey = "drop" | "pass";
 
@@ -1816,6 +1829,9 @@ export type Output = {
   /** With `on_demand`: seconds without a request after which the segmenter stops.
    * Default: 120. */
   idle_s?: number;
+  /** Low-latency HLS (partial segments): present enables it. TS segments only for now;
+   * cannot be combined with `encryption`. Default: off. */
+  low_latency?: HlsLowLatency | null;
   /** Run the segmenter only while someone watches: it starts at the first request for the
    * playlist or a segment (which waits for the first segments) and stops, freeing every
    * segment, after `idle_s` seconds without a request. For outputs that are played only
@@ -2582,6 +2598,22 @@ export interface StreamQuality {
   video?: VideoCheck | null;
   /** PID of the video to check. Default: the first video of the program. */
   video_pid?: number | null;
+}
+
+/** Subscribers (Xtream "lines"): accounts with a password, an expiry, a connection limit and
+ * packages. They are kept in `<data_dir>/subscribers/` and managed through the API; this
+ * section only switches the feature on and sets how it behaves. */
+export interface SubscribersConfig {
+  /** Open the subscriber store. Off by default. */
+  enabled?: boolean;
+  /** What happens when a subscriber at the connection limit opens one more connection:
+   * `deny` refuses the new one, `kick_oldest` closes the oldest and admits the new one. */
+  on_limit?: OnLimit;
+  /** Seconds between re-checks of a running subscriber session, so that disabling,
+   * expiry or a changed address rule closes it. */
+  recheck_s?: number;
+  /** Hours a trial subscriber runs when it is created without an explicit expiry. */
+  trial_hours?: number;
 }
 
 /** The long form of [`Subtitles`]. */

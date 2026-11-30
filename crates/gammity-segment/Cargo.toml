@@ -23,6 +23,7 @@ bytes.workspace = true
 swash.workspace = true
 gammity-ocr.workspace = true
 gammity-ts.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
 quick-xml.workspace = true
