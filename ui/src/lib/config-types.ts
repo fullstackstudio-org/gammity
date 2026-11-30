@@ -93,6 +93,16 @@ export interface ApiToken {
 /** How the audio is checked. */
 export type AudioCheck = "off" | "silence" | "loudness";
 
+/** `settings.audit`: the audit log of configuration changes, logins and operator actions.
+ * Read with `GET /api/v1/audit` (administrators only); secrets never enter the log. */
+export interface AuditSettings {
+  /** Write the audit log. When off, nothing is recorded. */
+  enabled?: boolean;
+  /** Delete the monthly files that ended more than this many days ago. `0` keeps
+   * everything. */
+  retention_days?: number;
+}
+
 /** Authentication and default stream access. */
 export interface Auth {
   /** Access backends that a `play` or `publish` policy can name in `backend`. */
@@ -2100,6 +2110,9 @@ export interface SessionStats {
 
 /** Process-wide tuning. Changing `threads` or the bus sizes needs a process restart. */
 export interface Settings {
+  /** The audit log: who changed what, when and from where, kept as JSON Lines files under
+   * `data_dir/audit/` (one per month). Applies live. */
+  audit?: AuditSettings;
   /** Whether the API may write changes back to the config file. */
   config_writable?: boolean;
   /** Directory for files gammity keeps itself, such as uploaded stream pictures

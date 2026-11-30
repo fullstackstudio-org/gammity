@@ -386,6 +386,7 @@ pub fn render(api: &ApiState) -> String {
         api.session_stats().dropped(),
         &mut out,
     );
+    render_audit(&api.audit().status(), &mut out);
     if let Some(cas) = api.cas() {
         render_cas(cas, &mut out);
         render_simulcrypt(cas, &mut out);
@@ -449,6 +450,23 @@ fn render_sessions(counters: &crate::session_stats::Counters, dropped: u64, out:
     );
     lost.add(&[], dropped);
     for family in [&ended, &watch, &lost] {
+        family.render(out);
+    }
+}
+
+/// The audit log's own health: lost records and whether the files are writable.
+fn render_audit(status: &crate::audit::AuditStatus, out: &mut String) {
+    let mut lost = counter(
+        "gammity_audit_records_dropped_total",
+        "Audit records that were not written because the writer queue was full or a write failed.",
+    );
+    lost.add(&[], status.dropped);
+    let mut writable = gauge(
+        "gammity_audit_writable",
+        "1 while the audit log files can be written, 0 after a failed write.",
+    );
+    writable.add(&[], u8::from(status.writable));
+    for family in [&lost, &writable] {
         family.render(out);
     }
 }

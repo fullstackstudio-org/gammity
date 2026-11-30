@@ -23,6 +23,8 @@ pub use rtmp::*;
 pub use scte35::*;
 pub use stats::*;
 
+pub use crate::audit::record::{AuditActor, AuditChange, AuditRecord, AuditRecords, AuditStatus};
+
 /// Overall state of a stream, as shown in the dashboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -2903,6 +2905,7 @@ struct ApiTypes {
     cas_system: CasSystemInfo,
     scramble_info: ScrambleInfo,
     session_records: SessionRecords,
+    audit_records: AuditRecords,
     session_summary: SessionSummary,
     scte35_insert: Scte35InsertRequest,
     scte35_insert_result: Scte35InsertResult,

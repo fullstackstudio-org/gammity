@@ -1226,6 +1226,203 @@
       ],
       "type": "object"
     },
+    "AuditActor": {
+      "description": "Who or what caused an audited event.",
+      "oneOf": [
+        {
+          "const": "user",
+          "description": "A dashboard user (login session).",
+          "type": "string"
+        },
+        {
+          "const": "token",
+          "description": "An API token.",
+          "type": "string"
+        },
+        {
+          "const": "loopback",
+          "description": "The anonymous localhost administrator of the no-users mode.",
+          "type": "string"
+        },
+        {
+          "const": "file",
+          "description": "An edit of the config file itself (editor, deployment tool, `SIGHUP`).",
+          "type": "string"
+        },
+        {
+          "const": "system",
+          "description": "gammity itself.",
+          "type": "string"
+        }
+      ]
+    },
+    "AuditChange": {
+      "description": "One change of the configuration: a path and the values before and after. Secrets are\nshown as `***`; a secret that changed has `changed: true` because both sides look equal.",
+      "properties": {
+        "after": {
+          "description": "The value after; absent when the value was removed."
+        },
+        "before": {
+          "description": "The value before; absent when the value did not exist (it was added)."
+        },
+        "changed": {
+          "description": "`true` when the value is a secret that changed (its redacted form is the same before\nand after).",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "Where, as `streams[main].outputs[0].port`; list entries that have an `id` (or a\n`name`) are addressed by it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "AuditRecord": {
+      "description": "One audit log entry.",
+      "properties": {
+        "action": {
+          "description": "What was done, dotted: `config.put`, `stream.create`, `stream.update`, `stream.delete`,\n`stream.rename`, `stream.enable`, `multiplex.update`, `adapter.restart`, `user.create`,\n`session.close`, `auth.login`, `auth.login_failed`, `auth.logout`, `config.reload`\n(an edit of the file), ...",
+          "type": "string"
+        },
+        "actor": {
+          "$ref": "#/$defs/AuditActor",
+          "description": "Who or what did it."
+        },
+        "actor_name": {
+          "description": "The user or token name (the attempted name for a failed login); absent for the\nanonymous localhost administrator, the file and the system.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "changes": {
+          "description": "The changes of the configuration, at most 200 and 64 KiB.",
+          "items": {
+            "$ref": "#/$defs/AuditChange"
+          },
+          "type": "array"
+        },
+        "changes_truncated": {
+          "description": "More changes were made than `changes` lists.",
+          "type": "boolean"
+        },
+        "detail": {
+          "description": "More about actions that change no config (the ids of a bulk action, the stream of a\nclosed session)."
+        },
+        "ip": {
+          "description": "The client address (full, as seen after trusted proxy handling).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "result": {
+          "description": "`ok`, or `failed` for a refused login.",
+          "type": "string"
+        },
+        "revision_after": {
+          "description": "The config revision after the change (short form).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision_before": {
+          "description": "The config revision before the change (short form).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "description": "The role of the actor (`admin`, `operator`, `observer`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target": {
+          "description": "What it was done to (a stream id, a user name, ...).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "time": {
+          "description": "When it happened, RFC 3339 in UTC with milliseconds.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "time",
+        "actor",
+        "action",
+        "result"
+      ],
+      "type": "object"
+    },
+    "AuditRecords": {
+      "description": "One page of `GET /audit`.",
+      "properties": {
+        "next_cursor": {
+          "description": "Pass this as `cursor` to get the next page; absent on the last page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "records": {
+          "description": "The records of this page, newest first.",
+          "items": {
+            "$ref": "#/$defs/AuditRecord"
+          },
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/AuditStatus",
+          "description": "How the log is doing."
+        }
+      },
+      "required": [
+        "records",
+        "status"
+      ],
+      "type": "object"
+    },
+    "AuditStatus": {
+      "description": "The state of the audit log itself.",
+      "properties": {
+        "dropped": {
+          "description": "Records lost since gammity started (queue full or write failed).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "enabled": {
+          "description": "`settings.audit.enabled`.",
+          "type": "boolean"
+        },
+        "writable": {
+          "description": "`false` while the last write failed (the log is not writable): records are lost until\nit works again.",
+          "type": "boolean"
+        },
+        "written": {
+          "description": "Records written since gammity started.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "enabled",
+        "writable",
+        "written",
+        "dropped"
+      ],
+      "type": "object"
+    },
     "BackupInfo": {
       "description": "Failover state of a stream.",
       "properties": {
@@ -11625,6 +11822,9 @@
     "adapter_write": {
       "$ref": "#/$defs/AdapterWrite"
     },
+    "audit_records": {
+      "$ref": "#/$defs/AuditRecords"
+    },
     "bulk_request": {
       "$ref": "#/$defs/BulkRequest"
     },
@@ -11869,6 +12069,7 @@
     "cas_system",
     "scramble_info",
     "session_records",
+    "audit_records",
     "session_summary",
     "scte35_insert",
     "scte35_insert_result",

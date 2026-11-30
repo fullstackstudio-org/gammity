@@ -9,6 +9,18 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Audit log: an append-only JSON Lines file per month, `<data_dir>/audit/YYYY-MM.jsonl`, records who changed what,
+  when and from where: every config change made through the API (with a JSON diff of the config as
+  `{ path, before, after }`, list entries addressed by `id` or `name`, capped at 200 changes and 64 KiB), edits of
+  the config file (actor `file`, or the user who called `POST /config/reload`), stream, multiplex and adapter
+  actions, bulk actions, closed sessions, user changes, logins, logouts and failed logins (the name that was tried,
+  never the password; one record per address per minute). Secrets are redacted before anything is written; a changed
+  secret shows as `"***"` to `"***"` with `changed: true`. Writing the log never fails or delays an action: a full
+  queue drops the record (counted), an unwritable log is an error log line, `status.writable: false` and the metrics
+  `gammity_audit_writable` and `gammity_audit_records_dropped_total`. `settings.audit` has `enabled` and
+  `retention_days` (default 365). `GET /api/v1/audit` (administrators only) filters by time, actor, action and
+  target and pages with a cursor; the dashboard has an Audit log tab in Config with filters and an expandable diff.
+  See docs/operations.md.
 - AES-128 encryption of HLS outputs: `"encryption": { "method": "aes-128", "rotate_s": 3600 }` on an `hls` output
   encrypts every TS segment, or every fMP4 media segment, once when it is made (AES-128-CBC, PKCS#7, the media
   sequence number as IV) and keeps only the ciphertext; init and WebVTT segments stay clear. Keys rotate by time

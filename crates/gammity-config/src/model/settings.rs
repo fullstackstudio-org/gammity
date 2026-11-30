@@ -88,6 +88,11 @@ pub struct Settings {
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<SessionStats>)]
     pub sessions: SessionStats,
+    /// The audit log: who changed what, when and from where, kept as JSON Lines files under
+    /// `data_dir/audit/` (one per month). Applies live.
+    #[serde(skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<AuditSettings>)]
+    pub audit: AuditSettings,
     /// Subtitle conversion: OCR of DVB bitmap subtitles.
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<SubtitleSettings>)]
@@ -144,6 +149,31 @@ impl Default for SessionStats {
     }
 }
 
+/// `settings.audit`: the audit log of configuration changes, logins and operator actions.
+/// Read with `GET /api/v1/audit` (administrators only); secrets never enter the log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct AuditSettings {
+    /// Write the audit log. When off, nothing is recorded.
+    #[serde(skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// Delete the monthly files that ended more than this many days ago. `0` keeps
+    /// everything.
+    #[serde(skip_serializing_if = "d::audit_retention_days::is")]
+    #[schemars(transform = d::audit_retention_days::schema)]
+    pub retention_days: u32,
+}
+
+impl Default for AuditSettings {
+    fn default() -> Self {
+        Self {
+            enabled: d::yes::get(),
+            retention_days: d::audit_retention_days::get(),
+        }
+    }
+}
+
 /// `settings.subtitles`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
@@ -188,6 +218,7 @@ impl Default for Settings {
             update_check: d::yes::get(),
             manual_ad_breaks: false,
             sessions: SessionStats::default(),
+            audit: AuditSettings::default(),
             subtitles: SubtitleSettings::default(),
             geoip: GeoIpSettings::default(),
         }

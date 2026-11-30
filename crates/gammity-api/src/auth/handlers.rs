@@ -114,6 +114,7 @@ pub(crate) async fn login(
         auth.limiter().failure(key, limit, reserved, Instant::now());
         // Neither the name nor the password is logged: users mistype one for the other.
         tracing::info!(client = ?ip, "failed login");
+        api.audit().login_failed(&request.user, ip);
         return fail(
             StatusCode::UNAUTHORIZED,
             "invalid_credentials",
@@ -132,6 +133,8 @@ pub(crate) async fn login(
         );
     };
     tracing::info!(user = %user.name, client = ?ip, "login");
+    api.audit()
+        .login(&user.name, crate::audit::record::role_name(user.role), ip);
     let principal = Principal {
         user: Some(user.name.clone()),
         role: user.role,

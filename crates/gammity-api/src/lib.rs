@@ -9,6 +9,7 @@
 //! - [`dto`]: all data types, with JSON schemas for the generated TypeScript types.
 
 mod adapters;
+pub mod audit;
 pub mod auth;
 pub mod cas;
 mod convert;
@@ -108,6 +109,7 @@ struct ApiInner {
     metrics: metrics::Metrics,
     session_stats: session_stats::SessionStats,
     geoip: geoip::GeoIp,
+    audit: audit::AuditLog,
     rtmp: Option<gammity_input::rtmp::RtmpRegistry>,
     monitoring: monitoring::Board,
 }
@@ -133,6 +135,7 @@ impl ApiState {
         let auth = AuthState::new(config.clone());
         let session_stats = session_stats::SessionStats::new(config.clone());
         let geoip = geoip::GeoIp::new(config.clone());
+        let audit = audit::AuditLog::new(config.clone());
         let scte35 = scte35::Scte35Hub::new(runtime.clone());
         let state = Self {
             inner: Arc::new(ApiInner {
@@ -152,6 +155,7 @@ impl ApiState {
                 metrics: metrics::Metrics::default(),
                 session_stats,
                 geoip,
+                audit,
                 rtmp: None,
                 monitoring: monitoring::Board::default(),
             }),
@@ -181,6 +185,7 @@ impl ApiState {
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
                 geoip: inner.geoip.clone(),
+                audit: inner.audit.clone(),
                 rtmp: inner.rtmp.clone(),
                 monitoring: inner.monitoring.clone(),
             }),
@@ -209,6 +214,7 @@ impl ApiState {
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
                 geoip: inner.geoip.clone(),
+                audit: inner.audit.clone(),
                 rtmp: inner.rtmp.clone(),
                 monitoring: inner.monitoring.clone(),
             }),
@@ -239,6 +245,7 @@ impl ApiState {
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
                 geoip: inner.geoip.clone(),
+                audit: inner.audit.clone(),
                 rtmp: inner.rtmp.clone(),
                 monitoring: inner.monitoring.clone(),
             }),
@@ -267,6 +274,7 @@ impl ApiState {
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
                 geoip: inner.geoip.clone(),
+                audit: inner.audit.clone(),
                 rtmp: inner.rtmp.clone(),
                 monitoring: inner.monitoring.clone(),
             }),
@@ -296,6 +304,7 @@ impl ApiState {
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
                 geoip: inner.geoip.clone(),
+                audit: inner.audit.clone(),
                 rtmp: Some(registry),
                 monitoring: inner.monitoring.clone(),
             }),
@@ -347,6 +356,7 @@ impl ApiState {
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
                 geoip: inner.geoip.clone(),
+                audit: inner.audit.clone(),
                 rtmp: inner.rtmp.clone(),
                 monitoring: inner.monitoring.clone(),
             }),
@@ -406,6 +416,7 @@ impl ApiState {
             cas.spawn(self.inner.cancel.clone());
         }
         self.inner.scte35.spawn(self.inner.cancel.clone());
+        self.inner.audit.start(&self.inner.cancel);
         self.inner.hub.spawn(self.inner.cancel.clone())
     }
 
@@ -420,6 +431,12 @@ impl ApiState {
     #[must_use]
     pub fn session_stats(&self) -> &session_stats::SessionStats {
         &self.inner.session_stats
+    }
+
+    /// The audit log: who changed what.
+    #[must_use]
+    pub fn audit(&self) -> &audit::AuditLog {
+        &self.inner.audit
     }
 
     /// Counters that need memory (for `/metrics`).

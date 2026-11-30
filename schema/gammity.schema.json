@@ -309,6 +309,25 @@
         }
       ]
     },
+    "AuditSettings": {
+      "additionalProperties": false,
+      "description": "`settings.audit`: the audit log of configuration changes, logins and operator actions.\nRead with `GET /api/v1/audit` (administrators only); secrets never enter the log.",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Write the audit log. When off, nothing is recorded.",
+          "type": "boolean"
+        },
+        "retention_days": {
+          "default": 365,
+          "description": "Delete the monthly files that ended more than this many days ago. `0` keeps\neverything.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "Auth": {
       "additionalProperties": false,
       "description": "Authentication and default stream access.",
@@ -7223,6 +7242,11 @@
       "additionalProperties": false,
       "description": "Process-wide tuning. Changing `threads` or the bus sizes needs a process restart.",
       "properties": {
+        "audit": {
+          "$ref": "#/$defs/AuditSettings",
+          "default": {},
+          "description": "The audit log: who changed what, when and from where, kept as JSON Lines files under\n`data_dir/audit/` (one per month). Applies live."
+        },
         "config_writable": {
           "default": true,
           "description": "Whether the API may write changes back to the config file.",

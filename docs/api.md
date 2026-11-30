@@ -109,6 +109,7 @@ Error: `{ "ok": false, "error": { "code", "message", "details": [{ "path", "mess
 | `GET /config/schema` | JSON Schema of the config |
 | `POST /import/{platform}` | convert another restreamer's config (`astra`; raw body), nothing is saved: `{ "platform", "config", "report", "merged"?, "merge_problems", "merge_warnings" }`; `?merge=skip\|rename\|replace` adds `merged`, the running config combined with the import (its secrets as `***`) for `PUT /config`. See [import.md](import.md) |
 | `POST /config/reload` | re-read the file; 422 `config_invalid` with the problems if it is invalid |
+| `GET /audit` | the audit log, newest first (administrators only), see [Audit log](#audit-log) |
 | `GET /stats/summary`, `GET /stats/sessions`, `GET /stats/export.csv` | session statistics, see [statistics.md](statistics.md) (raw records and CSV: operator and admin only) |
 | `GET /streams` | all streams from the config with status, active input, bitrate, errors, sessions |
 | `POST /streams` | add a stream (body: a stream object with `id`; appended to the list) |
@@ -369,6 +370,31 @@ and EPG exports whose `channel_id` uses `{stream_id}` export the new id. Multipl
 that one service (a short gap on it). The plan (`POST /streams/{id}/plan?action=rename` before, `plan` of the answer
 after) shows all of this as one `rename` item: severity `local`, or `wide` when other streams or multiplexes refer
 to the stream, with the old and new URLs, the referring channels and the changed `fields`.
+
+## Audit log
+
+`GET /audit` returns the records of the audit log (see [operations.md](operations.md#audit-log)), newest first,
+for administrators only (403 `forbidden_role` for operators and observers).
+
+| Query | Meaning |
+|---|---|
+| `from`, `to` | RFC 3339 time, or a date (`from` is the start of that day, `to` includes that day); records by their `time` |
+| `actor` | comma separated: `user`, `token`, `loopback`, `file`, `system` |
+| `action` | comma separated; an entry matches the action itself or its first part (`stream` matches `stream.update`) |
+| `target` | the target contains this text (any case) |
+| `limit` | 1 to 1000, default 100 |
+| `cursor` | the `next_cursor` of the previous page |
+
+The answer is `{ "records": [...], "next_cursor": "2026-11:48210", "status": { "enabled", "writable", "written", "dropped" } }`;
+`next_cursor` is absent on the last page. A record has `time`, `actor`, `actor_name`, `role`, `ip`, `action`, `target`,
+`revision_before`, `revision_after`, `changes` (`[{ "path", "before", "after", "changed" }]`), `changes_truncated`,
+`detail` and `result` (`ok`, or `failed` for a refused login); absent fields are left out. `status.writable: false`
+means the files cannot be written and records are being lost.
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" \
+  "http://127.0.0.1:8000/api/v1/audit?action=stream&target=news&from=2026-11-01&limit=20"
+```
 
 ## WebSocket `/api/v1/ws`
 

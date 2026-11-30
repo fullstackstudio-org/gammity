@@ -20,6 +20,7 @@ export type SectionKey =
   | 'servers'
   | 'system'
   | 'import'
+  | 'audit'
   | 'json';
 
 export interface Group {
@@ -184,6 +185,14 @@ export const MENU: { title: string; sections: Section[] }[] = [
         label: 'Import',
         title: 'Import from Astra',
         context: 'Convert a Cesbo Astra configuration into gammity streams, adapters and softcams.',
+        kind: 'page',
+        admin: true,
+      },
+      {
+        key: 'audit',
+        label: 'Audit log',
+        title: 'Audit log',
+        context: 'Who changed what, when and from where.',
         kind: 'page',
         admin: true,
       },

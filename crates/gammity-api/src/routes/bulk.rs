@@ -239,6 +239,19 @@ async fn handle(
         Ok(ids) => ids,
         Err(r) => return r,
     };
+    // The audit record of this request: one record for the whole action, naming every id.
+    if !dry_run && let Some(audited) = crate::audit::context::current() {
+        let action = if entity == Entity::Sessions {
+            "session.close".to_owned()
+        } else {
+            format!("{}.{}", entity.noun(), request.action)
+        };
+        audited.set_hint(crate::audit::Hint {
+            action: Some(action),
+            target: Some(audit_target(&ids)),
+            detail: Some(serde_json::json!({ "bulk": true, "count": ids.len(), "ids": ids })),
+        });
+    }
     let Some(mode) = mode else {
         if dry_run {
             return bad_request("closing sessions changes no config, so there is no plan");
@@ -358,6 +371,19 @@ fn apply(
         Entity::Sessions => {}
     }
     Ok(())
+}
+
+/// The ids of a bulk action as the target of its audit record: all of them, up to a length.
+fn audit_target(ids: &[String]) -> String {
+    let all = ids.join(",");
+    if all.len() <= 200 {
+        return all;
+    }
+    let cut = (0..=200)
+        .rev()
+        .find(|i| all.is_char_boundary(*i))
+        .unwrap_or(0);
+    format!("{}...", &all[..cut])
 }
 
 /// Closes the sessions; every id has its own result.

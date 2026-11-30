@@ -39,14 +39,14 @@ const DEFAULT_RANGE_MS: i64 = 7 * 86_400_000;
 /// Bytes of CSV per chunk sent to the client.
 const CSV_CHUNK: usize = 64 * 1024;
 
-type Params = HashMap<String, String>;
+pub(super) type Params = HashMap<String, String>;
 
 /// A refusal of the request, as the API answers it.
 #[derive(Debug)]
-struct Bad(String);
+pub(super) struct Bad(pub(super) String);
 
 impl Bad {
-    fn into_response(self) -> Response {
+    pub(super) fn into_response(self) -> Response {
         fail(StatusCode::BAD_REQUEST, "bad_request", &self.0, &[])
     }
 }
@@ -56,7 +56,7 @@ fn now_ms() -> i64 {
 }
 
 /// A comma separated list; empty items are dropped.
-fn list(params: &Params, key: &str) -> Vec<String> {
+pub(super) fn list(params: &Params, key: &str) -> Vec<String> {
     params
         .get(key)
         .map(|v| {
@@ -90,7 +90,7 @@ fn countries(params: &Params) -> Result<Vec<String>, Bad> {
 
 /// A moment from `from` or `to`: an RFC 3339 time, or a date. `end_of_day` makes a date mean
 /// the end of that day (the start of the next one).
-fn moment(text: &str, end_of_day: bool, key: &str) -> Result<i64, Bad> {
+pub(super) fn moment(text: &str, end_of_day: bool, key: &str) -> Result<i64, Bad> {
     if let Some(day) = parse_day(text) {
         return Ok((day + i64::from(end_of_day)) * 86_400_000);
     }

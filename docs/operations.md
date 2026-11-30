@@ -1,4 +1,4 @@
-# Operations: installation, updating, TLS, metrics, on-demand streams, playlists, slates, radio, mosaic, several servers, monitoring export, logging, batching, editing while running
+# Operations: installation, updating, TLS, metrics, on-demand streams, playlists, slates, radio, mosaic, several servers, monitoring export, audit log, logging, batching, editing while running
 
 This page covers what you need to run gammity in production: installing it as a service, HTTPS on the
 listeners, the Prometheus endpoint, streams that only run while somebody watches, M3U playlists, pushing metrics
@@ -583,6 +583,54 @@ The Zabbix sender protocol is spoken to the trapper port (10051 when omitted). T
 
 Items the server does not know are counted as failed by Zabbix (visible in its answer, which gammity logs at
 debug level); they do not stop the push. Encrypted (PSK or certificate) trapper connections are not supported.
+
+## Audit log
+
+gammity keeps an append-only record of who changed what, when and from where: configuration changes made through
+the API or the dashboard, edits of the config file, operator actions (restarts, closing a session), logins and
+failed logins. It answers "who disabled that stream last night".
+
+```json
+"settings": { "audit": { "enabled": true, "retention_days": 365 } }
+```
+
+- Files: one JSON Lines file per UTC month, `<data_dir>/audit/YYYY-MM.jsonl` (`data_dir` is `settings.data_dir`,
+  default `data` next to the config file). Every batch is one `write` of whole lines and the file is synced every few
+  seconds and at shutdown; a crash can leave a half line, which readers skip and the writer ends before it appends
+  the next record. The files are plain text: `jq`, `grep` and log shippers read them directly.
+- Retention: once a day the files of months that ended more than `retention_days` days ago are deleted; the
+  current month is never touched. `0` keeps everything. `enabled: false` stops recording (existing files stay).
+  Both apply live.
+- A record: `time` (UTC), `actor` (`user` for a dashboard session, `token` for an API token, `loopback` for the
+  anonymous localhost administrator of the no-users mode, `file` for an edit of the config file, `system`),
+  `actor_name`, `role`, `ip` (the client address after trusted-proxy handling), `action`, `target`,
+  `revision_before` and `revision_after` (the config revision), `changes`, `detail` and `result`.
+- Actions are dotted: `config.put`, `stream.create`, `stream.update`, `stream.delete`, `stream.rename`,
+  `stream.enable`, `stream.disable`, `stream.restart`, `stream.input`, `multiplex.*`, `adapter.*`, `user.create`,
+  `user.update`, `user.delete`, `user.password`, `session.close`, `auth.login`, `auth.login_failed`, `auth.logout`
+  and `config.reload` (the config file changed on disk, or `POST /config/reload` loaded a change; the record names
+  who asked for it, or `file`). A bulk action is one record that names every id (`detail.bulk`).
+  Every mutating route is recorded; dry runs (`.../plan`) and validation change nothing and are not.
+- `changes` lists what changed in the config as `{ path, before, after }` from a JSON diff, for example
+  `streams[news].outputs[ts].port`. List entries that have an `id` (or a `name`) are addressed by it, so adding a
+  stream does not look like a change of every stream after it; `before` is absent for something that was added and
+  `after` for something that was removed. At most 200 changes and 64 KiB are kept per record
+  (`changes_truncated: true` says there were more); a single value over 8 KiB is replaced by a note.
+- Secrets never enter the log. The configs are redacted with the same rules as `GET /config` (passphrases,
+  passwords and their hashes, tokens, stream keys, `descramble` and `scramble` keys, headers, URL user info and
+  query values) before anything is written. A secret that changed shows as `"***"` to `"***"` with `changed: true`,
+  so you see that it changed, not what it was. A failed login records the user name that was tried, never the
+  password, and at most one record per client address per minute, so a password guesser cannot fill the disk.
+- The log never gets in the way of the action. Records go through a bounded queue to one writer task; when the
+  queue is full the record is dropped, counted and logged as an error, and when the files cannot be written the
+  failure is logged as an error (once a minute) and `status.writable` of `GET /audit` turns `false`. The dashboard
+  shows that, and `/metrics` has `gammity_audit_writable` and `gammity_audit_records_dropped_total`, so alert on
+  them. The action itself always goes through.
+- Reading: `GET /api/v1/audit` (administrators only, see [api.md](api.md)) and Config, Audit log in the dashboard,
+  with filters and the diff of each record.
+
+Keep in mind that the log lives on the same disk as the config and can be edited by whoever has file access; ship
+the files to a log host if you need tamper evidence.
 
 ## Logging
 

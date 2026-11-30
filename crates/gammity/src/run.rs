@@ -235,6 +235,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         .sessions()
         .finish_all(gammity_core::session::REASON_SHUTDOWN);
     api.session_stats().shutdown().await;
+    api.audit().shutdown().await;
     tracker.close();
     if tokio::time::timeout(FINAL_GRACE, tracker.wait())
         .await

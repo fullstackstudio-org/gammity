@@ -375,6 +375,82 @@ export interface ApiError {
   message: string;
 }
 
+/** Who or what caused an audited event. */
+export type AuditActor = "user" | "token" | "loopback" | "file" | "system";
+
+/** One change of the configuration: a path and the values before and after. Secrets are
+ * shown as `***`; a secret that changed has `changed: true` because both sides look equal. */
+export interface AuditChange {
+  /** The value after; absent when the value was removed. */
+  after?: unknown;
+  /** The value before; absent when the value did not exist (it was added). */
+  before?: unknown;
+  /** `true` when the value is a secret that changed (its redacted form is the same before
+   * and after). */
+  changed?: boolean;
+  /** Where, as `streams[main].outputs[0].port`; list entries that have an `id` (or a
+   * `name`) are addressed by it. */
+  path: string;
+}
+
+/** One audit log entry. */
+export interface AuditRecord {
+  /** What was done, dotted: `config.put`, `stream.create`, `stream.update`, `stream.delete`,
+   * `stream.rename`, `stream.enable`, `multiplex.update`, `adapter.restart`, `user.create`,
+   * `session.close`, `auth.login`, `auth.login_failed`, `auth.logout`, `config.reload`
+   * (an edit of the file), ... */
+  action: string;
+  /** Who or what did it. */
+  actor: AuditActor;
+  /** The user or token name (the attempted name for a failed login); absent for the
+   * anonymous localhost administrator, the file and the system. */
+  actor_name?: string | null;
+  /** The changes of the configuration, at most 200 and 64 KiB. */
+  changes?: AuditChange[];
+  /** More changes were made than `changes` lists. */
+  changes_truncated?: boolean;
+  /** More about actions that change no config (the ids of a bulk action, the stream of a
+   * closed session). */
+  detail?: unknown;
+  /** The client address (full, as seen after trusted proxy handling). */
+  ip?: string | null;
+  /** `ok`, or `failed` for a refused login. */
+  result: string;
+  /** The config revision after the change (short form). */
+  revision_after?: string | null;
+  /** The config revision before the change (short form). */
+  revision_before?: string | null;
+  /** The role of the actor (`admin`, `operator`, `observer`). */
+  role?: string | null;
+  /** What it was done to (a stream id, a user name, ...). */
+  target?: string | null;
+  /** When it happened, RFC 3339 in UTC with milliseconds. */
+  time: string;
+}
+
+/** One page of `GET /audit`. */
+export interface AuditRecords {
+  /** Pass this as `cursor` to get the next page; absent on the last page. */
+  next_cursor?: string | null;
+  /** The records of this page, newest first. */
+  records: AuditRecord[];
+  /** How the log is doing. */
+  status: AuditStatus;
+}
+
+/** The state of the audit log itself. */
+export interface AuditStatus {
+  /** Records lost since gammity started (queue full or write failed). */
+  dropped: number;
+  /** `settings.audit.enabled`. */
+  enabled: boolean;
+  /** `false` while the last write failed (the log is not writable): records are lost until
+   * it works again. */
+  writable: boolean;
+  /** Records written since gammity started. */
+  written: number;
+}
+
 /** Failover state of a stream. */
 export interface BackupInfo {
   /** The input the controller chose. */

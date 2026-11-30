@@ -238,6 +238,7 @@ pub fn router_with_api(
                     "/adapters/{id}/scan/streams",
                     post(routes::adapters::scan_streams),
                 )
+                .route("/audit", get(routes::audit::get))
                 .route("/stats/sessions", get(routes::stats::sessions))
                 .route("/stats/summary", get(routes::stats::summary))
                 .route("/stats/export.csv", get(routes::stats::export_csv))
@@ -558,10 +559,43 @@ async fn guard(State(api): State<ApiState>, mut request: Request, next: Next) ->
         }
     }
     request.extensions_mut().insert(ClientIp(client));
+    let audited = audit_request(&request, principal.as_ref(), client);
     if let Some(p) = principal {
         request.extensions_mut().insert(p);
     }
-    next.run(request).await
+    let Some(audited) = audited else {
+        return next.run(request).await;
+    };
+    let response = crate::audit::context::scope(audited.clone(), next.run(request)).await;
+    // What the request did not record itself (a restart, a closed session) is recorded here,
+    // so no mutating route can be left out of the audit log.
+    if response.status().is_success()
+        && !audited.handled()
+        && audited.who.actor != crate::audit::AuditActor::System
+    {
+        api.audit().action(&audited, None);
+    }
+    response
+}
+
+/// The audit context of a mutating request that the audit log covers.
+fn audit_request(
+    request: &Request,
+    principal: Option<&Principal>,
+    client: Option<IpAddr>,
+) -> Option<std::sync::Arc<crate::audit::RequestAudit>> {
+    use axum::extract::MatchedPath;
+    let matched = request.extensions().get::<MatchedPath>()?.as_str();
+    let template = matched.strip_prefix("/api/v1").unwrap_or(matched);
+    if !crate::audit::context::is_audited(request.method(), template) {
+        return None;
+    }
+    Some(std::sync::Arc::new(crate::audit::RequestAudit::new(
+        crate::audit::Who::of(principal, client),
+        request.method().clone(),
+        template,
+        request.uri().path(),
+    )))
 }
 
 // ---- handlers --------------------------------------------------------------------------
@@ -595,7 +629,16 @@ async fn get_schema(State(api): State<ApiState>) -> Response {
 
 async fn reload_config(State(api): State<ApiState>) -> Response {
     let store = api.config().clone();
+    // The audit log watches the config for edits of the file; this one is the caller's doing.
+    // The watcher records it (with the diff), so the guard must not add a second record.
+    if let Some(request) = crate::audit::context::current() {
+        request.mark_handled();
+        api.audit().expect_reload(request.who.clone());
+    }
     let outcome = tokio::task::spawn_blocking(move || store.reload()).await;
+    if !matches!(outcome, Ok(ReloadOutcome::Changed { .. })) {
+        api.audit().cancel_reload();
+    }
     let revision = api.config().revision().short().to_owned();
     match outcome {
         Ok(ReloadOutcome::Changed { diff, .. }) => ok(

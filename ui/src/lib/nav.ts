@@ -66,6 +66,7 @@ export const CONFIG_TABS: { key: string; label: string; sections: SectionKey[]; 
   { key: 'integrations', label: 'Integrations', sections: ['epg', 'cas'] },
   { key: 'editor', label: 'Config editor', sections: ['json'] },
   { key: 'import', label: 'Import', sections: ['import'], admin: true },
+  { key: 'audit', label: 'Audit log', sections: ['audit'], admin: true },
 ];
 
 export function configTabOf(section: SectionKey) {

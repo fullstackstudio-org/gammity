@@ -51,6 +51,7 @@ default_value!(preview_concurrency: u32 = 2);
 default_value!(ocr_threads: u32 = 1);
 default_value!(yes: bool = true);
 default_value!(session_retention_days: u32 = 90);
+default_value!(audit_retention_days: u32 = 365);
 
 // http
 default_value!(listener_roles: Vec<ListenerRole> = vec![ListenerRole::Api, ListenerRole::Ui, ListenerRole::Play]);

@@ -355,17 +355,27 @@ where
             valid_with(&warnings),
             rename.as_ref().map(|(o, n)| (o.as_str(), n.as_str())),
         );
-        Ok::<_, MutationError>((applied.revision, plan))
+        Ok::<_, MutationError>((applied, plan))
     })
     .await;
     match result {
-        Ok(Ok((revision, plan))) => Json(json!({
-            "ok": true,
-            "data": data(&revision),
-            "revision": revision.short(),
-            "plan": plan,
-        }))
-        .into_response(),
+        Ok(Ok((applied, plan))) => {
+            // The one place every config change passes: the audit record of the request.
+            api.audit().config_change(
+                crate::audit::context::current().as_deref(),
+                applied.before,
+                applied.after,
+                applied.base.short(),
+                applied.revision.short(),
+            );
+            Json(json!({
+                "ok": true,
+                "data": data(&applied.revision),
+                "revision": applied.revision.short(),
+                "plan": plan,
+            }))
+            .into_response()
+        }
         Ok(Err(e)) => error_response(&e),
         Err(_) => fail(
             StatusCode::INTERNAL_SERVER_ERROR,

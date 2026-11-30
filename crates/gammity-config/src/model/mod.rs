@@ -76,9 +76,9 @@ pub use quality::{
 };
 pub use rtmp::{RtmpConfig, RtmpListener};
 pub use settings::{
-    GeoIpSettings, HttpConfig, Listener, ListenerRole, LogFile, LogFormat, LogLevel, Logging,
-    Playlist, PlaylistOutput, SessionStats, Settings, SubtitleSettings, Syslog, SyslogFacility,
-    SyslogTarget, Tls,
+    AuditSettings, GeoIpSettings, HttpConfig, Listener, ListenerRole, LogFile, LogFormat, LogLevel,
+    Logging, Playlist, PlaylistOutput, SessionStats, Settings, SubtitleSettings, Syslog,
+    SyslogFacility, SyslogTarget, Tls,
 };
 pub use stream::{
     Backup, BackupMode, EffectiveFailover, FailOn, Failover, Languages, OnAllFailed, OnDemand,
