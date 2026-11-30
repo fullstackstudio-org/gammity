@@ -651,14 +651,18 @@ async fn manual_input_selection_and_back_to_automatic() {
     assert_eq!(s["backup"]["last_switch"]["reason"], "manual switch");
     let event = next_until(
         &mut ws,
-        |m| matches!(m, ServerMessage::StreamEvent(e) if e.kind == "input_switch"),
+        // The switch to the main input at startup may still be queued on a fast machine,
+        // so wait for the manual switch itself.
+        |m| {
+            matches!(m, ServerMessage::StreamEvent(e)
+                if e.kind == "input_switch" && e.input.as_deref() == Some("spare"))
+        },
     )
     .await;
     let ServerMessage::StreamEvent(event) = event else {
         unreachable!()
     };
     assert_eq!(event.stream, "r");
-    assert_eq!(event.input.as_deref(), Some("spare"));
     assert_eq!(event.from.as_deref(), Some("main"));
     // The output stays on air on the other PID layout.
     h.wait_until("on air from the spare", async |h| {
