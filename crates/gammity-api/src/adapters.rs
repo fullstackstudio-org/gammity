@@ -120,6 +120,15 @@ pub fn status_info(status: &AdapterStatus) -> AdapterStatusInfo {
         restarts: status.restarts,
         dvr_overflows: status.dvr_overflows,
         ci: status.ci.as_ref().map(ci_info),
+        unicable: status
+            .unicable
+            .as_ref()
+            .map(|u| crate::dto::AdapterUnicable {
+                version: u.version,
+                scr: u.scr,
+                user_band_mhz: u.user_band_mhz,
+                last_command: u.last_command.clone(),
+            }),
     }
 }
 
@@ -181,6 +190,7 @@ fn idle_status(adapter: &Adapter) -> AdapterStatusInfo {
         restarts: 0,
         dvr_overflows: 0,
         ci: None,
+        unicable: None,
     }
 }
 

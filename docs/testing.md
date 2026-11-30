@@ -476,6 +476,25 @@ Not part of CI. On the Linux VM or a machine with a tuner, running gammity as a 
 The kernel's `vidtv` driver (a virtual DVB device) could replace the card for items 2 to 4 with real ioctls. It is not
 in the kernel of the test VM, so this is not set up.
 
+### Unicable on real hardware
+
+Not part of CI, and not done yet: no Unicable hardware was available when this was written, so everything below is
+untested on hardware (the command bytes are covered by unit tests against the formulas of EN 50494 and EN 50607, the
+sequence and the retry by the fake backend). With a Unicable LNB or multiswitch and the user band numbers and
+frequencies from its manual:
+
+1. Configure an adapter with `lnb.unicable` for a transponder you can receive. It locks, the adapter page shows the
+   version, user band, its frequency and the last command, and the signal values are plausible.
+2. Version 1: try both polarisations and both bands (a low band V and a high band H transponder), and position A and
+   B if the ODU has two satellites. Each locks on the right transponder (check the service names).
+3. Version 2 (JESS): the same, and a position above 2 when the ODU has them.
+4. With a PIN set on the user band, a wrong PIN does not lock and the right one does.
+5. Run a `list` or `nit` scan over transponders of both bands and polarisations; every one locks and gives services.
+6. Two adapters on two user bands of the same cable, started at the same moment: both lock, if necessary after a
+   retry (`Retunes` goes up by one or two; see the log for the repeated commands).
+7. Compare the last command shown with a capture of another receiver's command for the same transponder, if possible.
+8. Disconnect the cable and reconnect: the adapter relocks without a restart of the process.
+
 ### Softcam against a real newcamd server
 
 Not part of CI (no server or card is available to the project). On the Linux VM, with a

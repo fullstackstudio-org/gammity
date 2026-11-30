@@ -292,6 +292,20 @@ export interface AdapterStatusInfo {
   state: AdapterRunState;
   /** Sources attached to the adapter (all streams of an adapter share one source). */
   subscribers: number;
+  /** The Unicable setup, for adapters behind a Unicable LNB or multiswitch. */
+  unicable?: AdapterUnicable | null;
+}
+
+/** What an adapter behind a Unicable LNB or multiswitch is doing. */
+export interface AdapterUnicable {
+  /** The last channel change command sent, as hex bytes; `null` before the first one. */
+  last_command?: string | null;
+  /** The user band (SCR) number, from 1. */
+  scr: number;
+  /** The user band frequency in MHz, where the frontend tunes. */
+  user_band_mhz: number;
+  /** 1 (EN 50494) or 2 (EN 50607). */
+  version: number;
 }
 
 /** A stream input that reads from an adapter. */

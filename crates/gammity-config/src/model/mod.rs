@@ -28,7 +28,8 @@ pub use adapter::{
     DiseqcOrder, DvbcTune, Dvbs2Tune, DvbsTune, Dvbt2Tune, DvbtTune, Fec, GuardInterval, Hierarchy,
     IF_MAX_MHZ, IF_MIN_MHZ, Lnb, LnbBands, LnbTone, LnbType, LnbVoltage, PLS_CODE_MAX,
     PidFilterMode, Pilot, Pls, PlsMode, Polarization, Rolloff, SatModulation, TerrModulation,
-    ToneBurst, TransmissionMode, Tune, parse_hex_command,
+    ToneBurst, TransmissionMode, Tune, Unicable, UnicableLetter, UnicablePosition,
+    parse_hex_command,
 };
 pub use auth::{
     ApiToken, Auth, AuthBackend, AuthFormat, AuthMethod, AuthOnError, CountryRules,

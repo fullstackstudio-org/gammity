@@ -191,7 +191,8 @@ with a warning.
 | `budget` | `pid_filter: "off"` |
 | `biss` | `descramble` of the adapter |
 | `ca_pmt_delay` | `ci.ca_delay_s` (at most 60) |
-| `unicable`, `uni_*`, `satip`, `mac`, `virtual` | unsupported |
+| `unicable`, `uni_scr`, `uni_frequency`, `uni_mode`, `uni_pos`, `uni_pin` | `lnb.unicable` (`version`, `scr`, `frequency_mhz`, `position`, `pin`; always with a warning to check the user band number, and `diseqc`, `tone` and LNB sharing are dropped); `unicable` may also be `scr:frequency`; without `uni_scr` and `uni_frequency` it is reported as unsupported |
+| `satip`, `mac`, `virtual` | unsupported |
 | `timeout`, `buffer_size`, `raw_signal`, `log_signal`, `no_event`, `dvb_api_v3` | info: not converted |
 
 ### Softcams (`softcam`, Lua `newcamd`)

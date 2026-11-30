@@ -5279,6 +5279,17 @@
           "default": "universal",
           "description": "LNB type. Default: `universal`."
         },
+        "unicable": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Unicable"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Tune through a Unicable I (EN 50494) or Unicable II / JESS (EN 50607) LNB or multiswitch.\nExclusive with `diseqc`, `voltage` and `tone`."
+        },
         "voltage": {
           "$ref": "#/$defs/LnbVoltage",
           "default": "auto",
@@ -10305,6 +10316,83 @@
         "url"
       ],
       "type": "object"
+    },
+    "Unicable": {
+      "additionalProperties": false,
+      "description": "Unicable (single cable distribution) settings of an adapter.\n\nThe adapter asks the ODU (outdoor unit) to put a transponder on a user band, then tunes to\nthe user band frequency. Untested on hardware.",
+      "properties": {
+        "frequency_mhz": {
+          "description": "The centre frequency of the user band in MHz (from the installation manual).",
+          "format": "double",
+          "type": "number"
+        },
+        "pin": {
+          "description": "The PIN of the user band, 0-255, if the ODU is protected with one.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "position": {
+          "$ref": "#/$defs/UnicablePosition",
+          "description": "The satellite position: `\"a\"` or `\"b\"` (version 1), or 1-64 (version 2; 1 and 2 also\nwork for version 1)."
+        },
+        "scr": {
+          "description": "The user band (SCR) number given to this tuner: 1-8 for version 1, 1-32 for version 2.",
+          "format": "uint8",
+          "maximum": 32,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "version": {
+          "description": "1 for Unicable I (EN 50494), 2 for Unicable II / JESS (EN 50607).",
+          "format": "uint8",
+          "maximum": 2,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "scr",
+        "frequency_mhz",
+        "position"
+      ],
+      "type": "object"
+    },
+    "UnicableLetter": {
+      "description": "Position A or B of a Unicable I ODU.",
+      "oneOf": [
+        {
+          "const": "a",
+          "description": "Position A (number 1).",
+          "type": "string"
+        },
+        {
+          "const": "b",
+          "description": "Position B (number 2).",
+          "type": "string"
+        }
+      ]
+    },
+    "UnicablePosition": {
+      "anyOf": [
+        {
+          "description": "A position number, 1-64.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "$ref": "#/$defs/UnicableLetter",
+          "description": "Position A or B."
+        }
+      ],
+      "description": "The satellite position of a Unicable tuner."
     },
     "UnknownCountry": {
       "description": "What happens to a client whose country is not known: a private or loopback address, an\naddress the GeoIP database does not list, or no GeoIP database at all.",

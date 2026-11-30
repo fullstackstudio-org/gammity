@@ -50,7 +50,9 @@ use crate::{
         band_tunes, is_complete, lcn_map, nit_transponders, orbital_position, same_transponder,
     },
     si::{AdapterServices, CaHook, CaHookContext, CaHookFactory, SiMonitor},
-    status::{AdapterEvent, AdapterEventKind, AdapterStatus, FilterMode, SignalStatus},
+    status::{
+        AdapterEvent, AdapterEventKind, AdapterStatus, FilterMode, SignalStatus, UnicableStatus,
+    },
     time::Sleeper,
     tune::{Action, AdapterState, Failure, Machine, MachineEvent, Timing},
 };
@@ -493,6 +495,13 @@ impl Control {
         abort: Arc<AtomicBool>,
     ) -> Self {
         let timing = Timing::from_adapter(&adapter, env.time_unit);
+        let mut machine = Machine::new(timing, Duration::ZERO);
+        // Two Unicable tuners on one cable must not retry in step.
+        machine.seed(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(0)),
+        );
         Self {
             shared,
             backend: Arc::clone(&env.backend),
@@ -500,7 +509,7 @@ impl Control {
             unit: env.time_unit,
             prepared: prepare(&adapter),
             adapter,
-            machine: Machine::new(timing, Duration::ZERO),
+            machine,
             origin: Instant::now(),
             tuner: None,
             rx,
@@ -556,6 +565,7 @@ impl Control {
                 self.machine
                     .set_timing(Timing::from_adapter(&adapter, self.unit));
                 self.adapter = adapter;
+                self.publish_unicable(false);
                 match change {
                     AdapterChange::Retune => self.machine.retune(now, "config changed"),
                     AdapterChange::Restart => self.machine.restart(now, "config changed"),
@@ -695,6 +705,7 @@ impl Control {
         let now = self.origin.elapsed();
         match result {
             Ok(true) => {
+                self.publish_unicable(true);
                 // Data of the previous tune still in flight in the pump does not count for this
                 // one, and after a scan the streams get the bus back only now that the device
                 // is on the configured transponder again (the flag is cleared after the
@@ -717,6 +728,33 @@ impl Control {
                 self.machine.on_failure(now, &Failure::of(&err));
             }
         }
+    }
+
+    /// Shows the Unicable setup in the status: the user band always, the last command once it
+    /// was sent (`sent`) and as long as the setup did not change.
+    fn publish_unicable(&self, sent: bool) {
+        let plan = self.prepared.as_ref().ok().and_then(|p| p.unicable);
+        self.shared.update(|s| {
+            let next = plan.map(|p| {
+                let last_command = if sent {
+                    Some(p.command_hex())
+                } else {
+                    s.unicable
+                        .as_ref()
+                        .filter(|u| u.scr == p.scr && u.version == p.version)
+                        .and_then(|u| u.last_command.clone())
+                };
+                UnicableStatus {
+                    version: p.version,
+                    scr: p.scr,
+                    user_band_mhz: f64::from(p.user_band_khz) / 1000.0,
+                    last_command,
+                }
+            });
+            let changed = s.unicable != next;
+            s.unicable = next;
+            changed
+        });
     }
 
     fn read_status(&mut self, with_signal: bool) {

@@ -7,6 +7,16 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Added
+
+- Unicable I (EN 50494) and Unicable II / JESS (EN 50607): `adapters[].lnb.unicable` (`version`, `scr`,
+  `frequency_mhz` of the user band, `position`, optional `pin`) tunes through a single-cable LNB or multiswitch. The
+  adapter sends the channel change command (18 V, command, 13 V), then tunes to the user band frequency with the
+  tone off, on every tune, retune and scan step; a tune without lock is repeated up to five times after a random
+  50-500 ms delay (collisions on the shared cable) before the normal failure handling. The adapter status and
+  dashboard show the version, user band, its frequency and the last command. The fake backend can simulate
+  collisions (`unicable_collisions`). The Astra import converts `unicable` and `uni_*`. Untested on hardware.
+
 ## [0.3.0] - 2026-11-30
 
 ### Added

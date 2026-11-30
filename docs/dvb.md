@@ -29,8 +29,8 @@ Everything is configured in the config file or in the dashboard (Adapters); the 
 | `dvbt2` | DVB-T2 | As DVB-T, plus `plp_id` to pick a physical layer pipe. |
 | `dvbc` | DVB-C | Cable. `symbol_rate`, `modulation`, and `annex` (`a`, the default, `b` or `c`). |
 
-LNB and DiSEqC settings only apply to the satellite systems; the other systems reject them. Unicable (EN 50494)
-and T2-MI are not supported.
+LNB, DiSEqC and Unicable settings only apply to the satellite systems; the other systems reject them. T2-MI is not
+supported.
 
 ## Configuration
 
@@ -62,6 +62,54 @@ band), `on` or `off`.
 (`uncommitted_first` by default), `tone_burst` (`a` or `b`) is the older mini-DiSEqC, `repeats` (0 to 3) repeats
 each command, and `raw` lists hex strings of 3 to 6 bytes (such as `"E0 10 38 F0"`) that are sent as given instead of
 the computed commands. Raw commands reach your switches exactly as written, so check them before you use them.
+
+### Unicable (single cable)
+
+Unicable I (EN 50494) and Unicable II / JESS (EN 50607) put several tuners on one cable. The tuner does not tune to
+the transponder: it sends a channel change command to the outdoor unit (ODU), which moves the transponder to the
+tuner's own *user band*, and the tuner then tunes to the centre frequency of that band. Configure the section
+`lnb.unicable` with the numbers from the installation manual of the LNB or multiswitch:
+
+```json
+{
+  "id": "sat1",
+  "tune": { "system": "dvbs2", "frequency_mhz": 11778, "polarization": "v", "symbol_rate": 27500 },
+  "lnb": {
+    "unicable": { "version": 1, "scr": 2, "frequency_mhz": 1420, "position": "a" }
+  }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `version` | `1` for EN 50494 (8 user bands, 2 positions), `2` for EN 50607 (32 user bands, 64 positions). |
+| `scr` | The user band number given to this tuner, counted from 1 (1-8, or 1-32 for version 2). Each tuner on the cable needs its own. |
+| `frequency_mhz` | The centre frequency of that user band in MHz. |
+| `position` | The satellite position: `"a"` or `"b"` (version 1; 1 and 2 also work), 1-64 for version 2. |
+| `pin` | The PIN of the user band, 0-255, when the ODU is protected with one. |
+
+The transponder is still configured as the real downlink (`tune.frequency_mhz`, `polarization`, `symbol_rate`); the LNB
+local oscillators of `lnb` (universal by default) give the intermediate frequency that goes into the command. Unicable
+cannot be combined with `diseqc`, `lnb.voltage` or `lnb.tone`: gammity sets the voltage and the tone itself.
+
+On every tune (and every retune and every step of a scan) gammity sends: tone off, 18 V, a pause of 15 ms, the channel
+change command, a pause of 50 ms, 13 V, then tunes to the user band frequency with the tone off. The commands are
+
+- version 1: `E0 10 5A d1 d2` (with a PIN `E0 10 5C d1 d2 pin`), `d1` = user band (3 bits) | position | polarisation
+  (1 = horizontal) | band (1 = high) | the two top bits of the tuning word, `d2` = the low 8 bits, and the tuning
+  word is `round((intermediate frequency + user band frequency) / 4 MHz) - 350`;
+- version 2: `70 d1 d2 d3` (with a PIN `71 d1 d2 d3 pin`), `d1` = user band (5 bits) | the top 3 bits of the tuning
+  word, `d2` = the low 8 bits, `d3` = position (6 bits) | polarisation | band, and the tuning word is the
+  intermediate frequency in MHz minus 100.
+
+Several tuners share the cable, and two of them can send at the same moment. When a tune does not lock within two
+seconds, gammity sends the command again after a random delay of 50 to 500 ms, up to five times, before the normal
+lock timeout, backoff and restart handling starts. The adapter page shows the version, the user band (SCR), its
+frequency and the last command that was sent (`status.unicable` in the API).
+
+An intermediate frequency of 2148-2150 MHz does not fit the version 2 tuning word (it stops at 2147) and is refused.
+Unicable has only been tested against the standards' formulas and on the fake backend: it is **untested on
+hardware**. The checklist in [testing.md](testing.md#unicable-on-real-hardware) lists what to try.
 
 ### DVB-T2 with a PLP
 
@@ -123,7 +171,7 @@ the rest out to let the frontend detect them. Use `plp_id` for a multiplex with 
 | `device_path` | none | Stable sysfs path of the card (see "Hardware notes"). When set, it decides `adapter` at start-up. |
 | `type` | `linux` | `linux` (a frontend of the Linux DVB API) or `ci` (an external CI card fed by a multiplex, see [cas.md](cas.md#external-ci-card-type-ci)). |
 | `tune` | required (`linux`) | What to tune to, keyed by `system`. Not allowed on `ci` adapters. |
-| `lnb`, `diseqc` | universal LNB, none | Satellite systems only. |
+| `lnb`, `diseqc` | universal LNB, none | Satellite systems only. `lnb.unicable` is for a single-cable LNB or multiswitch (see "Unicable"). |
 | `pid_filter` | `auto` | See below. |
 | `max_filters` | `64` | Most PID filters to open before falling back to the whole stream. |
 | `lock_timeout_s` | `10` | Seconds to wait for lock after a tune before the adapter counts as not locked. |
