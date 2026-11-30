@@ -28,6 +28,7 @@ mod modulator;
 mod monitoring;
 mod rtmp;
 mod simulcrypt;
+mod subscribers;
 mod ui;
 
 /// Longest list of ids a "does not exist" problem still spells out.
@@ -337,6 +338,7 @@ impl Validator {
         self.softcams(c);
         self.streams(c);
         self.packages(c);
+        self.subscribers(c);
         self.multiplexes(c);
         self.ui(c);
         self.outputs_across_streams(c);

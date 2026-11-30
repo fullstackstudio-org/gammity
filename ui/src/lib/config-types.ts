@@ -1526,6 +1526,9 @@ export interface OnDemand {
   idle_timeout_s?: number;
 }
 
+/** What to do with a connection beyond a subscriber's `max_connections`. */
+export type OnLimit = "deny" | "kick_oldest";
+
 /** What to do with the data of an encrypted packet when no control word is available. */
 export type OnMissingKey = "drop" | "pass";
 
@@ -2337,6 +2340,22 @@ export interface StreamQuality {
   video?: VideoCheck | null;
   /** PID of the video to check. Default: the first video of the program. */
   video_pid?: number | null;
+}
+
+/** Subscribers (Xtream "lines"): accounts with a password, an expiry, a connection limit and
+ * packages. They are kept in `<data_dir>/subscribers/` and managed through the API; this
+ * section only switches the feature on and sets how it behaves. */
+export interface SubscribersConfig {
+  /** Open the subscriber store. Off by default. */
+  enabled?: boolean;
+  /** What happens when a subscriber at the connection limit opens one more connection:
+   * `deny` refuses the new one, `kick_oldest` closes the oldest and admits the new one. */
+  on_limit?: OnLimit;
+  /** Seconds between re-checks of a running subscriber session, so that disabling,
+   * expiry or a changed address rule closes it. */
+  recheck_s?: number;
+  /** Hours a trial subscriber runs when it is created without an explicit expiry. */
+  trial_hours?: number;
 }
 
 /** The long form of [`Subtitles`]. */

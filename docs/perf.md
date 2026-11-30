@@ -202,3 +202,23 @@ What the numbers mean:
 
 With the defaults (`keyframes` + `loudness`) one core of this 2011 machine monitors about five HD streams; a
 current CPU is several times faster per core, and the ffmpeg start-up cost shrinks with it.
+
+## Subscriber store (AD-30)
+
+100,000 subscribers (two packages, an expiry and one address rule each), release profile,
+`cargo test -p gammity-api --release --lib -- --ignored subscriber_store_perf --nocapture`
+(`crates/gammity-api/src/subscribers/store_tests.rs`). Measured 2026-11-30 on the test VM (Xeon E7-4870, 8 vCPU,
+LVM on SSD, shared with other builds at the time) and on an Apple M5 Max.
+
+| | Test VM | Apple M5 Max |
+|---|---:|---:|
+| Load (snapshot of 23 MB) | 0.78 s | 0.06 s |
+| Lookup by username | 476 ns | 27 ns |
+| Lookup by id | 140 ns | 94 ns |
+| One update (median of 20, includes `fdatasync`) | 94 µs | (macOS `F_FULLFSYNC`, not representative) |
+| Compaction (snapshot written, log emptied) | 1.35 s | |
+| Create 100,000 in bulks of 10,000 (each bulk is one log write and one sync) | 4.8 s | 0.56 s |
+
+The targets (load under 2 s, lookup under 1 µs, a mutation under 5 ms) are met. A compaction runs on the
+writer thread after 5,000 log lines or 8 MiB: mutations that arrive meanwhile wait for it (reads do not), so at
+100,000 subscribers roughly one mutation in 5,000 takes about a second longer.

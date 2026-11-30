@@ -9,6 +9,11 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Subscriber store (first part of subscribers and Xtream): `"subscribers": { "enabled": true }` opens a store of
+  subscriber accounts in `<data_dir>/subscribers/` (a snapshot plus an append log, files mode 0600, every change synced
+  before it is acknowledged, an interrupted write is dropped on the next start). `on_limit`, `recheck_s` and
+  `trial_hours` set how connection limits, re-checks and trials will behave. Managing subscribers and using them for
+  access follow in the next releases.
 - AES-128 encryption of HLS outputs: `"encryption": { "method": "aes-128", "rotate_s": 3600 }` on an `hls` output
   encrypts every TS segment, or every fMP4 media segment, once when it is made (AES-128-CBC, PKCS#7, the media
   sequence number as IV) and keeps only the ciphertext; init and WebVTT segments stay clear. Keys rotate by time
