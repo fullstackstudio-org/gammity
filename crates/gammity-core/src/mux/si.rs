@@ -47,6 +47,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::time_offset::{TotOffset, TotSpec, local_time_offset_entry};
 use arc_swap::ArcSwap;
 use gammity_ts::descriptor::{
     LcnEntry, LcnLayout, LocalTimeOffsetEntry, ServiceDescriptor, ServiceListEntry,
@@ -1019,48 +1020,19 @@ fn transport_stream(
     })
 }
 
-/// The local time offset entry of `tot` at `unix`: the current offset of the IANA zone, the
-/// next change and the offset after it (no change: the current time and the same offset).
+/// The local time offset entry of `tot` at `unix`, see [`local_time_offset_entry`].
 fn local_time_offset(
     tot: &MuxTot,
     unix: i64,
     utc: UtcTime,
     mux: &str,
 ) -> Option<LocalTimeOffsetEntry> {
-    let tz = match jiff::tz::TimeZone::get(&tot.timezone) {
-        Ok(tz) => tz,
-        Err(e) => {
-            tracing::warn!(mux, timezone = %tot.timezone, error = %e, "unknown time zone; no TOT");
-            return None;
-        }
-    };
-    let now = jiff::Timestamp::from_second(unix).ok()?;
-    let minutes = |secs: i32| -> i32 { secs / 60 };
-    let current = minutes(tz.to_offset(now).seconds());
-    let (change, next) = tz
-        .following(now)
-        .next()
-        .and_then(|t| {
-            let at = UtcTime::from_unix(t.timestamp().as_second())?;
-            Some((at, minutes(t.offset().seconds())))
-        })
-        .unwrap_or((utc, current));
-    let negative = current < 0;
-    if next != 0 && (next < 0) != negative && current != 0 {
-        tracing::warn!(
-            mux,
-            "local time offset changes sign; the next offset is approximate"
-        );
-    }
-    let magnitude = |m: i32| u16::try_from(m.unsigned_abs()).unwrap_or(u16::MAX);
-    Some(LocalTimeOffsetEntry {
+    let spec = TotSpec {
         country: tot.country,
-        region_id: tot.region_id & 0x3F,
-        negative,
-        offset_minutes: magnitude(current),
-        time_of_change: change,
-        next_offset_minutes: magnitude(next),
-    })
+        region_id: tot.region_id,
+        offset: TotOffset::Zone(tot.timezone.clone()),
+    };
+    local_time_offset_entry(&spec, unix, utc, mux)
 }
 
 impl SiSource for MuxSi {

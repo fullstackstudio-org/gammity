@@ -7,6 +7,14 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Added
+
+- TOT generation per stream: `processing.psi.tot` (`country`, `region_id`, `offset`, `timezone`) sends a TOT with a
+  local time offset descriptor next to the generated TDT, with the same 5 s interval. `offset: "auto"` (default)
+  follows an IANA `timezone` including the next daylight saving change; a fixed offset such as `+01:00` is sent as
+  is. It needs `processing.psi.tdt: "generate"`. Receivers that take their local time from the TOT no longer show
+  UTC after a migration from Astra's EIT helper (`[tdt-tot]`). See docs/epg.md and docs/astra-migration.md.
+
 ## [0.3.0] - 2026-11-30
 
 ### Added

@@ -93,6 +93,59 @@ export interface ApiToken {
 /** How the audio is checked. */
 export type AudioCheck = "off" | "silence" | "loudness";
 
+/** Audio codec of an output track. */
+export type AudioCodec = "copy" | "aac" | "mp2" | "opus" | "ac3" | "eac3" | "alaw" | "mulaw";
+
+/** EBU R128 loudness normalisation (single pass). */
+export interface AudioLoudness {
+  /** Target loudness range in LU. Default: 7. */
+  range_lu?: number | null;
+  /** Target integrated loudness in LUFS. Default: -23. */
+  target_lufs?: number | null;
+  /** True-peak ceiling in dBTP. Default: -1. */
+  true_peak_db?: number | null;
+}
+
+/** How one audio track is encoded. */
+export interface AudioProfile {
+  /** Bitrate in kbit/s. Default: 128 per stereo track (a codec default otherwise). */
+  bitrate_kbps?: number | null;
+  /** Number of channels (1 to 8); exclusive with `layout`. */
+  channels?: number | null;
+  /** Output codec. Default: `aac`. */
+  codec?: AudioCodec | null;
+  /** Channel layout; exclusive with `channels`. */
+  layout?: ChannelLayout | null;
+  /** Loudness normalisation. */
+  loudness?: AudioLoudness | null;
+  /** Sample rate in Hz: 8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000 or 96000.
+   * Default: 48000. */
+  sample_rate?: number | null;
+  /** Turn every channel of the track into its own mono track. */
+  split_channels?: boolean | null;
+  /** Gain as a factor (1 = unchanged); exclusive with `volume_db`. */
+  volume?: number | null;
+  /** Gain in dB; exclusive with `volume`. */
+  volume_db?: number | null;
+}
+
+/** One entry of `audio_tracks[]` (AD-63): which source track and how to encode it. */
+export interface AudioTrack {
+  /** How to encode it. Default: the `audio` of the transcoder. */
+  audio?: AudioProfile | null;
+  /** Select the source track by its position among the audio tracks, from 0. */
+  index?: number | null;
+  /** Select the source tracks with this language (ISO 639-2, three letters). */
+  language?: string | null;
+  /** Language written on the output track. Default: the language of the source track. */
+  out_language?: string | null;
+  /** PID of the output track. Default: derived deterministically, so a restart never
+   * renumbers a rendition. */
+  out_pid?: number | null;
+  /** Select the source track with this PID. */
+  pid?: number | null;
+}
+
 /** `settings.audit`: the audit log of configuration changes, logins and operator actions.
  * Read with `GET /api/v1/audit` (administrators only); secrets never enter the log. */
 export interface AuditSettings {
@@ -310,6 +363,52 @@ export interface BlackCheck {
   threshold?: number | null;
 }
 
+/** Text, clock or subtitles burned into the picture. gammity renders the overlay itself and
+ * gives it to ffmpeg as a second input (AD-62). */
+export interface Burn {
+  /** A box behind the text. */
+  box?: BurnBox | null;
+  /** Text colour as `#rrggbb`. Default: `#ffffff`. */
+  color?: string | null;
+  /** Font file below `<data_dir>/fonts/`. Default: the font that comes with gammity. */
+  font?: string | null;
+  /** Clock format with `%H %M %S %Y %m %d %y %e %j %a %A %b %B %p %I %Z %z %%` (`type: "time"`).
+   * Default: `%H:%M:%S`. */
+  format?: string | null;
+  /** Name that `PUT /api/v1/transcoders/{id}/burn/{name}` changes at runtime; unique within
+   * the list. Lowercase letters, digits, `_` and `-`. */
+  name?: string | null;
+  /** Distance from the edge. Default: 0, 0. */
+  offset?: Offset | null;
+  /** Where the text sits. Default: `bottom`. */
+  position?: Position | null;
+  /** Text height in pixels of a 1080-line picture (scaled for other sizes). Default: 36. */
+  size?: number | null;
+  /** The text (`type: "text"`). */
+  text?: string | null;
+  /** Time zone of the clock: `utc`, `local` or an IANA name such as `Europe/Amsterdam`
+   * (`type: "time"`). Default: `local`. */
+  timezone?: string | null;
+  /** Which subtitles to show (`type: "subtitles"`): `auto` (the first track) or a language code
+   * of three lowercase letters. Default: `auto`. */
+  track?: string | null;
+  /** What to show. */
+  type: BurnKind;
+}
+
+/** A box drawn behind a burned-in text. */
+export interface BurnBox {
+  /** Colour as `#rrggbb`. Default: `#000000`. */
+  color?: string | null;
+  /** Opacity from 0 to 1. Default: 0.5. */
+  opacity?: number | null;
+  /** Space between the text and the edge of the box, in pixels. Default: 4. */
+  padding?: number | null;
+}
+
+/** What a burn-in shows. */
+export type BurnKind = "text" | "time" | "subtitles";
+
 /** What to do with the CA signalling (CA descriptors, ECM, EMM, CAT) of a stream. */
 export type CaMode = "auto" | "strip" | "pass";
 
@@ -346,6 +445,9 @@ export interface Cas {
 /** What a Simulcrypt service does when no ECM can be had (CAS-AD-9). */
 export type CasFail = "closed" | "open";
 
+/** Channel layout of an output track (downmix and upmix are explicit). */
+export type ChannelLayout = "mono" | "stereo" | "5.1" | "7.1";
+
 /** The TS device node of a CI card (driver dependent, unconfirmed without hardware). */
 export type CiTsNode = "ci" | "sec";
 
@@ -367,6 +469,9 @@ export interface ConfigHistorySettings {
 /** Terrestrial constellation. */
 export type Constellation = "qpsk" | "16qam" | "64qam";
 
+/** The marker value `"copy"`. */
+export type CopyMarker = "copy";
+
 /** Country rules of a policy or a package, by ISO 3166-1 alpha-2 code in upper case. A
  * client whose country is in `deny` is refused (wins); when `allow` is not empty the client's
  * country must be in it. A client with an unknown country follows `unknown` alone. */
@@ -379,8 +484,29 @@ export interface CountryRules {
   unknown?: UnknownCountry;
 }
 
+/** Crop applied after decoding, in pixels of the source picture. */
+export interface Crop {
+  /** Height of the kept area. */
+  height: number;
+  /** Width of the kept area. */
+  width: number;
+  /** Left edge of the kept area. */
+  x: number;
+  /** Top edge of the kept area. */
+  y: number;
+}
+
 /** How a DASH output carries SCTE-35 ad cues. */
 export type DashAdMarkers = "none" | "event_stream";
+
+/** Where the source is decoded. */
+export type DecodeMode = "auto" | "hw" | "sw";
+
+/** Deinterlacing of interlaced sources. */
+export type Deinterlace = "off" | "on" | "adaptive" | "auto";
+
+/** Output rate of the deinterlacer. */
+export type DeinterlaceRate = "frame" | "field";
 
 /** A delivery system descriptor. The `type` key selects the variant; ranges follow
  * ETSI EN 300 468. */
@@ -903,6 +1029,9 @@ export type FecInner = "auto" | "1/2" | "2/3" | "3/4" | "5/6" | "7/8" | "8/9" | 
 /** Pacing of a file input. */
 export type FilePace = "pcr";
 
+/** A frame rate: a whole number such as 25, or an exact rational string such as "30000/1001". */
+export type Fps = number | string;
+
 /** Frozen picture detection. */
 export interface FreezeCheck {
   /** Seconds of an unchanged picture before it is reported. Default: 5. */
@@ -917,6 +1046,18 @@ export interface GeoIpSettings {
    * relative path is resolved against the directory of the config file. The file is read into
    * memory and read again when it changes (checked every 10 minutes and on every config reload). */
   database?: string | null;
+}
+
+/** A GPU limit and switch (`settings.transcoding.gpus[]`). */
+export interface GpuLimit {
+  /** The device: an index (`0`) or a render node (`/dev/dri/renderD128`). */
+  device: string;
+  /** Disabled devices are never used. Default: true. */
+  enabled?: boolean;
+  /** Most video memory gammity uses on it, in MiB. Default: what the probe finds. */
+  max_memory_mb?: number | null;
+  /** Most encode/decode sessions gammity starts on it. Default: what the probe finds. */
+  max_sessions?: number | null;
 }
 
 /** OFDM guard interval. */
@@ -984,6 +1125,9 @@ export interface HttpConfig {
   /** Networks whose `X-Forwarded-For` header is trusted. */
   trusted_proxies?: Cidr[];
 }
+
+/** Hardware family of the video pipeline. */
+export type HwKind = "auto" | "none" | "nvenc" | "qsv" | "vaapi" | "amf";
 
 /** Audio codec of the silent track of an image input. */
 export type ImageAudioCodec = "mp2" | "aac";
@@ -1267,7 +1411,26 @@ export type Input = {
   /** Seconds without data before the input counts as failed. */
   timeout_s?: number | null;
   type: "stream";
+} | {
+  /** Disabled inputs are ignored. */
+  enabled?: boolean;
+  /** Input id, unique within the stream. */
+  id: string;
+  /** Program number to select from a multi-program source. */
+  pnr?: number | null;
+  /** Failover priority, 1 = highest. Default: the position in the stream's input list. */
+  priority?: number | null;
+  /** Id of the rendition of that transcoder. */
+  rendition: string;
+  /** Seconds without data before the input counts as failed. Default: 5. */
+  timeout_s?: number | null;
+  /** Id of the transcoder (`transcoders[]`). */
+  transcoder: string;
+  type: "transcode";
 };
+
+/** Interlaced output. */
+export type Interlace = "tff" | "bff" | "mbaff";
 
 /** Which languages to keep, most preferred first. */
 export interface Languages {
@@ -1358,6 +1521,23 @@ export interface Logging {
   /** Optional syslog destination (RFC 5424). */
   syslog?: Syslog | null;
 }
+
+/** A logo: a PNG with alpha from `<data_dir>/overlays/`. */
+export interface Logo {
+  /** File name or relative path below `<data_dir>/overlays/`. */
+  file: string;
+  /** Distance from the edge. Default: 0, 0. */
+  offset?: Offset | null;
+  /** Opacity from 0 (invisible) to 1 (the PNG as it is). Default: 1. */
+  opacity?: number | null;
+  /** Where the logo sits. Default: `top_right`. */
+  position?: Position | null;
+  /** Before or after scaling. Default: `after_resize`. */
+  when?: LogoWhen | null;
+}
+
+/** When a logo is applied relative to scaling. */
+export type LogoWhen = "before_resize" | "after_resize";
 
 /** Loudness check (EBU R128, only with `audio: loudness`). */
 export interface LoudnessCheck {
@@ -1536,6 +1716,14 @@ export type NitMode = "generate" | "off";
 /** Which transport streams the NIT lists. */
 export type NitScope = "network" | "self";
 
+/** Distance from the edge the position names, in pixels of the output picture. */
+export interface Offset {
+  /** Horizontal distance. */
+  x?: number;
+  /** Vertical distance. */
+  y?: number;
+}
+
 /** What to do when every input has failed. */
 export type OnAllFailed = "keep_last" | "stop";
 
@@ -1544,6 +1732,9 @@ export interface OnDemand {
   /** Stop the stream after this many seconds without viewers. */
   idle_timeout_s?: number;
 }
+
+/** What happens to renditions that do not fit on the GPUs. */
+export type OnFull = "cpu" | "split" | "fail";
 
 /** What to do with the data of an encrypted packet when no control word is available. */
 export type OnMissingKey = "drop" | "pass";
@@ -1817,6 +2008,9 @@ export interface Package {
 /** Pass or drop a table. */
 export type PassDrop = "pass" | "drop";
 
+/** Copy or drop a kind of ancillary track. */
+export type PassThrough = "copy" | "drop";
+
 /** How hardware PID filters are used. */
 export type PidFilterMode = "auto" | "on" | "off";
 
@@ -1839,6 +2033,9 @@ export type PidSelector = number | string;
 
 /** Pilot symbols. */
 export type Pilot = "auto" | "on" | "off";
+
+/** Pixel format of the encoder input: 8 or 10 bits. */
+export type PixFmt = "yuv420p" | "nv12" | "yuv420p10le" | "p010le";
 
 /** Access policy for stream delivery. */
 export interface PlayPolicy {
@@ -1901,6 +2098,9 @@ export type Polarization = "h" | "v" | "l" | "r";
 
 /** Satellite polarization. */
 export type Polarization2 = "horizontal" | "vertical" | "left" | "right";
+
+/** Where a logo or a text is placed on the picture. */
+export type Position = "top_left" | "top" | "top_right" | "left" | "center" | "right" | "bottom_left" | "bottom" | "bottom_right";
 
 /** When preview images are produced. */
 export type PreviewMode = "disabled" | "on_demand" | "enabled";
@@ -1970,6 +2170,9 @@ export interface Psi {
   sdt_interval_ms?: number;
   /** TDT/TOT handling. Default: `pass`. */
   tdt?: TdtMode;
+  /** TOT generated next to the TDT, with the same interval. Needs `tdt: "generate"`. Without
+   * it only a TDT is sent. Replaces the `[tdt-tot]` country/offset of an Astra EIT helper. */
+  tot?: StreamTot | null;
 }
 
 /** Whether PSI is rebuilt or passed through. */
@@ -1995,6 +2198,23 @@ export interface QualityDefaults {
   /** How the picture is checked. Default: `keyframes`. */
   video?: VideoCheck;
 }
+
+/** Rate control. */
+export type RateControl = "cbr" | "vbr" | "crf";
+
+/** One output of a transcoder: a rendition of the ladder. */
+export interface Rendition {
+  /** Audio of this rendition; replaces the `audio` of the transcoder. */
+  audio?: AudioProfile | null;
+  /** Rendition id, unique within the transcoder; `transcode` inputs name it. Lowercase letters,
+   * digits, `_` and `-`. */
+  id: string;
+  /** The video: `"copy"` or an encoder setup. */
+  video: Video;
+}
+
+/** How the picture is fitted to `width` x `height`. */
+export type Resize = "scale" | "fit" | "crop";
 
 /** Role of a user or API token. */
 export type Role = "admin" | "operator" | "observer" | "stream";
@@ -2163,6 +2383,8 @@ export interface Settings {
   subtitles?: SubtitleSettings;
   /** Number of tokio worker threads. Default: the number of CPU cores. */
   threads?: number | null;
+  /** Transcoding on this node: the process limit, the nice value and the GPU limits. */
+  transcoding?: TranscodingSettings;
   /** UDP outputs without `cbr_kbps` send at most one batch of datagrams per this many
    * milliseconds (one `sendmmsg` call on Linux); chunks arriving in between wait for the
    * end of the window. `0` sends every chunk at once. Applies live. */
@@ -2365,6 +2587,22 @@ export interface StreamQuality {
   video_pid?: number | null;
 }
 
+/** The TOT (time offset table) that gammity generates next to a generated TDT. It carries one
+ * `local_time_offset_descriptor` (EN 300 468 section 5.2.6). */
+export interface StreamTot {
+  /** ISO 3166-1 alpha-3 country code, for example `NLD`. */
+  country: string;
+  /** `auto` derives the current offset, the next daylight saving change and the offset after
+   * it from `timezone`. A fixed offset such as `+01:00` or `-03:30` is sent as is, without
+   * a change. Default: `auto`. */
+  offset?: string;
+  /** `country_region_id` (0..=63). Default: 0. */
+  region_id?: number;
+  /** IANA time zone, for example `Europe/Amsterdam`. Required with `offset: "auto"`, not
+   * allowed with a fixed offset. */
+  timezone?: string | null;
+}
+
 /** The long form of [`Subtitles`]. */
 export interface SubtitleConfig {
   /** Output formats; each at most once. Default: `["webvtt"]`. An empty list turns
@@ -2501,6 +2739,115 @@ export type TokenFormat = "gammity" | "md5_secret_path_expiry" | "nginx_secure_l
 /** Tone burst position. */
 export type ToneBurst = "a" | "b";
 
+/** A reusable set of transcoder settings that `transcoders[].profile` points at. */
+export interface TranscodeProfile {
+  /** Default audio encoding. Default: AAC 128 kbit/s at 48 kHz. */
+  audio?: AudioProfile | null;
+  /** Explicit mapping of audio tracks. Default: every source track with `audio`. */
+  audio_tracks?: AudioTrack[];
+  /** Burn-ins for every rendition that does not set its own. */
+  burn?: Burn[];
+  /** Crop after decoding. */
+  crop?: Crop | null;
+  /** Data tracks such as SCTE-35. Default: `copy`. */
+  data?: PassThrough | null;
+  /** Where the source is decoded. Default: `auto`. */
+  decode?: DecodeMode | null;
+  /** Deinterlacing. Default: `auto`. */
+  deinterlace?: Deinterlace | null;
+  /** Output rate of the deinterlacer. Default: `frame`. */
+  deinterlace_rate?: DeinterlaceRate | null;
+  /** Free text for people. */
+  description?: string | null;
+  /** GPU: `auto`, an index (`0`) or a render node (`/dev/dri/renderD128`). Default: `auto`. */
+  device?: string | null;
+  /** Frame rate for every rendition that does not set its own. */
+  fps?: Fps | null;
+  /** Keyframe interval in frames; exclusive with `gop_s`. */
+  gop_frames?: number | null;
+  /** Keyframe interval in seconds on the source timeline; exclusive with `gop_frames`.
+   * Default: 2. */
+  gop_s?: number | null;
+  /** Hardware pipeline. Default: `auto`. */
+  hw?: HwKind | null;
+  /** Profile id; lowercase letters, digits, `_` and `-`. */
+  id: string;
+  /** Logo for every rendition that does not set its own. */
+  logo?: Logo | null;
+  /** What to do with renditions that do not fit on the GPUs. Default: `cpu`. */
+  on_full?: OnFull | null;
+  /** Open GOPs (software encoders only, not in a ladder that feeds `variants`).
+   * Default: closed. */
+  open_gop?: boolean | null;
+  /** The ladder. When set it replaces the renditions of the profile. */
+  renditions?: Rendition[];
+  /** Teletext and DVB subtitle tracks. Default: `copy`. */
+  subtitles?: PassThrough | null;
+}
+
+/** A transcoder: one ffmpeg process that decodes a stream once and encodes all its
+ * renditions (AD-34). Each rendition becomes a normal stream through a `transcode`
+ * input. */
+export interface Transcoder {
+  /** Default audio encoding. Default: AAC 128 kbit/s at 48 kHz. */
+  audio?: AudioProfile | null;
+  /** Explicit mapping of audio tracks. Default: every source track with `audio`. */
+  audio_tracks?: AudioTrack[];
+  /** Burn-ins for every rendition that does not set its own. */
+  burn?: Burn[];
+  /** Crop after decoding. */
+  crop?: Crop | null;
+  /** Data tracks such as SCTE-35. Default: `copy`. */
+  data?: PassThrough | null;
+  /** Where the source is decoded. Default: `auto`. */
+  decode?: DecodeMode | null;
+  /** Deinterlacing. Default: `auto`. */
+  deinterlace?: Deinterlace | null;
+  /** Output rate of the deinterlacer. Default: `frame`. */
+  deinterlace_rate?: DeinterlaceRate | null;
+  /** GPU: `auto`, an index (`0`) or a render node (`/dev/dri/renderD128`). Default: `auto`. */
+  device?: string | null;
+  /** Disabled transcoders never run. */
+  enabled?: boolean;
+  /** Frame rate for every rendition that does not set its own. */
+  fps?: Fps | null;
+  /** Keyframe interval in frames; exclusive with `gop_s`. */
+  gop_frames?: number | null;
+  /** Keyframe interval in seconds on the source timeline; exclusive with `gop_frames`.
+   * Default: 2. */
+  gop_s?: number | null;
+  /** Hardware pipeline. Default: `auto`. */
+  hw?: HwKind | null;
+  /** Transcoder id; lowercase letters, digits, `_` and `-`. */
+  id: string;
+  /** Logo for every rendition that does not set its own. */
+  logo?: Logo | null;
+  /** What to do with renditions that do not fit on the GPUs. Default: `cpu`. */
+  on_full?: OnFull | null;
+  /** Open GOPs (software encoders only, not in a ladder that feeds `variants`).
+   * Default: closed. */
+  open_gop?: boolean | null;
+  /** Id of a `transcode_profiles[]` entry that supplies every field this transcoder
+   * does not set itself. */
+  profile?: string | null;
+  /** The ladder. When set it replaces the renditions of the profile. */
+  renditions?: Rendition[];
+  /** Id of the stream whose output is transcoded. */
+  source: string;
+  /** Teletext and DVB subtitle tracks. Default: `copy`. */
+  subtitles?: PassThrough | null;
+}
+
+/** `settings.transcoding`. */
+export interface TranscodingSettings {
+  /** Limits and switches per GPU. A GPU without an entry gets the limits the probe finds. */
+  gpus?: GpuLimit[];
+  /** Most ffmpeg processes at the same time on this node. */
+  max_processes?: number;
+  /** Nice value of the ffmpeg processes (0 to 19; higher gives way to other work). */
+  nice?: number;
+}
+
 /** OFDM transmission mode. */
 export type TransmissionMode = "auto" | "1k" | "2k" | "4k" | "8k" | "16k" | "32k";
 
@@ -2631,8 +2978,70 @@ export interface User {
   role: Role;
 }
 
+/** Video of one rendition: `"copy"` or an encoder setup. */
+export type Video = CopyMarker | VideoEncode;
+
 /** How the picture is checked. */
 export type VideoCheck = "off" | "keyframes" | "full";
+
+/** Video codec of a rendition. */
+export type VideoCodec = "h264" | "hevc" | "mpeg2" | "av1";
+
+/** The encoder setup of a rendition. */
+export interface VideoEncode {
+  /** Consecutive B-frames. */
+  b_frames?: number | null;
+  /** Fill colour of `resize: "fit"` as `#rrggbb`. Default: `#000000`. */
+  background?: string | null;
+  /** Target bitrate in kbit/s. */
+  bitrate_kbps?: number | null;
+  /** Size of the rate-control buffer in milliseconds of `max_bitrate_kbps` (or
+   * `bitrate_kbps`). Default: 2000. */
+  buffer_ms?: number | null;
+  /** Burn-ins for this rendition; when set they replace those of the transcoder. */
+  burn?: Burn[];
+  /** Output codec. */
+  codec: VideoCodec;
+  /** Constant rate factor (`rc: "crf"`): 0 to 51 for H.264 and HEVC, 0 to 63 for AV1. */
+  crf?: number | null;
+  /** Display aspect ratio `N:D` of the output; exclusive with `sar`. */
+  dar?: string | null;
+  /** Private options of the encoder, passed as separate arguments scoped to this output
+   * stream. Keys match `^[a-z0-9_-]{1,32}$` and must not be options that write files, add
+   * inputs, outputs or filters; values use `A-Z a-z 0-9 _ . : + , -`. */
+  encoder_options?: Record<string, string>;
+  /** Output frame rate. Default: the source rate. */
+  fps?: Fps | null;
+  /** Height in pixels (even). */
+  height?: number | null;
+  /** Interlaced output, where the encoder can. */
+  interlace?: Interlace | null;
+  /** Encoder level such as `4.1`. */
+  level?: string | null;
+  /** Logo for this rendition; replaces the logo of the transcoder. */
+  logo?: Logo | null;
+  /** Peak bitrate in kbit/s (`vbr`, and `crf` as a cap). */
+  max_bitrate_kbps?: number | null;
+  /** Pixel format; a 10-bit format makes 10-bit output. Default: `yuv420p`. */
+  pix_fmt?: PixFmt | null;
+  /** Speed/quality preset: `ultrafast` to `placebo`, `p1` to `p7` (NVENC), or `0` to `13`
+   * (SVT-AV1). Mapped per encoder. */
+  preset?: string | null;
+  /** Encoder profile: `baseline`, `main`, `high`, `high10` (H.264), `main`, `main10` (HEVC),
+   * `simple`, `main` (MPEG-2), `main` (AV1). */
+  profile?: string | null;
+  /** Rate control. Default: `vbr` when `bitrate_kbps` is set, `crf` when only `crf` is. */
+  rc?: RateControl | null;
+  /** Reference frames. */
+  refs?: number | null;
+  /** How the picture is fitted when both `width` and `height` are set. Default: `fit`. */
+  resize?: Resize | null;
+  /** Sample aspect ratio `N:D` of the output. Default: `1:1` (square pixels). */
+  sar?: string | null;
+  /** Width in pixels (even). Omit one of `width` and `height` to keep the aspect ratio;
+   * omit both to keep the source size. */
+  width?: number | null;
+}
 
 /** An event a webhook can be told about. */
 export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end";

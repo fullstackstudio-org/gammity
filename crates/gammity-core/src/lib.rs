@@ -45,6 +45,7 @@ pub mod source;
 pub mod stats;
 pub mod stream;
 pub mod supervisor;
+pub mod time_offset;
 pub mod tuning;
 
 #[cfg(any(test, feature = "test-util"))]

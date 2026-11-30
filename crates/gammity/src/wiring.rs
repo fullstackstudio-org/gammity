@@ -27,6 +27,7 @@ use gammity_core::stream::stages::{
     CaMode, EitPolicy, Lang, Languages, LiveEit, LiveService, PidLayout, PidRef, ServiceSpec,
     SiPolicy, SiTables, TdtPolicy, Timestamps, codec_by_name,
 };
+use gammity_core::time_offset::{TotOffset, TotSpec};
 use gammity_core::{
     AnalyzerHandle, BackupHandle, CaSelect, Demand, HealthSignal, InputRuntime, InputSlotSpec,
     OutputFactory, OutputId, OutputProblem, OutputSpec, PidMapping, ProcessingSpec,
@@ -713,6 +714,18 @@ pub fn processing_spec(
                 TdtMode::Drop => TdtPolicy::Drop,
                 TdtMode::Generate => TdtPolicy::Generate,
             },
+            tot: p.psi.tot.as_ref().and_then(|t| {
+                let offset = if t.is_auto() {
+                    TotOffset::Zone(t.timezone.clone()?)
+                } else {
+                    TotOffset::Fixed(t.fixed_minutes()?)
+                };
+                Some(TotSpec {
+                    country: t.country.as_bytes().try_into().ok()?,
+                    region_id: t.region_id,
+                    offset,
+                })
+            }),
         },
         pat_interval: Duration::from_millis(u64::from(p.psi.pat_interval_ms)),
         pmt_interval: Duration::from_millis(u64::from(p.psi.pmt_interval_ms)),

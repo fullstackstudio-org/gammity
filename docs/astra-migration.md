@@ -79,6 +79,7 @@ canonical form and win over URL options.
 | PID filter, remap | `processing.drop_pids`, `keep_pids`, `pid_map`, `pid_layout` |
 | CBR with null packets | `outputs[].cbr_kbps` on UDP outputs; `multiplexes[].bitrate_kbps` for an MPTS |
 | EPG export | `epg.exports` (XMLTV) and EIT generated from XMLTV per stream ([epg.md](epg.md)) |
+| eit-stream `[tdt-tot]` (country, offset) | `processing.psi.tdt: "generate"` plus `processing.psi.tot`, for example `{ "country": "NLD", "offset": "auto", "timezone": "Europe/Amsterdam" }`, or a fixed `"offset": "+01:00"`; gammity also sends the next daylight saving change ([epg.md](epg.md#tdttot)) |
 
 ### Outputs
 

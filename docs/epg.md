@@ -119,9 +119,29 @@ section of a stream does restart it.
 
 ### TDT/TOT
 
-`processing.psi.tdt: "generate"` sends a TDT from the system clock every 5 s. No TOT is generated: the config has
-no time zone or country to fill its `local_time_offset` descriptor (AD-12 does not define one), and a TOT without
-that descriptor tells a receiver nothing the TDT does not.
+`processing.psi.tdt: "generate"` sends a TDT from the system clock every 5 s. A TDT only carries UTC; receivers
+that take their local time from the TOT show UTC without one. Add `processing.psi.tot` to send a TOT (table_id 0x73
+with one `local_time_offset_descriptor`, EN 300 468 section 5.2.6) on the same PID with the same 5 s interval:
+
+```json
+"processing": { "psi": {
+  "tdt": "generate",
+  "tot": { "country": "NLD", "region_id": 0, "offset": "auto", "timezone": "Europe/Amsterdam" }
+} }
+```
+
+| Field | Meaning |
+| --- | --- |
+| `country` | ISO 3166-1 alpha-3 code, three uppercase letters (required). |
+| `region_id` | `country_region_id`, 0 to 63. Default 0. |
+| `offset` | `auto` (default) or a fixed offset such as `+01:00` or `-03:30` (at most 14:00). |
+| `timezone` | IANA zone, required with `auto`, not allowed with a fixed offset. |
+
+With `auto` the current offset, the time of the next daylight saving change and the offset after it come from the
+zone and are recomputed with every TOT, so the descriptor flips at the change without a reload. A fixed offset
+never changes: the descriptor carries the current time as `time_of_change` and the same offset as the next one.
+A TOT needs `tdt: "generate"` (validation error otherwise). Multiplexes have the same table in `time.tot`
+([multiplex.md](multiplex.md)).
 
 ## EPG from the signal: sources of type `eit`
 

@@ -2022,6 +2022,56 @@ impl Validator {
         }
     }
 
+    /// `psi.tot`: needs a generated TDT, a valid country, region and time zone or fixed offset.
+    fn stream_tot(&mut self, psi_base: &str, psi: &crate::model::Psi) {
+        let Some(tot) = &psi.tot else {
+            return;
+        };
+        let base = format!("{psi_base}.tot");
+        if psi.tdt != crate::model::TdtMode::Generate {
+            self.error(
+                &base,
+                "a TOT is only generated together with a generated TDT: set psi.tdt to \"generate\"",
+            );
+        }
+        if tot.country.len() != 3 || !tot.country.bytes().all(|b| b.is_ascii_uppercase()) {
+            self.error(
+                &format!("{base}.country"),
+                "must be an ISO 3166-1 alpha-3 country code of 3 uppercase letters, for example NLD",
+            );
+        }
+        self.range(&format!("{base}.region_id"), tot.region_id.into(), 0, 63);
+        if tot.is_auto() {
+            match tot.timezone.as_deref() {
+                None => self.error(
+                    &format!("{base}.timezone"),
+                    "offset \"auto\" needs an IANA time zone such as Europe/Amsterdam",
+                ),
+                Some(tz) if jiff::tz::TimeZone::get(tz).is_err() => self.error(
+                    &format!("{base}.timezone"),
+                    format!("unknown time zone {tz:?}: use an IANA name such as Europe/Amsterdam"),
+                ),
+                Some(_) => {}
+            }
+        } else {
+            if tot.fixed_minutes().is_none() {
+                self.error(
+                    &format!("{base}.offset"),
+                    format!(
+                        "{:?} is not \"auto\" or an offset like +01:00 or -03:30 (at most 14:00)",
+                        tot.offset
+                    ),
+                );
+            }
+            if tot.timezone.is_some() {
+                self.error(
+                    &format!("{base}.timezone"),
+                    "a fixed offset has no time zone: remove it or use offset \"auto\"",
+                );
+            }
+        }
+    }
+
     fn processing(&mut self, stream_base: &str, p: &Processing) {
         let base = format!("{stream_base}.processing");
         for (name, value) in [
@@ -2040,6 +2090,7 @@ impl Validator {
         ] {
             self.range(&format!("{base}.psi.{name}"), value.into(), 10, 10_000);
         }
+        self.stream_tot(&format!("{base}.psi"), &p.psi);
 
         for (k, entry) in p.pid_map.iter().enumerate() {
             let ebase = format!("{base}.pid_map[{k}]");
