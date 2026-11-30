@@ -6,7 +6,7 @@ use sha2::{Digest as _, Sha256};
 
 /// User name and password for a server.
 #[derive(Clone)]
-pub(crate) struct Credentials {
+pub struct Credentials {
     pub user: String,
     pub password: String,
 }
@@ -187,7 +187,7 @@ fn parse_params(mut s: &str) -> Option<Vec<(String, String)>> {
 
 /// Authentication state of one RTSP connection.
 #[derive(Debug)]
-pub(crate) struct Auth {
+pub struct Auth {
     credentials: Option<Credentials>,
     scheme: Option<Challenge>,
     nc: u32,
@@ -195,7 +195,7 @@ pub(crate) struct Auth {
 
 /// What to do after a `401`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Retry {
+pub enum Retry {
     /// Send the request again with (new) credentials.
     Yes,
     /// Give up: no credentials, no usable challenge, or the credentials were refused.
@@ -203,7 +203,7 @@ pub(crate) enum Retry {
 }
 
 impl Auth {
-    pub(crate) fn new(credentials: Option<Credentials>) -> Self {
+    pub fn new(credentials: Option<Credentials>) -> Self {
         Self {
             credentials,
             scheme: None,
@@ -212,19 +212,19 @@ impl Auth {
     }
 
     /// Whether credentials are configured.
-    pub(crate) fn has_credentials(&self) -> bool {
+    pub fn has_credentials(&self) -> bool {
         self.credentials.is_some()
     }
 
     /// Whether the next request carries an `Authorization` header.
-    pub(crate) fn header_ready(&self) -> bool {
+    pub fn header_ready(&self) -> bool {
         self.credentials.is_some() && self.scheme.is_some()
     }
 
     /// Handles the `WWW-Authenticate` values of a `401`. Digest beats Basic, SHA-256 beats
     /// MD5. A second refusal of the same scheme (without `stale=true`) means the credentials
     /// are wrong.
-    pub(crate) fn challenge<'a>(&mut self, values: impl Iterator<Item = &'a str>) -> Retry {
+    pub fn challenge<'a>(&mut self, values: impl Iterator<Item = &'a str>) -> Retry {
         if self.credentials.is_none() {
             return Retry::No;
         }
@@ -252,7 +252,7 @@ impl Auth {
     }
 
     /// The `Authorization` header for a request, once a challenge was seen.
-    pub(crate) fn header(&mut self, method: &str, uri: &str) -> Option<String> {
+    pub fn header(&mut self, method: &str, uri: &str) -> Option<String> {
         let creds = self.credentials.as_ref()?;
         match self.scheme.as_ref()? {
             Challenge::Basic => Some(format!(
@@ -268,13 +268,21 @@ impl Auth {
     }
 }
 
+/// A hasher keyed once per process, so the fallback cnonce cannot be predicted from the clock.
+fn keyed_hasher() -> std::hash::DefaultHasher {
+    use std::hash::{BuildHasher, RandomState};
+    use std::sync::OnceLock;
+    static STATE: OnceLock<RandomState> = OnceLock::new();
+    STATE.get_or_init(RandomState::new).build_hasher()
+}
+
 fn cnonce() -> String {
     let mut bytes = [0u8; 12];
     if getrandom::fill(&mut bytes).is_err() {
         // Only the uniqueness of the cnonce matters to the protocol; fall back to the
         // process-keyed hasher.
         use std::hash::{Hash, Hasher};
-        let mut h = crate::secret_hasher();
+        let mut h = keyed_hasher();
         std::time::SystemTime::now().hash(&mut h);
         bytes[..8].copy_from_slice(&h.finish().to_be_bytes());
     }
@@ -338,7 +346,7 @@ fn digest_response(
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /// Standard base64 with padding.
-pub(crate) fn base64_encode(data: &[u8]) -> String {
+pub fn base64_encode(data: &[u8]) -> String {
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
         let b = [
@@ -360,7 +368,7 @@ pub(crate) fn base64_encode(data: &[u8]) -> String {
 
 /// Decodes standard or URL-safe base64, padding optional, whitespace ignored. `None` on any
 /// other character.
-pub(crate) fn base64_decode(text: &str) -> Option<Vec<u8>> {
+pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(text.len() * 3 / 4);
     let mut acc = 0u32;
     let mut bits = 0;
