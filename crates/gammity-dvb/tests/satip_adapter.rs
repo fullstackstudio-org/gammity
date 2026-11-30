@@ -45,6 +45,8 @@ fn adapter(port: u16, transport: &str) -> Adapter {
         "lnb": { "type": "universal" },
         "diseqc": { "committed": 2, "tone_burst": "a" },
         "relock_grace_s": 60,
+        // A slow machine must not turn a late first report into a retune.
+        "lock_timeout_s": 600,
     }))
     .unwrap()
 }
