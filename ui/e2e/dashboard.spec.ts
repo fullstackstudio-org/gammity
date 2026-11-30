@@ -547,34 +547,6 @@ test('settings: an access backend keeps its secret when another field is edited'
   expect(configInFile().auth.backends[0].headers.Authorization).toBe('Bearer e2e-backend-secret');
 });
 
-test('settings: revoked tokens can be added, and a removal asks for the others again', async ({ page }) => {
-  await login(page, 'admin');
-  await page.goto('/#/settings/access');
-  const tokens = page.getByRole('group', { name: 'Revoked tokens' });
-  await tokens.getByPlaceholder('Add a token').fill('revoked-one');
-  await tokens.getByRole('button', { name: 'Add', exact: true }).click();
-  await reviewAndSave(page);
-  await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
-  await expect.poll(() => configInFile().auth.token_deny).toEqual(['revoked-one']);
-
-  // Adding another keeps the stored one (the server restores it by position).
-  await tokens.getByPlaceholder('Add a token').fill('revoked-two');
-  await tokens.getByRole('button', { name: 'Add', exact: true }).click();
-  await reviewAndSave(page);
-  await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
-  await expect.poll(() => configInFile().auth.token_deny).toEqual(['revoked-one', 'revoked-two']);
-
-  // Removing the first one: the other cannot be matched any more and has to be typed again.
-  await tokens.getByRole('button', { name: 'Remove Revoked tokens 1' }).click();
-  await expect(tokens.getByText(/needs typing again/)).toBeVisible();
-  await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(page.getByText('Type this value again or remove the row.').first()).toBeVisible();
-  await tokens.getByRole('textbox', { name: 'Revoked tokens 1' }).fill('revoked-two');
-  await reviewAndSave(page);
-  await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
-  await expect.poll(() => configInFile().auth.token_deny).toEqual(['revoked-two']);
-});
-
 test('settings: two browsers, the second gets the conflict message and can re-apply', async ({ browser }) => {
   const first = await signedIn(browser, 'admin');
   const second = await signedIn(browser, 'admin');

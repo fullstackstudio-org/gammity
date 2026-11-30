@@ -25,7 +25,7 @@ const EDGE_KEY: &str = "edge-link-key-0123456789abcdef-0123456789";
 const EDGE_OLD_KEY: &str = "edge-old-link-key-0123456789abcdef-012345";
 const LAN_KEY: &str = "lan-link-key-0123456789abcdef-0123456789ab";
 const OFF_KEY: &str = "off-link-key-0123456789abcdef-0123456789ab";
-const TOKEN_SECRET: &str = "play-token-secret-for-the-link-tests";
+const PLAY_TOKEN: &str = "play-token-for-the-link-tests";
 
 fn hash(text: &str) -> String {
     let params = Params::new(8, 1, 1, None).unwrap();
@@ -50,13 +50,15 @@ fn config(token_hash: &str, edge_extra: &str, link_output: &str) -> String {
         r#"{{ "version": 1,
           "users": [{{ "name": "ann", "role": "admin", "password_hash": "{user}" }}],
           "api_tokens": [{{ "name": "ci", "role": "operator", "token_hash": "{token_hash}" }}],
+          "auth": {{ "backends": [{{ "type": "static", "id": "list",
+                     "tokens": [{{ "token": "{PLAY_TOKEN}", "streams": ["ch1"] }}] }}] }},
           "link": {{ "id": "origin", "peers": [
             {{ "id": "edge", "key": "{EDGE_KEY}", "previous_key": "{EDGE_OLD_KEY}" {edge_extra} }},
             {{ "id": "lan", "key": "{LAN_KEY}", "allow": ["10.0.0.0/8"] }},
             {{ "id": "off", "key": "{OFF_KEY}", "enabled": false }} ] }},
           "streams": [
             {{ "id": "ch1", "inputs": {input},
-               "play": {{ "require": "token", "token_secret": "{TOKEN_SECRET}" }},
+               "play": {{ "backend": "list" }},
                "outputs": [ {link_output}, {{ "type": "http_ts", "id": "http" }} ] }},
             {{ "id": "od", "on_demand": {{ "idle_timeout_s": 1 }}, "inputs": {input},
                "outputs": [ {{ "type": "link", "id": "link" }} ] }},
@@ -338,11 +340,9 @@ async fn refusals_look_alike_and_credentials_never_cross_over() {
     let bearer = vec![("authorization".to_owned(), format!("Bearer {}", rig.token))];
     let r = rig.call(path, "192.0.2.10", &bearer).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.text);
-    let exp = now_ms() / 1000 + 3600;
-    let play = gammity_api::auth::sign_play_token(TOKEN_SECRET.as_bytes(), "ch1", exp, None);
     let r = rig
         .call(
-            &format!("/link/v1/streams/ch1/ts?token={play}&expires={exp}"),
+            &format!("/link/v1/streams/ch1/ts?token={PLAY_TOKEN}"),
             "192.0.2.10",
             &[],
         )

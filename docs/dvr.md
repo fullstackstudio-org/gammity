@@ -231,10 +231,11 @@ access check as the playlists.
 Every request (playlist, segment, key, status) is decided by the access gate with output id `dvr` and protocol `hls`, and the TS forms with protocol `http_ts`:
 
 - the policy is `streams[].dvr.play` when it is set, else the normal precedence (`streams[].play`, then `auth.play`);
-- a play token signs the stream id, so the token of a live URL of the stream also opens its archive (unless
-  `dvr.play` has another secret or format). The query string of a playlist is appended to every segment and key URI;
-- a refused client gets exactly what a refused live HLS client gets (401 or 403 with the reason, or the promo
-  redirect), before anything about the archive is looked at. Limits (`max_clip_h`, `max_event_h`) are checked after
+- a backend token such as `?token=...` is not tied to the URL, so the token of a live URL of the stream also opens its
+  archive (unless `dvr.play` names another backend). The query string of a playlist is appended to every segment and key
+  URI;
+- a refused client gets exactly what a refused live HLS client gets (401, 403, 404 or 429 with the reason), before
+  anything about the archive is looked at. Limits (`max_clip_h`, `max_event_h`) are checked after
   admission.
 
 Archives of streams that are no longer in the config are not served (they stay on disk until retention removes them).
@@ -243,12 +244,11 @@ Sessions: a viewer has one HLS session per stream with output `dvr`, opened by i
 and closed three segment durations after the last one; key requests count into it but never open one. The sessions
 list, statistics, `max_duration` and the backend's re-checks work as for live HLS.
 
-`POST /api/v1/streams/{id}/dvr/urls` (operators and admins) returns ready catch-up, EVENT, timeshift and clip download addresses,
-signed when the archive's policy has `require: "token"`. Body (all optional): `from` (Unix seconds or RFC 3339;
-default: the last `duration_s` of the recording), `duration_s` (default 3600), `delay_s` (default 60), `ip` (required
-with `token_bind_ip`), `ttl_s` (default: the policy's `token_ttl_s`). The answer has `urls` (`vod`, `event`,
-`timeshift`, `clip`, `timeshift_ts`, `thumbnail`, `thumbnail_mp4`, `thumbnails`: paths below `/dvr/{id}/`), `flussonic` (the same at `/{id}/`, when enabled), `signed`, `expires` and
-`requires_user`. The paths are relative to a play listener.
+`POST /api/v1/streams/{id}/dvr/urls` (operators and admins) returns ready catch-up, EVENT, timeshift and clip download addresses.
+Body (all optional): `from` (Unix seconds or RFC 3339;
+default: the last `duration_s` of the recording), `duration_s` (default 3600) and `delay_s` (default 60). The answer has
+`urls` (`vod`, `event`, `timeshift`, `clip`, `timeshift_ts`, `thumbnail`, `thumbnail_mp4`, `thumbnails`: paths below
+`/dvr/{id}/`), `flussonic` (the same at `/{id}/`, when enabled) and `requires_user`. The paths are relative to a play listener.
 
 ### Encryption
 
@@ -306,7 +306,7 @@ All under `/api/v1`, see [api.md](api.md).
 |---|---|---|
 | `GET /streams/{id}/dvr` | observer | State, recorded ranges (`ranges`, oldest first), `from_ms` and `to_ms`, `bytes`, `seconds`, `extents`, `dropped_segments`, `queue_depth`, `last_error` and the limits of the stream. 404 `dvr_not_found` when the stream has no archive. |
 | `GET /dvr` | observer | Totals: `disk_free_bytes` (as the last janitor run saw it), `min_free_bytes`, `total_bytes`, `on_full` and every archive on disk with its state. |
-| `POST /streams/{id}/dvr/urls` | operator | Catch-up, EVENT, timeshift and clip addresses of the archive, signed when its policy needs a token (see [access](#access)). |
+| `POST /streams/{id}/dvr/urls` | operator | Catch-up, EVENT, timeshift and clip addresses of the archive (see [access](#access)). |
 | `DELETE /streams/{id}/dvr?before=` | admin | Deletes the closed extents that ended at or before `before` (Unix seconds or an RFC 3339 time; required). The extent being written and every extent holding newer data stay. Answers `{ "extents", "bytes" }`. Audited as `dvr.delete`. |
 
 The stream rows (`GET /streams`) carry `dvr: { state, from_ms }` and the stream status `dvr: { state, from_ms, to_ms,
@@ -329,6 +329,5 @@ On `/metrics`, labelled with `stream` (the archive name, which is the stream id,
 The stream table has a DVR column: the state of the recorder and how far back the archive reaches (`Archive from ...`),
 or muted *Archive disabled* for a stream without DVR. The DVR tab of a stream shows the state, the recorded ranges, size,
 dropped segments and limits, the recording settings as a form and, for operators, *Play from archive*: pick a start
-time, a length and a timeshift delay and get the catch-up, from-then-to-now, timeshift, TS timeshift, *Download clip* and thumbnail addresses (signed
-when the archive needs a token) to copy, open or download, with the picture at the start time shown above them. Administrators also get *Delete before...* (the files that end before the
+time, a length and a timeshift delay and get the catch-up, from-then-to-now, timeshift, TS timeshift, *Download clip* and thumbnail addresses to copy, open or download, with the picture at the start time shown above them. Administrators also get *Delete before...* (the files that end before the
 chosen time; they go whole, so some minutes before the time may remain).

@@ -86,6 +86,41 @@ All notable changes to gammity are documented in this file. The format is based 
   records the counter the next PAT/PMT packet will carry and re-stamps the cached packets so they lead straight into
   the live ones; a joined stream is continuity-clean from its first byte.
 
+### Removed
+
+- Access control is now only the IP allow list, a `static` backend (tokens and users) and an `http` backend. A config
+  that still uses a removed feature is refused when it is loaded, with an error that names the path and the
+  replacement (`docs/auth-backend.md`, "Removed features"). The dashboard forms follow.
+- Packages (subscription groups): `streams[].packages`, the top-level `packages[]`, the `packages` map of a static
+  backend and `packages` on its tokens and users, the `packages` link share, the `packages` selector of the gammity link
+  and `mirror.packages`, `GET /packages`, the package filter and grouping of the session statistics (and the `packages`
+  column of the CSV), and the `packages` field and `X-Gammity-Packages` header sent to backends. A token or user lists
+  the stream ids it may open in `streams`; an HTTP backend decides per request. The Astra import converts a user with
+  packages to an entry of a `static` backend with the packages expanded to stream ids.
+- The Ministra, Smarty and IPTVPORTAL middleware backends. Use an `http` backend: `200` admits, a `4xx` refuses.
+- Signed tokens: `require: "token"`, `token_secret`, `token_ttl_s`, `token_format` (`gammity`,
+  `md5_secret_path_expiry`, `nginx_secure_link_md5`, `flussonic_sha1`), `token_bind_ip`, the `gammity token sign` command
+  and the `signed`, `expires`, `ip` and `ttl_s` of `POST /streams/{id}/dvr/urls`. A static `?token=` still travels on
+  HLS and DASH segment URIs and playlist entries.
+- Country rules and GeoIP: `countries` of a policy, `settings.geoip`, `GET /geoip`, the `country` field of sessions,
+  session records, the statistics (filter, grouping and CSV column), the dashboard and the requests to HTTP backends
+  (and the `X-Gammity-Country` header), and the `maxminddb` dependency.
+- The promo redirect (`promo`), revoked tokens (`auth.token_deny`) and the IP `deny` list; only allow lists remain.
+
+### Changed
+
+- HTTP access backend: `200` admits and any `4xx` refuses; the client gets `401`, `403`, `404` or `429` as sent and a
+  `403` for every other `4xx`. A `5xx`, a redirect, any other `2xx`, a transport error and a timeout follow `on_error`
+  (`deny` by default). A `4xx` always refuses, whatever `allow` in the JSON body says.
+- `POST /streams/{id}/dvr/urls` no longer takes `ip` and `ttl_s` (there are no signed URLs): a client that still sends
+  them gets `400`, and the answer has no `signed` and `expires`.
+- `allow` lists (policies, dashboard users, link peers) take single addresses, CIDR networks and ranges
+  (`10.0.0.5-10.0.0.20`, IPv4 and IPv6); a range is validated (same family, start not above end).
+- Every refused client is logged at `warn` with the backend, stream, output, protocol, address, user agent, the backend's
+  HTTP status (or `error` or `timeout`), the reason and whether the answer was cached, never with a credential;
+  identical refusals are logged once per 30 seconds per client. This covers the allow list, `require`, static and HTTP
+  backends and `on_error`.
+
 ## [0.4.0] - 2026-11-30
 
 ### Added

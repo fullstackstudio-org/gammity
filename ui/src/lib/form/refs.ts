@@ -30,7 +30,6 @@ export function refSpec(path: string, list: boolean, kind: string = 'string'): R
   const last = p.split('.').pop() ?? '';
   if (list) {
     if (last === 'cams') return { list: 'softcam-ids', noun: 'softcam', multiple: true };
-    if (last === 'packages') return { list: 'package-ids', noun: 'package', multiple: true, creatable: true };
     if (last === 'streams') return { list: 'stream-ids', noun: 'stream', multiple: true };
     if (last === 'sources' && p.includes('exports')) return { list: 'epg-sources', noun: 'EPG source', multiple: true };
     if (last === 'tags') return { list: 'tag-ids', noun: 'tag', multiple: true, creatable: true };
@@ -82,16 +81,6 @@ export function refOptions(name: string, cfg: unknown): Choice[] {
       return byId(c.cas, (r) => text(r.name) ?? text(r.type));
     case 'auth-backends':
       return byId((c.auth as Row | undefined)?.backends, (r) => text(r.type));
-    case 'package-ids': {
-      const out = new Map<string, string>();
-      for (const b of rows((c.auth as Row | undefined)?.backends)) {
-        for (const k of Object.keys((b.packages as Record<string, unknown> | undefined) ?? {})) out.set(k, 'backend package');
-      }
-      for (const s of rows(c.streams)) {
-        for (const k of ((s.packages as string[] | undefined) ?? [])) if (!out.has(k)) out.set(k, 'stream package');
-      }
-      return [...out].map(([value, detail]) => ({ value, detail }));
-    }
     case 'tag-ids': {
       const seen = new Set<string>();
       for (const s of rows(c.streams)) for (const t of ((s.tags as string[] | undefined) ?? [])) seen.add(t);

@@ -81,7 +81,7 @@ gammity ships no keys, card data or server addresses, and you are responsible fo
 - [docs/dvb.md](docs/dvb.md): receiving from DVB tuners (satellite, terrestrial, cable): configuration, scanning, running without root, troubleshooting.
 - [docs/cas.md](docs/cas.md): conditional access: BISS, softcam (newcamd) descrambling, BISS output
   scrambling and the DVB Simulcrypt head-end.
-- [docs/auth-backend.md](docs/auth-backend.md): access control: tokens, packages, promo redirects, country rules (GeoIP), HTTP and middleware backends.
+- [docs/auth-backend.md](docs/auth-backend.md): access control: the IP allow list (addresses, networks, ranges), static tokens and users, and an HTTP backend that answers with a status.
 - [docs/modulators.md](docs/modulators.md): DVB modulator outputs (experimental).
 - [docs/epg.md](docs/epg.md): the program guide.
 - [docs/subtitles.md](docs/subtitles.md): teletext, CEA-608 and (with OCR) DVB subtitles as WebVTT, TTML and SRT in HLS and DASH outputs; teletext or DVB subtitle PIDs inserted into TS outputs.

@@ -66,7 +66,7 @@ More about HLS elsewhere:
   that matters.
 - **The key endpoint is a play resource.** The playlists name `key/{period}.key` with the client's query string
   (its token) appended. `{base}/key/{period}.key` runs the same access check as a segment request (a refused
-  client gets the same status, `401`/`403` or the promo redirect, for the key as for a segment), then answers the
+  client gets the same status, `401`, `403`, `404` or `429`, for the key as for a segment), then answers the
   16 bytes with `Content-Type: application/octet-stream` and `Cache-Control: no-store`, but only for the periods of
   the segments the output keeps (the playlist window plus its margin of two); any other period is a `404`. A key
   request counts towards the client's session (and its bytes) and never opens a session of its own: a key request
@@ -247,7 +247,7 @@ starts with a keyframe is a sync sample and the part `INDEPENDENT=YES`; audio pa
 
 AES-128 with an authenticated key endpoint stops casual copying: a playlist or segment URL that leaks without a
 valid token is useless, a recorded segment cannot be played without the key of its period, and with a token that
-expires (signed tokens, an access backend) a copied URL stops working. It does **not** stop a determined client:
+expires (a static token with `expires`, an `http` backend that answers `max_duration_s`) a copied URL stops working. It does **not** stop a determined client:
 anybody allowed to watch receives the key and can decrypt and redistribute what they watch. For that, DRM
 (Widevine, FairPlay, PlayReady with a licence server) is needed; it is planned separately and not part of
 gammity yet.

@@ -23,18 +23,10 @@ pub struct SessionRecord {
     /// The user or token name the access policy admitted the client as.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub user: Option<String>,
-    /// Packages the stream belonged to when the session ended.
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
-    pub packages: Vec<String>,
     /// Client IP address; only the network (/24 or /48) when `settings.sessions.record_ip`
     /// is off.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub ip: Option<String>,
-    /// Country of the client address (ISO 3166-1 alpha-2) from the GeoIP database when the
-    /// session started; absent when unknown or without a database. Kept also when
-    /// `settings.sessions.record_ip` is off.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub country: Option<String>,
     /// Client `User-Agent` (HTTP protocols).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub user_agent: Option<String>,
@@ -73,16 +65,9 @@ pub struct SummaryRow {
     /// User or token name (empty for sessions without one); present when grouped by `user`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub user: Option<String>,
-    /// Package (empty for streams without one); present when grouped by `package`.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub package: Option<String>,
     /// Protocol; present when grouped by `protocol`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub protocol: Option<String>,
-    /// Country code (empty for sessions without a known country); present when grouped by
-    /// `country`.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub country: Option<String>,
     /// Sessions in the group.
     pub sessions: u64,
     /// Distinct users (sessions without a user are not counted).
@@ -125,7 +110,7 @@ pub struct SessionSummary {
     pub group_by: Vec<String>,
     /// One row per group, ordered by the group keys.
     pub rows: Vec<SummaryRow>,
-    /// The numbers over everything selected (a session in two packages counts once here).
+    /// The numbers over everything selected .
     pub totals: SummaryTotals,
     /// True when there were more groups than are returned.
     pub truncated: bool,

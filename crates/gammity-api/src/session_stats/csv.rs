@@ -7,14 +7,13 @@
 use crate::dto::SessionRecord;
 
 /// The columns, in order.
-pub const COLUMNS: [&str; 15] = [
+pub const COLUMNS: [&str; 13] = [
     "id",
     "stream",
     "stream_name",
     "output",
     "protocol",
     "user",
-    "packages",
     "ip",
     "user_agent",
     "started_at",
@@ -22,7 +21,6 @@ pub const COLUMNS: [&str; 15] = [
     "duration_s",
     "bytes",
     "end_reason",
-    "country",
 ];
 
 /// Whether a spreadsheet would read the text as a formula.
@@ -66,21 +64,19 @@ pub fn header() -> String {
     out
 }
 
-/// One record as a line, with its line ending. Packages are joined with `;`.
+/// One record as a line, with its line ending.
 #[must_use]
 pub fn row(r: &SessionRecord) -> String {
     let mut out = String::with_capacity(256);
-    let packages = r.packages.join(";");
     let duration = r.duration_s.to_string();
     let bytes = r.bytes.to_string();
-    let fields: [&str; 15] = [
+    let fields: [&str; 13] = [
         &r.id,
         &r.stream,
         r.stream_name.as_deref().unwrap_or(""),
         &r.output,
         &r.protocol,
         r.user.as_deref().unwrap_or(""),
-        &packages,
         r.ip.as_deref().unwrap_or(""),
         r.user_agent.as_deref().unwrap_or(""),
         &r.started_at,
@@ -88,7 +84,6 @@ pub fn row(r: &SessionRecord) -> String {
         &duration,
         &bytes,
         &r.end_reason,
-        r.country.as_deref().unwrap_or(""),
     ];
     for (i, f) in fields.iter().enumerate() {
         if i > 0 {
@@ -146,21 +141,16 @@ mod tests {
     #[test]
     fn a_row_has_one_field_per_column_with_crlf() {
         let mut r = record("news", "=evil", 1_795_865_696_789, 90);
-        r.packages = vec!["gold".into(), "sport".into()];
         r.user_agent = Some("Player, \"v2\"".into());
         r.stream_name = Some("News, live".into());
         let line = row(&r);
         assert!(line.ends_with("\r\n"));
         assert!(line.contains("\"'=evil\""));
-        assert!(line.contains("gold;sport"));
         assert!(line.contains("\"Player, \"\"v2\"\"\""));
         assert!(line.contains("\"News, live\""));
-        assert!(line.contains(",90,1000,client_closed,\r\n"));
-        r.country = Some("NL".into());
-        assert!(row(&r).ends_with(",90,1000,client_closed,NL\r\n"));
+        assert!(line.ends_with(",90,1000,client_closed\r\n"));
         assert_eq!(header().matches(',').count(), COLUMNS.len() - 1);
         assert!(header().starts_with("id,stream,stream_name"));
-        // The country is the last column, so older readers of the file keep their positions.
-        assert!(header().ends_with(",end_reason,country\r\n"));
+        assert!(header().ends_with(",end_reason\r\n"));
     }
 }

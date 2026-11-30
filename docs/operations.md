@@ -26,7 +26,7 @@ the old URLs lose it. The plan shows it as one `rename` item (`local`, or `wide`
 
 | Change | Action | Severity |
 |---|---|---|
-| `name`, `description`, `tags`, `category`, `logo`, `image`, `tvg_id`, `play`, `packages`, `backup`, `processing.service`, the contents of `epg` | `update_meta`: applied live | `meta` |
+| `name`, `description`, `tags`, `category`, `logo`, `image`, `tvg_id`, `play`, `backup`, `processing.service`, the contents of `epg` | `update_meta`: applied live | `meta` |
 | only `outputs` (and maybe the fields above) | `reconcile_outputs`: added outputs start, changed ones restart, removed ones stop; the stream and its other outputs keep running | `local` |
 | anything else: `inputs`, other `processing` fields, `on_demand`, `scramble`, adding or removing `epg`, ... | `restart` of this stream | `local`; `wide` when a multiplex has a service from it or a `stream` input reads it |
 | new or enabled / deleted or disabled | `add` / `remove` | `local`; removing is `wide` when a multiplex or a `stream` input uses it |
@@ -61,7 +61,7 @@ the old URLs lose it. The plan shows it as one `rename` item (`local`, or `wide`
 | `settings.udp_flush_ms`, `settings.config_writable`, `settings.ffmpeg_path`, `settings.preview_concurrency`, `settings.failover` | `live` | `meta` |
 | `settings.net` | `live`: applies to UDP sockets opened afterwards (an output or input that starts or restarts); running ones keep their mode | `meta` |
 | `users`, `api_tokens`, `logging`, `epg`, `monitoring`, `auth.session_ttl_s`, `auth.login_rate_limit` | `live` | `meta` |
-| `auth.play`, `auth.publish`, `auth.backends`, `auth.token_deny` | `live`: new viewers and senders of every stream are checked against the new rules at once, running sessions at their next re-check | `global` |
+| `auth.play`, `auth.publish`, `auth.backends` | `live`: new viewers and senders of every stream are checked against the new rules at once, running sessions at their next re-check | `global` |
 | `softcam[]` (an entry added, removed or changed) | `reconnect_cam`: only the changed connections reconnect; descrambling of the streams that use them pauses until they are back, the streams do not restart | `wide` with users, else `local` |
 | `cas[]` (an entry added, removed or changed) | `reconnect_cas`: the ECMG channel and EMMG listener are set up again; the scrambled services extend their crypto period and do not restart | `wide` with users, else `local` |
 | `rtmp` | `restart_rtmp_server`: the RTMP server restarts with the new settings; connected publishers are disconnected and reconnect, the streams keep running | `wide` with RTMP inputs, else `local` |
@@ -472,10 +472,11 @@ https://tv.example.net/hls/news/index.m3u8?token=...
   Paths follow the outputs' `path` setting.
 - **Attributes**: `tvg-id` is `streams[].tvg_id`, else `epg.xmltv_id`, else the stream id; `tvg-name` is the
   stream name; `tvg-logo` is `logo`; `group-title` is `category` (the attribute is omitted when not set).
-- **Token passthrough**: `token` and `expires` of the playlist request are appended to every URL
-  (`?token=..&expires=..`), so a player given a playlist URL with a token can play the entries. A signed token is
-  valid for one stream, so this suits per-user tokens from an access backend or IP-restricted setups better
-  than the HMAC tokens of `auth.play`.
+- **Credential passthrough**: the `token` of the playlist request is appended to every URL (`?token=..`), and without
+  a token its `user` and `password` (`?user=..&password=..`), but only when they were given as query parameters; nothing
+  else of the query is passed on. A player given such a playlist URL can play the entries. This suits per-user tokens
+  from a `static` or `http` access backend. Entries the client may not play are left out, and that is not logged as a
+  blocked client.
 - The URLs use the `Host` of the request (and `https` on a TLS listener or behind a trusted proxy that sends
   `X-Forwarded-Proto: https`); without a `Host` header they are relative.
 - A playlist never starts an on-demand stream.

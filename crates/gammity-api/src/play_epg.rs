@@ -11,7 +11,7 @@ use std::net::SocketAddr;
 
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use gammity_core::access::{AccessProtocol, AccessRequest, DenyKind};
+use gammity_core::access::{AccessProtocol, AccessRequest};
 use gammity_core::{OutputId, StreamId};
 
 use super::{MAX_USER_AGENT, PlayState, forwarded_client, raw_query};
@@ -65,10 +65,8 @@ pub(super) async fn serve(
         .and_then(|p| p.user);
     let decision = state.registry.sessions().access().decide(&access).await;
     if !decision.allow {
-        let status = match decision.deny {
-            DenyKind::Unauthorized => StatusCode::UNAUTHORIZED,
-            DenyKind::Forbidden => StatusCode::FORBIDDEN,
-        };
+        let status =
+            StatusCode::from_u16(decision.deny.http_status()).unwrap_or(StatusCode::FORBIDDEN);
         let reason = decision.reason.as_deref().unwrap_or("access denied");
         tracing::debug!(export = id, client = ?ip, %reason, "EPG client refused");
         return Some((status, format!("{reason}\n")).into_response());

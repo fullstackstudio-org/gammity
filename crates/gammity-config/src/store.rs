@@ -1220,13 +1220,25 @@ mod tests {
         std::fs::write(dir.file(), ONE).expect("write");
         let store = ConfigStore::open(dir.file()).expect("open");
         let result = store.apply_mutation(store.revision().short(), |c: &mut Config| {
-            c.auth.play.token_secret = Some(crate::Secret::new(crate::redact::REDACTED));
+            c.auth.backends.push(crate::model::AuthBackend::Static(
+                crate::model::StaticAuthBackend {
+                    id: "l".into(),
+                    tokens: vec![crate::model::StaticToken {
+                        token: crate::Secret::new(crate::redact::REDACTED),
+                        user: None,
+                        streams: Vec::new(),
+                        expires: None,
+                    }],
+                    users: Vec::new(),
+                    recheck_s: 0,
+                },
+            ));
             Ok(())
         });
         let Err(MutationError::Invalid(problems)) = result else {
             panic!("expected invalid, got {result:?}");
         };
-        assert_eq!(problems[0].path, "auth.play.token_secret");
+        assert_eq!(problems[0].path, "auth.backends[0].tokens[0].token");
         assert_eq!(std::fs::read_to_string(dir.file()).expect("read"), ONE);
     }
 

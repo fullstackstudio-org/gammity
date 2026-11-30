@@ -14,7 +14,6 @@ mod monitoring;
 mod multiplex;
 mod net;
 mod output;
-mod packages;
 mod pid;
 mod push;
 mod quality;
@@ -37,9 +36,8 @@ pub use adapter::{
     UnicablePosition, parse_hex_command,
 };
 pub use auth::{
-    ApiToken, Auth, AuthBackend, AuthFormat, AuthMethod, AuthOnError, CountryRules,
-    HttpAuthBackend, MiddlewareAuthBackend, PlayPolicy, PlayRequire, Promo, Role,
-    StaticAuthBackend, StaticToken, StaticUser, TokenFormat, UnknownCountry, User,
+    ApiToken, Auth, AuthBackend, AuthFormat, AuthMethod, AuthOnError, HttpAuthBackend, PlayPolicy,
+    PlayRequire, Role, StaticAuthBackend, StaticToken, StaticUser, User,
 };
 pub use cas::{
     BissChecksum, BissDescramble, BissEDescramble, BissScramble, CaMode, Caid, CamDescramble, Cas,
@@ -78,7 +76,7 @@ pub use multiplex::{
     Polarization as MuxPolarization, RollOff, SatModulation as MuxSatModulation, SatelliteDelivery,
     ServiceEit, TerrestrialDelivery, TransmissionMode as MuxTransmissionMode, WestEast,
 };
-pub use net::{Cidr, RtpMode};
+pub use net::{Cidr, IpRule, RtpMode};
 pub use output::{
     DashAdMarkers, DashOutput, HlsAdMarkers, HlsContainer, HlsEncryption, HlsEncryptionMethod,
     HlsLowLatency, HlsOutput, HttpTsOutput, IcecastOutput, ModulatorBackendKind,
@@ -87,7 +85,6 @@ pub use output::{
     SubtitleInsert, SubtitleMode, SubtitleTrack, SubtitleTracks, Subtitles, TsSubtitles, UdpOutput,
     check_packetfilter, parse_hhmm,
 };
-pub use packages::Package;
 pub use pid::{CODEC_NAMES, MAX_PID, PidSelector};
 pub use push::{HttpPush, HttpPushOutput, PushAuth, PushMethod};
 pub use quality::{
@@ -96,9 +93,9 @@ pub use quality::{
 };
 pub use rtmp::{RtmpConfig, RtmpListener};
 pub use settings::{
-    AuditSettings, ConfigHistorySettings, GeoIpSettings, HttpConfig, Listener, ListenerRole,
-    LogFile, LogFormat, LogLevel, Logging, NetSettings, Playlist, PlaylistOutput, SessionStats,
-    Settings, SubtitleSettings, Syslog, SyslogFacility, SyslogTarget, Tls, UpdateSettings,
+    AuditSettings, ConfigHistorySettings, HttpConfig, Listener, ListenerRole, LogFile, LogFormat,
+    LogLevel, Logging, NetSettings, Playlist, PlaylistOutput, SessionStats, Settings,
+    SubtitleSettings, Syslog, SyslogFacility, SyslogTarget, Tls, UpdateSettings,
 };
 pub use stream::{
     Backup, BackupMode, EffectiveFailover, FailOn, Failover, Languages, OnAllFailed, OnDemand,
@@ -161,10 +158,6 @@ pub struct Config {
     /// The streams.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub streams: Vec<Stream>,
-    /// Packages (subscription groups): a display name and country rules for the names that
-    /// `streams[].packages` use. Optional: a package name works without an entry here.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub packages: Vec<Package>,
     /// DVB adapters.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub adapters: Vec<Adapter>,
@@ -218,7 +211,6 @@ impl Default for Config {
             epg: EpgConfig::default(),
             monitoring: Monitoring::default(),
             streams: Vec::new(),
-            packages: Vec::new(),
             adapters: Vec::new(),
             softcam: Vec::new(),
             cas: Vec::new(),
@@ -255,12 +247,6 @@ impl Config {
                 .and_then(Adapter::default_descramble),
             _ => None,
         }
-    }
-
-    /// The declared package `id` (`packages[]`), if any.
-    #[must_use]
-    pub fn package(&self, id: &str) -> Option<&Package> {
-        self.packages.iter().find(|p| p.id == id)
     }
 
     /// Find a softcam by id.

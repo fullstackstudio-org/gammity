@@ -24,7 +24,6 @@ impl ShareSet {
             LinkShare::Preview => 1 << 3,
             LinkShare::Dvr => 1 << 4,
             LinkShare::DvrMirror => 1 << 5,
-            LinkShare::Packages => 1 << 6,
         }
     }
 
@@ -112,14 +111,13 @@ pub fn visible(peer: &LinkPeer, stream: &Stream) -> bool {
                     .as_ref()
                     .is_some_and(|c| sel.categories.contains(c))
                 || stream.tags.iter().any(|t| sel.tags.contains(t))
-                || stream.packages.iter().any(|p| sel.packages.contains(p))
         }
     }
 }
 
 /// The facilities `stream` has: always the TS and the metadata; the guide with an `epg`
 /// section; the picture with an enabled preview output; catch-up and the archive with an
-/// enabled `dvr`; package names when it is in a package.
+/// enabled `dvr`.
 #[must_use]
 pub fn facilities(stream: &Stream) -> ShareSet {
     let mut set = vec![LinkShare::Ts, LinkShare::Meta];
@@ -136,9 +134,6 @@ pub fn facilities(stream: &Stream) -> ShareSet {
     if stream.dvr.as_ref().is_some_and(|d| d.enabled) {
         set.push(LinkShare::Dvr);
         set.push(LinkShare::DvrMirror);
-    }
-    if !stream.packages.is_empty() {
-        set.push(LinkShare::Packages);
     }
     ShareSet::of(&set)
 }
@@ -195,15 +190,13 @@ mod tests {
 
     #[test]
     fn linked_all_and_selectors() {
-        let plain =
-            stream(r#"{ "id": "a", "category": "news", "tags": ["hd"], "packages": ["basic"] }"#);
+        let plain = stream(r#"{ "id": "a", "category": "news", "tags": ["hd"] }"#);
         let all = peer(r#"{ "id": "edge", "streams": "all" }"#);
         assert!(visible(&all, &plain));
         for sel in [
             r#"{ "ids": ["a"] }"#,
             r#"{ "categories": ["news"] }"#,
             r#"{ "tags": ["hd"] }"#,
-            r#"{ "packages": ["basic"] }"#,
         ] {
             let p = peer(&format!(r#"{{ "id": "edge", "streams": {sel} }}"#));
             assert!(visible(&p, &plain), "{sel}");
@@ -249,23 +242,22 @@ mod tests {
     }
 
     #[test]
-    fn dvr_mirror_and_packages_need_to_be_named() {
+    fn dvr_mirror_needs_to_be_named() {
         let s = stream(
-            r#"{ "id": "a", "packages": ["basic"], "dvr": { "enabled": true, "retention_h": 1 },
+            r#"{ "id": "a", "dvr": { "enabled": true, "retention_h": 1 },
                  "outputs": [{ "type": "link", "id": "l" }] }"#,
         );
         let f = facilities(&s);
-        assert!(f.contains(LinkShare::DvrMirror) && f.contains(LinkShare::Packages));
+        assert!(f.contains(LinkShare::DvrMirror));
         let basic = share(&peer(r#"{ "id": "edge" }"#), &s, f);
         assert!(basic.contains(LinkShare::Dvr));
         assert!(!basic.contains(LinkShare::DvrMirror));
-        assert!(!basic.contains(LinkShare::Packages));
         let named = share(
-            &peer(r#"{ "id": "edge", "share": ["ts", "dvr_mirror", "packages"] }"#),
+            &peer(r#"{ "id": "edge", "share": ["ts", "dvr_mirror"] }"#),
             &s,
             f,
         );
-        assert_eq!(named.names(), vec!["ts", "dvr_mirror", "packages"]);
+        assert_eq!(named.names(), vec!["ts", "dvr_mirror"]);
     }
 
     fn any_share() -> impl Strategy<Value = Vec<LinkShare>> {

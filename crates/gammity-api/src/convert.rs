@@ -480,7 +480,6 @@ pub fn session_info(s: &SessionSnapshot, bitrate_bps: u64) -> SessionInfo {
             }
         }),
         ip: s.remote.map(|r| r.ip().to_string()),
-        country: s.country.clone(),
         user_agent: s.user_agent.clone(),
         peer_info: s.peer_info.clone(),
         user: s.user.clone(),
@@ -744,8 +743,7 @@ mod tests {
     fn config_secrets_are_redacted() {
         let mut v = json!({
             "auth": {
-                "play": { "token_secret": "hunter2", "other": "x" },
-                "token_deny": ["revoked-token"],
+                "play": { "other": "x" },
                 "backends": [{ "type": "flussonic", "id": "m", "url": "https://portal/check?key=portal-key",
                                "query": { "api_key": "query-key" } }]
             },
@@ -756,12 +754,10 @@ mod tests {
             ]}]
         });
         redact_config(&mut v);
-        assert_eq!(v["auth"]["play"]["token_secret"], REDACTED);
         assert_eq!(v["auth"]["play"]["other"], "x");
         assert_eq!(v["users"][0]["password_hash"], REDACTED);
         let http = &v["streams"][0]["inputs"][0];
         assert_eq!(http["url"], "https://***@h/x?a=***");
-        assert_eq!(v["auth"]["token_deny"][0], REDACTED);
         assert_eq!(v["auth"]["backends"][0]["query"]["api_key"], REDACTED);
         assert_eq!(
             v["auth"]["backends"][0]["url"],
@@ -771,14 +767,7 @@ mod tests {
         assert_eq!(http["headers"]["X"], "${env:X}");
         assert_eq!(v["streams"][0]["inputs"][1]["passphrase"], "${env:SRT}");
         let text = v.to_string();
-        for secret in [
-            "hunter2",
-            "Bearer abc",
-            "u:p",
-            "revoked-token",
-            "portal-key",
-            "query-key",
-        ] {
+        for secret in ["Bearer abc", "u:p", "portal-key", "query-key"] {
             assert!(!text.contains(secret), "{secret} leaked: {text}");
         }
     }

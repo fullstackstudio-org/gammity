@@ -206,7 +206,7 @@ The stream key never appears in a log line, a status, an error or the API: the t
     { "id": "news",
       "inputs": [{ "type": "udp", "id": "in", "address": "239.1.1.1", "port": 5000 }],
       "outputs": [{ "type": "rtmp", "id": "play", "mode": "listener", "name": "news", "max_clients": 200,
-                    "play": { "require": "token", "token_secret": "${env:PLAY_SECRET}" } }] }
+                    "play": { "backend": "list" } }] }
   ]
 }
 ```
@@ -216,9 +216,9 @@ An `rtmp` output with `mode: "listener"` registers its play name on the shared R
 listener:
 
 ```sh
-ffplay 'rtmp://gammity.example/live/news?token=TOKEN&expires=1893456000'
-ffprobe 'rtmps://gammity.example:443/live/news?token=TOKEN&expires=1893456000'
-ffmpeg -i 'rtmp://gammity.example/live/news?token=TOKEN&expires=1893456000' -c copy -t 30 out.flv
+ffplay 'rtmp://gammity.example/live/news?token=TOKEN'
+ffprobe 'rtmps://gammity.example:443/live/news?token=TOKEN'
+ffmpeg -i 'rtmp://gammity.example/live/news?token=TOKEN' -c copy -t 30 out.flv
 ```
 
 | Field | Default | Meaning |
@@ -226,7 +226,7 @@ ffmpeg -i 'rtmp://gammity.example/live/news?token=TOKEN&expires=1893456000' -c c
 | `mode` | `push` | `listener`: wait for players. `push` publishes to a server, see above. |
 | `name` | the stream id | The play name, the last part of the URL. Letters, digits, `.`, `_` and `-`; unique over all RTMP listener outputs (disabled ones included). It is a separate namespace from the publish names of the inputs. |
 | `max_clients` | unlimited | Most players at the same time; the next one is refused. |
-| `play` | `streams[].play`, `auth.play` | The access policy for the players of this output. `allow`, `deny`, `countries`, `backend` and `require: "token"` apply; `require: "user"` is a validation error (there is no login over RTMP). |
+| `play` | `streams[].play`, `auth.play` | The access policy for the players of this output. `allow` and `backend` apply; `require: "user"` is a validation error (there is no login over RTMP). |
 | `ad_markers` | `none` | `cue_point`: SCTE-35 cues as `onCuePoint` data messages. |
 
 `url`, `key` and `reconnect_s` belong to push mode and are refused on a listener output; `name`, `max_clients` and
@@ -252,9 +252,8 @@ in this order:
 2. the play name must be registered by a running listener output that can send the stream now;
 3. the access policy decides through the access gate with protocol `rtmp` (see
    [auth-backend.md](auth-backend.md#rtmp-players)): every query parameter of the stream name reaches the policy and
-   the backend, `token` as the token. With `require: "token"` the token is checked as for HTTP (`?token=` and
-   `&expires=` for the default format, `gammity token sign`); `deny`/`allow` lists, the country rules and the
-   backend apply as for every protocol.
+   the backend, `token` as the token. The `allow` list and the backend (a `static` list of tokens and users, or an
+   `http` service) apply as for every protocol.
 
 Every refusal (unknown name, refused by the policy, backing off, no free slot, an output that cannot send the stream)
 gets the same answer, `NetStream.Play.StreamNotFound` "stream not found", so a client cannot find out which names exist

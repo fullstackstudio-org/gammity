@@ -817,7 +817,10 @@ pub(crate) async fn decide(
     if !decision.allow {
         let code = match decision.deny {
             DenyKind::Unauthorized => CODE_PUBLISH_UNAUTHORIZED,
-            DenyKind::Forbidden => CODE_PUBLISH_FORBIDDEN,
+            // 404 and 429 of a backend have no RTMP code of their own: they are a refusal.
+            DenyKind::Forbidden | DenyKind::NotFound | DenyKind::TooManyRequests => {
+                CODE_PUBLISH_FORBIDDEN
+            }
         };
         let reason = decision
             .reason

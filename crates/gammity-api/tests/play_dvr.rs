@@ -10,7 +10,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use gammity_api::auth::PolicyDecider;
-use gammity_api::auth::sign_play_token;
 use gammity_api::{PlayState, router_with_play, serve_router};
 use gammity_config::ConfigStore;
 use gammity_core::access::{AccessDecider, AccessRequest, Decision};
@@ -27,7 +26,6 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
 
 const WAIT: Duration = Duration::from_secs(15);
-const SECRET: &str = "dvr-test-secret";
 
 struct Reply {
     status: u16,
@@ -90,18 +88,21 @@ fn now_ms() -> i64 {
 const CONFIG: &str = r#"{
   "version": 1,
   "settings": { "dvr": { "max_exports": 2 } },
+  "auth": { "backends": [{ "type": "static", "id": "list", "tokens": [
+      { "token": "tok-locked", "streams": ["locked"] },
+      { "token": "tok-tok", "streams": ["tok"] } ] }] },
   "streams": [
     { "id": "news", "dvr": { "retention_h": 1, "max_clip_h": 1, "max_event_h": 1 },
       "inputs": [{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5000 }] },
     { "id": "locked", "dvr": { "retention_h": 1,
-        "play": { "require": "token", "token_secret": "dvr-test-secret" } },
+        "play": { "backend": "list" } },
       "inputs": [{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5001 }] },
     { "id": "tok",
-      "play": { "require": "token", "token_secret": "dvr-test-secret" },
+      "play": { "backend": "list" },
       "dvr": { "retention_h": 1 },
       "inputs": [{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5002 }] },
     { "id": "open",
-      "play": { "require": "token", "token_secret": "dvr-test-secret" },
+      "play": { "backend": "list" },
       "dvr": { "retention_h": 1, "play": { "require": "none" } },
       "inputs": [{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5003 }] },
     { "id": "enc", "dvr": { "retention_h": 1, "encryption": { "method": "aes-128", "rotate_s": 600 } },
@@ -387,9 +388,8 @@ async fn access_follows_the_dvr_policy_and_refusals_match_live_hls() {
     let f = fixture("dvr-access").await;
     let from_s = f.t0 / 1000;
     let file = format!("index-{from_s}-60.m3u8");
-    let expires = u64::try_from(now_ms() / 1000 + 600).unwrap();
 
-    // `dvr.play` requires a token: without one the client is refused as a live HLS client
+    // `dvr.play` names a backend with tokens: without one the client is refused as a live HLS client
     // would be (401 with the reason), before anything about the archive is revealed.
     let r = get(f.addr, &format!("/dvr/locked/{file}")).await;
     assert_eq!(r.status, 401, "{}", r.text());
@@ -401,8 +401,8 @@ async fn access_follows_the_dvr_policy_and_refusals_match_live_hls() {
     assert_eq!((missing.status, missing.body), (401, r.body.clone()));
     let too_long = get(f.addr, &format!("/dvr/locked/index-{from_s}-99999.m3u8")).await;
     assert_eq!(too_long.status, 401);
-    let token = sign_play_token(SECRET.as_bytes(), "locked", expires, None);
-    let q = format!("?token={token}&expires={expires}");
+    let token = "tok-locked";
+    let q = format!("?token={token}");
     let r = get(f.addr, &format!("/dvr/locked/{file}{q}")).await;
     assert_eq!(r.status, 200, "{}", r.text());
     // The token travels along to the segment URIs.
@@ -410,22 +410,14 @@ async fn access_follows_the_dvr_policy_and_refusals_match_live_hls() {
     assert!(uri.ends_with(&q), "{uri}");
     assert_eq!(get(f.addr, &format!("/dvr/locked/{uri}")).await.status, 200);
     // A token of another stream does not open it (refused like a live HLS client).
-    let other = sign_play_token(SECRET.as_bytes(), "tok", expires, None);
-    let r = get(
-        f.addr,
-        &format!("/dvr/locked/{file}?token={other}&expires={expires}"),
-    )
-    .await;
-    assert_eq!(r.status, 401, "{}", r.text());
+    let other = "tok-tok";
+    let r = get(f.addr, &format!("/dvr/locked/{file}?token={other}")).await;
+    assert_eq!(r.status, 403, "{}", r.text());
 
     // Without `dvr.play` the stream's policy applies: its token opens the archive.
     assert_eq!(get(f.addr, &format!("/dvr/tok/{file}")).await.status, 401);
-    let token = sign_play_token(SECRET.as_bytes(), "tok", expires, None);
-    let r = get(
-        f.addr,
-        &format!("/dvr/tok/{file}?token={token}&expires={expires}"),
-    )
-    .await;
+    let token = "tok-tok";
+    let r = get(f.addr, &format!("/dvr/tok/{file}?token={token}")).await;
     assert_eq!(r.status, 200, "{}", r.text());
 
     // `dvr.play` overrides a stricter stream policy.
@@ -802,7 +794,6 @@ async fn a_relative_timeshift_starts_at_the_live_edge_and_head_probes() {
 async fn ts_forms_use_the_dvr_policy_with_protocol_http_ts() {
     let f = fixture("dvr-ts-access").await;
     let from_s = f.t0 / 1000;
-    let expires = u64::try_from(now_ms() / 1000 + 600).unwrap();
     for file in [
         format!("archive-{from_s}-60.ts"),
         format!("timeshift_abs-{from_s}.ts"),
@@ -819,8 +810,8 @@ async fn ts_forms_use_the_dvr_policy_with_protocol_http_ts() {
         let r = request(f.addr, "HEAD", &format!("/dvr/open/{file}"), "h/1").await;
         assert_eq!(r.status, 200, "{file}");
     }
-    let token = sign_play_token(SECRET.as_bytes(), "locked", expires, None);
-    let q = format!("?token={token}&expires={expires}");
+    let token = "tok-locked";
+    let q = format!("?token={token}");
     let r = get(f.addr, &format!("/dvr/locked/archive-{from_s}-60.ts{q}")).await;
     assert_eq!(r.status, 200, "{}", r.text());
     assert_eq!(
@@ -828,17 +819,17 @@ async fn ts_forms_use_the_dvr_policy_with_protocol_http_ts() {
         (0..10).map(|i| segment_bytes(i).len()).sum::<usize>()
     );
     // A token of another stream does not open it.
-    let other = sign_play_token(SECRET.as_bytes(), "tok", expires, None);
+    let other = "tok-tok";
     let r = get(
         f.addr,
-        &format!("/dvr/locked/archive-{from_s}-60.ts?token={other}&expires={expires}"),
+        &format!("/dvr/locked/archive-{from_s}-60.ts?token={other}"),
     )
     .await;
-    assert_eq!(r.status, 401);
+    assert_eq!(r.status, 403);
     // Without `dvr.play` the stream's policy applies.
     let r = get(
         f.addr,
-        &format!("/dvr/tok/archive-{from_s}-60.ts?token={other}&expires={expires}"),
+        &format!("/dvr/tok/archive-{from_s}-60.ts?token={other}"),
     )
     .await;
     assert_eq!(r.status, 200, "{}", r.text());

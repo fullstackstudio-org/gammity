@@ -321,8 +321,7 @@ digest of the document, `-gz` added for the compressed form), `Last-Modified` (w
 Access goes through the same gate as streams, with protocol `epg`: the policy is `auth.play` as it is (address
 lists, `require`, an access backend). The request's stream is the fixed name `epg` and its output the export id, so
 
-- a signed token for `epg` opens every export: `gammity token sign --stream epg --ttl 3600` (the URL then ends in
-  `?token=...&expires=...`);
+- a whitelisted token of a `static` backend without `streams` opens every export (`?token=...`);
 - a static backend with `streams` lists must list `epg`; an `http` backend sees `stream=epg`, `output=<export id>`,
   `protocol=epg`;
 - stream-specific `play` policies never apply to exports.

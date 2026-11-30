@@ -198,7 +198,8 @@ fn debug_output_never_contains_secrets() {
         { "id": "h", "type": "http", "url": "https://x.example/a",
           "headers": { "Authorization": "Bearer abc123token" } }
     ]);
-    c["auth"] = json!({ "play": { "require": "token", "token_secret": "hmac-secret-value" } });
+    c["auth"] = json!({ "backends": [{ "type": "static", "id": "l",
+        "tokens": [{ "token": "hmac-secret-value" }] }] });
     let config = parse_value(&c).unwrap();
     let debug = format!("{config:?}");
     for secret in [

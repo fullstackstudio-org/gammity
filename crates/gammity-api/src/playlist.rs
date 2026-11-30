@@ -7,8 +7,9 @@
 //!
 //! Every entry points to the stream's HLS or HTTP-TS output (`?type=hls|ts`, default
 //! `http.playlist.default_output`; a stream without that output uses the other one). The
-//! `token` and `expires` parameters of the request are appended to every URL, so a player
-//! that was given a playlist URL with a token can play the entries with it. A logged-in user
+//! `token` parameter of the request (or, without one, `user` and `password`) is appended to
+//! every URL, so a player that was given a playlist URL with its credentials can play the
+//! entries with them. A logged-in user
 //! (session cookie or API token) gets the playlist of what that user may play.
 
 use std::net::{IpAddr, SocketAddr};
@@ -166,7 +167,7 @@ fn url_safe(value: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '~' | '%'))
 }
 
-/// `?token=..&expires=..` from the request's own parameters; empty without a token.
+/// `?token=..` (or `?user=..&password=..`) from the request's own parameters; empty without them.
 fn passthrough(pairs: &[(String, String)]) -> String {
     let get = |key: &str| {
         pairs
@@ -174,12 +175,14 @@ fn passthrough(pairs: &[(String, String)]) -> String {
             .find(|(k, v)| k == key && url_safe(v))
             .map(|(_, v)| v.as_str())
     };
-    let Some(token) = get("token") else {
-        return String::new();
-    };
-    match get("expires") {
-        Some(expires) => format!("?token={token}&expires={expires}"),
-        None => format!("?token={token}"),
+    // The credentials of a static backend, as the client gave them: a `token`, else a `user`
+    // with its `password`. Nothing else is passed on.
+    if let Some(token) = get("token") {
+        return format!("?token={token}");
+    }
+    match (get("user"), get("password")) {
+        (Some(user), Some(password)) => format!("?user={user}&password={password}"),
+        _ => String::new(),
     }
 }
 
@@ -267,6 +270,9 @@ pub(crate) async fn serve(
             request.user.clone_from(&user);
             // Filtering the playlist opens no session (no connection slot is taken).
             request.probe = true;
+            // And a client that is not allowed to see an entry is not a blocked client: the
+            // entry is just left out, so nothing is logged.
+            request.listing = true;
             let decider = std::sync::Arc::clone(&decider);
             async move { decider.decide(&request).await.allow }
         }))
@@ -372,9 +378,17 @@ mod tests {
     #[test]
     fn only_safe_token_values_are_passed_on() {
         let q = |s: &str| query_pairs(Some(s));
+        // Only the credentials are passed on, not `expires` or anything else.
+        assert_eq!(passthrough(&q("token=abc123&expires=17")), "?token=abc123");
         assert_eq!(
-            passthrough(&q("token=abc123&expires=17")),
-            "?token=abc123&expires=17"
+            passthrough(&q("user=ann&password=pw&type=ts")),
+            "?user=ann&password=pw"
+        );
+        assert_eq!(passthrough(&q("user=ann")), "");
+        assert_eq!(
+            passthrough(&q("token=t&user=ann&password=pw")),
+            "?token=t",
+            "a token wins"
         );
         assert_eq!(passthrough(&q("token=abc")), "?token=abc");
         assert_eq!(passthrough(&q("type=ts")), "");

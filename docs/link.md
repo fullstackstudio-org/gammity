@@ -78,9 +78,9 @@ Changing `link.id` takes effect at once; subscribers must follow (their requests
 | `id` | required | Peer id, unique (a-z, 0-9, `_`, `-`). The peer sends it in `X-Gammity-Node`. |
 | `key` | required | The peer's own key, at least 32 characters (`${env:NAME}` recommended; an environment value that is shorter makes the peer unusable, see the log). One key per peer, never shared between peers. |
 | `previous_key` | none | The key before a rotation: still accepted. |
-| `streams` | `"linked"` | `"linked"`: the streams with an enabled `link` output. `"all"`: every stream. Or a selector `{ "ids": [...], "categories": [...], "tags": [...], "packages": [...] }`: the streams that match any list (an empty selector matches nothing). |
-| `share` | `["ts", "meta", "epg", "preview", "dvr"]` | What the peer may read of a granted stream. `dvr_mirror` (raw archive copy) and `packages` (package names in the metadata) are never part of the default and must be named. |
-| `allow` | any | CIDR list of the addresses the peer may connect from, after `http.trusted_proxies`. |
+| `streams` | `"linked"` | `"linked"`: the streams with an enabled `link` output. `"all"`: every stream. Or a selector `{ "ids": [...], "categories": [...], "tags": [...] }`: the streams that match any list (an empty selector matches nothing). |
+| `share` | `["ts", "meta", "epg", "preview", "dvr"]` | What the peer may read of a granted stream. `dvr_mirror` (raw archive copy) is never part of the default and must be named. |
+| `allow` | any | List of the addresses the peer may connect from, after `http.trusted_proxies`: addresses, CIDR networks and ranges (`10.0.0.5-10.0.0.20`), see [auth-backend.md](auth-backend.md#the-ip-allow-list). |
 | `max_streams` | 1000 | Concurrent TS pulls of the peer; one more is answered `429` with `Retry-After: 5`. |
 | `enabled` | true | A disabled peer is refused like an unknown one. |
 
@@ -104,8 +104,7 @@ removing the output restarts nothing. `transports` and `srt_latency_ms` describe
 is served in this version.
 
 What a peer may read of a stream is its own `share` ∩ the output's `share` (when set) ∩ what the stream has
-(`epg` needs an `epg` section, `preview` an enabled preview output, `dvr` and `dvr_mirror` an enabled `dvr`, `packages`
-a non-empty `packages`). It never exceeds the peer's own `share`.
+(`epg` needs an `epg` section, `preview` an enabled preview output, `dvr` and `dvr_mirror` an enabled `dvr`). It never exceeds the peer's own `share`.
 
 ## Requests and answers
 
@@ -203,7 +202,7 @@ you".
 ```
 
 - `stream` holds only the `id` without the `meta` share. `logo_url` is the stream's `logo` (which must be an
-  `http(s)` URL) and is only sent as such. `packages` (names) are only sent with the `packages` and `meta` shares.
+  `http(s)` URL) and is only sent as such.
 - `state` is always there (a subscriber needs `on_air` to fail over). `since` and `bitrate_kbps` are the value of
   the moment and do not move the generation.
 - `service`, `hints` and `transports` come with the `ts` share. The service is the first program of the stream's
@@ -233,7 +232,7 @@ stream, so a changed share is a new tag.
 
 **Never in any link answer:** input URLs and addresses, headers, credentials, play and API tokens or their secrets,
 play policies and backends, CAS and softcam data, the HLS key secret and any content key, DRM settings, file system
-paths, other peers, listener addresses, and the ids, names or package names of streams outside the grant. The tests
+paths, other peers, listener addresses, and the ids and names of streams outside the grant. The tests
 plant a marker in each of these places of a config and scan every answer, for every peer and share, for it.
 
 ## The catalogue
@@ -249,7 +248,7 @@ the request has `Accept-Encoding: gzip` (the signature then covers the compresse
   "next": "ch1" }
 ```
 
-`name`, `category` and `tags` come with the `meta` share, `packages` with `meta` and `packages`; `epg`, `preview` and
+`name`, `category` and `tags` come with the `meta` share; `epg`, `preview` and
 `dvr` say what the peer may read. `catalogue_generation` is per peer: it moves when anything in that peer's
 catalogue moved (a stream appeared, left the grant, changed). `cursor` is where `watch` continues: take the one of
 the first page, everything that changes while the pages are read is told again by the watch.
@@ -420,10 +419,6 @@ Two kinds of derived things:
   local value always wins. Preview and catch-up arrive the same way with later versions.
 - **EPG sources**: the guide of an upstream is a derived source `_link_<upstream>`. Ids that start with `_` cannot
   be configured (and neither can `link` on a source), so a derived source never clashes with one of yours.
-- **Package names are not taken over by default.** `packages` decide who may watch on this server (the access
-  backends read them on every decision), so taking them from the upstream hands it a say in your local admission.
-  Only `mirror.packages: true` (on the `gammity` input, or in the `mirror` of a mirror rule) fills `packages`, and
-  only when the upstream shares `packages` with this server (the peer share `packages`, off by default).
 
 Derived things are marked and read-only:
 
@@ -536,13 +531,13 @@ id: one `gammity` input (id `link`) with every upstream of `from` that offers it
 |---|---|
 | `id` | rule id (`a-z`, `0-9`, `_`, `-`), shown as the reason of every stream it derives |
 | `from` | upstream ids (`link.upstreams[]`) whose catalogue is mirrored, best first |
-| `include` | `{ ids, categories, tags, packages }`: only streams that any list names. Absent: every stream |
+| `include` | `{ ids, categories, tags }`: only streams that any list names. Absent: every stream |
 | `exclude` | the same shape: streams it names are left out |
 | `on_demand` | `{ "idle_timeout_s": n }` (default, with the usual idle timeout): the pull starts at the first play request and stops after the idle timeout; `false`: the derived streams always run |
 | `outputs` | outputs of every derived stream: only `http_ts`, `hls`, `dash`, `icecast` and `preview`, without `path` (each stream gets the default path of its id) or `push` (all derived streams would write to one destination). A `link` output is not allowed yet: derived streams are not offered again to other servers in this version |
 | `play` | play policy of every derived stream (like `streams[].play`) |
 | `dvr` | archive of every derived stream (like `streams[].dvr`): it records locally |
-| `mirror` | what the derived streams take over of the upstream (like the `mirror` of a `gammity` input; `packages: true` to take over package names, see above) |
+| `mirror` | what the derived streams take over of the upstream (like the `mirror` of a `gammity` input) |
 | `enabled` | a disabled rule derives nothing |
 
 Rules:

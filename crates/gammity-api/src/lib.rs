@@ -19,7 +19,6 @@ pub mod cors;
 pub mod dto;
 pub mod dvr;
 mod epg_http;
-pub mod geoip;
 pub mod history;
 pub mod link;
 pub mod logs;
@@ -114,7 +113,6 @@ struct ApiInner {
     auth: AuthState,
     metrics: metrics::Metrics,
     session_stats: session_stats::SessionStats,
-    geoip: geoip::GeoIp,
     audit: audit::AuditLog,
     rtmp: Option<gammity_input::rtmp::RtmpRegistry>,
     dvr: Option<gammity_dvr::DvrHandle>,
@@ -144,7 +142,6 @@ impl ApiState {
         let hub = StatsHub::new(runtime.clone(), config.clone());
         let auth = AuthState::new(config.clone());
         let session_stats = session_stats::SessionStats::new(config.clone());
-        let geoip = geoip::GeoIp::new(config.clone());
         let audit = audit::AuditLog::new(config.clone());
         let scte35 = scte35::Scte35Hub::new(runtime.clone());
         let link = link::LinkPublisher::new(config.clone(), runtime.clone());
@@ -165,7 +162,6 @@ impl ApiState {
                 auth,
                 metrics: metrics::Metrics::default(),
                 session_stats,
-                geoip,
                 audit,
                 rtmp: None,
                 dvr: None,
@@ -199,7 +195,6 @@ impl ApiState {
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
-                geoip: inner.geoip.clone(),
                 audit: inner.audit.clone(),
                 rtmp: inner.rtmp.clone(),
                 dvr: inner.dvr.clone(),
@@ -232,7 +227,6 @@ impl ApiState {
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
-                geoip: inner.geoip.clone(),
                 audit: inner.audit.clone(),
                 rtmp: inner.rtmp.clone(),
                 dvr: inner.dvr.clone(),
@@ -267,7 +261,6 @@ impl ApiState {
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
-                geoip: inner.geoip.clone(),
                 audit: inner.audit.clone(),
                 rtmp: inner.rtmp.clone(),
                 dvr: inner.dvr.clone(),
@@ -300,7 +293,6 @@ impl ApiState {
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
-                geoip: inner.geoip.clone(),
                 audit: inner.audit.clone(),
                 rtmp: inner.rtmp.clone(),
                 dvr: inner.dvr.clone(),
@@ -334,7 +326,6 @@ impl ApiState {
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
-                geoip: inner.geoip.clone(),
                 audit: inner.audit.clone(),
                 rtmp: Some(registry),
                 dvr: inner.dvr.clone(),
@@ -389,7 +380,6 @@ impl ApiState {
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
-                geoip: inner.geoip.clone(),
                 audit: inner.audit.clone(),
                 rtmp: inner.rtmp.clone(),
                 dvr: Some(handle),
@@ -468,7 +458,6 @@ impl ApiState {
                 auth: inner.auth.clone(),
                 metrics: inner.metrics.clone(),
                 session_stats: inner.session_stats.clone(),
-                geoip: inner.geoip.clone(),
                 audit: inner.audit.clone(),
                 rtmp: inner.rtmp.clone(),
                 dvr: inner.dvr.clone(),
@@ -512,14 +501,6 @@ impl ApiState {
 
     /// Starts the stats hub task; it ends with the state's cancellation token.
     pub fn start(&self) -> tokio::task::JoinHandle<()> {
-        // Sessions learn their country when they open; the database loads in the background
-        // and follows the config (until then every client has an unknown country).
-        let geoip = self.inner.geoip.clone();
-        self.inner
-            .runtime
-            .session_registry()
-            .set_country_lookup(Arc::new(move |ip| geoip.lookup(ip)));
-        self.inner.geoip.spawn(self.inner.cancel.clone());
         self.inner
             .session_stats
             .start(self.inner.runtime.session_registry());
@@ -541,13 +522,6 @@ impl ApiState {
             .spawn_tick(self.clone(), self.inner.cancel.clone());
         self.inner.audit.start(&self.inner.cancel);
         self.inner.hub.spawn(self.inner.cancel.clone())
-    }
-
-    /// The GeoIP service: the country of a client address, from the database of
-    /// `settings.geoip`.
-    #[must_use]
-    pub fn geoip(&self) -> &geoip::GeoIp {
-        &self.inner.geoip
     }
 
     /// The cached capability probe of the transcoders (ffmpeg, encoders, GPUs).

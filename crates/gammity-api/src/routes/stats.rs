@@ -9,8 +9,7 @@
 //!
 //! The role of each route is in [`crate::auth::roles`]. The filters are `from` and `to`
 //! (RFC 3339, or a date: a date `from` is the start of that day, a date `to` includes that day),
-//! `stream`, `user`, `package`, `protocol` and `country` (each a comma separated list; for
-//! `country` the value `none` stands for sessions without a known country). A session belongs
+//! `stream`, `user` and `protocol` (each a comma separated list). A session belongs
 //! to the range by the moment it **ended**.
 
 use std::collections::HashMap;
@@ -69,25 +68,6 @@ pub(super) fn list(params: &Params, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The `country` filter: a comma separated list of ISO 3166-1 alpha-2 codes (case does not
-/// matter), where `none` stands for sessions without a known country.
-fn countries(params: &Params) -> Result<Vec<String>, Bad> {
-    list(params, "country")
-        .into_iter()
-        .map(|c| {
-            if c.eq_ignore_ascii_case("none") {
-                Ok(String::new())
-            } else if c.len() == 2 && c.bytes().all(|b| b.is_ascii_alphabetic()) {
-                Ok(c.to_ascii_uppercase())
-            } else {
-                Err(Bad(format!(
-                    "'country' must be a list of two-letter country codes or 'none' (got '{c}')"
-                )))
-            }
-        })
-        .collect()
-}
-
 /// A moment from `from` or `to`: an RFC 3339 time, or a date. `end_of_day` makes a date mean
 /// the end of that day (the start of the next one).
 pub(super) fn moment(text: &str, end_of_day: bool, key: &str) -> Result<i64, Bad> {
@@ -121,9 +101,7 @@ fn select(params: &Params) -> Result<Select, Bad> {
         filter: Filter {
             streams: list(params, "stream"),
             users: list(params, "user"),
-            packages: list(params, "package"),
             protocols: list(params, "protocol"),
-            countries: countries(params)?,
         },
     })
 }
@@ -217,7 +195,7 @@ pub(crate) async fn summary(State(api): State<ApiState>, Query(params): Query<Pa
             Some(_) => {}
             None => {
                 return Bad(format!(
-                    "unknown 'group_by' value '{name}' (day, stream, user, package, protocol or country)"
+                    "unknown 'group_by' value '{name}' (day, stream, user or protocol)"
                 ))
                 .into_response();
             }
@@ -325,10 +303,6 @@ mod tests {
         assert_eq!(t.to_ms - t.from_ms, 7_200_000);
         assert_eq!(t.filter.streams, ["a", "b"]);
         assert_eq!(t.filter.protocols, ["hls"]);
-        assert!(t.filter.countries.is_empty());
-        let c = select(&params(&[("country", "nl, Be,none")])).unwrap();
-        assert_eq!(c.filter.countries, ["NL", "BE", ""]);
-        assert!(select(&params(&[("country", "Netherlands")])).is_err());
         assert!(select(&params(&[("from", "yesterday")])).is_err());
         assert!(select(&params(&[("from", "2026-11-03"), ("to", "2026-11-01")])).is_err());
         // Without parameters: the last seven days up to now.

@@ -82,8 +82,6 @@ pub struct MetaFill {
     pub tvg_id: Option<String>,
     /// `logo` (an absolute `http(s)` URL).
     pub logo: Option<String>,
-    /// `packages` (filled only when the stream has none).
-    pub packages: Vec<String>,
 }
 
 impl MetaFill {
@@ -104,10 +102,6 @@ impl MetaFill {
         if stream.tags.is_empty() && !self.tags.is_empty() {
             stream.tags.clone_from(&self.tags);
             filled.push("tags");
-        }
-        if stream.packages.is_empty() && !self.packages.is_empty() {
-            stream.packages.clone_from(&self.packages);
-            filled.push("packages");
         }
         filled
     }

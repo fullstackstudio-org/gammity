@@ -103,10 +103,13 @@ canonical form and win over URL options.
 
 | Astra | gammity |
 | --- | --- |
-| IP allow / deny | `auth.play.allow`, `deny` (and per stream / output `play`) |
-| securetoken | `auth.play.require: "token"` with `token_secret` (HMAC, `gammity token sign`) |
-| external auth backend (HTTP) | `auth.backends[]` of type `http` ([auth-backend.md](auth-backend.md)) |
-| users with packages | static backends with `packages`, or the HTTP backend |
+| IP allow | `auth.play.allow`: addresses, CIDR networks and ranges `a.b.c.d-e.f.g.h` (and per stream / output `play`) |
+| IP deny | not converted (reported as unsupported): gammity has only an allow list |
+| securetoken | not converted (reported as unsupported): there are no signed tokens. List the tokens in a `static` backend (`tokens`) or check them in an `http` backend |
+| `http_token_deny` | not converted (reported as unsupported): a `static` backend only admits the tokens it lists |
+| external auth backend (HTTP) | `auth.backends[]` of type `http` ([auth-backend.md](auth-backend.md)): `200` admits, a `4xx` refuses |
+| users with packages (and a play token) | a `static` backend `astra-users`: the packages of the user are expanded to the ids of the streams that list them (`streams[].packages` of the Astra stream), as `streams` of a token or user. A package that no stream lists adds nothing, and a user whose packages list no stream gets no entry (an empty list would open every stream) |
+| Ministra / Smarty / IPTVPORTAL checks, GeoIP, promo | not available: use an `http` backend that talks to your portal and decides on the `ip` |
 | `trusted_proxies` | `http.trusted_proxies` |
 | login rate limit | `auth.login_rate_limit` |
 

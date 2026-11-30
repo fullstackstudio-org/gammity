@@ -45,7 +45,7 @@
       ]
     },
     {
-      "id": "sport", "name": "Sport", "type": "spts", "backup_type": "disable",
+      "id": "sport", "name": "Sport", "type": "spts", "backup_type": "disable", "packages": ["Sports"],
       "set_tsid": 7, "service_name": "Sport HD", "service_provider": "Example",
       "input": [
         "srt://srt.example.com:9000#latency=200&passphrase=example-passphrase&streamid=sport&pbkeylen=16",

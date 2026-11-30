@@ -1,21 +1,19 @@
 //! `POST /streams/{id}/dvr/urls` (tasks 10.3 and 10.4): ready-to-use catch-up, timeshift and
 //! clip download URLs of the
-//! archive of a stream, signed when the effective policy of the archive (`streams[].dvr.play`,
-//! else the normal precedence) requires a token. Operators and admins only: a signed URL
-//! admits whoever holds it.
+//! archive of a stream. The addresses are plain paths: the effective policy of the archive
+//! (`streams[].dvr.play`, else the normal precedence) decides when they are fetched. Operators
+//! and admins only.
 
-use std::net::IpAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use gammity_config::model::{PlayPolicy, PlayRequire};
+use gammity_config::model::PlayRequire;
 
 use crate::ApiState;
 use crate::auth::play_policy::{DVR_OUTPUT, effective_policy};
-use crate::auth::token_format::{Signing, sign_query};
 use crate::dto::{DvrUrlSet, DvrUrls, DvrUrlsRequest};
 use crate::router::{fail, ok};
 use crate::session_stats::record::parse_rfc3339;
@@ -44,48 +42,16 @@ fn parse_from(text: &str) -> Option<i64> {
     (946_684_800..4_102_444_800).contains(&secs).then_some(secs)
 }
 
-/// The query (`token=...`) that admits a client under `policy` for files below `dir`, or an
-/// error message.
-fn signed_query(
-    policy: &PlayPolicy,
-    stream: &str,
-    dir: &str,
-    ip: Option<IpAddr>,
-    expires: u64,
-    now: u64,
-) -> Result<String, String> {
-    let secret = policy
-        .token_secret
-        .as_ref()
-        .ok_or("the policy has no token_secret")?
-        .resolve()
-        .map_err(|e| format!("the token secret cannot be read: {e}"))?;
-    let salt = crate::auth::crypto::random_hex(8).ok_or("no random bytes available")?;
-    Ok(sign_query(
-        policy.token_format,
-        &Signing {
-            secret: secret.as_bytes(),
-            stream,
-            path: dir,
-            expires,
-            start: now.saturating_sub(10),
-            ip: if policy.token_bind_ip { ip } else { None },
-            salt: &salt,
-        },
-    ))
-}
-
-fn url_set(dir: &str, from: i64, duration_s: u32, delay_s: u32, query: Option<&str>) -> DvrUrlSet {
-    let q = query.map(|q| format!("?{q}")).unwrap_or_default();
+fn url_set(dir: &str, from: i64, duration_s: u32, delay_s: u32) -> DvrUrlSet {
     DvrUrlSet {
-        vod: format!("{dir}index-{from}-{duration_s}.m3u8{q}"),
-        event: format!("{dir}index-{from}-now.m3u8{q}"),
-        timeshift: format!("{dir}timeshift_rel-{delay_s}.m3u8{q}"),
-        clip: format!("{dir}archive-{from}-{duration_s}.ts{q}"),
-        timeshift_ts: format!("{dir}timeshift_rel-{delay_s}.ts{q}"),
-        thumbnail: format!("{dir}{from}-preview.jpg{q}"),
-        thumbnail_mp4: format!("{dir}{from}-preview.mp4{q}"),
-        thumbnails: format!("{dir}thumbnails-{from}-{duration_s}.vtt{q}"),
+        vod: format!("{dir}index-{from}-{duration_s}.m3u8"),
+        event: format!("{dir}index-{from}-now.m3u8"),
+        timeshift: format!("{dir}timeshift_rel-{delay_s}.m3u8"),
+        clip: format!("{dir}archive-{from}-{duration_s}.ts"),
+        timeshift_ts: format!("{dir}timeshift_rel-{delay_s}.ts"),
+        thumbnail: format!("{dir}{from}-preview.jpg"),
+        thumbnail_mp4: format!("{dir}{from}-preview.mp4"),
+        thumbnails: format!("{dir}thumbnails-{from}-{duration_s}.vtt"),
     }
 }
 
@@ -139,33 +105,9 @@ pub(crate) async fn build(
         },
         None => default_from(&api, &id, now, duration_s).await,
     };
-    let ip = match req.ip.as_deref().map(str::parse::<IpAddr>) {
-        None => None,
-        Some(Ok(ip)) => Some(ip.to_canonical()),
-        Some(Err(_)) => return bad("ip must be an IP address"),
-    };
     let policy = effective_policy(&config, &id, DVR_OUTPUT);
-    let signed = policy.require == PlayRequire::Token;
-    if signed && policy.token_bind_ip && ip.is_none() {
-        return bad("the policy binds tokens to the client address: give ip");
-    }
-    let ttl = u64::from(req.ttl_s.unwrap_or(policy.token_ttl_s).max(1));
-    let expires = now + ttl;
     let dir = format!("/dvr/{id}/");
     let alias = format!("/{id}/");
-    let sign = |dir: &str| -> Result<Option<String>, String> {
-        if signed {
-            signed_query(policy, &id, dir, ip, expires, now).map(Some)
-        } else {
-            Ok(None)
-        }
-    };
-    let (q, alias_q) = match (sign(&dir), sign(&alias)) {
-        (Ok(a), Ok(b)) => (a, b),
-        (Err(e), _) | (_, Err(e)) => {
-            return fail(StatusCode::CONFLICT, "token_unavailable", &e, &[]);
-        }
-    };
     ok(
         &api,
         &DvrUrls {
@@ -173,15 +115,13 @@ pub(crate) async fn build(
             from,
             duration_s,
             delay_s,
-            signed,
-            expires: signed.then_some(expires),
             requires_user: policy.require == PlayRequire::User,
-            urls: url_set(&dir, from, duration_s, delay_s, q.as_deref()),
+            urls: url_set(&dir, from, duration_s, delay_s),
             flussonic: config
                 .settings
                 .dvr
                 .flussonic_urls
-                .then(|| url_set(&alias, from, duration_s, delay_s, alias_q.as_deref())),
+                .then(|| url_set(&alias, from, duration_s, delay_s)),
         },
     )
 }
@@ -222,35 +162,27 @@ mod tests {
     }
 
     #[test]
+    fn the_removed_signing_fields_are_refused() {
+        // `ip` and `ttl_s` belonged to signed URLs; an old client gets a 400, not a silent
+        // answer without the signature it expects.
+        for body in [r#"{"ip":"192.0.2.1"}"#, r#"{"ttl_s":60}"#] {
+            assert!(
+                serde_json::from_str::<DvrUrlsRequest>(body).is_err(),
+                "{body}"
+            );
+        }
+        assert!(serde_json::from_str::<DvrUrlsRequest>(r#"{"from":"1796040000"}"#).is_ok());
+    }
+
+    #[test]
     fn url_sets_use_the_file_name_patterns() {
-        let s = url_set(
-            "/dvr/news/",
-            1_796_040_000,
-            120,
-            60,
-            Some("token=a&expires=1"),
-        );
-        assert_eq!(
-            s.vod,
-            "/dvr/news/index-1796040000-120.m3u8?token=a&expires=1"
-        );
-        assert_eq!(
-            s.event,
-            "/dvr/news/index-1796040000-now.m3u8?token=a&expires=1"
-        );
-        assert_eq!(
-            s.timeshift,
-            "/dvr/news/timeshift_rel-60.m3u8?token=a&expires=1"
-        );
-        assert_eq!(
-            s.clip,
-            "/dvr/news/archive-1796040000-120.ts?token=a&expires=1"
-        );
-        assert_eq!(
-            s.timeshift_ts,
-            "/dvr/news/timeshift_rel-60.ts?token=a&expires=1"
-        );
-        let s = url_set("/news/", 1_796_040_000, 120, 60, None);
+        let s = url_set("/dvr/news/", 1_796_040_000, 120, 60);
+        assert_eq!(s.vod, "/dvr/news/index-1796040000-120.m3u8");
+        assert_eq!(s.event, "/dvr/news/index-1796040000-now.m3u8");
+        assert_eq!(s.timeshift, "/dvr/news/timeshift_rel-60.m3u8");
+        assert_eq!(s.clip, "/dvr/news/archive-1796040000-120.ts");
+        assert_eq!(s.timeshift_ts, "/dvr/news/timeshift_rel-60.ts");
+        let s = url_set("/news/", 1_796_040_000, 120, 60);
         assert_eq!(s.vod, "/news/index-1796040000-120.m3u8");
         assert_eq!(s.clip, "/news/archive-1796040000-120.ts");
         assert_eq!(s.thumbnail, "/news/1796040000-preview.jpg");

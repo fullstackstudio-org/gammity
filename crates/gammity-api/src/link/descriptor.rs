@@ -46,9 +46,9 @@ pub const MAX_RANGES: usize = 256;
 const MAX_TEXT: usize = 256;
 /// Longest logo URL.
 const MAX_URL: usize = 2048;
-/// Most tags and packages.
+/// Most tags.
 const MAX_LIST: usize = 32;
-/// Longest tag or package name taken from the config, in characters.
+/// Longest tag taken from the config, in characters.
 const MAX_ITEM: usize = 64;
 
 /// Whether the descriptor offers the SRT transport. The listener comes with task 15L.11; a
@@ -149,8 +149,6 @@ pub struct FixedFacts {
     pub tvg_id: Option<String>,
     /// Logo, only a plain `http(s)` URL.
     pub logo_url: Option<String>,
-    /// Package names (travel only with the `packages` share).
-    pub packages: Vec<String>,
     /// The stream runs on demand.
     pub on_demand: bool,
     /// The HTTP-TS transport is offered.
@@ -188,7 +186,6 @@ impl FixedFacts {
             tags: clip_list(&stream.tags),
             tvg_id: stream.tvg_id.as_deref().map(clip),
             logo_url: logo_url(stream.logo.as_deref()),
-            packages: clip_list(&stream.packages),
             on_demand: stream.on_demand.is_some(),
             http_ts: offered(LinkTransport::Http),
             srt_port,
@@ -410,11 +407,6 @@ pub fn build(
             tags: f.tags.clone(),
             tvg_id: f.tvg_id.clone(),
             logo_url: f.logo_url.clone(),
-            packages: if share.contains(LinkShare::Packages) {
-                f.packages.clone()
-            } else {
-                Vec::new()
-            },
         }
     } else {
         LinkStreamMeta {
@@ -554,7 +546,6 @@ mod tests {
             r#"{{ "version": 1, "link": {{ "peers": [] }}, "streams": [ {{
                 "id": "ch1", "name": "Channel 1", "description": "d", "category": "tv",
                 "tags": ["hd"], "tvg_id": "ch1.example", "logo": "https://cdn.example.net/ch1.png",
-                "packages": ["basic"],
                 "inputs": [{{ "type": "udp", "id": "in", "address": "239.255.0.1", "port": 5000 }}],
                 "epg": {{ "source": "s", "channel": "c" }},
                 "dvr": {{ "retention_h": 168 }},
@@ -620,7 +611,6 @@ mod tests {
             json["stream"]["logo_url"],
             "https://cdn.example.net/ch1.png"
         );
-        assert_eq!(json["stream"]["packages"], serde_json::json!(["basic"]));
         assert_eq!(json["state"]["on_air"], true);
         assert_eq!(json["state"]["bitrate_kbps"], 8120);
         assert_eq!(json["service"]["tracks"][1]["language"], "nld");
@@ -717,9 +707,8 @@ mod tests {
 
     #[test]
     fn blocks_are_absent_when_the_share_does_not_cover_them() {
-        // The default peer share: no raw archive, no package names.
+        // The default peer share: no raw archive.
         let d = build(&facts(), 1, 1, share(&LinkShare::DEFAULT_PEER), "inst");
-        assert!(d.stream.packages.is_empty(), "packages are opt-in");
         assert!(!d.dvr.as_ref().unwrap().mirror);
         assert!(d.epg.is_some() && d.preview.is_some());
 
@@ -745,17 +734,6 @@ mod tests {
         // A raw archive share alone shows the block (with the mirror flag).
         let d = build(&facts(), 1, 1, share(&[LinkShare::DvrMirror]), "inst");
         assert!(d.dvr.unwrap().mirror);
-        // Packages need Meta as well: package names are metadata.
-        let d = build(&facts(), 1, 1, share(&[LinkShare::Packages]), "inst");
-        assert!(d.stream.packages.is_empty());
-        let d = build(
-            &facts(),
-            1,
-            1,
-            share(&[LinkShare::Meta, LinkShare::Packages]),
-            "inst",
-        );
-        assert_eq!(d.stream.packages, vec!["basic"]);
     }
 
     #[test]

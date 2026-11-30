@@ -11,24 +11,20 @@ use serde::{Deserialize, Serialize};
 mod cas;
 mod cluster;
 mod dvr;
-mod geoip;
 mod link;
 mod link_wire;
 mod monitoring;
 mod mux;
-mod packages;
 mod rtmp;
 mod scte35;
 mod stats;
 pub use cas::*;
 pub use cluster::*;
 pub use dvr::*;
-pub use geoip::*;
 pub use link::*;
 pub use link_wire::*;
 pub use monitoring::*;
 pub use mux::*;
-pub use packages::*;
 pub use rtmp::*;
 pub use scte35::*;
 pub use stats::*;
@@ -1169,10 +1165,6 @@ pub struct SessionInfo {
     /// Client IP address, after `trusted_proxies` handling.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub ip: Option<String>,
-    /// Country of the client address (ISO 3166-1 alpha-2), from the GeoIP database; absent
-    /// when it is unknown.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub country: Option<String>,
     /// Client `User-Agent` (HTTP protocols).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub user_agent: Option<String>,
@@ -2204,7 +2196,7 @@ pub struct UserInfo {
     /// Disabled users cannot log in.
     pub enabled: bool,
     /// Client networks the user may log in from; empty means anywhere.
-    pub allow: Vec<gammity_config::model::Cidr>,
+    pub allow: Vec<gammity_config::model::IpRule>,
 }
 
 /// `POST /users` request body. The password is hashed on the server.
@@ -2222,7 +2214,7 @@ pub struct CreateUserRequest {
     pub enabled: Option<bool>,
     /// Networks the user may log in from. Default: anywhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub allow: Option<Vec<gammity_config::model::Cidr>>,
+    pub allow: Option<Vec<gammity_config::model::IpRule>>,
 }
 
 /// `PUT /users/{name}` request body: every field is optional.
@@ -2237,7 +2229,7 @@ pub struct UpdateUserRequest {
     pub enabled: Option<bool>,
     /// Replace the allowed networks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub allow: Option<Vec<gammity_config::model::Cidr>>,
+    pub allow: Option<Vec<gammity_config::model::IpRule>>,
     /// New plain password.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
@@ -3222,7 +3214,6 @@ struct ApiTypes {
     scramble_info: ScrambleInfo,
     session_records: SessionRecords,
     audit_records: AuditRecords,
-    package_list: PackageList,
     config_versions: ConfigVersions,
     config_version_content: ConfigVersionContent,
     config_version_diff: ConfigVersionDiff,
@@ -3238,7 +3229,6 @@ struct ApiTypes {
     dvr_urls: DvrUrls,
     monitoring_status: MonitoringStatus,
     exporter_test: ExporterTestResult,
-    geoip: GeoIpStatus,
     transcoding_capabilities: TranscodingCapabilities,
     cluster: ClusterOverview,
     link: LinkOverview,

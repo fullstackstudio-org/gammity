@@ -286,7 +286,7 @@
   }
   const singular = $derived(SINGULAR[keyName] ?? labelOf(keyName).toLowerCase().replace(/ies$/, 'y').replace(/s$/, ''));
 
-  // Maps (request headers, tags, packages): rows of a name and a value of the map's item type.
+  // Maps (request headers, tags): rows of a name and a value of the map's item type.
   const mapItem = $derived(shape.kind === 'map' && shape.item ? ctx.model.shape(shape.item) : null);
   let rows = $state<{ key: string; val: any }[]>([]);
   let rowsReady = false;

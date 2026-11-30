@@ -2,8 +2,8 @@
 //! process against a real engine.
 //!
 //! The leak test plants a unique marker in every place of a config that must never reach a
-//! link peer (keys, passwords, tokens, play-token secrets, input URLs and headers, backend
-//! URLs, promo URLs, file paths, package names that are not shared, other peers' ids, streams
+//! link peer (keys, passwords, tokens, input URLs and headers, backend
+//! URLs, file paths, other peers' ids, streams
 //! outside the grant) and scans **every** answer of `/link/v1/` for each of them, for every
 //! peer and every share combination, including the refusals and the unauthorised answers.
 //! Positive controls make sure the scan could find something: what a peer may read does
@@ -41,27 +41,24 @@ const NARROW: &str = "narrowmark";
 const OFF: &str = "offmark";
 
 /// Never in any link answer, for any peer.
-const SECRETS: [&str; 16] = [
+const SECRETS: [&str; 13] = [
     "KEYMARK",
-    "TOKENSECRETMARK",
     "INPUTHOSTMARK",
     "INPUTQUERYMARK",
     "HEADERMARK",
     "BACKENDTOKENMARK",
     "BACKENDURLMARK",
     "BACKENDHEADERMARK",
-    "PROMOURLMARK",
     "LOGOPATHMARK",
     "DVRPATHMARK",
     "STATICUSERMARK",
     "$argon2",
-    "token_secret",
     "password",
     "api_token",
 ];
 
-/// Never in the answers to the peers that do not see the stream or the packages.
-const NOT_SHARED: [&str; 3] = ["PKGMARK", "hidden-stream-marker", "HIDDENDESCMARK"];
+/// Never in the answers to the peers that do not see the stream.
+const NOT_SHARED: [&str; 2] = ["hidden-stream-marker", "HIDDENDESCMARK"];
 
 fn hash(text: &str) -> String {
     let params = Params::new(8, 1, 1, None).unwrap();
@@ -94,16 +91,15 @@ fn config(token_hash: &str, link_output: &str, dvr: &str) -> String {
           "link": {{ "id": "origin", "peers": [
             {{ "id": "{EDGE}", "key": "{EDGE_KEY}", "previous_key": "{EDGE_OLD_KEY}" }},
             {{ "id": "{PARTNER}", "key": "{PARTNER_KEY}", "streams": "all",
-               "share": ["ts", "meta", "epg", "preview", "dvr", "dvr_mirror", "packages"] }},
+               "share": ["ts", "meta", "epg", "preview", "dvr", "dvr_mirror"] }},
             {{ "id": "{NARROW}", "key": "{NARROW_KEY}", "share": ["ts"] }},
             {{ "id": "{OFF}", "key": "{OFF_KEY}", "enabled": false }} ] }},
           "streams": [
             {{ "id": "ch1", "name": "Channel 1", "description": "The first channel", "category": "tv",
                "tags": ["hd"], "tvg_id": "ch1.example", "logo": "https://cdn.example.net/ch1.png",
-               "packages": ["PKGMARK-basic"], "inputs": {input},
+               "inputs": {input},
                "dvr": {{ "retention_h": 1 }},
-               "play": {{ "require": "token", "token_secret": "TOKENSECRETMARK-0123456789",
-                          "backend": "php", "promo": {{ "url": "https://PROMOURLMARK.invalid/subscribe" }} }},
+               "play": {{ "backend": "php" }},
                "outputs": [ {link_output}, {{ "type": "http_ts", "id": "http" }} ] }},
             {{ "id": "ch2", "name": "Channel 2", "category": "radio", "image": "/srv/logos/LOGOPATHMARK.png",
                "on_demand": {{ "idle_timeout_s": 1 }},
@@ -423,7 +419,7 @@ async fn no_link_answer_carries_a_secret_an_address_a_path_or_what_is_not_shared
         let who = format!("{} ({})", s.peer, s.what);
         assert_no(&s.text, &SECRETS, &who, &s.what);
         assert_no(&s.text, &others(&s.peer), &who, &s.what);
-        // Only the partner may know the packages and the stream that is not linked.
+        // Only the partner may know the stream that is not linked.
         if s.peer != PARTNER {
             assert_no(&s.text, &NOT_SHARED, &who, &s.what);
         }
@@ -439,19 +435,11 @@ async fn no_link_answer_carries_a_secret_an_address_a_path_or_what_is_not_shared
         "ch1",
         "Channel 1",
         "https://cdn.example.net/ch1.png",
-        "PKGMARK-basic",
         "hidden-stream-marker",
         "HIDDENDESCMARK",
     ] {
         assert!(all.contains(expected), "the scan never saw {expected:?}");
     }
-    assert!(
-        !seen
-            .iter()
-            .filter(|s| s.peer == PARTNER)
-            .all(|s| !s.text.contains("PKGMARK")),
-        "the partner has the packages share"
-    );
 }
 
 #[tokio::test]
@@ -470,10 +458,6 @@ async fn the_descriptor_follows_the_share_the_facilities_and_the_stream() {
     assert_eq!(
         edge["stream"]["logo_url"],
         "https://cdn.example.net/ch1.png"
-    );
-    assert!(
-        edge["stream"].get("packages").is_none(),
-        "packages are opt-in"
     );
     assert_eq!(edge["state"]["on_air"], true);
     assert_eq!(edge["state"]["on_demand"], false);
@@ -506,10 +490,6 @@ async fn the_descriptor_follows_the_share_the_facilities_and_the_stream() {
 
     // The partner has everything.
     let partner = rig.json(PARTNER, "/link/v1/streams/ch1").await.unwrap();
-    assert_eq!(
-        partner["stream"]["packages"],
-        serde_json::json!(["PKGMARK-basic"])
-    );
     assert_eq!(partner["dvr"]["mirror"], true);
     assert!(
         partner["generation"].as_u64() >= edge["generation"].as_u64(),

@@ -485,6 +485,12 @@ pub(crate) struct Conv {
     pub(crate) globals: misc::Globals,
     /// Whether the fixed-TOT-offset hint was reported already (once per import).
     pub(crate) tot_hint_given: bool,
+    /// Astra package name -> ids of the gammity streams that list it (`packages` of a
+    /// stream). Packages do not exist in gammity: a user's packages are expanded to this list
+    /// of stream ids.
+    pub(crate) package_streams: std::collections::BTreeMap<String, Vec<String>>,
+    /// The users of the source, for the play access built after the streams are known.
+    pub(crate) access_users: Vec<(String, Entry)>,
 }
 
 impl Conv {
@@ -504,6 +510,8 @@ impl Conv {
             adapters_with_ci: Vec::new(),
             globals: misc::Globals::default(),
             tot_hint_given: false,
+            package_streams: std::collections::BTreeMap::new(),
+            access_users: Vec::new(),
         }
     }
 
@@ -522,6 +530,7 @@ impl Conv {
         for (name, entry) in &doc.users {
             self.user(name, entry);
         }
+        self.finish_access_users();
     }
 
     /// Records the report path of a renamed id.

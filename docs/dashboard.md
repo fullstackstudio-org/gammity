@@ -80,5 +80,4 @@ load a file into the editor (nothing is saved until you press Save and confirm t
 ## What is not there
 
 The dashboard only shows what gammity has. There is no transcoder and no archive (DVR) in gammity, so the stream list
-has no such columns and the stream page no such tabs; the sessions table has no country column because sessions carry
-no country.
+has no such columns and the stream page no such tabs.

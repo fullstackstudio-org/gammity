@@ -359,6 +359,39 @@ mod tests {
     }
 
     #[test]
+    fn an_old_version_with_removed_secrets_is_redacted_when_shown() {
+        // Packages and signed tokens were removed: the version no longer loads and is shown
+        // as the raw JSON, whose secrets must still be hidden.
+        let a = analyse(
+            br#"{ "version": 1, "auth": { "token_deny": ["revoked"],
+                "play": { "require": "token", "token_secret": "old-secret" } },
+                "streams": [{ "id": "a", "packages": ["gold"], "inputs": [] }] }"#,
+        );
+        assert!(a.config.is_err());
+        let mut value = a.value;
+        crate::convert::redact_config(&mut value);
+        let text = value.to_string();
+        assert!(
+            !text.contains("old-secret") && !text.contains("revoked"),
+            "{text}"
+        );
+        assert_eq!(value["auth"]["play"]["token_secret"], "***");
+        assert_eq!(value["streams"][0]["packages"][0], "gold");
+        // The diff against a version without them never shows them either.
+        let before = analyse(
+            br#"{ "version": 1, "auth": { "token_deny": ["revoked"],
+                "play": { "require": "token", "token_secret": "old-secret" } } }"#,
+        )
+        .value;
+        let changes = crate::audit::diff::diff(&before, &json!({ "version": 1 }));
+        let shown = serde_json::to_string(&changes.changes).unwrap();
+        assert!(
+            !shown.contains("old-secret") && !shown.contains("revoked"),
+            "{shown}"
+        );
+    }
+
+    #[test]
     fn an_old_version_is_shown_as_it_is_and_not_restorable() {
         // A key this gammity does not know (an older or newer schema).
         let a = analyse(br#"{ "version": 1, "retired_setting": true }"#);

@@ -36,7 +36,6 @@ gammity-update.workspace = true
 getrandom.workspace = true
 rustix = { workspace = true, features = ["time"] }
 lettre.workspace = true
-maxminddb.workspace = true
 reqwest.workspace = true
 ring.workspace = true
 rustls.workspace = true
@@ -45,8 +44,6 @@ rust-embed.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-md-5 = "=0.11.0"
-sha1 = "0.11.0"
 sha2.workspace = true
 socket2.workspace = true
 tokio = { workspace = true, features = ["net", "time", "sync", "rt", "macros"] }

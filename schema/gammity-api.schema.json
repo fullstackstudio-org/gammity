@@ -2147,15 +2147,6 @@
         }
       ]
     },
-    "Cidr": {
-      "description": "An IP network in CIDR notation, for example `10.0.0.0/8`. A bare address means a single host.",
-      "examples": [
-        "10.0.0.0/8",
-        "2001:db8::/32",
-        "192.168.1.10"
-      ],
-      "type": "string"
-    },
     "ClientMessage": {
       "description": "Messages from the client to the server.",
       "oneOf": [
@@ -3058,32 +3049,6 @@
       ],
       "type": "object"
     },
-    "CountryRules": {
-      "additionalProperties": false,
-      "description": "Country rules of a policy or a package, by ISO 3166-1 alpha-2 code in upper case. A\nclient whose country is in `deny` is refused (wins); when `allow` is not empty the client's\ncountry must be in it. A client with an unknown country follows `unknown` alone.",
-      "properties": {
-        "allow": {
-          "description": "Countries that may play. Empty means every country (subject to `deny`).",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "deny": {
-          "description": "Countries that may never play. Wins over `allow`.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "unknown": {
-          "$ref": "#/$defs/UnknownCountry",
-          "default": "allow",
-          "description": "What to do with a client whose country is unknown. Default: admit."
-        }
-      },
-      "type": "object"
-    },
     "CreateUserRequest": {
       "additionalProperties": false,
       "description": "`POST /users` request body. The password is hashed on the server.",
@@ -3091,7 +3056,7 @@
         "allow": {
           "description": "Networks the user may log in from. Default: anywhere.",
           "items": {
-            "$ref": "#/$defs/Cidr"
+            "$ref": "#/$defs/IpRule"
           },
           "type": [
             "array",
@@ -3856,7 +3821,7 @@
       "type": "object"
     },
     "DvrUrlSet": {
-      "description": "One set of catch-up URLs (paths with the token query, relative to a play listener).",
+      "description": "One set of catch-up URLs (paths relative to a play listener).",
       "properties": {
         "clip": {
           "description": "Clip download of the range (`archive-{from}-{duration}.ts`): the whole range as one\nfile, unpaced.",
@@ -3918,15 +3883,6 @@
           "minimum": 0,
           "type": "integer"
         },
-        "expires": {
-          "description": "The token expires at this Unix time (signed URLs only).",
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
         "flussonic": {
           "anyOf": [
             {
@@ -3947,10 +3903,6 @@
           "description": "The policy needs a logged-in user: the URLs only work where that user is logged in.",
           "type": "boolean"
         },
-        "signed": {
-          "description": "The URLs carry a signed token (the effective policy has `require: \"token\"`).",
-          "type": "boolean"
-        },
         "stream": {
           "description": "The stream.",
           "type": "string"
@@ -3965,7 +3917,6 @@
         "from",
         "duration_s",
         "delay_s",
-        "signed",
         "requires_user",
         "urls"
       ],
@@ -4000,24 +3951,6 @@
           "description": "Start of the catch-up range: Unix seconds or an RFC 3339 timestamp. Default: one hour\nbefore the end of the recording (or its start, when it is shorter).",
           "type": [
             "string",
-            "null"
-          ]
-        },
-        "ip": {
-          "default": null,
-          "description": "Client address to bind the token to (required when the policy has `token_bind_ip`).",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "ttl_s": {
-          "default": null,
-          "description": "Token lifetime in seconds. Default: the policy's `token_ttl_s`.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
             "null"
           ]
         }
@@ -5603,74 +5536,6 @@
       },
       "type": "object"
     },
-    "GeoIpState": {
-      "description": "Whether a GeoIP database is in use.",
-      "oneOf": [
-        {
-          "const": "not_configured",
-          "description": "`settings.geoip.database` is not set: every client address has an unknown country.",
-          "type": "string"
-        },
-        {
-          "const": "loaded",
-          "description": "A database is loaded and answers.",
-          "type": "string"
-        },
-        {
-          "const": "failed",
-          "description": "The configured database could not be read or parsed (see `error`); every client\naddress has an unknown country.",
-          "type": "string"
-        }
-      ]
-    },
-    "GeoIpStatus": {
-      "description": "Answer of `GET /geoip`.",
-      "properties": {
-        "build_date": {
-          "description": "When the database was built, RFC 3339 in UTC.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "database": {
-          "description": "The path of the database file, as resolved from `settings.geoip.database`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "database_type": {
-          "description": "The type the database names itself, such as `GeoLite2-Country`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "error": {
-          "description": "Why the last attempt to read the file failed. With `state` `loaded` the previous\ndatabase keeps answering.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "loaded_at": {
-          "description": "When gammity read the file, RFC 3339 in UTC.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "state": {
-          "$ref": "#/$defs/GeoIpState",
-          "description": "Whether a database is in use."
-        }
-      },
-      "required": [
-        "state"
-      ],
-      "type": "object"
-    },
     "GpuDevice": {
       "description": "A GPU the probe found.",
       "properties": {
@@ -6432,6 +6297,17 @@
       ],
       "type": "object"
     },
+    "IpRule": {
+      "description": "An IP allow-list entry: a single address, a network in CIDR notation or an inclusive range `start-end` (same address family).",
+      "examples": [
+        "192.168.1.10",
+        "10.0.0.0/24",
+        "2001:db8::/32",
+        "10.0.0.5-10.0.0.20",
+        "2001:db8::1-2001:db8::ff"
+      ],
+      "type": "string"
+    },
     "JobReport": {
       "description": "A job a node runs (filled by the scheduler packages).",
       "properties": {
@@ -6528,13 +6404,6 @@
           "default": false,
           "description": "On air now.",
           "type": "boolean"
-        },
-        "packages": {
-          "description": "Package names (with the `packages` share).",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
         },
         "preview": {
           "default": false,
@@ -7412,13 +7281,6 @@
             "string",
             "null"
           ]
-        },
-        "packages": {
-          "description": "Package names, only with the `packages` share.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
         },
         "tags": {
           "description": "Tags.",
@@ -9582,66 +9444,6 @@
           "type": "string"
         }
       ]
-    },
-    "PackageInfo": {
-      "description": "One package of `GET /packages`.",
-      "properties": {
-        "countries": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/CountryRules"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Country rules of a declared package that has any."
-        },
-        "declared": {
-          "description": "Whether `packages[]` declares it; otherwise the name is only used by streams.",
-          "type": "boolean"
-        },
-        "id": {
-          "description": "The package name `streams[].packages` uses.",
-          "type": "string"
-        },
-        "name": {
-          "description": "Display name of a declared package.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "streams": {
-          "description": "The streams that list the package in `streams[].packages`.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "id",
-        "declared",
-        "streams"
-      ],
-      "type": "object"
-    },
-    "PackageList": {
-      "description": "Answer of `GET /packages`.",
-      "properties": {
-        "packages": {
-          "description": "Declared packages and names used by streams, sorted by id.",
-          "items": {
-            "$ref": "#/$defs/PackageInfo"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "packages"
-      ],
-      "type": "object"
     },
     "PatInfo": {
       "description": "The PAT.",
@@ -12987,13 +12789,6 @@
           "minimum": 0,
           "type": "integer"
         },
-        "country": {
-          "description": "Country of the client address (ISO 3166-1 alpha-2), from the GeoIP database; absent\nwhen it is unknown.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "dropped_chunks": {
           "description": "Chunks dropped.",
           "format": "uint64",
@@ -13114,13 +12909,6 @@
           "minimum": 0,
           "type": "integer"
         },
-        "country": {
-          "description": "Country of the client address (ISO 3166-1 alpha-2) from the GeoIP database when the\nsession started; absent when unknown or without a database. Kept also when\n`settings.sessions.record_ip` is off.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "duration_s": {
           "description": "Seconds between start and end.",
           "format": "uint64",
@@ -13149,13 +12937,6 @@
         "output": {
           "description": "Output id that served the client.",
           "type": "string"
-        },
-        "packages": {
-          "description": "Packages the stream belonged to when the session ended.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
         },
         "protocol": {
           "description": "`http_ts`, `hls`, `dash`, `srt` or `rtmp`.",
@@ -13254,7 +13035,7 @@
         },
         "totals": {
           "$ref": "#/$defs/SummaryTotals",
-          "description": "The numbers over everything selected (a session in two packages counts once here)."
+          "description": "The numbers over everything selected ."
         },
         "truncated": {
           "description": "True when there were more groups than are returned.",
@@ -14560,22 +14341,8 @@
           "minimum": 0,
           "type": "integer"
         },
-        "country": {
-          "description": "Country code (empty for sessions without a known country); present when grouped by\n`country`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "day": {
           "description": "UTC day (`YYYY-MM-DD`) the sessions ended on; present when grouped by `day`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "package": {
-          "description": "Package (empty for streams without one); present when grouped by `package`.",
           "type": [
             "string",
             "null"
@@ -15621,21 +15388,6 @@
       ],
       "type": "object"
     },
-    "UnknownCountry": {
-      "description": "What happens to a client whose country is not known: a private or loopback address, an\naddress the GeoIP database does not list, or no GeoIP database at all.",
-      "oneOf": [
-        {
-          "const": "allow",
-          "description": "Admit the client.",
-          "type": "string"
-        },
-        {
-          "const": "deny",
-          "description": "Refuse the client.",
-          "type": "string"
-        }
-      ]
-    },
     "UpdateNotice": {
       "description": "A newer gammity release than the running one (the dashboard's \"update available\" notice).",
       "properties": {
@@ -15873,7 +15625,7 @@
         "allow": {
           "description": "Replace the allowed networks.",
           "items": {
-            "$ref": "#/$defs/Cidr"
+            "$ref": "#/$defs/IpRule"
           },
           "type": [
             "array",
@@ -15914,7 +15666,7 @@
         "allow": {
           "description": "Client networks the user may log in from; empty means anywhere.",
           "items": {
-            "$ref": "#/$defs/Cidr"
+            "$ref": "#/$defs/IpRule"
           },
           "type": "array"
         },
@@ -16142,9 +15894,6 @@
     "exporter_test": {
       "$ref": "#/$defs/ExporterTestResult"
     },
-    "geoip": {
-      "$ref": "#/$defs/GeoIpStatus"
-    },
     "history": {
       "$ref": "#/$defs/HistoryResponse"
     },
@@ -16192,9 +15941,6 @@
     },
     "mux_write": {
       "$ref": "#/$defs/MuxWrite"
-    },
-    "package_list": {
-      "$ref": "#/$defs/PackageList"
     },
     "pids": {
       "$ref": "#/$defs/PidsResponse"
@@ -16368,7 +16114,6 @@
     "scramble_info",
     "session_records",
     "audit_records",
-    "package_list",
     "config_versions",
     "config_version_content",
     "config_version_diff",
@@ -16384,7 +16129,6 @@
     "dvr_urls",
     "monitoring_status",
     "exporter_test",
-    "geoip",
     "transcoding_capabilities",
     "cluster",
     "link",

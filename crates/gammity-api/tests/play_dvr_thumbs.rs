@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use axum::body::Bytes;
-use gammity_api::auth::{PolicyDecider, sign_play_token};
+use gammity_api::auth::PolicyDecider;
 use gammity_api::{PlayState, router_with_play, serve_router};
 use gammity_config::ConfigStore;
 use gammity_core::{SessionRegistry, SourceRegistry, Supervisor, SupervisorConfig, TaskTracker};
@@ -28,7 +28,6 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
 
 const WAIT: Duration = Duration::from_secs(20);
-const SECRET: &str = "thumb-test-secret";
 /// What the fake decoder answers.
 const FAKE_JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xDB, 0, 4, 1, 2, 0xFF, 0xD9];
 
@@ -133,11 +132,14 @@ impl PreviewDecoder for FakeDecoder {
 
 const CONFIG: &str = r#"{
   "version": 1,
+  "auth": { "backends": [{ "type": "static", "id": "list", "tokens": [
+      { "token": "tok-locked", "streams": ["locked"] },
+      { "token": "tok-news", "streams": ["news"] } ] }] },
   "streams": [
     { "id": "news", "dvr": { "retention_h": 1, "max_clip_h": 1, "max_event_h": 1 },
       "inputs": [{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5000 }] },
     { "id": "locked", "dvr": { "retention_h": 1,
-        "play": { "require": "token", "token_secret": "thumb-test-secret" } },
+        "play": { "backend": "list" } },
       "inputs": [{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5001 }] },
     { "id": "plain",
       "inputs": [{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5005 }] }
@@ -455,7 +457,6 @@ async fn the_thumbnail_track_lists_the_recorded_times() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn access_is_decided_as_for_the_archive() {
     let f = fixture("access", Duration::ZERO, None).await;
-    let expires = u64::try_from(now_ms() / 1000 + 3600).unwrap();
     for file in [
         format!("{}-preview.jpg", f.at(8)),
         format!("{}-preview.mp4", f.at(12)),
@@ -463,27 +464,19 @@ async fn access_is_decided_as_for_the_archive() {
     ] {
         let denied = get(f.addr, &format!("/dvr/locked/{file}")).await;
         assert_eq!(denied.status, 401, "{file}");
-        let token = sign_play_token(SECRET.as_bytes(), "locked", expires, None);
-        let r = get(
-            f.addr,
-            &format!("/dvr/locked/{file}?token={token}&expires={expires}"),
-        )
-        .await;
+        let token = "tok-locked";
+        let r = get(f.addr, &format!("/dvr/locked/{file}?token={token}")).await;
         assert_eq!(r.status, 200, "{file}: {}", r.text());
         // The token of another stream does not open it.
-        let other = sign_play_token(SECRET.as_bytes(), "news", expires, None);
-        let r = get(
-            f.addr,
-            &format!("/dvr/locked/{file}?token={other}&expires={expires}"),
-        )
-        .await;
-        assert_eq!(r.status, 401, "{file}");
+        let other = "tok-news";
+        let r = get(f.addr, &format!("/dvr/locked/{file}?token={other}")).await;
+        assert_eq!(r.status, 403, "{file}");
     }
     // A refused client costs no decode.
     assert_eq!(f.decodes(), 1);
     // The redirect carries the token along.
-    let token = sign_play_token(SECRET.as_bytes(), "locked", expires, None);
-    let q = format!("token={token}&expires={expires}");
+    let token = "tok-locked";
+    let q = format!("token={token}");
     let r = get(f.addr, &format!("/dvr/locked/{}-preview.mp4?{q}", f.at(15))).await;
     assert_eq!(r.status, 302);
     assert_eq!(

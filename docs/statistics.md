@@ -40,9 +40,7 @@ cleanly are written with `end_reason` `shutdown`; sessions open at a crash are l
 | `stream`, `stream_name` | Stream id and its name. |
 | `output`, `protocol` | Output id; `http_ts`, `hls`, `dash`, `icecast`, `srt` or `rtmp`. |
 | `user` | The user or token name the access policy admitted the client as (absent when unknown). |
-| `packages` | The packages of the stream (`streams[].packages`) when the session ended. |
 | `ip`, `user_agent` | Client address (see `record_ip`) and `User-Agent`. |
-| `country` | ISO 3166-1 alpha-2 country of the client address when the session started, from the GeoIP database of `settings.geoip` (see [auth-backend.md](auth-backend.md#countries)). Absent when the country is unknown or no database is loaded, and in records written before this field existed. |
 | `started_at`, `ended_at` | RFC 3339, UTC, milliseconds. |
 | `duration_s`, `bytes` | Seconds between the two, and bytes delivered. |
 | `end_reason` | `client_closed`, `stream_stopped`, `access_revoked` (a re-check of the access policy refused the client), `timeout`, `shutdown`, `slow_consumer`, `closed_by_admin`, `max_duration`, `other`. |
@@ -56,22 +54,22 @@ request, with `timeout`; its `ended_at` is the last request plus one segment dur
 ## Privacy
 
 A record holds an address and a player name. Set `record_ip` to `false` to keep only the network,
-and `retention_days` to what you need. The country is looked up from the full address and recorded
-**also when `record_ip` is off**: it identifies a country, not a person, but it is still a location, so
-leave `settings.geoip` unset if you do not want it. The webhook and InfluxDB exports follow the same
+and `retention_days` to what you need. The webhook and InfluxDB exports follow the same
 `record_ip` setting for addresses (InfluxDB gets no address at all).
+
+Records written by an earlier version may still hold `packages` and `country` fields; they are ignored when read and
+not written again.
 
 ## API
 
 Dates are UTC. `from` and `to` are RFC 3339 times or dates; `from` is inclusive, `to` exclusive, and a
 date `to` includes that whole day. Without them: the last 7 days. A session belongs to a range by the
-moment it **ended**. Filters `stream`, `user`, `package`, `protocol` and `country` take comma separated lists
-(`country=NL,BE`; `none` selects the sessions without a known country).
+moment it **ended**. Filters `stream`, `user` and `protocol` take comma separated lists.
 
 | Request | Who | Answer |
 |---|---|---|
-| `GET /api/v1/stats/sessions?from&to&stream&user&package&protocol&country&limit&cursor&order` | admin, operator | Records, `limit` 1-1000 (default 100), newest first (`order=asc` for oldest first). `next_cursor` is passed back as `cursor`. |
-| `GET /api/v1/stats/summary?from&to&…&group_by=day,stream,user,package,protocol,country` | every dashboard role | Rows per group plus totals: `sessions`, `unique_users` (sessions without a user are not counted), `watch_seconds`, `avg_watch_seconds`, `bytes`, `peak_concurrent` (the most sessions open at once, from the records). A session in two packages counts in both package rows and once in the totals. |
+| `GET /api/v1/stats/sessions?from&to&stream&user&protocol&limit&cursor&order` | admin, operator | Records, `limit` 1-1000 (default 100), newest first (`order=asc` for oldest first). `next_cursor` is passed back as `cursor`. |
+| `GET /api/v1/stats/summary?from&to&…&group_by=day,stream,user,protocol` | every dashboard role | Rows per group plus totals: `sessions`, `unique_users` (sessions without a user are not counted), `watch_seconds`, `avg_watch_seconds`, `bytes`, `peak_concurrent` (the most sessions open at once, from the records). |
 | `GET /api/v1/stats/export.csv?…` | admin, operator | The records as CSV, streamed, oldest first. |
 
 Observers get the summary only: it holds no address and no `User-Agent`. The records and the CSV
@@ -81,8 +79,8 @@ Only the day files in the range are read, and the CSV is streamed, so months of 
 
 ### CSV
 
-Columns: `id, stream, stream_name, output, protocol, user, packages, ip, user_agent, started_at,
-ended_at, duration_s, bytes, end_reason, country`. `packages` are joined with `;`. `country` is the last column. Lines end with CRLF and fields
+Columns: `id, stream, stream_name, output, protocol, user, ip, user_agent, started_at,
+ended_at, duration_s, bytes, end_reason`. Lines end with CRLF and fields
 are quoted as RFC 4180 says. A text value that starts with `=`, `+`, `-` or `@` (or a tab or CR) gets a
 leading `'`, so a spreadsheet does not read it as a formula.
 
