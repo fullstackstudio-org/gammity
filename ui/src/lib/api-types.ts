@@ -1000,6 +1000,8 @@ export interface DerivedPartInfo {
 
 /** Softcam numbers of one `cam` input. */
 export interface DescrambleEcmInfo {
+  /** Requests a full softcam connection queue did not take (asked again shortly). */
+  busy: number;
   /** ECMs answered from the cache. */
   cache_hits: number;
   /** Changes of the softcam in charge. */

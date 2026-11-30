@@ -82,6 +82,8 @@ pub struct DescrambleEcmInfo {
     /// ECMs not sent (yet) because their channel waited (backoff or demotion) or another
     /// channel delivered.
     pub suppressed: u64,
+    /// Requests a full softcam connection queue did not take (asked again shortly).
+    pub busy: u64,
     /// Why the input has no control words now (absent while they arrive).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub failure: Option<EcmFailureInfo>,

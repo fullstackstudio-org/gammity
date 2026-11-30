@@ -3148,6 +3148,12 @@
     "DescrambleEcmInfo": {
       "description": "Softcam numbers of one `cam` input.",
       "properties": {
+        "busy": {
+          "description": "Requests a full softcam connection queue did not take (asked again shortly).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "cache_hits": {
           "description": "ECMs answered from the cache.",
           "format": "uint64",
@@ -3245,6 +3251,7 @@
         "requests",
         "deduped",
         "suppressed",
+        "busy",
         "ok",
         "empty",
         "timeouts",

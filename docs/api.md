@@ -573,7 +573,7 @@ and `stream.detail`:
   "scrambled_packets": 120345, "descrambled_packets": 120300, "missing_key_packets": 45, "dropped_packets": 45,
   "bad_key": 0, "cw_changes": 61, "provisional_keys": 60, "ecm_sections": 61, "last_cw_change_ms": 1767225600000,
   "ecm_pid": 496, "caid": 32513, "active_cam": "cam1", "cams": ["cam1", "cam2"],
-  "ecm": { "requests": 61, "deduped": 240, "suppressed": 0, "ok": 61, "empty": 0, "timeouts": 0, "failed": 0, "no_cam": 0,
+  "ecm": { "requests": 61, "deduped": 240, "suppressed": 0, "busy": 0, "ok": 61, "empty": 0, "timeouts": 0, "failed": 0, "no_cam": 0,
            "cache_hits": 0, "joined": 0, "skipped": 0, "cam_switches": 0, "last_ms": 42 } }
 ```
 

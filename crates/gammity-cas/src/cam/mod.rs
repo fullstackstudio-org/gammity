@@ -16,14 +16,22 @@
 //!   to some of them only).
 //! - **Requests** (the card is shared and its time is precious): an ECM is asked when its
 //!   content is new to its channel; one already answered (with or without control words), in
-//!   flight or waiting is never sent again while it is current (a timed-out one is, after the
-//!   wait). A newer ECM of a channel replaces a queued older one.
-//! - **Channel choice**: while a channel delivers control words, only it is asked. Otherwise
-//!   the channels are tried one at a time (those that delivered before first, then in PMT
-//!   order). A channel that fails while another may deliver is demoted for `demote_for`
-//!   (60 s); otherwise it backs off 1 s, 2 s, 4 s .. 10 s. The demotions are lifted when the
-//!   channel in charge fails; a channel in charge whose ECMs stop changing for `demote_for`
-//!   no longer blocks the others.
+//!   flight or waiting is never sent again while it is current. Exceptions: a timed-out ECM is
+//!   asked again after the wait, for `retry_for` (30 s) after its content last changed; the
+//!   channel in charge gets one retry after a passing empty answer. An ECM that never went out
+//!   (no softcam, connection lost, queue full) stays due while the input is on air. A newer ECM
+//!   of a channel replaces a queued older one.
+//! - **Channel choice**: while a channel delivers control words, its new ECMs are asked first.
+//!   The other channels are probed one at a time when they need it (new, or their wait is
+//!   over; those that delivered before first, then in PMT order), and only channels whose CAID
+//!   a connected softcam accepts. A channel that fails while another may deliver is demoted:
+//!   `demote_for` (60 s), doubling for a channel that never delivered up to ten times that; a
+//!   second channel that delivers is parked the same way. Otherwise a channel backs off 1 s,
+//!   2 s, 4 s .. 10 s. Demotions are lifted (and their growth reset) when the channel in charge
+//!   answers empty; a channel in charge whose ECMs stop changing for `demote_for` no longer
+//!   blocks the others.
+//! - **Shared empty answers**: an ECM a softcam answered empty is not asked of it again for
+//!   `demote_for`, also not for another input.
 //! - **`skip_ecm`**: the first N ECMs after the input goes on air are not sent.
 //! - **[`CwCache`]**: answers per (CAID, ECM hash) for 60 s; a request that is already in
 //!   flight is not sent again: whoever asks joins it. Two streams with the same service make
@@ -31,10 +39,15 @@
 //! - **Failover** over the input's `cams[]`: requests go to the first connected softcam whose
 //!   CAID fits; after three failures in a row (time-outs or empty answers) or a lost
 //!   connection the next one takes over, and an earlier one is used again once it has been
-//!   connected for 30 s (and not failed in that time). A switch starts the channel history
-//!   again (the other card may be subscribed to other channels).
+//!   connected for 30 s (and not failed in that time). Empty answers count only while no
+//!   channel of the slot can deliver. What the channels learned is kept per softcam over a
+//!   switch (a softcam seen for the first time starts fresh).
+//! - **Off air**: an input that left the air (`on_deactivate`) asks nothing, also no retries;
+//!   key slots that leave the routing are forgotten; requests whose connection is gone are
+//!   given up.
 //! - **Cap**: each connection sends at most `max_ecm_per_s` requests per second
-//!   ([`CamClient`]).
+//!   ([`CamClient`]); urgent requests (new ECMs of the channel in charge) go first, and a
+//!   full queue answers `Busy` (counted as `busy`; the tick asks again).
 //! - **Logs**: one warning when a slot loses its control words (with the kind of answer:
 //!   newcamd carries no reason text), a summary every `summary_every` while it lasts, and one
 //!   line when they are back; single requests log at debug level only.
@@ -202,6 +215,7 @@ pub struct CamInputStats {
     skipped: AtomicU64,
     no_cam: AtomicU64,
     dropped: AtomicU64,
+    busy: AtomicU64,
     emm_sent: AtomicU64,
     cam_switches: AtomicU64,
     last_ms: AtomicU64,
@@ -240,6 +254,8 @@ pub struct CamInputSnapshot {
     pub no_cam: u64,
     /// ECMs and EMMs lost because the service queue was full.
     pub dropped: u64,
+    /// Requests a full softcam connection queue did not take (asked again on the tick).
+    pub busy: u64,
     /// EMMs forwarded.
     pub emm_sent: u64,
     /// Changes of the softcam in charge.
@@ -279,6 +295,7 @@ impl CamInputStats {
             skipped: get(&self.skipped),
             no_cam: get(&self.no_cam),
             dropped: get(&self.dropped),
+            busy: get(&self.busy),
             emm_sent: get(&self.emm_sent),
             cam_switches: get(&self.cam_switches),
             last_ms: (last > 0).then(|| last - 1),
@@ -809,6 +826,10 @@ struct History {
     done: Option<EcmKey>,
     /// The ECM that got its one retry after an empty answer (a channel that delivered lately).
     retried: Option<EcmKey>,
+    /// The ECM whose last request timed out (retried only for `retry_for`).
+    timed_out: Option<EcmKey>,
+    /// Demotions in a row of a channel that never delivered (each one lasts twice as long).
+    demotions: u32,
     /// Failed answers in a row.
     fails: u32,
     /// No request before this time (backoff or demotion).
@@ -848,14 +869,16 @@ impl Channel {
         self.hist.not_before.is_some_and(|t| now < t)
     }
 
-    /// The newest ECM is not answered, not in flight, not too old, and the channel does not
-    /// wait.
+    /// The newest ECM is not answered, not in flight, and the channel does not wait. A
+    /// timed-out ECM is asked again only within `retry_for` of its last change; one that never
+    /// got an answer (no softcam, connection lost, queue full) stays due.
     fn needs_request(&self, now: Instant, retry_for: Duration) -> bool {
         let k = self.latest.key;
         self.in_flight != Some(k)
             && self.hist.done != Some(k)
             && !self.waiting(now)
-            && now.saturating_duration_since(self.changed) < retry_for
+            && (self.hist.timed_out != Some(k)
+                || now.saturating_duration_since(self.changed) < retry_for)
     }
 
     /// A channel nobody asked yet that may be asked now (it may still deliver).
@@ -1441,7 +1464,7 @@ impl Task {
                 if let Some(ch) = self.chan_mut(w) {
                     ch.stalled = true;
                 }
-                inc(&stats.dropped);
+                inc(&stats.busy);
             }
             Err(SendFail::NoCam) => {
                 // Nothing went out; the tick asks again once a softcam can take it.
@@ -1740,12 +1763,16 @@ impl Task {
         }
         let was_preferred = gs.preferred == Some(w.chan);
         if was_preferred {
-            // The channel in charge failed: the demoted ones may be tried again.
             gs.preferred = None;
-            for (id, c) in &mut gs.channels {
-                if *id != w.chan && c.hist.demoted {
-                    c.hist.demoted = false;
-                    c.hist.not_before = None;
+            if failure != EcmFailure::Timeout {
+                // The channel in charge answered empty (the subscription may have moved): the
+                // demoted ones may be tried again. A timeout says nothing about them.
+                for (id, c) in &mut gs.channels {
+                    if *id != w.chan && c.hist.demoted {
+                        c.hist.demoted = false;
+                        c.hist.not_before = None;
+                        c.hist.demotions = 0;
+                    }
                 }
             }
         }
@@ -1755,7 +1782,9 @@ impl Task {
         let Some(ch) = gs.channels.get_mut(&w.chan) else {
             return false;
         };
-        if failure != EcmFailure::Timeout {
+        if failure == EcmFailure::Timeout {
+            ch.hist.timed_out = Some(key);
+        } else {
             ch.hist.done = Some(key);
         }
         ch.hist.fails = ch.hist.fails.saturating_add(1);
@@ -1763,7 +1792,16 @@ impl Task {
         // demoted while another channel may deliver.
         let wait = if others && !(was_preferred && lately) {
             ch.hist.demoted = true;
-            demote_for
+            if ch.hist.last_found.is_some() {
+                demote_for
+            } else {
+                // Never delivered: each demotion lasts twice as long, up to ten times.
+                let d = demote_for
+                    .saturating_mul(1 << ch.hist.demotions.min(4))
+                    .min(demote_for.saturating_mul(10));
+                ch.hist.demotions = ch.hist.demotions.saturating_add(1);
+                d
+            }
         } else {
             ch.hist.demoted = false;
             first
@@ -1925,8 +1963,6 @@ impl Task {
             // Queued before the routing dropped that key slot.
             return;
         }
-        // Only the input on air gets ECMs from the stage.
-        st.on_air = true;
         let gs = st
             .groups
             .entry(gid)

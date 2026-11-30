@@ -671,3 +671,51 @@ async fn an_input_off_air_asks_nothing() {
         "requests after the input left the air"
     );
 }
+
+/// A static ECM (or one with a long period) that could not be asked because no softcam was
+/// connected stays due: when the softcam connects long after the ECM last changed (here past
+/// a `retry_for` of 1 s, standing for 30 s), the keys still arrive.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_softcam_that_connects_late_still_serves_a_static_ecm() {
+    let addr = server(0).await.stop();
+    let svc = CamService::start(
+        &[softcam(addr.port(), 10)],
+        CamOptions {
+            retry_for: Duration::from_secs(1),
+            ..options()
+        },
+    );
+    let p = svc.provider(spec("in"));
+    let (pl, ecm) = plan(7, &[0x600]);
+    p.routing(Some(&pl));
+    p.on_activate();
+    p.on_ecm(&ecm[0], &ecm_section(7, 0));
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    assert_eq!(p.stats().snapshot().failure, Some(EcmFailure::NoSoftcam));
+    let srv = FakeNewcamdServer::start_on(
+        addr,
+        FakeNewcamdConfig {
+            user: "tester".into(),
+            password: "test-pass".into(),
+            des_key: DES,
+            card: CardData {
+                caid: CAID,
+                au: false,
+                ua: [0, 0, 0, 0, 1, 2, 3, 4],
+                providers: vec![CardProvider {
+                    ident: 0,
+                    sa: [0; 8],
+                }],
+            },
+            delay: Duration::ZERO,
+        },
+    )
+    .await
+    .unwrap();
+    let start = Instant::now();
+    while !holds(&p, 7, 0) && start.elapsed() < Duration::from_secs(8) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(holds(&p, 7, 0), "{:?}", p.stats().snapshot());
+    assert_eq!(srv.ecm_requests(), 1);
+}

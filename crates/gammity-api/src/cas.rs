@@ -131,6 +131,7 @@ pub fn descramble_info(input: &InputCas, before: bool, after: bool) -> Descrambl
             requests: c.requests,
             deduped: c.deduped,
             suppressed: c.suppressed,
+            busy: c.busy,
             failure: c.failure.map(failure_info),
             ok: c.ok,
             empty: c.empty,

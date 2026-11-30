@@ -126,16 +126,21 @@ How it works:
 - **The channel that works is kept.** While one channel returns control words, its new ECMs are asked first and
   it stays in charge. The other channels are tried one at a time, and only when they need it: a channel seen for
   the first time, or one whose wait is over (those that returned control words before first, then in PMT order). A
-  channel that fails while another channel a softcam accepts may still deliver is **demoted** for 60 s, so an
-  unsubscribed channel is asked about once a minute. A second channel that also returns control words is parked the
+  channel that fails while another channel a softcam accepts may still deliver is **demoted** for 60 s; a channel
+  that never delivered waits twice as long after each further demotion (2, 4, 8 minutes, at most 10), so an
+  unsubscribed channel is soon asked only every 10 minutes. A second channel that also returns control words is parked the
   same way, so the source of the keys does not change. When the channel in charge fails, the demotions are lifted
-  and the others are tried; a channel in charge whose ECMs stop changing for 60 s no longer blocks them. Channels
+  and the others are tried (after an empty answer of the channel in charge; a timeout says nothing about the
+  others), and their demotions start again at 60 s; a channel in charge whose ECMs stop changing for 60 s no
+  longer blocks them. Channels
   of a CAID no connected softcam accepts are never alternatives.
 - **Backoff.** A channel that fails when no other channel can help (or the channel that was in charge) waits 1 s,
   2 s, 4 s, 8 s, then 10 s between requests (about a crypto period); an answer with control words resets it. An ECM
   answered without control words is never asked again while it is current, except once, after 1 s, when the
   channel in charge delivered within the last minute (a passing hiccup of the card then costs no crypto period).
-  One that timed out is asked again after the wait, for at most 30 s after its content last changed. "Failed" means
+  One that timed out is asked again after the wait, for at most 30 s after its content last changed. An ECM that
+  never got an answer (no softcam connected, connection lost, queue full) stays due as long as the input is on
+  air, however long ago its content changed, so a softcam that connects late still serves a static ECM. "Failed" means
   an empty answer (OSCam: not found, unsubscribed channel, rejected group, no matching reader; newcamd carries no
   reason text), a timeout (`ecm_timeout_ms`), or an ECM that could not be sent. An empty answer is remembered for
   60 s per softcam, so another input with the same ECM does not ask it again.
