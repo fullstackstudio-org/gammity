@@ -22,6 +22,7 @@
 //! - [`cea608`]: CEA-608 closed captions from video SEI / user data.
 //! - [`keyframe`]: packet-by-packet keyframe detection for H.264, HEVC and MPEG-2 video.
 //! - [`scte35`]: SCTE-35 splice information sections (ad cues): parse, serialize, `pts_adjustment`.
+//! - [`t2mi`]: T2-MI (DVB-T2 modulator interface) decapsulation: the inner TS of one PLP.
 //!
 //! Everything here is synchronous, allocation-aware and never panics on untrusted input:
 //! parsers return `Result`/`Option` instead.
@@ -42,6 +43,7 @@ pub mod psi;
 pub mod scte35;
 pub mod section;
 pub mod subtitle;
+pub mod t2mi;
 pub mod teletext;
 pub mod teletext_encode;
 pub mod text;
@@ -62,4 +64,5 @@ pub use psi::pmt::{Codec, Pmt, PmtStream, StreamKind};
 pub use psi::sdt::{Sdt, SdtService};
 pub use psi::tdt_tot::{BcdDuration, Tdt, Tot, UtcTime};
 pub use section::{SectionAssembler, SectionPacketizer};
+pub use t2mi::T2miDecap;
 pub use text::{Charset, DvbString};
