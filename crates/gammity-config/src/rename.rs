@@ -161,6 +161,64 @@ pub fn has_entry(config: &Value, kind: &IdKind, id: &str) -> bool {
     rename_one(&mut probe, kind, id, "\u{1}probe", true).first() == Some(&own_place(kind, id))
 }
 
+/// How many entries of `kind` have this id in `config` (JSON).
+#[must_use]
+pub fn entry_count(config: &Value, kind: &IdKind, id: &str) -> usize {
+    let ids = |list: &str| -> usize {
+        let mut cur = Some(config);
+        for key in list.split('.') {
+            cur = cur.and_then(|c| c.get(key));
+        }
+        cur.and_then(Value::as_array).map_or(0, |l| {
+            l.iter()
+                .filter(|e| e.get("id").and_then(Value::as_str) == Some(id))
+                .count()
+        })
+    };
+    match kind {
+        IdKind::Input(stream) => config
+            .get("streams")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|s| s.get("id").and_then(Value::as_str) == Some(stream))
+            .map(|s| {
+                s.get("inputs").and_then(Value::as_array).map_or(0, |l| {
+                    l.iter()
+                        .filter(|e| e.get("id").and_then(Value::as_str) == Some(id))
+                        .count()
+                })
+            })
+            .sum(),
+        IdKind::Stream => ids("streams"),
+        IdKind::Adapter => ids("adapters"),
+        IdKind::Multiplex => ids("multiplexes"),
+        IdKind::Softcam => ids("softcam"),
+        IdKind::CasSystem => ids("cas"),
+        IdKind::AuthBackend => ids("auth.backends"),
+        IdKind::EpgSource => ids("epg.sources"),
+        IdKind::Transcoder => ids("transcoders"),
+        IdKind::TranscodeProfile => ids("transcode_profiles"),
+        IdKind::LinkPeer => ids("link.peers"),
+        IdKind::LinkUpstream => ids("link.upstreams"),
+    }
+}
+
+/// The kind of a rename as it reads in a config that already has the new ids: an input of a
+/// stream that is renamed in the same set is looked up under the stream's new id.
+#[must_use]
+pub fn kind_in_new_config(kind: &IdKind, renames: &[IdRename]) -> IdKind {
+    match kind {
+        IdKind::Input(stream) => IdKind::Input(
+            renames
+                .iter()
+                .find(|r| r.kind == IdKind::Stream && &r.old == stream)
+                .map_or_else(|| stream.clone(), |r| r.new.clone()),
+        ),
+        other => other.clone(),
+    }
+}
+
 /// One rename of a set: `old` becomes `new` for ids of `kind`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdRename {
@@ -193,7 +251,17 @@ pub fn rename_ids_json(config: &mut Value, renames: &[IdRename], own: bool) -> V
     }
     for &n in &order {
         let r = &renames[n];
-        rename_one(config, &r.kind, &temp(n), &r.new, own);
+        // An input names its stream: a stream renamed in this set carries its temporary id now.
+        let kind = match &r.kind {
+            IdKind::Input(stream) => IdKind::Input(
+                renames
+                    .iter()
+                    .position(|o| o.kind == IdKind::Stream && &o.old == stream)
+                    .map_or_else(|| stream.clone(), temp),
+            ),
+            other => other.clone(),
+        };
+        rename_one(config, &kind, &temp(n), &r.new, own);
     }
     // The places carry the temporary ids: name the final ones.
     for place in &mut out {

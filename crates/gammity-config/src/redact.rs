@@ -369,7 +369,7 @@ pub fn restore_renamed(
     current: &Value,
     renames: &[crate::rename::IdRename],
 ) -> Vec<Issue> {
-    use crate::rename::{has_entry, rename_ids_json};
+    use crate::rename::{entry_count, has_entry, kind_in_new_config, rename_ids_json};
     if renames.is_empty() {
         return restore(incoming, current, "");
     }
@@ -382,12 +382,18 @@ pub fn restore_renamed(
     let mut issues = Vec::new();
     for (n, r) in renames.iter().enumerate() {
         let what = format!("{} {:?} to {:?}", r.kind.name(), r.old, r.new);
+        let in_new = kind_in_new_config(&r.kind, renames);
         let twice = renames[..n]
             .iter()
             .any(|o| o.kind == r.kind && (o.old == r.old || o.new == r.new));
+        // Another rename of the set moves a different entry to the id this one leaves.
+        let old_reused = renames
+            .iter()
+            .any(|o| o.kind.name() == r.kind.name() && o.new == r.old && o.old != r.old);
         let renamed_away = renames
             .iter()
-            .any(|o| o.kind == r.kind && o.old == r.new && o.old != r.old);
+            .any(|o| o.kind.name() == r.kind.name() && o.old == r.new && o.old != r.old);
+        let new_count = entry_count(incoming, &in_new, &r.new);
         if r.old == r.new || twice {
             issues.push(refuse(format!(
                 "the rename of {what} is repeated or does nothing"
@@ -397,10 +403,22 @@ pub fn restore_renamed(
                 "the rename of {what}: there is no {:?} in the running config",
                 r.old
             )));
-        } else if !has_entry(incoming, &r.kind, &r.new) {
+        } else if new_count == 0 {
             issues.push(refuse(format!(
                 "the rename of {what}: there is no {:?} in the new config",
                 r.new
+            )));
+        } else if new_count > 1 {
+            issues.push(refuse(format!(
+                "the rename of {what}: {:?} appears more than once in the new config",
+                r.new
+            )));
+        } else if !old_reused && entry_count(incoming, &in_new, &r.old) > 0 {
+            // A second entry with the old id would be matched with the stored entry as well:
+            // two entries would get the same secrets.
+            issues.push(refuse(format!(
+                "the rename of {what}: {:?} is still used in the new config",
+                r.old
             )));
         } else if has_entry(current, &r.kind, &r.new) && !renamed_away {
             issues.push(refuse(format!(
@@ -415,7 +433,7 @@ pub fn restore_renamed(
     let inverse: Vec<crate::rename::IdRename> = renames
         .iter()
         .map(|r| crate::rename::IdRename {
-            kind: r.kind.clone(),
+            kind: kind_in_new_config(&r.kind, renames),
             old: r.new.clone(),
             new: r.old.clone(),
         })

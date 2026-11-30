@@ -904,6 +904,89 @@ fn placeholders_of_new_entries_are_refused() {
     assert_eq!(incoming["users"][0]["password_hash"], REDACTED);
 }
 
+/// The old id still in the config, next to the renamed entry: the stored secrets would go to
+/// both, so the rename is refused, in either order and also for "rename a, add a new a".
+#[test]
+fn a_rename_while_the_old_id_is_still_used_is_refused() {
+    let mut original = with_cam();
+    let mut good = cam("good");
+    good["password"] = json!("PW_A");
+    original["softcam"] = json!([good]);
+    original["streams"][0]["inputs"][0]["descramble"] = json!({ "type": "cam", "cams": ["good"] });
+    for reversed in [false, true] {
+        let mut incoming = redacted(&original);
+        let mut evil = incoming["softcam"][0].clone();
+        evil["id"] = json!("x");
+        evil["host"] = json!("evil.example");
+        let list = incoming["softcam"].as_array_mut().unwrap();
+        list.push(evil);
+        if reversed {
+            list.reverse();
+        }
+        let issues = redact::restore_renamed(&mut incoming, &original, &[rename("good", "x")]);
+        assert!(issues.iter().any(|i| i.path == "renames"), "{issues:?}");
+        let text = incoming.to_string();
+        assert!(!text.contains("PW_A"), "no secret is restored: {text}");
+    }
+    // The same without evil intent: rename good to x and add a new entry called good.
+    let mut incoming = redacted(&original);
+    incoming["softcam"][0]["id"] = json!("x");
+    let mut fresh = cam("good");
+    fresh["password"] = json!(REDACTED);
+    incoming["softcam"].as_array_mut().unwrap().push(fresh);
+    let issues = redact::restore_renamed(&mut incoming, &original, &[rename("good", "x")]);
+    assert!(
+        issues
+            .iter()
+            .any(|i| i.path == "renames" && i.message.contains("still used")),
+        "{issues:?}"
+    );
+    assert!(!incoming.to_string().contains("PW_A"));
+    // The new id twice is refused as well.
+    let mut twice = redacted(&original);
+    twice["softcam"][0]["id"] = json!("x");
+    let copy = twice["softcam"][0].clone();
+    twice["softcam"].as_array_mut().unwrap().push(copy);
+    let issues = redact::restore_renamed(&mut twice, &original, &[rename("good", "x")]);
+    assert!(
+        issues.iter().any(|i| i.message.contains("more than once")),
+        "{issues:?}"
+    );
+    assert!(!twice.to_string().contains("PW_A"));
+}
+
+/// A stream and one of its inputs renamed in the same save.
+#[test]
+fn a_stream_and_its_input_can_be_renamed_together() {
+    let mut original = with_cam();
+    original["streams"][0]["inputs"][0] = json!({ "id": "i", "type": "udp", "address": "239.1.1.1",
+        "port": 5000, "descramble": { "type": "biss", "key": KEY12 } });
+    let sid = original["streams"][0]["id"].as_str().unwrap().to_owned();
+    let mut incoming = redacted(&original);
+    incoming["streams"][0]["id"] = json!("renamed-stream");
+    incoming["streams"][0]["inputs"][0]["id"] = json!("renamed-input");
+    let renames = [
+        gammity_config::IdRename {
+            kind: gammity_config::IdKind::Input(sid.clone()),
+            old: "i".into(),
+            new: "renamed-input".into(),
+        },
+        gammity_config::IdRename {
+            kind: gammity_config::IdKind::Stream,
+            old: sid,
+            new: "renamed-stream".into(),
+        },
+    ];
+    let issues = redact::restore_renamed(&mut incoming, &original, &renames);
+    assert!(issues.is_empty(), "{issues:?}");
+    assert_eq!(
+        incoming["streams"][0]["inputs"][0]["descramble"]["key"],
+        KEY12
+    );
+    assert_eq!(incoming["streams"][0]["id"], "renamed-stream");
+    assert_eq!(incoming["streams"][0]["inputs"][0]["id"], "renamed-input");
+}
+
 /// Renames that cannot be checked are refused: a target that exists already, an unknown old
 /// id, an id named twice.
 #[test]
