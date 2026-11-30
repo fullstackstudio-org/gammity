@@ -260,7 +260,10 @@ fn derived_stream(
         outputs: rule.outputs.clone(),
         scramble: None,
         play: rule.play.clone(),
-        packages: if entry.packages.is_empty() {
+        // Package names decide local admission: taken over only when the rule opts in.
+        packages: if !rule.mirror.packages {
+            Vec::new()
+        } else if entry.packages.is_empty() {
             meta.map(|m| m.packages.clone()).unwrap_or_default()
         } else {
             entry.packages.clone()
@@ -295,7 +298,11 @@ fn meta_parts(file: &Config, link: &LinkSnapshot, overlay: &mut Overlay) {
             tags: m.tags.clone(),
             tvg_id: m.tvg_id.clone(),
             logo: web_url(m.logo_url.as_ref()),
-            packages: m.packages.clone(),
+            packages: if g.mirror.packages {
+                m.packages.clone()
+            } else {
+                Vec::new()
+            },
         };
         if fill == MetaFill::default() {
             continue;
@@ -324,6 +331,8 @@ struct DeriverInner {
     running: Mutex<()>,
     /// The overlay counter the runtime has applied last.
     applied: watch::Sender<u64>,
+    /// The warnings logged last (logged again only when they appear anew).
+    logged: Mutex<Vec<String>>,
 }
 
 impl fmt::Debug for DeriverInner {
@@ -349,6 +358,7 @@ impl Deriver {
                 extra: Mutex::new(DeriveExtra::default()),
                 running: Mutex::new(()),
                 applied: watch::channel(0).0,
+                logged: Mutex::new(Vec::new()),
             }),
         }
     }
@@ -372,44 +382,54 @@ impl Deriver {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let store = &self.inner.store;
-        let file = store.config();
         let extra = self
             .inner
             .extra
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        if !is_active(&file) && extra.parts.is_empty() {
-            let current = store.overlay();
-            if current.is_empty() && current.warnings.is_empty() {
-                return (false, None);
+        // The file may change while the overlay is derived: the overlay is only set for the
+        // file it was derived from (derive again otherwise).
+        let (changed, next, streams, parts) = loop {
+            let file = store.config();
+            if !is_active(&file) && extra.parts.is_empty() {
+                let current = store.overlay();
+                if current.is_empty() && current.warnings.is_empty() {
+                    return (false, None);
+                }
+                match store.set_overlay_for(&file, Overlay::default()) {
+                    Some(changed) => return (changed, None),
+                    None => continue,
+                }
             }
-            return (store.set_overlay(Overlay::default()), None);
-        }
-        let snap = self.inner.link.snapshot();
-        let overlay = derive(&file, &snap, &extra);
-        let before = store.overlay();
-        for w in &overlay.warnings {
-            if !before.warnings.contains(w) {
-                tracing::warn!("link: {w}");
+            let snap = self.inner.link.snapshot();
+            let overlay = derive(&file, &snap, &extra);
+            let (streams, parts) = (overlay.streams.len(), overlay.parts.len());
+            if let Some(changed) = store.set_overlay_for(&file, overlay) {
+                break (changed, snap.next_expiry, streams, parts);
             }
-        }
-        let (streams, parts) = (overlay.streams.len(), overlay.parts.len());
-        let changed = store.set_overlay(overlay);
+        };
         if changed {
+            // Warnings (of the derivation and of the merge) are logged once, when they appear.
             let state = store.effective_state();
+            let mut logged = self
+                .inner
+                .logged
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             for w in &state.markers.warnings {
-                if !before.warnings.contains(w) {
+                if !logged.contains(w) {
                     tracing::warn!("link: {w}");
                 }
             }
+            logged.clone_from(&state.markers.warnings);
             tracing::info!(
                 derived_streams = streams,
                 derived_parts = parts,
                 "derived config changed"
             );
         }
-        (changed, snap.next_expiry)
+        (changed, next)
     }
 
     /// The runtime applied the effective config of overlay counter `generation`.
@@ -442,19 +462,26 @@ impl Deriver {
         {
             return false;
         }
-        if !self
+        let overlay = || *self.inner.store.overlay_changes().borrow();
+        // Taken first: the background deriver, woken by the fresh catalogue, may set the new
+        // overlay before this request derives itself.
+        let before = overlay();
+        if self
             .inner
             .link
             .refresh_mirrors(Duration::from_secs(2))
             .await
         {
-            return false;
+            self.refresh_now();
         }
-        if !self.refresh_now().0 {
-            return false;
+        let now = overlay();
+        let applied = *self.inner.applied.borrow();
+        // Something new since this request came in, or a change that another request (or
+        // the background deriver) made and the runtime has not applied yet.
+        if now != before || applied < now {
+            return self.wait_applied(now, Duration::from_secs(3)).await;
         }
-        let generation = *self.inner.store.overlay_changes().borrow();
-        self.wait_applied(generation, Duration::from_secs(3)).await
+        false
     }
 
     /// Follows the link state until `cancel`: derives when it moved (at most once per

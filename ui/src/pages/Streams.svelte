@@ -629,7 +629,7 @@
                   <Switch
                     checked={s.enabled}
                     label="Turn {s.name} {s.enabled ? 'off' : 'on'}"
-                    disabledReason={switchReason()}
+                    disabledReason={s.origin ? `Derived by ${s.origin.reason} of the gammity link: change the rule instead` : switchReason()}
                     onchange={(next) => void setEnabled(s.id, s.name, next)}
                   />
                 </div>

@@ -29,7 +29,7 @@
 //! nothing is cloned or compared, so a server without a `link` or `cluster` section behaves
 //! byte for byte as before.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -262,6 +262,26 @@ pub fn merge(file: &Arc<Config>, overlay: &Overlay) -> Effective {
         .chain(config.multiplexes.iter().map(|m| m.id.clone()))
         .collect();
     let configured: HashSet<String> = taken.clone();
+    // The HTTP paths in use: a derived stream or output never takes over a URL.
+    let mut paths: HashMap<String, String> = HashMap::new();
+    for s in &config.streams {
+        for o in s.outputs.iter().filter(|o| o.enabled()) {
+            if let Some(p) = o.http_path(&s.id) {
+                paths
+                    .entry(p)
+                    .or_insert_with(|| format!("stream \"{}\"", s.id));
+            }
+        }
+    }
+    for m in config.multiplexes.iter().filter(|m| m.enabled) {
+        for o in m.outputs.iter().filter(|o| o.enabled()) {
+            if let Some(p) = o.http_path(&m.id) {
+                paths
+                    .entry(p)
+                    .or_insert_with(|| format!("multiplex \"{}\"", m.id));
+            }
+        }
+    }
     for d in &overlay.streams {
         if configured.contains(&d.stream.id) {
             markers.warnings.push(format!(
@@ -270,10 +290,28 @@ pub fn merge(file: &Arc<Config>, overlay: &Overlay) -> Effective {
             ));
             continue;
         }
-        if !taken.insert(d.stream.id.clone()) {
+        if taken.contains(&d.stream.id) {
             // Two derivations of one id: the first one stays.
             continue;
         }
+        let own: Vec<String> = d
+            .stream
+            .outputs
+            .iter()
+            .filter(|o| o.enabled())
+            .filter_map(|o| o.http_path(&d.stream.id))
+            .collect();
+        if let Some((path, user)) = own.iter().find_map(|p| paths.get(p).map(|u| (p, u))) {
+            markers.warnings.push(format!(
+                "the stream \"{}\" derived by {} is left out: its path {path} is used by {user}",
+                d.stream.id, d.origin.reason
+            ));
+            continue;
+        }
+        for p in own {
+            paths.insert(p, format!("stream \"{}\"", d.stream.id));
+        }
+        taken.insert(d.stream.id.clone());
         markers
             .streams
             .insert(d.stream.id.clone(), d.origin.clone());
@@ -290,9 +328,22 @@ pub fn merge(file: &Arc<Config>, overlay: &Overlay) -> Effective {
         };
         let applied = match &p.part {
             Part::Output(o) => {
+                let path = o.http_path(&stream.id).filter(|_| o.enabled());
                 if stream.outputs.iter().any(|x| x.id() == o.id()) {
                     None
+                } else if let Some(user) = path.as_ref().and_then(|p| paths.get(p)) {
+                    markers.warnings.push(format!(
+                        "the output \"{}\" of stream \"{}\" derived by {} is left out: its path {} is used by {user}",
+                        o.id(),
+                        stream.id,
+                        p.origin.reason,
+                        path.as_deref().unwrap_or_default()
+                    ));
+                    None
                 } else {
+                    if let Some(path) = path {
+                        paths.insert(path, format!("stream \"{}\"", stream.id));
+                    }
                     stream.outputs.push(o.clone());
                     Some(marker("output", o.id().to_owned()))
                 }
@@ -475,6 +526,52 @@ mod tests {
             diff(&file, &e.config).stream("a"),
             Some(StreamChange::UpdateMeta)
         );
+    }
+
+    #[test]
+    fn a_derived_stream_or_output_never_takes_over_a_path_in_use() {
+        // The configured stream `a` serves HLS on the default path of a stream `b`.
+        let file = config(
+            r#"{ "version": 1, "streams": [
+                { "id": "a", "inputs": [{ "type": "udp", "id": "in", "address": "239.0.0.1", "port": 1234 }],
+                  "outputs": [{ "type": "hls", "id": "hls", "path": "/hls/b" }, { "type": "http_ts", "id": "http" }] }
+            ] }"#,
+        );
+        let derived = |id: &str| DerivedStream {
+            stream: stream(&format!(
+                r#"{{ "id": "{id}", "inputs": [{{ "type": "gammity", "id": "link", "from": ["hq"] }}],
+                    "outputs": [{{ "type": "hls", "id": "hls" }}] }}"#
+            )),
+            origin: origin(),
+        };
+        let part = |stream: &str, json: &str| DerivedPart {
+            stream: stream.into(),
+            part: Part::Output(serde_json::from_str(json).unwrap()),
+            origin: origin(),
+        };
+        let overlay = Overlay {
+            streams: vec![derived("b"), derived("c")],
+            parts: vec![
+                // `/play/a` is the path of a's own http_ts output.
+                part(
+                    "a",
+                    r#"{ "type": "http_ts", "id": "other", "path": "/play/a" }"#,
+                ),
+                // `/hls/c` is taken by the derived stream c.
+                part("a", r#"{ "type": "hls", "id": "more", "path": "/hls/c" }"#),
+                part("a", r#"{ "type": "preview", "id": "preview" }"#),
+            ],
+            ..Overlay::default()
+        };
+        let e = merge(&file, &overlay);
+        assert!(e.config.stream("b").is_none(), "b would take over /hls/b");
+        assert!(e.config.stream("c").is_some());
+        let outputs: Vec<&str> = e.config.streams[0].outputs.iter().map(Output::id).collect();
+        assert_eq!(outputs, vec!["hls", "http", "preview"]);
+        let w = e.markers.warnings.join("\n");
+        assert!(w.contains("\"b\"") && w.contains("/hls/b"), "{w}");
+        assert!(w.contains("\"other\"") && w.contains("/play/a"), "{w}");
+        assert!(w.contains("\"more\"") && w.contains("/hls/c"), "{w}");
     }
 
     #[test]

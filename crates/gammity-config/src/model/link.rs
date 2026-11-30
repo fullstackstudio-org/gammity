@@ -392,7 +392,7 @@ pub struct LinkMirror {
     #[schemars(transform = d::default_schema::<MirrorOnDemand>)]
     pub on_demand: MirrorOnDemand,
     /// The outputs of every derived stream. Only outputs without an address of their own:
-    /// `http_ts`, `hls`, `dash`, `icecast`, `preview` and `link`, without `path` (each derived
+    /// `http_ts`, `hls`, `dash`, `icecast` and `preview`, without `path` or `push` (each derived
     /// stream gets the default path of its id).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<super::Output>,

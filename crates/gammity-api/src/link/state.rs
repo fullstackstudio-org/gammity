@@ -159,6 +159,13 @@ struct Shared {
     gone: HashMap<String, (LinkCatalogueEntry, Instant)>,
 }
 
+/// The catalogue of an upstream whose entry changed, handed to the task that replaces it.
+#[derive(Debug, Default)]
+struct CarriedCatalogue {
+    catalogue: Option<(u64, Vec<LinkCatalogueEntry>)>,
+    gone: HashMap<String, (LinkCatalogueEntry, Instant)>,
+}
+
 /// One upstream: its entry, its state and the descriptors cached from it.
 #[derive(Debug)]
 pub struct Upstream {
@@ -315,6 +322,22 @@ impl Upstream {
         if changed {
             self.bump();
         }
+    }
+
+    /// Takes the catalogue out of an upstream that is replaced.
+    fn take_catalogue(&self) -> CarriedCatalogue {
+        let mut s = lock(&self.shared);
+        CarriedCatalogue {
+            catalogue: s.catalogue.take(),
+            gone: std::mem::take(&mut s.gone),
+        }
+    }
+
+    /// Starts with the catalogue of the upstream this one replaces.
+    fn adopt_catalogue(&self, c: CarriedCatalogue) {
+        let mut s = lock(&self.shared);
+        s.catalogue = c.catalogue;
+        s.gone = c.gone;
     }
 
     /// Forgets the catalogue (no mirror rule names the upstream any more).
@@ -692,10 +715,14 @@ impl LinkState {
         let mirrored = mirrored_upstreams(config);
         let parent = lock(&self.inner.parent).clone();
         let mut running = lock(&self.inner.upstreams);
+        // The catalogue of an upstream whose entry changed (a key rotation, a new URL) is
+        // carried over to its new task, so its derived streams keep running meanwhile.
+        let mut carried: HashMap<String, CarriedCatalogue> = HashMap::new();
         running.retain(|id, up| {
             let keep = specs.get(id).is_some_and(|s| *s == up.spec);
             if !keep {
                 up.cancel.cancel();
+                carried.insert(id.clone(), up.take_catalogue());
             }
             keep
         });
@@ -728,6 +755,9 @@ impl LinkState {
                 &parent,
                 Arc::clone(&self.inner.changed),
             );
+            if mirror && let Some(c) = carried.remove(&id) {
+                up.adopt_catalogue(c);
+            }
             tokio::spawn(drive(Arc::clone(&up), Arc::clone(&self.inner.connector)));
             running.insert(id, up);
         }
@@ -948,25 +978,8 @@ impl LinkState {
             let (state, error) = up.state();
             return Err(error.unwrap_or_else(|| format!("the upstream is {}", state.as_str())));
         };
-        let mut streams = Vec::new();
-        let mut next: Option<String> = None;
-        let mut truncated = false;
-        loop {
-            let page = api
-                .catalogue(next.as_deref(), 500)
-                .await
-                .map_err(|e| classify(&e).1)?;
-            streams.extend(page.streams);
-            if streams.len() >= PICKER_MAX_STREAMS {
-                streams.truncate(PICKER_MAX_STREAMS);
-                truncated = page.next.is_some();
-                break;
-            }
-            match page.next {
-                Some(n) => next = Some(n),
-                None => break,
-            }
-        }
+        let read = read_catalogue(&api).await.map_err(|e| classify(&e).1)?;
+        let (streams, truncated) = (read.streams, read.truncated);
         let answer = Arc::new(LinkUpstreamCatalogue {
             upstream: id.to_owned(),
             streams,
@@ -1236,32 +1249,82 @@ async fn sync_catalogue(
 ) -> Result<(), FetchError> {
     let asked = *refresh_rx.borrow_and_update();
     if *up.mirrored.borrow() {
-        let mut streams = Vec::new();
-        let mut next: Option<String> = None;
-        let mut generation = 0;
-        loop {
-            let page = api.catalogue(next.as_deref(), 500).await?;
-            if next.is_none() {
-                generation = page.catalogue_generation;
-            }
-            streams.extend(page.streams);
-            if streams.len() >= PICKER_MAX_STREAMS {
-                streams.truncate(PICKER_MAX_STREAMS);
-                tracing::warn!(
-                    upstream = %up.id,
-                    "the upstream offers more than {PICKER_MAX_STREAMS} streams: only the first are mirrored"
-                );
-                break;
-            }
-            match page.next {
-                Some(n) => next = Some(n),
-                None => break,
-            }
+        let read = read_catalogue(api).await?;
+        if read.truncated {
+            tracing::warn!(
+                upstream = %up.id,
+                "the upstream offers more than {PICKER_MAX_STREAMS} streams (or its catalogue does not end): only the first are mirrored"
+            );
         }
-        up.set_catalogue(generation, streams);
+        up.set_catalogue(read.generation, read.streams);
     }
     up.refreshed.send_modify(|n| *n = (*n).max(asked));
     Ok(())
+}
+
+/// Entries asked for per catalogue page.
+const CATALOGUE_PAGE: usize = 500;
+/// Most pages of one catalogue read: enough for [`PICKER_MAX_STREAMS`] plus a few short pages.
+const CATALOGUE_MAX_PAGES: usize = PICKER_MAX_STREAMS.div_ceil(CATALOGUE_PAGE) + 4;
+/// Longest time one catalogue read may take.
+const CATALOGUE_DEADLINE: Duration = Duration::from_secs(20);
+
+/// One read of a catalogue.
+#[derive(Debug, Default)]
+pub(crate) struct CatalogueRead {
+    pub(crate) generation: u64,
+    pub(crate) streams: Vec<LinkCatalogueEntry>,
+    /// Not everything was read (too many streams, too many pages, or pages that brought
+    /// nothing new).
+    pub(crate) truncated: bool,
+}
+
+/// Reads a whole catalogue, bounded: at most [`PICKER_MAX_STREAMS`] entries and
+/// [`CATALOGUE_MAX_PAGES`] pages, stopping at a page that brings no new entry, within
+/// [`CATALOGUE_DEADLINE`]. A publisher that keeps answering `next` cannot hold the session.
+pub(crate) async fn read_catalogue(
+    api: &Arc<dyn UpstreamApi>,
+) -> Result<CatalogueRead, FetchError> {
+    let read = async {
+        let mut out = CatalogueRead::default();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut next: Option<String> = None;
+        for page_no in 0..CATALOGUE_MAX_PAGES {
+            let page = api.catalogue(next.as_deref(), CATALOGUE_PAGE).await?;
+            if page_no == 0 {
+                out.generation = page.catalogue_generation;
+            }
+            let before = out.streams.len();
+            for e in page.streams {
+                if seen.insert(e.id.clone()) {
+                    out.streams.push(e);
+                }
+            }
+            if out.streams.len() >= PICKER_MAX_STREAMS {
+                out.truncated = out.streams.len() > PICKER_MAX_STREAMS || page.next.is_some();
+                out.streams.truncate(PICKER_MAX_STREAMS);
+                return Ok(out);
+            }
+            match page.next {
+                None => return Ok(out),
+                Some(_) if out.streams.len() == before => {
+                    // A page that brought nothing new: the cursor does not move on.
+                    out.truncated = true;
+                    return Ok(out);
+                }
+                Some(n) => next = Some(n),
+            }
+        }
+        out.truncated = true;
+        Ok(out)
+    };
+    tokio::time::timeout(CATALOGUE_DEADLINE, read)
+        .await
+        .unwrap_or_else(|_| {
+            Err(FetchError::Unreachable(
+                "reading the catalogue took too long".to_owned(),
+            ))
+        })
 }
 
 /// Fetches the descriptors of `ids` (at most [`FETCH_CONCURRENCY`] at a time, conditional on
@@ -1336,6 +1399,10 @@ pub(crate) mod testing {
         pub catalogue: Vec<LinkCatalogueEntry>,
         /// The generation of the catalogue.
         pub catalogue_generation: u64,
+        /// The `next` every catalogue page answers (a publisher whose catalogue never ends).
+        pub catalogue_next: Option<String>,
+        /// Catalogue pages asked for.
+        pub catalogue_pages: usize,
         /// The cursor of the catalogue.
         pub cursor: u64,
         /// The chunks `open_ts` hands out, per call; `None` is a stream that never ends or
@@ -1436,8 +1503,10 @@ pub(crate) mod testing {
             _cursor: Option<&str>,
             _limit: usize,
         ) -> Result<LinkCataloguePage, FetchError> {
-            let s = lock(&self.script);
+            let mut s = lock(&self.script);
+            s.catalogue_pages += 1;
             Ok(LinkCataloguePage {
+                next: s.catalogue_next.clone(),
                 streams: s.catalogue.clone(),
                 catalogue_generation: s.catalogue_generation,
                 cursor: s.cursor,
@@ -1899,6 +1968,135 @@ mod tests {
             "gone after the grace period"
         );
         assert!(store.effective().stream("a").is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_key_rotation_keeps_the_catalogue_and_the_derived_streams() {
+        let (state, connector) = super::testing::test_state_with(
+            r#", "mirrors": [{ "id": "all", "from": ["hq"] }]"#,
+            "",
+        );
+        let store = state.inner.store.clone();
+        let deriver = super::super::derive::Deriver::new(store.clone(), state.clone());
+        let hq = connector.fake("hq");
+        {
+            let mut s = hq.script.lock().unwrap();
+            s.hello = Some(hello(1, 0));
+            s.catalogue = vec![entry("a"), entry("b")];
+        }
+        settle().await;
+        assert!(deriver.refresh_now().0);
+        // The key of `hq` rotates: its task is replaced.
+        let mut rotated = (*store.config()).clone();
+        rotated.link.upstreams[0].previous_key = Some(rotated.link.upstreams[0].key.clone());
+        rotated.link.upstreams[0].key =
+            gammity_config::Secret::new("fedcba9876543210fedcba9876543210-rotated");
+        hq.script.lock().unwrap().hello = None; // the new task cannot connect yet
+        state.apply(&Arc::new(rotated));
+        settle().await;
+        assert_eq!(connector.connects.lock().unwrap()["hq"], 2, "a new task");
+        let snap = state.snapshot();
+        assert_eq!(
+            snap.upstreams["hq"].catalogue.as_ref().map(Vec::len),
+            Some(2),
+            "the catalogue is carried over"
+        );
+        assert!(!deriver.refresh_now().0, "the derived streams stay");
+        let effective = store.effective();
+        assert!(effective.stream("a").is_some() && effective.stream("b").is_some());
+    }
+
+    /// A play request for a stream the watch has not reported yet: the miss reads the
+    /// catalogue, derives and waits for the apply, also when the background deriver (woken
+    /// by the fresh catalogue) wins the race and sets the overlay first.
+    #[tokio::test(start_paused = true)]
+    async fn a_play_miss_finds_a_stream_the_watch_has_not_reported() {
+        for background in [false, true] {
+            let (state, connector) = super::testing::test_state_with(
+                r#", "mirrors": [{ "id": "all", "from": ["hq"] }]"#,
+                "",
+            );
+            let store = state.inner.store.clone();
+            let deriver = super::super::derive::Deriver::new(store.clone(), state.clone());
+            let cancel = CancellationToken::new();
+            if background {
+                deriver.spawn(cancel.clone());
+            }
+            // The runtime: marks every overlay as applied.
+            {
+                let deriver = deriver.clone();
+                let mut changes = store.overlay_changes();
+                let cancel = cancel.clone();
+                tokio::spawn(async move {
+                    loop {
+                        tokio::select! {
+                            () = cancel.cancelled() => return,
+                            r = changes.changed() => {
+                                if r.is_err() {
+                                    return;
+                                }
+                                let g = *changes.borrow_and_update();
+                                deriver.mark_applied(g);
+                            }
+                        }
+                    }
+                });
+            }
+            let hq = connector.fake("hq");
+            {
+                let mut s = hq.script.lock().unwrap();
+                s.hello = Some(hello(1, 0));
+                s.catalogue = vec![entry("a")];
+            }
+            settle().await;
+            deriver.refresh_now();
+            settle().await;
+            assert!(store.effective().stream("new").is_none());
+            // Added upstream; the watch (which waits 25 s) does not say so.
+            hq.script.lock().unwrap().catalogue = vec![entry("a"), entry("new")];
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+            assert!(deriver.play_miss().await, "background {background}");
+            assert!(store.effective().stream("new").is_some());
+            // A miss for something that does not exist upstream finds nothing.
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+            assert!(!deriver.play_miss().await, "background {background}");
+            cancel.cancel();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_catalogue_that_never_ends_is_read_with_bounds() {
+        let fake = Arc::new(super::testing::Fake::default());
+        let api: Arc<dyn UpstreamApi> = Arc::clone(&fake) as Arc<dyn UpstreamApi>;
+        // Every page answers the same entries and another `next`: stops at the page that
+        // brings nothing new.
+        {
+            let mut s = fake.script.lock().unwrap();
+            s.catalogue = vec![entry("a"), entry("b")];
+            s.catalogue_next = Some("again".into());
+        }
+        let read = read_catalogue(&api).await.unwrap();
+        assert_eq!(read.streams.len(), 2);
+        assert!(read.truncated);
+        assert_eq!(fake.script.lock().unwrap().catalogue_pages, 2);
+        // Empty pages with a `next`: the same.
+        {
+            let mut s = fake.script.lock().unwrap();
+            s.catalogue.clear();
+            s.catalogue_pages = 0;
+        }
+        let read = read_catalogue(&api).await.unwrap();
+        assert!(read.streams.is_empty() && read.truncated);
+        assert_eq!(fake.script.lock().unwrap().catalogue_pages, 1);
+        // A normal catalogue ends at its last page.
+        {
+            let mut s = fake.script.lock().unwrap();
+            s.catalogue = vec![entry("a")];
+            s.catalogue_next = None;
+        }
+        let read = read_catalogue(&api).await.unwrap();
+        assert!(!read.truncated && read.streams.len() == 1);
+        const { assert!(CATALOGUE_MAX_PAGES <= 20) };
     }
 
     #[tokio::test(start_paused = true)]

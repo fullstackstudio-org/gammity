@@ -4017,6 +4017,10 @@
           "description": "Fill name, description, category, tags, guide id and logo that the stream leaves\nunset.",
           "type": "boolean"
         },
+        "packages": {
+          "description": "Also fill `packages` from the package names of the upstream (only sent when the\nupstream shares `packages` with this server). Off by default: package names decide who\nmay watch here, so turning this on trusts the upstream with local admission.",
+          "type": "boolean"
+        },
         "preview": {
           "default": true,
           "description": "Take over the preview picture.",
@@ -5912,7 +5916,7 @@
           "description": "Whether the derived streams run on demand: `{ \"idle_timeout_s\": n }` (default, with\nthe usual idle timeout) or `false` (always running)."
         },
         "outputs": {
-          "description": "The outputs of every derived stream. Only outputs without an address of their own:\n`http_ts`, `hls`, `dash`, `icecast`, `preview` and `link`, without `path` (each derived\nstream gets the default path of its id).",
+          "description": "The outputs of every derived stream. Only outputs without an address of their own:\n`http_ts`, `hls`, `dash`, `icecast` and `preview`, without `path` or `push` (each derived\nstream gets the default path of its id).",
           "items": {
             "$ref": "#/$defs/Output"
           },

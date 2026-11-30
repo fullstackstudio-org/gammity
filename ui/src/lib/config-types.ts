@@ -1175,6 +1175,10 @@ export interface GammityMirror {
   /** Fill name, description, category, tags, guide id and logo that the stream leaves
    * unset. */
   meta?: boolean;
+  /** Also fill `packages` from the package names of the upstream (only sent when the
+   * upstream shares `packages` with this server). Off by default: package names decide who
+   * may watch here, so turning this on trusts the upstream with local admission. */
+  packages?: boolean;
   /** Take over the preview picture. */
   preview?: boolean;
 }
@@ -1729,7 +1733,7 @@ export interface LinkMirror {
    * the usual idle timeout) or `false` (always running). */
   on_demand?: MirrorOnDemand;
   /** The outputs of every derived stream. Only outputs without an address of their own:
-   * `http_ts`, `hls`, `dash`, `icecast`, `preview` and `link`, without `path` (each derived
+   * `http_ts`, `hls`, `dash`, `icecast` and `preview`, without `path` or `push` (each derived
    * stream gets the default path of its id). */
   outputs?: Output[];
   /** The play policy of every derived stream (like `streams[].play`). */

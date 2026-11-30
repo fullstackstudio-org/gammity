@@ -239,6 +239,14 @@ async fn handle(
         Ok(ids) => ids,
         Err(r) => return r,
     };
+    // A stream derived by the gammity link is not in the config file: 409, not "not found".
+    if entity == Entity::Streams
+        && let Some(r) = ids
+            .iter()
+            .find_map(|id| super::streams::derived_conflict(api, id))
+    {
+        return r;
+    }
     // The audit record of this request: one record for the whole action, naming every id.
     if !dry_run && let Some(audited) = crate::audit::context::current() {
         let action = if entity == Entity::Sessions {

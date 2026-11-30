@@ -534,9 +534,20 @@ impl ConfigStore {
     /// changes nothing) when it equals the overlay in use. Never touches the file, the
     /// history or the audit log.
     pub fn set_overlay(&self, overlay: Overlay) -> bool {
+        let file = Arc::clone(&self.inner.current.load().config);
+        self.set_overlay_for(&file, overlay).unwrap_or(false)
+    }
+
+    /// Like [`ConfigStore::set_overlay`] for an overlay derived from `base`: refused (`None`)
+    /// when the running file config is no longer `base` (it changed while the overlay was
+    /// derived; derive again).
+    pub fn set_overlay_for(&self, base: &Arc<Config>, overlay: Overlay) -> Option<bool> {
         let mut current = self.lock_overlay();
+        if !Arc::ptr_eq(&self.inner.current.load().config, base) {
+            return None;
+        }
         if **current == overlay {
-            return false;
+            return Some(false);
         }
         *current = Arc::new(overlay);
         let file = Arc::clone(&self.inner.current.load().config);
@@ -545,7 +556,7 @@ impl ConfigStore {
             .store(Arc::new(effective::merge(&file, &current)));
         drop(current);
         self.inner.overlay_changes.send_modify(|n| *n += 1);
-        true
+        Some(true)
     }
 
     /// Merges the running file config with the overlay in use (after every swap of the

@@ -185,7 +185,6 @@ impl Validator {
                 );
             }
             let mut ids: HashMap<&str, usize> = HashMap::new();
-            let mut links = 0;
             for (k, o) in m.outputs.iter().enumerate() {
                 let path = format!("{base}.outputs[{k}]");
                 if let Some(first) = ids.insert(o.id(), k) {
@@ -205,19 +204,21 @@ impl Validator {
                 }
                 let own_path = match o {
                     Output::HttpTs(x) => x.path.is_some(),
-                    Output::Hls(x) => x.path.is_some(),
-                    Output::Dash(x) => x.path.is_some(),
+                    Output::Hls(x) => {
+                        self.template_push(&path, x.push.is_some());
+                        x.path.is_some()
+                    }
+                    Output::Dash(x) => {
+                        self.template_push(&path, x.push.is_some());
+                        x.path.is_some()
+                    }
                     Output::Icecast(x) => x.path.is_some(),
                     Output::Preview(x) => x.path.is_some(),
-                    Output::Link(_) => {
-                        links += 1;
-                        false
-                    }
                     _ => {
                         self.error(
                             &format!("{path}.type"),
                             format!(
-                                "a mirror rule cannot have {:?} outputs: every derived stream would use the same address; use http_ts, hls, dash, icecast, preview or link",
+                                "a mirror rule cannot have {:?} outputs: every derived stream would use the same address; use http_ts, hls, dash, icecast or preview (a link output on a derived stream comes with a later version)",
                                 o.kind()
                             ),
                         );
@@ -228,12 +229,6 @@ impl Validator {
                     self.error(
                         &format!("{path}.path"),
                         "every derived stream would get the same path: leave path out (each stream uses the default path of its id)",
-                    );
-                }
-                if links > 1 {
-                    self.error(
-                        &format!("{path}.type"),
-                        "a stream has at most one link output",
                     );
                 }
                 self.output(&path, &m.id, o);
@@ -258,6 +253,17 @@ impl Validator {
                     self.hls_encryption(c, &format!("{path}.encryption"));
                 }
             }
+        }
+    }
+
+    /// A template output of a mirror rule must not push: every derived stream would write
+    /// to the same destination.
+    fn template_push(&mut self, path: &str, push: bool) {
+        if push {
+            self.error(
+                &format!("{path}.push"),
+                "every derived stream would push to the same destination: a mirror rule cannot push",
+            );
         }
     }
 
@@ -881,6 +887,29 @@ mod tests {
             warnings.contains(&"link.mirrors[2].include.ids[0]"),
             "a configured stream wins: {found:?}"
         );
+    }
+
+    #[test]
+    fn mirror_templates_refuse_push_and_link_outputs() {
+        let found = mirrors(
+            r#"[{ "id": "p", "from": ["hq"], "outputs": [
+                { "type": "hls", "id": "h", "push": { "url": "https://cdn.example.net/up" } },
+                { "type": "dash", "id": "d", "push": { "url": "https://cdn.example.net/up" } },
+                { "type": "link", "id": "l" }
+            ] }]"#,
+        );
+        let errors: Vec<&str> = found
+            .iter()
+            .filter(|i| i.is_error())
+            .map(|i| i.path.as_str())
+            .collect();
+        for path in [
+            "link.mirrors[0].outputs[0].push",
+            "link.mirrors[0].outputs[1].push",
+            "link.mirrors[0].outputs[2].type",
+        ] {
+            assert!(errors.contains(&path), "{path} in {found:?}");
+        }
     }
 
     #[test]

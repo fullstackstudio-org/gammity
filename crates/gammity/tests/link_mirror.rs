@@ -200,6 +200,15 @@ fn an_edge_with_one_mirror_rule_serves_streams_that_exist_only_on_the_origin() {
         "{}",
     );
     assert_eq!(status, 409);
+    let (status, body) = request(
+        b.api(),
+        "POST",
+        "/api/v1/bulk/streams",
+        &[("if-match", &revision)],
+        r#"{ "action": "disable", "ids": ["tvone"] }"#,
+    );
+    assert_eq!(status, 409, "{body}");
+    assert!(body.contains("derived_stream"), "{body}");
 
     // On demand: nothing is pulled before the first request.
     std::thread::sleep(Duration::from_secs(1));
@@ -253,6 +262,21 @@ fn an_edge_with_one_mirror_rule_serves_streams_that_exist_only_on_the_origin() {
     });
     // The other derived stream did not restart for it.
     assert_eq!(b.row("tvone")["restarts"], restarts);
+
+    // A stream requested on the edge right after the origin has it: the first request does
+    // not get a 404 (a miss reads the catalogue again before answering), whether or not the
+    // watch already told the edge.
+    a.edit(|c| {
+        c["streams"]
+            .as_array_mut()
+            .unwrap()
+            .push(offered("tvthree", "Channel Three", "tv"));
+    });
+    wait_until("A has tvthree", Duration::from_secs(10), || {
+        !a.row("tvthree").is_null()
+    });
+    let (status, body) = request(b.api(), "GET", "/hls/tvthree/index.m3u8", &[], "");
+    assert_ne!(status, 404, "{body}");
 
     // A renames a stream: the derived stream follows (metadata only).
     a.edit(|c| c["streams"][0]["name"] = json!("Channel One HD"));

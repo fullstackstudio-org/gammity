@@ -23,7 +23,11 @@ All notable changes to gammity are documented in this file. The format is based 
   and parts are marked in `GET /streams` (`origin`, `derived`), shown read-only in the dashboard, refused with
   `409 derived_stream` by every stream mutation, and never reach the config file, `GET`/`PUT /config`, the config
   versions or the audit log; `GET /link` shows `mirrors` and `derived_warnings`. Without mirror rules, `gammity`
-  inputs or a `cluster` section the effective config is the config file itself.
+  inputs or a `cluster` section the effective config is the config file itself. Template outputs cannot have a
+  `path`, a `push` or the type `link`; a derived stream or output whose play path is already served is left out
+  with a warning; package names are taken over only with `mirror.packages: true` (new, default off) and the
+  upstream's `packages` share; a changed upstream entry (key rotation) keeps its catalogue, so derived streams keep
+  running.
 
 - Cluster controller election (AD-44): the nodes with the `controller` role (1, 3 or 5) elect one controller by
   leases with terms, without an external service. A candidate grants each term once and writes the grant to

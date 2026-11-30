@@ -292,3 +292,25 @@ fn an_overlay_change_moves_the_counter_and_a_file_change_keeps_the_overlay() {
     );
     assert_clean(&store, &dir);
 }
+
+#[test]
+fn an_overlay_derived_from_an_older_file_is_refused() {
+    let dir = TempDir::new("cas");
+    std::fs::write(dir.file(), BASE).unwrap();
+    let store = ConfigStore::open(dir.file()).unwrap();
+    let base = store.config();
+    let rev = store.revision();
+    store
+        .apply_mutation(rev.as_str(), |c| {
+            c.streams[0].name = Some("Moved".into());
+            Ok(())
+        })
+        .unwrap();
+    let overlay = Overlay {
+        streams: vec![derived_stream(1)],
+        ..Overlay::default()
+    };
+    assert_eq!(store.set_overlay_for(&base, overlay.clone()), None);
+    assert!(store.overlay().is_empty());
+    assert_eq!(store.set_overlay_for(&store.config(), overlay), Some(true));
+}
