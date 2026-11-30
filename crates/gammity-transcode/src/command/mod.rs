@@ -12,17 +12,21 @@
 //! to `0xRRGGBB`. The socket paths of the outputs are parameters (they can be long, the
 //! caller owns the directory layout); the builder only checks that they fit a `sockaddr_un`.
 //!
-//! Scope of this package: software pipelines for video (`libx264`, `libx265`, `mpeg2video`,
-//! `libsvtav1`, and `video: "copy"`). Hardware graphs (13.5) add a variant to [`Pipeline`];
-//! audio encoding, track mapping and ancillary tracks (13.3) replace the placeholder in
-//! `output`; logos and burn-ins (13.7) extend the per-rendition chain.
+//! Scope: software pipelines for video (`libx264`, `libx265`, `mpeg2video`, `libsvtav1`, and
+//! `video: "copy"`) and, from task 13.3, audio (`audio`), the explicit track mapping
+//! (`mapping`), ancillary tracks and the identity of the service (`metadata`). Hardware graphs
+//! (13.5) add a variant to [`Pipeline`]; logos and burn-ins (13.7) extend the per-rendition
+//! chain.
 
+mod audio;
 mod filters;
 mod input;
+mod mapping;
+mod metadata;
 mod output;
 mod video;
 
-use gammity_config::model::{Fps, RateControl, Video, VideoCodec};
+use gammity_config::model::{AudioCodec, Fps, RateControl, Video, VideoCodec};
 
 use crate::probe::Capabilities;
 use crate::profile::ResolvedTranscoder;
@@ -44,9 +48,10 @@ pub enum FieldOrder {
     Bff,
 }
 
-/// What is known about the source video (from the analyzer or an `ffprobe` of the stream).
-/// Everything is optional: the builder uses expressions that ffmpeg evaluates at run time where
-/// a fact is missing, and uses the facts to simplify the graph or to check the configuration.
+/// What is known about the source video and the service it belongs to (from the analyzer or an
+/// `ffprobe` of the stream). Everything is optional: the builder uses expressions that ffmpeg
+/// evaluates at run time where a fact is missing, and uses the facts to simplify the graph, to
+/// check the configuration and to keep the identity of the service (AD-63).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SourceFacts {
     /// Coded width in pixels.
@@ -59,6 +64,58 @@ pub struct SourceFacts {
     pub sar: Option<(u32, u32)>,
     /// Field order.
     pub field_order: FieldOrder,
+    /// Program number of the source service. Written to every rendition.
+    pub pnr: Option<u16>,
+    /// Service name of the source (SDT). Used where an output target has no name of its own.
+    pub service_name: Option<String>,
+    /// Service provider of the source (SDT). Used where an output target has none.
+    pub service_provider: Option<String>,
+    /// The elementary streams of the source service. `None` when they are not known: the
+    /// builder then maps every audio track with `-map 0:a?`, cannot select tracks, cannot keep
+    /// PIDs and cannot split channels.
+    pub tracks: Option<SourceTracks>,
+}
+
+/// The elementary streams of the source service (from its PMT).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SourceTracks {
+    /// PID of the video stream.
+    pub video_pid: Option<u16>,
+    /// The audio tracks in PMT order (the `index` of `audio_tracks[]` counts here).
+    pub audio: Vec<SourceAudio>,
+    /// Teletext and DVB subtitle tracks.
+    pub subtitles: Vec<SourceSubtitle>,
+    /// Data tracks (SCTE-35 and other private data), by PID.
+    pub data: Vec<u16>,
+}
+
+/// One audio track of the source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceAudio {
+    /// Elementary PID.
+    pub pid: u16,
+    /// Language, three lowercase letters (ISO 639-2), if the PMT has one.
+    pub language: Option<String>,
+    /// Number of channels, if known.
+    pub channels: Option<u32>,
+}
+
+/// What a subtitle track carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubtitleKind {
+    /// Teletext (text, independent of the picture size).
+    Teletext,
+    /// DVB subtitles (bitmaps placed for the source picture size).
+    Dvb,
+}
+
+/// One subtitle track of the source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceSubtitle {
+    /// Elementary PID.
+    pub pid: u16,
+    /// Teletext or DVB subtitles.
+    pub kind: SubtitleKind,
 }
 
 /// The pipeline family the command is built for. Hardware families arrive with 13.5.
@@ -107,6 +164,33 @@ pub struct RenditionCommand {
     pub encoder: Option<&'static str>,
     /// The output URL (`unix:<path>`).
     pub url: String,
+    /// What the builder left out or could not do for this rendition (for the status).
+    pub notes: Vec<BuildNote>,
+}
+
+/// Something the builder decided that the operator should be able to see.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BuildNote {
+    /// A subtitle track was not copied into the rendition.
+    SubtitlesDropped {
+        /// PID of the source track (`None` when the source tracks are not known: all of them).
+        pid: Option<u16>,
+        /// Why.
+        reason: &'static str,
+    },
+    /// The codec has no stream type in MPEG-TS: ffmpeg muxes it as private data that other
+    /// software may not recognise.
+    PrivateAudio {
+        /// The audio codec.
+        codec: AudioCodec,
+    },
+    /// A data track (SCTE-35, ...) is copied, but ffmpeg's MPEG-TS muxer writes data tracks as
+    /// private PES streams (stream type 0x06), not as sections on the stream type of the
+    /// source (0x86 for SCTE-35). The bytes arrive, the signalling does not.
+    DataAsPrivateStream {
+        /// PID of the source track (`None` when the source tracks are not known: all of them).
+        pid: Option<u16>,
+    },
 }
 
 /// The argument vector for one ffmpeg process (without the program name).
@@ -217,6 +301,44 @@ pub enum BuildError {
     /// The crop does not fit.
     #[error("crop: {0}")]
     InvalidCrop(&'static str),
+    /// A setting needs to know the source tracks (`SourceFacts::tracks`).
+    #[error("{what} needs the source tracks to be known")]
+    SourceTracksUnknown {
+        /// The setting.
+        what: &'static str,
+    },
+    /// An `audio_tracks[]` entry selects a track the source does not have.
+    #[error("audio_tracks[{entry}] selects {selector}, which the source does not have")]
+    AudioTrackNotFound {
+        /// Position in `audio_tracks[]`.
+        entry: usize,
+        /// What it asked for, for example `pid 258`.
+        selector: String,
+    },
+    /// An audio setting does not exist for the codec, or the combination cannot work.
+    #[error("rendition {rendition:?}: {what} is not available for audio codec {codec:?}")]
+    AudioUnsupported {
+        /// The rendition.
+        rendition: String,
+        /// The setting.
+        what: &'static str,
+        /// The codec.
+        codec: AudioCodec,
+    },
+    /// An `out_pid` on an entry that produces more than one output stream.
+    #[error("audio_tracks[{entry}] has an out_pid but produces more than one stream")]
+    OutPidAmbiguous {
+        /// Position in `audio_tracks[]`.
+        entry: usize,
+    },
+    /// Two streams of one rendition would get the same PID.
+    #[error("rendition {rendition:?}: PID {pid} is used by more than one stream")]
+    PidConflict {
+        /// The rendition.
+        rendition: String,
+        /// The PID.
+        pid: u16,
+    },
 }
 
 /// Builds the argument vector.
@@ -260,31 +382,62 @@ pub fn build(req: &BuildRequest<'_>) -> Result<FfmpegCommand, BuildError> {
         }
     }
 
+    // Audio is planned for all renditions at once: a source track that needs filters (volume,
+    // loudness, layout, channel split) is filtered once and fanned out to the renditions.
+    let audio = audio::plan(&audio::Context {
+        transcoder: t,
+        capabilities: req.capabilities,
+        source: req.source,
+    })?;
+
     let mut args = input::args();
     let chains: Vec<&[String]> = plans.iter().flatten().map(|p| p.chain.as_slice()).collect();
     if let Some(graph) = filters::graph(&shared, &chains) {
         args.push("-filter_complex".into());
         args.push(graph);
     }
+    if let Some(graph) = &audio.graph {
+        args.push("-filter_complex".into());
+        args.push(graph.clone());
+    }
     let mut renditions = Vec::new();
-    for (rendition, plan) in t.renditions.iter().zip(&plans) {
+    for ((rendition, plan), tracks) in t.renditions.iter().zip(&plans).zip(&audio.renditions) {
         let target = &targets[&rendition.id];
+        let mut video_args = Vec::new();
         match plan {
             Some(plan) => {
-                args.push("-map".into());
-                args.push(format!("[v{}]", plan.ordinal));
-                args.extend(plan.args.iter().cloned());
+                video_args.push("-map".into());
+                video_args.push(format!("[v{}]", plan.ordinal));
+                video_args.extend(plan.args.iter().cloned());
             }
-            None => args.extend(["-map", "0:v:0", "-c:v", "copy"].map(String::from)),
+            None => video_args.extend(["-map", "0:v:0", "-c:v", "copy"].map(String::from)),
         }
-        args.extend(output::audio_placeholder());
-        args.extend(output::muxer(&t.id, &rendition.id, target));
+        let streams = mapping::assemble(&mapping::Rendition {
+            id: &rendition.id,
+            transcoder: t,
+            source: req.source,
+            video_args,
+            video_copy: plan.is_none(),
+            frame_size_changes: mapping::changes_frame_size(t, &rendition.video, req.source),
+            audio: tracks,
+        })?;
+        args.extend(streams.args);
+        args.extend(output::muxer(
+            &t.id,
+            &rendition.id,
+            target,
+            &metadata::Identity {
+                facts: req.source,
+                pmt_start_pid: streams.pmt_start_pid,
+            },
+        ));
         let url = output::url(target);
         args.push(url.clone());
         renditions.push(RenditionCommand {
             id: rendition.id.clone(),
             encoder: plan.as_ref().map(|p| p.encoder),
             url,
+            notes: streams.notes,
         });
     }
     Ok(FfmpegCommand { args, renditions })

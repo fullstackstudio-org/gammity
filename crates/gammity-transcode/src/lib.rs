@@ -15,8 +15,8 @@ pub mod probe;
 pub mod profile;
 
 pub use command::{
-    BuildError, BuildRequest, FfmpegCommand, FieldOrder, OutputTarget, Pipeline, RenditionCommand,
-    SourceFacts, build,
+    BuildError, BuildNote, BuildRequest, FfmpegCommand, FieldOrder, OutputTarget, Pipeline,
+    RenditionCommand, SourceAudio, SourceFacts, SourceSubtitle, SourceTracks, SubtitleKind, build,
 };
 pub use probe::{
     Av1TsMux, Av1TsStatus, Capabilities, CodecEntry, CodecKind, EncodeTest, EncoderFamily,

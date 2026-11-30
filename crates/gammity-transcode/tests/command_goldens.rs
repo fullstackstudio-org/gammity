@@ -412,3 +412,490 @@ fn sar_dar_and_aspect_handling() {
     let g = graph(video(json!({ "width": 640, "height": 360 })), &unknown);
     assert!(g.contains("iw*sar"), "{g}");
 }
+
+// ---- Audio, track mapping, ancillary tracks and identity (task 13.3) ----
+
+fn multi() -> SourceFacts {
+    matrix::Src::Multi.facts(None)
+}
+
+/// The renditions of one H.264 encode, plus `extra` transcoder fields.
+fn with_audio(extra: serde_json::Value) -> serde_json::Value {
+    let mut t = json!({ "renditions": [
+        { "id": "a", "video": { "codec": "h264", "bitrate_kbps": 1000 } }
+    ]});
+    t.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    t
+}
+
+fn args_of(fields: serde_json::Value, facts: &SourceFacts) -> Vec<String> {
+    build_with(&fields, facts, |_| {}).unwrap().args
+}
+
+/// The values of every occurrence of `option`.
+fn values(args: &[String], option: &str) -> Vec<String> {
+    args.windows(2)
+        .filter(|w| w[0] == option)
+        .map(|w| w[1].clone())
+        .collect()
+}
+
+#[test]
+fn every_filter_graph_holds_only_numbers_and_enums() {
+    for case in matrix::cases() {
+        let command = matrix::build_case(&case).unwrap();
+        for (i, arg) in command.args.iter().enumerate() {
+            if i == 0 || command.args[i - 1] != "-filter_complex" {
+                continue;
+            }
+            assert!(
+                arg.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b" []:;,=/*()-_+.".contains(&b)),
+                "{}: {arg}",
+                case.name
+            );
+        }
+    }
+}
+
+#[test]
+fn audio_streams_follow_the_entries_in_order() {
+    let args = args_of(
+        with_audio(json!({ "audio_tracks": [
+            { "index": 0, "audio": { "codec": "aac", "layout": "stereo" } },
+            { "index": 0, "audio": { "codec": "copy" } },
+            { "index": 1, "audio": { "codec": "opus", "bitrate_kbps": 64 } },
+        ]})),
+        &multi(),
+    );
+    let maps = values(&args, "-map");
+    // video, the filtered AAC, the copy, the Opus (straight from the source), the ancillary.
+    assert_eq!(
+        maps,
+        [
+            "[v0]", "[a0]", "0:i:257", "0:i:258", "0:i:259", "0:i:260", "0:i:261"
+        ]
+    );
+    assert_eq!(values(&args, "-c:a:0"), ["aac"]);
+    assert_eq!(values(&args, "-c:a:1"), ["copy"]);
+    assert_eq!(values(&args, "-c:a:2"), ["libopus"]);
+    // Stereo gets 128 kbit/s unless set; the layout names a downmix that is explicit.
+    assert_eq!(values(&args, "-b:a:0"), ["128k"]);
+    assert_eq!(values(&args, "-b:a:2"), ["64k"]);
+    // A copy has no encoder options.
+    assert!(values(&args, "-ar:a:1").is_empty());
+    let graph = values(&args, "-filter_complex");
+    assert_eq!(
+        graph.last().unwrap(),
+        "[0:i:257]aformat=channel_layouts=stereo[a0]"
+    );
+}
+
+#[test]
+fn the_default_is_every_track_with_the_default_profile() {
+    let args = args_of(with_audio(json!({})), &multi());
+    assert_eq!(values(&args, "-map")[..3], ["[v0]", "0:i:257", "0:i:258"]);
+    assert_eq!(values(&args, "-c:a:0"), ["aac"]);
+    assert_eq!(values(&args, "-c:a:1"), ["aac"]);
+    // 5.1 has no default bitrate (the encoder's own), stereo has 128.
+    assert!(values(&args, "-b:a:0").is_empty());
+    assert_eq!(values(&args, "-b:a:1"), ["128k"]);
+    assert_eq!(values(&args, "-ar:a:0"), ["48000"]);
+    // The language of the source track is written on the encoded track.
+    assert_eq!(values(&args, "-metadata:s:a:0"), ["language=eng"]);
+    assert_eq!(values(&args, "-metadata:s:a:1"), ["language=deu"]);
+}
+
+#[test]
+fn unknown_source_tracks_map_everything_with_wildcards() {
+    let args = args_of(
+        with_audio(json!({ "audio": { "codec": "aac", "layout": "stereo", "volume_db": -3.0 } })),
+        &progressive(),
+    );
+    assert!(args.windows(2).any(|w| w == ["-map", "0:a?"]));
+    assert_eq!(values(&args, "-c:a"), ["aac"]);
+    assert_eq!(
+        values(&args, "-filter:a"),
+        ["aformat=channel_layouts=stereo,volume=-3dB"]
+    );
+    assert!(values(&args, "-streamid").is_empty());
+    assert!(args.windows(2).any(|w| w == ["-map", "0:s?"]));
+    assert!(args.windows(2).any(|w| w == ["-map", "0:d?"]));
+    assert!(args.contains(&"-copy_unknown".to_owned()));
+    // One graph only: the video one.
+    assert_eq!(values(&args, "-filter_complex").len(), 1);
+}
+
+#[test]
+fn selecting_tracks_needs_the_source_tracks() {
+    let unknown = progressive();
+    for fields in [
+        json!({ "audio_tracks": [{ "index": 0 }] }),
+        json!({ "audio_tracks": [{ "language": "eng" }] }),
+        json!({ "audio_tracks": [{ "pid": 257 }] }),
+    ] {
+        assert!(matches!(
+            build_with(&with_audio(fields), &unknown, |_| {}).unwrap_err(),
+            BuildError::SourceTracksUnknown { .. }
+        ));
+    }
+    assert!(matches!(
+        build_with(
+            &with_audio(json!({ "audio": { "split_channels": true } })),
+            &unknown,
+            |_| {}
+        )
+        .unwrap_err(),
+        BuildError::SourceTracksUnknown {
+            what: "split_channels"
+        }
+    ));
+    let facts = multi();
+    for (fields, wanted) in [
+        (json!({ "audio_tracks": [{ "index": 2 }] }), "index 2"),
+        (
+            json!({ "audio_tracks": [{ "language": "fre" }] }),
+            "language fre",
+        ),
+        (json!({ "audio_tracks": [{ "pid": 999 }] }), "pid 999"),
+    ] {
+        match build_with(&with_audio(fields), &facts, |_| {}).unwrap_err() {
+            BuildError::AudioTrackNotFound { entry: 0, selector } => assert_eq!(selector, wanted),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn audio_codec_limits_are_typed_errors() {
+    let facts = multi();
+    let err = |audio: serde_json::Value, index: u32| {
+        build_with(
+            &with_audio(json!({ "audio_tracks": [{ "index": index, "audio": audio }] })),
+            &facts,
+            |_| {},
+        )
+        .unwrap_err()
+    };
+    // MP2 takes two channels, AC-3 six.
+    assert!(matches!(
+        err(json!({ "codec": "mp2" }), 0),
+        BuildError::AudioUnsupported {
+            what: "this number of channels",
+            ..
+        }
+    ));
+    assert!(matches!(
+        err(json!({ "codec": "ac3", "layout": "7.1" }), 0),
+        BuildError::AudioUnsupported { .. }
+    ));
+    // Opus has its own sample rates, MP2 its own bitrates.
+    assert!(matches!(
+        err(json!({ "codec": "opus", "sample_rate": 44100 }), 1),
+        BuildError::AudioUnsupported {
+            what: "this sample rate",
+            ..
+        }
+    ));
+    assert!(matches!(
+        err(json!({ "codec": "mp2", "bitrate_kbps": 512 }), 1),
+        BuildError::AudioUnsupported {
+            what: "this bitrate",
+            ..
+        }
+    ));
+    // G.711 is mono.
+    assert!(matches!(
+        err(json!({ "codec": "alaw", "layout": "stereo" }), 1),
+        BuildError::AudioUnsupported { .. }
+    ));
+    // An odd channel count has no layout to split into mono tracks.
+    assert!(matches!(
+        err(
+            json!({ "codec": "aac", "split_channels": true, "channels": 3 }),
+            0
+        ),
+        BuildError::AudioUnsupported { .. }
+    ));
+}
+
+#[test]
+fn a_rendition_overrides_the_audio_of_the_transcoder_field_by_field() {
+    let args = args_of(
+        json!({
+            "audio": { "codec": "aac", "bitrate_kbps": 96 },
+            "audio_tracks": [{ "index": 1 }],
+            "renditions": [
+                { "id": "a", "video": { "codec": "h264", "bitrate_kbps": 1000 },
+                  "audio": { "bitrate_kbps": 48 } }
+            ]
+        }),
+        &multi(),
+    );
+    assert_eq!(values(&args, "-c:a:0"), ["aac"]);
+    assert_eq!(values(&args, "-b:a:0"), ["48k"]);
+}
+
+#[test]
+fn encoder_options_of_audio_are_scoped_to_the_stream() {
+    let args = args_of(
+        with_audio(json!({ "audio_tracks": [{ "index": 1, "audio": {
+            "codec": "opus", "encoder_options": { "application": "voip", "frame_duration": "20" }
+        } }]})),
+        &multi(),
+    );
+    assert_eq!(values(&args, "-application:a:0"), ["voip"]);
+    assert_eq!(values(&args, "-frame_duration:a:0"), ["20"]);
+}
+
+#[test]
+fn filters_run_once_and_fan_out_to_the_renditions() {
+    let fields = json!({
+        "audio": { "codec": "aac", "loudness": {} },
+        "audio_tracks": [{ "index": 1 }],
+        "renditions": [
+            { "id": "hd", "video": { "codec": "h264", "bitrate_kbps": 1000 } },
+            { "id": "sd", "video": { "codec": "h264", "bitrate_kbps": 400, "width": 320, "height": 180 },
+              "audio": { "bitrate_kbps": 64 } }
+        ]
+    });
+    let args = args_of(fields, &multi());
+    let graphs = values(&args, "-filter_complex");
+    assert_eq!(graphs.len(), 2);
+    assert_eq!(
+        graphs[1],
+        "[0:i:258]loudnorm=I=-23:TP=-1:LRA=7,asplit=2[a0r0][a0r1]"
+    );
+    let maps = values(&args, "-map");
+    assert!(maps.contains(&"[a0r0]".to_owned()));
+    assert!(maps.contains(&"[a0r1]".to_owned()));
+}
+
+#[test]
+fn split_channels_make_one_mono_stream_per_channel() {
+    let args = args_of(
+        with_audio(json!({
+            "subtitles": "drop", "data": "drop",
+            "audio_tracks": [{ "index": 0, "audio": { "codec": "aac", "split_channels": true } }]
+        })),
+        &multi(),
+    );
+    let graphs = values(&args, "-filter_complex");
+    assert_eq!(
+        graphs[1],
+        "[0:i:257]aformat=channel_layouts=5.1,channelsplit=channel_layout=5.1\
+         [s0c0][s0c1][s0c2][s0c3][s0c4][s0c5]\
+         ;[s0c0]channelmap=map=0:channel_layout=mono[a0c0]\
+         ;[s0c1]channelmap=map=0:channel_layout=mono[a0c1]\
+         ;[s0c2]channelmap=map=0:channel_layout=mono[a0c2]\
+         ;[s0c3]channelmap=map=0:channel_layout=mono[a0c3]\
+         ;[s0c4]channelmap=map=0:channel_layout=mono[a0c4]\
+         ;[s0c5]channelmap=map=0:channel_layout=mono[a0c5]"
+    );
+    assert_eq!(
+        values(&args, "-streamid")[1..],
+        ["1:512", "2:513", "3:514", "4:515", "5:516", "6:517"]
+    );
+    // Mono tracks: no downmix option, one language each.
+    assert!(values(&args, "-ac:a:0").is_empty());
+    assert_eq!(values(&args, "-metadata:s:a:5"), ["language=eng"]);
+}
+
+#[test]
+fn pids_are_kept_for_copies_and_deterministic_for_encodes() {
+    let fields = with_audio(json!({ "audio_tracks": [
+        { "index": 0, "audio": { "codec": "aac" } },
+        { "index": 0, "audio": { "codec": "copy" } },
+        { "index": 1, "audio": { "codec": "mp2" }, "out_pid": 700 },
+        { "index": 1, "audio": { "codec": "opus" } },
+    ]}));
+    let first = args_of(fields.clone(), &multi());
+    let second = args_of(fields, &multi());
+    assert_eq!(first, second, "a restart builds the same command");
+    assert_eq!(
+        values(&first, "-streamid"),
+        // video 0x100, AAC 0x200, the AC-3 copy keeps 257, MP2 is 700, Opus 0x201, then the
+        // copied teletext, DVB subtitle and SCTE-35 tracks keep theirs.
+        [
+            "0:256", "1:512", "2:257", "3:700", "4:513", "5:259", "6:260", "7:261"
+        ]
+    );
+}
+
+#[test]
+fn colliding_pids_are_an_error_and_the_pmt_pid_moves_out_of_the_way() {
+    // Two outputs that both copy the same source track would share its PID.
+    assert!(matches!(
+        build_with(
+            &with_audio(json!({ "audio_tracks": [
+                { "index": 0, "audio": { "codec": "copy" } },
+                { "index": 0, "audio": { "codec": "copy" } },
+            ]})),
+            &multi(),
+            |_| {}
+        )
+        .unwrap_err(),
+        BuildError::PidConflict { pid: 257, .. }
+    ));
+    // An out_pid that is a kept source PID.
+    assert!(matches!(
+        build_with(
+            &with_audio(json!({ "audio_tracks": [
+                { "index": 1, "out_pid": 259, "audio": { "codec": "aac" } },
+            ]})),
+            &multi(),
+            |_| {}
+        )
+        .unwrap_err(),
+        BuildError::PidConflict { pid: 259, .. }
+    ));
+    // An entry with an out_pid that produces several streams has no single PID to keep.
+    assert!(matches!(
+        build_with(
+            &with_audio(json!({ "audio_tracks": [{ "out_pid": 600 }] })),
+            &multi(),
+            |_| {}
+        )
+        .unwrap_err(),
+        BuildError::OutPidAmbiguous { entry: 0 }
+    ));
+    // A copied track on the PID the PMT would use moves the PMT.
+    let mut facts = multi();
+    facts.tracks.as_mut().unwrap().audio[0].pid = 0x1000;
+    let args = args_of(
+        with_audio(json!({ "audio_tracks": [{ "index": 0, "audio": { "codec": "copy" } }] })),
+        &facts,
+    );
+    assert_eq!(values(&args, "-mpegts_pmt_start_pid"), ["8190"]);
+    assert!(values(&args, "-streamid").contains(&"1:4096".to_owned()));
+}
+
+#[test]
+fn subtitles_follow_the_picture_size_and_the_choice() {
+    use gammity_transcode::BuildNote;
+    let facts = multi();
+    // Same size: everything is kept.
+    let kept = build_with(&with_audio(json!({})), &facts, |_| {}).unwrap();
+    assert!(
+        !kept.renditions[0]
+            .notes
+            .iter()
+            .any(|n| matches!(n, BuildNote::SubtitlesDropped { .. }))
+    );
+    // The copied data track is flagged: ffmpeg rewraps it as private data.
+    assert!(
+        kept.renditions[0]
+            .notes
+            .contains(&BuildNote::DataAsPrivateStream { pid: Some(261) })
+    );
+    // Rescaled: the DVB bitmaps go, the teletext stays, and the status says so.
+    let resized = build_with(
+        &json!({ "renditions": [{ "id": "a", "video": {
+            "codec": "h264", "bitrate_kbps": 400, "width": 320, "height": 180 } }] }),
+        &facts,
+        |_| {},
+    )
+    .unwrap();
+    let maps = values(&resized.args, "-map");
+    assert!(maps.contains(&"0:i:259".to_owned()));
+    assert!(!maps.contains(&"0:i:260".to_owned()));
+    assert!(
+        resized.renditions[0]
+            .notes
+            .iter()
+            .any(|n| matches!(n, BuildNote::SubtitlesDropped { pid: Some(260), .. }))
+    );
+    // `drop` leaves every ancillary track out, without a note.
+    let dropped = build_with(
+        &with_audio(json!({ "subtitles": "drop", "data": "drop" })),
+        &facts,
+        |_| {},
+    )
+    .unwrap();
+    let maps = values(&dropped.args, "-map");
+    assert!(!maps.iter().any(|m| m == "0:i:259" || m == "0:i:261"));
+    assert!(!dropped.args.contains(&"-copy_unknown".to_owned()));
+    assert!(dropped.renditions[0].notes.is_empty());
+    // Without the source tracks a rescaled rendition cannot tell DVB from teletext.
+    let blind = build_with(
+        &json!({ "renditions": [{ "id": "a", "video": {
+            "codec": "h264", "bitrate_kbps": 400, "width": 320, "height": 180 } }] }),
+        &progressive(),
+        |_| {},
+    )
+    .unwrap();
+    assert!(!blind.args.contains(&"0:s?".to_owned()));
+    assert!(
+        blind.renditions[0]
+            .notes
+            .iter()
+            .any(|n| matches!(n, BuildNote::SubtitlesDropped { pid: None, .. }))
+    );
+}
+
+#[test]
+fn the_service_identity_of_the_source_is_kept() {
+    let facts = multi();
+    let args = args_of(with_audio(json!({})), &facts);
+    assert_eq!(values(&args, "-mpegts_service_id"), ["77"]);
+    assert!(args.contains(&"service_name=Source News".to_owned()));
+    assert!(args.contains(&"service_provider=SrcProv".to_owned()));
+    // An output target's own name wins; control characters in the source's are ignored.
+    let command = build_with(&with_audio(json!({})), &facts, |o| {
+        o.service_name = Some("Other".into());
+    })
+    .unwrap();
+    assert!(command.args.contains(&"service_name=Other".to_owned()));
+    let mut odd = multi();
+    odd.service_name = Some("a\nb".into());
+    let args = args_of(with_audio(json!({})), &odd);
+    assert!(args.contains(&"service_name=tc-a".to_owned()));
+    // No facts: ffmpeg's default for the program number, our default for the texts.
+    let args = args_of(with_audio(json!({})), &progressive());
+    assert!(values(&args, "-mpegts_service_id").is_empty());
+    assert!(args.contains(&"service_provider=gammity".to_owned()));
+}
+
+#[test]
+fn a_copied_video_keeps_its_pid() {
+    let args = args_of(
+        json!({ "renditions": [{ "id": "a", "video": "copy" }] }),
+        &multi(),
+    );
+    assert_eq!(values(&args, "-streamid")[0], "0:256");
+}
+
+#[test]
+fn missing_audio_encoders_and_filters_are_reported() {
+    let facts = multi();
+    let t = matrix::resolved(&with_audio(json!({
+        "audio": { "codec": "opus", "loudness": {} }
+    })));
+    let outputs = matrix::targets(&t);
+    let request = |caps: &gammity_transcode::Capabilities| {
+        build(&BuildRequest {
+            transcoder: &t,
+            capabilities: caps,
+            source: &facts,
+            outputs: &outputs,
+            pipeline: Pipeline::Software,
+        })
+    };
+    let mut caps = matrix::capabilities();
+    caps.encoders.retain(|e| e.name != "libopus");
+    assert!(matches!(
+        request(&caps),
+        Err(BuildError::EncoderUnavailable {
+            encoder: "libopus",
+            ..
+        })
+    ));
+    let mut caps = matrix::capabilities();
+    caps.filters.retain(|f| f != "loudnorm");
+    assert!(matches!(
+        request(&caps),
+        Err(BuildError::FilterUnavailable { filter: "loudnorm" })
+    ));
+}

@@ -544,6 +544,7 @@ fn audio_codec(codec: Codec) -> Option<AudioCodec> {
         Codec::AacAdts => Some(AudioCodec::Aac),
         Codec::Ac3 => Some(AudioCodec::Ac3),
         Codec::Eac3 => Some(AudioCodec::Eac3),
+        Codec::Opus => Some(AudioCodec::Opus),
         Codec::Mpeg1Audio | Codec::Mpeg2Audio => Some(AudioCodec::Mpeg),
         _ => None,
     }

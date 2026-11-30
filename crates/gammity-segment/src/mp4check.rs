@@ -85,7 +85,7 @@ pub struct InitInfo {
     pub timescale: u32,
     /// `hdlr` handler type (`vide` / `soun`).
     pub handler: String,
-    /// The sample entry type (`avc1`, `hvc1`, `mp4a`, `ac-3`, `ec-3`).
+    /// The sample entry type (`avc1`, `hvc1`, `mp4a`, `ac-3`, `ec-3`, `Opus`).
     pub sample_entry: String,
     /// `tkhd` track id.
     pub track_id: u32,

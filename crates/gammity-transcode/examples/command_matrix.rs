@@ -38,6 +38,12 @@ fn main() {
                     "sar": e.sar, "fps": e.fps, "field_order": e.field_order,
                     "pix_fmt": e.pix_fmt, "profile": e.profile, "level": e.level,
                     "gop": e.gop, "gop_max": e.gop_max, "cbr_kbps": e.cbr_kbps, "copy": e.copy,
+                    "audio": e.audio.iter().map(|a| json!({
+                        "codec": a.codec, "channels": a.channels, "sample_rate": a.sample_rate,
+                        "language": a.language, "pid": a.pid, "lufs": a.lufs,
+                    })).collect::<Vec<_>>(),
+                    "others": e.others, "absent": e.absent, "video_pid": e.video_pid,
+                    "service": e.service, "private_audio": e.private_audio,
                 })
             })
             .collect();

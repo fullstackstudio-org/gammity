@@ -77,6 +77,39 @@ All notable changes to gammity are documented in this file. The format is based 
   shown in the dashboard; the HLS output form has `low_latency`. The playlist renderer can write
   `EXT-X-RENDITION-REPORT` (TS outputs have no other media rendition, so they write none). See docs/hls.md.
 =======
+- Transcoding configuration and capability probe (the first part of the transcoder; the ffmpeg command builder and
+  process supervision follow, so a `transcode` input validates but delivers no data yet). New top-level
+  `transcoders[]` (one ffmpeg process per ladder: `source` stream, `renditions[]` with `video` as `"copy"` or an
+  encoder setup, `audio` and `audio_tracks[]`, `logo`, `burn[]`, `hw`, `device`, `deinterlace`, `crop`, `gop_s`,
+  `fps`, `on_full`, ...), reusable `transcode_profiles[]` that a transcoder names and overrides field by field,
+  `settings.transcoding` (`max_processes`, `nice`, per-GPU limits) and an input type `transcode` that makes a
+  rendition a stream. Validation covers ids, references, loops (a transcoder feeding on its own output), even
+  dimensions, rate-control and per-codec value ranges, 10-bit rules, files for logos and fonts inside `data_dir`,
+  and `encoder_options` keys and values (no option that writes files or changes inputs, outputs or filters).
+  `GET /api/v1/transcoding/capabilities` reports what this node's ffmpeg and GPUs can do: the version, encoders,
+  decoders, filters and hardware acceleration methods, the NVIDIA GPUs (`nvidia-smi`) and DRM render nodes, a short
+  test encode per device and encoder with a 5 s timeout, and whether AV1 can be muxed into MPEG-TS; it needs no GPU,
+  a failing device does not hide the others, and `POST .../refresh` probes again. Hardware paths are untested on
+  hardware. See docs/transcoding.md and examples/transcode.json.
+
+  Audio profiles take `encoder_options` (the same rules as for video). The command builder now also maps audio
+  tracks explicitly, filters and encodes them (`aac`, `mp2`, `ac3`, `eac3`, `opus`, G.711), keeps the PIDs of
+  copied tracks, the program number and the service name, and copies teletext, DVB subtitle and data tracks;
+  the Opus streams of an input are recognised and packaged for HLS and DASH (`Opus`/`dOps`).
+- Subscriber store (first part of subscribers and Xtream): `"subscribers": { "enabled": true }` opens a store of
+  subscriber accounts in `<data_dir>/subscribers/` (a snapshot plus an append log, files mode 0600, every change synced
+  before it is acknowledged, an interrupted write is dropped on the next start). `on_limit`, `recheck_s` and
+  `trial_hours` set how connection limits, re-checks and trials will behave. Managing subscribers and using them for
+  access follow in the next releases.
+- Low-latency HLS, first part: `"low_latency": { "part_ms": 500 }` on an `hls` output with TS segments also cuts
+  every segment into parts (a part ends at the first video frame at or after `part_ms`, radio at audio frames, and
+  always with its segment), served as `{sequence}.{part}.ts` and listed in a version 9 playlist with
+  `EXT-X-PART` (`INDEPENDENT=YES` from a keyframe), `EXT-X-PART-INF`, `EXT-X-SERVER-CONTROL`
+  (`CAN-BLOCK-RELOAD=YES`, `PART-HOLD-BACK`), `EXT-X-PRELOAD-HINT` and `EXT-X-PROGRAM-DATE-TIME`. Parts are slices
+  of the segment buffers (no copies); the parts of the open segment and of the newest three segments are kept.
+  Segment boundaries, files and the playlists of outputs without `low_latency` do not change. The validation
+  checks `part_ms` (200 to 2000, at most half of `segment_s`) and refuses `low_latency` together with
+  `encryption` or `container: "fmp4"`. Blocking playlist reloads follow. See docs/hls.md.
 
 ### Changed
 

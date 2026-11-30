@@ -426,6 +426,13 @@
           ],
           "description": "Output codec. Default: `aac`."
         },
+        "encoder_options": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Private options of the audio encoder, passed as separate arguments scoped to this\noutput stream. The same rules as the video `encoder_options`: keys match\n`^[a-z0-9_-]{1,32}$` and must not be options that write files, add inputs, outputs or\nfilters; values use `A-Z a-z 0-9 _ . : + , -`. Not with `codec: \"copy\"`.",
+          "type": "object"
+        },
         "layout": {
           "anyOf": [
             {

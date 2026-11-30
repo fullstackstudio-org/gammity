@@ -51,27 +51,18 @@ pub(super) fn url(target: &OutputTarget) -> String {
     format!("unix:{}", target.path)
 }
 
-/// Placeholder until 13.3 (audio encoding, track mapping, ancillary tracks): every source audio
-/// track is passed through untouched, so a built command already produces a playable stream.
-pub(super) fn audio_placeholder() -> Vec<String> {
-    ["-map", "0:a?", "-c:a", "copy"].map(String::from).to_vec()
-}
-
 /// The muxer options of one output.
 ///
 /// The set is fixed so a rendition always looks the same on the wire: the PCR every 40 ms, PAT
 /// and PMT repeated every 100 ms and again before every keyframe (`+resend_headers`, so a
 /// reader that joins late finds the tables at once), the SDT every 500 ms with the service
-/// name and provider.
-pub(super) fn muxer(transcoder: &str, rendition: &str, target: &OutputTarget) -> Vec<String> {
-    let name = target
-        .service_name
-        .clone()
-        .unwrap_or_else(|| format!("{transcoder}-{rendition}"));
-    let provider = target
-        .service_provider
-        .clone()
-        .unwrap_or_else(|| "gammity".to_owned());
+/// name and provider, and the program number of the source (see `metadata`).
+pub(super) fn muxer(
+    transcoder: &str,
+    rendition: &str,
+    target: &OutputTarget,
+    identity: &super::metadata::Identity<'_>,
+) -> Vec<String> {
     let mut args: Vec<String> = [
         "-f",
         "mpegts",
@@ -83,12 +74,9 @@ pub(super) fn muxer(transcoder: &str, rendition: &str, target: &OutputTarget) ->
         "0.1",
         "-sdt_period",
         "0.5",
-        "-metadata",
     ]
     .map(String::from)
     .to_vec();
-    args.push(format!("service_provider={provider}"));
-    args.push("-metadata".into());
-    args.push(format!("service_name={name}"));
+    args.extend(identity.args(transcoder, rendition, target));
     args
 }
