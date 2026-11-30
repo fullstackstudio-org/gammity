@@ -991,6 +991,28 @@ export interface CreateUserRequest {
   role: Role;
 }
 
+/** Where a derived stream or part comes from (AD-72 point 7). */
+export interface DerivedOrigin {
+  /** What derived it: `link` (the gammity link). */
+  origin: string;
+  /** The upstreams that provide it, best first. */
+  providers?: string[];
+  /** Why, in operator words (for example `mirror rule "all"`). */
+  reason: string;
+  /** The mirror rule that derived it. */
+  rule?: string | null;
+}
+
+/** One derived part of a stream. */
+export interface DerivedPartInfo {
+  /** The output id; for `meta` the filled fields, comma-separated; else the section. */
+  id: string;
+  /** `output`, `epg`, `dvr` or `meta`. */
+  kind: string;
+  /** Where it comes from. */
+  origin: DerivedOrigin;
+}
+
 /** Softcam numbers of one `cam` input. */
 export interface DescrambleEcmInfo {
   /** ECMs answered from the cache. */
@@ -2126,8 +2148,23 @@ export interface LinkInputView {
   via: string[];
 }
 
+/** One mirror rule as `GET /link` shows it. */
+export interface LinkMirrorView {
+  /** The rule is enabled. */
+  enabled: boolean;
+  /** The upstreams whose catalogue it mirrors. */
+  from: string[];
+  /** Rule id. */
+  id: string;
+  /** Streams it derives now. */
+  streams: number;
+}
+
 /** Answer of `GET /link`. */
 export interface LinkOverview {
+  /** What the derivation wants an operator to know (a configured stream that wins over a
+   * derived one, an id that cannot be used, ...). */
+  derived_warnings?: string[];
   /** The link id peers sign their requests to (`link.id`, else `cluster.id`, else the
    * instance id); `None` while nothing is published and no id is configured. */
   id?: string | null;
@@ -2136,6 +2173,8 @@ export interface LinkOverview {
   /** The instance id of this server (`cluster.id` or `<data_dir>/link/instance.json`);
    * `None` until the publisher first needed it. */
   instance?: string | null;
+  /** The mirror rules (`link.mirrors`) and how many streams each derives now. */
+  mirrors?: LinkMirrorView[];
   /** The configured peers (without their keys). */
   peers: LinkPeerView[];
   /** Version of the link protocol. */
@@ -4234,6 +4273,9 @@ export interface StreamRow {
   cc_errors: number;
   /** Continuity errors in the last 60 seconds. */
   cc_errors_1m: number;
+  /** Parts of the stream that are derived (outputs, sections, metadata taken over from an
+   * upstream): read-only, never in the config file. */
+  derived?: DerivedPartInfo[];
   /** Free-form description from the config. */
   description?: string | null;
   /** The DVR archive of the stream, when it records or has recorded. */
@@ -4258,6 +4300,9 @@ export interface StreamRow {
   /** Unix milliseconds since when the stream has been on air without a break, only while it
    * is on air. It stays constant while on air, so it does not make rows change every tick. */
   online_since_ms?: number | null;
+  /** Set when the whole stream is derived (a mirror rule of the gammity link): it is not in
+   * the config file and cannot be edited or deleted. */
+  origin?: DerivedOrigin | null;
   /** Number of outputs that run. */
   outputs_running: number;
   /** Number of configured outputs. */

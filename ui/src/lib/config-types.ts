@@ -1175,6 +1175,10 @@ export interface GammityMirror {
   /** Fill name, description, category, tags, guide id and logo that the stream leaves
    * unset. */
   meta?: boolean;
+  /** Also fill `packages` from the package names of the upstream (only sent when the
+   * upstream shares `packages` with this server). Off by default: package names decide who
+   * may watch here, so turning this on trusts the upstream with local admission. */
+  packages?: boolean;
   /** Take over the preview picture. */
   preview?: boolean;
 }
@@ -1685,6 +1689,11 @@ export interface Link {
    * `<data_dir>/link/instance.json` (shown in `GET /api/v1/link`). Set it explicitly so
    * the subscribers' config does not depend on a generated value. */
   id?: string | null;
+  /** Mirror rules (AD-72 point 8): for every stream in the catalogue of the named upstreams
+   * that matches, this server derives a stream with one `gammity` input and the rule's
+   * outputs and policy. Derived streams are never written to this file and are read-only
+   * in the API; a configured stream with the same id wins. */
+  mirrors?: LinkMirror[];
   /** The peers that may read streams of this server (default closed: without peers,
    * `/link/v1/` answers 404 on every listener). Served on listeners with the `link` role. */
   peers?: LinkPeer[];
@@ -1695,6 +1704,40 @@ export interface Link {
    * enabled upstream is contacted (`hello`, then one long-poll for changes) even while no
    * input uses it, so its state shows in `GET /api/v1/link`. */
   upstreams?: LinkUpstream[];
+}
+
+/** A mirror rule: whole servers without per-stream config (AD-72 point 8, AD-51). Every
+ * stream that one of the upstreams in `from` offers this server and that matches `include`
+ * and not `exclude` becomes a derived stream: one `gammity` input with every matching
+ * upstream of `from` (in that order, with failover), the rule's `outputs`, `play` and `dvr`,
+ * and the metadata of the upstream. */
+export interface LinkMirror {
+  /** The archive of every derived stream (like `streams[].dvr`): it records locally. */
+  dvr?: StreamDvr | null;
+  /** A disabled rule derives nothing. */
+  enabled?: boolean;
+  /** Streams that match this selector are left out (applied after `include`). */
+  exclude?: LinkSelector;
+  /** The upstreams (ids of `link.upstreams`) whose catalogue is mirrored, best first. */
+  from: string[];
+  /** Rule id, unique among the mirror rules (a-z, 0-9, `_`, `-`); shown as the reason of
+   * every stream it derives. */
+  id: string;
+  /** Only streams that match this selector (by id, category, tag or package name; a stream
+   * matches when any list names it). Absent: every stream of the catalogue. */
+  include?: LinkSelector | null;
+  /** Which facilities of the upstream the derived streams take over (like the `mirror` of
+   * a `gammity` input). */
+  mirror?: GammityMirror;
+  /** Whether the derived streams run on demand: `{ "idle_timeout_s": n }` (default, with
+   * the usual idle timeout) or `false` (always running). */
+  on_demand?: MirrorOnDemand;
+  /** The outputs of every derived stream. Only outputs without an address of their own:
+   * `http_ts`, `hls`, `dash`, `icecast` and `preview`, without `path` or `push` (each derived
+   * stream gets the default path of its id). */
+  outputs?: Output[];
+  /** The play policy of every derived stream (like `streams[].play`). */
+  play?: PlayPolicy | null;
 }
 
 /** One peer: another gammity (or anything speaking the link protocol) that may read streams
@@ -1891,6 +1934,9 @@ export interface LoudnessCheck {
    * `min_duration_s` is reported as `loud` or `quiet`. Default: 5. */
   tolerance_lu?: number | null;
 }
+
+/** Whether the streams a mirror rule derives run on demand. */
+export type MirrorOnDemand = boolean | OnDemand;
 
 /** Which modulator driver an output uses. */
 export type ModulatorBackendKind = "digital_devices" | "hides" | "tbs";

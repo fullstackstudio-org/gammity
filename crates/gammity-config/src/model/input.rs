@@ -922,6 +922,11 @@ pub struct GammityMirror {
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<GammityDvrMirror>)]
     pub dvr: GammityDvrMirror,
+    /// Also fill `packages` from the package names of the upstream (only sent when the
+    /// upstream shares `packages` with this server). Off by default: package names decide who
+    /// may watch here, so turning this on trusts the upstream with local admission.
+    #[serde(default, skip_serializing_if = "d::is_false")]
+    pub packages: bool,
 }
 
 impl Default for GammityMirror {
@@ -931,6 +936,7 @@ impl Default for GammityMirror {
             epg: true,
             preview: true,
             dvr: GammityDvrMirror::Proxy,
+            packages: false,
         }
     }
 }

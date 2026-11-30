@@ -419,7 +419,10 @@ impl StatsHub {
     /// Collects the statistics, updates the state and publishes the frame.
     pub fn collect_now(&self) -> Arc<HubFrame> {
         let now = Instant::now();
-        let config = self.inner.config.config();
+        // The effective config: derived streams are listed too, marked.
+        let effective = self.inner.config.effective_state();
+        let config = Arc::clone(&effective.config);
+        let markers = Arc::clone(&effective.markers);
         let runtime = self.inner.runtime.clone();
         let sessions = runtime.session_registry().snapshots();
         let mut session_counts: HashMap<&str, u32> = HashMap::new();
@@ -490,6 +493,12 @@ impl StatsHub {
             }
             new_rows.push(StreamRow {
                 cc_errors_1m: cc_1m,
+                origin: markers.stream(&stream.id).map(Into::into),
+                derived: markers
+                    .parts_of(&stream.id)
+                    .iter()
+                    .map(Into::into)
+                    .collect(),
                 ..row
             });
         }
@@ -645,7 +654,7 @@ impl StatsHub {
         id: &str,
         input: Option<&str>,
     ) -> Result<Option<gammity_core::AnalyzerHandle>, AnalyzerLookup> {
-        let config = self.inner.config.config();
+        let config = self.inner.config.effective();
         let cfg = config.stream(id).ok_or(AnalyzerLookup::UnknownStream)?;
         if let Some(input) = input
             && !cfg.inputs.iter().any(|i| i.id() == input)
@@ -682,7 +691,7 @@ impl StatsHub {
 
     fn stream_status_with(&self, id: &str, include_psi: bool) -> Option<StreamStatus> {
         let summary = self.row(id)?;
-        let config = self.inner.config.config();
+        let config = self.inner.config.effective();
         let cfg = config.stream(id)?;
         let runtime = &self.inner.runtime;
         let sid = StreamId::new(id);
@@ -1169,6 +1178,8 @@ fn build_row(
             .and_then(|q| q.snapshot(&sid))
             .map(|s| crate::quality::badge(&s)),
         dvr: crate::dvr::badge(dvr, cfg),
+        origin: None,
+        derived: Vec::new(),
     };
     (row, cc_total)
 }

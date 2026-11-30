@@ -595,7 +595,13 @@ mod tests {
     }
 
     fn dummy_state() -> LinkState {
-        let dir = std::env::temp_dir().join(format!("gammity-link-src-{}", std::process::id()));
+        // One directory per call: tests run in parallel and must not read a half-written file.
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "gammity-link-src-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("gammity.json");
         std::fs::write(&path, r#"{ "version": 1 }"#).unwrap();

@@ -142,7 +142,10 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     let play = gammity_api::PlayState::new(engine.play().clone(), engine.view())
         .with_auth(api.auth().clone())
         .with_exports(epg.exports().clone())
-        .with_dvr(engine.dvr().clone(), store.clone());
+        .with_dvr(engine.dvr().clone(), store.clone())
+        // A play request for a stream a mirror rule does not derive yet reads the mirrored
+        // catalogues once before its 404.
+        .with_miss(Arc::new(api.link().deriver().clone()));
     let api = api
         .with_epg(epg.clone())
         .with_previews(engine.play().previews().clone())
@@ -173,7 +176,11 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
 
     // Subscribe before the first apply so no change can slip in between.
     let mut events = store.subscribe();
-    let config = store.config();
+    let mut overlay = store.overlay_changes();
+    let deriver = api.link().deriver().clone();
+    // The runtime applies the effective config: the file config plus what the gammity link
+    // derives (the file config itself while nothing is derived).
+    let config = store.effective();
     play.set_trusted_proxies(config.http.trusted_proxies.clone());
     crate::wiring::configure_hls_keys(engine.play(), &config, store.path());
     engine.apply(Arc::clone(&config)).await;
@@ -208,14 +215,32 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
             () = cancel.cancelled() => break,
             Some(wake) = recv_wake(&mut wakes) => engine.wake(&wake),
             _ = idle_tick.tick() => engine.on_demand_tick().await,
+            changed = overlay.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                // Only what the gammity link derives changed: the streams follow, nothing
+                // else is touched.
+                let generation = *overlay.borrow_and_update();
+                let config = store.effective();
+                if !Arc::ptr_eq(&config, engine.applied()) {
+                    apply_streams(&store, &mut engine, &epg, &mut eit, &config).await;
+                }
+                deriver.mark_applied(generation);
+            }
             event = events.recv() => match event {
                 Ok(ConfigEvent::Changed { .. }) | Err(RecvError::Lagged(_)) => {
-                    let config = store.config();
+                    // Derive against the new file at once, so no stale derived config is
+                    // applied in between.
+                    deriver.refresh_now();
+                    let generation = *overlay.borrow_and_update();
+                    let config = store.effective();
                     play.set_trusted_proxies(config.http.trusted_proxies.clone());
                     // Sessions of removed or disabled users end now (they are also refused
                     // per request).
                     api.auth().prune();
                     apply_config(&store, &mut engine, &mut listeners, &epg, &mut eit, &config).await;
+                    deriver.mark_applied(generation);
                     if cluster.as_ref().is_some_and(gammity_api::cluster::ClusterService::restart_pending) {
                         tracing::warn!(
                             "the cluster identity (cluster.id, secret, previous_secret, next_secret, tls or the section itself) changed: it takes effect after a restart of gammity"
@@ -319,16 +344,7 @@ async fn apply_config(
     config: &Arc<Config>,
 ) {
     gammity_ocr::service::set_auto(config.settings.subtitles.ocr);
-    crate::wiring::configure_hls_keys(engine.play(), config, store.path());
-    let diff = engine.apply(Arc::clone(config)).await;
-    epg::apply(epg, config);
-    epg::apply_eit(eit, engine, config);
-    for s in diff.changed_streams() {
-        tracing::info!(stream = %s.id, change = %s.change, "stream updated from config");
-    }
-    for m in diff.changed_multiplexes() {
-        tracing::info!(mux = %m.id, change = %m.change, services = m.services.len(), "multiplex updated from config");
-    }
+    apply_streams(store, engine, epg, eit, config).await;
     listeners
         .apply(&config.http.listeners, config.users.len())
         .await;
@@ -338,6 +354,28 @@ async fn apply_config(
             settings = ?pending,
             "these settings only take effect after a restart of gammity"
         );
+    }
+}
+
+/// Applies the (effective) `config` to the engine and the EPG: streams, multiplexes, the
+/// guide and the EIT generators. A change of the derived overlay alone goes only through
+/// here.
+async fn apply_streams(
+    store: &ConfigStore,
+    engine: &mut Engine,
+    epg: &gammity_epg::EpgManager,
+    eit: &mut epg::EitGenerators,
+    config: &Arc<Config>,
+) {
+    crate::wiring::configure_hls_keys(engine.play(), config, store.path());
+    let diff = engine.apply(Arc::clone(config)).await;
+    epg::apply(epg, config);
+    epg::apply_eit(eit, engine, config);
+    for s in diff.changed_streams() {
+        tracing::info!(stream = %s.id, change = %s.change, "stream updated from config");
+    }
+    for m in diff.changed_multiplexes() {
+        tracing::info!(mux = %m.id, change = %m.change, services = m.services.len(), "multiplex updated from config");
     }
 }
 

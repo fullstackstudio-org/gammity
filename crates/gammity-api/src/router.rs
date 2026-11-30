@@ -757,7 +757,7 @@ async fn stream_status(State(api): State<ApiState>, Path(id): Path<String>) -> R
 
 /// `GET /streams/{id}/quality`: 404 `not_monitored` when the stream has no quality monitor.
 async fn stream_quality(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
-    if api.config().config().stream(&id).is_none() {
+    if api.config().effective().stream(&id).is_none() {
         return stream_not_found(&id);
     }
     match api
@@ -847,7 +847,7 @@ async fn stream_pids(
 }
 
 async fn restart_stream(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
-    let config = api.config().config();
+    let config = api.config().effective();
     let Some(stream) = config.stream(&id) else {
         return stream_not_found(&id);
     };
@@ -911,7 +911,7 @@ async fn select_input(
         );
     }
     let input = if auto { None } else { body.input };
-    let config = api.config().config();
+    let config = api.config().effective();
     let Some(stream) = config.stream(&id) else {
         return stream_not_found(&id);
     };

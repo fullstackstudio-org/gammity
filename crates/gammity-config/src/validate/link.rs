@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use super::{ID_RULE, Validator, valid_id};
 use crate::model::{
     Config, GammityInput, LinkOutput, LinkPull, LinkShare, LinkStreams, LinkUpstream, ListenerRole,
-    MAX_LINK_PEERS, MAX_LINK_UPSTREAMS, MIN_LINK_KEY_LEN, Output,
+    MAX_LINK_MIRRORS, MAX_LINK_PEERS, MAX_LINK_UPSTREAMS, MIN_LINK_KEY_LEN, Output,
 };
 use crate::secret::Secret;
 
@@ -102,6 +102,169 @@ impl Validator {
         }
         self.link_outputs(c);
         self.link_upstreams(c);
+        self.link_mirrors(c);
+    }
+
+    /// `link.mirrors`: unique ids, upstreams that exist, and a template that can be used for
+    /// any number of streams (outputs without an address or path of their own).
+    fn link_mirrors(&mut self, c: &Config) {
+        if c.link.mirrors.len() > MAX_LINK_MIRRORS {
+            self.error(
+                "link.mirrors",
+                format!(
+                    "at most {MAX_LINK_MIRRORS} mirror rules (got {})",
+                    c.link.mirrors.len()
+                ),
+            );
+        }
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        for (i, m) in c.link.mirrors.iter().enumerate() {
+            let base = format!("link.mirrors[{i}]");
+            if !valid_id(&m.id) {
+                self.error(&format!("{base}.id"), ID_RULE);
+            } else if let Some(first) = seen.insert(&m.id, i) {
+                self.error(
+                    &format!("{base}.id"),
+                    format!(
+                        "mirror rule id {:?} also appears in link.mirrors[{first}]",
+                        m.id
+                    ),
+                );
+            }
+            if m.from.is_empty() {
+                self.error(
+                    &format!("{base}.from"),
+                    "name at least one upstream (link.upstreams[].id) whose catalogue is mirrored",
+                );
+            }
+            let mut named: HashSet<&str> = HashSet::new();
+            for (k, id) in m.from.iter().enumerate() {
+                let path = format!("{base}.from[{k}]");
+                if !named.insert(id) {
+                    self.warn(&path, format!("upstream {id:?} is listed twice"));
+                    continue;
+                }
+                match c.link.upstream(id) {
+                    None => {
+                        let ids: Vec<&str> =
+                            c.link.upstreams.iter().map(|u| u.id.as_str()).collect();
+                        let message =
+                            super::unknown_reference(id, "an upstream", "link.upstreams", &ids);
+                        self.error(&path, message);
+                    }
+                    Some(u) if !u.enabled => self.warn(
+                        &path,
+                        format!("upstream {id:?} is disabled: nothing is mirrored from it"),
+                    ),
+                    Some(_) => {}
+                }
+            }
+            if let Some(include) = &m.include {
+                if include.is_empty() {
+                    self.warn(
+                        &format!("{base}.include"),
+                        "the selector is empty: the rule derives no stream (leave include out to mirror every stream)",
+                    );
+                }
+                for (k, id) in include.ids.iter().enumerate() {
+                    if c.stream(id).is_some() {
+                        self.warn(
+                            &format!("{base}.include.ids[{k}]"),
+                            format!(
+                                "the configured stream {id:?} wins over the stream this rule derives with the same id"
+                            ),
+                        );
+                    }
+                }
+            }
+            if let crate::model::MirrorOnDemand::On(od) = &m.on_demand {
+                self.min(
+                    &format!("{base}.on_demand.idle_timeout_s"),
+                    od.idle_timeout_s,
+                    1,
+                );
+            }
+            let mut ids: HashMap<&str, usize> = HashMap::new();
+            for (k, o) in m.outputs.iter().enumerate() {
+                let path = format!("{base}.outputs[{k}]");
+                if let Some(first) = ids.insert(o.id(), k) {
+                    self.error(
+                        &format!("{path}.id"),
+                        format!(
+                            "output id {:?} also appears in {base}.outputs[{first}]",
+                            o.id()
+                        ),
+                    );
+                }
+                if m.dvr.is_some() && o.id() == "dvr" {
+                    self.error(
+                        &format!("{path}.id"),
+                        "\"dvr\" is the id of the recorder of the archive: choose another id",
+                    );
+                }
+                let own_path = match o {
+                    Output::HttpTs(x) => x.path.is_some(),
+                    Output::Hls(x) => {
+                        self.template_push(&path, x.push.is_some());
+                        x.path.is_some()
+                    }
+                    Output::Dash(x) => {
+                        self.template_push(&path, x.push.is_some());
+                        x.path.is_some()
+                    }
+                    Output::Icecast(x) => x.path.is_some(),
+                    Output::Preview(x) => x.path.is_some(),
+                    _ => {
+                        self.error(
+                            &format!("{path}.type"),
+                            format!(
+                                "a mirror rule cannot have {:?} outputs: every derived stream would use the same address; use http_ts, hls, dash, icecast or preview (a link output on a derived stream comes with a later version)",
+                                o.kind()
+                            ),
+                        );
+                        continue;
+                    }
+                };
+                if own_path {
+                    self.error(
+                        &format!("{path}.path"),
+                        "every derived stream would get the same path: leave path out (each stream uses the default path of its id)",
+                    );
+                }
+                self.output(&path, &m.id, o);
+            }
+            if let Some(play) = &m.play {
+                self.play_policy(&format!("{base}.play"), play);
+            }
+            if let Some(dvr) = &m.dvr {
+                let path = format!("{base}.dvr");
+                self.range(&format!("{path}.segment_s"), dvr.segment_s.into(), 1, 30);
+                if dvr.enabled
+                    && dvr.retention_h.is_none()
+                    && dvr.max_size_gb.is_none()
+                    && c.settings.dvr.max_size_gb.is_none()
+                {
+                    self.error(
+                        &path,
+                        "set retention_h or max_size_gb (or settings.dvr.max_size_gb): an archive without a limit only stops growing when the disk is full",
+                    );
+                }
+                if dvr.encryption.is_some() {
+                    self.hls_encryption(c, &format!("{path}.encryption"));
+                }
+            }
+        }
+    }
+
+    /// A template output of a mirror rule must not push: every derived stream would write
+    /// to the same destination.
+    fn template_push(&mut self, path: &str, push: bool) {
+        if push {
+            self.error(
+                &format!("{path}.push"),
+                "every derived stream would push to the same destination: a mirror rule cannot push",
+            );
+        }
     }
 
     /// A link key: a valid reference, and a literal of at least [`MIN_LINK_KEY_LEN`]
@@ -667,6 +830,86 @@ mod tests {
             "{:?}",
             loaded.warnings
         );
+    }
+
+    fn mirrors(rules: &str) -> Vec<Issue> {
+        issues(&format!(
+            r#"{{ "version": 1, "http": {{ "listeners": [{{ "bind": "127.0.0.1:8000" }}] }}, "link": {{ "upstreams": [
+                {{ "id": "hq", "url": "https://hq.example.net", "peer": "edge", "key": "{KEY}" }},
+                {{ "id": "off", "url": "https://off.example.net", "peer": "edge", "key": "{KEY}", "enabled": false }}
+            ], "mirrors": {rules} }},
+            "streams": [{{ "id": "ch1", "inputs": [{{ "type": "udp", "id": "in", "address": "239.255.0.1", "port": 5000 }}] }}] }}"#
+        ))
+    }
+
+    #[test]
+    fn a_good_mirror_rule_is_clean() {
+        let found = mirrors(
+            r#"[{ "id": "all", "from": ["hq"], "include": { "categories": ["news"] },
+                 "outputs": [{ "type": "hls", "id": "hls" }, { "type": "http_ts", "id": "http" }],
+                 "on_demand": { "idle_timeout_s": 30 } }]"#,
+        );
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn mirror_rules_refuse_unknown_upstreams_paths_and_addressed_outputs() {
+        let found = mirrors(
+            r#"[{ "id": "a", "from": ["nope", "off"] },
+                { "id": "a", "from": [] },
+                { "id": "b", "from": ["hq"], "include": { "ids": ["ch1"] },
+                  "outputs": [{ "type": "hls", "id": "h", "path": "/x" },
+                              { "type": "udp", "id": "u", "address": "239.0.0.1", "port": 1 },
+                              { "type": "http_ts", "id": "h" }] }]"#,
+        );
+        let errors: Vec<&str> = found
+            .iter()
+            .filter(|i| i.is_error())
+            .map(|i| i.path.as_str())
+            .collect();
+        for path in [
+            "link.mirrors[0].from[0]",
+            "link.mirrors[1].id",
+            "link.mirrors[1].from",
+            "link.mirrors[2].outputs[0].path",
+            "link.mirrors[2].outputs[1].type",
+            "link.mirrors[2].outputs[2].id",
+        ] {
+            assert!(errors.contains(&path), "{path} in {found:?}");
+        }
+        let warnings: Vec<&str> = found
+            .iter()
+            .filter(|i| !i.is_error())
+            .map(|i| i.path.as_str())
+            .collect();
+        assert!(warnings.contains(&"link.mirrors[0].from[1]"), "{found:?}");
+        assert!(
+            warnings.contains(&"link.mirrors[2].include.ids[0]"),
+            "a configured stream wins: {found:?}"
+        );
+    }
+
+    #[test]
+    fn mirror_templates_refuse_push_and_link_outputs() {
+        let found = mirrors(
+            r#"[{ "id": "p", "from": ["hq"], "outputs": [
+                { "type": "hls", "id": "h", "push": { "url": "https://cdn.example.net/up" } },
+                { "type": "dash", "id": "d", "push": { "url": "https://cdn.example.net/up" } },
+                { "type": "link", "id": "l" }
+            ] }]"#,
+        );
+        let errors: Vec<&str> = found
+            .iter()
+            .filter(|i| i.is_error())
+            .map(|i| i.path.as_str())
+            .collect();
+        for path in [
+            "link.mirrors[0].outputs[0].push",
+            "link.mirrors[0].outputs[1].push",
+            "link.mirrors[0].outputs[2].type",
+        ] {
+            assert!(errors.contains(&path), "{path} in {found:?}");
+        }
     }
 
     #[test]

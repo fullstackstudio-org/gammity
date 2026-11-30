@@ -3125,6 +3125,61 @@
       ],
       "type": "object"
     },
+    "DerivedOrigin": {
+      "description": "Where a derived stream or part comes from (AD-72 point 7).",
+      "properties": {
+        "origin": {
+          "description": "What derived it: `link` (the gammity link).",
+          "type": "string"
+        },
+        "providers": {
+          "description": "The upstreams that provide it, best first.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "reason": {
+          "description": "Why, in operator words (for example `mirror rule \"all\"`).",
+          "type": "string"
+        },
+        "rule": {
+          "description": "The mirror rule that derived it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "origin",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "DerivedPartInfo": {
+      "description": "One derived part of a stream.",
+      "properties": {
+        "id": {
+          "description": "The output id; for `meta` the filled fields, comma-separated; else the section.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "`output`, `epg`, `dvr` or `meta`.",
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/DerivedOrigin",
+          "description": "Where it comes from."
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "origin"
+      ],
+      "type": "object"
+    },
     "DescrambleEcmInfo": {
       "description": "Softcam numbers of one `cam` input.",
       "properties": {
@@ -6911,9 +6966,50 @@
       ],
       "type": "object"
     },
+    "LinkMirrorView": {
+      "description": "One mirror rule as `GET /link` shows it.",
+      "properties": {
+        "enabled": {
+          "description": "The rule is enabled.",
+          "type": "boolean"
+        },
+        "from": {
+          "description": "The upstreams whose catalogue it mirrors.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "Rule id.",
+          "type": "string"
+        },
+        "streams": {
+          "description": "Streams it derives now.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "enabled",
+        "from",
+        "streams"
+      ],
+      "type": "object"
+    },
     "LinkOverview": {
       "description": "Answer of `GET /link`.",
       "properties": {
+        "derived_warnings": {
+          "default": [],
+          "description": "What the derivation wants an operator to know (a configured stream that wins over a\nderived one, an id that cannot be used, ...).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "id": {
           "description": "The link id peers sign their requests to (`link.id`, else `cluster.id`, else the\ninstance id); `None` while nothing is published and no id is configured.",
           "type": [
@@ -6935,6 +7031,14 @@
             "string",
             "null"
           ]
+        },
+        "mirrors": {
+          "default": [],
+          "description": "The mirror rules (`link.mirrors`) and how many streams each derives now.",
+          "items": {
+            "$ref": "#/$defs/LinkMirrorView"
+          },
+          "type": "array"
         },
         "peers": {
           "description": "The configured peers (without their keys).",
@@ -13930,6 +14034,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "derived": {
+          "description": "Parts of the stream that are derived (outputs, sections, metadata taken over from an\nupstream): read-only, never in the config file.",
+          "items": {
+            "$ref": "#/$defs/DerivedPartInfo"
+          },
+          "type": "array"
+        },
         "description": {
           "description": "Free-form description from the config.",
           "type": [
@@ -14000,6 +14111,17 @@
             "integer",
             "null"
           ]
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DerivedOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set when the whole stream is derived (a mirror rule of the gammity link): it is not in\nthe config file and cannot be edited or deleted."
         },
         "outputs_running": {
           "description": "Number of outputs that run.",

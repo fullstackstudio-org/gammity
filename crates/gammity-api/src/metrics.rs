@@ -404,7 +404,7 @@ pub fn render(api: &ApiState) -> String {
         render_gpus(&transcoders.gpus().snapshot(), &mut out);
     }
     if let Some(manager) = api.dvr().and_then(gammity_dvr::DvrHandle::get) {
-        let config = api.config().config();
+        let config = api.config().effective();
         render_dvr(&manager, &config.streams, &mut out);
     }
     out

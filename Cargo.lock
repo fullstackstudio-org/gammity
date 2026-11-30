@@ -941,6 +941,7 @@ dependencies = [
  "arc-swap",
  "jiff",
  "notify",
+ "proptest",
  "schemars",
  "serde",
  "serde_json",

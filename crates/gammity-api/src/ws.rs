@@ -381,7 +381,7 @@ impl Conn<'_> {
     }
 
     fn subscribe_detail(&mut self, stream: &str) {
-        if self.api.config().config().stream(stream).is_none() {
+        if self.api.config().effective().stream(stream).is_none() {
             self.error(
                 "unknown_stream",
                 format!("stream '{stream}' does not exist"),

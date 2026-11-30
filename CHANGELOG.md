@@ -21,6 +21,23 @@ All notable changes to gammity are documented in this file. The format is based 
   Validation of `variants` (same type and container, same transcoder for DASH, same `segment_s`, a warning for an
   unaligned HLS variant) and no `open_gop` for a ladder's transcoder. See `docs/transcoding.md` (Adaptive bitrate)
   and `docs/hls.md`.
+- The effective config and mirror rules of the gammity link (task 15L.5, AD-72 points 7 and 8): the server now runs
+  `config file + derived overlay`, where the overlay is a pure function of the config and the link state, applied
+  through the normal diff and apply path (a change starts or stops only what it changes; a derived output of a
+  running stream restarts neither the stream nor its input). `link.mirrors[]` (`id`, `from`, `include`/`exclude` by
+  ids, categories, tags and packages, `on_demand` or `false`, `outputs` without addresses or paths, `play`, `dvr`,
+  `mirror`, `enabled`) derives one stream per matching catalogue entry of the named upstreams, with one `gammity`
+  input over every upstream that offers it; the catalogue is followed by generation, a play request for an unknown
+  path reads it again first (at most once a second), and a stream that left it is stopped after 10 s. A configured
+  stream with a `gammity` input takes over the upstream's metadata for the fields it leaves unset. Derived streams
+  and parts are marked in `GET /streams` (`origin`, `derived`), shown read-only in the dashboard, refused with
+  `409 derived_stream` by every stream mutation, and never reach the config file, `GET`/`PUT /config`, the config
+  versions or the audit log; `GET /link` shows `mirrors` and `derived_warnings`. Without mirror rules, `gammity`
+  inputs or a `cluster` section the effective config is the config file itself. Template outputs cannot have a
+  `path`, a `push` or the type `link`; a derived stream or output whose play path is already served is left out
+  with a warning; package names are taken over only with `mirror.packages: true` (new, default off) and the
+  upstream's `packages` share; a changed upstream entry (key rotation) keeps its catalogue, so derived streams keep
+  running.
 
 ## [0.4.0] - 2026-11-30
 

@@ -217,7 +217,7 @@ pub(crate) async fn serve(
             .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
         return r;
     }
-    let config = api.config().config();
+    let config = api.config().effective();
     let settings = &config.http.playlist;
     let pairs = query_pairs(uri.query());
     let preferred = match pairs

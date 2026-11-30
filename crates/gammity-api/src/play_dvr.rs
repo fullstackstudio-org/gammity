@@ -363,7 +363,7 @@ impl DvrPlay {
     }
 
     fn sweep(&self, now: Instant) {
-        let config = self.config.config();
+        let config = self.config.effective();
         let all: Vec<(String, Arc<ClientSessions>)> = lock(&self.sessions)
             .iter()
             .map(|(k, v)| (k.clone(), Arc::clone(v)))
@@ -432,7 +432,7 @@ pub(super) async fn serve(
 ) -> Option<Response> {
     let dvr = state.dvr.as_ref()?;
     let path = uri.path();
-    let config = dvr.config.config();
+    let config = dvr.config.effective();
     let Some(target) = parse_path(path, config.settings.dvr.flussonic_urls) else {
         return path
             .starts_with(DVR_PREFIX)

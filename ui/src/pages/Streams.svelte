@@ -509,6 +509,7 @@
               {/if}
               <td class="c-stream">
                 <a href={streamHref(s.id)} class="name" title={s.id} onclick={(e) => e.stopPropagation()}>{s.name}</a>
+                {#if s.origin}<span class="tag derived" title="Derived by {s.origin.reason} of the gammity link (read-only)">derived</span>{/if}
                 <div class="sub mode">
                   <span>{modeOf(s.id)}</span>
                   {#each s.tags as tag (tag)}<span class="tag">{tag}</span>{/each}
@@ -628,7 +629,7 @@
                   <Switch
                     checked={s.enabled}
                     label="Turn {s.name} {s.enabled ? 'off' : 'on'}"
-                    disabledReason={switchReason()}
+                    disabledReason={s.origin ? `Derived by ${s.origin.reason} of the gammity link: change the rule instead` : switchReason()}
                     onchange={(next) => void setEnabled(s.id, s.name, next)}
                   />
                 </div>

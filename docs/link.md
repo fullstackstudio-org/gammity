@@ -391,6 +391,108 @@ Metrics: `gammity_link_upstream_up{upstream}`, `gammity_link_upstream_clock_skew
 
 ### Limits of this version
 
-The input pulls the transport stream over HTTP only; the guide, preview and catch-up of the stream, the
-`link.mirrors` rules and the SRT transport follow. The `mirror` and `latency_ms` settings are accepted and do nothing
-yet (`latency_ms` only means something for SRT).
+The input pulls the transport stream over HTTP only; the guide, preview and catch-up of the stream and the SRT
+transport follow. Of the `mirror` setting only `meta` acts in this version (see below); `epg`, `preview` and `dvr`
+are accepted and act with the packages that bring those facilities. `latency_ms` only means something for SRT.
+
+## The effective config: derived streams and parts
+
+What the link brings is not copied into your config file. The server runs the **effective config**:
+
+```text
+effective config = config file + derived overlay
+overlay          = derive(config file, link state)     pure, recomputed when either changes
+```
+
+The overlay is applied through the same diff and apply path as a change of the file, so a derived stream starts,
+changes and stops exactly like a configured one, and a change of the overlay touches only what it changes: a stream
+added upstream starts exactly that stream, an output derived for a running stream starts only that output (neither
+the stream nor its input restarts), metadata changes nothing that runs.
+
+Two kinds of derived things:
+
+- **Whole streams**, from a mirror rule (below).
+- **Parts of a configured stream**: today the metadata of the upstream for a stream with a `gammity` input and
+  `mirror.meta` (default on): `name`, `description`, `category`, `tags`, `tvg_id`, `logo` (only an absolute
+  `http(s)` URL travels) fill the fields your stream leaves unset. An explicit local value always wins. The guide,
+  preview and catch-up arrive the same way with later versions.
+- **Package names are not taken over by default.** `packages` decide who may watch on this server (the access
+  backends read them on every decision), so taking them from the upstream hands it a say in your local admission.
+  Only `mirror.packages: true` (on the `gammity` input, or in the `mirror` of a mirror rule) fills `packages`, and
+  only when the upstream shares `packages` with this server (the peer share `packages`, off by default).
+
+Derived things are marked and read-only:
+
+- `GET /api/v1/streams` lists configured and derived streams. A derived stream has `origin` (`origin: "link"`,
+  `reason` such as `mirror rule "tv"`, `providers`, `rule`); a configured stream with derived parts has `derived`
+  (`kind`, `id`, `origin`). The dashboard shows a *derived* badge and a note on the stream page.
+- `PUT`, `PATCH`, `DELETE`, `rename`, `enable` and `disable` of a derived stream answer `409 derived_stream`.
+  Override one by adding a stream with the same id to your config: a configured stream always wins (the clash is
+  shown in `derived_warnings` of `GET /api/v1/link`).
+- `GET /api/v1/streams/{id}` of a configured stream answers the stream as it is in your file, so an editor never
+  saves a derived part back.
+- Nothing derived ever reaches the config file, `GET`/`PUT /api/v1/config`, the config versions or the audit log.
+
+Without mirror rules, `gammity` inputs or a `cluster` section nothing is derived and nothing extra runs: the
+effective config is the config file itself.
+
+## Mirror rules: whole servers without per-stream config
+
+An edge that serves everything an origin offers it needs one rule instead of one stream per channel:
+
+```json
+{
+  "link": {
+    "upstreams": [
+      { "id": "origin-ams", "url": "https://origin-ams.example.net:8443", "peer": "edge-1",
+        "key": "${env:GAMMITY_LINK_KEY_ORIGIN_AMS}" },
+      { "id": "origin-fra", "url": "https://origin-fra.example.net:8443", "peer": "edge-1",
+        "key": "${env:GAMMITY_LINK_KEY_ORIGIN_FRA}" }
+    ],
+    "mirrors": [
+      {
+        "id": "tv",
+        "from": ["origin-ams", "origin-fra"],
+        "include": { "categories": ["tv", "news"] },
+        "exclude": { "tags": ["internal"] },
+        "outputs": [{ "type": "hls", "id": "hls" }, { "type": "http_ts", "id": "http" }],
+        "on_demand": { "idle_timeout_s": 60 }
+      }
+    ]
+  }
+}
+```
+
+For every stream in the catalogue of the upstreams in `from` that matches, the server derives a stream with the same
+id: one `gammity` input (id `link`) with every upstream of `from` that offers it, in that order (failover as for any
+`gammity` input), the rule's `outputs`, `play`, `dvr` and `mirror`, and the upstream's metadata.
+
+| Key | Meaning |
+|---|---|
+| `id` | rule id (`a-z`, `0-9`, `_`, `-`), shown as the reason of every stream it derives |
+| `from` | upstream ids (`link.upstreams[]`) whose catalogue is mirrored, best first |
+| `include` | `{ ids, categories, tags, packages }`: only streams that any list names. Absent: every stream |
+| `exclude` | the same shape: streams it names are left out |
+| `on_demand` | `{ "idle_timeout_s": n }` (default, with the usual idle timeout): the pull starts at the first play request and stops after the idle timeout; `false`: the derived streams always run |
+| `outputs` | outputs of every derived stream: only `http_ts`, `hls`, `dash`, `icecast` and `preview`, without `path` (each stream gets the default path of its id) or `push` (all derived streams would write to one destination). A `link` output is not allowed yet: derived streams are not offered again to other servers in this version |
+| `play` | play policy of every derived stream (like `streams[].play`) |
+| `dvr` | archive of every derived stream (like `streams[].dvr`): it records locally |
+| `mirror` | what the derived streams take over of the upstream (like the `mirror` of a `gammity` input; `packages: true` to take over package names, see above) |
+| `enabled` | a disabled rule derives nothing |
+
+Rules:
+
+- The first rule that matches an id derives it; a configured stream (or multiplex) with the same id wins.
+- A derived stream (or a derived output) never takes over a URL: when one of its play paths is already served by a
+  configured stream, a multiplex or an earlier derived stream, it is left out and `derived_warnings` says why.
+- The catalogue of every upstream a rule names is read once and then whenever its generation moves (the watch says
+  so), so a stream added on the origin is playable on the edge within a few seconds.
+- A play request for a path nobody serves makes the server read the mirrored catalogues once (at most once a
+  second) before it answers `404`, so a brand-new stream does not wait for the next change.
+- A stream that leaves the catalogue (removed, left the grant, its `link` output switched off) keeps running for a
+  grace period of 10 s and is then stopped and removed.
+- While an upstream cannot be reached its last catalogue stays in use (fail static).
+- At most 5000 streams per upstream are mirrored; derivation is a pure function that handles that many in well under
+  50 ms.
+
+`GET /api/v1/link` lists the rules in `mirrors` with the number of streams each derives now.

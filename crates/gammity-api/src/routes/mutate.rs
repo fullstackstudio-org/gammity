@@ -264,13 +264,14 @@ where
     }
     let before = Arc::clone(&snapshot.config);
     let base = snapshot.revision.clone();
+    let store = api.config().clone();
     let result = tokio::task::spawn_blocking(move || {
         let mut next = (*before).clone();
         mutate(&mut next)?;
         let plan = match gammity_config::load::finish(next) {
             Ok(loaded) => crate::plan::build_renamed(
-                &before,
-                &loaded.config,
+                &store.effective_of(&before),
+                &store.effective_of(&Arc::new(loaded.config)),
                 &base,
                 valid_with(&loaded.warnings),
                 rename.as_ref().map(|(o, n)| (o.as_str(), n.as_str())),
@@ -381,9 +382,11 @@ where
     let result = tokio::task::spawn_blocking(move || {
         let applied = store.apply_mutation_as(&meta, &if_match, mutate)?;
         let warnings = store.snapshot().warnings.clone();
+        // What the change does at runtime: both sides with the derived overlay in use (the
+        // file configs themselves when nothing is derived).
         let plan = crate::plan::build_renamed(
-            &applied.before,
-            &applied.after,
+            &store.effective_of(&applied.before),
+            &store.effective_of(&applied.after),
             &applied.base,
             valid_with(&warnings),
             rename.as_ref().map(|(o, n)| (o.as_str(), n.as_str())),

@@ -198,6 +198,61 @@ pub struct StreamRow {
     /// The DVR archive of the stream, when it records or has recorded.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub dvr: Option<DvrBadge>,
+    /// Set when the whole stream is derived (a mirror rule of the gammity link): it is not in
+    /// the config file and cannot be edited or deleted.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub origin: Option<DerivedOrigin>,
+    /// Parts of the stream that are derived (outputs, sections, metadata taken over from an
+    /// upstream): read-only, never in the config file.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub derived: Vec<DerivedPartInfo>,
+}
+
+/// Where a derived stream or part comes from (AD-72 point 7).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DerivedOrigin {
+    /// What derived it: `link` (the gammity link).
+    pub origin: String,
+    /// Why, in operator words (for example `mirror rule "all"`).
+    pub reason: String,
+    /// The upstreams that provide it, best first.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub providers: Vec<String>,
+    /// The mirror rule that derived it.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub rule: Option<String>,
+}
+
+impl From<&gammity_config::Origin> for DerivedOrigin {
+    fn from(o: &gammity_config::Origin) -> Self {
+        Self {
+            origin: o.origin.clone(),
+            reason: o.reason.clone(),
+            providers: o.providers.clone(),
+            rule: o.rule.clone(),
+        }
+    }
+}
+
+/// One derived part of a stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DerivedPartInfo {
+    /// `output`, `epg`, `dvr` or `meta`.
+    pub kind: String,
+    /// The output id; for `meta` the filled fields, comma-separated; else the section.
+    pub id: String,
+    /// Where it comes from.
+    pub origin: DerivedOrigin,
+}
+
+impl From<&gammity_config::PartMarker> for DerivedPartInfo {
+    fn from(p: &gammity_config::PartMarker) -> Self {
+        Self {
+            kind: p.kind.to_owned(),
+            id: p.id.clone(),
+            origin: (&p.origin).into(),
+        }
+    }
 }
 
 /// Broad role of a PID, for the PID table.

@@ -23,6 +23,7 @@
 
 pub mod catalogue;
 pub mod client;
+pub mod derive;
 pub mod descriptor;
 pub mod facts;
 pub mod generation;
@@ -176,6 +177,8 @@ struct Inner {
     instance: Arc<InstanceCell>,
     /// The subscriber side: upstreams, their descriptors, the `gammity` inputs (task 15L.4).
     state: state::LinkState,
+    /// The derivation of the effective config from the link state (task 15L.5).
+    deriver: derive::Deriver,
     sessions: PeerSessions,
     refusals: [AtomicU64; REFUSAL_REASONS.len()],
     limiter: guard::RateLimiter,
@@ -294,9 +297,11 @@ impl LinkPublisher {
     #[must_use]
     pub fn new(store: ConfigStore, runtime: RuntimeRegistry) -> Self {
         let instance = Arc::new(InstanceCell::new(store.clone()));
+        let state = state::LinkState::new(store.clone(), Arc::clone(&instance));
         Self {
             inner: Arc::new(Inner {
-                state: state::LinkState::new(store.clone(), Arc::clone(&instance)),
+                state: state.clone(),
+                deriver: derive::Deriver::new(store.clone(), state),
                 instance,
                 store,
                 runtime,
@@ -339,6 +344,12 @@ impl LinkPublisher {
     #[must_use]
     pub fn state(&self) -> &state::LinkState {
         &self.inner.state
+    }
+
+    /// The derivation of the effective config (mirror rules, mirrored facilities).
+    #[must_use]
+    pub fn deriver(&self) -> &derive::Deriver {
+        &self.inner.deriver
     }
 
     /// The link id peers sign to: `link.id`, else the instance id.
@@ -531,6 +542,22 @@ impl LinkPublisher {
                 .collect(),
             upstreams,
             inputs,
+            mirrors: {
+                let effective = self.inner.store.effective_state();
+                let counts = derive::streams_per_rule(&effective.markers);
+                config
+                    .link
+                    .mirrors
+                    .iter()
+                    .map(|m| crate::dto::LinkMirrorView {
+                        id: m.id.clone(),
+                        enabled: m.enabled,
+                        from: m.from.clone(),
+                        streams: counts.get(&m.id).copied().unwrap_or(0),
+                    })
+                    .collect()
+            },
+            derived_warnings: self.inner.store.effective_state().markers.warnings.clone(),
         }
     }
 

@@ -103,7 +103,7 @@ pub(crate) async fn build(
             Err(e) => return bad(&format!("invalid body: {e}")),
         }
     };
-    let config = api.config().config();
+    let config = api.config().effective();
     let Some(stream) = config.stream(&id) else {
         return fail(
             StatusCode::NOT_FOUND,

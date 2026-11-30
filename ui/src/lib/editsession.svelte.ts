@@ -125,7 +125,10 @@ export class EditSession {
     readonly from: string | null = null,
   ) {}
 
-  readonly editable = $derived(live.canEditConfig);
+  /** The entity is derived by the gammity link (a mirror rule): shown read-only, never saved. */
+  derived = $state(false);
+
+  readonly editable = $derived(live.canEditConfig && !this.derived);
 
   /** The properties of the entity in the schema. */
   readonly props = $derived<Record<string, Node>>(
@@ -254,6 +257,7 @@ export class EditSession {
 
       const reply =
         this.mode === 'edit' && this.id ? await this.kind.read(this.id) : await this.kind.starter(this.from);
+      this.derived = !!(reply.data as Obj | null)?.origin;
       this.raw = clone(reply.data);
       this.draft = clone(reply.data);
       this.revision = reply.revision;

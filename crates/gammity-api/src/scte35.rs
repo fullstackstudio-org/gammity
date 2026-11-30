@@ -182,7 +182,7 @@ impl Scte35Hub {
 
 /// `GET /streams/{id}/scte35`.
 pub(crate) async fn get(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
-    let config = api.config().config();
+    let config = api.config().effective();
     if config.stream(&id).is_none() {
         return stream_not_found(&id);
     }
@@ -273,7 +273,7 @@ pub(crate) async fn insert(
         Ok(r) => r,
         Err(message) => return fail(StatusCode::BAD_REQUEST, "bad_request", &message, &[]),
     };
-    let config = api.config().config();
+    let config = api.config().effective();
     if config.stream(&id).is_none() {
         return stream_not_found(&id);
     }
