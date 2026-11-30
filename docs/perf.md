@@ -202,3 +202,31 @@ What the numbers mean:
 
 With the defaults (`keyframes` + `loudness`) one core of this 2011 machine monitors about five HD streams; a
 current CPU is several times faster per core, and the ffmpeg start-up cost shrinks with it.
+
+## DVR archive writes (`gammity-dvr`)
+
+Load benchmark: `bench_archives` in `crates/gammity-dvr/src/bench_tests.rs` (ignored test, release build). It
+records 200 archives at 8 Mbit/s each (200 MB/s in total) in real time: one 6 s segment of 6 MB per archive every
+6 s, staggered evenly, in parts of 7 TS packets as the cutter hands them out. The manager runs with its defaults
+(fdatasync every 2 s, janitor every 60 s, queue of 64 segments per archive) on the test VM (Xeon E7-4870 2.4 GHz,
+2011, no SHA-NI; ext4 on LVM).
+
+```sh
+GAMMITY_DVR_BENCH_DIR=/path/on/the/disk GAMMITY_DVR_BENCH_SECS=90 GAMMITY_DVR_BENCH_THREADS=2 \
+  cargo test -p gammity-dvr --release -- --ignored bench_archives --nocapture
+```
+
+Measured 2026-11-30.
+
+| I/O threads | Input | Dropped | Backlog when the input stopped | Sustained write rate | CPU (process) |
+|------------:|-------|--------:|-------------------------------:|---------------------:|--------------:|
+| 2 (default) | 90 s, 18 GB | 0 | 17.3 s (drained at 107.3 s) | 168 MB/s | 188 % of one core |
+| 4           | 60 s, 12 GB | 0 | 0.6 s                        | 198 MB/s | 220 % of one core |
+
+The cost is almost all the SHA-256 of the data file (the `.sum` sidecar of a sealed extent, AD-17), computed while
+writing: `bench_write_path_costs` measures SHA-256 at 96 MiB/s per core on this CPU, against 1.5 GiB/s for CRC-32 and
+2.5 GiB/s for the copy that coalesces the cutter's small parts into 1 MiB writes. 200 MB/s therefore needs about 2.1
+cores for hashing alone, so with the default of two I/O threads this VM sustains about 165 MB/s (about 165 archives at
+8 Mbit/s); above that the queues (64 segments, 6.4 minutes per archive) fill slowly and segments are dropped. A CPU with
+SHA extensions (Intel since Ice Lake / Goldmont, AMD since Zen) hashes at well over 1 GB/s per core, where two threads
+are plenty. On older hardware raise `io_threads` (4 kept up here with no backlog).

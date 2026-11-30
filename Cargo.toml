@@ -17,6 +17,7 @@ gammity-config = { path = "crates/gammity-config", version = "0.2.0" }
 gammity-core = { path = "crates/gammity-core", version = "0.2.0" }
 gammity-csa = { path = "crates/gammity-csa", version = "0.2.0" }
 gammity-dvb = { path = "crates/gammity-dvb", version = "0.2.0" }
+gammity-dvr = { path = "crates/gammity-dvr", version = "0.2.0" }
 gammity-epg = { path = "crates/gammity-epg", version = "0.2.0" }
 gammity-ocr = { path = "crates/gammity-ocr", version = "0.2.0" }
 gammity-import = { path = "crates/gammity-import", version = "0.2.0" }
@@ -35,6 +36,7 @@ anyhow = "1.0.105"
 argon2 = { version = "0.6.0", features = ["alloc", "getrandom"] }
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 cmake = "0.1.58"
+crc32fast = "1.5.6"
 futures-core = "0.3.34"
 getrandom = "0.4.3"
 arc-swap = "1.9.5"
@@ -63,6 +65,7 @@ ring = "0.17.14"
 rpassword = "7.5.5"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
 rust-embed = "8.14.0"
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
 rustls-platform-verifier = "0.7.1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
