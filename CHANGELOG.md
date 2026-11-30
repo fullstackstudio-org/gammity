@@ -7,8 +7,6 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
-## [0.4.0] - 2026-11-30
-
 ### Added
 
 - ABR ladders (AD-36, task 13.9): an HLS or DASH output lists the streams of other renditions of its transcoder as
@@ -23,6 +21,11 @@ All notable changes to gammity are documented in this file. The format is based 
   Validation of `variants` (same type and container, same transcoder for DASH, same `segment_s`, a warning for an
   unaligned HLS variant) and no `open_gop` for a ladder's transcoder. See `docs/transcoding.md` (Adaptive bitrate)
   and `docs/hls.md`.
+
+## [0.4.0] - 2026-11-30
+
+### Added
+
 - Cluster controller election (AD-44): the nodes with the `controller` role (1, 3 or 5) elect one controller by
   leases with terms, without an external service. A candidate grants each term once and writes the grant to
   `<data_dir>/cluster/term.json` (synced) before it answers; a controller holds grants from a majority, renews them
