@@ -7,8 +7,6 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
-## [0.4.0] - 2026-11-30
-
 ### Added
 
 - The effective config and mirror rules of the gammity link (task 15L.5, AD-72 points 7 and 8): the server now runs
@@ -28,6 +26,10 @@ All notable changes to gammity are documented in this file. The format is based 
   with a warning; package names are taken over only with `mirror.packages: true` (new, default off) and the
   upstream's `packages` share; a changed upstream entry (key rotation) keeps its catalogue, so derived streams keep
   running.
+
+## [0.4.0] - 2026-11-30
+
+### Added
 
 - Cluster controller election (AD-44): the nodes with the `controller` role (1, 3 or 5) elect one controller by
   leases with terms, without an external service. A candidate grants each term once and writes the grant to
