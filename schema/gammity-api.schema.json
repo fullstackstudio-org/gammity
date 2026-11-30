@@ -1658,6 +1658,193 @@
       ],
       "type": "object"
     },
+    "BulkSubscribersAction": {
+      "description": "What `POST /subscribers/bulk` does.",
+      "oneOf": [
+        {
+          "const": "create",
+          "description": "Create `count` subscribers named `prefix` plus a number.",
+          "type": "string"
+        },
+        {
+          "const": "extend",
+          "description": "Push the expiry of subscribers that expire by `days` days (from the later of the\nexpiry and now); subscribers without an expiry are skipped.",
+          "type": "string"
+        },
+        {
+          "const": "set_expiry",
+          "description": "Set (or, with `null`, remove) the expiry.",
+          "type": "string"
+        },
+        {
+          "const": "enable",
+          "description": "Switch on.",
+          "type": "string"
+        },
+        {
+          "const": "disable",
+          "description": "Switch off.",
+          "type": "string"
+        },
+        {
+          "const": "add_package",
+          "description": "Add the package `package`.",
+          "type": "string"
+        },
+        {
+          "const": "remove_package",
+          "description": "Remove the package `package`.",
+          "type": "string"
+        },
+        {
+          "const": "delete",
+          "description": "Delete.",
+          "type": "string"
+        }
+      ]
+    },
+    "BulkSubscribersRequest": {
+      "additionalProperties": false,
+      "description": "Body of `POST /subscribers/bulk`: one action on up to 10,000 subscribers, applied as one\nbatch (all of them or none). Every action but `create` selects its subscribers with `ids`\nor `filter` (not both).",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/BulkSubscribersAction",
+          "description": "What to do."
+        },
+        "count": {
+          "description": "`create`: how many (1 to 10,000).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "days": {
+          "description": "`extend`: days to add (1 to 36,500).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "expires_at": {
+          "description": "`set_expiry`: Unix seconds, or `null` for never.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "filter": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SubscriberFilter"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The subscribers by filter."
+        },
+        "ids": {
+          "description": "The subscribers by id.",
+          "items": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "package": {
+          "description": "`add_package` and `remove_package`: the package name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prefix": {
+          "description": "`create`: the username prefix; the names are the prefix plus a number.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "start": {
+          "description": "`create`: the first number; default 1. The numbers are padded with zeros to the width\nof the last one.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "template": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CreateSubscriberRequest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`create`: the other fields of every new subscriber (no username; a password given\nhere is shared, otherwise each one gets its own)."
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    "BulkSubscribersResult": {
+      "description": "Answer of `POST /subscribers/bulk`.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/BulkSubscribersAction",
+          "description": "The action done."
+        },
+        "count": {
+          "description": "Subscribers created, changed or deleted.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ids": {
+          "description": "The ids of the subscribers that were changed or deleted, or created.",
+          "items": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "items": {
+          "description": "`create` only: the new subscribers with their credentials.",
+          "items": {
+            "$ref": "#/$defs/SubscriberView"
+          },
+          "type": "array"
+        },
+        "skipped": {
+          "description": "Selected subscribers that needed no change (already enabled, package already held,\nno expiry to extend, ...).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "action",
+        "count",
+        "skipped",
+        "ids"
+      ],
+      "type": "object"
+    },
     "BulkWrite": {
       "description": "Data of a successful bulk change of the config (streams, multiplexes, adapters, users).",
       "properties": {
@@ -2617,6 +2804,122 @@
         "restart_required",
         "warnings"
       ],
+      "type": "object"
+    },
+    "CountryRules": {
+      "additionalProperties": false,
+      "description": "Country rules of a policy or a package, by ISO 3166-1 alpha-2 code in upper case. A\nclient whose country is in `deny` is refused (wins); when `allow` is not empty the client's\ncountry must be in it. A client with an unknown country follows `unknown` alone.",
+      "properties": {
+        "allow": {
+          "description": "Countries that may play. Empty means every country (subject to `deny`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "deny": {
+          "description": "Countries that may never play. Wins over `allow`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "unknown": {
+          "$ref": "#/$defs/UnknownCountry",
+          "default": "allow",
+          "description": "What to do with a client whose country is unknown. Default: admit."
+        }
+      },
+      "type": "object"
+    },
+    "CreateSubscriberRequest": {
+      "additionalProperties": false,
+      "description": "Body of `POST /subscribers`. Every field is optional: a missing username (10 characters)\nand password (12 characters) are generated from an alphabet without look-alike characters.",
+      "properties": {
+        "allowed_ips": {
+          "description": "CIDR networks; default empty (any address).",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "allowed_user_agents": {
+          "description": "Substrings of the user agent; default empty (any).",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "Default `true`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "expires_at": {
+          "description": "Unix seconds after which the subscriber is refused. Default: never.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_connections": {
+          "description": "Default 1; 0 = unlimited.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "notes": {
+          "description": "Free text.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "packages": {
+          "description": "Package names; default empty.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "password": {
+          "description": "Default: generated.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "trial": {
+          "description": "A trial line. Without `expires_at` it expires `subscribers.trial_hours` from now.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "username": {
+          "description": "Default: generated.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "CreateUserRequest": {
@@ -6892,6 +7195,80 @@
           "type": "string"
         }
       ]
+    },
+    "PackageInfo": {
+      "description": "One package of `GET /packages`.",
+      "properties": {
+        "countries": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CountryRules"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Country rules of a declared package that has any."
+        },
+        "declared": {
+          "description": "Whether `packages[]` declares it; otherwise the name is only used by streams or\nsubscribers.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "The package name `streams[].packages` and the subscribers use.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Display name of a declared package.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "streams": {
+          "description": "The streams that list the package in `streams[].packages`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "subscribers": {
+          "description": "Subscribers that list the package.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "declared",
+        "streams",
+        "subscribers"
+      ],
+      "type": "object"
+    },
+    "PackageList": {
+      "description": "Answer of `GET /packages`.",
+      "properties": {
+        "packages": {
+          "description": "Declared packages and names used by streams or subscribers, sorted by id.",
+          "items": {
+            "$ref": "#/$defs/PackageInfo"
+          },
+          "type": "array"
+        },
+        "wildcard_subscribers": {
+          "description": "Subscribers that hold `\"*\"` (every stream).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "packages",
+        "wildcard_subscribers"
+      ],
+      "type": "object"
     },
     "PatInfo": {
       "description": "The PAT.",
@@ -11615,6 +11992,322 @@
       ],
       "type": "object"
     },
+    "SubscriberCounts": {
+      "description": "Number of subscribers per state.",
+      "properties": {
+        "active": {
+          "description": "Enabled, not expired, not a trial.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "disabled": {
+          "description": "Switched off.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "expired": {
+          "description": "Enabled and past `expires_at`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "Every subscriber.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "trial": {
+          "description": "Enabled, not expired, a trial.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "active",
+        "expired",
+        "disabled",
+        "trial"
+      ],
+      "type": "object"
+    },
+    "SubscriberDeleted": {
+      "description": "Answer of `DELETE /subscribers/{id}`.",
+      "properties": {
+        "id": {
+          "description": "The removed subscriber's id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "username": {
+          "description": "Its username.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "username"
+      ],
+      "type": "object"
+    },
+    "SubscriberFilter": {
+      "additionalProperties": false,
+      "description": "A selection of subscribers by the same filters as `GET /subscribers`.",
+      "properties": {
+        "package": {
+          "description": "Holds exactly this package.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "search": {
+          "description": "Substring of the username or the notes (case-insensitive).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SubscriberState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "In this state."
+        }
+      },
+      "type": "object"
+    },
+    "SubscriberImportResult": {
+      "description": "Answer of `POST /subscribers/import`.",
+      "properties": {
+        "created": {
+          "description": "Lines that created a subscriber.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "replaced": {
+          "description": "Lines that replaced an existing subscriber (`mode=replace`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skipped": {
+          "description": "Lines whose username exists already (`mode=skip`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "created",
+        "replaced",
+        "skipped"
+      ],
+      "type": "object"
+    },
+    "SubscriberKicked": {
+      "description": "Answer of `POST /subscribers/{id}/kick`.",
+      "properties": {
+        "closed": {
+          "description": "Sessions closed; the client may connect again.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "closed"
+      ],
+      "type": "object"
+    },
+    "SubscriberList": {
+      "description": "Answer of `GET /subscribers`.",
+      "properties": {
+        "counts": {
+          "$ref": "#/$defs/SubscriberCounts",
+          "description": "Subscribers per state over the whole store, whatever the filters are."
+        },
+        "items": {
+          "description": "This page.",
+          "items": {
+            "$ref": "#/$defs/SubscriberView"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "description": "Pass this as `cursor` (with the same `sort` and `order`) to get the next page; absent\non the last page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "total": {
+          "description": "Subscribers that match the filters (all pages).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "items",
+        "total",
+        "counts"
+      ],
+      "type": "object"
+    },
+    "SubscriberState": {
+      "description": "The state of a subscriber at a moment, in the order the checks apply.",
+      "oneOf": [
+        {
+          "const": "active",
+          "description": "Enabled, not expired, not a trial.",
+          "type": "string"
+        },
+        {
+          "const": "expired",
+          "description": "Enabled and past `expires_at`.",
+          "type": "string"
+        },
+        {
+          "const": "disabled",
+          "description": "Switched off.",
+          "type": "string"
+        },
+        {
+          "const": "trial",
+          "description": "Enabled, not expired, a trial.",
+          "type": "string"
+        }
+      ]
+    },
+    "SubscriberView": {
+      "description": "One subscriber as the API shows it: the stored record plus what is derived from it.",
+      "properties": {
+        "active_connections": {
+          "description": "Connection slots held right now (reserved or confirmed).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "allowed_ips": {
+          "description": "Client networks the subscriber may connect from (CIDR); empty = any.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "allowed_user_agents": {
+          "description": "Case-insensitive substrings of which the user agent must contain one; empty = any.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "created_at": {
+          "description": "Unix seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "enabled": {
+          "description": "A disabled subscriber is refused.",
+          "type": "boolean"
+        },
+        "expires_at": {
+          "description": "Unix seconds after which the subscriber is refused; absent = never expires.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Allocated by the store, never reused.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_seen": {
+          "description": "Unix seconds of the last admission, since gammity started or the last compaction.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_connections": {
+          "description": "Most distinct client sessions at the same time; 0 = unlimited.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "notes": {
+          "description": "Free text.",
+          "type": "string"
+        },
+        "packages": {
+          "description": "Package names; `\"*\"` = every stream.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "password": {
+          "description": "The password. Absent for the `observer` role.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/SubscriberState",
+          "description": "`active`, `expired`, `disabled` or `trial` right now."
+        },
+        "trial": {
+          "description": "A trial line.",
+          "type": "boolean"
+        },
+        "updated_at": {
+          "description": "Unix seconds of the last change.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "username": {
+          "description": "Unique; 1 to 64 of `A-Z a-z 0-9 . _ @ -`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "username",
+        "enabled",
+        "trial",
+        "max_connections",
+        "allowed_ips",
+        "allowed_user_agents",
+        "packages",
+        "notes",
+        "created_at",
+        "updated_at",
+        "state",
+        "active_connections"
+      ],
+      "type": "object"
+    },
     "SubtitleKind": {
       "description": "What a detected subtitle track is.",
       "oneOf": [
@@ -12546,6 +13239,21 @@
       ],
       "type": "object"
     },
+    "UnknownCountry": {
+      "description": "What happens to a client whose country is not known: a private or loopback address, an\naddress the GeoIP database does not list, or no GeoIP database at all.",
+      "oneOf": [
+        {
+          "const": "allow",
+          "description": "Admit the client.",
+          "type": "string"
+        },
+        {
+          "const": "deny",
+          "description": "Refuse the client.",
+          "type": "string"
+        }
+      ]
+    },
     "UpdateNotice": {
       "description": "A newer gammity release than the running one (the dashboard's \"update available\" notice).",
       "properties": {
@@ -12620,6 +13328,96 @@
         "update_available",
         "command"
       ],
+      "type": "object"
+    },
+    "UpdateSubscriberRequest": {
+      "additionalProperties": false,
+      "description": "Body of `PUT /subscribers/{id}`: the fields present are changed, the others stay.",
+      "properties": {
+        "allowed_ips": {
+          "description": "New address rules (CIDR); empty = any.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "allowed_user_agents": {
+          "description": "New user-agent rules; empty = any.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "Switch on or off.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "expires_at": {
+          "description": "New expiry in Unix seconds; `null` removes it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_connections": {
+          "description": "New connection limit; 0 = unlimited.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "notes": {
+          "description": "New notes.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "packages": {
+          "description": "New packages.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "password": {
+          "description": "New password.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "trial": {
+          "description": "Mark or unmark as trial.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "username": {
+          "description": "New username (must stay unique); the subscriber's running sessions close.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "UpdateUserRequest": {
@@ -12829,6 +13627,12 @@
     "bulk_sessions": {
       "$ref": "#/$defs/BulkSessionsResult"
     },
+    "bulk_subscribers": {
+      "$ref": "#/$defs/BulkSubscribersRequest"
+    },
+    "bulk_subscribers_result": {
+      "$ref": "#/$defs/BulkSubscribersResult"
+    },
     "bulk_write": {
       "$ref": "#/$defs/BulkWrite"
     },
@@ -12861,6 +13665,9 @@
     },
     "config_view": {
       "$ref": "#/$defs/ConfigView"
+    },
+    "create_subscriber": {
+      "$ref": "#/$defs/CreateSubscriberRequest"
     },
     "create_user": {
       "$ref": "#/$defs/CreateUserRequest"
@@ -12924,6 +13731,9 @@
     },
     "mux_write": {
       "$ref": "#/$defs/MuxWrite"
+    },
+    "package_list": {
+      "$ref": "#/$defs/PackageList"
     },
     "pids": {
       "$ref": "#/$defs/PidsResponse"
@@ -13000,6 +13810,21 @@
     "stream_write": {
       "$ref": "#/$defs/StreamWrite"
     },
+    "subscriber": {
+      "$ref": "#/$defs/SubscriberView"
+    },
+    "subscriber_deleted": {
+      "$ref": "#/$defs/SubscriberDeleted"
+    },
+    "subscriber_import": {
+      "$ref": "#/$defs/SubscriberImportResult"
+    },
+    "subscriber_kicked": {
+      "$ref": "#/$defs/SubscriberKicked"
+    },
+    "subscriber_list": {
+      "$ref": "#/$defs/SubscriberList"
+    },
     "system": {
       "$ref": "#/$defs/SystemInfo"
     },
@@ -13011,6 +13836,9 @@
     },
     "update_status": {
       "$ref": "#/$defs/UpdateStatus"
+    },
+    "update_subscriber": {
+      "$ref": "#/$defs/UpdateSubscriberRequest"
     },
     "update_user": {
       "$ref": "#/$defs/UpdateUserRequest"
@@ -13089,6 +13917,16 @@
     "scramble_info",
     "session_records",
     "audit_records",
+    "subscriber",
+    "subscriber_list",
+    "create_subscriber",
+    "update_subscriber",
+    "subscriber_deleted",
+    "subscriber_kicked",
+    "bulk_subscribers",
+    "bulk_subscribers_result",
+    "subscriber_import",
+    "package_list",
     "config_versions",
     "config_version_content",
     "config_version_diff",

@@ -34,6 +34,7 @@ enum On {
     Any,
     Get,
     Post,
+    Put,
     Delete,
 }
 
@@ -43,6 +44,7 @@ impl On {
             Self::Any => true,
             Self::Get => method == Method::GET || method == Method::HEAD,
             Self::Post => method == Method::POST,
+            Self::Put => method == Method::PUT,
             Self::Delete => method == Method::DELETE,
         }
     }
@@ -133,6 +135,20 @@ const MATRIX: &[(On, &str, Level)] = &[
     // Converting another platform's config writes nothing, but the body and the answer are
     // a whole config with its secrets: admin only, like editing the config.
     (On::Post, "/import/*", Level::Admin),
+    // Subscribers: reading is for every dashboard role (passwords are left out for the
+    // observer); changing, kicking and bulk actions are for operators. The export holds every
+    // password and the import writes them: admins only. The export entry must come before
+    // the wildcard one.
+    (On::Get, "/subscribers/export", Level::Admin),
+    (On::Post, "/subscribers/import", Level::Admin),
+    (On::Get, "/subscribers", Level::Read),
+    (On::Get, "/subscribers/*", Level::Read),
+    (On::Get, "/subscribers/*/sessions", Level::Operate),
+    (On::Post, "/subscribers", Level::Operate),
+    (On::Post, "/subscribers/bulk", Level::Operate),
+    (On::Post, "/subscribers/*/kick", Level::Operate),
+    (On::Put, "/subscribers/*", Level::Operate),
+    (On::Delete, "/subscribers/*", Level::Operate),
     (On::Get, "/users", Level::Admin),
     (On::Get, "/users/*", Level::Admin),
 ];
@@ -331,6 +347,29 @@ mod tests {
         assert_eq!(required(&Method::GET, "/whatever"), Level::Read);
         // `*` never matches an empty segment.
         assert_eq!(required(&Method::POST, "/streams//restart"), Level::Admin);
+    }
+
+    #[test]
+    fn subscriber_routes() {
+        use Level::{Admin, Operate, Read};
+        for (method, path, level) in [
+            (Method::GET, "/subscribers", Read),
+            (Method::GET, "/subscribers/7", Read),
+            (Method::GET, "/subscribers/7/sessions", Operate),
+            (Method::POST, "/subscribers", Operate),
+            (Method::PUT, "/subscribers/7", Operate),
+            (Method::DELETE, "/subscribers/7", Operate),
+            (Method::POST, "/subscribers/bulk", Operate),
+            (Method::POST, "/subscribers/7/kick", Operate),
+            // The export holds every password: the wildcard entry must not catch it.
+            (Method::GET, "/subscribers/export", Admin),
+            (Method::POST, "/subscribers/import", Admin),
+            (Method::GET, "/packages", Read),
+        ] {
+            assert_eq!(required(&method, path), level, "{method} {path}");
+        }
+        // Unlisted changes stay admin-only.
+        assert_eq!(required(&Method::PATCH, "/subscribers/7"), Admin);
     }
 
     #[test]
