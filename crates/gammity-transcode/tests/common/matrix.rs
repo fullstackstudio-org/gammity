@@ -105,6 +105,7 @@ impl Src {
                         },
                     ],
                     data: vec![261],
+                    scte35: Vec::new(),
                 }),
             },
             Self::Quiet | Self::Loud => SourceFacts {
@@ -126,6 +127,7 @@ impl Src {
                     }],
                     subtitles: Vec::new(),
                     data: Vec::new(),
+                    scte35: Vec::new(),
                 }),
             },
         }

@@ -899,3 +899,34 @@ fn missing_audio_encoders_and_filters_are_reported() {
         Err(BuildError::FilterUnavailable { filter: "loudnorm" })
     ));
 }
+
+#[test]
+fn a_copied_scte35_track_is_named_so_gammity_can_restore_it() {
+    use gammity_transcode::BuildNote;
+    // The source has a private track (261) and a SCTE-35 track (400); only the SCTE-35 PID
+    // is named, never the other private data.
+    let mut facts = multi();
+    let tracks = facts.tracks.as_mut().unwrap();
+    tracks.data = vec![261, 400];
+    tracks.scte35 = vec![400];
+    let built = build_with(&with_audio(json!({})), &facts, |_| {}).unwrap();
+    let r = &built.renditions[0];
+    assert_eq!(r.scte35_pids, vec![400]);
+    assert!(r.notes.contains(&BuildNote::Scte35Restored { pid: 400 }));
+    assert!(
+        r.notes
+            .contains(&BuildNote::DataAsPrivateStream { pid: Some(261) })
+    );
+    // The PID is kept (that is what lets gammity find it in the output).
+    let args = built.args.join(" ");
+    assert!(args.contains("-map 0:i:400"), "{args}");
+    assert!(args.contains(":400"), "{args}");
+    // Dropped data: nothing to restore.
+    let dropped = build_with(&with_audio(json!({ "data": "drop" })), &facts, |_| {}).unwrap();
+    assert!(dropped.renditions[0].scte35_pids.is_empty());
+    // Without the source tracks the PID of the output is not known.
+    let mut unknown = facts.clone();
+    unknown.tracks = None;
+    let built = build_with(&with_audio(json!({})), &unknown, |_| {}).unwrap();
+    assert!(built.renditions[0].scte35_pids.is_empty());
+}

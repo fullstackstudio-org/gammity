@@ -85,7 +85,12 @@ pub fn facts_from_psi(psi: &AnalyzerPsi, pnr: Option<u16>) -> Option<SourceFacts
                 pid: stream.pid,
                 kind: SubtitleKind::Teletext,
             }),
-            StreamKind::Data => tracks.data.push(stream.pid),
+            StreamKind::Data => {
+                tracks.data.push(stream.pid);
+                if gammity_ts::scte35::is_scte35_stream(stream) {
+                    tracks.scte35.push(stream.pid);
+                }
+            }
         }
     }
     Some(SourceFacts {
@@ -261,6 +266,7 @@ mod tests {
             ]
         );
         assert_eq!(tracks.data, vec![0x1F0]);
+        assert_eq!(tracks.scte35, vec![0x1F0]);
         assert!(facts_from_psi(&psi, Some(8)).is_none());
         assert!(facts_from_psi(&AnalyzerPsi::default(), None).is_none());
     }

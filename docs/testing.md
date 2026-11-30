@@ -123,7 +123,7 @@ would, then measured. Needs `ffmpeg` and `ffprobe` with `libx264`, `libx265`, `m
 | `video_matrix_...` | progressive 25, 50 and 29.97 fps; 50i top and bottom field first and 29.97i (anamorphic SD, SAR 64:45 and 32:27); MPEG-2, H.264 and HEVC; AAC, AC-3 and MP2 | per rendition: codec, size, frame rate (exact rational), field order, display aspect ratio, GOP length in frames (exact), video bitrate (CBR within 12 %, HEVC 20 %, VBR 25 %), audio codec and channels; deinterlacing (`on`, `auto`, frame and field rate), interlaced output, fps conversion, `fit`, `crop`, `dar`, `vbr`, `crf` |
 | `audio_and_video_stay_in_sync_...` | a flash and a 1 kHz beep every second, as 25p, 50i and 50p | the beep against the flash in what comes out (`ffmpeg -copyts`, `signalstats` and `silencedetect`; below 100 ms), the drift between windows (below 40 ms), and how far the audio runs ahead of or behind the video on the wire (below 1 s); H.264 and HEVC, deinterlaced, and with a frame rate conversion |
 | `audio_tracks_keep_pids_...` | two stereo tracks (English AAC -35 LUFS, German MP2 -12 LUFS); a 5.1 AC-3 track | PIDs and languages (copied tracks keep theirs, encoded tracks get `0x200` up or the `out_pid`), loudness after `loudness` normalisation and `volume_db` (within 1.5 LU, EBU R128), stereo, mono at 32 kHz and 5.1 output, copied video |
-| `teletext_dvb_subtitles_and_scte35_...` | `dvbsub_spts.ts` (teletext `0x102`, DVB subtitles `0x103`) and `scte35_spts.ts` (cues on `0x1F4`) | the packets of the three tracks are the source's, `drop` removes them, a resized picture loses the DVB subtitles but keeps the teletext |
+| `teletext_dvb_subtitles_and_scte35_...` | `dvbsub_spts.ts` (teletext `0x102`, DVB subtitles `0x103`) and `scte35_spts.ts` (cues on `0x1F4`) | the packets of the teletext and DVB tracks and the sections of the SCTE-35 track (now with stream type `0x86` and `CUEI`) are the source's, `drop` removes them, a resized picture loses the DVB subtitles but keeps the teletext |
 
 Every capture must also be clean: no continuity error (gammity's analyzer and `tsp -P continuity`), valid PAT and
 PMT, no PCR going backwards. Behaviours this matrix pins down, so they are not mistaken for faults:
@@ -131,9 +131,10 @@ PMT, no PCR going backwards. Behaviours this matrix pins down, so they are not m
 - A rendition that sets `width` or `height` counts as resized, because the source size is not in the PSI; the
   DVB subtitles of a resized rendition are left out (`SubtitlesDropped`). Without a size an anamorphic picture
   is made square-pixel at its own height (720x480 with SAR 32:27 gives 852x480).
-- ffmpeg's MPEG-TS muxer writes SCTE-35 as a private data stream (type `0x06`, `bin_data` for ffprobe), not as
-  `0x86` sections: the PID and the bytes arrive, a consumer that looks for the stream type does not find the cues
-  (see `DataAsPrivateStream`).
+- ffmpeg's MPEG-TS muxer writes SCTE-35 as a private PES stream (type `0x06`, `bin_data` for ffprobe), not as
+  `0x86` sections. gammity puts that right after ffmpeg (stream type `0x86`, `CUEI` registration, sections in the
+  packets; see `Scte35Restored`), and the matrix checks the PMT, that the sections are the source's, TSDuck's
+  `splicemonitor`, the SCTE-35 API of the stream and the ad markers of an HLS output cut from the rendition.
 - The rendition's own `audio` overrides the one of an `audio_tracks[]` entry (order: transcoder, entry, rendition).
 - A viewer who joins a running HTTP-TS stream first gets the PAT and PMT gammity kept, with their old continuity
   counters; the capture of the matrix starts at the first live PAT. That is how the HTTP join works for every

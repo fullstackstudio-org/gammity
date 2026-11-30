@@ -48,6 +48,17 @@ All notable changes to gammity are documented in this file. The format is based 
   an Apple M5 Max arm64 VM (14 vCPUs): about 2.5 renditions per core at 720p and 1.5 at 1080p with libx264
   `veryfast`. See docs/testing.md.
 
+### Fixed
+
+- A copied SCTE-35 track of a transcoded rendition now has stream type `0x86`, the `CUEI` registration in the
+  program info and its cues as sections in the packets. ffmpeg's MPEG-TS muxer wrote the track as a private PES
+  stream (type `0x06`, the sections wrapped in PES packets), so the cues were invisible to everything that looks
+  for SCTE-35: HLS and DASH ad markers, `split_at_cues`, the SCTE-35 monitor and API, downstream splicers and
+  TSDuck. The transcoder now rewrites the PMT of the rendition (CRC recomputed, version bumped only when the
+  content changes) and unwraps the PES packets of the SCTE-35 PIDs the command builder keeps from the source (never
+  a guess by stream type: teletext and DVB subtitles are private PES too). The cues are still not re-timed to the
+  encoded video. Not applied when the source tracks are not known (the output PID is not either).
+
 ## [0.4.0] - 2026-11-30
 
 ### Added

@@ -54,6 +54,8 @@ pub(super) struct Streams {
     pub notes: Vec<BuildNote>,
     /// A PMT PID other than the default, when a kept PID would clash with it.
     pub pmt_start_pid: Option<u16>,
+    /// The output PIDs of the SCTE-35 tracks that are copied.
+    pub scte35_pids: Vec<u16>,
 }
 
 /// Whether the rendition's picture size differs from the source's (or may, when it is not
@@ -126,6 +128,7 @@ pub(super) fn assemble(r: &Rendition<'_>) -> Result<Streams, BuildError> {
     }
 
     // Subtitles and data.
+    let mut scte35_pids: Vec<u16> = Vec::new();
     let mut next_index = 1 + r.audio.len();
     // Streams whose PID is kept: (output index, PID).
     let mut fixed: Vec<(usize, u16)> = Vec::new();
@@ -154,7 +157,12 @@ pub(super) fn assemble(r: &Rendition<'_>) -> Result<Streams, BuildError> {
             }
             if t.data == PassThrough::Copy && !tracks.data.is_empty() {
                 for pid in &tracks.data {
-                    notes.push(BuildNote::DataAsPrivateStream { pid: Some(*pid) });
+                    if tracks.scte35.contains(pid) {
+                        scte35_pids.push(*pid);
+                        notes.push(BuildNote::Scte35Restored { pid: *pid });
+                    } else {
+                        notes.push(BuildNote::DataAsPrivateStream { pid: Some(*pid) });
+                    }
                     args.push("-map".to_owned());
                     args.push(format!("0:i:{pid}"));
                     fixed.push((next_index, *pid));
@@ -240,5 +248,6 @@ pub(super) fn assemble(r: &Rendition<'_>) -> Result<Streams, BuildError> {
         args,
         notes,
         pmt_start_pid,
+        scte35_pids,
     })
 }

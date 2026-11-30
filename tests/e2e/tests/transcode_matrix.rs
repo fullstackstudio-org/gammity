@@ -27,6 +27,9 @@ use gammity_e2e::analyze::{Analysis, analyze};
 use gammity_e2e::capture::http_get;
 use gammity_e2e::process::{Gammity, StartOptions, TempDir, fixture_path};
 use gammity_e2e::tools;
+use gammity_ts::psi::pat::Pat;
+use gammity_ts::psi::pmt::Pmt;
+use gammity_ts::section::SectionAssembler;
 use gammity_ts::{PesHeader, StreamKind, TsPacket};
 use serde_json::{Value, json};
 use tokio::task::JoinSet;
@@ -1817,6 +1820,37 @@ fn packet_hashes(path: &Path, pid: u16) -> Vec<String> {
         .collect()
 }
 
+/// The sections of the packets of `pid` (reassembled).
+fn sections_of(data: &[u8], pid: u16) -> Vec<Vec<u8>> {
+    let mut asm = SectionAssembler::new();
+    let mut found = Vec::new();
+    for raw in data.as_chunks::<188>().0 {
+        let p = TsPacket::new(raw);
+        if p.pid() == pid {
+            asm.push(&p, |s| found.push(s.to_vec()));
+        }
+    }
+    found
+}
+
+/// The last PMT of a capture.
+fn pmt_of(data: &[u8]) -> Pmt {
+    let pat = sections_of(data, 0)
+        .iter()
+        .find_map(|s| Pat::parse(s).ok())
+        .expect("a PAT");
+    let pid = pat
+        .programs()
+        .find(|e| e.program_number != 0)
+        .expect("a program")
+        .pid;
+    sections_of(data, pid)
+        .iter()
+        .rev()
+        .find_map(|s| Pmt::parse(s).ok())
+        .expect("a PMT")
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn teletext_dvb_subtitles_and_scte35_are_carried_through() {
     if !can_run(&["libx264", "aac"]) {
@@ -1859,6 +1893,13 @@ async fn teletext_dvb_subtitles_and_scte35_are_carried_through() {
         "cues",
         json!({ "data": "drop", "renditions": [rendition] }),
     );
+    // An HLS output with ad markers, cut from the transcoded SCTE-35 rendition.
+    setup.streams.push(json!({
+        "id": "cues_hls",
+        "inputs": [{ "type": "transcode", "id": "tc", "transcoder": "cues", "rendition": "out" }],
+        "outputs": [{ "type": "hls", "id": "hls", "segment_s": 2, "window": 12,
+                      "ad_markers": "both", "split_at_cues": true }],
+    }));
     let g = setup.start();
     let wants = [
         "subs_out",
@@ -1918,18 +1959,98 @@ async fn teletext_dvb_subtitles_and_scte35_are_carried_through() {
         "subs_small: the DVB subtitles of the source size were kept: {streams:?}"
     );
 
-    // SCTE-35 (0x1F4): the cue messages arrive unchanged. ffmpeg's MPEG-TS muxer writes the
-    // track as a private data stream, so what is checked is the PID and the bytes (see
-    // `DataAsPrivateStream` in the command builder).
+    // SCTE-35 (0x1F4): ffmpeg's MPEG-TS muxer writes the track as private PES (stream type
+    // 0x06, no CUEI); gammity puts the signalling right: stream type 0x86, the CUEI
+    // registration in the program info and the sections themselves in the packets, byte for
+    // byte what the source had.
     let cap = &caps["cues_out"];
-    let out = packet_hashes(&cap.path(), 0x1F4);
-    let source = hashes(&scte35, 0x1F4);
-    assert!(!source.is_empty(), "the fixture has no SCTE-35 packets");
-    assert!(!out.is_empty(), "cues_out: no data on PID 0x1F4");
+    let source = sections_of(&std::fs::read(&scte35).expect("read fixture"), 0x1F4);
+    let out = sections_of(&cap.data, 0x1F4);
+    assert!(!source.is_empty(), "the fixture has no SCTE-35 sections");
     assert!(
-        out.iter().skip(1).all(|h| source.contains(h)),
-        "cues_out: PID 0x1F4 has packets the source does not have"
+        !out.is_empty(),
+        "cues_out: no SCTE-35 sections on PID 0x1F4"
     );
+    assert!(
+        out.iter().all(|s| source.contains(s)),
+        "cues_out: PID 0x1F4 has sections the source does not have"
+    );
+    let pmt = pmt_of(&cap.data);
+    let cue_stream = pmt
+        .stream(0x1F4)
+        .expect("cues_out: PID 0x1F4 is not in the PMT");
+    assert_eq!(
+        cue_stream.stream_type, 0x86,
+        "cues_out: the SCTE-35 stream type"
+    );
+    assert!(
+        gammity_ts::scte35::has_cuei_registration(&pmt),
+        "cues_out: no CUEI registration in the program info: {pmt:?}"
+    );
+    assert_eq!(gammity_ts::scte35::pids(&pmt), vec![0x1F4]);
+    // ffprobe and TSDuck agree: a SCTE-35 stream, and the splice events are there.
+    let streams = streams_of(&cap.path());
+    let ff = streams
+        .iter()
+        .find(|s| pid_of(s) == 0x1F4)
+        .expect("ffprobe lists PID 0x1F4");
+    assert_eq!(
+        ff["codec_name"], "scte_35",
+        "cues_out: ffprobe on PID 0x1F4"
+    );
+    if tools::have("tsp") {
+        let monitor = Command::new("tsp")
+            .args(["-I", "file"])
+            .arg(cap.path())
+            .args(["-P", "splicemonitor", "--display-commands", "-O", "drop"])
+            .output()
+            .expect("run tsp");
+        let report = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&monitor.stdout),
+            String::from_utf8_lossy(&monitor.stderr)
+        );
+        assert!(
+            report.contains("Splice event id: 0x00000064 (100)"),
+            "cues_out: TSDuck's splicemonitor sees no cue:\n{report}"
+        );
+    }
+    // gammity's own SCTE-35 monitor (what the API, the events and the HLS markers use) reads
+    // the cues of the transcoded stream.
+    let deadline = Instant::now() + Duration::from_secs(40);
+    loop {
+        let path = "/api/v1/streams/cues_out/scte35";
+        if let Ok(r) = http_get(g.http_port, path, 1 << 30, Duration::from_secs(2)).await
+            && r.status == 200
+            && serde_json::from_slice::<Value>(&r.body)
+                .is_ok_and(|v| v["data"]["cues"].as_array().is_some_and(|c| !c.is_empty()))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the SCTE-35 monitor sees no cue on the transcoded stream\n{}",
+            g.log()
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    // The ad markers of an HLS output cut from the transcoded stream.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let playlist = "/hls/cues_hls/index.m3u8";
+        if let Ok(r) = http_get(g.http_port, playlist, 1 << 20, Duration::from_secs(2)).await
+            && r.status == 200
+            && String::from_utf8_lossy(&r.body).contains("#EXT-X-CUE-OUT")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no ad marker in the HLS playlist of the transcoded stream\n{}",
+            g.log()
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
     let streams = streams_of(&caps["nocues_out"].path());
     assert!(
         streams.iter().all(|s| pid_of(s) != 0x1F4),

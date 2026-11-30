@@ -124,6 +124,9 @@ pub struct SourceTracks {
     pub subtitles: Vec<SourceSubtitle>,
     /// Data tracks (SCTE-35 and other private data), by PID.
     pub data: Vec<u16>,
+    /// The data tracks that carry SCTE-35 (a subset of `data`): the PMT says stream type
+    /// `0x86` or a `CUEI` registration.
+    pub scte35: Vec<u16>,
 }
 
 impl SourceTracks {
@@ -219,6 +222,10 @@ pub struct RenditionCommand {
     pub url: String,
     /// What the builder left out or could not do for this rendition (for the status).
     pub notes: Vec<BuildNote>,
+    /// The PIDs of the rendition that carry SCTE-35, whose PMT entry and packets gammity
+    /// restores after ffmpeg (ffmpeg writes them as private PES, see
+    /// [`BuildNote::Scte35Restored`]).
+    pub scte35_pids: Vec<u16>,
 }
 
 /// Something the builder decided that the operator should be able to see.
@@ -237,12 +244,21 @@ pub enum BuildNote {
         /// The audio codec.
         codec: AudioCodec,
     },
-    /// A data track (SCTE-35, ...) is copied, but ffmpeg's MPEG-TS muxer writes data tracks as
-    /// private PES streams (stream type 0x06), not as sections on the stream type of the
-    /// source (0x86 for SCTE-35). The bytes arrive, the signalling does not.
+    /// A data track is copied, but ffmpeg's MPEG-TS muxer writes data tracks as private PES
+    /// streams (stream type 0x06), not as sections on the stream type of the source. The
+    /// bytes arrive, the signalling does not. (SCTE-35 tracks are restored, see
+    /// [`BuildNote::Scte35Restored`].)
     DataAsPrivateStream {
         /// PID of the source track (`None` when the source tracks are not known: all of them).
         pid: Option<u16>,
+    },
+    /// A SCTE-35 track is copied. ffmpeg's MPEG-TS muxer writes it as a private PES stream
+    /// (stream type 0x06) without the `CUEI` registration; gammity writes the PMT entry
+    /// (0x86, `CUEI`) and the sections of the track again. The cues are not re-timed to the
+    /// encoded video.
+    Scte35Restored {
+        /// PID of the track (the same in the source and the rendition).
+        pid: u16,
     },
     /// A setting has no equivalent in the hardware encoder and is not passed on.
     Ignored {
@@ -530,6 +546,7 @@ pub fn build_with(
             exclude: &plane_pids,
         })?;
         args.extend(streams.args);
+        let scte35_pids = streams.scte35_pids;
         args.extend(output::muxer(
             &t.id,
             &rendition.id,
@@ -548,6 +565,7 @@ pub fn build_with(
             encoder: plan.as_ref().map(|p| p.encoder),
             url,
             notes,
+            scte35_pids,
         });
     }
     Ok(FfmpegCommand {

@@ -210,6 +210,7 @@ fn facts() -> SourceFacts {
             }],
             subtitles: Vec::new(),
             data: Vec::new(),
+            scte35: Vec::new(),
         }),
         ..Src::Progressive.facts()
     }
