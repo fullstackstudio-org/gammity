@@ -110,7 +110,8 @@ Users that already exist are always kept. Global sections of the import (`http`,
 | `name` | `name` | |
 | `enable: false` | `enabled: false` | |
 | `type: "spts"` | a stream | |
-| `type: "mpts"` | — | unsupported: build a `multiplexes[]` entry from single-program streams |
+| `type: "mpts"` with one `sdt` entry | a stream | the `sdt` service gives `processing.set_pnr`, `service.name`, `provider`, `type`; `tsid`, `onid` give `set_tsid`, `set_onid`; `psi.tdt: "generate"`; see below |
+| `type: "mpts"` with none or several `sdt` entries | — | unsupported: build a `multiplexes[]` entry from single-program streams (it needs `bitrate_kbps` and network settings an Astra entry does not carry) |
 | `input[]` | `inputs[]` | ids `main`, `backup`, `backup2`, ...; priority is the order |
 | `output[]` | `outputs[]` | ids by type (`udp`, `srt`, `play`, `hls`) |
 | `backup_type: active / passive / disable` | `backup.mode: active / passive / disabled` | `active` + stop-when-all-down: `on_all_failed: "stop"` |
@@ -128,6 +129,25 @@ Users that already exist are always kept. Global sections of the import (`http`,
 | `cc_limit=<n>` | `backup.fail_on` with `cc_errors` | warning: gammity's threshold is 10 errors per second |
 | `groups` (with `categories`) | `category`, `tags` | the group of the first category is the `category`; all groups become `tags` |
 | `epg_export: "file://<path>"` | `epg.sources[]` (type `eit`, the stream, its program) and `epg.exports[]` (`file`) | other destinations unsupported |
+
+#### Single-service MPTS entries
+
+Astra headends often wrap each channel in an `mpts` entry with exactly one service in `sdt`. The importer
+converts such an entry into one normal stream:
+
+- The first input that is not a loopback feed is the channel. Further UDP inputs on a loopback interface or
+  address (`udp://lo@...`, `udp://127.0.0.1:...`) are taken for the output of an EIT helper and are **not**
+  turned into backup inputs. Each is reported as an `info` item ("EIT feed not converted") and the
+  [migration guide](astra-migration.md#mpts-entries-with-an-eit-helper) explains how to use gammity EPG instead.
+  Any other additional input stays a backup input.
+- `sdt[0].pnr`, `tsid` and `onid` become `processing.set_pnr`, `set_tsid` and `set_onid`; `sdt[0].name`,
+  `provider` and `type` become `processing.service`. An Astra MPTS writes its own TDT, so `psi.tdt` is
+  `"generate"` (unless `no_tdt` is set).
+- `country` and `offset` (the TOT local time offset) are reported as `unsupported`: a stream sends a TDT only.
+  A TOT belongs to a `multiplexes[]` entry (`time.tot`).
+- Options on the input address that gammity has no counterpart for (for example `ua=` on an SRT input) are
+  reported, never dropped silently.
+- An entry with several `sdt` services is reported as `unsupported` and not converted.
 | `xmltv_id` | `epg.exports[].channel_id` | |
 | `epg_export_codepage` | — | info: gammity decodes EIT text by its DVB character table |
 | `http_keep_active` > 0 | — | warning with the suggestion `on_demand: { "idle_timeout_s": N }` |

@@ -86,7 +86,6 @@ All notable changes to gammity are documented in this file. The format is based 
   answers are `no-store`. Stream status: `low_latency` (part target and latency estimate) for running LL outputs,
   shown in the dashboard; the HLS output form has `low_latency`. The playlist renderer can write
   `EXT-X-RENDITION-REPORT` (TS outputs have no other media rendition, so they write none). See docs/hls.md.
-=======
 - Transcoding configuration and capability probe (the first part of the transcoder; the ffmpeg command builder and
   process supervision follow, so a `transcode` input validates but delivers no data yet). New top-level
   `transcoders[]` (one ffmpeg process per ladder: `source` stream, `renditions[]` with `video` as `"copy"` or an
@@ -126,7 +125,13 @@ All notable changes to gammity are documented in this file. The format is based 
 - Dashboard restyle with its own identity: a deep navy primary colour (rail, buttons, links, focus rings), a slimmer
   rail with an inset active item, underline tabs, bordered inputs with modest radii, a segmented status pill and
   hairline table rows. Cooler greys; status colours and layout are unchanged.
->>>>>>> worktree-agent-a9368fa96a0f1db50
+=======
+- `gammity import astra` converts Astra `mpts` entries with exactly one `sdt` service into a normal stream:
+  PNR, TSID, ONID, service name, provider and type, a generated TDT, the channel input and the outputs. Loopback
+  UDP inputs (an EIT helper's feed) are reported instead of becoming backup inputs, and the TOT `country` and
+  `offset` are reported as not converted. MPTS entries with several services stay unsupported. See
+  docs/import.md and docs/astra-migration.md.
+>>>>>>> worktree-agent-ad9a1610ea7e759b6
 
 ## [0.3.0] - 2026-11-30
 

@@ -33,7 +33,8 @@ configuration, and both restart only the stream that changed. Differences in pri
 | `cas` (Simulcrypt) | `cas` | see [cas.md](cas.md) for the state of ECMG/EMMG support |
 | `categories` | `streams[].category` | `group-title` in the M3U playlist; also a filter of the mosaic |
 | `servers` | `ui.servers` | other gammity instances in one dashboard ([operations.md](operations.md#several-servers-in-one-dashboard)) |
-| MPTS streams | `multiplexes[]` | services refer to `streams[].id` ([multiplex.md](multiplex.md)) |
+| MPTS streams with several services | `multiplexes[]` | services refer to `streams[].id` ([multiplex.md](multiplex.md)); `gammity import astra` does not convert these |
+| MPTS entries with one service | a stream | converted by `gammity import astra` (see [below](#mpts-entries-with-an-eit-helper)) |
 
 ### Input addresses and their options
 
@@ -105,6 +106,27 @@ canonical form and win over URL options.
 | users with packages | static backends with `packages`, or the HTTP backend |
 | `trusted_proxies` | `http.trusted_proxies` |
 | login rate limit | `auth.login_rate_limit` |
+
+### MPTS entries with an EIT helper
+
+A common Astra pattern is one `mpts` entry per channel with a single service in `sdt`. `input[0]` is the
+channel (for example an SRT caller), `input[1]` is a loopback UDP feed (`udp://lo@...`) with the EIT, written by an
+external helper process that reads a guide and sends it to Astra, and the output is UDP multicast on a named
+interface. `gammity import astra` converts such an entry into one stream: PNR, TSID, ONID, service name, a
+generated TDT, the SRT input with its latency and the UDP output with its `interface`. The loopback EIT feed is
+not converted; it is reported as "EIT feed not converted".
+
+You do not need the helper in gammity. Point an EPG source at the guide the helper read and tie the stream to a
+channel of it ([epg.md](epg.md)):
+
+```json
+"epg": { "sources": [ { "id": "guide", "url": "https://epg.example.net/guide.xml.gz" } ] },
+"streams": [ { "id": "3663", "epg": { "source": "guide", "channel": "channel-one.example" } } ]
+```
+
+The stream then sends an EIT generated from that channel, replacing the one from the input. Stop the helper once
+the stream is switched over. Two things are not converted: the TOT (`country`, `offset`; a stream sends a TDT
+only, use a `multiplexes[]` entry when receivers need the local time offset) and `ua=` on the SRT input.
 
 ## API commands
 

@@ -395,15 +395,65 @@ fn ids_are_sanitized_unique_and_reported() {
 }
 
 #[test]
-fn disabled_streams_stay_disabled_and_mpts_is_unsupported() {
+fn disabled_streams_stay_disabled_and_multi_service_mpts_is_unsupported() {
     let r = import(&json!({ "make_stream": [
         { "id": "a", "enable": false, "input": [ "udp://239.255.1.1" ] },
-        { "id": "m", "type": "mpts", "input": [ "udp://239.255.1.2" ] }
+        { "id": "m", "type": "mpts", "input": [ "udp://239.255.1.2" ],
+          "sdt": [ { "name": "A", "pnr": 1 }, { "name": "B", "pnr": 2 } ] },
+        { "id": "n", "type": "mpts", "input": [ "udp://239.255.1.3" ] }
     ] }));
     let c = config(&r);
     assert_eq!(c["streams"].as_array().unwrap().len(), 1);
     assert_eq!(c["streams"][0]["enabled"], false);
-    assert!(r.has_unsupported());
+    assert!(has(&r, ReportSeverity::Unsupported, "MPTS with 2 services"));
+    assert!(has(
+        &r,
+        ReportSeverity::Unsupported,
+        "without an `sdt` service"
+    ));
+}
+
+#[test]
+fn single_service_mpts_becomes_a_stream() {
+    let r = import(&json!({ "make_stream": [ {
+        "type": "mpts", "id": 3663, "name": "RTL", "enable": false,
+        "tsid": 3663, "onid": 3000, "country": "NLD", "offset": "60", "nit_other": [],
+        "sdt": [ { "type": 1, "name": "RTL", "pnr": 3663, "provider": "Example" } ],
+        "input": [ "srt://192.0.2.10:3663#ua=headend&latency=3000", "udp://lo@239.255.9.1:3663" ],
+        "output": [ "udp://multicast@239.255.0.30:1234" ]
+    } ] }));
+    let c = config(&r);
+    let s = &c["streams"][0];
+    assert_eq!(s["id"], "3663");
+    assert_eq!(s["enabled"], false);
+    assert_eq!(s["inputs"].as_array().unwrap().len(), 1);
+    assert_eq!(s["inputs"][0]["type"], "srt");
+    assert_eq!(s["inputs"][0]["host"], "192.0.2.10");
+    assert_eq!(s["inputs"][0]["latency_ms"], 3000);
+    let p = &s["processing"];
+    assert_eq!(p["set_pnr"], 3663);
+    assert_eq!(p["set_tsid"], 3663);
+    assert_eq!(p["set_onid"], 3000);
+    assert_eq!(p["service"]["name"], "RTL");
+    assert_eq!(p["service"]["provider"], "Example");
+    assert_eq!(p["service"]["type"], 1);
+    assert_eq!(p["psi"]["tdt"], "generate");
+    assert_eq!(s["outputs"][0]["interface"], "multicast");
+    assert_eq!(s["outputs"][0]["address"], "239.255.0.30");
+    assert!(has(&r, ReportSeverity::Info, "EIT feed not converted"));
+    assert!(has(&r, ReportSeverity::Unsupported, "`ua=headend`"));
+    assert!(has(&r, ReportSeverity::Unsupported, "TOT country"));
+}
+
+#[test]
+fn mpts_keeps_a_real_backup_input() {
+    let r = import(&json!({ "make_stream": [ {
+        "type": "mpts", "id": "m", "sdt": [ { "name": "A", "pnr": 1 } ],
+        "input": [ "udp://239.255.1.1:1234", "udp://127.0.0.1:5000", "udp://239.255.1.2:1234" ]
+    } ] }));
+    let c = config(&r);
+    assert_eq!(c["streams"][0]["inputs"].as_array().unwrap().len(), 2);
+    assert_eq!(c["streams"][0]["inputs"][1]["address"], "239.255.1.2");
 }
 
 #[test]
