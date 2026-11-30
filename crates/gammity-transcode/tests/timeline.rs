@@ -2,12 +2,7 @@
 //! more than five passes gives a continuous timeline (fake worker) and keeps the real ffmpeg
 //! delivering without a stall or a restart (skipped without ffmpeg).
 
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::print_stderr,
-    clippy::cast_precision_loss
-)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -228,11 +223,22 @@ async fn the_real_ffmpeg_keeps_delivering_through_the_loops() {
     mgr.apply(&config(), &dir);
     let lease = mgr.subscribe("t1", "hd").unwrap();
     let cancel = CancellationToken::new();
-    // Ten passes: the first ones may go by while the capabilities are probed and ffmpeg starts.
-    let passes = 10;
     let pass_time = Duration::from_secs_f64(FIXTURE_SECONDS);
-    publish(bus, passes, pass_time, cancel.clone());
-    let stop = tokio::time::Instant::now() + pass_time * u32::try_from(passes).unwrap();
+    // The source loops until the end of the test; ffmpeg starts only after the capabilities
+    // are probed (seconds on a slow machine), so the measurement begins once it delivers.
+    publish(bus, 1000, pass_time, cancel.clone());
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+    while mgr.status("t1").unwrap().state != TranscoderState::Running {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "never running: {:#?}",
+            mgr.status("t1")
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let before = mgr.status("t1").unwrap();
+    let passes = 6;
+    let stop = tokio::time::Instant::now() + pass_time * passes;
     let out = collect(lease, stop).await;
     let status = mgr.status("t1").unwrap();
     cancel.cancel();
@@ -240,11 +246,11 @@ async fn the_real_ffmpeg_keeps_delivering_through_the_loops() {
     let _ = std::fs::remove_dir_all(&dir);
 
     let dts = video_dts(&out);
+    let jumps = status.stats.timeline_jumps - before.stats.timeline_jumps;
     eprintln!(
-        "{} frames out of {:.0} s of input; {} jumps folded; restarts {}; state {:?}; log {:?}",
+        "{} frames during {:.1} s of input; {jumps} jumps folded; restarts {}; state {:?}; log {:?}",
         dts.len(),
-        FIXTURE_SECONDS * passes as f64,
-        status.stats.timeline_jumps,
+        FIXTURE_SECONDS * f64::from(passes),
         status.restarts,
         status.state,
         status.log.iter().map(|l| &l.text).collect::<Vec<_>>()
@@ -253,9 +259,9 @@ async fn the_real_ffmpeg_keeps_delivering_through_the_loops() {
     assert_eq!(status.restarts, 0, "the worker was restarted");
     assert_eq!(status.stats.output_stalls, 0);
     assert_eq!(status.stats.failures, 0);
-    assert!(status.stats.timeline_jumps >= 6);
-    // ffmpeg starts after probing and lags by its buffers, but it must have encoded through
-    // every loop: at least five passes of 50 frames.
-    assert!(dts.len() >= 5 * 50, "only {} frames delivered", dts.len());
+    assert!(jumps >= 5, "{jumps} jumps folded");
+    // Six passes are 300 frames; ffmpeg lags by its buffers, but it must keep encoding through
+    // every loop instead of stalling on the first one.
+    assert!(dts.len() >= 225, "only {} frames delivered", dts.len());
     assert_monotonic(&dts);
 }
