@@ -171,3 +171,16 @@ Quality problems are not a failover criterion (`fail_on`). The monitor watches t
 ever knows about the input on air: after switching away from a black input it could not tell when that input is
 fine again, and an automatic return would switch back to the black picture. Use the events and metrics to alert
 an operator instead.
+
+## Transcoded renditions
+
+A rendition of a transcoder (an input of type `transcode`) is an ordinary stream, so `quality` works on it like
+on any other: set it on the stream that carries the rendition, not on the transcoder. The picture and the sound
+the monitor sees are the ones the transcoder wrote, which makes it the way to watch a ladder for black or frozen
+output after a source or an encoder fault.
+
+When a transcoder normalises loudness (`audio.loudness.target_lufs`), give the monitor the same target
+(`loudness.target_lufs`), or it reports the difference. The normaliser is a single pass (`loudnorm`), so a short
+capture lands near the target and not exactly on it: the transcoding matrix (`docs/testing.md`) measures the integrated
+loudness of 14 s captures with `ebur128` and accepts 1.5 LU around the target (sources of -35 and -12 LUFS came out
+at -22.9 and -23.0 LUFS on the Linux VM). Keep `tolerance_lu` above that, the default of 5 LU does.

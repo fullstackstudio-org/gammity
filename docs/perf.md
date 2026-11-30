@@ -337,3 +337,55 @@ sudo scripts/udp-pacing-bench.sh -x target/release/gammity -t dummy -n 20 -m use
 sudo scripts/udp-pacing-bench.sh -x target/release/gammity -t dummy -n 20 -m txtime
 sudo scripts/udp-pacing-bench.sh -x target/release/gammity -t veth -n 20 -m txtime -d 40
 ```
+
+## Software transcoding density (task 13.8)
+
+How many renditions one core encodes in real time with libx264, measured through the real binary on
+2026-11-30 with `scripts/transcode-density.sh <720|1080> <count>`: `count` transcoders read one looping source
+and each encodes one rendition (H.264, preset `veryfast`, CBR 2800 kbit/s at 1280x720 and 5000 kbit/s at
+1920x1080, AAC 128 kbit/s, a keyframe every 2 s). The CPU time of every ffmpeg worker is read from `/proc` over
+40 s after 20 s of warm-up; `speed` is what ffmpeg reports (1.0 is real time).
+
+Test machine: **an Apple M5 Max (arm64) under Lima, 14 vCPUs**, Ubuntu 26.04, ffmpeg 8.0.1 (libx264), release
+build of gammity. Numbers on x86 servers will differ (x264's assembly differs per architecture, and so does the
+cost per clock); compare runs on the same machine, not these figures with another CPU's. The VM was shared with
+other builds while this ran, which shows as noise (see 1080p x 8), and the Mandelbrot test source is busier than
+most television but calmer than film grain.
+
+| Rendition | Workers | ffmpeg cores per rendition | Slowest `speed` | Renditions per core |
+| --- | ---: | ---: | ---: | ---: |
+| 720p | 1 | 0.35 | 0.997 | 2.9 |
+| 720p | 4 | 0.46 | 0.996 | 2.2 |
+| 720p | 8 | 0.38 | 0.996 | 2.7 |
+| 720p | 16 | 0.38 | 0.996 | 2.7 |
+| 720p | 24 | 0.37 | 0.988 | 2.7 |
+| 720p | 32 | 0.38 | 0.982 | 2.6 |
+| 1080p | 1 | 0.62 | 0.997 | 1.6 |
+| 1080p | 4 | 0.65 | 0.996 | 1.5 |
+| 1080p | 8 | 1.05 | 0.996 | 1.0 |
+| 1080p | 12 | 0.76 | 0.983 | 1.3 |
+| 1080p | 16 | 0.82 | 0.959 | 1.2 |
+
+Reading it:
+
+- One 720p rendition takes about **0.4 of a core, so 2.5 renditions per core**: 32 of them kept real time on the
+  14 vCPUs (speed 0.98, 12 cores busy). One 1080p rendition takes about **0.65 of a core, 1.5 per core**; 12 of
+  them still kept real time, 16 did not (speed 0.96): the 14 vCPUs carry 12 to 14 renditions at 1080p. Plan with
+  some headroom below that, and with the figures of your own CPU.
+- The cost includes decoding the source once per worker. A ladder (several renditions in one transcoder, the
+  normal case) decodes once for all of them, so each extra rendition costs a little less than a worker of its own.
+- gammity itself stays out of the way: 0.1 of a core in total for 32 workers (feeding the source into every
+  ffmpeg, reading the renditions back, the stream plumbing).
+- The load average is a poor measure here (233 with 32 workers on 14 cores): x264 runs many threads that wait
+  for each other. Read the CPU time and `speed`.
+- Only H.264 at `veryfast` was measured. Slower presets, HEVC and 10-bit cost more per rendition (not measured
+  here); try `PRESET=medium scripts/transcode-density.sh 1080 4` (the script reads the preset from the
+  environment) before planning capacity.
+
+Reproduce (Linux, release build, `python3`, ffmpeg with libx264):
+
+```sh
+cargo build --release -p gammity
+scripts/transcode-density.sh 720 16
+scripts/transcode-density.sh 1080 8
+```
