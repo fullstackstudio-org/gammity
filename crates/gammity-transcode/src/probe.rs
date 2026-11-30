@@ -488,24 +488,25 @@ pub fn parse_codecs(text: &str) -> Vec<CodecEntry> {
         .collect()
 }
 
-/// The filter names of `ffmpeg -filters`: `<three flags> <name> <io> <description>` below the rule.
+/// The filter names of `ffmpeg -filters`: lines `<flags> <name> <in>-><out> <description>`.
+///
+/// Builds differ: three flag columns (`TSC`) up to ffmpeg 8, two (`TS`) from ffmpeg 9, and some
+/// builds print no `------` rule under the legend. A filter line is therefore recognised by
+/// its shape (flags, name, and an `in->out` signature), not by its position; the legend lines
+/// (`T.. = Timeline support`) have no signature.
 #[must_use]
 pub fn parse_filters(text: &str) -> Vec<String> {
-    let mut lines = text
-        .lines()
-        .skip_while(|l| !l.trim_start().starts_with("------"));
-    lines.next();
-    lines
+    text.lines()
         .filter_map(|line| {
             let mut parts = line.split_whitespace();
             let flags = parts.next()?;
             let name = parts.next()?;
-            // Three flag columns (`TSC`) up to ffmpeg 8, two (`TS`) from ffmpeg 9 on.
+            let io = parts.next()?;
             let is_flags = (2..=3).contains(&flags.len())
                 && flags
                     .bytes()
                     .all(|b| matches!(b, b'.' | b'T' | b'S' | b'C'));
-            is_flags.then(|| name.to_owned())
+            (is_flags && io.contains("->")).then(|| name.to_owned())
         })
         .collect()
 }
