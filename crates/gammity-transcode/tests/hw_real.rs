@@ -246,6 +246,7 @@ fn vaapi_on_the_real_render_node() {
             decode: DecodeOn::Software,
             decode_reason: Some("forced by the test".into()),
             cpu_renditions: Vec::new(),
+            split: None,
         });
         let cmd = build(&BuildRequest {
             transcoder: &explicit,

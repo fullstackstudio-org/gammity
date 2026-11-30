@@ -12,6 +12,7 @@
 //! is `unavailable` while everything else keeps running.
 
 pub mod command;
+pub mod gpu;
 pub mod manager;
 pub mod probe;
 pub mod profile;
@@ -21,10 +22,14 @@ pub mod testing;
 pub mod worker;
 
 pub use command::{
-    BuildError, BuildNote, BuildRequest, CpuRendition, DecodeOn, FfmpegCommand, FieldOrder,
-    HwDevice, HwFamily, HwPipeline, OutputTarget, Pipeline, PipelineSummary, RenditionCommand,
-    SelectError, Selection, SourceAudio, SourceCodec, SourceFacts, SourceSubtitle, SourceTracks,
-    SubtitleKind, SwHop, build, select,
+    BuildError, BuildNote, BuildRequest, Candidate, Choice, CpuRendition, DecodeOn, FfmpegCommand,
+    FieldOrder, HwDevice, HwFamily, HwPipeline, OutputTarget, Pipeline, PipelineSummary,
+    RenditionCommand, SelectError, Selection, SourceAudio, SourceCodec, SourceFacts,
+    SourceSubtitle, SourceTracks, SplitDevice, SubtitleKind, SwHop, build, candidates, select,
+};
+pub use gpu::{
+    FaultKind, GpuManager, GpuStatus, GpuUsage, PlaceError, Placement, Reservation, UsageSources,
+    classify_failure,
 };
 pub use manager::{
     ManagerOptions, RenditionLease, SubscribeError, Timing, TranscoderManager, socket_base,

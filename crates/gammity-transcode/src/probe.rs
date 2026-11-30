@@ -436,15 +436,19 @@ pub enum RunError {
 }
 
 /// The output of a finished probe command.
-struct Finished {
-    success: bool,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
+pub(crate) struct Finished {
+    pub(crate) success: bool,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
 }
 
 /// Runs `program args` without a shell: no stdin, both output pipes read to a limit, killed
 /// after `timeout`.
-fn run(program: &Path, args: &[OsString], timeout: Duration) -> Result<Finished, RunError> {
+pub(crate) fn run(
+    program: &Path,
+    args: &[OsString],
+    timeout: Duration,
+) -> Result<Finished, RunError> {
     run_with_input(program, args, None, timeout)
 }
 

@@ -3184,12 +3184,23 @@ struct ApiTypes {
     monitoring_status: MonitoringStatus,
     exporter_test: ExporterTestResult,
     geoip: GeoIpStatus,
-    transcoding_capabilities: gammity_transcode::Capabilities,
+    transcoding_capabilities: TranscodingCapabilities,
     cluster: ClusterOverview,
     link: LinkOverview,
     link_descriptor: LinkDescriptor,
     link_catalogue: LinkCataloguePage,
     link_watch: LinkWatchAnswer,
+}
+
+/// `GET /transcoding/capabilities`: the cached probe plus the live GPU table (task 13.6).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct TranscodingCapabilities {
+    /// What the probe found.
+    #[serde(flatten)]
+    pub capabilities: gammity_transcode::Capabilities,
+    /// Every GPU with its limits, the sessions gammity reserved on it, the measured use and
+    /// whether it is degraded (empty without GPUs or without a transcoder manager).
+    pub gpus: Vec<gammity_transcode::GpuStatus>,
 }
 
 /// The JSON schema of all API types (REST data and WebSocket messages).

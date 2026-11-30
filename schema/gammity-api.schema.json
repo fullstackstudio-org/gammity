@@ -1870,94 +1870,6 @@
         }
       ]
     },
-    "Capabilities": {
-      "description": "Everything the probe found.",
-      "properties": {
-        "av1_ts": {
-          "$ref": "#/$defs/Av1TsMux",
-          "description": "AV1 in MPEG-TS."
-        },
-        "decoders": {
-          "description": "Decoders, as `ffmpeg -decoders` lists them.",
-          "items": {
-            "$ref": "#/$defs/CodecEntry"
-          },
-          "type": "array"
-        },
-        "device_tests": {
-          "default": [],
-          "description": "Decode and filter tests per device (task 13.5).",
-          "items": {
-            "$ref": "#/$defs/DeviceTest"
-          },
-          "type": "array"
-        },
-        "devices": {
-          "description": "GPUs.",
-          "items": {
-            "$ref": "#/$defs/GpuDevice"
-          },
-          "type": "array"
-        },
-        "encoders": {
-          "description": "Encoders, as `ffmpeg -encoders` lists them.",
-          "items": {
-            "$ref": "#/$defs/CodecEntry"
-          },
-          "type": "array"
-        },
-        "ffmpeg": {
-          "$ref": "#/$defs/FfmpegInfo",
-          "description": "ffmpeg."
-        },
-        "filters": {
-          "description": "Filter names, as `ffmpeg -filters` lists them.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "hwaccels": {
-          "description": "Hardware acceleration methods, as `ffmpeg -hwaccels` lists them.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "probed_at_ms": {
-          "description": "When the probe ran, in milliseconds since the Unix epoch.",
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "tests": {
-          "description": "One test per device and encoder.",
-          "items": {
-            "$ref": "#/$defs/EncodeTest"
-          },
-          "type": "array"
-        },
-        "took_ms": {
-          "description": "How long it took.",
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "probed_at_ms",
-        "took_ms",
-        "ffmpeg",
-        "encoders",
-        "decoders",
-        "filters",
-        "hwaccels",
-        "devices",
-        "tests",
-        "av1_ts"
-      ],
-      "type": "object"
-    },
     "CasSnapshot": {
       "description": "All softcams and CA systems (`cas.snapshot` after subscribing to `cas`, and `cas.update`\nonce per second while something changed).",
       "properties": {
@@ -5785,6 +5697,194 @@
           "type": "integer"
         }
       },
+      "type": "object"
+    },
+    "GpuStatus": {
+      "description": "One GPU in `GET /transcoding/capabilities` (`gpus`) and the metrics.",
+      "properties": {
+        "decode_sessions": {
+          "description": "Decode sessions reserved.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "degraded": {
+          "description": "Avoided after a device error until `degraded_until_ms`.",
+          "type": "boolean"
+        },
+        "degraded_reason": {
+          "description": "The device error that degraded it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "degraded_until_ms": {
+          "description": "End of the degraded period, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "`false` when `settings.transcoding.gpus[]` switched it off.",
+          "type": "boolean"
+        },
+        "encode_sessions": {
+          "description": "Encode sessions reserved.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "faults": {
+          "description": "Device errors seen since gammity started.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "description": "`nvidia:<index>` or the render node path.",
+          "type": "string"
+        },
+        "max_memory_mb": {
+          "description": "Most video memory gammity reserves on it, MiB (`null`: not known, not limited).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_sessions": {
+          "description": "Most sessions gammity starts on it.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_sessions_configured": {
+          "description": "Whether `max_sessions` comes from the config (otherwise the default).",
+          "type": "boolean"
+        },
+        "memory_reserved_mb": {
+          "description": "Video memory reserved by running workers (an estimate per session), MiB.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "description": "Model name, where known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessions": {
+          "description": "Sessions reserved by running workers (decode plus encode).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transcoders": {
+          "description": "The transcoders with sessions on it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GpuUsage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The latest measured use (`null`: no tool reads this device, sessions only)."
+        },
+        "vendor": {
+          "$ref": "#/$defs/GpuVendor",
+          "description": "Vendor."
+        }
+      },
+      "required": [
+        "id",
+        "vendor",
+        "enabled",
+        "max_sessions",
+        "max_sessions_configured",
+        "sessions",
+        "decode_sessions",
+        "encode_sessions",
+        "memory_reserved_mb",
+        "transcoders",
+        "degraded",
+        "faults"
+      ],
+      "type": "object"
+    },
+    "GpuUsage": {
+      "description": "Measured use of a GPU.",
+      "properties": {
+        "at_ms": {
+          "description": "When it was read, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "decoder_utilization": {
+          "description": "Utilisation of the video decoder, percent.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "encoder_utilization": {
+          "description": "Utilisation of the video encoder, percent.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "memory_total_mb": {
+          "description": "Video memory of the device, MiB.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "memory_used_mb": {
+          "description": "Video memory in use (by everything on the device), MiB.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "source": {
+          "description": "Where it was read: `nvidia-smi` or `sysfs`.",
+          "type": "string"
+        },
+        "utilization": {
+          "description": "Utilisation of the device, percent.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "source",
+        "at_ms"
+      ],
       "type": "object"
     },
     "GpuVendor": {
@@ -14641,6 +14741,102 @@
       ],
       "type": "object"
     },
+    "TranscodingCapabilities": {
+      "description": "`GET /transcoding/capabilities`: the cached probe plus the live GPU table (task 13.6).",
+      "properties": {
+        "av1_ts": {
+          "$ref": "#/$defs/Av1TsMux",
+          "description": "AV1 in MPEG-TS."
+        },
+        "decoders": {
+          "description": "Decoders, as `ffmpeg -decoders` lists them.",
+          "items": {
+            "$ref": "#/$defs/CodecEntry"
+          },
+          "type": "array"
+        },
+        "device_tests": {
+          "default": [],
+          "description": "Decode and filter tests per device (task 13.5).",
+          "items": {
+            "$ref": "#/$defs/DeviceTest"
+          },
+          "type": "array"
+        },
+        "devices": {
+          "description": "GPUs.",
+          "items": {
+            "$ref": "#/$defs/GpuDevice"
+          },
+          "type": "array"
+        },
+        "encoders": {
+          "description": "Encoders, as `ffmpeg -encoders` lists them.",
+          "items": {
+            "$ref": "#/$defs/CodecEntry"
+          },
+          "type": "array"
+        },
+        "ffmpeg": {
+          "$ref": "#/$defs/FfmpegInfo",
+          "description": "ffmpeg."
+        },
+        "filters": {
+          "description": "Filter names, as `ffmpeg -filters` lists them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "gpus": {
+          "description": "Every GPU with its limits, the sessions gammity reserved on it, the measured use and\nwhether it is degraded (empty without GPUs or without a transcoder manager).",
+          "items": {
+            "$ref": "#/$defs/GpuStatus"
+          },
+          "type": "array"
+        },
+        "hwaccels": {
+          "description": "Hardware acceleration methods, as `ffmpeg -hwaccels` lists them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "probed_at_ms": {
+          "description": "When the probe ran, in milliseconds since the Unix epoch.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tests": {
+          "description": "One test per device and encoder.",
+          "items": {
+            "$ref": "#/$defs/EncodeTest"
+          },
+          "type": "array"
+        },
+        "took_ms": {
+          "description": "How long it took.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "probed_at_ms",
+        "took_ms",
+        "ffmpeg",
+        "encoders",
+        "decoders",
+        "filters",
+        "hwaccels",
+        "devices",
+        "tests",
+        "av1_ts",
+        "gpus"
+      ],
+      "type": "object"
+    },
     "TransmissionMode": {
       "description": "OFDM transmission mode.",
       "oneOf": [
@@ -15641,7 +15837,7 @@
       "$ref": "#/$defs/SystemUpdateRequest"
     },
     "transcoding_capabilities": {
-      "$ref": "#/$defs/Capabilities"
+      "$ref": "#/$defs/TranscodingCapabilities"
     },
     "ui_server": {
       "$ref": "#/$defs/UiServerInfo"

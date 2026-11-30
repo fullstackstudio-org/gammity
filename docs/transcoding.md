@@ -7,8 +7,9 @@ stream through an input of type `transcode`.
 
 > Status: this page describes the configuration, the capability probe (task 13.1), the ffmpeg command
 > builder for software video pipelines (task 13.2) and its audio, track mapping, ancillary track and
-> identity part (task 13.3), the process supervision with the `transcode` source (task 13.4), and the hardware
-> pipelines for NVENC/CUDA, QSV, VAAPI and AMF (task 13.5): transcoders run and their renditions are streams.
+> identity part (task 13.3), the process supervision with the `transcode` source (task 13.4), the hardware
+> pipelines for NVENC/CUDA, QSV, VAAPI and AMF (task 13.5) and the GPU manager (placement, session accounting, CPU
+> fallback per rendition and device failure, task 13.6): transcoders run and their renditions are streams.
 > **Every hardware family is untested on real hardware**: the command lines are checked against the option tables
 > of the ffmpeg 8.0 filters and encoders and against fake probe scripts, and the VAAPI failure path ran on a render
 > node without a working driver, but no GPU has encoded a frame for gammity yet. A family loses this label when a
@@ -34,7 +35,8 @@ other stream keeps running. See [examples/transcode.json](../examples/transcode.
   the pair of the transcoder replaces the pair of the profile.
 - `transcode_profiles[]`: the same fields under an `id`, for reuse by several transcoders.
 - `settings.transcoding`: `max_processes` (default 8), `nice` (default 5) and `gpus[]` (`device`, `enabled`,
-  `max_sessions`, `max_memory_mb`; a GPU without an entry gets what the probe finds).
+  `max_sessions`, `max_memory_mb`; a GPU without an entry gets 16 sessions and the memory the probe finds; see
+  [GPU manager](#gpu-manager-task-136)).
 - Input `{ "type": "transcode", "transcoder": "<id>", "rendition": "<id>" }`: the rendition as a stream, with
   failover, analyzer, outputs and access like any input. A transcoder must not read a stream that is fed by one
   of its own renditions, directly or through other transcoders (validation refuses the loop).
@@ -284,6 +286,89 @@ changed source tracks, a contained panic and 100 start/stop cycles without a lea
 analyzer without continuity errors and `kill -9` of ffmpeg fails the rendition stream over to its backup while a new
 worker starts.
 
+## GPU manager (task 13.6)
+
+> **Untested on real hardware.** Placement, accounting, the CPU fallback per rendition and the reaction to device
+> errors are tested against probe data, fake device tables, fake workers and a fake `nvidia-smi`; no GPU has run a
+> placed or split ladder yet. The error lines that count as device errors come from ffmpeg's sources and bug reports,
+> not from our own runs. Treat this as untested until a run is recorded in
+> [testing.md](testing.md#hardware-transcoding-on-real-gpus).
+
+GPUs are resources with accounting (AD-61): a full or failing GPU degrades a rendition, not the stream.
+
+**Device table.** Every GPU the probe found (`nvidia:<index>` or a render node), with its limits from
+`settings.transcoding.gpus[]`: `max_sessions` (default 16), `max_memory_mb` (default: the memory the probe reports;
+unknown means not limited) and `enabled` (a disabled GPU is treated as missing: an explicit family without another
+device fails, `hw: "auto"` uses another family or the CPU). Consumer NVIDIA cards allow fewer concurrent NVENC
+sessions than the default (eight on current drivers, fewer on old ones, and the limit is per system): set
+`max_sessions` for them.
+
+**Accounting.** A worker reserves its sessions before it is spawned and releases them after it has exited: one decode
+session when the source is decoded on the GPU and one encode session per rendition encoded there, plus an estimate of
+their video memory (per session a fixed part and a pool of NV12 surfaces for the frame size: about 155 MiB for a 1080p
+decoder, 200 MiB for a 1080p encoder, 160 MiB for a 720p encoder). Check and reservation are one step under one lock,
+so starts at the same time can never take more than a limit; a lower limit applies to the next start, running workers
+keep their sessions.
+
+**Usage.** Every 5 s, on a blocking thread, `nvidia-smi --query-gpu=index,memory.used,memory.total,utilization.gpu,
+utilization.encoder,utilization.decoder` (3 s timeout; a driver that lacks a field reports it as not known) reads the
+NVIDIA GPUs, and sysfs (`mem_info_vram_used`, `mem_info_vram_total`, `gpu_busy_percent` of amdgpu) the render nodes
+whose driver has those files. Intel's i915 has no such counters: an Intel GPU shows its sessions only. A measured use
+younger than 15 s also caps the free memory placement sees (`total - used`), so memory used by other programs counts.
+
+**Placement.** At every start (`device: "auto"`, or the one device `device` names):
+
+- The whole ladder goes to the device with the most free sessions that fits it (sessions and memory); ties go to the
+  device with more free memory, then to the probe order. With `hw: "auto"` the families are tried in order (NVENC,
+  QSV, VAAPI, AMF) for such a device.
+- When no device fits the whole ladder, `on_full` decides per rendition, within the first family that can run it:
+  - `cpu` (default): the device that takes the most renditions gets them (first fit, in ladder order); the others are
+    encoded in software in the same process, with the shared download of task 13.5. When no device has room for even
+    one rendition, the whole ladder runs on the CPU.
+  - `split`: like `cpu`, but the renditions that do not fit go to a second NVIDIA GPU (the one that takes most of
+    them) before the CPU: the frames reach it through system memory, with the download that also feeds CPU
+    renditions (or straight from the software decoder) and one `hwupload_cuda=device=<n>` per rendition. Only NVIDIA
+    can be split this way (the generic upload only knows the one filter device); on other families `split` behaves
+    like `cpu` and says so in the notes. The status shows the second GPU as `split_device` and a `split` entry in
+    `sw_hops` per rendition.
+  - `fail`: the transcoder does not start; it stays `queued` with the reason (`waiting for room on a GPU (on_full:
+    fail): nvidia:0: 3/3 sessions, ...`) and is placed again every 250 ms, so it starts as soon as a GPU frees up.
+- Running ladders are never moved to a GPU that frees up: the next start uses it (a restart, or
+  `POST /api/v1/transcoders/{id}/restart`).
+- The notes of the transcoder and of each rendition say where a rendition went and why (`no room on nvidia:0 (8/8
+  sessions, ...)`).
+
+**Device failure.** A worker on a GPU that dies with a device error is not `failed`: the GPU (both GPUs of a split
+ladder, since the error line does not say which) is marked `degraded` for 5 minutes, the event `gpu_degraded` is
+raised (the stream is the transcoder's source, `input` the transcoder, `reason` names the device and the error), and
+the worker restarts after the normal backoff on another GPU, or on the CPU when there is none (with `on_full: "fail"`
+it waits for a healthy GPU). Placement avoids degraded GPUs until the 5 minutes are over. Device errors are:
+
+| Kind | Examples of ffmpeg's lines |
+|---|---|
+| `encoder open failed` | `OpenEncodeSessionEx failed` (also the NVENC session limit), `No capable devices found`, `Error creating a MFX session` |
+| `out of memory` | `CUDA_ERROR_OUT_OF_MEMORY`, `NV_ENC_ERR_OUT_OF_MEMORY`, `MFX_ERR_MEMORY_ALLOC`, `VA_STATUS_ERROR_ALLOCATION_FAILED`, `out of memory` on a hardware frame or upload |
+| `device lost` | `CUDA_ERROR_LAUNCH_FAILED`, `CUDA_ERROR_ILLEGAL_ADDRESS`, `MFX_ERR_DEVICE_LOST`, `Failed to sync surface`, a GPU hang |
+| `device open failed` | `Cannot load libcuda`, `Device creation failed`, `Failed to create a VAAPI device` |
+
+A software worker never marks a GPU: its errors keep the rules of task 13.4.
+
+**API and metrics.** `GET /api/v1/transcoding/capabilities` has, next to the probe result, `gpus`: per GPU the
+limits (`max_sessions`, `max_sessions_configured`, `max_memory_mb`, `enabled`), the reserved `sessions`
+(`decode_sessions`, `encode_sessions`), `memory_reserved_mb`, the `transcoders` using it, the measured `usage`
+(memory, utilisation of the GPU, encoder and decoder, source and time) and `degraded`, `degraded_until_ms`,
+`degraded_reason` and `faults`. Metrics (label `device`): `gammity_gpu_sessions{kind="decode"|"encode"}`,
+`gammity_gpu_sessions_limit`, `gammity_gpu_memory_bytes{kind="reserved"|"limit"|"used"|"total"}`,
+`gammity_gpu_utilization{engine="gpu"|"encoder"|"decoder"}` (0 to 1) and `gammity_gpu_degraded`.
+
+Tests: `crates/gammity-transcode/tests/gpu.rs` (placement by free sessions and memory, `cpu`/`split`/`fail` plans and
+their commands, disabled GPUs, memory limits, the degraded timer, concurrent placement from 16 threads never above a
+limit, a property test of random reserve/release/degrade sequences against exact accounting, classification of
+recorded stderr lines, a fake `nvidia-smi` and a fake sysfs) and `tests/manager.rs` (a device error mid-run moves the
+worker to the other GPU and raises `gpu_degraded`; on the only GPU it restarts on the CPU; sessions are held while a
+worker runs and released after it exits; a full GPU moves renditions to the CPU; `on_full: "fail"` waits until the
+other ladder stops).
+
 ## The capability probe
 
 The probe tells what this node's ffmpeg and devices can really do. It reads `ffmpeg -version`, `-encoders`,
@@ -332,8 +417,8 @@ The supervisor picks the pipeline from the probe each time it starts a worker:
   back to the CPU, with a note that says why. An explicit family (`nvenc`, `qsv`, `vaapi`, `amf`) must work, or the
   transcoder is `failed` with the reason (the probe's error line for the device), retried every 60 s.
 - A device is usable when it matches `device` (an index for NVIDIA, a render node such as `/dev/dri/renderD128` for
-  the others, `auto` for the first device that works; placement by free sessions and memory follows with the GPU
-  manager, task 13.6), the probe's encoder test passed for at least one rendition's codec, and the family's device
+  the others, `auto` for any device that works, placed by free sessions and memory by the
+  [GPU manager](#gpu-manager-task-136)), the probe's encoder test passed for at least one rendition's codec, and the family's device
   scaler is in the build and did not fail its test on that device.
 - Renditions the device cannot encode run on the CPU in the same process (a mixed ladder): MPEG-2 (CPU only,
   AD-59), AV1 (hardware AV1 encoders come with task 13.10), 10-bit H.264, interlaced output with a size change
@@ -464,8 +549,7 @@ gammity only needs to see the device nodes and the vendor's user-space libraries
   such a source may fail at run time on the device. Set `decode: "sw"` for it.
 - QSV deinterlaces by the frames' field flags: `deinterlace: "on"` and `"adaptive"` behave the same.
 - The 10-bit encode is not probed separately: a device whose HEVC test passed is assumed to encode 10-bit HEVC.
-- `device: "auto"` takes the first device that works; spreading ladders over GPUs by free sessions and moving
-  renditions off a full GPU are task 13.6 (`on_full`, `settings.transcoding.gpus[]`).
+- Spreading ladders over GPUs and moving renditions off a full GPU is the [GPU manager](#gpu-manager-task-136).
 
 Tests: `crates/gammity-transcode/tests/hw_goldens.rs` with `tests/common/hw_matrix.rs` writes
 `tests/goldens/hw.golden` (full command lines of curated cases: each family's full-device ladder, crop and

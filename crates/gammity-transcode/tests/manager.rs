@@ -1,6 +1,10 @@
 //! State machine tests of the transcoder manager with the fake worker (no ffmpeg needed).
 
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::needless_pass_by_value
+)]
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -10,7 +14,7 @@ use std::time::Duration;
 use gammity_config::{model::Config, parse_value};
 use gammity_core::{BusTx, RecvError, RestartPolicy, StreamEventKind, StreamEvents};
 use gammity_transcode::testing::{self, FakeLauncher, FakeMode, TestSources};
-use gammity_transcode::{ManagerOptions, Timing, TranscoderManager, TranscoderState};
+use gammity_transcode::{GpuManager, ManagerOptions, Timing, TranscoderManager, TranscoderState};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -78,6 +82,15 @@ impl Rig {
     }
 
     fn with_caps(mode: FakeMode, timing: Timing, caps: gammity_transcode::Capabilities) -> Self {
+        Self::with_opts(mode, timing, caps, None)
+    }
+
+    fn with_opts(
+        mode: FakeMode,
+        timing: Timing,
+        caps: gammity_transcode::Capabilities,
+        gpus: Option<GpuManager>,
+    ) -> Self {
         let launcher = FakeLauncher::new(mode);
         let sources = TestSources::new();
         let bus = sources.add("src", Some(testing::facts()));
@@ -88,6 +101,8 @@ impl Rig {
         opts.events = Some(events);
         opts.timing = timing;
         opts.capabilities = Some(Arc::new(caps));
+        opts.gpus = gpus;
+        opts.gpu_poll = None;
         let mgr = TranscoderManager::new(opts);
         let n = RIGS.fetch_add(1, Ordering::Relaxed);
         let data_dir = std::env::temp_dir().join(format!("gmt-{}-{n}", std::process::id()));
@@ -676,4 +691,215 @@ async fn a_panic_in_a_supervisor_is_contained() {
     pump.cancel();
     mgr.shutdown().await;
     let _ = std::fs::remove_dir_all(dir);
+}
+
+// ---- GPU manager (task 13.6) ----
+
+fn config_gpus(transcoders: &[Value], gpus: Value) -> Config {
+    parse_value(&json!({
+        "version": 1,
+        "settings": { "transcoding": { "max_processes": 8, "gpus": gpus } },
+        "streams": [{
+            "id": "src",
+            "inputs": [{ "id": "i", "type": "udp", "address": "239.255.1.1", "port": 5000 }],
+            "outputs": [{ "id": "o", "type": "http_ts" }]
+        }],
+        "transcoders": transcoders
+    }))
+    .unwrap()
+}
+
+fn gpu_rig(mode: FakeMode, gpus: u32) -> Rig {
+    Rig::with_opts(
+        mode,
+        timing(),
+        testing::nvidia_capabilities(gpus, 16_000),
+        Some(GpuManager::with_degrade_for(Duration::from_secs(60))),
+    )
+}
+
+fn gpu_sessions(rig: &Rig, id: &str) -> u32 {
+    rig.mgr
+        .gpus()
+        .snapshot()
+        .iter()
+        .find(|g| g.id == id)
+        .map_or(0, |g| g.sessions)
+}
+
+const OOM: &str = "[AVHWDeviceContext @ 0x55] cu->cuMemAlloc(&data, size) failed -> \
+                   CUDA_ERROR_OUT_OF_MEMORY: out of memory";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_device_error_mid_run_degrades_the_gpu_and_restarts_on_another() {
+    let mut rig = gpu_rig(FakeMode::Echo, 2);
+    rig.launcher.push(FakeMode::EchoThenFail {
+        after_ms: 500,
+        line: OOM,
+    });
+    rig.apply(&config_gpus(&[transcoder("t1", 3000)], json!([])));
+    let _lease = rig.mgr.subscribe("t1", "hd").unwrap();
+    rig.until("running on nvidia:0", |r| {
+        let s = r.mgr.status("t1").unwrap();
+        s.state == TranscoderState::Running && s.device.as_deref() == Some("nvidia:0")
+    })
+    .await;
+    assert_eq!(gpu_sessions(&rig, "nvidia:0"), 2);
+    rig.until("running on nvidia:1", |r| {
+        let s = r.mgr.status("t1").unwrap();
+        s.state == TranscoderState::Running && s.device.as_deref() == Some("nvidia:1")
+    })
+    .await;
+    let launches = rig.launcher.launches();
+    assert!(launches[0].args.iter().any(|a| a == "cuda=hw:0"));
+    assert!(
+        launches
+            .last()
+            .unwrap()
+            .args
+            .iter()
+            .any(|a| a == "cuda=hw:1")
+    );
+    let gpus = rig.mgr.gpus();
+    assert!(gpus.is_degraded("nvidia:0"));
+    let snap = gpus.snapshot();
+    assert!(
+        snap[0]
+            .degraded_reason
+            .as_deref()
+            .unwrap()
+            .contains("out of memory")
+    );
+    assert_eq!(snap[0].faults, 1);
+    // The sessions moved with the worker.
+    assert_eq!((snap[0].sessions, snap[1].sessions), (0, 2));
+    assert_eq!(rig.mgr.status("t1").unwrap().stats.failures, 1);
+    let kinds = rig.kinds();
+    assert!(kinds.contains(&StreamEventKind::GpuDegraded), "{kinds:?}");
+    assert!(
+        kinds.contains(&StreamEventKind::TranscoderDown),
+        "{kinds:?}"
+    );
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_device_error_on_the_only_gpu_restarts_on_the_cpu() {
+    let mut rig = gpu_rig(FakeMode::Echo, 1);
+    // Fails at once, before it delivers: still a device error, not a permanent failure.
+    rig.launcher.push(FakeMode::EchoThenFail {
+        after_ms: 0,
+        line: "[h264_nvenc @ 0x1] OpenEncodeSessionEx failed: out of memory (10): (no details)",
+    });
+    rig.apply(&config_gpus(&[transcoder("t1", 3000)], json!([])));
+    let _lease = rig.mgr.subscribe("t1", "hd").unwrap();
+    rig.until("running on the CPU", |r| {
+        let s = r.mgr.status("t1").unwrap();
+        s.state == TranscoderState::Running && s.hw.as_deref() == Some("none")
+    })
+    .await;
+    let status = rig.mgr.status("t1").unwrap();
+    assert!(
+        status.notes.iter().any(|n| n.contains("degraded")),
+        "{:?}",
+        status.notes
+    );
+    assert_eq!(status.renditions[0].encoder.as_deref(), Some("libx264"));
+    assert_eq!(gpu_sessions(&rig, "nvidia:0"), 0);
+    assert!(rig.kinds().contains(&StreamEventKind::GpuDegraded));
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_device_error_of_a_cpu_worker_marks_no_gpu() {
+    // The CPU pipeline (no GPU in the capabilities) keeps the permanent failure of task 13.4.
+    let rig = Rig::new(FakeMode::DeviceError, timing());
+    rig.apply(&config(&[transcoder("t1", 3000)], 8));
+    let _lease = rig.mgr.subscribe("t1", "hd").unwrap();
+    rig.until("failed", |r| r.state("t1") == TranscoderState::Failed)
+        .await;
+    assert!(rig.mgr.gpus().snapshot().is_empty());
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gpu_sessions_are_held_while_the_worker_runs_and_released_after_it_exits() {
+    let rig = gpu_rig(FakeMode::Echo, 1);
+    rig.apply(&config_gpus(
+        &[transcoder("t1", 3000)],
+        json!([{ "device": "0", "max_sessions": 5 }]),
+    ));
+    let lease = rig.mgr.subscribe("t1", "hd").unwrap();
+    rig.until("running", |r| r.state("t1") == TranscoderState::Running)
+        .await;
+    let g = &rig.mgr.gpus().snapshot()[0];
+    assert_eq!((g.sessions, g.max_sessions), (2, 5));
+    assert!(g.max_sessions_configured);
+    assert_eq!(g.transcoders, ["t1"]);
+    drop(lease);
+    rig.until("idle and released", |r| {
+        r.state("t1") == TranscoderState::Idle && gpu_sessions(r, "nvidia:0") == 0
+    })
+    .await;
+    assert_eq!(rig.mgr.gpus().snapshot()[0].memory_reserved_mb, 0);
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_gpu_moves_renditions_to_the_cpu() {
+    let rig = gpu_rig(FakeMode::Echo, 1);
+    rig.apply(&config_gpus(
+        &[transcoder("t1", 3000)],
+        json!([{ "device": "0", "max_sessions": 1 }]),
+    ));
+    let _lease = rig.mgr.subscribe("t1", "hd").unwrap();
+    rig.until("running", |r| r.state("t1") == TranscoderState::Running)
+        .await;
+    let status = rig.mgr.status("t1").unwrap();
+    assert_eq!(status.renditions[0].encoder.as_deref(), Some("h264_nvenc"));
+    assert_eq!(status.renditions[1].encoder.as_deref(), Some("libx264"));
+    assert!(
+        status
+            .notes
+            .iter()
+            .any(|n| n.contains("no room on nvidia:0")),
+        "{:?}",
+        status.notes
+    );
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn on_full_fail_queues_until_a_gpu_frees_up() {
+    let rig = gpu_rig(FakeMode::Echo, 1);
+    let mut t1 = transcoder("t1", 3000);
+    let mut t2 = transcoder("t2", 3000);
+    t1["on_full"] = json!("fail");
+    t2["on_full"] = json!("fail");
+    rig.apply(&config_gpus(
+        &[t1, t2],
+        json!([{ "device": "0", "max_sessions": 3 }]),
+    ));
+    let first = rig.mgr.subscribe("t1", "hd").unwrap();
+    rig.until("t1 running", |r| r.state("t1") == TranscoderState::Running)
+        .await;
+    let _second = rig.mgr.subscribe("t2", "hd").unwrap();
+    rig.until("t2 queued for the GPU", |r| {
+        let s = r.mgr.status("t2").unwrap();
+        s.state == TranscoderState::Queued
+            && s.reason
+                .as_deref()
+                .is_some_and(|x| x.contains("on_full: fail"))
+    })
+    .await;
+    assert_eq!(rig.launcher.launches().len(), 1, "no worker without room");
+    // t1 stops (no demand): its sessions free up and t2 starts on the GPU.
+    drop(first);
+    rig.until("t2 running on nvidia:0", |r| {
+        let s = r.mgr.status("t2").unwrap();
+        s.state == TranscoderState::Running && s.device.as_deref() == Some("nvidia:0")
+    })
+    .await;
+    assert_eq!(gpu_sessions(&rig, "nvidia:0"), 2);
+    rig.finish().await;
 }

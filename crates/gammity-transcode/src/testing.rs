@@ -53,6 +53,14 @@ pub enum FakeMode {
     DeviceError,
     /// Reads its stdin but never connects the renditions.
     NoConnect,
+    /// Like `Echo` for `after_ms`, then prints `line` (a device error, say) and exits with 1:
+    /// a GPU failing in the middle of a run.
+    EchoThenFail {
+        /// How long it delivers first.
+        after_ms: u64,
+        /// The stderr line it dies with.
+        line: &'static str,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -293,8 +301,18 @@ async fn run(
     };
     let echo = matches!(
         mode,
-        FakeMode::Echo | FakeMode::EchoAtSpeed(_) | FakeMode::Stubborn
+        FakeMode::Echo
+            | FakeMode::EchoAtSpeed(_)
+            | FakeMode::Stubborn
+            | FakeMode::EchoThenFail { .. }
     );
+    let fail_at = match mode {
+        FakeMode::EchoThenFail { after_ms, line } => Some((
+            tokio::time::Instant::now() + Duration::from_millis(after_ms),
+            line,
+        )),
+        _ => None,
+    };
     let mut buf = vec![0_u8; 32 * 1024];
     let mut frames = 0_u64;
     let mut progress = tokio::time::interval(Duration::from_millis(200));
@@ -313,9 +331,21 @@ async fn run(
                 stdin.read(&mut buf).await
             }
         };
+        let fail = async {
+            match fail_at {
+                Some((at, _)) => tokio::time::sleep_until(at).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
         let n = tokio::select! {
             () = control.kill.cancelled() => return KILLED,
             () = term => return CODE(255),
+            () = fail => {
+                if let Some((_, line)) = fail_at {
+                    say(stderr, &format!("{line}\n")).await;
+                }
+                return CODE(1);
+            }
             _ = progress.tick() => {
                 if echo {
                     frames += 5;
@@ -386,6 +416,49 @@ pub fn capabilities() -> Capabilities {
             detail: None,
         },
     }
+}
+
+/// [`capabilities`] plus `n` NVIDIA GPUs (`nvidia:0`..) whose NVENC tests passed, each with
+/// `memory_mb` of video memory, and the CUDA filters.
+#[must_use]
+pub fn nvidia_capabilities(n: u32, memory_mb: u64) -> Capabilities {
+    use crate::probe::{EncodeTest, EncoderFamily, GpuDevice, GpuVendor};
+    let mut caps = capabilities();
+    for name in ["h264_nvenc", "hevc_nvenc"] {
+        caps.encoders.push(CodecEntry {
+            name: name.into(),
+            kind: CodecKind::Video,
+            description: String::new(),
+        });
+    }
+    caps.filters
+        .extend(["scale_cuda", "bwdif_cuda", "pad_cuda", "hwupload"].map(String::from));
+    for i in 0..n {
+        let id = format!("nvidia:{i}");
+        for name in ["h264_nvenc", "hevc_nvenc"] {
+            caps.tests.push(EncodeTest {
+                device: id.clone(),
+                family: EncoderFamily::Nvenc,
+                codec: name[..4].into(),
+                encoder: name.into(),
+                ok: true,
+                error: None,
+                took_ms: 1,
+            });
+        }
+        caps.devices.push(GpuDevice {
+            id,
+            vendor: GpuVendor::Nvidia,
+            name: Some("NVIDIA T4".into()),
+            index: Some(i),
+            render_node: None,
+            memory_mb: Some(memory_mb),
+            driver: None,
+            source: "nvidia-smi".into(),
+            note: None,
+        });
+    }
+    caps
 }
 
 /// Facts of a simple source: video on PID 256, one audio track on 257.

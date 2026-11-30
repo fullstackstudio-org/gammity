@@ -249,6 +249,11 @@ pub enum WebhookEvent {
     TranscoderUp,
     /// A transcoder ran slower than real time (speed below 0.95) for 30 s.
     TranscoderSlow,
+    /// A transcoder's worker died with a device error (encoder open failed, out of memory,
+    /// device lost); the GPU is avoided for 5 minutes and the worker restarts on another GPU or
+    /// the CPU. The stream is the transcoder's source, `input` the transcoder id, `reason` names
+    /// the device.
+    GpuDegraded,
     /// A peer of the gammity link was refused (unknown peer, bad signature, address not
     /// allowed, ...); at most one per peer and minute. The stream is empty, `input` names the
     /// peer (`unknown` for an id that is not configured). Only sent when listed in `events`.
@@ -288,6 +293,7 @@ impl WebhookEvent {
             Self::TranscoderDown => "transcoder_down",
             Self::TranscoderUp => "transcoder_up",
             Self::TranscoderSlow => "transcoder_slow",
+            Self::GpuDegraded => "gpu_degraded",
             Self::LinkPeerRefused => "link_peer_refused",
             Self::ClusterControllerChanged => "cluster_controller_changed",
         }
@@ -310,7 +316,7 @@ impl WebhookEvent {
     }
 
     /// Every event.
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::StreamOnair,
         Self::StreamOffair,
         Self::InputSwitch,
@@ -335,6 +341,7 @@ impl WebhookEvent {
         Self::TranscoderDown,
         Self::TranscoderUp,
         Self::TranscoderSlow,
+        Self::GpuDegraded,
         Self::LinkPeerRefused,
         Self::ClusterControllerChanged,
     ];

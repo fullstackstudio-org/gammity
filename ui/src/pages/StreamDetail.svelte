@@ -310,6 +310,7 @@
     transcoder_down: 'Transcoder down',
     transcoder_up: 'Transcoder running',
     transcoder_slow: 'Transcoder slow',
+    gpu_degraded: 'GPU degraded',
     link_peer_refused: 'Link peer refused',
     cluster_controller_changed: 'Cluster controller changed',
   };
